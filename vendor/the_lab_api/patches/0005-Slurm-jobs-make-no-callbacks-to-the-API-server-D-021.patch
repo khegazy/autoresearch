@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:28:18 -0800
+Subject: [PATCH 5/8] Slurm jobs make no callbacks to the API server (D-021)
+
+The job script called back to the server over plain HTTP from the compute node,
+with `Authorization: Bearer $THE_LAB_TOKEN`: a watcher that POSTed progress every
+time the progress file changed, a last progress POST, `/pull`, and `/slurm_done`.
+That needs a TCP listener the compute node can reach, and anyone who can bind that
+address would receive the token. The target was guessed with a UDP connect to
+8.8.8.8 and the port from THE_LAB_PORT (default 9000, while the server defaults
+to 8000).
+
+Removed:
+- slurm.py: the progress watcher and its pid handling, the final progress POST,
+  the `/pull` and `/slurm_done` calls, and the wait for stable artifact files that
+  only preceded them (up to 120 s at the end of every job).
+- runner.py: the callback URL detection and THE_LAB_API_URL in the job
+  environment, and the registration of the run token. The token is still created
+  and exported, because every experiment script's SCRIPT_GUARD (deps.py) refuses
+  to run without THE_LAB_TOKEN, but it is no longer valid for any route.
+
+Nothing else waited for the callbacks:
+- Completion never depended on them. The monitor (_monitor_slurm_job_inner)
+  decides from squeue and sacct; /slurm_done is a non-authoritative
+  acknowledgement for native-requeue jobs (routes/experiments.py slurm_done
+  returns before changing anything), and its failure path is bypassed by the
+  sacct exit code.
+- Results and progress: the monitor pulls the job folder every poll
+  (_LIVE_PULL_EVERY = 1), which links script.progress, script.log and metrics
+  into the experiment folder (link_results, shared filesystem), and derives a
+  progress snapshot from the log. The server routes /progress, /pull and
+  /slurm_done stay, unused.
+- executor_config.callback_url is still accepted and validated, and ignored.
+
+Audit Sec. 3 ("Callbacks from compute nodes"); consistency pass C-22.
+---
+ the_lab/executors/slurm.py | 74 ++------------------------------------
+ the_lab/runner.py          | 33 +++--------------
+ 2 files changed, 6 insertions(+), 101 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 3004ffe..5f516b0 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -662,10 +662,6 @@ fi
+ {source_guard.replace('prestartup', 'preexec')}
+ ); then
+     # Runtime setup may already own children; fail closed and reap them.
+-    if [ -n "${{_WATCHER_PID:-}}" ]; then
+-        kill "$_WATCHER_PID" 2>/dev/null || true
+-        wait "$_WATCHER_PID" 2>/dev/null || true
+-    fi
+     if declare -F _cleanup_model >/dev/null 2>&1; then
+         _cleanup_model || true
+     fi
+@@ -741,11 +737,8 @@ fi
+ 
+ # Slurm owns native requeue. SIGTERM is also used by user cancellation, so it
+ # must never manufacture a Lab retry.
+-_PREEMPTED=0
+ _lab_interrupted() {{
+-    _PREEMPTED=1
+     [ -n "${{_SCRIPT_PID:-}}" ] && kill "$_SCRIPT_PID" 2>/dev/null || true
+-    [ -n "${{_WATCHER_PID:-}}" ] && kill "$_WATCHER_PID" 2>/dev/null || true
+     [ -n "${{_MODEL_PID:-}}" ] && kill "$_MODEL_PID" 2>/dev/null || true
+     if declare -F _cleanup_model >/dev/null 2>&1; then _cleanup_model || true; fi
+     exit 143
+@@ -768,28 +761,8 @@ fi
+ export THE_LAB_PROGRESS="{remote_job_dir}/script.progress"
+ export THE_LAB_METRICS="{remote_job_dir}/script.metrics.jsonl"
+ 
+-# Background watcher: push progress updates to the API whenever the progress
+-# file changes, so the dashboard gets live updates without rsync polling lag.
+-_push_progress() {{
+-    local _last_mtime="" _cur_mtime
+-    while true; do
+-        if [ -f "$THE_LAB_PROGRESS" ]; then
+-            _cur_mtime=$(stat -c %Y "$THE_LAB_PROGRESS" 2>/dev/null || echo "")
+-            if [ "$_cur_mtime" != "$_last_mtime" ] && [ -n "$_cur_mtime" ]; then
+-                _last_mtime="$_cur_mtime"
+-                curl -s -X POST "$THE_LAB_API_URL/experiments/{label}/progress" \\
+-                     -H "Authorization: Bearer $THE_LAB_TOKEN" \\
+-                     -H "Content-Type: application/json" \\
+-                     -H "X-The-Lab-Slurm-Job-ID: ${{SLURM_JOB_ID:-}}" \\
+-                     -H "X-The-Lab-Restart-Count: $_THE_LAB_GENERATION" \\
+-                     --data-binary "@$THE_LAB_PROGRESS" || true
+-            fi
+-        fi
+-        sleep 2
+-    done
+-}}
+-_push_progress &
+-_WATCHER_PID=$!
++# Progress and results stay in the job folder. The server's monitor reads them
++# from there (link_results); the job makes no network call back to the server.
+ 
+ # Recheck after runtime setup; per-phase receipts preserve both observations.
+ {source_recheck}
+@@ -803,49 +776,6 @@ if [ "${{_MODEL_PID:-}}" ]; then
+     _cleanup_model || true
+ fi
+ 
+-# Stop watcher and do one final push
+-kill $_WATCHER_PID 2>/dev/null || true
+-if [ -f "$THE_LAB_PROGRESS" ]; then
+-    curl -s -X POST "$THE_LAB_API_URL/experiments/{label}/progress" \\
+-        -H "Authorization: Bearer $THE_LAB_TOKEN" \\
+-        -H "Content-Type: application/json" \\
+-        -H "X-The-Lab-Slurm-Job-ID: ${{SLURM_JOB_ID:-}}" \\
+-        -H "X-The-Lab-Restart-Count: $_THE_LAB_GENERATION" \\
+-         --data-binary "@$THE_LAB_PROGRESS" || true
+-fi
+-
+-if [ $_PREEMPTED -eq 0 ]; then
+-    # Wait for artifact files (e.g. GIFs) to finish writing — poll until sizes
+-    # are stable so we don't rsync a partially-written file.
+-    _wait_stable() {{
+-        local dir="$1" timeout="${{2:-120}}"
+-        local deadline=$(( $(date +%s) + timeout ))
+-        local prev="" cur
+-        while [ "$(date +%s)" -lt "$deadline" ]; do
+-            cur=$(find "$dir" -maxdepth 1 \\( -name "*.gif" -o -name "*.json" \\) \\
+-                  -exec stat -c '%n:%s' {{}} \\; 2>/dev/null | sort | tr '\n' '|')
+-            if [ -n "$cur" ] && [ "$cur" = "$prev" ]; then
+-                break
+-            fi
+-            prev="$cur"
+-            sleep 3
+-        done
+-    }}
+-    _wait_stable "{remote_job_dir}" 120
+-
+-    # Best-effort early sync only. The monitor owns cleanup after authoritative
+-    # terminal evidence; a late preemption must retain restart prerequisites.
+-    curl -sf --max-time 1200 \\
+-         -X POST "$THE_LAB_API_URL/experiments/{label}/pull" \\
+-         -H "Authorization: Bearer $THE_LAB_TOKEN" \\
+-         -H "Content-Type: application/json" || true
+-
+-    curl -s -X POST "$THE_LAB_API_URL/experiments/{label}/slurm_done" \\
+-         -H "Authorization: Bearer $THE_LAB_TOKEN" \\
+-         -H "Content-Type: application/json" \\
+-         -d "{{\\"exit_code\\":$_EXIT,\\"job_id\\":\\"${{SLURM_JOB_ID:-}}\\",\\"restart_count\\":$_THE_LAB_GENERATION}}" || true
+-fi
+-
+ exit $_EXIT
+ """
+ 
+diff --git a/the_lab/runner.py b/the_lab/runner.py
+index ba300a4..974e59f 100644
+--- a/the_lab/runner.py
++++ b/the_lab/runner.py
+@@ -435,11 +435,6 @@ class ExperimentRunner:
+                     label = exp.get("label") or str(exp["id"])
+                     script_path = self._store.repo_dir / exp["script"]
+                     local_exp_dir = script_path.parent
+-                    # Re-register the slurm run token so wrapper callbacks
+-                    # (POST /pull, POST /progress) are accepted after restart.
+-                    run_token = meta.get("slurm_run_token")
+-                    if run_token:
+-                        token_registry.register(run_token)
+                     task = asyncio.create_task(
+                         self._monitor_slurm_job(
+                             exp["id"], executor, slurm_job_id, label, local_exp_dir
+@@ -1183,25 +1178,6 @@ class ExperimentRunner:
+         # which is scoped, unregistered when the run ends, and useless for the
+         # admin-only routes (see app._ADMIN_ONLY_ROUTES).
+ 
+-        # The callback URL must be reachable from the *compute node*, not just
+-        # localhost.  Priority order:
+-        #   1. THE_LAB_API_URL env var (explicit override)
+-        #   2. callback_url in the resource executor_config (per-resource config)
+-        #   3. Auto-detect: server's primary network IP + THE_LAB_PORT
+-        port = os.environ.get("THE_LAB_PORT", "9000")
+-        _callback_default = resource.executor_config.get("callback_url")
+-        if not _callback_default:
+-            try:
+-                import socket as _socket
+-                _s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+-                _s.connect(("8.8.8.8", 80))
+-                _ip = _s.getsockname()[0]
+-                _s.close()
+-                _callback_default = f"http://{_ip}:{port}/api/v1"
+-            except Exception:
+-                _callback_default = f"http://localhost:{port}/api/v1"
+-        lab_api_url = os.environ.get("THE_LAB_API_URL", _callback_default)
+-
+         script_path = self._store.repo_dir / exp["script"]
+         local_exp_dir = script_path.parent
+         if not script_path.exists():
+@@ -1257,18 +1233,17 @@ class ExperimentRunner:
+             print(f"[the-lab] errored experiment {label}: {commit_conflict}")
+             return {"status": "error", "reason": commit_conflict}
+ 
+-        # Generate a run token — the SCRIPT_GUARD in every experiment script
+-        # requires THE_LAB_TOKEN to be set (prevents accidental direct execution).
+-        # Register it so slurm jobs can call back to the API (push progress etc.)
++        # The SCRIPT_GUARD in every experiment script requires THE_LAB_TOKEN to be
++        # set (prevents accidental direct execution). The job makes no call back
++        # to the API, so the token is deliberately NOT registered: it grants
++        # nothing, though it is still written into wrapper.sh.
+         import secrets as _secrets
+         run_token = _secrets.token_hex(16)
+-        token_registry.register(run_token)
+ 
+         # Env vars the wrapper embeds as explicit exports so the job has them
+         # even though it runs in a separate SSH/sbatch environment.
+         wrapper_env = {
+             "THE_LAB_TOKEN":   run_token,
+-            "THE_LAB_API_URL": lab_api_url,
+             "THE_LAB_EXP_ID":  str(exp["id"]),
+             "THE_LAB_IDEA_ID": str(exp.get("idea_id", "")),
+             **{k: str(v) for k, v in env_extra.items()},

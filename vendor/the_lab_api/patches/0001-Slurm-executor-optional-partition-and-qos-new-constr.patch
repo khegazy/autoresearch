@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:20:23 -0800
+Subject: [PATCH 1/8] Slurm executor: optional partition and qos, new
+ constraint key (P1)
+
+The job script always wrote `#SBATCH --partition=<partition>` and defaulted the
+partition to "lowprio" and the qos to the partition name. NERSC Perlmutter takes
+no partition line for GPU jobs and selects hardware with `--constraint`. Now
+`partition` and `qos` default to unset (no directive) and a new `constraint` key
+writes `#SBATCH --constraint=...`.
+
+partition, account, qos and constraint are checked against a strict pattern in
+_validate_executor_config: they are spliced into `#SBATCH` lines, so a line break
+would add a directive. The init wizard no longer demands a partition.
+
+Audit: docs/notes/research/2026-12-13_the_lab_api_audit.md, Sec. 2 (P1).
+---
+ the_lab/executors/slurm.py | 15 ++++++++++-----
+ the_lab/init_queue.py      |  4 ++--
+ the_lab/queue.py           | 10 ++++++++++
+ 3 files changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index f317715..ee32d0e 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -22,8 +22,9 @@ executor_config keys
+ --------------------
+   ssh_host        : SSH host alias or user@host, or "local" when the API
+                     process itself can run Slurm commands (default: "slurm")
+-  partition       : Slurm partition               (default: "lowprio")
+-  qos             : QOS name                      (default: partition)
++  partition       : Slurm partition               (optional; no --partition line when unset)
++  qos             : QOS name                      (optional)
++  constraint      : Slurm --constraint, e.g. "gpu" (optional)
+   account         : Slurm account                 (optional)
+   ntasks          : --ntasks                      (default: 1)
+   cpu_profile     : "paired_24" opt-in, otherwise absent (legacy byte parity)
+@@ -140,7 +141,8 @@ class SlurmExecutor:
+         _shared = config.get("shared_fs")
+         self.shares_filesystem = bool(self._is_local if _shared is None else _shared)
+         self.instance_id = instance_id or ""
+-        self.partition   = config.get("partition",  "lowprio")
++        self.partition   = config.get("partition")
++        self.constraint  = config.get("constraint")
+         self.account     = config.get("account")
+         self.ntasks      = int(config.get("ntasks",  1))
+         from .cpu_profile import validate_cpu_profile
+@@ -149,7 +151,7 @@ class SlurmExecutor:
+         self.mem         = config.get("mem")
+         self.time_limit  = config.get("time")
+         self.slurm_conf  = config.get("slurm_conf", self.DEFAULT_SLURM_CONF)
+-        self.qos         = config.get("qos",        self.partition)
++        self.qos         = config.get("qos")
+         # Two-tier venv: base holds heavy read-only packages (vllm/torch/triton);
+         # each job gets a lightweight per-job venv that inherits from the base
+         # via --system-site-packages and installs experiment-specific packages.
+@@ -506,6 +508,8 @@ class SlurmExecutor:
+         mem_line     = f"#SBATCH --mem={self.mem}"        if self.mem        else ""
+         time_line    = f"#SBATCH --time={self.time_limit}" if self.time_limit else ""
+         account_line = f"#SBATCH --account={self.account}" if self.account   else ""
++        partition_line  = f"#SBATCH --partition={self.partition}"   if self.partition  else ""
++        constraint_line = f"#SBATCH --constraint={self.constraint}" if self.constraint else ""
+         qos_line     = f"#SBATCH --qos={self.qos}"         if self.qos       else ""
+ 
+         # Build explicit export lines so env vars survive the sbatch→compute hop.
+@@ -632,7 +636,8 @@ fi
+ 
+         per_attempt_globs = " ".join(f'"{remote_job_dir}"/{g}' for g in SLURM_PER_ATTEMPT_GLOBS + (("cpu_profile",) if self.cpu_profile else ()))
+         return f"""#!/bin/bash
+-#SBATCH --partition={self.partition}
++{partition_line}
++{constraint_line}
+ #SBATCH --job-name=thelab-{label}
+ #SBATCH --output={remote_job_dir}/script.log
+ #SBATCH --error={remote_job_dir}/script.log
+diff --git a/the_lab/init_queue.py b/the_lab/init_queue.py
+index b2b5f4a..dd4ffde 100644
+--- a/the_lab/init_queue.py
++++ b/the_lab/init_queue.py
+@@ -94,8 +94,8 @@ def validate_proposal(path: Path):
+             raise ValueError(f'Duplicate resource name: {resource.name}')
+         if resource.kind == 'local' and resource.executor_config.get('ssh_host') not in (None, 'local'):
+             raise ValueError('A local pool cannot execute on a remote SSH host')
+-        if resource.kind == 'slurm' and not config.paused and not all(resource.executor_config.get(key) for key in ('ssh_host', 'partition')):
+-            raise ValueError('An active Slurm pool needs an explicit ssh_host and partition')
++        if resource.kind == 'slurm' and not config.paused and not resource.executor_config.get('ssh_host'):
++            raise ValueError('An active Slurm pool needs an explicit ssh_host')
+         names.add(resource.name)
+         resources.append(resource)
+     if not resources and not config.paused:
+diff --git a/the_lab/queue.py b/the_lab/queue.py
+index 3ffa31a..c7e2336 100644
+--- a/the_lab/queue.py
++++ b/the_lab/queue.py
+@@ -481,6 +481,16 @@ def _validate_executor_config(cfg: dict[str, Any]) -> None:
+                 f"{''.join(sorted(bad))!r} — paths must not contain shell metacharacters"
+             )
+ 
++    # These values become `#SBATCH --key=value` lines in the job script, so a line
++    # break would add a directive. Slurm names and constraint expressions never
++    # need one. The constraint pattern allows Slurm's feature operators (& | [ ] * ( )).
++    name = r"[A-Za-z0-9_.-]+"
++    for key, pattern in (("partition", name), ("account", name), ("qos", name),
++                         ("constraint", r"[A-Za-z0-9_.&|\[\]*()-]+")):
++        value = cfg.get(key)
++        if value is not None and not (isinstance(value, str) and re.fullmatch(pattern, value)):
++            raise ValueError(f"executor_config.{key} must match {pattern}")
++
+     callback = cfg.get("callback_url")
+     if callback is not None:
+         if not isinstance(callback, str):

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:29:57 -0800
+Subject: [PATCH 6/8] Dashboard: init never downloads an unpinned build (P10)
+
+`the-lab init` fetched the dashboard from the latest GitHub release of
+LambdaLabsML/the_lab.api, falling back to the rolling `main` build, without
+asking and without a checksum. Neither is the code at the pinned commit.
+
+_ensure_dashboard now makes no network request: when no dashboard is installed it
+prints how to build one from this checkout's sources (dashboard/package-lock.json
+fixes the dependencies, `npm ci && npm run build`). `the-lab fetch-dashboard
+--tag <tag>` remains for a deliberate, named download.
+
+Audit: docs/notes/research/2026-12-13_the_lab_api_audit.md, Sec. 7 (Network calls) and P10.
+---
+ the_lab/cli.py | 28 ++++++----------------------
+ 1 file changed, 6 insertions(+), 22 deletions(-)
+
+diff --git a/the_lab/cli.py b/the_lab/cli.py
+index e40c3e0..ebe5ffb 100644
+--- a/the_lab/cli.py
++++ b/the_lab/cli.py
+@@ -181,28 +181,12 @@ def _ensure_dashboard() -> None:
+         print(f"    {_dim('Build it now with:')} ./build-dashboard.sh")
+         return
+ 
+-    # Prefer the newest tagged release; fall back to the rolling main build so a
+-    # repo with no tagged release yet still yields a working UI.
+-    last_error = "no release found"
+-    for tag in (None, "main"):
+-        label = tag or "latest release"
+-        release, error = _fetch_release(_RELEASE_REPO, tag)
+-        if release is None:
+-            last_error = error
+-            continue
+-        with _Spinner(f"Fetching dashboard ({release.get('tag_name')})..."):
+-            ok, message = _install_dashboard_from_release(release)
+-        if ok:
+-            print(f"  {_green(chr(10003))} Downloaded prebuilt dashboard ({message})")
+-            return
+-        last_error = f"{label}: {message}"
+-
+-    print(f"  {_yellow('!')} Could not download the prebuilt dashboard "
+-          f"({last_error})")
+-    print(f"    {_dim('The API works; only the web UI is missing. Retry later with:')}")
+-    print(f"    {_dim('  the-lab fetch-dashboard')}")
+-    if not (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")):
+-        print(f"    {_dim('Private repo? GITHUB_TOKEN=$(gh auth token) the-lab fetch-dashboard')}")
++    # Pinned copy (P10): never download the "latest release" or rolling "main"
++    # build, which is not the code at this commit and has no checksum. Build the
++    # dashboard from the sources and lockfile at this commit, or fetch a named
++    # tag on purpose with `the-lab fetch-dashboard --tag <tag>` and check it.
++    print(f"  {_yellow('!')} No dashboard installed. The API works; only the web UI is missing.")
++    print(f"    {_dim('Build it from this checkout with: cd dashboard && npm ci && npm run build')}")
+ 
+ 
+ # ---------------------------------------------------------------------------

@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:32:21 -0800
+Subject: [PATCH 8/8] Update the Slurm tests for the patched executor
+
+The tests of the patches themselves live in the autoresearch repository
+(tests/the_lab_api). These are the upstream tests whose expectations the patch
+series changes on purpose:
+- test_cpu_profile: new SHA-256 of the default wrapper (no partition line, no
+  callback code, python from the executor).
+- test_attempt_timing, test_slurm_native_requeue: squeue is now one
+  `squeue --me` listing, so rows carry the job id and a purged job is absent.
+- test_slurm_native_requeue: the wrapper no longer sends X-The-Lab-Restart-Count.
+- test_slurm_worktree_isolation: the pre-exec check no longer reaps a progress
+  watcher.
+- conftest: clear the shared squeue/sacct cache before every test.
+---
+ tests/conftest.py                      | 11 +++++++++++
+ tests/test_attempt_timing.py           |  5 +++--
+ tests/test_cpu_profile.py              |  6 +++---
+ tests/test_slurm_native_requeue.py     |  6 +++---
+ tests/test_slurm_worktree_isolation.py |  4 +---
+ 5 files changed, 21 insertions(+), 11 deletions(-)
+
+diff --git a/tests/conftest.py b/tests/conftest.py
+index bfbe7f4..ea5b8f9 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -10,6 +10,17 @@ from pathlib import Path
+ import sys
+ from tempfile import TemporaryDirectory
+ 
++import pytest
++
++
++@pytest.fixture(autouse=True)
++def _fresh_slurm_query_cache():
++    """The Slurm executor shares one squeue/sacct result per scheduler (P4); a test must not see another's."""
++    from the_lab.executors import slurm
++    slurm._QUERIES.clear()
++    slurm._ASKED.clear()
++
++
+ _ISOLATED_KEYS = {
+     "HOME", "XDG_CONFIG_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+     "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX",
+diff --git a/tests/test_attempt_timing.py b/tests/test_attempt_timing.py
+index 0469e90..4fd298d 100644
+--- a/tests/test_attempt_timing.py
++++ b/tests/test_attempt_timing.py
+@@ -181,9 +181,10 @@ class ActualJobTimingTests(unittest.TestCase):
+         from subprocess import CompletedProcess
+         from the_lab.executors.slurm import SlurmExecutor
+         executor=SlurmExecutor('local',{'partition':'cpu','remote_base':'/tmp/jobs'})
+-        with patch.object(executor,'_ssh',return_value=CompletedProcess([],0,'PENDING|2026-01-01T01:00:00\n','')):
++        executor.query_interval=0  # the second query below must not reuse the first result
++        with patch.object(executor,'_ssh',return_value=CompletedProcess([],0,'42|PENDING|2026-01-01T01:00:00\n','')):
+             self.assertIsNone(executor.start_time('42'))
+-        with patch.object(executor,'_ssh',return_value=CompletedProcess([],0,'RUNNING|2026-01-01T01:00:00\n','')):
++        with patch.object(executor,'_ssh',return_value=CompletedProcess([],0,'42|RUNNING|2026-01-01T01:00:00\n','')):
+             self.assertEqual(executor.start_time('42'),'2026-01-01T01:00:00+00:00')
+         with patch.object(executor,'_ssh') as ssh:
+             self.assertIsNone(executor.start_time('42; scancel all')); ssh.assert_not_called()
+diff --git a/tests/test_cpu_profile.py b/tests/test_cpu_profile.py
+index 0145ce7..94047f5 100644
+--- a/tests/test_cpu_profile.py
++++ b/tests/test_cpu_profile.py
+@@ -59,11 +59,11 @@ class CpuProfileConfigurationTests(unittest.TestCase):
+         # arguments below; never execute a wrapper. Keeping the hashes here
+         # makes this check work in shallow clones and source distributions.
+         cases = [
+-            ({}, '3475c7e8d2e9897b3bf45b775ab41158734b4f95881618d50a11c7284f4122bc'),
++            ({}, '0ec3ddf32049f1857cb262b24188bddf5911425f8ce824d48e08cc0a684af5b4'),
+             ({'mem':'160G','time':'10:00:00','qos':'short','base_venv_path':'/shared/venv'},
+-             '9c2f4e001c10ac975add4e7b77fb275efab35ccfd79182b993cc38b522868a80'),
++             '9c31f6c9a671400cf7075a233754e169f907958a2b0a3145be3328175d78e8a6'),
+             ({'model_server':{'kind':'qwen38_flash_sglang','model_inference_root':'/shared/models'}},
+-             '6e71962344eb2189c5a0b10ed9e693ddd1eafc4b6f15806758687c49f7e9cd13'),
++             '78f5c88fe0d7886b82f07e26c4b882c4f56e7aad343ecf258883d0c654ea6bbc'),
+         ]
+         for cfg, expected_hash in cases:
+             with self.subTest(config=cfg):
+diff --git a/tests/test_slurm_native_requeue.py b/tests/test_slurm_native_requeue.py
+index b823943..21fdfb8 100644
+--- a/tests/test_slurm_native_requeue.py
++++ b/tests/test_slurm_native_requeue.py
+@@ -123,7 +123,7 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+         self.assertIn("attempts/$_THE_LAB_ARCHIVE_NAME", wrapper)
+         self.assertIn(": > \"/tmp/jobs/7.1/script.log\"", wrapper)
+         self.assertNotIn("/experiments/7.1/requeue", wrapper)
+-        self.assertIn("X-The-Lab-Restart-Count", wrapper)
++        self.assertNotIn("X-The-Lab-Restart-Count", wrapper)  # D-021: no callbacks
+         self.assertNotIn('rm -rf "/tmp/jobs/7.1/worktree"', wrapper)
+ 
+     def _restart_archive_block(self, remote_job_dir: str) -> str:
+@@ -256,8 +256,8 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+ 
+     def test_poll_status_treats_purged_job_id_as_gone(self):
+         executor = self._executor()
+-        stderr = "slurm_load_jobs error: Invalid job id specified\n"
+-        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 1, "", stderr)):
++        # squeue --me lists live jobs only: a job that aged out is simply absent.
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, "456|RUNNING|N/A\n", "")):
+             self.assertEqual(executor.poll_status("123"), "")
+ 
+     def test_accounting_rejects_invalid_job_id(self):
+diff --git a/tests/test_slurm_worktree_isolation.py b/tests/test_slurm_worktree_isolation.py
+index 7192a31..88cace6 100644
+--- a/tests/test_slurm_worktree_isolation.py
++++ b/tests/test_slurm_worktree_isolation.py
+@@ -205,10 +205,8 @@ def test_preexec_failure_explicitly_reaps_owned_children(tmp_path):
+     recheck=recheck.split('\n',1)[1]
+     model_marker=tmp_path/'model-reaped'
+     shell=f'''sleep 600 &
+-_WATCHER_PID=$!
+-sleep 600 &
+ _MODEL_PID=$!
+-echo "CHILDREN=$_WATCHER_PID $_MODEL_PID"
++echo "CHILDREN=$_MODEL_PID"
+ _cleanup_model() {{ kill "$_MODEL_PID"; wait "$_MODEL_PID" 2>/dev/null || true; touch "{model_marker}"; }}
+ {recheck}
+ echo MUST_NOT_EXECUTE

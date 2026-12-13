@@ -1,4 +1,7 @@
 # Runs on every commit (`pre-commit install` once per clone) and in CI on every pull request.
+# The patches are `git format-patch` output: context lines may end in a space and the
+# last line is the patch's own, so whitespace hooks would corrupt them.
+exclude: ^vendor/the_lab_api/patches/
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.7

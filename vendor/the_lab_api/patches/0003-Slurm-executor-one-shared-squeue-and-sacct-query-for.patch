@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:27:40 -0800
+Subject: [PATCH 3/8] Slurm executor: one shared squeue and sacct query for all
+ jobs (P4)
+
+Every monitor task ran its own `squeue -j`, a second `squeue` for the start
+time, and `sacct` per job, every 30 s: N jobs cost about 2N scheduler queries
+per poll, and NERSC counts every Slurm command against a per-user rate.
+
+Now all executors that talk to the same scheduler share one result per tool,
+kept in a module-level cache and reused for `query_interval` seconds (new
+executor_config key, default 60, checked in queue.py). A global lock only finds
+or creates a key's entry; each entry has its own lock, held across the scheduler
+call, so callers of one key wait for a single query while a slow sacct never
+blocks squeue or another host.
+- squeue: one `squeue --me --noheader -o '%i|%T|%S'` lists every live job.
+  poll_status and start_time read their job from it. A job that is not listed
+  returns '' as before (the monitor still needs sacct evidence). A submission
+  drops the cached result, so a job is never reported gone because the result
+  predates it.
+- sacct: one `sacct --jobs=<ids>` for every job that asked squeue or sacct in the
+  last ten minutes, so the monitors' routine squeue polls already put all running
+  jobs in it. A job that is not in the last result triggers a new query.
+  accounting_status parses its own rows from it. The fallback for sacct without
+  the Restarts field moved into the shared query, which now returns rows in one
+  format.
+- A failed query raises and is not cached; the runner already treats an
+  exception as "state unknown", never as "job gone".
+
+Changes from the per-job queries: squeue lists live jobs only, so a finished job
+reads '' instead of COMPLETED (the monitor handles both through sacct), and a
+state change is seen up to `query_interval` late. `squeue --me` needs Slurm 20.11
+or later. cancel() and restart_count() are unchanged (restart_count reads a file).
+
+Audit: docs/notes/research/2026-12-13_the_lab_api_audit.md, Sec. 2 (P4).
+---
+ the_lab/executors/slurm.py | 115 +++++++++++++++++++++++++++----------
+ the_lab/queue.py           |   5 ++
+ 2 files changed, 89 insertions(+), 31 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index f442ed4..12ee71f 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -26,6 +26,7 @@ executor_config keys
+   qos             : QOS name                      (optional)
+   constraint      : Slurm --constraint, e.g. "gpu" (optional)
+   account         : Slurm account                 (optional)
++  query_interval  : seconds a shared squeue/sacct result is reused  (default: 60)
+   python          : interpreter for the job script's own Python calls (checkout
+                     attestation, snapshot check, per-job venv) and for the same
+                     calls over SSH.  Default "python3", which on many clusters
+@@ -69,6 +70,7 @@ import shlex
+ import shutil
+ import subprocess
+ import tempfile
++import threading
+ from pathlib import Path
+ 
+ logger = logging.getLogger("the-lab.slurm")
+@@ -105,6 +107,18 @@ _LOCAL_SLURM_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL",
+                               "LANG", "LANGUAGE", "TZ", "TMPDIR"})
+ 
+ 
++# P4: every monitor task used to run its own squeue and sacct, so N jobs cost N
++# queries per poll. All executors of one scheduler now share one result per
++# (ssh_host, slurm_conf, tool), reused for `query_interval` seconds. The global
++# lock only finds or creates a key's entry; each entry has its own lock, held
++# across the scheduler call, so callers of one key wait for one query while other
++# keys (another tool or host) are never blocked by it.
++_QUERY_LOCK = threading.Lock()
++_QUERIES: dict[tuple[str, str, str], dict] = {}
++_ASKED: dict[tuple[str, str], dict[str, float]] = {}  # (ssh_host, slurm_conf) -> job id -> last time it asked
++_ASKED_WINDOW_S = 600  # a job stays in the shared sacct list this long after it last asked
++
++
+ def _local_slurm_env() -> dict[str, str]:
+     return {key: value for key, value in os.environ.items()
+             if key in _LOCAL_SLURM_ENV or key.startswith(("LC_", "SBATCH_"))}
+@@ -150,6 +164,7 @@ class SlurmExecutor:
+         self.constraint  = config.get("constraint")
+         self.account     = config.get("account")
+         self.python      = config.get("python", "python3")
++        self.query_interval = float(config.get("query_interval", 60))
+         self.ntasks      = int(config.get("ntasks",  1))
+         from .cpu_profile import validate_cpu_profile
+         self.cpu_profile = validate_cpu_profile(config)
+@@ -947,6 +962,9 @@ exit $_EXIT
+         raw = result.stdout.strip().split(";")[0].strip()
+         if not raw.isdigit():
+             raise RuntimeError(f"sbatch returned unexpected output: {result.stdout!r}")
++        # A shared squeue result taken before this job existed would list it as gone.
++        with _QUERY_LOCK:
++            _QUERIES.pop((self.ssh_host, self.slurm_conf, "squeue"), None)
+         return raw
+ 
+     def cancel(self, job_id: str) -> None:
+@@ -960,17 +978,69 @@ exit $_EXIT
+         except Exception as e:
+             logger.warning("scancel %s failed: %s", job_id, e)
+ 
++    def _shared_query(self, tool: str, job_id: str) -> str:
++        """Output of the one squeue or sacct query shared by all jobs (P4).
++
++        ``squeue`` lists every live job of the user. ``sacct`` lists every job that
++        asked either tool within the last ten minutes, so the monitors' squeue polls
++        put their jobs in the one sacct query; a job missing from the last sacct
++        result triggers a new query. A failed query raises and is not kept, so the
++        next caller retries; the runner treats an exception as "state unknown",
++        never as "job gone".
++        """
++        if not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", str(job_id)):
++            raise ValueError(f"not a Slurm job id: {job_id!r}")
++        scheduler = (self.ssh_host, self.slurm_conf)
++        with _QUERY_LOCK:
++            asked = _ASKED.setdefault(scheduler, {})
++            entry = _QUERIES.setdefault((*scheduler, tool), {"lock": threading.Lock(), "at": float("-inf"),
++                                                              "ids": (), "out": ""})
++        with entry["lock"]:
++            with _QUERY_LOCK:
++                now = time.monotonic()
++                asked[str(job_id)] = now
++                for stale in [j for j, t in asked.items() if now - t >= _ASKED_WINDOW_S]:
++                    del asked[stale]
++                ids = tuple(sorted(asked))
++            if now - entry["at"] < self.query_interval and (tool == "squeue" or str(job_id) in entry["ids"]):
++                return entry["out"]
++            if tool == "squeue":
++                result = self._ssh("TZ=UTC SLURM_TIME_FORMAT=standard squeue --me --noheader -o '%i|%T|%S'",
++                                   check=False, timeout=30)
++                out = result.stdout
++            else:
++                command = (f"TZ=UTC SLURM_TIME_FORMAT=standard SLURM_CONF={shlex.quote(self.slurm_conf)} "
++                           f"sacct --noheader --parsable2 --jobs={','.join(ids)} "
++                           "--format=JobIDRaw,State,ExitCode,Restarts,Start,End")
++                result = self._ssh_plain(command, check=False, timeout=30)
++                out = result.stdout
++                if result.returncode != 0 and "Restarts" in (result.stderr or ""):
++                    # sacct before Slurm 24.05 has no Restarts field. Ask without it and
++                    # leave the restart count empty (the monitor then relies on the
++                    # wrapper's generation marker, and stays cautious after requeue).
++                    result = self._ssh_plain(command.replace("ExitCode,Restarts,", "ExitCode,"),
++                                             check=False, timeout=30)
++                    out = "\n".join("|".join([*f[:3], "", *f[3:]]) if len(f) >= 3 else "|".join(f)
++                                    for f in (ln.split("|") for ln in result.stdout.splitlines()))
++            if result.returncode != 0:
++                raise RuntimeError(f"{tool} failed (rc={result.returncode}): {result.stderr.strip()}")
++            entry.update(at=now, ids=ids, out=out)
++            return out
++
++    def _squeue_row(self, job_id: str) -> list[str] | None:
++        """``[job id, state, start time]`` of one job from the shared squeue, or None."""
++        for line in self._shared_query("squeue", job_id).splitlines():
++            fields = [f.strip() for f in line.split("|")]
++            if fields[0] == str(job_id):
++                return fields
++        return None
++
+     def poll_status(self, job_id: str) -> str:
+-        """Poll squeue. Returns state string or '' when job is gone."""
+-        result = self._ssh(f"squeue --noheader -j {job_id} -o %T", check=False, timeout=30)
+-        # Once a finished job ages out of slurmctld (MinJobAge), squeue
+-        # rejects its id instead of printing nothing.  That is "gone", and the
+-        # monitor still requires sacct evidence before treating it as terminal.
+-        if result.returncode != 0 and "invalid job id" in result.stderr.lower():
+-            return ""
+-        if result.returncode != 0:
+-            raise RuntimeError(f"squeue failed for {job_id} (rc={result.returncode}): {result.stderr.strip()}")
+-        return result.stdout.strip()
++        """State of one job from the shared squeue. Returns '' when the job is not listed."""
++        # A finished job leaves squeue; the monitor still requires sacct evidence
++        # before treating '' as terminal.
++        row = self._squeue_row(job_id)
++        return row[1] if row else ""
+ 
+     @staticmethod
+     def _utc_timestamp(value: str) -> str | None:
+@@ -985,11 +1055,8 @@ exit $_EXIT
+         """Actual allocation start in UTC; pending start estimates are ignored."""
+         if not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", str(job_id)):
+             return None
+-        result = self._ssh(f"TZ=UTC SLURM_TIME_FORMAT=standard squeue --noheader -j {shlex.quote(str(job_id))} -o '%T|%S'", check=False, timeout=30)
+-        if result.returncode != 0:
+-            return None
+-        fields = result.stdout.strip().split("|")
+-        return self._utc_timestamp(fields[1]) if len(fields) == 2 and fields[0].strip() == "RUNNING" else None
++        row = self._squeue_row(job_id)
++        return self._utc_timestamp(row[2]) if row and len(row) == 3 and row[1] == "RUNNING" else None
+ 
+     def accounting_status(self, job_id: str) -> dict | None:
+         """Return root-job accounting state, never an ``extern`` step.
+@@ -1000,24 +1067,10 @@ exit $_EXIT
+         """
+         if not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", str(job_id)):
+             return None
+-        command = (f"TZ=UTC SLURM_TIME_FORMAT=standard SLURM_CONF={shlex.quote(self.slurm_conf)} sacct --noheader --parsable2 "
+-                   f"--jobs={shlex.quote(str(job_id))} --format=JobIDRaw,State,ExitCode,Restarts,Start,End")
+-        result = self._ssh_plain(command, check=False, timeout=30)
+-        restarts_known = True
+-        if result.returncode != 0 and "Restarts" in (result.stderr or ""):
+-            # sacct before Slurm 24.05 has no Restarts field. Ask without it
+-            # and leave the restart count unknown (the monitor then relies on
+-            # the wrapper's generation marker, and stays cautious after requeue).
+-            result = self._ssh_plain(command.replace("ExitCode,Restarts,", "ExitCode,"),
+-                                     check=False, timeout=30)
+-            restarts_known = False
+-        if result.returncode != 0:
+-            return None
++        output = self._shared_query("sacct", job_id)
+         root = batch = None
+-        for line in result.stdout.splitlines():
++        for line in output.splitlines():
+             fields = line.split("|")
+-            if not restarts_known and len(fields) >= 3:
+-                fields.insert(3, "")
+             if len(fields) < 3:
+                 continue
+             raw, state, code = (x.strip() for x in fields[:3])
+diff --git a/the_lab/queue.py b/the_lab/queue.py
+index ce22666..0a1d2f0 100644
+--- a/the_lab/queue.py
++++ b/the_lab/queue.py
+@@ -493,6 +493,11 @@ def _validate_executor_config(cfg: dict[str, Any]) -> None:
+         if value is not None and not (isinstance(value, str) and re.fullmatch(pattern, value)):
+             raise ValueError(f"executor_config.{key} must match {pattern}")
+ 
++    interval = cfg.get("query_interval")
++    if interval is not None and (isinstance(interval, bool) or not isinstance(interval, (int, float))
++                                 or not 1 <= interval <= 3600):
++        raise ValueError("executor_config.query_interval must be a number of seconds in [1, 3600]")
++
+     callback = cfg.get("callback_url")
+     if callback is not None:
+         if not isinstance(callback, str):

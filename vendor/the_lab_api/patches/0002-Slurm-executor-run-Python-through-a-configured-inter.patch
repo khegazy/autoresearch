@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:20:42 -0800
+Subject: [PATCH 2/8] Slurm executor: run Python through a configured
+ interpreter
+
+Every Python call in the Slurm path used bare `python3`: the checkout attestation
+and the snapshot check in the job script, the per-job venv, and the same helpers
+over `bash -lc` at submit and cleanup time. Slurm commands run under `bash -lc`
+with a reduced environment, which on NERSC resolves `python3` to the system
+Python 3.6. worktree_attestation.py needs 3.7 or later, so every job exited with
+code 125 before the trial started.
+
+A new executor_config key `python` (default "python3", unchanged behaviour) names
+the interpreter for all five call sites. It is checked against a strict path
+pattern in _validate_executor_config because it is spliced into shell text.
+
+Audit: docs/notes/research/2026-12-13_the_lab_api_audit.md, Sec. 2 (Python in jobs).
+---
+ the_lab/executors/slurm.py | 16 +++++++++++-----
+ the_lab/queue.py           | 10 ++++++----
+ 2 files changed, 17 insertions(+), 9 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index ee32d0e..f442ed4 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -26,6 +26,11 @@ executor_config keys
+   qos             : QOS name                      (optional)
+   constraint      : Slurm --constraint, e.g. "gpu" (optional)
+   account         : Slurm account                 (optional)
++  python          : interpreter for the job script's own Python calls (checkout
++                    attestation, snapshot check, per-job venv) and for the same
++                    calls over SSH.  Default "python3", which on many clusters
++                    resolves to an old system Python under `bash -lc`; set an
++                    absolute path to Python >= 3.7 there.
+   ntasks          : --ntasks                      (default: 1)
+   cpu_profile     : "paired_24" opt-in, otherwise absent (legacy byte parity)
+   cpus_per_task   : required48 for paired_24
+@@ -144,6 +149,7 @@ class SlurmExecutor:
+         self.partition   = config.get("partition")
+         self.constraint  = config.get("constraint")
+         self.account     = config.get("account")
++        self.python      = config.get("python", "python3")
+         self.ntasks      = int(config.get("ntasks",  1))
+         from .cpu_profile import validate_cpu_profile
+         self.cpu_profile = validate_cpu_profile(config)
+@@ -401,7 +407,7 @@ class SlurmExecutor:
+             "import json,sys; d=json.load(open(sys.argv[1])); "
+             "assert d['qualified'] is True; print(d['expected_commit'])")
+         expected = self._ssh_plain(
+-            f"python3 -c {shlex.quote(script)} {shlex.quote(root + '/source-attestation-submit.json')}"
++            f"{self.python} -c {shlex.quote(script)} {shlex.quote(root + '/source-attestation-submit.json')}"
+         ).stdout.strip()
+         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected):
+             raise RuntimeError("missing cleanup source identity")
+@@ -416,7 +422,7 @@ class SlurmExecutor:
+         expected_helper = hashlib.sha256(source.read_bytes()).hexdigest()
+         self._ssh_plain(
+             f"echo {shlex.quote(expected_helper + '  ' + helper)} | sha256sum -c - >/dev/null && "
+-            f"python3 {shlex.quote(helper)} {shlex.quote(bare)} {shlex.quote(worktree)} "
++            f"{self.python} {shlex.quote(helper)} {shlex.quote(bare)} {shlex.quote(worktree)} "
+             f"{shlex.quote(expected)} {shlex.quote(receipt)}")
+ 
+     @staticmethod
+@@ -533,7 +539,7 @@ class SlurmExecutor:
+ # pattern.  Heavy packages (vllm/torch/triton) come from the base; the
+ # experiment installs its own packages/ here without touching the base.
+ export _PJVENV="{remote_job_dir}/venv"
+-python3 -m venv "$_PJVENV"
++{self.python} -m venv "$_PJVENV"
+ # Add base venv's site-packages to child venv via .pth so heavy packages
+ # (vllm, torch, triton) are importable from the per-job Python.
+ _BASE_SP=$("{self.base_venv_path}/bin/python" -c "import site; print(site.getsitepackages()[0])")
+@@ -613,7 +619,7 @@ _cleanup_model() {{
+     exit 127
+ fi
+ ''' if requires_preamble else ""
+-        snapshot_preflight = f'''if [ ! -r "{remote_job_dir}/experiment.json" ] || ! python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if isinstance(d, dict) and (d.get("meta") is None or isinstance(d.get("meta"), dict)) else 1)' "{remote_job_dir}/experiment.json"; then
++        snapshot_preflight = f'''if [ ! -r "{remote_job_dir}/experiment.json" ] || ! {self.python} -c 'import json,sys; d=json.load(open(sys.argv[1])); raise SystemExit(0 if isinstance(d, dict) and (d.get("meta") is None or isinstance(d.get("meta"), dict)) else 1)' "{remote_job_dir}/experiment.json"; then
+     echo "the-lab: required experiment.json is unavailable or malformed" >&2
+     exit 126
+ fi
+@@ -895,7 +901,7 @@ exit $_EXIT
+             # native requeue. Failure stops before model/venv/preamble startup.
+             source_guard = (
+                 f"echo {shlex.quote(helper_sha + '  ' + helper_path)} | sha256sum -c - >/dev/null || exit 125\n"
+-                f"python3 {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
++                f"{self.python} {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
+                 f"{shlex.quote(worktree_dir)} {shlex.quote(git_commit)} "
+                 f"{shlex.quote(remote_job_dir)}/source-attestation-prestartup-${{SLURM_RESTART_COUNT:-0}}.json || exit 125")
+             # Also copy script to job dir root for the wrapper to reference
+diff --git a/the_lab/queue.py b/the_lab/queue.py
+index c7e2336..ce22666 100644
+--- a/the_lab/queue.py
++++ b/the_lab/queue.py
+@@ -481,12 +481,14 @@ def _validate_executor_config(cfg: dict[str, Any]) -> None:
+                 f"{''.join(sorted(bad))!r} — paths must not contain shell metacharacters"
+             )
+ 
+-    # These values become `#SBATCH --key=value` lines in the job script, so a line
+-    # break would add a directive. Slurm names and constraint expressions never
+-    # need one. The constraint pattern allows Slurm's feature operators (& | [ ] * ( )).
++    # These values become `#SBATCH --key=value` lines (or, for `python`, a command
++    # word) in the job script, so a line break or a shell metacharacter would add a
++    # directive or a command. Slurm names and constraint expressions never need one.
++    # The constraint pattern allows Slurm's feature operators (& | [ ] * ( )).
+     name = r"[A-Za-z0-9_.-]+"
+     for key, pattern in (("partition", name), ("account", name), ("qos", name),
+-                         ("constraint", r"[A-Za-z0-9_.&|\[\]*()-]+")):
++                         ("constraint", r"[A-Za-z0-9_.&|\[\]*()-]+"),
++                         ("python", r"[A-Za-z0-9_./+-]+")):
+         value = cfg.get(key)
+         if value is not None and not (isinstance(value, str) and re.fullmatch(pattern, value)):
+             raise ValueError(f"executor_config.{key} must match {pattern}")

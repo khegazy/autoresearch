@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:51:56 -0800
+Subject: [PATCH 7/8] Slurm executor: slurm_conf is optional, with no Lambda
+ path as default
+
+The executor exported SLURM_CONF=/data/slurm/etc/slurm.conf (a path on Lambda's
+cluster) in front of every Slurm command unless the resource set slurm_conf. On any
+other cluster sbatch then failed with "cannot stat file ... ClusterName needs to be
+specified" after retrying for 60 s, so every submission failed. Found by the
+end-to-end check on Perlmutter (tests/the_lab_api/test_slurm_site.py).
+
+slurm_conf now defaults to unset and SLURM_CONF is exported only when it is set, for
+the sbatch/squeue/scontrol/scancel commands and for the shared sacct query.
+---
+ the_lab/executors/slurm.py | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 5f516b0..cd2539e 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -42,7 +42,7 @@ executor_config keys
+   time            : --time=<value>                (optional)
+   git_repo_path   : path of bare repo on remote  (default: "~/.thelab/repo.git")
+   remote_base     : parent dir for job dirs       (default: "$HOME/.thelab/jobs")
+-  slurm_conf      : path to slurm.conf on remote  (default: /data/slurm/etc/slurm.conf)
++  slurm_conf      : path to slurm.conf on remote  (optional; SLURM_CONF is not set when unset)
+   base_venv_path  : shared venv with heavy packages (vllm, torch, triton) that
+                     should NOT change between experiments.  When set, the wrapper
+                     creates a lightweight per-job venv with --system-site-packages
+@@ -123,7 +123,7 @@ _LOCAL_SLURM_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL",
+ # keys (another tool or host) are never blocked by it.
+ _QUERY_LOCK = threading.Lock()
+ _QUERIES: dict[tuple[str, str, str], dict] = {}
+-_ASKED: dict[tuple[str, str], dict[str, float]] = {}  # (ssh_host, slurm_conf) -> job id -> last time it asked
++_ASKED: dict[tuple[str, str | None], dict[str, float]] = {}  # (ssh_host, slurm_conf) -> job id -> last time it asked
+ _ASKED_WINDOW_S = 600  # a job stays in the shared sacct list this long after it last asked
+ 
+ 
+@@ -150,8 +150,6 @@ def _serialized_git_lifecycle(fn):
+ 
+ 
+ class SlurmExecutor:
+-    DEFAULT_SLURM_CONF = "/data/slurm/etc/slurm.conf"
+-
+     def __init__(self, ssh_host: str, config: dict, instance_id: str | None = None):
+         # Re-validate at construction, not just at the API boundary. Values that
+         # reach here from a hand-edited .the_lab/queue.json, or a resource
+@@ -179,7 +177,7 @@ class SlurmExecutor:
+         self.gpus        = int(config.get("gpus",    1))
+         self.mem         = config.get("mem")
+         self.time_limit  = config.get("time")
+-        self.slurm_conf  = config.get("slurm_conf", self.DEFAULT_SLURM_CONF)
++        self.slurm_conf  = config.get("slurm_conf")
+         self.qos         = config.get("qos")
+         # Two-tier venv: base holds heavy read-only packages (vllm/torch/triton);
+         # each job gets a lightweight per-job venv that inherits from the base
+@@ -266,7 +264,7 @@ class SlurmExecutor:
+         # execute <anything> there. Validated at ingress too
+         # (queue._validate_executor_config) — quoted here so a resource written
+         # by an older version, or loaded straight off disk, is still safe.
+-        full_cmd = f"SLURM_CONF={shlex.quote(self.slurm_conf)} {cmd}"
++        full_cmd = f"SLURM_CONF={shlex.quote(self.slurm_conf)} {cmd}" if self.slurm_conf else cmd
+         argv = ["bash", "-lc", full_cmd] if self._is_local else ["ssh", self.ssh_host, full_cmd]
+         try:
+             result = subprocess.run(
+@@ -1004,7 +1002,8 @@ exit $_EXIT
+                                    check=False, timeout=30)
+                 out = result.stdout
+             else:
+-                command = (f"TZ=UTC SLURM_TIME_FORMAT=standard SLURM_CONF={shlex.quote(self.slurm_conf)} "
++                conf = f"SLURM_CONF={shlex.quote(self.slurm_conf)} " if self.slurm_conf else ""
++                command = (f"TZ=UTC SLURM_TIME_FORMAT=standard {conf}"
+                            f"sacct --noheader --parsable2 --jobs={','.join(ids)} "
+                            "--format=JobIDRaw,State,ExitCode,Restarts,Start,End")
+                 result = self._ssh_plain(command, check=False, timeout=30)
