@@ -1,0 +1,711 @@
+"""Events and pings (interface spec Section 8): the journal's events, who is told, and how.
+
+Every event is one line of ``state/events.jsonl`` (:func:`emit`). The :class:`Pinger` reads
+that journal and delivers the events that ping, so the journal is the queue: nothing is
+kept in a second place that a crash could lose. Delivery follows Section 8:
+
+1. **Route.** Each event has a default audience (``professor`` or ``owner``), an urgency and
+   a class (:data:`EVENTS`); ``pings.routes`` overrides audience or urgency. Class
+   ``hidden`` is decided by one rule (:func:`event_class`) and always goes to the owner.
+   In a stand-in lab the professor audience is the stand-in's inbox, and the owner receives
+   only the classes ``usage``, ``allocation``, ``security`` and ``hidden``.
+2. **Group** (owner events only), keyed (event, agent, rule) and the audience it goes to: the first goes at once, later
+   ones are held and sent as one event with a count, at most one per 10 minutes (one per
+   hour for ``lab.paused``, which Section 8 limits to once an hour per cause).
+3. **Batch** per audience and channel: at most one Slack message and one email per
+   ``pings.batch_minutes``; the first goes at once, later ones together at the window's end.
+4. **Deliver** with retry after 1, 2, 4, ... minutes up to 60; after 3 failures in a row
+   ``pings.channel_failed`` goes to the audience's other channels. Events wait meanwhile.
+5. **Resume.** ``state/pings_sent.json`` holds, per audience and channel, a cursor: every
+   event up to it is delivered. It stops below the oldest event still waiting, so a crash
+   can repeat a delivery but never lose one (at least once, Section 8 "Delivery" 1). At a
+   cold start, undelivered events older than 24 hours are sent as one summary per channel.
+
+The text of a ping is the event's ``summary`` and lab-built links, and every agent string
+passes ``autoresearch.show.show`` (Section 7). Whether a summary holds a hidden case or a
+per-case number is the emitter's concern (R-VIEW, Section 3.4); this module only keeps
+class ``hidden`` events away from every agent-facing channel.
+
+Nothing here starts a thread or an event loop: ``serve`` calls :meth:`Pinger.step` every few
+seconds, from a thread when it must not block (sending can wait for ``sendmail`` or HTTP).
+"""
+
+import json
+import logging
+import re
+import subprocess
+import time
+from collections import Counter, deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal, NamedTuple
+
+import httpx
+from pydantic import Field, StringConstraints, model_validator
+
+from autoresearch.durable import JsonlLog
+from autoresearch.records import Strict, Time
+from autoresearch.show import email_message, show, slack_payload
+from autoresearch.trial import utc_now, write_durable
+
+logger = logging.getLogger(__name__)
+
+# Event table of Section 8: name -> (default audience, urgent, class).
+# Class "hidden" events always go to the owner. ``pings.channel_failed`` has no entry of its
+# own audience: it goes to the audience in its data, on that audience's other channels.
+EVENTS: dict[str, tuple[str, bool, str]] = {
+    "approval.needed": ("professor", True, "research"),
+    "question.for_professor": ("professor", True, "research"),
+    "meeting.professor_requested": ("professor", True, "research"),
+    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close"
+    "alert.raised": ("professor", True, "research"),
+    "alert.cleared": ("professor", False, "research"),
+    "lab.paused": ("owner", True, "usage"),
+    "agent.paused": ("owner", True, "security"),
+    "agent.policy_refusals": ("owner", False, "security"),
+    "security.refused": ("owner", True, "security"),
+    "security.console_login": ("owner", True, "security"),
+    "lab_manager.takeover": ("owner", True, "security"),
+    "lab_manager.restarted": ("owner", True, "operations"),
+    "scorer.failed": ("owner", True, "operations"),
+    "lab.io_stalled": ("owner", True, "operations"),
+    "claude_token.expiring": ("owner", True, "usage"),
+    "usage.reading_missing": ("owner", True, "usage"),
+    "usage.reading_disputed": ("owner", True, "usage"),
+    "budget.site_ceiling": ("owner", True, "allocation"),
+    "budget.lab_checks": ("owner", True, "hidden"),
+    "evaluation.cases_exhausted": ("owner", True, "hidden"),
+    "planted.failed": ("owner", True, "hidden"),
+    "pings.channel_failed": ("owner", True, "operations"),
+    "key_finding.posted": ("professor", False, "research"),
+    "key_finding.finalized": ("professor", False, "research"),
+    "method.disagreement": ("professor", False, "research"),
+    "budget.80_percent": ("professor", False, "research"),
+    "agent.no_progress": ("professor", False, "research"),
+    "digest.ready": ("professor", False, "research"),
+    "agent.permission_prompt_restart": ("professor", False, "research"),
+    "agent.stop_gate_exhausted": ("professor", False, "research"),
+    "pr.opened": ("professor", False, "research"),
+    "pr.conflict": ("professor", False, "research"),
+}  # fmt: skip
+OWNER_CLASSES = {
+    "usage",
+    "allocation",
+    "security",
+    "hidden",
+}  # what the owner gets in a stand-in lab
+# Section 6: refusals a confused agent cannot cause. `fetch_attack` is this module's name for
+# the gate-3 refusals of a `.the_lab` tree entry or of the bundle under R-READ; the other
+# `fetch_refused` refusals are policy (spec gap: both have one rule name in Section 6).
+ATTACK_RULES = frozenset({"auth", "framing", "fetch_attack"})
+GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
+GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
+BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
+_HIDDEN_ID = re.compile(r"\b[HL]-\d{6,}\b")  # a hidden run's id (Section 0)
+
+Channel = Literal["slack", "email", "inbox"]
+
+
+class Event(Strict):
+    """One line of ``state/events.jsonl`` (spec Sec. 3.4, "Event")."""
+
+    seq: int | None = None
+    at: Time
+    event: Annotated[
+        str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
+    ]
+    severity: Literal["info", "warn", "urgent"]
+    subject: Annotated[str, StringConstraints(max_length=80)]
+    summary: Annotated[str, StringConstraints(max_length=200)]
+    links: list[
+        Annotated[
+            str, StringConstraints(pattern=r"^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*$")
+        ]
+    ] = Field(default_factory=list)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class Channels(Strict):
+    """The channels of one audience for normal and urgent events."""
+
+    normal: list[Channel]
+    urgent: list[Channel]
+
+
+class RouteOverride(Strict):
+    """An entry of ``pings.routes``: a new audience, urgency, or both."""
+
+    audience: Literal["professor", "owner"] | None = None
+    urgent: bool | None = None
+
+
+class PingConfig(Strict):
+    """The ``pings`` section of ``lab.yaml`` (spec Sec. 2.3).
+
+    ``slack_code_spans`` is proposed here: it sends Slack text in code spans, the fallback
+    of Section 7 if the webhook turns out to parse text anyway.
+    """
+
+    slack: bool
+    audiences: dict[Literal["professor", "owner"], Channels]
+    routes: dict[str, RouteOverride] = Field(default_factory=dict)
+    batch_minutes: int = Field(15, ge=1)
+    policy_refusals_per_hour: int = Field(20, ge=1)
+    attack_refusals_pause: int = Field(5, ge=1)
+    slack_code_spans: bool = False
+
+    @model_validator(mode="after")
+    def _routes_name_known_events(self) -> "PingConfig":
+        if unknown := set(self.routes) - EVENTS.keys():
+            raise ValueError(f"pings.routes names unknown events {sorted(unknown)}")
+        if set(self.audiences) != {"professor", "owner"}:
+            raise ValueError("pings.audiences needs both professor and owner")
+        return self
+
+
+class Routing(NamedTuple):
+    """Where one event goes: ``owner_event`` is whether it is grouped (before any stand-in remap)."""
+
+    audience: str
+    urgent: bool
+    channels: list[str]
+    owner_event: bool
+
+
+@dataclass
+class Item:
+    """One thing to tell: one event, or the events of one group folded into a count."""
+
+    name: str
+    subject: str
+    summary: str
+    links: list[str]
+    at: str
+    count: int = 1
+    seqs: list[int] = field(default_factory=list)
+
+
+def emit(
+    log: JsonlLog,
+    event: str,
+    subject: str,
+    summary: str,
+    *,
+    severity: str | None = None,
+    links: tuple[str, ...] = (),
+    data: dict[str, Any] | None = None,
+    at: str | None = None,
+) -> int:
+    """Validate an event and append it to the journal; return its ``seq``.
+
+    Parameters
+    ----------
+    log : JsonlLog
+        ``state/events.jsonl``.
+    event : str
+        The event name, for example ``scorer.failed``.
+    subject : str
+        The id the event is about.
+    summary : str
+        One line; cut to 200 characters (with ``...``).
+    severity : str, optional
+        ``info``, ``warn`` or ``urgent``; default ``urgent`` for an urgent event of the
+        table, else ``info``.
+    links : tuple of str
+        Notebook paths.
+    data : dict, optional
+        Event data: ``agent`` and ``rule`` (or ``cause``) key the grouping, ``audience`` and
+        ``channel`` belong to ``pings.channel_failed``, ``stage`` to a report, and
+        ``hidden: true`` marks an event about a candidate's hidden evaluation.
+    at : str, optional
+        Time; default now.
+    """
+    summary = summary if len(summary) <= 200 else summary[:197] + "..."
+    default = "urgent" if EVENTS.get(event, ("", False, ""))[1] else "info"
+    entry = Event(
+        at=at or utc_now(),
+        event=event,
+        severity=severity or default,
+        subject=subject,
+        summary=summary,
+        links=list(links),
+        data=data or {},
+    )
+    return log.append(entry.model_dump(exclude={"seq"}))
+
+
+def event_class(event: Event) -> str | None:
+    """Return an event's class; ``hidden`` by the one rule of Section 8 (review R3-18).
+
+    An event is ``hidden`` whatever its name and the table's class if the table says so, or
+    if an ``H-`` or ``L-`` run id appears anywhere in it (its subject, summary, links or
+    data: failing closed, so a hidden run named only in the data is still caught), or if its
+    data says ``hidden: true`` (the emitter's mark for a candidate's hidden evaluation, for
+    ``budget.lab_checks`` and for hidden cases). The digest never includes a hidden event.
+
+    Returns
+    -------
+    str or None
+        The class, or None for an event that is not in the table (a journal-only event).
+    """
+    searched = json.dumps([event.subject, event.summary, event.links, event.data])
+    if (
+        EVENTS.get(event.event, ("", False, None))[2] == "hidden"
+        or event.data.get("hidden") is True
+        or _HIDDEN_ID.search(searched)
+    ):
+        return "hidden"
+    return EVENTS.get(event.event, ("", False, None))[2]
+
+
+class RefusalMonitor:
+    """Turn the proxy's refusal reports into events (spec Sec. 6, "Which refusals are security events").
+
+    An instance is the proxy's ``on_refusal(agent, rule, detail, count)`` callback. Each
+    attack-class refusal is a ``security.refused`` event; ``pings.attack_refusals_pause`` of
+    them from one agent within an hour pause that agent (``agent.paused``, cause
+    ``security``). Policy refusals are counted per agent; past
+    ``pings.policy_refusals_per_hour`` in an hour, ``agent.policy_refusals`` is raised. A
+    window is emptied when it fires, so an agent the owner resumes needs a fresh set of
+    refusals to be paused again.
+
+    Parameters
+    ----------
+    config : PingConfig
+        Thresholds.
+    events : JsonlLog
+        The journal.
+    pause : callable
+        Called with the agent id to pause it (``serve``'s pause).
+    clock : callable
+        Seconds since the epoch; a fake in tests.
+    """
+
+    def __init__(
+        self,
+        config: PingConfig,
+        events: JsonlLog,
+        pause: Callable[[str], None],
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._config, self._events, self._pause, self._clock = (
+            config,
+            events,
+            pause,
+            clock,
+        )
+        self._windows: dict[tuple[str, bool], deque[float]] = {}
+
+    def __call__(self, agent: str, rule: str, detail: str, count: int = 1) -> None:
+        """Record ``count`` refusals of ``rule`` by ``agent``; raise events as needed."""
+        now, attack = self._clock(), rule in ATTACK_RULES
+        stamp = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        window = self._windows.setdefault((agent, attack), deque())
+        window.extend([now] * count)
+        while window and window[0] <= now - 3600:
+            window.popleft()
+        data = {"agent": agent, "rule": rule}
+        if attack:
+            emit(
+                self._events,
+                "security.refused",
+                agent,
+                f"{agent} refused ({rule}){f' x{count}' if count > 1 else ''}: {detail}",
+                data=data,
+                at=stamp,
+            )
+        limit = (
+            self._config.attack_refusals_pause
+            if attack
+            else self._config.policy_refusals_per_hour + 1
+        )
+        if len(window) >= limit:
+            window.clear()
+            if attack:
+                self._pause(agent)
+                emit(
+                    self._events,
+                    "agent.paused",
+                    agent,
+                    f"{agent} paused after {limit} attack refusals in an hour",
+                    data={"agent": agent, "cause": "security"},
+                    at=stamp,
+                )
+            else:
+                emit(
+                    self._events,
+                    "agent.policy_refusals",
+                    agent,
+                    f"{agent} had more than {limit - 1} policy refusals in an hour",
+                    data=data,
+                    at=stamp,
+                )
+
+
+class Pinger:
+    """Deliver the journal's events to the professor and the owner (module docstring).
+
+    Parameters
+    ----------
+    config : PingConfig
+        The ``pings`` section.
+    lab : str
+        The lab's name, used in subjects (``[<lab>] <event>``): ``[A-Za-z0-9 ._-]``, 1 to 60.
+    events : JsonlLog
+        ``state/events.jsonl``; ``state/pings_sent.json`` is kept beside it. The pinger also
+        appends ``pings.channel_failed`` to it.
+    standin : bool
+        A stand-in lab: the professor audience must be ``[inbox]`` for both urgencies.
+    slack_webhook : str, optional
+        The webhook URL (``secrets/slack_webhook``); needed if any audience lists ``slack``.
+    sendmail, mail_owner : str, optional
+        The site file's ``mail.sendmail`` (absolute path) and ``mail.owner``; needed for
+        ``email``. Mail is sent from and to ``mail_owner`` only.
+    inbox : pathlib.Path, optional
+        ``<paths.scratch>/standin/inbox``; needed for ``inbox``.
+    console_url : str
+        The link in backlog summaries and emails (Section 7: the ``ssh -L`` forward).
+    clock : callable
+        Seconds since the epoch; a fake in tests.
+
+    Raises
+    ------
+    ValueError
+        If a listed channel is not set up, the lab name is malformed, or a stand-in lab's
+        professor audience is not ``[inbox]``.
+    """
+
+    def __init__(
+        self,
+        config: PingConfig,
+        lab: str,
+        events: JsonlLog,
+        *,
+        standin: bool = False,
+        slack_webhook: str | None = None,
+        sendmail: str | None = None,
+        mail_owner: str | None = None,
+        inbox: Path | None = None,
+        console_url: str = "http://localhost:8765/",
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}", lab):
+            raise ValueError(f"malformed lab name {lab!r}")
+        used = {c for a in config.audiences.values() for c in a.normal + a.urgent}
+        for channel, ready in (
+            ("slack", config.slack and slack_webhook),
+            ("email", sendmail and mail_owner),
+            ("inbox", inbox),
+        ):
+            if channel in used and not ready:
+                raise ValueError(
+                    f"channel {channel} is listed in pings.audiences but not set up"
+                )
+        if sendmail and not Path(sendmail).is_absolute():
+            raise ValueError("mail.sendmail must be an absolute path")
+        if mail_owner:
+            email_message(
+                mail_owner, mail_owner, "check", ""
+            )  # refuses a malformed address now
+        if slack_webhook and not re.match(
+            r"https://|http://(?:127\.0\.0\.1|localhost)[:/]", slack_webhook
+        ):
+            raise ValueError(
+                "the Slack webhook must be an https URL (or loopback http in tests)"
+            )
+        professor = config.audiences["professor"]
+        if standin and (professor.normal != ["inbox"] or professor.urgent != ["inbox"]):
+            raise ValueError(
+                "in a stand-in lab the professor audience must be [inbox] for both"
+            )
+        self._config, self._lab, self._events, self._standin = (
+            config,
+            lab,
+            events,
+            standin,
+        )
+        self._webhook, self._sendmail, self._owner, self._inbox = (
+            slack_webhook,
+            sendmail,
+            mail_owner,
+            inbox,
+        )
+        self._url, self._clock = console_url, clock
+        self._sent_path = events.path.with_name("pings_sent.json")
+        self._cursor: dict[str, int] = (
+            json.loads(self._sent_path.read_text()) if self._sent_path.exists() else {}
+        )
+        self._offset = 0  # bytes of the journal already read
+        self._last_seq = 0
+        self._cold = True  # the first read is the cold start
+        self._outstanding: dict[
+            str, set[int]
+        ] = {}  # audience/channel -> seqs not yet delivered
+        self._held: dict[
+            tuple[str, str, str, str], tuple[Item, Routing]
+        ] = {}  # grouped, waiting
+        self._group_sent: dict[tuple[str, str, str, str], float] = {}
+        self._queues: dict[str, list[Item]] = {}
+        self._last_sent: dict[str, float] = {}
+        self._failures: dict[str, int] = {}
+        self._retry_at: dict[str, float] = {}
+        self._backlog: dict[
+            str, tuple[Counter[str], list[int]]
+        ] = {}  # per key: counts, seqs
+
+    @property
+    def failing(self) -> list[str]:
+        """The audience/channel pairs whose last send failed (for the console's status line)."""
+        return sorted(k for k, n in self._failures.items() if n)
+
+    def route(self, event: Event) -> Routing | None:
+        """Decide where an event goes (module docstring, step 1); None if it does not ping."""
+        entry = EVENTS.get(event.event)
+        if entry is None:
+            return None
+        audience, urgent, _ = entry
+        override = self._config.routes.get(event.event)
+        audience = (override and override.audience) or audience
+        urgent = (
+            urgent if override is None or override.urgent is None else override.urgent
+        )
+        urgent = urgent or (
+            event.event == "report.accepted_by_postdoc"
+            and event.data.get("stage") == "close"
+        )
+        klass = event_class(event)
+        if klass == "hidden":
+            audience = "owner"
+        owner_event = audience == "owner"
+        if self._standin and owner_event and klass not in OWNER_CLASSES:
+            audience = (
+                "professor"  # the stand-in's inbox gets the owner's operations events
+            )
+        channels = getattr(
+            self._config.audiences[audience], "urgent" if urgent else "normal"
+        )
+        if event.event == "pings.channel_failed":
+            audience = event.data["audience"]
+            every = self._config.audiences[audience]
+            channels = [
+                c
+                for c in dict.fromkeys(every.normal + every.urgent)
+                if c != event.data["channel"]
+            ]
+        return Routing(audience, urgent, list(channels), owner_event)
+
+    def step(self) -> int:
+        """Read new events, release grouped ones, and deliver what is due; return sends made.
+
+        Call it every few seconds. Never raises for a failed delivery: that is retried.
+        """
+        now = self._clock()
+        with self._events.path.open("rb") as journal:
+            journal.seek(self._offset)
+            data = journal.read()
+        complete = data[
+            : data.rfind(b"\n") + 1
+        ]  # a last line without a newline is unfinished
+        self._offset += len(complete)
+        for line in complete.splitlines():
+            try:
+                event = Event.model_validate_json(line)
+            except ValueError:
+                logger.exception(
+                    "%s: skipped a line that is not an event", self._events.path
+                )
+                continue
+            self._last_seq = max(self._last_seq, event.seq or 0)
+            routing = self.route(event)
+            if routing is None:
+                continue
+            item = Item(
+                event.event,
+                event.subject,
+                event.summary,
+                event.links,
+                event.at,
+                1,
+                [event.seq],
+            )
+            keys = [
+                f"{routing.audience}/{c}"
+                for c in routing.channels
+                if (event.seq or 0) > self._cursor.get(f"{routing.audience}/{c}", 0)
+            ]
+            if not keys:
+                continue  # already delivered before the last stop
+            for key in keys:
+                self._outstanding.setdefault(key, set()).add(event.seq)
+            old = now - datetime.fromisoformat(event.at).timestamp() > BACKLOG_SECONDS
+            if self._cold and old:
+                for key in keys:
+                    counts, seqs = self._backlog.setdefault(key, (Counter(), []))
+                    counts[event.event] += 1
+                    seqs.append(event.seq)
+            elif routing.owner_event:
+                group = (
+                    event.event,
+                    event.data.get("agent", ""),
+                    event.data.get("rule") or event.data.get("cause") or "",
+                    routing.audience,  # a hidden event never shares a group with an agent-visible one
+                )
+                held, _ = self._held.get(group, (None, None))
+                if held:
+                    held.count, held.summary = held.count + 1, item.summary
+                    held.seqs.append(event.seq)
+                else:
+                    self._held[group] = (
+                        item,
+                        Routing(
+                            routing.audience,
+                            routing.urgent,
+                            [k.split("/")[1] for k in keys],
+                            True,
+                        ),
+                    )
+                self._release(group, now)  # the first of a key goes at once
+            else:
+                for key in keys:
+                    self._queues.setdefault(key, []).append(item)
+        if self._cold:
+            for key, (counts, seqs) in self._backlog.items():
+                text = ", ".join(f"{n} x {name}" for name, n in sorted(counts.items()))
+                summary = f"{sum(counts.values())} undelivered events older than 24 hours ({text}); see {self._url}"
+                self._queues.setdefault(key, []).append(
+                    Item("pings.backlog", "", summary, [], utc_now(), 1, seqs)
+                )
+            self._cold = False
+        for group in list(self._held):
+            self._release(group, now)
+        sent = sum(self._flush(key, now) for key in list(self._queues))
+        cursors = {
+            key: (min(seqs) - 1 if seqs else self._last_seq)
+            for key, seqs in self._outstanding.items()
+        }
+        cursors = {**{k: self._last_seq for k in self._cursor}, **cursors}
+        if cursors != self._cursor:
+            self._cursor = cursors
+            write_durable(self._sent_path, json.dumps(cursors, sort_keys=True) + "\n")
+        return sent
+
+    def _release(self, group: tuple[str, str, str, str], now: float) -> None:
+        """Queue a held group as one item if its interval since the last one has passed."""
+        wait = GROUP_SECONDS_BY_EVENT.get(group[0], GROUP_SECONDS)
+        if now - self._group_sent.get(group, -wait) >= wait:
+            item, routing = self._held.pop(group)
+            self._group_sent[group] = now
+            for channel in routing.channels:
+                self._queues.setdefault(f"{routing.audience}/{channel}", []).append(
+                    item
+                )
+
+    def _flush(self, key: str, now: float) -> int:
+        """Send a queue if its batch window and any retry wait are over; return 1 if it sent."""
+        queue = self._queues[key]
+        audience, channel = key.split("/")
+        window = 0 if channel == "inbox" else self._config.batch_minutes * 60
+        if (
+            not queue
+            or now < self._retry_at.get(key, 0)
+            or now - self._last_sent.get(key, -window) < window
+        ):
+            return 0
+        count = sum(item.count for item in queue)
+        medium = "slack_code" if self._config.slack_code_spans else "slack"
+        try:
+            if channel == "inbox":
+                self._inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
+                for item in queue:
+                    record = {
+                        "seq": item.seqs[0],
+                        "at": item.at,
+                        "event": item.name,
+                        "count": item.count,
+                        "links": item.links,
+                        "subject": show(item.subject, "text"),
+                        "summary": show(item.summary, "text"),
+                    }
+                    write_durable(
+                        self._inbox / f"{item.seqs[0]:010d}-{item.name}.json",
+                        json.dumps(record) + "\n",
+                    )
+            else:
+                lines = [
+                    self._line(item, "text" if channel == "email" else medium)
+                    for item in queue
+                ]
+                header = (
+                    f"[{self._lab}] {queue[0].name}"
+                    if len(queue) == 1
+                    else f"[{self._lab}] {count} events"
+                )
+                if channel == "slack":
+                    text = (
+                        f"[{self._lab}] {lines[0]}"
+                        if len(queue) == 1
+                        else "\n".join([header, *lines])
+                    )
+                    reply = httpx.post(
+                        self._webhook, json=slack_payload(text), timeout=10
+                    )
+                    # Slack, "Sending messages using incoming webhooks": success is HTTP 200 with the text "ok".
+                    if reply.status_code != 200 or reply.text.strip() != "ok":
+                        raise RuntimeError(f"Slack answered {reply.status_code}")
+                else:
+                    message = email_message(
+                        self._owner,
+                        self._owner,
+                        header,
+                        "\n".join([*lines, f"Console: {self._url}"]),
+                    )
+                    # Section 7: `sendmail -i -- <addr>`, the message on stdin, never `-t`.
+                    subprocess.run(  # noqa: S603
+                        [self._sendmail, "-i", "--", self._owner],
+                        input=message.as_bytes(),
+                        check=True,
+                        capture_output=True,
+                        timeout=30,
+                    )
+        except (
+            OSError,
+            RuntimeError,
+            httpx.HTTPError,
+            subprocess.SubprocessError,
+        ) as error:
+            fails = self._failures[key] = self._failures.get(key, 0) + 1
+            self._retry_at[key] = (
+                now + min(2 ** (fails - 1), 60) * 60
+            )  # 1, 2, 4, ... 60 minutes
+            logger.error(
+                "ping delivery on %s failed (%d in a row): %s", key, fails, error
+            )
+            if fails == 3:
+                emit(
+                    self._events,
+                    "pings.channel_failed",
+                    key,
+                    f"{channel} delivery failed 3 times in a row",
+                    data={"audience": audience, "channel": channel},
+                )
+            return 0
+        self._failures[key] = 0
+        self._last_sent[key] = now
+        self._queues[key] = []
+        for item in queue:
+            self._outstanding[key] -= set(item.seqs)
+        return 1
+
+    @staticmethod
+    def _line(item: Item, medium: str) -> str:
+        """One line of a message: name, count, the summary and subject (agent text, shown), links.
+
+        Line breaks in agent text become spaces, so a summary cannot start a line that looks
+        like the lab's own.
+        """
+        text = f"{item.name}{f' (x{item.count})' if item.count > 1 else ''}: {show(item.summary, medium)}"
+        if item.subject:
+            text += f" [{show(item.subject, medium)}]"
+        return " ".join((text + "".join(f" {link}" for link in item.links)).split())
