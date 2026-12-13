@@ -1,0 +1,95 @@
+---
+title: "Running on Perlmutter"
+subtitle: "Environment, storage and container walls on NERSC login nodes"
+---
+
+This page is the working guide for setting up and running the lab on NERSC Perlmutter. Every
+statement marked *measured* was observed on a Perlmutter login node and is re-checked by
+the site tests in `tests/site/` (run them with `uv run pytest -m site tests/site` after
+`source scripts/dev_env.sh`). Rerun them on a new login node, after a podman-hpc update,
+and before relying on a new container flag. Measurements here date from 13 December 2026
+(podman 5.8.2, podman-hpc 1.2.2, pasta 2026_01_20).
+
+## 1. Development environment
+
+1. **Keep large files off home.** Home has a small quota. Everything regenerable lives
+   under `$SCRATCH/projects/autoresearch` (`$SCRATCH` is set by NERSC):
+   `source scripts/dev_env.sh` points uv's Python installs, the virtual environment, uv's
+   and pre-commit's caches, and `$XDG_CACHE_HOME` (used by Quarto) there.
+   - Scratch is purged after a period without access, so nothing irreplaceable may live
+     there: the environment is rebuilt with `uv sync`.
+2. **Python.** The system `python3` is 3.6. The lab uses Python 3.12, installed by uv
+   (`uv sync`). Do not rely on `module load python` inside jobs either: Slurm commands that
+   run through `bash -lc` get a login shell, which resets `PATH` to `/usr/bin` first.
+3. **Docs.** `bash scripts/install_quarto.sh` installs Quarto into scratch;
+   `quarto render docs` builds the site.
+4. **NERSC's command guard.** A site-wide Claude Code hook refuses wide file searches
+   (`find`, `grep`, `ls`, `du` and others over broad roots, or over paths held in shell
+   variables). Agents and scripts must use literal, bounded paths.
+
+## 2. podman-hpc: where images live
+
+podman-hpc is NERSC's rootless container tool: it needs no administrator rights, and
+`root` inside a container is your own user outside it. The site test found it is the only
+container tool on Perlmutter that hides the shared filesystems; Shifter does not.
+
+- *Measured:* images are pulled into node-local storage (`/images/<uid>_hpc/storage`), so
+  an image pulled on one login node is absent on another. podman-hpc then copies a
+  read-only "squashed" image to a shared folder, which every node can use.
+- *Measured:* that shared folder defaults to `$SCRATCH/storage`, and podman-hpc creates it
+  even when `--squash-dir` names another folder. **Set `SCRATCH` in the environment of
+  every podman-hpc call** to the lab's own folder, e.g.
+  `env SCRATCH=$AUTORESEARCH_SCRATCH/podman podman-hpc pull <image>`, so nothing is written
+  elsewhere.
+
+## 3. The agent container
+
+Each agent runs in its own container. These are the settings and what each one closes.
+
+```bash
+env -i HOME=/tmp PATH=/usr/bin:/bin SCRATCH="$AUTORESEARCH_SCRATCH/podman" \
+  podman-hpc run --rm \
+    --network pasta:--map-guest-addr,none \
+    -v <agent clone>:/work \
+    -v <folder holding only the proxy socket>:/sock \
+    <image> <command>
+```
+
+| Setting | Why (all *measured*) |
+| --- | --- |
+| `env -i` with an explicit, short environment | podman-hpc turns on mount modules from **environment variables** as well as flags: `MOUNT_HOME`, `MOUNT_SCRATCH`, `MOUNT_CFS`, `ENABLE_GPU`. With `MOUNT_HOME=1` in the caller's environment, your home appears inside the container. A clean environment also keeps tokens and secrets of the lab manager out. |
+| `--network pasta:--map-guest-addr,none` | With podman's default network, the address `169.254.1.2` (`host.containers.internal`) leads to the login node's own network address, so a container reaches **any host service bound to that address or to `0.0.0.0`**. This option removes the mapping. The container still reaches the internet, which agents need for Anthropic. The default gateway does not lead to the host either way. |
+| Only explicit `-v` mounts | Without them the container sees none of `/global` (home, CFS) or `/pscratch`. |
+| (defaults) | Each container has its own process list (it sees 1 process), its own empty `/tmp` and its own empty `/dev/shm`. The host's tmux socket in `/tmp` is therefore out of reach. |
+| A Unix socket in a mounted folder | Works across the container wall. This is the only door from an agent to the lab: the proxy's socket. |
+| IPv4 preference inside the image | `api.anthropic.com` has an IPv6 address, and IPv6 connections from the container time out, while IPv4 works. The agent image must prefer IPv4 (for example through `/etc/gai.conf`). |
+
+## 4. Lab services: Unix sockets only
+
+No lab service may listen on a TCP port, on loopback or anywhere else:
+
+- A port on the login node's loopback is reachable by **every other user logged in to the
+  same node** (Linux loopback is shared by all users of a machine).
+- A port on the node's address, or on `0.0.0.0`, is reachable from agent containers with
+  podman's default network (section 3), from compute nodes, and from other users.
+
+Lab services listen on Unix sockets in a folder that only you can open, and only the
+proxy's socket is ever mounted into a container. You reach a socket-served page from your
+laptop by forwarding it over SSH (OpenSSH forwards a local port to a remote Unix socket).
+
+## 5. The trial container
+
+Trials run agent-written code, so they get no network at all:
+
+- *Measured on a login node:* `--network none` leaves the container with no route anywhere
+  (no DNS, no Anthropic, no host). A mounted Unix socket still works, so a trial container
+  must mount **no** lab socket.
+- *Not yet measured:* the same on a compute node with a GPU (proof S14 of the build plan).
+
+## Sources
+
+- Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
+  the owner; the results needed here are restated on this page).
+- NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
+- NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
+- Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.

@@ -28,6 +28,10 @@ website:
         href: index.qmd
       - text: "Design"
         href: design/index.qmd
+      - text: "Sites"
+        menu:
+          - text: "Perlmutter"
+            href: sites/perlmutter.qmd
     right:
       - icon: github
         href: https://github.com/khegazy/autoresearch

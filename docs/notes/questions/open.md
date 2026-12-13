@@ -51,7 +51,11 @@ never collide.
 - **Options:** (a) the location is a setting; the test lab uses scratch; real projects
   use home, which you create yourself; (b) everything on scratch, with your laptop clone as
   the only durable copy; (c) a CFS project folder readable only by you.
-- **Recommendation:** (a). The code never hard-codes the path.
+- **Recommendation:** (a). The code never hard-codes the path. A full directory layout
+  (private repository, clones, `.the_lab/` state, notebook, job folders, container storage)
+  goes in the interface specification. The consistency pass (item C-01) suggested a
+  `private/` folder inside this repository's working tree; I advise against it, because
+  this repository is public and one careless `git add` would publish hidden test cases.
 - **Your answer:**
 
 ## Q-ENV-2. Does the 5-job limit apply to the running lab, or only to the build?
@@ -62,7 +66,13 @@ never collide.
   per Perlmutter node) make 5 jobs equal to 20 GPUs.
 - **Options:** (a) the lab's default `max_jobs` is 5 and you raise it when you choose;
   (b) the limit binds only the build.
-- **Recommendation:** (a). The lab enforces it, so it never surprises you.
+- **Recommendation:** (a), refined by consistency-pass item C-02: the cap of 5 counts *all*
+  of your jobs, including your own interactive ones, and every lab instance on the site.
+  So the lab reads your total with one `squeue -u` (which it runs anyway for polling) and
+  uses at most a share you set, `lab_job_share` (default 3, leaving 2 for you). The site
+  block of `lab.yaml` also names the GPU allocation, `--constraint gpu` and the QOS, and all
+  lab batch work (scoring and review tests included) runs on GPU nodes, because the CPU
+  allocation has no balance.
 - **Your answer:**
 
 ## Q-GH-1. GitHub Pages and license
@@ -108,4 +118,63 @@ never collide.
 - **Recommendation:** (a). It is simpler, it holds its level, and the hidden full
   evaluation already tests whether a result carries over to new cases. Until you answer,
   the code keeps the plan's rule and the defect is pinned by a test.
+- **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
+  false win in 10 candidates" assumes independent comparisons; against one shared best a
+  simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
+  candidate 20 needs t > 14). And the graduation boundary test of 400 comparisons is too
+  small to check "within one point": about 1,900 are needed for 95% confidence.
 - **Your answer:**
+
+## Q-PLAN-2. When does the 20% cap on unseen refinements reset, and what counts?
+
+- **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
+  2026-12-13.
+- **Explanation:** Line 291 of the plan resets the cap when you *mark a digest as read*;
+  line 907 says refinement trials wait "for your next digest". Separately, "refinement" is
+  defined so broadly (tuning, fixing, starting a new approach inside an open problem) that
+  nearly every student trial counts. Then the whole lab would stop at 20% of each pool until
+  you read a digest, which works against your rule that agents do not wait on obvious
+  refinements. The unit (node-hours, trials or days) is also unstated.
+- **Options:** (a) reset only when you mark a digest read; count, in node-hours, only trials
+  of approaches started or changed since that point; exclude approaches the postdoc agreed
+  before it, and the baseline. (b) Count every trial, as the text literally says.
+- **Recommendation:** (a).
+- **Your answer:**
+
+## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
+
+- **Asked by:** consistency-pass agent (item C-04), filed by the lead coding agent,
+  2026-12-13.
+- **Explanation:** For the test problem, an agent plays you. The plan puts it in its own
+  container (it reads student text), but the console, the postdoc's terminal and the pings
+  are deliberately reachable from no container, and Slack and email cannot reach an agent.
+  It also needs an approval token and a merge right that the plan does not say how to issue.
+- **Options:** (a) a test-only set of routes: its own console socket mounted only into its
+  container with a token scoped to the test lab, a file inbox in place of Slack and email,
+  and a lab-side relay to the postdoc's terminal; removed at graduation. (b) It runs
+  outside a container, supervised by the coding agent.
+- **Recommendation:** (a). It exercises the same interfaces you will use, which is the point
+  of the stand-in.
+- **Your answer:**
+
+## Q-PLAN-4. Rulings on the other 36 significant items of the consistency pass
+
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13.
+- **Explanation:** `docs/notes/research/2026-12-13_plan_consistency_pass.md` lists 72 places
+  where the plan contradicts itself, leaves a rule open, or looks wrong (5 blockers, 36
+  significant, 31 minor), each with a recommendation. The blockers are Q-PLAN-1 to Q-PLAN-3,
+  Q-ENV-1 and Q-ENV-2. Items C-06 to C-41 are significant; the most consequential are:
+  - C-11 and C-13: the leaderboard order and the key-finding evidence would leak the hidden
+    per-case scores that rounding is meant to hide.
+  - C-22: lab services on Unix sockets cut the_lab.api's job callbacks from compute nodes.
+  - C-26: the skeptic and the investigator would read hidden scorer files while having full
+    internet access.
+  - C-28: the plan's own rule for switching from patching the_lab.api to the lab's own
+    submitter may already be met (the the_lab.api audit disagrees; see D-008 in the log).
+  - C-30: Claude Code's own sandbox may be usable on Perlmutter (bubblewrap and socat are
+    present), which could restrict agents' network to chosen sites.
+- **Options:** (a) the build follows each item's recommendation unless you mark an item
+  here; (b) you rule on each item first.
+- **Recommendation:** (a). I review each recommendation before building the part it
+  touches and record my reading in the build log.
+- **Your answer:** (list any item ids you want handled differently)
