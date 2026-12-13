@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -773,14 +774,31 @@ def next_id(root: Path, cls: type[Record]) -> str:
         raise ValueError(f"{cls.KIND} ids are not counters")
     pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
     pattern = pattern.replace("{id}", f"{cls.PREFIX}-*")
+    return next_state_id(
+        cls.PREFIX, (path.relative_to(root).as_posix() for path in root.glob(pattern))
+    )
+
+
+def next_state_id(prefix: str, names: Iterable[str]) -> str:
+    """Return ``<prefix>-<n>`` with ``n`` one more than the largest ``<prefix>-<digits>`` in ``names``.
+
+    The one place that numbers an id (spec Sec. 0: 1 + the largest existing, zero-padded to
+    the prefix's width in :data:`WIDTH`, never reused). ``names`` are file or folder names,
+    or notebook paths; a prefix inside a longer word (``AR-0001`` for ``R``) is not counted.
+
+    Parameters
+    ----------
+    prefix : str
+        An id prefix of :data:`WIDTH`, such as ``T`` or ``AR``.
+    names : iterable of str
+        What exists.
+    """
     found = [
         int(n)
-        for path in root.glob(pattern)
-        for n in re.findall(
-            rf"(?<![A-Za-z]){cls.PREFIX}-([0-9]+)", path.relative_to(root).as_posix()
-        )
+        for name in names
+        for n in re.findall(rf"(?<![A-Za-z]){prefix}-([0-9]+)", name)
     ]
-    return f"{cls.PREFIX}-{max(found, default=0) + 1:0{WIDTH[cls.PREFIX]}d}"
+    return f"{prefix}-{max(found, default=0) + 1:0{WIDTH[prefix]}d}"
 
 
 def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
@@ -1136,7 +1154,7 @@ class RunRecord(Strict):
     reserved_node_hours: float = Field(ge=0, allow_inf_nan=False)
     review_required: bool
     submitted_at: Time
-    retry_of: ident("T") | None
+    retry_of: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")] | None
 
     @model_validator(mode="after")
     def _id_letter_follows_kind(self) -> "RunRecord":
@@ -1145,7 +1163,42 @@ class RunRecord(Strict):
         )
         if not self.trial.startswith(letter + "-"):
             raise ValueError(f"a {self.kind} run has a {letter}- id, not {self.trial}")
+        # A rerun of a failed run has the same letter (spec Sec. 4: a failed hidden candidate
+        # seed is rerun as a new hidden run).
+        if self.retry_of is not None and not self.retry_of.startswith(letter + "-"):
+            raise ValueError(
+                f"{self.trial} retries {self.retry_of}: not the same kind of id"
+            )
         return self
+
+
+class Output(Strict):
+    """One output file of a trial, read under R-READ."""
+
+    path: str
+    sha256: Sha256
+    bytes: int = Field(ge=0)
+
+
+class RunResult(Strict):
+    """``state/runs/<id>/result.json``: facts only, no state, rewritten as facts arrive (spec Sec. 3.4).
+
+    ``charge_node_hours`` is the trial's reserved size until the job's accounting arrives
+    (``charge_source`` ``reserved``), then its share of the job's charge (``sacct``); both are
+    whole milli-node-hours written as node-hours. ``config_reported_sha256`` and ``outputs``
+    are filled by the scorer's side, not by the submission code.
+    """
+
+    server: Literal["visible", "hidden"]
+    experiment_label: str | None = None
+    slurm_job_id: str | None = None
+    started_at: Time | None = None
+    finished_at: Time | None = None
+    exit_code: int | None = None
+    charge_node_hours: float | None = Field(None, ge=0, allow_inf_nan=False)
+    charge_source: Literal["reserved", "sacct"] = "reserved"
+    config_reported_sha256: Sha256 | None = None
+    outputs: list[Output] = []
 
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of

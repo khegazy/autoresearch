@@ -303,3 +303,14 @@ def build_lab(tmp_path: Path, bin: Path) -> Lab:
         env=env,
     )
     return built
+
+
+def run_record(**changes: object) -> dict:
+    """The fields of a run record that ``scoring.create_run`` takes from its caller, with valid defaults."""
+    return {
+        "batch": "B-000001", "lab": "test-lab", "site": "test", "problem": None, "approach": None, "student": None,
+        "commit": "a" * 40, "branch": "main", "pending_capabilities": [],
+        "evaluator": {"working_commit": "a" * 40, "private_commit": None, "case_set": "sel-v1"},
+        "config_commits": {"lab_yaml": "b" * 40, "site_file": "c" * 40}, "data_sha256": {},
+        "reserved_node_hours": 0.0625, "review_required": False, "retry_of": None, **changes,
+    }  # fmt: skip

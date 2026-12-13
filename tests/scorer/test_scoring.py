@@ -10,6 +10,7 @@ is checked on a login node by ``tests/site/test_scorer_site.py``.
 import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
 import threading
@@ -34,6 +35,8 @@ from scorer_helpers import (
     score,
     stored,
 )
+
+from helpers import run_record
 
 # --- the container's argument list and what it sees ----------------------------------------
 
@@ -372,19 +375,31 @@ def hidden_inputs(box, **kw):
 
 
 def test_hidden_runs_take_ids_from_their_own_sequences_and_never_reuse_one(lab):
-    runs = lambda kind, **kw: scoring.launch_hidden_run(  # noqa: E731
-        lab.state, lab.trials, kind, commit="abc123", **hidden_inputs(lab), **kw
+    shutil.rmtree(lab.trials / "T-000001")  # the fixture's trial has no run record
+    runs = lambda kind, **kw: scoring.create_run(  # noqa: E731
+        lab.state, lab.trials, kind, record=run_record(), **hidden_inputs(lab), **kw
     )
     assert runs("full_eval") == "H-000001"
     assert runs("locked_test") == "H-000002"  # H- is shared by both kinds
     assert runs("planted") == "L-000001"  # L- has its own sequence
     assert runs("full_eval") == "H-000003"
-    for kind in ("agent", "noise", "baseline", "review_test", "nonsense"):
-        with pytest.raises(ValueError, match="kind must be one of"):
-            runs(kind)
+    assert runs("noise") == "T-000001"  # visible kinds share the T- sequence
+    assert runs("baseline") == "T-000002"
+    with pytest.raises(ValueError, match="kind"):
+        runs("nonsense")
+    with pytest.raises(ValueError, match="only a hidden kind takes a source"):
+        scoring.create_run(
+            lab.state,
+            lab.trials,
+            "agent",
+            src=lab.trials,
+            record=run_record(),
+            **hidden_inputs(lab),
+        )
+    assert not (lab.state / "runs" / "T-000003").exists()  # nothing was left behind
     record = json.loads((lab.state / "runs" / "H-000001" / "run.json").read_text())
-    assert record["kind"] == "full_eval" and record["commit"] == "abc123"
-    assert record["overrides"] == {"problem.k_fast": 20} and record["seed"] == 1
+    assert record["kind"] == "full_eval" and record["commit"] == "a" * 40
+    assert record["overrides"] == ["problem.k_fast=20"] and record["seed"] == 1
     assert (lab.trials / "H-000001" / "out").is_dir() and (
         lab.trials / "H-000001" / "inputs.json"
     ).is_file()
@@ -393,11 +408,11 @@ def test_hidden_runs_take_ids_from_their_own_sequences_and_never_reuse_one(lab):
 
 def test_a_refused_hidden_run_leaves_no_folder_and_burns_no_id(lab):
     with pytest.raises(ValueError, match="is set by the lab"):
-        scoring.launch_hidden_run(
+        scoring.create_run(
             lab.state,
             lab.trials,
             "full_eval",
-            commit="c",
+            record=run_record(),
             **hidden_inputs(lab, overrides={"hydra.run.dir": "x"}),
         )
     assert (
@@ -405,8 +420,12 @@ def test_a_refused_hidden_run_leaves_no_folder_and_burns_no_id(lab):
         and not (lab.trials / "H-000001").exists()
     )
     assert (
-        scoring.launch_hidden_run(
-            lab.state, lab.trials, "full_eval", commit="c", **hidden_inputs(lab)
+        scoring.create_run(
+            lab.state,
+            lab.trials,
+            "full_eval",
+            record=run_record(),
+            **hidden_inputs(lab),
         )
         == "H-000001"
     )
@@ -418,11 +437,21 @@ def test_cases_and_methods_are_copied_and_mounted_read_only_for_their_kinds_only
     src = tmp_path / "src"
     (src / "pkg").mkdir(parents=True)
     (src / "pkg" / "m.py").write_text("x = 1\n")
-    full = scoring.launch_hidden_run(
-        lab.state, lab.trials, "full_eval", commit="c", src=src, **hidden_inputs(lab)
+    full = scoring.create_run(
+        lab.state,
+        lab.trials,
+        "full_eval",
+        record=run_record(),
+        src=src,
+        **hidden_inputs(lab),
     )
-    planted = scoring.launch_hidden_run(
-        lab.state, lab.trials, "planted", commit="c", src=src, **hidden_inputs(lab)
+    planted = scoring.create_run(
+        lab.state,
+        lab.trials,
+        "planted",
+        record=run_record(),
+        src=src,
+        **hidden_inputs(lab),
     )
     plain = make_trial(lab, "T-000009")
     assert (lab.trials / full / "cases" / "pkg" / "m.py").is_file() and not (
@@ -476,11 +505,16 @@ def test_hidden_scoring_mounts_only_its_own_outputs_and_refs_and_removes_the_cop
         folder.mkdir()
     (cases / "inputs.txt").write_text("case inputs")
     (refs / "case.npy").write_bytes(npy_bytes(np.arange(4.0)))
-    hidden = scoring.launch_hidden_run(
-        lab.state, lab.trials, "full_eval", commit="c", src=cases, **hidden_inputs(lab)
+    hidden = scoring.create_run(
+        lab.state,
+        lab.trials,
+        "full_eval",
+        record=run_record(),
+        src=cases,
+        **hidden_inputs(lab),
     )
-    other = scoring.launch_hidden_run(
-        lab.state, lab.trials, "full_eval", commit="c", **hidden_inputs(lab)
+    other = scoring.create_run(
+        lab.state, lab.trials, "full_eval", record=run_record(), **hidden_inputs(lab)
     )
     for trial_id in (hidden, other):
         (lab.trials / trial_id / "out" / "pred.npy").write_bytes(
@@ -540,8 +574,8 @@ def test_a_hidden_score_is_written_only_to_lab_private_folders(lab, tmp_path):
     (tmp_path / "role.md").write_text("role")
     (tmp_path / "agents").chmod(0o700)
     write_env_file(tmp_path / "agents" / "env", {"THE_LAB_PASSWORD": "pw"})
-    hidden = scoring.launch_hidden_run(
-        lab.state, lab.trials, "full_eval", commit="c", **hidden_inputs(lab)
+    hidden = scoring.create_run(
+        lab.state, lab.trials, "full_eval", record=run_record(), **hidden_inputs(lab)
     )
     (lab.trials / hidden / "out" / "pred.npy").write_bytes(
         npy_bytes(np.array([0.0, 1.5, 2.0, 3.0]))

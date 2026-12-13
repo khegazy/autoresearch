@@ -1015,11 +1015,24 @@ def test_the_run_record_of_the_spec_validates_and_is_written_once(tmp_path):
         {"kind": "full_eval"}, {"kind": "planted", "trial": "T-000001"}, {"commit": "abc"}, {"steps": 0},
         {"reserved_node_hours": float("nan")}, {"reserved_node_hours": -1}, {"submitted_at": "yesterday"},
         {"data_sha256": {"f": "nothex"}}, {"batch": "B-1"}, {"student": "student0-g1"},
+        {"retry_of": "H-000001"}, {"retry_of": "X-000001"}, {"retry_of": "T-1"},
     ],
 )  # fmt: skip
 def test_a_run_record_with_a_wrong_value_is_refused(bad):
     with pytest.raises(ValidationError):
         RunRecord(**{**RUN, **bad})
+
+
+@pytest.mark.parametrize(
+    ("changes"),
+    [
+        {"retry_of": "T-000100"},
+        {"kind": "full_eval", "trial": "H-000002", "retry_of": "H-000001"},
+        {"kind": "planted", "trial": "L-000002", "retry_of": "L-000001"},
+    ],
+)
+def test_a_rerun_names_a_run_of_the_same_letter(changes):
+    assert RunRecord(**{**RUN, **changes}).retry_of == changes["retry_of"]
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ scorer contract), 9 (R-READ) and Sec. 3.4's R-VIEW; the design page is ``docs/de
 * :func:`score_trial` scores one finished trial's saved ``out/`` under one evaluator version
   and writes ``scores/<version>.json``; calling it again with another version re-scores the
   same outputs without running the trial.
-* :func:`launch_hidden_run` creates a lab-launched run (``H-`` or ``L-`` id) and its folder.
+* :func:`create_run` creates a run of any kind (``T-``, ``H-`` or ``L-`` id): its record and its folder.
 * :func:`agent_view` is the one place that says which runs' score records may reach an agent.
 """
 
@@ -23,8 +23,11 @@ import stat
 import subprocess
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from autoresearch import scorer
 from autoresearch.agent import CONTAINER_LIMITS, podman_env
+from autoresearch.records import RunRecord, next_state_id, write_state_json
 from autoresearch.trial import (
     _ABS_PATH,
     _ID,
@@ -32,6 +35,7 @@ from autoresearch.trial import (
     RUN_PREFIX,
     WEAKENING_FLAG,
     _check,
+    override_arg,
     utc_now,
     write_durable,
     write_inputs,
@@ -249,31 +253,30 @@ def score_trial(
     return record
 
 
-def launch_hidden_run(
+def create_run(
     state_dir: Path,
     trials_dir: Path,
     kind: str,
     *,
-    commit: str,
+    record: dict,
     src: Path | None = None,
     **inputs: object,
 ) -> str:
-    """Create the next ``H-`` or ``L-`` run: record, trial folder, and copies of what it needs.
+    """Create the next run of any kind: its run record, its trial folder and the copies it needs.
 
-    What the lab does to *start* a hidden run (spec Sec. 3.4, 1.3 and 4.1): it takes the next
-    id of the kind's own sequence (``H-`` for ``full_eval`` and ``locked_test``, ``L-`` for
-    ``planted``; one more than the largest existing, never reused), writes the run record
-    ``state/runs/<id>/run.json``, creates ``trials/<id>/`` with ``inputs.json`` and ``out/``
-    through :func:`autoresearch.trial.write_inputs` (a lab-launched run may override any key
-    but the seed, the step count and ``hydra.run.dir``), and copies ``src`` to ``cases/``
-    (hidden case inputs, never references) or, for ``planted``, to ``methods/``.
-    ``autoresearch.trial.step_command`` then mounts those at ``/cases`` or ``/private``.
+    The one place a run comes into being, for an agent's trial (``submit_trial``) and for every
+    lab-launched kind alike (spec Sec. 3.4, 1.3 and 4.1). The id comes from the kind's own
+    sequence (``T-`` for visible kinds, ``H-`` for ``full_eval`` and ``locked_test``, ``L-``
+    for ``planted``; one more than the largest existing, never reused). The run record
+    ``state/runs/<id>/run.json`` is validated as :class:`autoresearch.records.RunRecord` and
+    written once; ``trials/<id>/`` with ``inputs.json`` and ``out/`` is made through
+    :func:`autoresearch.trial.write_inputs` (a lab-launched run, with no ``overridable``, may
+    override any key but the seed, the step count and ``hydra.run.dir``); ``src`` is copied
+    to ``cases/`` (hidden case inputs, never references) or, for ``planted``, to ``methods/``,
+    where :func:`autoresearch.trial.step_command` mounts them at ``/cases`` or ``/private``.
 
-    Not done here, and left to the lab manager's submission code (build order 9b): choosing
-    the commit and the case overrides, checking the budget ``budget.lab_checks`` or the
-    problem pool, writing the batch's job script with ``autoresearch.trial.build_script``,
-    creating the experiment on the hidden the_lab.api server (``<sockets>/thelab-hidden.sock``,
-    with its own clone), the candidate's job-slot reservation, and ``retry_of``.
+    Not done here: gates, budgets, the batch's job script and its submission
+    (:mod:`autoresearch.submission`), and scoring.
 
     Parameters
     ----------
@@ -283,36 +286,50 @@ def launch_hidden_run(
     trials_dir : pathlib.Path
         ``<scratch>/labs/<lab>/trials/``.
     kind : str
-        ``full_eval``, ``locked_test`` or ``planted``.
-    commit : str
-        The commit the run executes (a candidate's, or the problem's ``baseline_commit`` for
-        ``planted``), recorded for the run record.
+        A ``kind`` of :class:`~autoresearch.records.RunRecord`.
+    record : dict
+        The other fields of the run record: ``batch``, ``lab``, ``site``, ``problem``,
+        ``approach``, ``student``, ``commit``, ``branch``, ``pending_capabilities``,
+        ``evaluator``, ``config_commits``, ``data_sha256``, ``reserved_node_hours``,
+        ``review_required`` and ``retry_of``. ``template``, ``overrides`` (as ``key=value``
+        strings), ``seed``, ``steps`` and ``submitted_at`` come from ``inputs`` and the clock.
     src : pathlib.Path or None
-        Folder with the hidden case inputs (copied to ``cases/``) or the private methods
-        (copied to ``methods/``); links inside it are copied as links, so give a plain folder.
+        Folder copied to ``cases/`` or ``methods/``; only for a hidden kind, and links
+        inside it are copied as links, so give a plain folder.
     **inputs
         The keyword arguments of :func:`autoresearch.trial.write_inputs` after ``trials_dir``
         and ``trial_id`` (``template``, ``image``, ``entry``, ``seed_key``, ``seed``,
-        ``steps_key``, ``steps``, ``outputs``, ``overrides``, ``workdir``).
+        ``steps_key``, ``steps``, ``outputs``, ``overrides``, ``overridable``, ``workdir``).
 
     Returns
     -------
     str
-        The new id, e.g. ``H-000001``.
+        The new id, e.g. ``T-000001`` or ``H-000001``.
 
     Raises
     ------
     ValueError
-        If ``kind`` is not hidden or ``write_inputs`` refuses a field. Nothing is left behind.
+        If the record or ``write_inputs`` refuses a field, or ``src`` is given for a kind
+        that takes none. Nothing is left behind.
     """
-    if kind not in RUN_PREFIX:
-        raise ValueError(f"kind must be one of {sorted(RUN_PREFIX)}, got {kind!r}")
-    prefix, runs = RUN_PREFIX[kind], state_dir / "runs"
+    prefix, runs = RUN_PREFIX.get(kind, "T"), state_dir / "runs"
+    if src is not None and kind not in RUN_PREFIX:
+        raise ValueError(f"only a hidden kind takes a source folder, not {kind!r}")
     runs.mkdir(mode=0o700, parents=True, exist_ok=True)
-    numbers = [
-        int(p.name[2:]) for p in runs.glob(f"{prefix}-[0-9]*") if p.name[2:].isdigit()
-    ]
-    run_id = f"{prefix}-{max(numbers, default=0) + 1:06d}"
+    run_id = next_state_id(prefix, (p.name for p in runs.iterdir()))
+    derived = {
+        "template": inputs["template"], "seed": inputs["seed"], "steps": inputs["steps"],
+        "overrides": [override_arg(k, v) for k, v in inputs["overrides"].items()],
+        "submitted_at": utc_now(),
+    }  # fmt: skip
+    try:
+        run = RunRecord.model_validate(
+            {"trial": run_id, "kind": kind, **derived, **record}
+        )
+    except (
+        ValidationError
+    ) as error:  # one reading: a bad field is the caller's ValueError
+        raise ValueError(str(error)) from error
     run_dir = runs / run_id
     run_dir.mkdir(mode=0o700)  # an id is never reused: this fails if it exists
     trial_dir = None
@@ -326,16 +343,7 @@ def launch_hidden_run(
                 trial_dir / ("methods" if kind == "planted" else "cases"),
                 symlinks=True,
             )
-        record = {
-            "trial": run_id,
-            "kind": kind,
-            "commit": commit,
-            "submitted_at": utc_now(),
-        }
-        record |= {k: inputs[k] for k in ("template", "overrides", "seed", "steps")}
-        write_durable(
-            run_dir / "run.json", json.dumps(record, indent=2, sort_keys=True) + "\n"
-        )
+        write_state_json(run_dir / "run.json", run)
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)
         if trial_dir is not None:  # never a folder this call did not make

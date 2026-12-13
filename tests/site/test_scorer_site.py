@@ -31,6 +31,8 @@ import numpy as np
 import pytest
 from autoresearch import scorer, scoring, trial
 
+from helpers import run_record
+
 pytestmark = [
     pytest.mark.site,
     pytest.mark.skipif(shutil.which("podman-hpc") is None, reason="needs podman-hpc"),
@@ -468,8 +470,8 @@ def test_a_hidden_run_is_launched_scored_with_references_and_cleaned(box):
     cases = box / "cases_src"
     cases.mkdir(exist_ok=True)
     (cases / "inputs.json").write_text("{}")
-    hidden = scoring.launch_hidden_run(
-        box / "state", box / "trials", "full_eval", commit="abc", src=cases, template="site", image=IMAGE,
+    hidden = scoring.create_run(
+        box / "state", box / "trials", "full_eval", record=run_record(), src=cases, template="site", image=IMAGE,
         entry=[PYTHON, "x.py"], seed_key="seed", seed=0, steps_key="steps", steps=1, outputs=OUTPUTS, overrides={},
     )  # fmt: skip
     assert (
@@ -533,8 +535,8 @@ def test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator(box):
         f"problem.{k}": getattr(problem, k)
         for k in ("k_slow", "k_fast", "a_slow", "a_fast")
     }
-    hidden = scoring.launch_hidden_run(
-        box / "state", box / "trials", "full_eval", commit="abc", template="poisson", image=IMAGE,
+    hidden = scoring.create_run(
+        box / "state", box / "trials", "full_eval", record=run_record(), template="poisson", image=IMAGE,
         entry=[PYTHON, "-m", "poisson1d.train"], seed_key="seed", seed=0, steps_key="train.steps", steps=1,
         outputs={"format": "npy", "files": ["prediction.npy"], "max_bytes": 1 << 20}, overrides=overrides,
     )  # fmt: skip
