@@ -1,0 +1,142 @@
+"""``autoresearch self-check``: the lab's self-check of the setup checklist, step A5 (WP12).
+
+The checklist says the lab "repeats the attack tests from Phase 0b ... Each must be blocked",
+and that the installed software is the pinned version. This command runs the checks that can
+be made without agents, then the attack tests, and exits 0 only if every one passed. It never
+reports success for a check that is not built: the attack tests (proofs S6, S11, S18 and S19,
+package 9g) are the tests marked ``selfcheck``; while none exists the command says so and
+exits 1. The design is ``docs/design/backup.qmd``, Section 6.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from autoresearch.agent import check_private
+from autoresearch.backup import list_backups, read_backup
+from autoresearch.lab_manager import PUBLIC_REPO, load_config
+
+# The same smoke test as scripts/install_the_lab_api.sh: the patched executor is the one installed.
+_PATCHED = "from the_lab.executors.slurm import SlurmExecutor as S; assert hasattr(S, 'abandon_submission') and hasattr(S, 'find_job')"
+_NO_TESTS_COLLECTED = 5  # pytest's exit code when ``-m selfcheck`` selects nothing
+
+
+def self_check(
+    private: Path,
+    tests: Path = PUBLIC_REPO / "tests",
+    max_backup_age_hours: float = 36.0,
+) -> bool:
+    """Run the self-check of a lab, print one line per check and return whether all passed.
+
+    The checks, in order:
+
+    1. ``lab.yaml`` and the site file load and name each other consistently
+       (:func:`autoresearch.lab_manager.load_config`).
+    2. Every file in ``<private>/secrets/`` and the Claude token is a regular file of the owner
+       with mode 600, not a link (:func:`autoresearch.agent.check_private`).
+    3. The Python named by ``paths.the_lab_python`` imports the patched the_lab.api.
+    4. The newest nightly backup is at most ``max_backup_age_hours`` old (a night and a margin)
+       and every file of it matches its manifest, so ``restore`` would work.
+    5. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
+       ``AUTORESEARCH_PRIVATE``. None selected counts as not passed.
+
+    Parameters
+    ----------
+    private : pathlib.Path
+        ``<pa>/private/<lab>``.
+    tests : pathlib.Path
+        The folder pytest searches for tests marked ``selfcheck``.
+    max_backup_age_hours : float
+        Newest backup older than this fails the check.
+
+    Returns
+    -------
+    bool
+        ``True`` only if every check passed.
+    """
+    results: list[tuple[str, str, str]] = []
+
+    def step(name: str, check: Callable[[], str]) -> None:
+        try:
+            results.append(("PASS", name, check()))
+        except Exception as error:
+            results.append(("FAIL", name, f"{type(error).__name__}: {error}"))
+
+    holder: list = []
+    step(
+        "configuration loads",
+        lambda: holder.extend(load_config(private)) or str(private / "lab.yaml"),
+    )
+    if holder:
+        lab = holder[0]
+        secrets = [
+            *sorted((private / "secrets").glob("*")),
+            private.parent / "secrets" / "claude_token",
+        ]
+        step(
+            "secret files are private",
+            lambda: f"{len([check_private(p) for p in secrets])} files, mode 600",
+        )
+
+        def the_lab() -> str:
+            subprocess.run(  # noqa: S603
+                [str(lab.paths.the_lab_python), "-I", "-c", _PATCHED],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            return f"{lab.paths.the_lab_python} imports the patched the_lab.api"
+
+        step("the_lab.api is the patched copy", the_lab)
+
+        def newest_backup() -> str:
+            dates = list_backups(private / "backups")
+            if not dates:
+                raise FileNotFoundError(
+                    f"no complete backup in {private / 'backups'} yet; serve writes one after backup.time"
+                )
+            manifest = read_backup(
+                private / "backups" / dates[-1]
+            )  # verifies every file
+            age = (
+                dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(manifest.created_at)
+            ).total_seconds() / 3600
+            if age > max_backup_age_hours:
+                raise RuntimeError(
+                    f"the newest backup, {dates[-1]}, is {age:.0f} hours old (limit {max_backup_age_hours:.0f})"
+                )
+            return f"{dates[-1]}: {len(manifest.files)} files verified, {age:.1f} hours old"
+
+        step("the newest backup is recent and verifies", newest_backup)
+    attack = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "pytest", "-m", "selfcheck", "-q", "--no-header", "-p", "no:cacheprovider", str(tests)],
+        capture_output=True, text=True, cwd=tests, env={**os.environ, "AUTORESEARCH_PRIVATE": str(private)},
+    )  # fmt: skip
+    summary = (attack.stdout.strip().splitlines() or [""])[-1]
+    if attack.returncode == _NO_TESTS_COLLECTED:
+        results.append(
+            (
+                "MISSING",
+                "attack tests (proofs S6, S11, S18, S19)",
+                "no test is marked 'selfcheck' yet; package 9g builds them",
+            )
+        )
+    else:
+        results.append(
+            (
+                "PASS" if attack.returncode == 0 else "FAIL",
+                "attack tests (proofs S6, S11, S18, S19)",
+                summary,
+            )
+        )
+    for status, name, detail in results:
+        print(f"{status:7} {name}: {detail}")
+    passed = all(status == "PASS" for status, _, _ in results)
+    print("self-check passed" if passed else "self-check NOT passed")
+    return passed

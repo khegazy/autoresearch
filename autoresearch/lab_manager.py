@@ -682,7 +682,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Command line: ``autoresearch start <private repo> [--force-takeover]`` and ``restore <private repo> <date>``; ``serve`` is internal."""
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>`` and ``self-check <private repo>``; ``serve`` is internal."""
     parser = argparse.ArgumentParser(prog="autoresearch")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "serve"):
@@ -708,6 +708,10 @@ def main(argv: list[str] | None = None) -> None:
         "date", help="YYYY-MM-DD of a complete backup in <private>/backups/"
     )
     undo.add_argument("--only", action="append", default=[], metavar="NAME", help="restore only this root, folder or file, e.g. visible/messages.json (repeatable)")  # fmt: skip
+    check = commands.add_parser("self-check", help="the setup checklist's step A5: configuration, secrets, the_lab.api, the newest backup and the attack tests")  # fmt: skip
+    check.add_argument(
+        "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -722,6 +726,12 @@ def main(argv: list[str] | None = None) -> None:
             f"notebook commits since the backup: {record['notebook_since_backup'].get('commits', 'unknown')} (the notebook was not changed)\n"
             f"record and the moved files: {record['lost_folder']}\nnext: autoresearch start {private}"
         )
+    elif args.command == "self-check":
+        from autoresearch.selfcheck import (
+            self_check,
+        )  # imports this module, so not at the top
+
+        sys.exit(0 if self_check(private) else 1)
     elif args.command == "start":
         sockets = start(private, force_takeover=args.force_takeover)
         print(
