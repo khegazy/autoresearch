@@ -102,16 +102,24 @@ reads it and sends. The code keeps no queue of its own, so a crash cannot lose o
    `PingConfig.routes` overrides audience or urgency. `event_class` decides the class
    `hidden` in one place: an event is hidden if its `data.hidden` is true, and, as a second
    check that fails closed, if a hidden or lab-only id (`H-...`, `L-...`) appears in its
-   subject, summary, links or data. Hidden events always go to the owner and to no
+   subject, summary, links or data. The id is searched without word boundaries (only a
+   capital letter before it, as in `AL-000123`, excludes it), because `\b` let an id after
+   a line break, an underscore or a letter through (review WP10). Hidden events always go to the owner and to no
    agent-facing channel (R3-18). The digest never includes them.
 2. **Group.** Events for the owner are grouped by (event, agent, rule or cause, audience).
    The first goes at once. Later ones are held and sent as one event with a count, at most
    one per 10 minutes (one per hour for `lab.paused`). The audience is in the key because two
    events with the same name can be routed to different audiences, for example a hidden and
-   an agent-visible `scorer.failed` in a stand-in lab, and merging them would leak.
+   an agent-visible `scorer.failed` in a stand-in lab, and merging them would leak. A held
+   group shows the count and the latest event's subject, summary and links, and goes to
+   every channel that any of its events still needs (after a restart, channels' cursors
+   can differ).
+   `pings.channel_failed` is not grouped: it is sent once per failing channel anyway, and a
+   group would hold a second channel's failure for 10 minutes and send it on the first
+   one's channels.
 3. **Batch.** For each audience and channel there is at most one Slack message and one
    e-mail per `pings.batch_minutes`. The first goes at once, later ones together at the end
-   of the window. An urgent event skips the window. The stand-in inbox has no window.
+   of the window, whether urgent or not. The stand-in inbox has no window.
 4. **Deliver.** Slack is a POST of `slack_payload`, and success means HTTP 200 with body
    `ok`. E-mail runs the site's `sendmail -i -- <owner>` with the message on standard input,
    never `-t`, so a header cannot add recipients. The inbox is a file per message. A failed
@@ -123,14 +131,18 @@ reads it and sends. The code keeps no queue of its own, so a crash cannot lose o
    channel.
 
 **Refusals.** `RefusalMonitor` is the callback the proxy calls once per refused request,
-`on_refusal(agent, rule, detail)`, with the refusal's own rule. It emits `refusal.policy` when an agent passes
-`pings.policy_refusals_per_hour` policy refusals within an hour, and `lab.paused` when an
-agent passes `pings.attack_refusals_pause` attack refusals (rules `auth`, `framing`,
-`fetch_attack`). Its counting window is cleared when it fires, so one burst gives one event.
+`on_refusal(agent, rule, detail)`, with the refusal's own rule, from a worker thread (it
+holds a lock). Every attack refusal (rules `auth`, `framing`, `fetch_attack`) is a
+`security.refused` event; `pings.attack_refusals_pause` of them within an hour pause the
+agent and raise `agent.paused`. More than `pings.policy_refusals_per_hour` policy refusals
+within an hour raise `agent.policy_refusals`. The pause is called first, and the counting
+window is cleared only after it succeeded, so a failing pause is tried again at the next
+attack. One burst gives one event.
 
 **Stand-in lab.** The professor audience is the stand-in's inbox only. The owner receives
 only the classes `usage`, `allocation`, `security` and `hidden`; everything else the owner
-would have received goes to the stand-in's inbox.
+would have received goes to the stand-in's inbox. The owner audience may never list the
+inbox, because hidden events go to the owner (`Pinger` refuses such a configuration).
 
 ## 4. The daily digest (`digest.py`)
 
@@ -144,13 +156,14 @@ list of Section 8. Loading the state from the notebook is the wiring commit's jo
 
 All delivery tests use fakes: a shell script that stands in for `sendmail` and writes its
 standard input to a file, and an HTTP server on the loopback address that answers like Slack.
-Nothing leaves the node. Time is a fake clock. Counts at the time of writing:
+Nothing leaves the node. Time is a fake clock. Counts after the adversarial review
+(`docs/notes/research/2026-12-13_review_wp10.md`):
 
 | File | Tests | Covers |
 | --- | --- | --- |
-| `tests/test_show.py` | 104 | every medium against the attack cases of S6 (forged headings, newline in a field, raw HTML, links, bare URL and `@here` in Slack, bidirectional controls in an approval subject, escape sequences); slugs; e-mail headers |
-| `tests/test_records.py` | 244 | every kind round-trips; a student cannot set a field it does not own; unknown fields refused; hash determinism and a pinned value, reordered keys, floats refused; crash between write and commit; unfinished last line; concurrent writers; stale lock and live lock |
-| `tests/test_pings.py` | 128 | routing table; grouping and batching with a fake clock; retry backoff and `pings.channel_failed`; cursor and crash resume; 24-hour summary; hidden never reaches agents; fake `sendmail` and fake Slack |
+| `tests/test_show.py` | 105 | every medium against the attack cases of S6 (forged headings, newline in a field, raw HTML, links, bare URL and `@here` in Slack, bidirectional controls in an approval subject, escape sequences); slugs; e-mail headers |
+| `tests/test_records.py` | 257 | every kind round-trips; a student cannot set a field it does not own; unknown fields refused; hash determinism and a pinned value, reordered keys, floats refused; crash between write and commit; unfinished last line; concurrent writers; stale lock and live lock |
+| `tests/test_pings.py` | 144 | routing table; grouping and batching with a fake clock; retry backoff and `pings.channel_failed`; cursor and crash resume; 24-hour summary; hidden never reaches agents; fake `sendmail` and fake Slack |
 | `tests/test_digest.py` | 15 | the fact list, hidden events excluded, determinism |
 | `tests/test_durable.py` | 14 | adds `read_jsonl` cases |
 
@@ -182,6 +195,11 @@ test is too weak.
 - **Digest.** The specification gives no time for "approvals agreed", so the digest lists the
   approaches created in the period with their status, and the objections made in the period.
 - **`pings.slack_code_spans`** is a proposed configuration key (the Slack fallback).
+- **`on_refusal` has no `count`.** Section 6 says the proxy calls
+  `on_refusal(agent, rule, detail, count)` with `count` 1; the argument that is always 1 is
+  dropped.
+- **Digits.** Every id, time and agent-name pattern takes ASCII digits `[0-9]` only; the
+  specification's `<n>` does not say which digits, and `\d` accepts every script's.
 
 ## 7. Not verified
 
