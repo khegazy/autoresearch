@@ -37,10 +37,14 @@ the reason is in `docs/notes/decisions/`.
 - Code lives in this repository. Large or regenerable files (virtual environment, caches,
   clones of other repositories, test labs) live under `$SCRATCH/projects/autoresearch`.
   Run `source scripts/dev_env.sh` first; it points uv and pre-commit there.
-- Do not change files outside this repository and that scratch folder.
+- Do not change files outside the owner's `projects/autoresearch/` folder (which holds this
+  repository as `hegazy_lab/`) and that scratch folder.
+- Lab instances' private repositories (lab.yaml, acceptance rule, ranking, hidden cases)
+  live in `projects/autoresearch/private/<lab instance>/`: on home, so never purged; never
+  inside this public repository; never mounted into a container.
 - The NERSC allocation to charge is in `CLAUDE.local.md` (untracked, because this
   repository is public). Never charge any other allocation.
-- At most 5 Slurm jobs of this user may be queued or running at once, in total.
+- The build may have at most 4 Slurm jobs queued or running at once (the owner's limit).
 - Prefer the `debug` QOS; use `regular` only when a job needs more time.
 
 ## Workflow
