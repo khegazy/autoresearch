@@ -6,7 +6,7 @@ are derived from ``u``, so every error against the true solution is exact.
 """
 
 from dataclasses import dataclass
-from math import isfinite, pi
+from math import hypot, isfinite, pi
 from pathlib import Path
 
 import numpy as np
@@ -92,19 +92,25 @@ def relative_l2(prediction: torch.Tensor, problem: Poisson1D) -> float:
     Raises
     ------
     ValueError
-        If the shape is wrong or the prediction is not finite.
+        If the shape is wrong, the dtype is not real floating point, or the prediction is
+        not finite.
     """
     if prediction.shape != (EVAL_POINTS,):
         raise ValueError(
             f"prediction must have shape ({EVAL_POINTS},), got {tuple(prediction.shape)}"
         )
+    # Integer, boolean and complex arrays are refused rather than silently cast.
+    if not prediction.dtype.is_floating_point:
+        raise ValueError(
+            f"prediction must be real floating point, got {prediction.dtype}"
+        )
     if not torch.isfinite(prediction).all():
         raise ValueError("prediction contains NaN or Inf")
     truth = problem.u(eval_grid())
-    prediction = prediction.to(torch.float64)
-    return float(
-        torch.linalg.vector_norm(prediction - truth) / torch.linalg.vector_norm(truth)
-    )
+    error = prediction.to(torch.float64) - truth
+    # math.hypot scales internally, so a finite prediction never overflows to an infinite
+    # error (torch.linalg.vector_norm returns inf for entries of 1e200).
+    return hypot(*error.tolist()) / hypot(*truth.tolist())
 
 
 def score_run(run_dir: Path) -> float:
@@ -121,8 +127,24 @@ def score_run(run_dir: Path) -> float:
     float
         Relative L2 error of the saved prediction against the true solution of the
         problem named in the run's saved config.
+
+    Raises
+    ------
+    ValueError
+        If ``prediction.npz`` holds anything but the one array ``u``, holds pickled
+        objects, or ``u`` fails the checks of ``relative_l2``.
+
+    Notes
+    -----
+    The run folder is trusted here: the problem is read from the run's own
+    ``config.yaml``, and links are followed. The lab's scorer must take the problem from
+    its own record of the trial and read files under its safe-read rule.
     """
     cfg = OmegaConf.load(run_dir / "config.yaml")
     problem = Poisson1D(**OmegaConf.to_container(cfg.problem))
-    with np.load(run_dir / "prediction.npz") as saved:
+    with np.load(run_dir / "prediction.npz", allow_pickle=False) as saved:
+        if saved.files != ["u"]:
+            raise ValueError(
+                f"prediction.npz must hold only the array 'u', got {saved.files}"
+            )
         return relative_l2(torch.from_numpy(saved["u"]), problem)

@@ -38,7 +38,7 @@ where the $x_b$ are the two boundary points and the $N_r = 128$ residual points 
 uniformly on $(0, 1)$ at every iteration. Training runs 40,000 Adam iterations
 (Sec. 4 and 4.1 of the paper). A plain fully connected network is the baseline. The known
 improvement is to pass $x$ through sines and cosines at several scales at once, "multi-scale
-Fourier features" [@wang2021eigenvector, Eqs. 3.24-3.27; @tancik2020fourier, Eq. 5].
+Fourier features" [@wang2021eigenvector, Eqs. 3.24-3.27; @tancik2020fourier, Eq. 5 and Sec. 6].
 
 ## 2. What is public and what is private
 
@@ -70,7 +70,8 @@ PYTHONPATH=examples python -m poisson1d.score <run folder> [<run folder> ...]
 ```
 
 A run folder holds `prediction.npz` (the prediction on a fixed grid of 1001 points),
-`config.yaml`, and `result.json` (device, steps, final training loss as the mean over the last
+`config.yaml`, `train_log.jsonl` (step, mean loss over each 100 iterations, learning rate),
+and `result.json` (device, steps, final training loss as the mean over the last
 100 iterations, training time, time per iteration and wall time). The tests
 (`tests/test_poisson1d.py`) run on CPU in seconds and skip when `torch` or `hydra` is not
 installed.
