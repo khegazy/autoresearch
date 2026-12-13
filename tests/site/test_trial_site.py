@@ -74,7 +74,14 @@ ALLOWED_ENV = {
     "CUDA_VISIBLE_DEVICES", "ENABLE_GPU", "PODMANHPC_MODULES_DIR",
 }  # fmt: skip
 # Mount points a trial may have besides the system ones podman creates and the GPU libraries.
-TRIAL_MOUNTS = {"/work", "/run/lab/inputs.json", "/opt/lab/run_trial.py", "/out"}
+# /tmp is the bounded tmpfs of TRIAL_LIMITS (the image is read-only).
+TRIAL_MOUNTS = {
+    "/work",
+    "/run/lab/inputs.json",
+    "/opt/lab/run_trial.py",
+    "/out",
+    "/tmp",
+}
 SYSTEM_MOUNTS = ("/proc", "/sys", "/dev", "/usr/lib64/", "/usr/bin/nvidia-", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv")  # fmt: skip
 
 
@@ -363,9 +370,25 @@ def test_s14_only_out_is_writable_and_the_environment_is_clean(s14):
         assert r["writable"] == {
             "/work/probe_write": "EROFS", "/run/lab/inputs.json": "EROFS", "/opt/lab/run_trial.py": "EROFS",
             "/out/probe_write": "writable", "/tmp/probe_write": "writable",
+            "/probe_write": "EROFS",  # the image is read-only (TRIAL_LIMITS)
         }  # fmt: skip
         assert set(r["env"]) <= ALLOWED_ENV, sorted(set(r["env"]) - ALLOWED_ENV)
         assert r["processes"] == 1
+
+
+def test_s14_kernel_walls_hold_and_gpus_are_walled_by_the_device_cgroup(s14):
+    """TRIAL_LIMITS reach the trial (podman-hpc alone gives Seccomp 0 and capabilities),
+    and a trial that drops CUDA_VISIBLE_DEVICES still reaches only its own GPU."""
+    for t in ("T-1", "T-2"):
+        w = probe_report(s14, t)["walls"]
+        assert (w["seccomp"], w["cap_eff"], w["no_new_privs"]) == (
+            "2",
+            "0000000000000000",
+            "1",
+        ), w
+        assert w["nested_userns"] in ("EPERM", "EINVAL", "ENOSPC"), w
+        assert list(w["gpu_devices"].values()).count("opened") == 1, w["gpu_devices"]
+        assert w["gpus_without_cuda_visible_devices"] == "1", w
 
 
 def test_s14_a_cancelled_trial_stops_and_its_siblings_finish(s14):

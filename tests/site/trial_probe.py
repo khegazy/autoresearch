@@ -11,6 +11,7 @@ import json
 import os
 import socket
 import stat
+import subprocess
 import sys
 import time
 
@@ -82,6 +83,36 @@ def gpu() -> dict:
     return report
 
 
+def walls() -> dict:
+    """The kernel-side walls (TRIAL_LIMITS): filter, capabilities, nested namespaces, GPUs."""
+    status = dict(
+        line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines()
+    )
+    try:
+        os.unshare(os.CLONE_NEWUSER)
+        nested = "created"
+    except OSError as e:
+        nested = errno.errorcode[e.errno]
+    devices = {}
+    for name in sorted(os.listdir("/dev")):
+        if name.startswith("nvidia") and name[6:].isdigit():
+            try:
+                os.close(os.open(f"/dev/{name}", os.O_RDWR))
+                devices[name] = "opened"
+            except OSError as e:
+                devices[name] = errno.errorcode[e.errno]
+    no_cvd = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+    count = subprocess.run(
+        [sys.executable, "-c", "import torch; print(torch.cuda.device_count())"],
+        env=no_cvd, capture_output=True, text=True, timeout=300,
+    ).stdout.strip()  # fmt: skip
+    return {
+        "seccomp": status["Seccomp"], "cap_eff": status["CapEff"],
+        "no_new_privs": status["NoNewPrivs"], "nested_userns": nested,
+        "gpu_devices": devices, "gpus_without_cuda_visible_devices": count,
+    }  # fmt: skip
+
+
 if "probe.sleep" in args:
     open(f"{OUT}/sleeping", "w").close()
     time.sleep(float(args["probe.sleep"]))
@@ -118,11 +149,13 @@ report = {
             "/opt/lab/run_trial.py",
             f"{OUT}/probe_write",
             "/tmp/probe_write",
+            "/probe_write",
         ]
     },
     "sockets": sockets(),
     "processes": sum(n.isdigit() for n in os.listdir("/proc")),
     "gpu": gpu(),
+    "walls": walls(),
     "out_listing": sorted(os.listdir(OUT)),
 }
 try:

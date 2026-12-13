@@ -40,10 +40,32 @@ WORK, INPUTS, LAUNCHER, OUT = (
     "/opt/lab/run_trial.py",
     "/out",
 )
+# Walls every trial container gets after the site's flags, so that a site flag cannot undo
+# them (podman takes the last of each). podman-hpc runs every container with
+# seccomp=unconfined (docs/sites/perlmutter.qmd Sec. 7); with these, agent code has podman's
+# system-call filter, no capabilities, no new privileges (no nested user namespace), a
+# read-only image with a bounded /tmp and a process limit. All measured to keep PyTorch on
+# the GPU working on a compute node (review of WP5, docs/notes/research/2026-12-13_review_wp5.md).
+# podman-hpc's hook stays on: it is what mounts the GPU (``--gpu``; measured, no GPU without
+# it), and it reads only the environment the lab sets. Sizes are provisional.
+TRIAL_LIMITS = (
+    "--security-opt=seccomp=/etc/containers/seccomp.json",
+    "--cap-drop=all", "--security-opt=no-new-privileges",
+    "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=8g",
+    "--pids-limit=4096",
+)  # fmt: skip
+# Site flags that would weaken a container's wall (privileges, host namespaces, the
+# system-call filter, the podman-hpc hook, extra mounts or variables); refused in the site
+# flags of agents (autoresearch.agent) and trials alike.
+WEAKENING_FLAG = re.compile(
+    r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
+    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns)|-v|-e)\b"
+)
 CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
 
-_ID = re.compile(r"[A-Za-z0-9._-]+")
+# Ids name folders and containers: no leading "." (".." would be the parent) or "-" (an option).
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ABS_PATH = re.compile(r"/[A-Za-z0-9._/+-]+")
 _IMAGE = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._/:@-]*"
@@ -94,9 +116,9 @@ def override_arg(key: str, value: bool | int | float | str) -> str:
         Hydra key, optionally with a leading ``+`` (a new key), dotted names.
     value : bool or int or float or str
         A boolean, an integer, a finite float, or a plain word (letters, digits and
-        ``_ . + / -`` only). Lists, mappings, ``None``, ``nan``, and any string with a
-        space, quote, ``$``, bracket, comma or ``=`` are refused, so Hydra cannot read an
-        interpolation, a list or a sweep out of a value.
+        ``_ . + / -`` only). Lists, mappings, ``None``, ``nan``, words Hydra reads as null,
+        nan or inf, and any string with a space, quote, ``$``, bracket, comma or ``=`` are
+        refused, so Hydra cannot read an interpolation, a list or a sweep out of a value.
 
     Raises
     ------
@@ -112,6 +134,16 @@ def override_arg(key: str, value: bool | int | float | str) -> str:
         text = repr(value)
     else:
         text = _check(_WORD, value, f"value of override {key!r}")
+        # Hydra reads the words null, nan and inf (any case, signed) and an overflowing
+        # number such as 1e400 as None or a non-finite float (measured, hydra-core 1.3.8).
+        try:
+            finite = math.isfinite(float(text))
+        except ValueError:
+            finite = text.lower() != "null"
+        if not finite:
+            raise ValueError(
+                f"value of override {key!r} reads as null, nan or inf: {text!r}"
+            )
     return f"{key}={text}"
 
 
@@ -267,13 +299,18 @@ def build_script(
     Raises
     ------
     ValueError
-        If a value is not plain, the ids repeat, or there are more trials than GPUs.
+        If a value is not plain, the ids repeat, there are more trials than GPUs, or the
+        flags lack ``--network=none`` or hold a flag :data:`WEAKENING_FLAG` refuses.
     """
     if not 1 <= len(trial_ids) <= gpus_per_node or len(set(trial_ids)) != len(
         trial_ids
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
     _check(_ID, batch_id, "batch id")
+    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
+        raise ValueError(
+            f"trial flags must hold --network=none and nothing that weakens the wall: {flags}"
+        )
     for path in (trials_dir, job_python, podman_scratch):
         _check(_ABS_PATH, str(path), "path")
     launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])
@@ -326,7 +363,8 @@ def step_command(
     only :func:`container_env`; Slurm still adds its own ``CUDA_VISIBLE_DEVICES``, which
     ``-e`` passes into the container. The container gets exactly four mounts: the code
     (read-only), ``inputs.json`` (read-only), this file as the launcher (read-only) and
-    ``out/`` (the only writable path); no socket, no lab folder.
+    ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
+    :data:`TRIAL_LIMITS` follow the site's flags.
 
     Parameters
     ----------
@@ -339,6 +377,7 @@ def step_command(
     name : str
         Container name, so that a cancelled trial's container can be killed by name.
     """
+    _check(_ABS_PATH, str(code_dir), "code path")  # a ":" or "," would misparse in -v
     spec = json.loads((trial_dir / "inputs.json").read_text())
     env = ",".join(f"{k}={v}" for k, v in container_env(podman_scratch).items())
     mounts = [
@@ -347,7 +386,7 @@ def step_command(
     ]  # fmt: skip
     return [
         shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
-        shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags,
+        shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,
         "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", "--workdir", f"{WORK}/{spec['workdir']}",
         *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
         spec["image"], spec["entry"][0], LAUNCHER,
@@ -364,9 +403,10 @@ def run_step(
     """Run one trial as an ``srun`` step and record ``started`` and ``exit`` (spec. Sec. 4.1).
 
     Skips the trial if its ``cancel`` file exists. Otherwise writes ``started`` (time and
-    host), runs the step, checks for ``cancel`` every ``poll_s`` seconds and on finding it
-    kills the trial's container by name (the other steps keep running), then writes ``exit`` (time, exit code, elapsed seconds). Both files use
-    :func:`write_durable`.
+    host), runs the step, checks for ``cancel`` every ``poll_s`` seconds and, once it is
+    there, kills the trial's container by name at every check until the step ends (the
+    other steps keep running), then writes ``exit`` (time, exit code, elapsed seconds).
+    Both files use :func:`write_durable`.
 
     Returns
     -------
@@ -393,19 +433,16 @@ def run_step(
             if cancel.exists():
                 # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
                 # container running, so the container is killed by name; ``--rm`` then
-                # removes it and srun returns.
+                # removes it and srun returns. The kill is repeated at every poll until the
+                # step ends: a container is created seconds after its step starts (up to
+                # ~30 s with four), and a kill before that fails with "no such container"
+                # (measured, review of WP5 finding H1).
                 podman = shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc"
                 subprocess.run(  # noqa: S603
                     [podman, "kill", name],
                     env=container_env(podman_scratch),
                     capture_output=True,
                 )
-                try:
-                    code = step.wait(timeout=60)
-                except subprocess.TimeoutExpired:
-                    step.kill()
-                    code = step.wait()
-                break
     elapsed = time.monotonic() - begin
     write_durable(
         trial_dir / "exit",

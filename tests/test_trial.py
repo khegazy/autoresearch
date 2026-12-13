@@ -3,13 +3,17 @@
 Slurm and podman-hpc are replaced by two fake programs on ``PATH``: the fake ``srun`` applies
 ``--export`` the way Slurm does (the step sees only those variables) and runs the command,
 and the fake ``podman-hpc`` records its argument list and environment, then plays the part of
-the container by running the launcher on the mounted folders. The real thing is checked on a
+the container by running the launcher on the mounted folders in a child process of its own
+session. As measured on Perlmutter, that "container" survives the death of ``srun`` and of
+podman-hpc, can be stopped only by ``podman-hpc kill <name>``, and may start late (a number
+of seconds in ``<log>/start_delay``); a kill before it exists fails. The real thing is checked on a
 GPU node by ``tests/site/test_trial_site.py``.
 """
 
 import ast
 import itertools
 import json
+import math
 import os
 import pwd
 import re
@@ -51,8 +55,11 @@ from autoresearch import trial
 log, argv = "@LOG@", sys.argv[1:]
 with open(f"{{log}}/podman_{{time.time_ns()}}.json", "w") as f:
     json.dump({{"argv": argv, "env": sorted(os.environ), "cuda": os.environ.get("CUDA_VISIBLE_DEVICES")}}, f)
-if argv[0] == "kill":  # the "container" is the process that ran the launcher
-    os.kill(int(open(f"{{log}}/pid_{{argv[1]}}").read()), signal.SIGKILL)
+if argv[0] == "kill":  # the "container" is the process that runs the launcher
+    try:
+        os.kill(int(open(f"{{log}}/pid_{{argv[1]}}").read()), signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError):
+        sys.exit(125)  # podman: no such container
     sys.exit(0)
 mounts, it = {{}}, iter(argv)
 for a in it:
@@ -62,9 +69,20 @@ for a in it:
     elif a in ("--name", "--workdir"):
         value = next(it)
         name, workdir = (value, None) if a == "--name" else (name, value)
-open(f"{{log}}/pid_{{name}}", "w").write(str(os.getpid()))
-os.chdir(mounts[trial.WORK] + workdir.removeprefix(trial.WORK))
-trial.launch(inputs=mounts[trial.INPUTS], out=mounts[trial.OUT])
+if os.path.exists(f"{{log}}/start_delay"):
+    time.sleep(float(open(f"{{log}}/start_delay").read()))
+child = os.fork()
+if child == 0:  # the container: its own session, so killing srun or podman-hpc spares it
+    os.setsid()
+    open(f"{{log}}/pid_{{name}}", "w").write(str(os.getpid()))
+    open(f"{{log}}/container_{{name}}", "w").write(str(os.getpid()))  # kept, for leak checks
+    os.chdir(mounts[trial.WORK] + workdir.removeprefix(trial.WORK))
+    trial.launch(inputs=mounts[trial.INPUTS], out=mounts[trial.OUT])
+_, status = os.waitpid(child, 0)
+os.remove(f"{{log}}/pid_{{name}}")  # --rm
+if os.WIFSIGNALED(status):
+    os.kill(os.getpid(), os.WTERMSIG(status))
+sys.exit(os.WEXITSTATUS(status))
 """
 
 STUB_ENTRY = """\
@@ -130,12 +148,37 @@ def test_scalar_overrides_render_as_hydra_arguments(key, value, text):
 
 
 @pytest.mark.parametrize(
+    "value",
+    [0, -3, 2**62, 0.1, -2.5e-300, 1e300, True, "abc", "a.b-c+d", "/x/y", "-x", "+x", "01",
+     "0x10", "1_000", "true", "1e5", "..", "a/../b"],
+)  # fmt: skip
+def test_every_accepted_value_reaches_hydra_as_one_finite_scalar(value):
+    """Hydra's own parser reads each rendered override as one scalar that is not None or
+    non-finite, and the key it reads is the key that was checked."""
+    parser = pytest.importorskip(
+        "hydra.core.override_parser.overrides_parser"
+    ).OverridesParser.create()
+    text = trial.override_arg("model.width", value)
+    parsed = parser.parse_override(text)
+    assert parsed.key_or_group == "model.width" and parsed.package is None
+    got = parsed.value()
+    assert isinstance(got, (bool, int, float, str)), (text, got)
+    assert not isinstance(got, float) or math.isfinite(got)
+
+
+@pytest.mark.parametrize(
     "key, value",
     [
         ("a", [1, 2]), ("a", {"b": 1}), ("a", None), ("a", float("nan")), ("a", float("inf")),
         ("a", "two words"), ("a", "x;rm -rf ~"), ("a", "$(touch /tmp/x)"), ("a", "${oc.env:HOME}"),
         ("a", "1,2"), ("a", "[1,2]"), ("a", "'q'"), ("a", "a\nb"), ("a", "x=y"), ("a", ""),
         ("a b", 1), ("a=b", 1), ("1a", 1), ("", 1), ("a;b", 1), ("a.", 1), ("++a", 1), ("~a", 1),
+        # Words Hydra itself reads as None or a non-finite float (hydra-core 1.3.8, measured).
+        ("a", "null"), ("a", "NULL"), ("a", "nan"), ("a", "-NaN"), ("a", "+inf"), ("a", "Inf"),
+        ("a", "1e400"), ("a", "-1e999"),
+        # Look-alikes and invisible characters, a trailing newline, Hydra's other key forms.
+        ("\uff4c\uff52", 1), ("lr\u200b", 1), ("a", "x\n"), ("a", "1\u20442"), ("a", "\u2170"), ("a@pkg", 1),
+        ("hydra/launcher", "x"), ("a", "glob(*)"), ("a", "x\\y"), ("a", "${a}"), ("a", "1 "),
     ],
 )  # fmt: skip
 def test_non_scalar_and_unsafe_overrides_are_refused(key, value):
@@ -170,7 +213,8 @@ def test_a_trial_id_is_never_reused(lab):
 @pytest.mark.parametrize(
     "change",
     [
-        {"trial_id": "../escape"}, {"trial_id": "a/b"}, {"trial_id": ""}, {"image": "img; rm"}, {"image": "--privileged"},
+        {"trial_id": "../escape"}, {"trial_id": "a/b"}, {"trial_id": ""}, {"trial_id": ".."},
+        {"trial_id": "."}, {"trial_id": "-rf"}, {"trial_id": ".hidden"}, {"trial_id": "T\u2215x"}, {"image": "img; rm"}, {"image": "--privileged"},
         {"entry": ["python", "x"]}, {"entry": []}, {"entry": [sys.executable, 3]},
         {"seed": -1}, {"seed": True}, {"seed": 1.5}, {"steps": 0}, {"steps": "10"},
         {"outputs": {"format": "npy"}}, {"workdir": "/abs"}, {"workdir": "../up"},
@@ -249,7 +293,8 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
     "kwargs",
     [
         {"trial_ids": []}, {"trial_ids": ["T-1"] * 2}, {"trial_ids": [f"T-{i}" for i in range(5)]},
-        {"trial_ids": ["T-1; rm -rf ~"]}, {"trial_ids": ["../T-1"]}, {"batch_id": "B 1"},
+        {"trial_ids": ["T-1; rm -rf ~"]}, {"trial_ids": ["../T-1"]}, {"trial_ids": [".."]},
+        {"trial_ids": ["-T-1"]}, {"batch_id": "-B"}, {"batch_id": "B 1"},
         {"batch_id": "B';ls;'"}, {"flags": ["--gpu; ls"]}, {"flags": ["$(id)"]},
         {"job_python": "python3"}, {"job_python": "/bin/py thon"}, {"podman_scratch": Path("rel/dir")},
     ],
@@ -275,7 +320,7 @@ def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
         f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER}",
     ]  # fmt: skip
     assert podman[1:] == [
-        "run", "--rm", "--name", "name-1", "--network=none", "--gpu",
+        "run", "--rm", "--name", "name-1", "--network=none", "--gpu", *trial.TRIAL_LIMITS,
         "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", "--workdir", "/work/examples",
         "-v", f"{lab['code']}:/work:ro",
         "-v", f"{folder}/inputs.json:/run/lab/inputs.json:ro",
@@ -297,6 +342,50 @@ def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
     assert len(mounts) == 4 and [m for m in mounts if not m.endswith(":ro")] == [
         f"{folder}/out:/out"
     ]
+
+
+def test_the_lab_walls_come_after_the_site_flags_and_keep_the_gpu_hook(lab):
+    """podman takes the last of a repeated option, so the lab's walls follow the site flags.
+    podman-hpc's hook must stay on: it mounts the GPU (measured: no GPU without it)."""
+    folder = make_trial(lab)
+    site = [
+        "--read-only=false",
+        "--pids-limit=0",
+        *FLAGS,
+    ]  # flags the refusal list lets by
+    argv = trial.step_command(lab["code"], folder, lab["scratch"], site, "n")
+    assert argv.index("--read-only") > argv.index("--read-only=false")
+    assert argv.index("--pids-limit=4096") > argv.index("--pids-limit=0")
+    assert not any("hook_tool" in a for a in argv)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--gpu"], ["--network=host", "--gpu"], ["--network=none", "--privileged"],
+        ["--network=none", "--cap-add=SYS_ADMIN"], ["--network=none", "--security-opt=seccomp=unconfined"],
+        ["--network=none", "--annotation=podman_hpc.hook_tool=false"], ["--network=none", "--pid=host"],
+        ["--network=none", "--userns=host"], ["--network=none", "--volume=/global:/g"],
+        ["--network=none", "--volumes-from=other"], ["--network=none", "--mount=type=bind,src=/,dst=/h"],
+        ["--network=none", "--env=MOUNT_HOME=1"], ["--network=none", "-e=ENABLE_CFS=1"],
+        ["--network=none", "--env-file=/x"], ["--network=none", "--device=/dev/fuse"],
+        ["--network=none", "--pod=p"], ["--network=none", "--ipc=host"], ["--network=none", "--uts=host"],
+        ["--network=none", "--cgroupns=host"], ["--network=none", "--net=host"],
+    ],
+)  # fmt: skip
+def test_build_script_refuses_site_flags_that_weaken_the_trial_wall(lab, flags):
+    with pytest.raises(ValueError):
+        trial.build_script(
+            lab["trials"], ["T-1"], batch_id="B-1", job_python=sys.executable,
+            podman_scratch=lab["scratch"], flags=flags, gpus_per_node=4,
+        )  # fmt: skip
+
+
+def test_the_podman_command_refuses_a_code_path_that_would_misparse_as_a_mount(lab):
+    folder = make_trial(lab)
+    for bad in (Path("/a:/global/homes"), Path("/a,b"), Path("relative")):
+        with pytest.raises(ValueError):
+            trial.step_command(bad, folder, lab["scratch"], FLAGS, "n")
 
 
 # --- running a batch with the fakes --------------------------------------------------------
@@ -407,7 +496,49 @@ def test_cancelling_a_running_trial_kills_its_container_and_not_its_siblings(
         for p in lab["log"].glob("podman_*.json")
         if (c := json.loads(p.read_text()))["argv"][0] == "kill"
     ]
-    assert len(kills) == 1 and kills[0]["argv"][1].startswith("T-000001-")
+    assert kills and all(k["argv"][1].startswith("T-000001-") for k in kills)
+
+
+def alive(pid: int) -> bool:
+    """Whether a process exists and is not a zombie."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
+    lab, monkeypatch
+):
+    """Containers start up to ~30 s after their step (measured); a cancel can come first.
+
+    One kill at the first check finds no container; the container then starts and would
+    run on, on its GPU, after the supervisor gave up. The supervisor must keep killing.
+    """
+    monkeypatch.setattr(
+        trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
+    )
+    (lab["log"] / "start_delay").write_text("1.0")
+    folder = make_trial(lab, overrides={"sleep": 30})
+    result = {}
+    thread = threading.Thread(
+        target=lambda: result.setdefault(
+            "code",
+            trial.run_step(lab["code"], folder, lab["scratch"], FLAGS, poll_s=0.2),
+        )
+    )
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not (folder / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    (folder / "cancel").touch()  # before the container exists (it starts after 1 s)
+    thread.join(timeout=20)
+    assert not thread.is_alive(), "the supervisor did not stop the late container"
+    containers = list(lab["log"].glob("container_T-000001-*"))
+    assert len(containers) == 1  # the container did start, after the cancel
+    assert not alive(int(containers[0].read_text()))
+    assert result["code"] == -9
+    assert json.loads((folder / "exit").read_text())["exit_code"] == -9
 
 
 # --- the launcher inside the container -----------------------------------------------------

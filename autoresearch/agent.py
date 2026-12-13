@@ -22,6 +22,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from autoresearch.trial import WEAKENING_FLAG
+
 CONTAINERFILE_DIR = Path(__file__).resolve().parents[1] / "containers" / "agent"
 IMAGE_NAME = "localhost/autoresearch-agent"
 
@@ -368,9 +370,7 @@ def agent_run_command(
         raise ValueError(f"effort must be one of {EFFORTS}, got {effort!r}")
     uuid.UUID(session_id)  # raises ValueError if it is not a UUID
     if not any(flag.startswith("--network") for flag in agent_flags) or any(
-        re.match(r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
-                 r"annotation|volume|mount|env|device)|-v|-e)\b", flag)
-        for flag in agent_flags
+        WEAKENING_FLAG.match(flag) for flag in agent_flags
     ):  # fmt: skip
         raise ValueError(f"agent_flags must set the agent network and nothing that "
                          f"weakens the wall: {agent_flags}")  # fmt: skip
