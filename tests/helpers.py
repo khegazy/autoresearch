@@ -22,7 +22,7 @@ import httpx
 import pytest
 import yaml
 from autoresearch.agent import write_managed_settings
-from autoresearch.lab_manager import lock_status
+from autoresearch.lab_manager import lock_status, process_start
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
@@ -51,11 +51,8 @@ def wait_for(condition, what, timeout=30.0):
 
 
 def gone(pid: int) -> bool:
-    """Whether process ``pid`` has ended (a zombie of ours counts as ended)."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
-        return True
+    """Whether process ``pid`` has ended (a zombie counts as ended), as the lab manager judges it."""
+    return process_start(pid) is None
 
 
 def make_lab(lab, *agent_ids):

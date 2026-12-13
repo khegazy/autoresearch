@@ -147,16 +147,19 @@ class LockHeld(RuntimeError):  # noqa: N818
 
 
 def process_start(pid: int) -> int | None:
-    """Return the start time of process ``pid`` in clock ticks since boot, or ``None`` if it does not exist.
+    """Return the start time of process ``pid`` in clock ticks since boot, or ``None`` if it has ended.
 
     Field 22 of ``/proc/<pid>/stat`` (``proc(5)``); the name field (2) may hold spaces and
     brackets, so the fields are counted from its last ``)``. With the pid it identifies a
-    process: a reused pid has another start time.
+    process: a reused pid has another start time. A zombie (state ``Z``, field 3) has ended
+    but keeps its entry until its parent reaps it, so it counts as ended: a killed ``serve``
+    must not hold the lock while its tmux pane is slow to reap it.
     """
     try:
-        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except FileNotFoundError:
         return None
+    return None if fields[0] in ("Z", "X") else int(fields[19])
 
 
 def lock_status(state: Path) -> tuple[str, dict[str, Any] | None]:

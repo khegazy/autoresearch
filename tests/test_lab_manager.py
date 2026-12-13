@@ -224,6 +224,27 @@ def test_the_start_time_is_found_whatever_the_process_is_called():
     assert process_start(finished_pid()) is None
 
 
+def test_a_zombie_counts_as_ended_and_its_lock_is_stale(tmp_path):
+    """A killed ``serve`` whose parent has not reaped it yet (CI saw this) must not hold the lock."""
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        write_lock(tmp_path, pid=child.pid, process_start=process_start(child.pid))
+        assert lock_status(tmp_path)[0] == "alive"
+        child.kill()  # not waited for: the child stays a zombie
+        deadline = time.monotonic() + 10
+        while (
+            Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            != "Z"
+        ):
+            assert time.monotonic() < deadline, "the child did not become a zombie"
+            time.sleep(0.01)
+        assert process_start(child.pid) is None
+        assert lock_status(tmp_path)[0] == "stale"
+    finally:
+        child.kill()
+        child.wait()
+
+
 # ----------------------------------------------------------------------- sockets folder
 
 
