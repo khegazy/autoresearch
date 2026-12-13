@@ -1,0 +1,1204 @@
+"""The agent-facing proxy: the lab's main security boundary (interface spec Section 6).
+
+An agent's container reaches the_lab.api only through one Unix socket per agent. This module
+serves those sockets. For every request it
+
+1. checks the framing, the path and the HTTP Basic credential against the socket's agent
+   (the socket names the agent before any credential is read);
+2. looks the route up in the allowlist of the agent's role and refuses everything else;
+3. applies the message rules (no humans, students cannot reach the postdoc, lab-managed
+   threads, size) to the writes that carry them, and the rate limit;
+4. forwards the request to the visible the_lab.api server with the admin login and the
+   agent's the_lab.api id set by the proxy, and with only a short list of the client's
+   headers, so no identity header, cookie or smuggling header can pass;
+5. writes one line to the request log before the answer goes back.
+
+Reasons and the references to the specification, the build plan's proofs S1, S6 and S11 and
+the the_lab.api source (commit ``3641d23``) are in ``docs/design/proxy.qmd``.
+
+Embedding: ``autoresearch serve`` builds one :class:`Proxy`, calls :func:`serve_proxy` in its
+event loop, and supplies the optional hooks (lab-managed threads, lab tools, refusal events).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import collections
+import contextlib
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import socket
+import stat
+import time
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+import uvicorn
+import websockets.exceptions
+from starlette.background import BackgroundTask
+from starlette.datastructures import Headers
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
+from starlette.websockets import WebSocket, WebSocketDisconnect
+from websockets.asyncio.client import unix_connect
+
+from autoresearch.durable import JsonlLog
+
+logger = logging.getLogger(__name__)
+
+# A client that left before the proxy closed its WebSocket is not an error.
+_CLIENT_GONE = (RuntimeError, OSError, WebSocketDisconnect)
+
+type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
+
+API = "/api/v1"
+
+# ---------------------------------------------------------------------------------------
+# The allowlist (spec Section 6, "Allowlist"). Paths are relative to /api/v1. Template
+# tokens: {n} digits, {msg} a message reference (5, msg/5, msg/3/5, 3/5), {self} the caller's
+# own id (lab id or the_lab.api id), {} any one path segment. Route sets are from the
+# decorators at 3641d23 (audit section 4); "WS" is a WebSocket route.
+# ---------------------------------------------------------------------------------------
+ROUTE_SETS: dict[str, tuple[str, ...]] = {
+    "READ_IDEAS": (
+        "GET /ideas",
+        "GET /ideas/search",
+        "GET /ideas/{n}",
+        "GET /ideas/{n}/full",
+        "GET /ideas/{n}/parent",
+        "GET /ideas/{n}/tree",
+        "GET /ideas/{n}/diff",
+        "GET /ideas/{n}/notes",
+    ),
+    "READ_RUNS": (
+        "GET /experiments",
+        "GET /experiments/list",
+        "GET /experiments/log",
+        "GET /experiments/tags",
+        "GET /experiments/compare",
+        "GET /experiments/compare-curves",
+        "GET /experiments/{}",
+        "GET /experiments/{}/meta",
+        "GET /experiments/{}/log",
+        "GET /experiments/{}/script",
+        "GET /experiments/{}/output",
+        "GET /experiments/{}/progress",
+        "GET /experiments/{}/progress/list",
+        "GET /experiments/{}/timeseries",
+        "GET /experiments/{}/list",
+        "GET /ideas/{n}/experiments",
+        "GET /ideas/{n}/experiments/{}",
+        "GET /ideas/{n}/experiments/{}/log",
+        "GET /ideas/{n}/experiments/{}/progress",
+        "GET /queue",
+        "GET /orient",
+        "GET /orient/list",
+        "GET /backlog",
+        "GET /graph",
+        "GET /chart-data",
+        "GET /reference-index",
+        "GET /filters",
+        "GET /filters/check",
+        "GET /filters/match",
+        "GET /filters/vocabulary",
+        "GET /filters/{}",
+    ),
+    "MESSAGES": (
+        "POST /messages",
+        "GET /messages",
+        "GET /messages/search",
+        "GET /messages/requests",
+        "GET /messages/{msg}",
+        "PATCH /messages/{msg}/request",
+        "POST /messages/{msg}/claim",
+        "POST /messages/{msg}/read",
+        "POST /messages/{msg}/delivered",
+        "POST /messages/read",
+        "POST /messages/read_all",
+        "POST /messages/ack",
+        "GET /ideas/{n}/mentions",
+        "WS /messages/ws",
+    ),
+    "THREADS": (
+        "GET /threads",
+        "POST /threads",
+        "GET /threads/{n}",
+        "PATCH /threads/{n}",
+        "GET /threads/{n}/state",
+        "PATCH /threads/{n}/state",
+        "POST /threads/{n}/join",
+        "POST /threads/{n}/leave",
+        "POST /threads/{n}/members",
+    ),
+    "WAIT": (
+        "GET /wait",
+        "GET /agents",
+        "GET /agents/{self}",
+        "GET /agents/{self}/output",
+        "GET /agents/{self}/history",
+    ),
+}
+# "NAME:read" keeps only the GET and WS routes of a set.
+_FULL_ACCESS = ("READ_IDEAS", "READ_RUNS", "MESSAGES", "THREADS", "WAIT")
+ROLE_SETS: dict[str, tuple[str, ...]] = {
+    "student": _FULL_ACCESS,
+    "postdoc": _FULL_ACCESS,
+    "skeptic": ("READ_IDEAS", "READ_RUNS", "WAIT", "MESSAGES:read", "THREADS:read"),
+    "reviewer": ("READ_IDEAS", "READ_RUNS", "WAIT"),
+    "investigator": ("READ_RUNS", "WAIT"),
+}
+# Inbox bookkeeping: allowed writes of MESSAGES that name no recipient and are not counted
+# against the write limit.
+INBOX_ACKS = frozenset(
+    {
+        "POST /messages/{msg}/read",
+        "POST /messages/{msg}/delivered",
+        "POST /messages/read",
+        "POST /messages/read_all",
+        "POST /messages/ack",
+    }
+)
+_TOKENS = {
+    "{n}": "(?P<n>[0-9]+)",
+    "{msg}": "(?P<msg>(?:msg/)?(?:[0-9]+/)?[0-9]+)",
+    "{self}": "(?P<self>[^/]+)",
+    "{}": "[^/]+",
+}
+
+
+def _compile(template: str) -> re.Pattern[str]:
+    return re.compile(
+        "/".join(_TOKENS.get(part) or re.escape(part) for part in template.split("/"))
+    )
+
+
+def normalize(template: str) -> str:
+    """Template with every parameter replaced by ``{}`` (to compare with an OpenAPI path)."""
+    return re.sub(r"\{[^}]*\}", "{}", template)
+
+
+def _role_routes(role: str) -> list[tuple[str, re.Pattern[str], str, str]]:
+    routes = []
+    for entry in ROLE_SETS[role]:
+        name, _, mode = entry.partition(":")
+        for line in ROUTE_SETS[name]:
+            method, template = line.split(" ", 1)
+            if mode != "read" or method in ("GET", "WS"):
+                routes.append((method, _compile(template), line, name))
+    return routes
+
+
+# role -> [(method, compiled path, "METHOD template", set name)]
+ROLE_ROUTES = {role: _role_routes(role) for role in ROLE_SETS}
+
+# ---------------------------------------------------------------------------------------
+# Limits and fixed rules
+# ---------------------------------------------------------------------------------------
+MESSAGE_WRITES_PER_HOUR = 30  # spec Section 6, "Rate and size"
+MAX_BODY_BYTES = 256 * 1024  # Proposed: a message is at most a few thousand characters
+MAX_JSON_DEPTH = 16  # Proposed: a message body is at most 3 levels deep
+MAX_INFLIGHT = 8  # Proposed: requests and sockets held open at once, per agent
+WS_FRAME_BYTES = 64 * 1024  # largest frame an agent may send on the messages socket
+_WAIT_GRACE_S = 30  # spec: `wait` is held open up to its timeout + 30 s
+_DEFAULT_WAIT_S = 3600  # the server's own default (routes/overview.py:677)
+_REQUEST_TIMEOUT_S = 120
+_SUN_PATH_BYTES = 107  # sockaddr_un.sun_path holds 108 bytes including the terminator
+_FORWARDED_HEADERS = ("accept", "accept-encoding", "if-none-match")
+# Hop-by-hop headers (RFC 9110 section 7.6.1), Set-Cookie (the server's browser session) and
+# the server's own Server and Date.
+_DROPPED_RESPONSE_HEADERS = frozenset(
+    "connection keep-alive proxy-authenticate proxy-authorization te trailer "
+    "transfer-encoding upgrade set-cookie server date".split()
+)
+_HIDDEN_FIELDS = frozenset({"as_user", "agent_id"})  # dropped from queries and OpenAPI
+_PATH = re.compile(r"/(?:[A-Za-z0-9._~:+-]+(?:/[A-Za-z0-9._~:+-]+)*)?")
+_MESSAGE_REF = re.compile(
+    r"(?:msg/(?:[0-9]+/)?)?([0-9]+)"
+)  # routes/messages.py; message_refs.py:6
+_MENTION = re.compile(r"(?<![\w@])@([a-zA-Z0-9_-]+)\b")  # routes/messages.py:130
+_TEXT_FIELDS = ("text", "tldr", "title", "summary", "conclusion")
+_IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_UNSET = float("-inf")
+
+
+class Refusal(Exception):  # noqa: N818
+    # (a refusal is a normal result of the proxy, not an error)
+    """A request the proxy will not forward; the answer is ``{"detail": "<rule>: <detail>"}``."""
+
+    def __init__(self, rule: str, detail: str, status: int = 403) -> None:
+        super().__init__(f"{rule}: {detail}")
+        self.rule, self.detail, self.status = rule, detail, status
+
+
+@dataclass(frozen=True)
+class Agent:
+    """One agent as the proxy knows it (spec Section 6, "Sockets" and "Credential").
+
+    Parameters
+    ----------
+    lab_id : str
+        The lab's agent id (Section 0), the HTTP Basic user name and the socket's folder name.
+    role : str
+        One of ``ROLE_SETS``.
+    token : str
+        ``state/agents/<lab_id>/proxy_token``: 32 random bytes in hex.
+    api_id : str
+        The id the visible the_lab.api server gave the agent at registration; the proxy sets it
+        as ``X-Agent-Id``.
+    """
+
+    lab_id: str
+    role: str
+    token: str = field(repr=False)
+    api_id: str
+
+    def __post_init__(self) -> None:
+        if self.role not in ROLE_SETS:
+            raise ValueError(f"agent {self.lab_id!r}: unknown role {self.role!r}")
+        if not (_IDENT.fullmatch(self.lab_id) and _IDENT.fullmatch(self.api_id)):
+            raise ValueError(
+                f"agent ids must match {_IDENT.pattern}: {self.lab_id!r}, {self.api_id!r}"
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", self.token):
+            raise ValueError(f"agent {self.lab_id!r}: the token must be 64 hex digits")
+
+
+LabTools = Callable[[Agent, str, str, Json], Awaitable[tuple[int, Json]]]
+
+
+@dataclass
+class _Counters:
+    """Per-agent mutable state: write times, requests in flight, refusal-ping bookkeeping."""
+
+    writes: collections.deque[float] = field(default_factory=collections.deque)
+    inflight: int = 0
+    pending: int = 0
+    last_refusal: Refusal | None = None
+    last_ping: float = _UNSET
+    timer: asyncio.TimerHandle | None = None
+
+
+def _leaves(node: Json) -> Iterator[str]:
+    """Every string in a JSON value, keys excluded (no recursion: bodies may be nested deeply)."""
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _names(value: Json, what: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise Refusal("bad_json", f"{what} must be a list of strings")
+    return value
+
+
+def _text_length(value: Json) -> int:
+    """Characters of a ``text``-like field: a string, or words the server joins with spaces."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list) and all(isinstance(word, str) for word in value):
+        return sum(map(len, value)) + len(value)
+    return 0
+
+
+def _without_identity(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Drop the identity parameters from a query (spec "Stripped": ``agent_id``, ``as_user``)."""
+    return [(key, value) for key, value in items if key.lower() not in _HIDDEN_FIELDS]
+
+
+def _message_number(value: Json) -> int:
+    match = _MESSAGE_REF.fullmatch(value) if isinstance(value, str) else None
+    number = int(match[1]) if match else value
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise Refusal(
+            "bad_reference", "a message reference must be 5, msg/5 or msg/3/5"
+        )
+    return number
+
+
+def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(name)
+
+
+def _filtered_openapi(spec: dict[str, Any], role: str) -> tuple[bytes, str]:
+    """Build the role's trimmed ``/openapi.json`` and its ETag (spec Section 6, "Filtered").
+
+    Keeps the operations in the role's allowlist, drops the ``as_user`` and ``agent_id``
+    fields and parameters everywhere, keeps everything else. The bridge makes one tool per
+    kept operation that is in its fixed ``INCLUDE`` table (``lab_api_mcp.py:113-177``).
+    """
+    allowed = {
+        (line.split()[0], normalize(line.split()[1]))
+        for _, _, line, _ in ROLE_ROUTES[role]
+    }
+    doc = json.loads(json.dumps(spec))
+    paths = {}
+    for path, item in doc["paths"].items():
+        kept = {
+            m: op
+            for m, op in item.items()
+            if (m.upper(), normalize(path.removeprefix(API))) in allowed
+        }
+        if path.startswith(API) and kept:
+            paths[path] = kept
+    doc["paths"] = paths
+    stack: list[Any] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if isinstance(node.get("properties"), dict):
+                for name in _HIDDEN_FIELDS:
+                    node["properties"].pop(name, None)
+            if isinstance(node.get("parameters"), list):
+                node["parameters"] = [
+                    p
+                    for p in node["parameters"]
+                    if not (isinstance(p, dict) and p.get("name") in _HIDDEN_FIELDS)
+                ]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    body = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    return body, f'"{hashlib.sha256(body).hexdigest()}"'
+
+
+class _Relay(StreamingResponse):
+    """The server's answer, streamed to the agent byte for byte (no decoding, no re-chunking).
+
+    ``upstream`` is closed when the response ends and, through :meth:`Proxy._http`, on every
+    other way out. Set-Cookie and other hop-by-hop or server-identifying headers are dropped.
+    """
+
+    def __init__(self, upstream: httpx.Response) -> None:
+        super().__init__(
+            upstream.aiter_raw(),
+            status_code=upstream.status_code,
+            background=BackgroundTask(upstream.aclose),
+        )
+        self.upstream = upstream
+        self.raw_headers = [
+            (key.lower().encode("latin-1"), value.encode("latin-1"))
+            for key, value in upstream.headers.multi_items()
+            if key.lower() not in _DROPPED_RESPONSE_HEADERS
+        ]
+
+
+class Proxy:
+    """The proxy for every agent socket of one lab.
+
+    Parameters
+    ----------
+    agents : collections.abc.Iterable[Agent]
+        Every agent that gets a socket. No id (lab or the_lab.api) may belong to two agents.
+        The recipients a message may name are exactly these agents' ids.
+    upstream_socket : str or pathlib.Path
+        The visible the_lab.api server's Unix socket (``<sockets>/thelab.sock``). The proxy
+        never connects anywhere else.
+    admin_login : tuple[str, str]
+        The server's admin user and password (``secrets/thelab_admin``); held only here.
+    request_log : pathlib.Path
+        ``state/proxy/requests.jsonl``.
+    message_max_chars : int
+        ``communication.message_max_chars`` of ``lab.yaml``: the longest ``text`` of a write.
+    lab_threads : Callable[[], Collection[int]], optional
+        The thread ids of lab-managed threads (meetings, key findings, postdoc requests), which
+        only lab tools may write (spec Section 6, message rule 3). Default: none.
+    lab_tools : LabTools, optional
+        ``async (agent, method, path, json_body) -> (status, json_result)``, the handler of
+        ``/lab/v1/*`` (Section 5). Default: those paths answer 404.
+    on_refusal : Callable[[str, str, str, int], None], optional
+        Called as ``(agent lab id, rule, detail, count)`` for the ``security.refused`` event:
+        at once for an agent's first refusal, then at most once per ``ping_interval_s`` with the
+        number of refusals since the last call.
+    ping_interval_s : float
+        Seconds between refusal events per agent (spec: 10 minutes).
+    """
+
+    def __init__(
+        self,
+        agents: Iterable[Agent],
+        *,
+        upstream_socket: str | Path,
+        admin_login: tuple[str, str],
+        request_log: Path,
+        message_max_chars: int,
+        lab_threads: Callable[[], Collection[int]] = lambda: (),
+        lab_tools: LabTools | None = None,
+        on_refusal: Callable[[str, str, str, int], None] | None = None,
+        ping_interval_s: float = 600.0,
+    ) -> None:
+        agents = list(agents)
+        owner: dict[str, int] = {}
+        for number, agent in enumerate(agents):
+            for ident in {agent.lab_id, agent.api_id}:
+                if owner.setdefault(ident, number) != number:
+                    raise ValueError(f"the id {ident!r} belongs to two agents")
+        if not owner:
+            raise ValueError("the proxy needs at least one agent")
+        if message_max_chars < 1:
+            raise ValueError("message_max_chars must be positive")
+        self.agents = {agent.lab_id: agent for agent in agents}
+        self._ids = set(owner)
+        self._roles = {agent.role for agent in self.agents.values()}
+        self._postdoc = {
+            i for i, number in owner.items() if agents[number].role == "postdoc"
+        }
+        self._max_chars = message_max_chars
+        self._socket = str(upstream_socket)
+        self._basic = (
+            "Basic " + base64.b64encode(":".join(admin_login).encode()).decode()
+        )
+        self._client = httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(
+                uds=self._socket, limits=httpx.Limits(max_connections=256)
+            ),
+            base_url="http://localhost",
+            headers={"Authorization": self._basic},
+            trust_env=False,
+            follow_redirects=False,
+            # The server sets a browser-session cookie on every admin answer (browser_security.py:136);
+            # one shared cookie jar would carry it from one agent's request to the next.
+            event_hooks={"request": [_drop_cookies]},
+        )
+        self._log = JsonlLog(request_log)
+        self._lab_threads, self._lab_tools = lab_threads, lab_tools
+        self._on_refusal, self._ping_interval = on_refusal, ping_interval_s
+        self._counters = {lab_id: _Counters() for lab_id in self.agents}
+        self._openapi: dict[str, tuple[bytes, str]] = {}
+
+    def __repr__(self) -> str:
+        return f"Proxy(agents={sorted(self.agents)}, upstream={self._socket!r})"
+
+    def app(self, agent: Agent) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
+        """Return the ASGI application of one agent's socket."""
+        if self.agents.get(agent.lab_id) is not agent:
+            raise ValueError(f"{agent.lab_id!r} is not an agent of this proxy")
+
+        async def asgi(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] == "http":
+                await self._http(agent, scope, receive, send)
+            elif scope["type"] == "websocket":
+                await self._websocket(agent, scope, receive, send)
+
+        return asgi
+
+    async def refresh_openapi(self) -> None:
+        """Fetch the server's ``/openapi.json`` with the admin login and rebuild every role's copy.
+
+        Called at start and whenever ``serve`` restarts the visible server (spec Section 6).
+        """
+        response = await self._client.get("/openapi.json")
+        response.raise_for_status()
+        spec = response.json()
+        self._openapi = {role: _filtered_openapi(spec, role) for role in ROLE_ROUTES}
+
+    async def close(self) -> None:
+        """Report the pending refusal counts, then close the upstream client and the log."""
+        for lab_id in self.agents:
+            self._flush_ping(lab_id)
+        await self._client.aclose()
+        self._log.close()
+
+    # ----------------------------------------------------------------------------------
+    # Checks shared by HTTP requests and WebSocket upgrades
+    # ----------------------------------------------------------------------------------
+    def _admit(
+        self, agent: Agent, scope: Scope, method: str, headers: Headers
+    ) -> tuple[str, tuple[str, re.Pattern[str], str, str] | None, re.Match[str] | None]:
+        """Framing, path, credential and route checks. Returns ``(path, route, match)``.
+
+        ``route`` and ``match`` are ``None`` for the paths the proxy answers itself
+        (``GET /openapi.json`` and ``/lab/v1/*``).
+
+        Raises
+        ------
+        Refusal
+            For the first check that fails, in the order framing, path, credential, route.
+        """
+        # Request smuggling (RFC 9112 section 6.3): exactly one length and no transfer coding.
+        # The proxy rebuilds every upstream request, so no client framing is ever forwarded.
+        lengths = headers.getlist("content-length")
+        if (
+            headers.getlist("transfer-encoding")
+            or len(lengths) > 1
+            or not all(v.isascii() and v.isdigit() for v in lengths)
+        ):
+            raise Refusal(
+                "framing",
+                "send at most one numeric Content-Length and no Transfer-Encoding",
+            )
+        try:
+            path = scope["raw_path"].decode("ascii")
+        except (KeyError, AttributeError, UnicodeDecodeError):
+            path = ""
+        if not _PATH.fullmatch(path) or {".", ".."} & set(path.split("/")):
+            raise Refusal(
+                "bad_path", "the path has an encoded, empty, dot or unusual segment"
+            )
+        # The credential: both comparisons always run, in constant time (spec Section 6).
+        try:
+            authorization = headers.get("authorization", "")
+            if not authorization.startswith("Basic "):
+                raise ValueError("not Basic")
+            user, _, token = (
+                base64.b64decode(authorization[6:], validate=True)
+                .decode()
+                .partition(":")
+            )
+        except (ValueError, binascii.Error):
+            raise Refusal("auth", "HTTP Basic credentials are required", 401) from None
+        right_user = secrets.compare_digest(user.encode(), agent.lab_id.encode())
+        right_token = secrets.compare_digest(token.encode(), agent.token.encode())
+        if not (right_user and right_token):
+            raise Refusal(
+                "auth", "the credential does not belong to this socket's agent"
+            )
+        if (path == "/openapi.json" and method == "GET") or path.startswith("/lab/v1/"):
+            return path, None, None
+        for route in ROLE_ROUTES[agent.role]:
+            if (
+                route[0] == method
+                and path.startswith(API)
+                and (match := route[1].fullmatch(path[len(API) :]))
+            ):
+                own = match.groupdict().get("self")
+                if own is None or own in (agent.lab_id, agent.api_id):
+                    return path, route, match
+        raise Refusal(
+            "route", f"{method} {path[:100]} is not allowed for role {agent.role}"
+        )
+
+    async def _record(
+        self,
+        agent: Agent,
+        scope: Scope,
+        method: str,
+        status: int,
+        rule: str | None,
+        sha: str | None,
+    ) -> bool:
+        """Append one line to the request log (spec Section 6); ``False`` if it cannot be written."""
+        line = {
+            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "agent": agent.lab_id,
+            "method": method[:16],
+            "path": (scope.get("raw_path") or b"").decode("ascii", "backslashreplace")[
+                :512
+            ],
+            "status": status,
+            "body_sha256": sha,
+            "refused_rule": rule,
+        }
+        try:
+            await asyncio.to_thread(self._log.append, line)
+        except OSError:
+            logger.exception("request log write failed")
+            return False
+        return True
+
+    # ----------------------------------------------------------------------------------
+    # HTTP
+    # ----------------------------------------------------------------------------------
+    async def _http(
+        self, agent: Agent, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        """One HTTP request: admit, read, answer or forward, log, then send the answer."""
+        request, method = Request(scope, receive), scope["method"]
+        state, sha, rule, held = self._counters[agent.lab_id], None, None, False
+        try:
+            try:
+                path, route, match = self._admit(agent, scope, method, request.headers)
+                if state.inflight >= MAX_INFLIGHT:
+                    raise Refusal(
+                        "concurrency", f"at most {MAX_INFLIGHT} requests at once"
+                    )
+                state.inflight, held = state.inflight + 1, True
+                body = await self._read_body(request)
+                sha = hashlib.sha256(body).hexdigest()
+                parsed = self._parse_json(body, request.headers, method)
+                if route is None:
+                    response = await self._answer_locally(
+                        agent, path, method, request, parsed
+                    )
+                else:
+                    response = await self._forward(
+                        agent, route, match, request, receive, parsed
+                    )
+            except Exception as error:
+                if not isinstance(error, Refusal):
+                    logger.exception("proxy error")
+                    error = Refusal("internal", "the proxy failed on this request", 500)
+                refusal, rule = error, error.rule
+                challenge = (
+                    {"WWW-Authenticate": 'Basic realm="lab"'}
+                    if refusal.status == 401
+                    else None
+                )
+                response = JSONResponse(
+                    {"detail": f"{refusal.rule}: {refusal.detail}"},
+                    refusal.status,
+                    challenge,
+                )
+                if refusal.status < 500:
+                    self._ping(agent.lab_id, refusal)
+            # No record on disk, no answer (spec Section 9, "Order").
+            if not await self._record(
+                agent, scope, method, response.status_code, rule, sha
+            ):
+                response = JSONResponse(
+                    {"detail": "log: the request log cannot be written"}, 503
+                )
+            await response(scope, receive, send)
+        finally:
+            state.inflight -= held
+            if isinstance(locals().get("response"), _Relay):
+                await response.upstream.aclose()
+
+    async def _read_body(self, request: Request) -> bytes:
+        declared = request.headers.get("content-length")
+        if declared is not None and int(declared) > MAX_BODY_BYTES:
+            raise Refusal(
+                "body_too_large", f"a body may be at most {MAX_BODY_BYTES} bytes"
+            )
+        chunks, total = [], 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > MAX_BODY_BYTES:
+                raise Refusal(
+                    "body_too_large", f"a body may be at most {MAX_BODY_BYTES} bytes"
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    def _parse_json(
+        self, body: bytes, headers: Headers, method: str
+    ) -> dict[str, Any] | None:
+        """Parse the body as one JSON object (``None`` if empty); duplicate keys and NaN are refused."""
+        if not body:
+            return None
+        if method == "GET" or not headers.get("content-type", "").lower().startswith(
+            "application/json"
+        ):
+            raise Refusal("bad_json", "only a JSON body on a write is accepted")
+        try:
+            value = json.loads(
+                body.decode(),
+                object_pairs_hook=_reject_duplicates,
+                parse_constant=_reject_constant,
+            )
+        except (ValueError, RecursionError):
+            raise Refusal("bad_json", "the body is not valid JSON") from None
+        if not isinstance(value, dict):
+            raise Refusal("bad_json", "the body must be a JSON object")
+        pending = [(value, 1)]
+        while pending:
+            node, depth = pending.pop()
+            if depth > MAX_JSON_DEPTH:
+                raise Refusal(
+                    "bad_json", f"nesting is limited to {MAX_JSON_DEPTH} levels"
+                )
+            if isinstance(node, dict | list):
+                pending.extend(
+                    (child, depth + 1)
+                    for child in (node.values() if isinstance(node, dict) else node)
+                )
+        return value
+
+    async def _answer_locally(
+        self,
+        agent: Agent,
+        path: str,
+        method: str,
+        request: Request,
+        body: dict[str, Any] | None,
+    ) -> Response:
+        """``GET /openapi.json`` (filtered, never forwarded) and ``/lab/v1/*`` (Section 5)."""
+        if path == "/openapi.json":
+            if not self._openapi:
+                await self.refresh_openapi()
+            document, etag = self._openapi[agent.role]
+            wanted = {
+                tag.strip().removeprefix("W/")
+                for tag in request.headers.get("if-none-match", "").split(",")
+            }
+            if etag in wanted:
+                return Response(status_code=304, headers={"ETag": etag})
+            return Response(
+                document, media_type="application/json", headers={"ETag": etag}
+            )
+        if self._lab_tools is None:
+            return JSONResponse({"detail": "lab_tools: not available"}, 404)
+        status, result = await self._lab_tools(agent, method, path, body)
+        return JSONResponse(result, status)
+
+    async def _forward(
+        self,
+        agent: Agent,
+        route: tuple[str, re.Pattern[str], str, str],
+        match: re.Match[str],
+        request: Request,
+        receive: Receive,
+        body: dict[str, Any] | None,
+    ) -> Response:
+        """Apply the message rules and the write limit, set the identity, send, stream back."""
+        method, _, line, set_name = route
+        query = _without_identity(request.query_params.multi_items())
+        timeout = _REQUEST_TIMEOUT_S
+        if line == "GET /wait":  # spec: held open up to its timeout + 30 s
+            try:
+                wait = float(dict(query).get("timeout", _DEFAULT_WAIT_S))
+            except ValueError:
+                wait = math.nan
+            if not math.isfinite(wait) or wait < 0:
+                raise Refusal(
+                    "bad_query", "timeout must be a non-negative number of seconds"
+                )
+            timeout = wait + _WAIT_GRACE_S
+        if body is not None:
+            body.pop(
+                "as_user", None
+            )  # spec "Stripped"; also inert, X-Agent-Id is always set
+        if (
+            set_name in ("MESSAGES", "THREADS")
+            and method != "GET"
+            and line not in INBOX_ACKS
+        ):
+            await self._message_rules(agent, line, match, body or {})
+            window, now = self._counters[agent.lab_id].writes, time.monotonic()
+            while window and now - window[0] > 3600:
+                window.popleft()
+            if len(window) >= MESSAGE_WRITES_PER_HOUR:
+                raise Refusal(
+                    "rate_limit",
+                    f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
+                )
+            window.append(now)
+        path = request.scope["raw_path"].decode("ascii")
+        if match.groupdict().get(
+            "self"
+        ):  # the caller's own record, by its the_lab.api id
+            path = (
+                path[: len(API) + match.start("self")]
+                + agent.api_id
+                + path[len(API) + match.end("self") :]
+            )
+        # Only these client headers go on; the identity is the proxy's (spec "Overwritten").
+        headers = {
+            name: request.headers[name]
+            for name in _FORWARDED_HEADERS
+            if name in request.headers
+        }
+        headers["X-Agent-Id"] = agent.api_id
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        upstream_request = self._client.build_request(
+            method,
+            path,
+            params=query,
+            headers=headers,
+            content=None if body is None else json.dumps(body).encode(),
+            timeout=httpx.Timeout(timeout, connect=10),
+        )
+        sending = asyncio.ensure_future(
+            self._client.send(upstream_request, stream=True)
+        )
+        gone = asyncio.ensure_future(_client_gone(receive))
+        await asyncio.wait({sending, gone}, return_when=asyncio.FIRST_COMPLETED)
+        gone.cancel()
+        if (
+            not sending.done()
+        ):  # the agent hung up while the server still held the request
+            sending.cancel()
+            return Response(status_code=499)
+        try:
+            return _Relay(sending.result())
+        except httpx.HTTPError as error:
+            logger.warning("upstream request failed: %r", error)
+            return JSONResponse(
+                {"detail": "upstream: the lab server did not answer"}, 502
+            )
+
+    # ----------------------------------------------------------------------------------
+    # Message rules (spec Section 6, "Message rules")
+    # ----------------------------------------------------------------------------------
+    async def _admin_get(self, path: str) -> Json:
+        """One admin read of the visible server (no ``X-Agent-Id``, so it sees every message)."""
+        try:
+            response = await self._client.get(f"{API}{path}", timeout=10)
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return response.json()
+        except (httpx.HTTPError, ValueError):
+            raise Refusal(
+                "rule_check_failed", "the lab server could not answer a rule check", 502
+            ) from None
+
+    async def _message_rules(
+        self, agent: Agent, line: str, match: re.Match[str], body: dict[str, Any]
+    ) -> None:
+        """Refuse a message or thread write that breaks a message rule; return if it is fine.
+
+        The spec's numbering: 1 no humans (every role); 2 students cannot reach the postdoc;
+        3 lab-managed threads (every role); 4 size (the rate limit is in ``_forward``).
+        Beyond the spec (**Proposed**, the safer reading): a recipient must be an agent of this
+        lab, a student may not ``announce``, a write into a thread with a human member is
+        refused, and every message reference must be in the strict forms below.
+        """
+        student = agent.role == "student"
+        request_field = body.get("request")
+        if request_field is not None and not isinstance(request_field, dict):
+            raise Refusal("bad_json", "request must be an object")
+        recipients = [
+            *_names(body.get("notify"), "notify"),
+            *_names((request_field or {}).get("responders"), "responders"),
+            *_names(body.get("members"), "members"),
+            *_names(body.get("agent_ids"), "agent_ids"),
+        ]
+        threads: list[
+            int
+        ] = []  # each a message number: the thread is that message's thread
+        messages: list[int] = []
+        to = body.get("to")
+        if to is not None:
+            if not isinstance(to, str):
+                raise Refusal("bad_json", "to must be a string")
+            kind, sep, rest = to.partition(":")
+            if to == "all":
+                if student:
+                    raise Refusal(
+                        "postdoc_unreachable",
+                        "students cannot address 'all', which includes the postdoc",
+                    )
+            elif sep and kind == "role":
+                if rest not in self._roles:
+                    raise Refusal(
+                        "unknown_recipient", "to names a role that no agent has"
+                    )
+                if student and rest == "postdoc":
+                    raise Refusal(
+                        "postdoc_unreachable",
+                        "students cannot address the postdoc's role",
+                    )
+            elif sep and kind == "thread":
+                if not (rest.isascii() and rest.isdigit()):
+                    raise Refusal("bad_reference", "thread:<id> needs a number")
+                threads.append(int(rest))
+            else:
+                recipients.append(rest if sep and kind == "agent" else to)
+        for name in (
+            raw.strip().removeprefix("@").removeprefix("agent:") for raw in recipients
+        ):
+            if name == "user" or name.startswith("user:"):
+                raise Refusal(
+                    "no_humans",
+                    "questions for the professor go through request_professor_meeting",
+                )
+            if name not in self._ids:
+                raise Refusal(
+                    "unknown_recipient", f"{name[:50]!r} is not an agent of this lab"
+                )
+            if student and name in self._postdoc:
+                raise Refusal(
+                    "postdoc_unreachable", "students cannot reach the postdoc"
+                )
+        if student and body.get("announce") is True:
+            raise Refusal(
+                "postdoc_unreachable",
+                "announce sends the thread to all agents, the postdoc included",
+            )
+        mentions = {name for text in _leaves(body) for name in _MENTION.findall(text)}
+        if student and mentions & (self._postdoc | {"postdoc"}):
+            raise Refusal("postdoc_unreachable", "students cannot mention the postdoc")
+        if (
+            mentions - self._ids
+        ):  # a mention can also name a human the server knows by name
+            humans = (await self._admin_get("/humans")) or {}
+            if mentions & {human.get("name") for human in humans.get("humans", [])}:
+                raise Refusal(
+                    "no_humans",
+                    "questions for the professor go through request_professor_meeting",
+                )
+        for name in _TEXT_FIELDS:
+            if _text_length(body.get(name)) > self._max_chars:
+                raise Refusal(
+                    "message_size",
+                    f"{name} may be at most {self._max_chars} characters",
+                )
+        messages += [
+            _message_number(body[name])
+            for name in ("in_reply_to", "answers")
+            if body.get(name) is not None
+        ]
+        if body.get("thread_id") is not None:
+            threads.append(
+                _message_number(body["thread_id"])
+                if isinstance(body["thread_id"], int)
+                else 0
+            )
+        if (
+            reference := match.groupdict().get("msg")
+        ) is not None:  # claim, request: the message
+            messages.append(_message_number(reference.rsplit("/", 1)[-1]))
+        if (number := match.groupdict().get("n")) is not None:  # /threads/{n}/...
+            threads.append(int(number))
+        if 0 in threads:
+            raise Refusal("bad_reference", "thread_id must be a positive integer")
+        keys: set[int] = set()
+        for number in messages + threads:
+            message = await self._admin_get(f"/messages/{number}")
+            if (
+                number in messages
+                and student
+                and (message or {}).get("from_agent") in self._postdoc
+            ):
+                raise Refusal(
+                    "postdoc_unreachable",
+                    "students cannot answer or claim the postdoc's messages",
+                )
+            keys.add((message or {}).get("thread_id") or number)
+        lab = set(self._lab_threads())
+        for key in keys:
+            if key in lab:
+                raise Refusal(
+                    "lab_thread", "lab-managed threads are written only by lab tools"
+                )
+            members = {
+                m.get("agent_id", "")
+                for m in ((await self._admin_get(f"/threads/{key}")) or {}).get(
+                    "members", []
+                )
+            }
+            if any(
+                member == "user" or member.startswith("user:") for member in members
+            ):
+                raise Refusal("no_humans", "this thread has a human member")
+            if student and members & self._postdoc:
+                raise Refusal(
+                    "postdoc_unreachable", "this thread has the postdoc as a member"
+                )
+
+    # ----------------------------------------------------------------------------------
+    # WebSocket: /api/v1/messages/ws
+    # ----------------------------------------------------------------------------------
+    async def _websocket(
+        self, agent: Agent, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        """Admit the upgrade, then pass frames both ways with the proxy's identity upstream."""
+        ws, state = WebSocket(scope, receive, send), self._counters[agent.lab_id]
+        try:
+            _, route, _ = self._admit(agent, scope, "WS", ws.headers)
+            if route is None:
+                raise Refusal("route", "no WebSocket at this path")
+            if state.inflight >= MAX_INFLIGHT:
+                raise Refusal("concurrency", f"at most {MAX_INFLIGHT} requests at once")
+        except Refusal as refusal:
+            self._ping(agent.lab_id, refusal)
+            await self._record(agent, scope, "WS", 403, refusal.rule, None)
+            with contextlib.suppress(*_CLIENT_GONE):
+                await ws.close(code=1008)
+            return
+        if not await self._record(agent, scope, "WS", 101, None, None):
+            with contextlib.suppress(*_CLIENT_GONE):
+                await ws.close(code=1011)
+            return
+        query = _without_identity(ws.query_params.multi_items())
+        state.inflight += 1
+        try:
+            async with unix_connect(
+                self._socket,
+                f"ws://localhost{API}/messages/ws"
+                + (f"?{urlencode(query)}" if query else ""),
+                # The proxy's identity replaces the client's header and ?agent_id= (spec "Overwritten").
+                additional_headers={
+                    "Authorization": self._basic,
+                    "X-Agent-Id": agent.api_id,
+                },
+                max_size=None,
+                open_timeout=10,
+            ) as upstream:
+                await ws.accept()
+
+                async def to_client() -> None:
+                    async for frame in upstream:
+                        await (
+                            ws.send_text(frame)
+                            if isinstance(frame, str)
+                            else ws.send_bytes(frame)
+                        )
+
+                async def to_server() -> None:
+                    while (message := await ws.receive())[
+                        "type"
+                    ] == "websocket.receive":
+                        data = (
+                            message["text"]
+                            if message.get("text") is not None
+                            else message.get("bytes") or b""
+                        )
+                        if len(data) > WS_FRAME_BYTES:
+                            raise ValueError("frame too large")
+                        await upstream.send(data)
+
+                tasks = [
+                    asyncio.ensure_future(to_client()),
+                    asyncio.ensure_future(to_server()),
+                ]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        except (
+            OSError,
+            TimeoutError,
+            websockets.exceptions.WebSocketException,
+        ) as error:
+            logger.warning("upstream websocket failed: %r", error)
+        finally:
+            state.inflight -= 1
+            with contextlib.suppress(*_CLIENT_GONE):
+                await ws.close()
+
+    # ----------------------------------------------------------------------------------
+    # Refusal events (spec Section 6, "Request log and refused attempts")
+    # ----------------------------------------------------------------------------------
+    def _ping(self, lab_id: str, refusal: Refusal) -> None:
+        """Count a refusal; raise the event at once if the agent's window is open, else later."""
+        state = self._counters[lab_id]
+        state.pending += 1
+        state.last_refusal = refusal
+        if state.timer is None:
+            wait = state.last_ping + self._ping_interval - time.monotonic()
+            if wait <= 0:
+                self._flush_ping(lab_id)
+            else:
+                state.timer = asyncio.get_running_loop().call_later(
+                    wait, self._flush_ping, lab_id
+                )
+
+    def _flush_ping(self, lab_id: str) -> None:
+        state = self._counters[lab_id]
+        if state.timer is not None:
+            state.timer.cancel()
+            state.timer = None
+        if (
+            state.pending
+            and self._on_refusal is not None
+            and state.last_refusal is not None
+        ):
+            count, state.pending, state.last_ping = state.pending, 0, time.monotonic()
+            try:
+                self._on_refusal(
+                    lab_id, state.last_refusal.rule, state.last_refusal.detail, count
+                )
+            except Exception:
+                logger.exception("on_refusal failed")
+
+
+async def _drop_cookies(request: httpx.Request) -> None:
+    request.headers.pop("cookie", None)
+
+
+async def _client_gone(receive: Receive) -> None:
+    """Return when the agent's connection closes (the request body has been read already)."""
+    while (await receive())["type"] != "http.disconnect":
+        pass
+
+
+class _Server(uvicorn.Server):
+    """A uvicorn server that leaves signal handling to the process that embeds it."""
+
+    def capture_signals(self) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
+
+async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
+    """Serve every agent of ``proxy`` on ``<sockets>/agents/<lab id>/proxy.sock`` until cancelled.
+
+    Each agent's folder is made with mode 0700 (spec Section 1.2) and must belong to this user;
+    each socket gets mode 0600. The OpenAPI copies are fetched first, so a server that is not
+    up fails here and not at the first agent request.
+
+    Parameters
+    ----------
+    proxy : Proxy
+        The proxy to serve.
+    sockets : pathlib.Path
+        The sockets folder (``/tmp/ar-<16 hex>``), which must exist.
+
+    Raises
+    ------
+    PermissionError
+        If an agent folder is not a real folder of this user with mode 0700.
+    ValueError
+        If a socket path is longer than a Unix socket path may be.
+    """
+    await proxy.refresh_openapi()
+    (sockets / "agents").mkdir(mode=0o700, exist_ok=True)
+    servers: list[tuple[_Server, socket.socket, Path]] = []
+    try:
+        for agent in proxy.agents.values():
+            folder = sockets / "agents" / agent.lab_id
+            folder.mkdir(mode=0o700, exist_ok=True)
+            info = folder.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700
+            ):
+                raise PermissionError(
+                    f"{folder} must be a real folder of this user with mode 0700"
+                )
+            path = folder / "proxy.sock"
+            if len(os.fsencode(path)) > _SUN_PATH_BYTES:
+                raise ValueError(f"{path} is longer than {_SUN_PATH_BYTES} bytes")
+            if path.is_socket():
+                path.unlink()
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.bind(str(path))
+                path.chmod(0o600)
+            except BaseException:
+                sock.close()
+                raise
+            config = uvicorn.Config(
+                proxy.app(agent), http="h11", lifespan="off", access_log=False, log_level="warning",
+                server_header=False, timeout_graceful_shutdown=5,
+            )  # fmt: skip
+            servers.append((_Server(config), sock, path))
+        await asyncio.gather(
+            *(server.serve(sockets=[sock]) for server, sock, _ in servers)
+        )
+    finally:
+        for server, sock, path in servers:
+            server.should_exit = True
+            sock.close()
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
