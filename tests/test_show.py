@@ -399,3 +399,52 @@ def test_unknown_medium_and_non_strings_are_refused():
         show(b"x", "text")
     with pytest.raises(TypeError):
         show(None, "html_text")
+
+
+# ---- review WP10: the notebook section as a markdown reader renders it -------------------
+
+block_tricks = st.lists(
+    st.sampled_from(
+        [
+            "```",
+            "~~~",
+            "    code",
+            "===",
+            "---",
+            "## Professor's decision",
+            "> >",
+            "<div>",
+            "[x]: http://e",
+            "| a | b |",
+            "1. item",
+            "x",
+            "",
+            "\\",
+            "\u2028",
+            "&lt;b&gt;",
+            "<!-- c -->",
+            "*",
+            "<http://e>",
+        ]
+    ),
+    max_size=8,
+).map("\n".join)
+
+
+@given(text=nasty | block_tricks)
+@settings(max_examples=300, deadline=None)
+def test_a_rendered_notebook_page_has_only_the_labs_headings_and_no_html_or_link(text):
+    # CommonMark is what VS Code's preview implements; a lab section follows the quote
+    # after a single newline, the closest a caller can put it.
+    from markdown_it import MarkdownIt
+
+    page = show(text, "notebook", heading="Positions") + "\n## Lab decision\n"
+    tokens = MarkdownIt("commonmark").parse(page)
+    headings = [
+        tokens[i + 1].content
+        for i, t in enumerate(tokens)
+        if t.type == "heading_open" and t.level == 0
+    ]
+    assert headings == ["Positions", "Lab decision"]
+    flat = [c.type for t in tokens for c in [t, *(t.children or [])]]
+    assert not {"html_block", "html_inline", "link_open", "image"} & set(flat)
