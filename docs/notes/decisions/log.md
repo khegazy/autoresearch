@@ -216,3 +216,24 @@ submission failed and was cleaned. Not yet verified on real Slurm: the uncertain
 settle, cancel, and two servers sharing one rate file; `flock` across login nodes; the
 dashboard build. Review: `research/2026-12-13_review_wp4.md`. *Reverse if:* S15 shows the
 rate or interval fail, or the pin moves.
+
+**D-024. The test problem is built and measured (WP6).** The 1D Poisson problem of D-019:
+public in `examples/poisson1d/` (problem family, plain baseline, a Hydra entry point that
+loads its model by `_target_`, writes outputs and never a score, and the working-evaluation
+scorer), private in `private/test-lab/` (single- and multi-scale Fourier features after Wang
+et al. 2021, Eqs. 3.24-3.27; the full-evaluation scorer, which refuses the placeholder
+hidden cases; measurement scripts). Measured on A100 nodes, 40,000 iterations, relative L2
+error on the paper's case: plain network 13.4 +/- 5.1 (20 seeds); single-scale features
+0.35 (sigma = 1) and 0.99 (sigma = 50); multi-scale (1, 10) 1.3e-2 +/- 1.0e-2 and the
+sweep's best (1, 5) 8.5e-3 (10 seeds each). The paper reports 1.36e-3 for (1, 10) from one
+run; by the plan's rule ("Measure it yourself") our values define the test. One baseline
+trial takes 123 s on one A100 (about 10% more with 4 per node); a Fourier-feature trial
+about 200 s. The baseline's log-error standard deviation is 0.30-0.63 per visible problem
+(20 seeds), and the log errors are not clearly normal (Shapiro p 0.0003-0.05), which bears
+on Q-STAT-1. The adversarial review (`research/2026-12-13_review_wp6.md`) confirmed the
+mathematics against the paper and recomputed every number; it fixed a crash of the default
+`device=auto` without a GPU, tightened the scorer (float input only, one array, no pickle,
+no overflow), enforced deterministic algorithms (bit-identical CUDA repeats checked for
+seed 0) and added `out/train_log.jsonl`. Open items, including the baseline whose error is
+dominated by unenforced boundary values, are in `issues/test_problem_followups.md`.
+*Reverse if:* the stand-in professor changes the baseline (issue item 8).
