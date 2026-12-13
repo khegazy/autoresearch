@@ -20,6 +20,9 @@ dependencies = [
 [project.optional-dependencies]
 # griffe 2 dropped the numpy-parser option quartodoc 0.11 passes (allow_section_blank_line).
 docs = ["quartodoc>=0.11", "griffe<2"]
+# The test problem in examples/poisson1d/ (WP6). Kept out of the core dependencies so the
+# lab package stays light; CI installs CPU torch for it (see .github/workflows/ci.yaml).
+examples = ["torch>=2.4", "hydra-core>=1.3"]
 
 [dependency-groups]
 dev = [
@@ -34,6 +37,8 @@ include = ["autoresearch*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The example problem is importable as `poisson1d` (WP6); its tests skip without torch.
+pythonpath = ["examples"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 markers = [
   "slow: long-running statistical calibration tests (deselect with -m 'not slow')",

@@ -1,0 +1,3 @@
+_target_: poisson1d.models.MLP
+width: 100
+depth: 2

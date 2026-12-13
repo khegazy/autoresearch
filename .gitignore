@@ -30,3 +30,7 @@ docs/objects.json
 # name accounts, internal addresses and job ids; CLAUDE.local.md holds the allocation.
 resources/
 CLAUDE.local.md
+
+# Hydra run folders (examples/poisson1d); real runs go to scratch.
+outputs/
+multirun/

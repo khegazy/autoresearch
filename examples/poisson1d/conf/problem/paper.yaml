@@ -1,0 +1,5 @@
+# The paper's case: u = sin(2 pi x) + 0.1 sin(50 pi x) (Wang et al. 2021, Sec. 2).
+k_slow: 1
+k_fast: 25
+a_slow: 1.0
+a_fast: 0.1
