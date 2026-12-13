@@ -35,17 +35,22 @@ usage was not recorded and is not estimated here.
 | WP7 review | Opus, medium | 254,199 | 1,826 |
 | WP3b-1 agent image | Sonnet, high | 239,470 | 2,004 |
 | WP3b-1 review | Opus, medium | 198,707 | 1,464 |
+| WP5 trial template | Sonnet, high | 329,633 | 4,022 |
+| Interface spec review (revision 3) | Opus, medium | 257,341 | 720 |
+| Interface spec, revision 4 | Opus, high | 340,116 | 413 |
 
 ## What the numbers show so far
 
-- A coding package (WP4, WP6, WP7, WP3b-1) took 155k to 240k tokens and 41 to 84
-  minutes. Wall time is dominated by test runs and, for WP6, GPU measurements on
-  Perlmutter, not by token count.
+- A coding package (WP4, WP6, WP7, WP3b-1, WP5) took 155k to 330k tokens and 41 to 84
+  minutes. Wall time is dominated by test runs and GPU measurements on
+  Perlmutter (WP6, WP5), not by token count.
 - Each adversarial review used about as many tokens as the package it reviewed
   (199k to 262k), in 23 to 30 minutes.
 - Reading the interface specification costs a reviewer most of its tokens: the
-  spec reviews used 180k to 236k tokens in under 12 minutes each.
+  spec reviews used 180k to 258k tokens in 12 minutes or less each.
 
 These are single measurements per package, so they give an order of magnitude,
 not a distribution. The tokens are as the agent tool reports them; I have not
-checked how that count splits between input, cached input and output.
+checked how that count splits between input, cached input and output. The spec author is
+one agent resumed for each revision; whether its count after a resume includes the earlier
+revisions' context is not known.

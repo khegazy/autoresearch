@@ -14,12 +14,15 @@ rule. An agent that probes a forbidden route and then makes one ordinary mistake
 message one character too long) is therefore reported under the ordinary rule, with a
 count.
 
-Revision 3 of the interface specification (Sections 6 and 12) pings only attack-type
-refusals (`auth`, `route`, `bad_path`, `framing`, `bad_json`, `body_too_large`, the
-tool's `role` refusal, and gate-3 tamper refusals) and counts the rest for the digest.
-That needs the grouping key to be (agent, rule), so each rule's count and detail reach
-the pinger separately.
+Revision 4 of the interface specification (Sections 6 and 8) pings an attack-class
+refusal (`auth`, `framing`) at once and a policy refusal only past an hourly count per
+agent, so each refusal's rule must reach `serve` intact.
 
-**Fix:** key `_counters` by `(lab_id, rule)` and flush each key on its own; add a test
-that one attack-type refusal followed by an ordinary one produces two events. Owner:
-build-order package 14, which builds the pinger that receives `on_refusal`.
+**Fix (spec revision 4, Section 6):** remove the grouping from the proxy. `_ping` calls
+`on_refusal` once per refusal with count 1, and `_flush_ping`, the timers and the per-agent
+ping state go; `serve` groups every owner event once, keyed (event, agent, rule), so there is
+one grouping, not two. The same package lets the `lab_tools` handler count tool-posted
+messages against the proxy's per-agent message-write counter (review R3-19). Tests: one
+attack-class refusal followed by a policy refusal reaches `on_refusal` as two calls with their
+own rules; a message posted by a lab tool counts towards the 30-per-hour limit. Owner:
+build-order package 14, which raises the security events; package 10 delivers them.
