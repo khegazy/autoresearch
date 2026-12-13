@@ -193,3 +193,42 @@ never collide.
 - **Recommendation:** (b). The pull request for the specification is the place to comment;
   merging it is the approval.
 - **Your answer:**
+
+## Q-ENV-5. How should the lab keep agents and trials from filling the scratch quota?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the WP3b-1 and WP5 reviews).
+- **Explanation:** Agents' clones and homes, and running trials' `out/` and logs, live on
+  your scratch space, which has one quota per user. The lab's own state on scratch shares
+  that quota. One agent or one trial that writes without limit would make every later write
+  of the lab fail. No podman flag limits a bind-mounted folder, and Perlmutter scratch has no
+  per-folder quota (reasoning from the podman and NERSC documentation; not measured).
+  Details: `docs/notes/issues/agent_folder_quota.md` and
+  `docs/notes/issues/trial_output_is_unbounded_on_scratch.md`.
+- **Options:**
+  (a) The lab enforces limits itself: the trial supervisor keeps only the tail of each log
+  through a pipe and kills the container once `out/` passes the template's `max_bytes` or a
+  file count; `serve` measures each agent's clone and home on its watchdog cycle and pauses
+  the agent past a limit (a new `lab_manager` setting). Some code in 9b and 9c.
+  (b) Only measure and alert: the owner is pinged, nothing is stopped. Least code, but a fast
+  writer can fill the quota between two checks.
+  (c) Put agent and trial folders on a filesystem with its own quota (for example a loop-
+  mounted image file). Strong isolation, but needs privileges the lab does not have.
+- **Recommendation:** (a). The build continues on it; the limits are set provisionally and
+  measured in the test lab.
+- **Your answer:**
+
+## Q-ENV-6. Should each trial get a memory limit?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the WP5 review).
+- **Explanation:** Several trials share one GPU node's job. Today a trial has no memory
+  limit of its own, so one trial that allocates without bound could make the kernel kill
+  its siblings. Its `/tmp` is memory-backed (8 GiB at most), which counts against memory too.
+  The trial's process limit is 4096. These numbers are provisional.
+- **Options:** (a) `--memory` per trial = the job's memory divided by the number of trials
+  in it, so one trial cannot take a sibling's share (a few lines in `trial.py`, measured in
+  S17); (b) no per-trial limit, relying on Slurm's limit for the whole job, which protects
+  the node but not the siblings.
+- **Recommendation:** (a), with the per-trial share checked in the S17 packing test. This is
+  my reasoning; I have not measured how podman-hpc's memory limit interacts with Slurm's on
+  compute nodes.
+- **Your answer:**

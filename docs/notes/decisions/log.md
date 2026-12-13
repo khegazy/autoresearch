@@ -288,3 +288,30 @@ agent's ability to fill the owner's scratch quota (`issues/agent_folder_quota.md
 `research/2026-12-13_review_wp3b1.md`. *Reverse if:* SP-agent shows that the managed keys do
 not stop user settings from reaching the guard (then load no user settings, or mount that
 file read-only), or S5 measures a session that needs more than the limits above.
+
+**D-027. The trial template (WP5).** `autoresearch/trial.py` (standard library only) writes a
+trial's folder and `inputs.json` with validated scalar overrides (each accepted value is
+parsed with Hydra's own parser; `null`, `nan`, `inf` and out-of-range numbers are refused),
+builds the batch script (one supervised `srun --gpus=1 --exact` step per trial, no agent
+string in any shell text) and runs each trial in `podman-hpc run --network=none --gpu` with
+four mounts and the environment PATH, HOME, SCRATCH, USER (podman-hpc stops on compute nodes
+without USER). The same file, mounted read-only, is the in-container launcher. Measured on
+Perlmutter A100 nodes (S14): no DNS or TCP, only `lo`, no host or lab folders or sockets,
+only `/out` writable, one GPU per step whatever `CUDA_VISIBLE_DEVICES` says (opening another
+GPU fails with `EPERM`), container starts serialised at about 8 s each. Packed against alone
+(4 trials against 1, baseline seeds 0 and 1): bit-identical predictions. The adversarial
+review (`research/2026-12-13_review_wp5.md`) added `TRIAL_LIMITS` after the site flags:
+podman's seccomp profile, `--cap-drop=all`, `no-new-privileges`, a read-only image with an
+8 GiB `/tmp` and 4096 processes (both provisional). Unlike agents, podman-hpc's hook stays
+on, because `--gpu` needs it (measured); it reads only variables the lab sets, so the trial
+image is lab-built from `containers/trial/Containerfile` and sets no `MOUNT_*`, `ENABLE_*`,
+`PODMANHPC_MODULES_DIR` or `LOG_PLUGIN` (a unit test checks the file). Site trial flags must
+hold `--network=none` and pass `trial.WEAKENING_FLAG`, shared with the agent launcher. A
+cancel repeats `podman-hpc kill <name>` at every check until the step ends, because a kill
+sent before the container exists fails and SIGTERM to `srun` leaves the container running.
+Departures from the interface spec: a Python supervisor, `image` and `workdir` in
+`inputs.json`, no `started.gpu`, `prediction.npy`. Open: a running trial's output is
+unbounded on scratch (`issues/trial_output_is_unbounded_on_scratch.md`, Q-ENV-5), and the
+trial memory limit (Q-ENV-6). *Reverse if:* podman-hpc gains a GPU path without its hook, a
+trial needs a capability, or a podman-hpc update changes the start or kill behaviour (rerun
+`tests/site/test_trial_site.py`).

@@ -620,3 +620,28 @@ def test_write_durable_replaces_atomically_and_leaves_no_temporary_file(tmp_path
     trial.write_durable(target, "one")
     trial.write_durable(target, "two")
     assert target.read_text() == "two" and [p.name for p in tmp_path.iterdir()] == ["f"]
+
+
+def test_the_trial_image_sets_no_variable_the_podman_hpc_hook_reads():
+    """podman-hpc's hook stays on for trials (``--gpu`` needs it) and trusts the image's
+    environment, so the lab-built image may set none of the names it reads (D-027;
+    ``docs/sites/perlmutter.qmd`` Section 7)."""
+    text = (REPO / "containers" / "trial" / "Containerfile").read_text()
+    # One instruction per logical line: join backslash continuations first.
+    lines = re.sub(r"\\\n", " ", text).splitlines()
+    names = [
+        word.split("=", 1)[0]
+        for line in lines
+        if re.match(r"\s*(ENV|ARG)\s", line, re.IGNORECASE)
+        for word in line.split()[1:]
+    ]
+    hook = re.compile(
+        r"MOUNT_\w*|ENABLE_\w*|PODMANHPC_MODULES_DIR|LOG_PLUGIN", re.IGNORECASE
+    )
+    assert not [name for name in names if hook.fullmatch(name)]
+    assert not re.search(
+        r"^\s*FROM\s+(?!python:|docker\.io/library/python:)", text, re.M | re.I
+    ), (
+        "the trial image must start from the official Python image; check a new base for "
+        "the hook's variables before changing this"
+    )
