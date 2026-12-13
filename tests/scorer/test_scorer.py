@@ -23,7 +23,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from autoresearch import scorer
-
 from scorer_helpers import EVALUATOR, forged_npy, npy_bytes, run_with_timeout
 
 # --- R-READ: open_regular and read_file -----------------------------------------------------

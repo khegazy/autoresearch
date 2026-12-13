@@ -27,7 +27,7 @@ from scorer_helpers import (
     score,
 )
 
-EXAMPLES = Path(__file__).parent.parent / "examples"
+EXAMPLES = Path(__file__).parents[2] / "examples"
 X = np.arange(1001) / 1000.0
 OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 1 << 20}
 

@@ -252,6 +252,7 @@ def an_archive(out: Path) -> None:
 
 
 def a_huge_shape(out: Path) -> None:
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scorer"))
     from scorer_helpers import forged_npy
 
     (out / "pred.npy").write_bytes(forged_npy((10**12,), b"\0" * 8))

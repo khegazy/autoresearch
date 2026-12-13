@@ -22,7 +22,7 @@ specification, Section 8 says so. What was learned about the site itself is in
 | `autoresearch/scoring.py` | lab repository | The lab side: `score_trial` (run the container, write the score record), `launch_hidden_run` (start an `H-` or `L-` run) and `agent_view` (which score records an agent may see). |
 | `examples/poisson1d/score.py` | lab repository | The test problem's *evaluator*: `evaluate`, the one function the scorer calls. |
 | the trial image | `containers/trial/Containerfile` | The scorer runs in the image of the template it scores, because the evaluator needs the project's own libraries (the test problem's needs PyTorch and Hydra). No second image exists. |
-| `tests/test_scorer.py`, `tests/test_scoring.py`, `tests/test_scorer_poisson.py` | lab repository | Unit tests; `scoring` tests use a fake `podman-hpc`. |
+| `tests/scorer/` (`test_scorer.py`, `test_scoring.py`, `test_scorer_poisson.py`, `test_scorer_adversarial.py`) | lab repository | Unit tests; `scoring` tests use a fake `podman-hpc`. |
 | `tests/site/test_scorer_site.py` | lab repository | The site test, with the real container. |
 
 `autoresearch/git_fetch.py` now opens the agent's bundle with `scorer.open_regular`, so the
@@ -82,7 +82,7 @@ same bytes). The caller (`serve`) moves the trial to `scored`, `invalid` or `fai
 
 ## 3. What the scorer container can reach
 
-The command is built in `score_trial`; `tests/test_scoring.py` compares it with the expected
+The command is built in `score_trial`; `tests/scorer/test_scoring.py` compares it with the expected
 list, and `tests/site/test_scorer_site.py` measures the walls from inside the real container
 with an evaluator that probes its surroundings.
 

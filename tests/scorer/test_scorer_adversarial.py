@@ -14,10 +14,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 from autoresearch import scorer, scoring, trial
-
 from scorer_helpers import EVALUATOR, forged_npy, make_trial, npy_bytes, score
 
-EXAMPLES = Path(__file__).parent.parent / "examples"
+EXAMPLES = Path(__file__).parents[2] / "examples"
 
 
 def request(evaluator="ev.py", overrides=None, files=("pred.npy",)):

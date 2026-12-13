@@ -1,23 +1,16 @@
-"""Fixtures shared by the scorer tests.
-
-Every test run loads this file, including ``tests/the_lab_api`` under the_lab.api's own
-Python, which cannot import ``autoresearch``; so it imports only the standard library and
-pytest at the top, and the scorer's modules inside the fixture.
-"""
+"""Fixtures shared by the scorer tests."""
 
 import json
 from types import SimpleNamespace
 
 import pytest
+from autoresearch import scoring
+from scorer_helpers import EVALUATOR, FAKE_PODMAN, make_trial
 
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     """A trials folder with trial ``T-000001`` (a small prediction), a state folder, the fake podman."""
-    from autoresearch import scoring
-
-    from scorer_helpers import EVALUATOR, FAKE_PODMAN, make_trial
-
     bin_dir, log = tmp_path / "bin", tmp_path / "log"
     for name in ("bin", "log", "trials", "state", "eval", "podman"):
         (tmp_path / name).mkdir()

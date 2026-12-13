@@ -25,7 +25,6 @@ from autoresearch.agent import (
     podman_env,
     write_env_file,
 )
-
 from scorer_helpers import (
     EVALUATOR,
     FLAGS,

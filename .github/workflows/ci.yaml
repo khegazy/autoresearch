@@ -67,7 +67,9 @@ jobs:
       - name: Install the pinned the_lab.api
         run: scripts/install_the_lab_api.sh --no-dashboard
       - name: Run the adapter tests
-        run: $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest tests/the_lab_api
+        # --confcutdir: load no conftest above tests/the_lab_api, since this Python cannot
+        # import autoresearch.
+        run: $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest --confcutdir tests/the_lab_api tests/the_lab_api
       - name: Run the proxy tests against the patched server
         # The proxy's own environment; its tests start the server with the Python made above.
         run: |
