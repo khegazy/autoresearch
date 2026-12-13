@@ -108,6 +108,10 @@ def test_a_job_is_tracked_to_completion_by_the_shared_query(
     tmp_path, lab_repo, python_path, monkeypatch
 ):
     queries: list[str] = []
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(tmp_path / "rate"))
+    monkeypatch.setenv(
+        "THE_LAB_SLURM_RATE", "10/300"
+    )  # the site's limit, shared by all servers
     for name in ("_ssh", "_ssh_plain"):
         real = getattr(slurm.SlurmExecutor, name)
 
@@ -156,3 +160,8 @@ def test_a_job_is_tracked_to_completion_by_the_shared_query(
     elapsed = time.monotonic() - started
     assert queries.count("sbatch") == 1
     assert 1 <= queries.count("squeue") <= elapsed / 30 + 2
+    # Every scheduler command took a slot (the file holds the last 300 s, at most 10), and the
+    # accounting of the finished job gave the charge's two factors.
+    assert 1 <= len((tmp_path / "rate").read_text().split()) <= 10
+    assert record["meta"]["slurm_nodes"] == 1
+    assert record["meta"]["slurm_elapsed_s"] >= 1

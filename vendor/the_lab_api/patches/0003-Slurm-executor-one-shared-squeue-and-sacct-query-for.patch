@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: autoresearch patches <noreply@localhost>
 Date: Sun, 13 Dec 2026 08:27:40 -0800
-Subject: [PATCH 3/8] Slurm executor: one shared squeue and sacct query for all
- jobs (P4)
+Subject: [PATCH 03/13] Slurm executor: one shared squeue and sacct query for
+ all jobs (P4)
 
 Every monitor task ran its own `squeue -j`, a second `squeue` for the start
 time, and `sacct` per job, every 30 s: N jobs cost about 2N scheduler queries

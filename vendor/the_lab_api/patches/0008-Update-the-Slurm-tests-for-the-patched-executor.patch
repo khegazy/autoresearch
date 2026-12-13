@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: autoresearch patches <noreply@localhost>
 Date: Sun, 13 Dec 2026 08:32:21 -0800
-Subject: [PATCH 8/8] Update the Slurm tests for the patched executor
+Subject: [PATCH 08/13] Update the Slurm tests for the patched executor
 
 The tests of the patches themselves live in the autoresearch repository
 (tests/the_lab_api). These are the upstream tests whose expectations the patch

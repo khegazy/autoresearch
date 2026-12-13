@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: autoresearch patches <noreply@localhost>
 Date: Sun, 13 Dec 2026 08:27:51 -0800
-Subject: [PATCH 4/8] Slurm submit: a failed submission is marked failed and
+Subject: [PATCH 04/13] Slurm submit: a failed submission is marked failed and
  cleaned up (P3)
 
 Before: when sbatch (or any step before it) raised, _start_slurm returned

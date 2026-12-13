@@ -725,29 +725,76 @@ Run with `/pscratch/sd/k/khegazy/projects/autoresearch/venvs/consistency/bin/pyt
 ```python
 import numpy as np
 from scipy import stats
-a=0.05
-print("1) P(t4>2) =", stats.t.sf(2,4), " normal P(Z>2) =", stats.norm.sf(2))
-p=stats.t.sf(2,4); print("2) 1-(1-p)^10 =", 1-(1-p)**10)
+
+a = 0.05
+print("1) P(t4>2) =", stats.t.sf(2, 4), " normal P(Z>2) =", stats.norm.sf(2))
+p = stats.t.sf(2, 4)
+print("2) 1-(1-p)^10 =", 1 - (1 - p) ** 10)
 # frozen best, 10 challengers, 3 seeds each, pooled-SE t > 2 (one-sided, challenger better)
-rng=np.random.default_rng(0); N=200000
-best=rng.standard_normal((N,3)); ch=rng.standard_normal((N,10,3))
-mb=best.mean(1); vb=best.var(1,ddof=1)
-mc=ch.mean(2); vc=ch.var(2,ddof=1)
-t=(mb[:,None]-mc)/np.sqrt(vb[:,None]/3+vc/3)
-print("   frozen-best sim: per-comparison", (t>2).mean(), " any of 10", (t>2).any(1).mean())
-print("   if margin = 2*SE(single mean): P(t4 > 2/sqrt2) =", stats.t.sf(2/np.sqrt(2),4))
-i=np.arange(1,10**7+1); print("3) sum 6/(pi^2 i^2), i<=1e7 =", (6/np.pi**2/i**2).sum(), " alpha_1/alpha =",6/np.pi**2)
-H=(1/np.arange(1,11)).sum(); print("4) alpha*H10 =", a*H, "; exact FWER if independent =", 1-np.prod(1-a/np.arange(1,11)))
-for k in (1,10,20,100):
-    ai=a*6/(np.pi**2*k**2); print(f"5) i={k}: alpha_i={ai:.3e}, 20/alpha_i={20/ai:,.0f}, z={stats.norm.isf(ai):.2f}, t4={stats.t.isf(ai,4):.1f}, t8={stats.t.isf(ai,8):.2f}, t18={stats.t.isf(ai,18):.2f}")
-for pp in (0.05, a*6/np.pi**2):
-    se=np.sqrt(pp*(1-pp)/400); lo,hi=stats.binom.ppf([0.025,0.975],400,pp)/400
-    within=stats.binom.cdf(np.floor(400*(pp+0.01)),400,pp)-stats.binom.cdf(np.ceil(400*(pp-0.01))-1,400,pp)
-    print(f"6) p={pp:.4f}: SE={se*100:.2f} pts, 95% range [{lo*100:.2f},{hi*100:.2f}]%, P(within 1 pt)={within:.2f}, n for 2SE=1pt: {4*pp*(1-pp)/1e-4:.0f}")
-ai=a*6/(np.pi**2*400); print("   expected acceptances in 400 at alpha_20:", 400*ai)
-for k in (3,10): print(f"7) k={k}: 2*sigma threshold in SD(diff of means) units = {2/np.sqrt(2/k):.2f}, null exceed prob={stats.norm.sf(2/np.sqrt(2/k)):.1e}")
+rng = np.random.default_rng(0)
+N = 200000
+best = rng.standard_normal((N, 3))
+ch = rng.standard_normal((N, 10, 3))
+mb = best.mean(1)
+vb = best.var(1, ddof=1)
+mc = ch.mean(2)
+vc = ch.var(2, ddof=1)
+t = (mb[:, None] - mc) / np.sqrt(vb[:, None] / 3 + vc / 3)
+print(
+    "   frozen-best sim: per-comparison",
+    (t > 2).mean(),
+    " any of 10",
+    (t > 2).any(1).mean(),
+)
+print(
+    "   if margin = 2*SE(single mean): P(t4 > 2/sqrt2) =", stats.t.sf(2 / np.sqrt(2), 4)
+)
+i = np.arange(1, 10**7 + 1)
+print(
+    "3) sum 6/(pi^2 i^2), i<=1e7 =",
+    (6 / np.pi**2 / i**2).sum(),
+    " alpha_1/alpha =",
+    6 / np.pi**2,
+)
+H = (1 / np.arange(1, 11)).sum()
+print(
+    "4) alpha*H10 =",
+    a * H,
+    "; exact FWER if independent =",
+    1 - np.prod(1 - a / np.arange(1, 11)),
+)
+for k in (1, 10, 20, 100):
+    ai = a * 6 / (np.pi**2 * k**2)
+    print(
+        f"5) i={k}: alpha_i={ai:.3e}, 20/alpha_i={20 / ai:,.0f}, z={stats.norm.isf(ai):.2f}, t4={stats.t.isf(ai, 4):.1f}, t8={stats.t.isf(ai, 8):.2f}, t18={stats.t.isf(ai, 18):.2f}"
+    )
+for pp in (0.05, a * 6 / np.pi**2):
+    se = np.sqrt(pp * (1 - pp) / 400)
+    lo, hi = stats.binom.ppf([0.025, 0.975], 400, pp) / 400
+    within = stats.binom.cdf(np.floor(400 * (pp + 0.01)), 400, pp) - stats.binom.cdf(
+        np.ceil(400 * (pp - 0.01)) - 1, 400, pp
+    )
+    print(
+        f"6) p={pp:.4f}: SE={se * 100:.2f} pts, 95% range [{lo * 100:.2f},{hi * 100:.2f}]%, P(within 1 pt)={within:.2f}, n for 2SE=1pt: {4 * pp * (1 - pp) / 1e-4:.0f}"
+    )
+ai = a * 6 / (np.pi**2 * 400)
+print("   expected acceptances in 400 at alpha_20:", 400 * ai)
+for k in (3, 10):
+    print(
+        f"7) k={k}: 2*sigma threshold in SD(diff of means) units = {2 / np.sqrt(2 / k):.2f}, null exceed prob={stats.norm.sf(2 / np.sqrt(2 / k)):.1e}"
+    )
 import math
-print("8) two separate jobs: Perlmutter", 2*math.ceil(10/4), "nodes; Frontier", 2*math.ceil(10/8), "; one job: Perlmutter", math.ceil(20/4), "Frontier", math.ceil(20/8))
+
+print(
+    "8) two separate jobs: Perlmutter",
+    2 * math.ceil(10 / 4),
+    "nodes; Frontier",
+    2 * math.ceil(10 / 8),
+    "; one job: Perlmutter",
+    math.ceil(20 / 4),
+    "Frontier",
+    math.ceil(20 / 8),
+)
 ```
 
 Output:

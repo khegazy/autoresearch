@@ -2,7 +2,8 @@
 
 One test group per patch in ``vendor/the_lab_api/patches``: P1 (sbatch directives),
 the explicit Python, P3 (failed and unconfirmed submissions), P4 (shared scheduler
-queries) and D-021 (no callbacks). Each test runs the real the_lab.api code; only
+queries), D-021 (no callbacks), H2 (one rate limit across processes) and M2 (git ignores
+the system and global configuration). Each test runs the real the_lab.api code; only
 the Slurm programs are fakes (see conftest.py). Source references are to
 LambdaLabsML/the_lab.api at 3641d23.
 """
@@ -10,10 +11,13 @@ LambdaLabsML/the_lab.api at 3641d23.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import subprocess
+import sys
 import threading
 import time
+from itertools import chain
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -58,6 +62,11 @@ def short_sbatch_timeout(monkeypatch):
         return real(self, cmd, check, 2 if cmd.startswith("sbatch") else timeout)
 
     monkeypatch.setattr(slurm.SlurmExecutor, "_ssh", ssh)
+
+
+def by_name(scheduler, tool) -> list[str]:
+    """Calls of ``tool`` that look for a job by its name (the settlement of an unconfirmed sbatch)."""
+    return [call for call in scheduler.calls(tool) if "--name=" in call]
 
 
 def job_dir(executor, label="1.1") -> Path:
@@ -301,6 +310,7 @@ class RunnerHarness:
         )
         self.runner._store = self.store
         self.runner._tasks = {}
+        self.runner._label_locks = {}
         self.runner._allocator = Mock()
         self.runner.wake_scheduler = Mock()
         self.runner._finished_queue = asyncio.Queue()
@@ -378,7 +388,7 @@ def test_p3_runner_unconfirmed_submission_stays_non_terminal_and_adopts_a_found_
         assert result == {"status": "running", "slurm_job_id": None}
         record = harness.record()
         assert record["status"] == "running"
-        assert record["meta"]["slurm_submit_unknown"] is True
+        assert record["meta"]["slurm_submit"] == "unknown"
         harness.runner._allocator.release.assert_not_called()
         assert list(
             Path(harness.resource.executor_config["remote_base"]).glob(
@@ -394,7 +404,13 @@ def test_p3_runner_unconfirmed_submission_stays_non_terminal_and_adopts_a_found_
     record = harness.record()
     assert record["status"] == "running"
     assert record["meta"]["slurm_job_id"] == "4242"
-    assert "slurm_submit_unknown" not in record["meta"]
+    assert (
+        record["meta"]["slurm_submit"] == "adopted"
+    )  # H3: the outcome is on the experiment
+    assert "4242" in record["status_msg"]
+    # Found by the first look: one squeue by name, and no sacct.
+    assert len(by_name(scheduler, "squeue")) == 1
+    assert by_name(scheduler, "sacct") == []
     assert list(
         Path(harness.resource.executor_config["remote_base"]).glob(
             f"*/{harness.label}/worktree"
@@ -414,6 +430,10 @@ def test_p3_runner_adopts_a_job_that_sacct_knows_but_squeue_no_longer_lists(
 
     asyncio.run(scenario())
     assert harness.record()["meta"]["slurm_job_id"] == "4242"
+    assert harness.record()["meta"]["slurm_submit"] == "adopted"
+    assert (
+        len(by_name(scheduler, "squeue")) == 1 and len(by_name(scheduler, "sacct")) == 1
+    )
 
 
 def test_p3_runner_fails_and_cleans_up_when_no_job_exists_after_one_interval(
@@ -432,12 +452,17 @@ def test_p3_runner_fails_and_cleans_up_when_no_job_exists_after_one_interval(
     assert waited >= 1.0  # one query_interval between the two looks
     assert record["status"] == "failed"
     assert "no job exists" in record["error"]
-    assert "slurm_submit_unknown" not in record["meta"]
+    assert (
+        record["meta"]["slurm_submit"] == "failed"
+    )  # H3: the outcome is on the experiment
     assert not list(
         Path(harness.resource.executor_config["remote_base"]).glob(f"*/{harness.label}")
     )
     harness.runner._allocator.release.assert_called_once_with(harness.label)
-    assert len(scheduler.calls("squeue")) == 2 and len(scheduler.calls("sacct")) == 2
+    # Two looks, one query_interval apart; each look is one squeue and then one sacct, by name.
+    assert (
+        len(by_name(scheduler, "squeue")) == 2 and len(by_name(scheduler, "sacct")) == 2
+    )
 
 
 # ---------------------------------------------------------------- P4
@@ -544,3 +569,289 @@ def test_p4_a_slow_sacct_does_not_block_squeue(scheduler, make_executor):
     assert time.monotonic() - started < 1.5
     assert slow.is_alive()
     slow.join()
+
+
+# ---------------------------------------------------------------- H2: one rate limit across processes
+
+
+def run_slot_takers(rate_file, rate, counts) -> list[list[float]]:
+    """Start one child process per count; each takes that many slots. Return each one's slot times.
+
+    A slot time is ``time.time()`` read just after ``_take_slot`` returned.
+    """
+    code = (
+        "import time\nfrom the_lab.executors.slurm import _take_slot\n"
+        "for _ in range(int(__import__('sys').argv[1])):\n"
+        "    _take_slot(); print(time.time(), flush=True)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("THE_LAB_SLURM")}
+    if rate_file:
+        env.update(THE_LAB_SLURM_RATE_FILE=str(rate_file), THE_LAB_SLURM_RATE=rate)
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(n)],
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for n in counts
+    ]
+    out = [child.communicate(timeout=60)[0] for child in children]
+    assert [child.returncode for child in children] == [0] * len(children)
+    return [[float(t) for t in text.split()] for text in out]
+
+
+def test_h2_two_processes_sharing_one_file_stay_within_the_limit(tmp_path):
+    """3 slots from each of two processes under 2 commands per 2 s: never 3 within 2 s."""
+    times = sorted(
+        chain.from_iterable(run_slot_takers(tmp_path / "rate", "2/2", (3, 3)))
+    )
+    assert len(times) == 6
+    # Slot times are read a few ms after the slot was logged, hence the tolerance.
+    assert all(times[i + 2] - times[i] >= 2 - 0.15 for i in range(4)), times
+    assert times[-1] - times[0] >= 4 - 0.15  # three windows' worth
+
+
+def test_h2_control_without_the_setting_nothing_waits(tmp_path):
+    times = list(chain.from_iterable(run_slot_takers(None, "", (3, 3))))
+    assert len(times) == 6 and max(times) - min(times) < 1.5
+
+
+def test_h2_one_setting_without_the_other_or_a_bad_rate_fails_loudly(
+    tmp_path, monkeypatch
+):
+    for file, rate in (
+        (str(tmp_path / "r"), None),
+        (None, "10/300"),
+        ("x", "10-300"),
+        ("x", "0/300"),
+    ):
+        for name, value in (
+            ("THE_LAB_SLURM_RATE_FILE", file),
+            ("THE_LAB_SLURM_RATE", rate),
+        ):
+            monkeypatch.delenv(name, raising=False)
+            if value:
+                monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match="must be set together"):
+            slurm._take_slot()
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(tmp_path / "bad"))
+    monkeypatch.setenv("THE_LAB_SLURM_RATE", "10/300")
+    (tmp_path / "bad").write_text("not a time\n")
+    with pytest.raises(RuntimeError, match="does not hold times"):
+        slurm._take_slot()
+
+
+def test_h2_the_wait_for_a_slot_is_not_part_of_the_command_timeout(
+    scheduler, make_executor, tmp_path, monkeypatch
+):
+    """A 3 s wait with a 1 s command timeout: sbatch still runs and answers (no false unconfirmed)."""
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(tmp_path / "rate"))
+    monkeypatch.setenv("THE_LAB_SLURM_RATE", "1/3")
+    slurm._take_slot()  # the window is now full
+    started = time.monotonic()
+    result = make_executor()._ssh("sbatch --parsable /dev/null", timeout=1)
+    assert time.monotonic() - started >= 2.5
+    assert result.stdout.strip() == "4242"
+
+
+def test_h2_every_scheduler_command_takes_a_slot(
+    scheduler, make_executor, lab_repo, tmp_path, monkeypatch
+):
+    """sbatch, squeue, sacct, scontrol and scancel: the rate file counts exactly the commands the fakes saw."""
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(tmp_path / "rate"))
+    monkeypatch.setenv("THE_LAB_SLURM_RATE", "1000/300")
+    scheduler.set(
+        **{"squeue.out": squeue_rows("4242"), "sacct.out": sacct_rows("4242")}
+    )
+    executor = make_executor()
+    submit(executor, lab_repo)  # sbatch
+    executor.poll_status("4242")  # squeue
+    executor.accounting_status("4242")  # sacct
+    executor.find_job("1.1")  # squeue and sacct, by name
+    executor.cancel("4242")  # scontrol and scancel
+    seen = sum(
+        len(scheduler.calls(t))
+        for t in ("sbatch", "squeue", "sacct", "scontrol", "scancel")
+    )
+    assert seen == 7  # 1 sbatch + 1 squeue + 1 sacct + 2 by name + 2 to cancel
+    assert len((tmp_path / "rate").read_text().split()) == seen
+
+
+# ---------------------------------------------------------------- M2: git ignores system and global configuration
+
+
+@pytest.fixture
+def lfs_trap(tmp_path, monkeypatch) -> Path:
+    """System and global git configuration that run marker programs, as a site's git-lfs setup would.
+
+    Returns the folder where the programs leave a file when they run.
+    """
+    markers = tmp_path / "markers"
+    markers.mkdir()
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    programs = {
+        tmp_path / "lfs-smudge": "lfs-smudge",
+        hooks / "post-checkout": "post-checkout",
+        hooks / "pre-push": "pre-push",
+    }
+    for path, name in programs.items():
+        path.write_text(
+            f"#!/bin/sh\ntouch '{markers / name}'\ncat > /dev/null 2>&1 || true\n"
+        )
+        path.chmod(0o755)
+    (tmp_path / "lfs-smudge").write_text(
+        f"#!/bin/sh\ntouch '{markers}/lfs-smudge'\ncat\n"
+    )
+    system, user = tmp_path / "system.gitconfig", tmp_path / "global.gitconfig"
+    system.write_text(
+        f'[filter "lfs"]\n\tsmudge = {tmp_path}/lfs-smudge %f\n\tclean = cat\n\trequired = true\n'
+    )
+    user.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
+    return markers
+
+
+def lfs_commit(repo) -> dict:
+    """Commit a .gitattributes that sends every file through the lfs filter, as an agent can."""
+    clean = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    path = repo["path"]
+    (path / ".gitattributes").write_text("* filter=lfs\n")
+    for args in (("add", ".gitattributes"), ("commit", "-qm", "attributes")):
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(path),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                *args,
+            ],
+            check=True,
+            env=clean,
+        )
+    head = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=clean,
+    ).stdout.strip()
+    return {**repo, "commit": head}
+
+
+def test_m2_control_plain_git_runs_the_lfs_filter_and_the_hook_from_those_files(
+    lfs_trap, lab_repo, tmp_path
+):
+    repo = lfs_commit(lab_repo)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo["path"]),
+            "worktree",
+            "add",
+            "--detach",
+            str(tmp_path / "plain"),
+            repo["commit"],
+        ],
+        check=True,
+        capture_output=True,
+    )
+    assert {p.name for p in lfs_trap.iterdir()} >= {"lfs-smudge", "post-checkout"}
+
+
+def test_m2_submit_checks_out_and_pushes_without_running_lfs_or_hooks(
+    lfs_trap, scheduler, make_executor, lab_repo
+):
+    repo = lfs_commit(lab_repo)
+    executor = make_executor()
+    assert submit(executor, repo) == "4242"
+    assert (job_dir(executor) / "worktree" / "solver.py").read_text() == "print('hi')\n"
+    assert [
+        p.name for p in lfs_trap.iterdir()
+    ] == []  # no smudge, post-checkout or pre-push
+
+
+def test_m2_the_attestation_helper_reads_no_system_or_global_configuration(
+    tmp_path, lab_repo
+):
+    attestation = pytest.importorskip("the_lab.executors.worktree_attestation")
+    system = subprocess.run(
+        ["git", "config", "--system", "--list", "--show-origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if not system.strip():
+        pytest.skip("this host has no system git configuration to be ignored")
+    origin = system.split("\t")[0]  # for example file:/etc/gitconfig
+    listing = attestation.git(
+        lab_repo["path"], "config", "--list", "--show-origin"
+    ).decode()
+    assert origin not in listing
+
+
+# ---------------------------------------------------------------- elapsed time and node count, poll interval
+
+
+def test_accounting_reports_elapsed_seconds_and_node_count_from_the_one_sacct(
+    scheduler, make_executor
+):
+    scheduler.set(
+        **{
+            "sacct.out": "4242|COMPLETED|0:0|0|2026-01-01T00:00:00|2026-01-01T00:05:03|303|2\n"
+            "4242.batch|COMPLETED|0:0|0|2026-01-01T00:00:00|2026-01-01T00:05:03|303|1\n"
+        }
+    )
+    executor = make_executor()
+    item = executor.accounting_status("4242")
+    assert (item["elapsed_s"], item["nodes"]) == (
+        303,
+        2,
+    )  # the root row, not the batch step
+    assert "ElapsedRaw,NNodes" in scheduler.calls("sacct")[0]
+    # An older sacct line without the new columns still parses (no elapsed, no nodes).
+    scheduler.set(**{"sacct.out": sacct_rows("4242")})
+    executor = make_executor(query_interval=1)
+    time.sleep(1.1)
+    assert "elapsed_s" not in make_executor(query_interval=1).accounting_status("4242")
+
+
+def test_the_runner_records_elapsed_seconds_and_nodes_on_the_finished_experiment(
+    scheduler, harness, monkeypatch
+):
+    scheduler.set(
+        **{
+            "squeue.out": "",
+            "sacct.out": "4242|COMPLETED|0:0|0|2026-01-01T00:00:00|2026-01-01T00:05:03|303|2\n",
+        }
+    )
+    real_sleep = asyncio.sleep
+
+    async def quick_sleep(_seconds):
+        await real_sleep(0.01)
+
+    monkeypatch.setattr(runner_module.asyncio, "sleep", quick_sleep)
+
+    async def scenario():
+        await harness.start()
+        task = harness.runner._tasks[harness.exp["id"]]
+        await asyncio.wait_for(task, 60)
+
+    asyncio.run(scenario())
+    meta = harness.record()["meta"]
+    assert (meta["slurm_elapsed_s"], meta["slurm_nodes"]) == (303, 2)
+    assert meta["slurm_finished_at"] == "2026-01-01T00:05:03+00:00"
+
+
+def test_query_interval_defaults_to_180_seconds_and_is_validated(make_executor):
+    assert make_executor().query_interval == 180
+    assert make_executor(query_interval=7).query_interval == 7
+    for bad in (0, 3601, "x"):
+        with pytest.raises(ValueError, match="query_interval"):
+            make_executor(query_interval=bad)
