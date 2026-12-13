@@ -43,7 +43,8 @@ def self_check(
     4. The newest nightly backup is at most ``max_backup_age_hours`` old (a night and a margin)
        and every file of it matches its manifest, so ``restore`` would work.
     5. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
-       ``AUTORESEARCH_PRIVATE``. None selected counts as not passed.
+       ``AUTORESEARCH_PRIVATE``. None selected, or any skipped or expected to fail, counts as
+       not passed.
 
     Parameters
     ----------
@@ -128,9 +129,14 @@ def self_check(
             )
         )
     else:
+        # pytest exits 0 also when the selected tests were skipped or failed as expected, and
+        # those blocked nothing; only tests that ran and passed count.
+        ran = attack.returncode == 0 and not any(
+            word in summary for word in ("skipped", "xfailed", "xpassed")
+        )
         results.append(
             (
-                "PASS" if attack.returncode == 0 else "FAIL",
+                "PASS" if ran else "FAIL",
                 "attack tests (proofs S6, S11, S18, S19)",
                 summary,
             )

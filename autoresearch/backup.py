@@ -267,7 +267,7 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     rename leaves a ``.partial`` folder, which is never taken for a backup and is removed by
     the next call. A file that vanishes while the backup runs (the_lab.api removes its own
     temporary files) is left out. A file identical in bytes and mode to the previous
-    backup's is hard-linked to it instead of copied.
+    backup's is hard-linked to it instead of copied, after the previous copy is hashed again.
 
     All three trees are read one after the other, not at one instant: each file is one whole
     version (the_lab.api and the lab write files by temporary file and rename), but two
@@ -326,17 +326,16 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
                     stat.S_IMODE(source.lstat().st_mode) & 0o700
                 )  # group and other never get a copy
                 digest = sha256_file(source)
-                old = before.get(name)
+                old, linked = before.get(name), False
                 if old and old.sha256 == digest and old.mode == mode:
-                    try:
-                        os.link(backups / previous / name, target)
-                    except (
-                        FileNotFoundError
-                    ):  # the previous backup lost this file: copy it
-                        old = None
-                else:
-                    old = None
-                if old is None:
+                    kept = backups / str(previous) / name
+                    # Linked only if the previous file is still a regular file with these bytes:
+                    # a link to a damaged or replaced one would carry it into every later night.
+                    with contextlib.suppress(FileNotFoundError):  # lost: copy it
+                        if stat.S_ISREG(kept.lstat().st_mode) and sha256_file(kept) == digest:  # fmt: skip
+                            os.link(kept, target, follow_symlinks=False)
+                            linked = True
+                if not linked:
                     _copy(source, target, mode)
                     digest = sha256_file(target)
             except FileNotFoundError:
@@ -451,9 +450,14 @@ def restore(
         root
     ) in roots.values():  # a root the owner lost (purged scratch) is made again, empty
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Anything where the backup has a file, or a folder of one, is moved aside, also out of
+    # scope or not a regular file: a restore must never write through a planted link, and a
+    # file where the backup has a folder would stop it halfway.
     live = {
-        name: path for name, path, regular in _walk(roots) if regular and in_scope(name)
-    }
+        name: path
+        for name, path, regular in _walk(roots)
+        if (regular and in_scope(name)) or any(w == name or w.startswith(f"{name}/") for w in wanted)
+    }  # fmt: skip
     lost: dict[str, list[dict]] = {
         "changed": [],
         "new_since_backup": [],
@@ -461,8 +465,12 @@ def restore(
     }
     for name, path in live.items():
         entry = wanted.get(name)
-        if entry is None or sha256_file(path) != entry.sha256:
-            info = path.stat()
+        info = path.lstat()
+        if (
+            entry is None
+            or not stat.S_ISREG(info.st_mode)
+            or sha256_file(path) != entry.sha256
+        ):
             lost["new_since_backup" if entry is None else "changed"].append(
                 {
                     "path": name,
@@ -529,7 +537,8 @@ def restore(
     for path in lost_folder.rglob(
         "*"
     ):  # a moved file keeps its old mode, and folders made on the way their default
-        path.chmod(stat.S_IMODE(path.lstat().st_mode) & 0o700)
+        if not path.is_symlink():  # chmod of a link would change the file it points at
+            path.chmod(stat.S_IMODE(path.lstat().st_mode) & 0o700)
     for item in [*lost["changed"], *lost["restored"]]:
         name = item["path"]
         label, _, relative = name.partition("/")
@@ -578,16 +587,16 @@ async def run_backups(
     """
     zone = ZoneInfo(config.timezone)
     while not stop.is_set():
-        now = dt.datetime.now(zone)
-        wait = seconds_until_backup(now, config.time, backups)
-        if wait == 0:
-            try:
+        try:  # the due-time check too: a dead task would end every later backup unseen
+            now = dt.datetime.now(zone)
+            wait = seconds_until_backup(now, config.time, backups)
+            if wait == 0:
                 finished = await asyncio.to_thread(
                     backup, roots, backups, now.date().isoformat(), config.keep
                 )
                 logger.info("backup written: %s", finished)
-            except Exception:
-                logger.exception("backup failed; next try in %d s", RETRY_S)
-                wait = RETRY_S
+        except Exception:
+            logger.exception("backup failed; next try in %d s", RETRY_S)
+            wait = RETRY_S
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=min(wait, POLL_S))

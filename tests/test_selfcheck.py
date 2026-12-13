@@ -84,6 +84,18 @@ def test_a_failing_attack_test_fails_the_self_check(ready, capsys):
     assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
 
 
+@pytest.mark.parametrize(
+    "body", ["pytest.skip('not built')", "pytest.xfail('known hole')"]
+)
+def test_a_skipped_or_xfailed_attack_test_is_not_a_pass(ready, capsys, body):
+    """pytest exits 0 when every selected test is skipped; that checked nothing (review R5)."""
+    (ready.attack_tests / "test_attack.py").write_text(
+        f"import pytest\n\n@pytest.mark.selfcheck\ndef test_x():\n    {body}\n"
+    )
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
+
+
 def test_unmarked_tests_are_not_attack_tests(ready, capsys):
     (ready.attack_tests / "test_attack.py").write_text(
         "def test_other():\n    assert True\n"

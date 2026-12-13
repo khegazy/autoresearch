@@ -57,6 +57,8 @@ PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
 _LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
 START_TIMEOUT_S = 60.0  # `start` waits this long for serve to claim the lock
+# serve waits this long for `serve.lock.claim`: long enough for a racing claim, not a restore
+CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
 
 
@@ -207,7 +209,8 @@ def claim_lock(
     is gone is replaced; one of another host only with ``force_takeover``, and the old
     record is kept inside the new one as ``took_over_from``. A live process of this host is
     never replaced. Racing starts on one host are serialized by ``flock`` on
-    ``serve.lock.claim``.
+    ``serve.lock.claim``, waited for at most :data:`CLAIM_WAIT_S` (``restore`` holds it
+    for as long as it runs, and then ``serve`` gives up).
 
     Returns
     -------
@@ -220,7 +223,19 @@ def claim_lock(
         "started_at": utc_now(), "sockets": str(sockets),
     }  # fmt: skip
     with (state / "serve.lock.claim").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        # Not a blocking flock: blocked in it, serve ignores the SIGHUP of `start` giving up
+        # (measured), and would start headless when a long restore ends.
+        deadline = time.monotonic() + CLAIM_WAIT_S
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() > deadline:
+                    raise LockHeld(
+                        f"{state / 'serve.lock.claim'} is held: a restore or another start is running"
+                    ) from error
+                time.sleep(0.1)
         status, old = lock_status(state)
         if status == "alive" and old is not None:
             raise LockHeld(
@@ -637,7 +652,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
 
     Refuses unless no lab manager can be running, and keeps ``start`` and a second restore
     out while it works: it holds ``flock`` on ``state/serve.lock.claim``, which ``claim_lock``
-    also takes, so a ``serve`` that starts meanwhile waits until the restore has finished.
+    also takes, so a ``serve`` that starts meanwhile gives up after :data:`CLAIM_WAIT_S`.
     It does not use ``control.sock`` (no ``serve`` runs). The work is
     :func:`autoresearch.backup.restore`.
 

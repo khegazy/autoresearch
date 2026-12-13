@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import fcntl
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
 import textwrap
+import threading
 import types
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -964,7 +967,7 @@ def test_a_start_or_a_second_restore_in_progress_blocks_restore(labbed):
 
 
 def test_a_lock_claim_waits_for_a_restore_in_progress(labbed, monkeypatch):
-    """``serve`` started during a restore blocks in ``claim_lock`` until the restore is done."""
+    """``serve`` started during a short restore waits in ``claim_lock`` until it is done (a long one: see the review tests)."""
     import threading
 
     seen = {}
@@ -1055,3 +1058,136 @@ def test_serve_backs_up_when_due_and_restore_waits_for_it_to_stop(lab):
     stop_serve(lab)
     process.wait(10)
     assert restore_lab(lab.private, date)["completed"]
+
+
+# ------------------------------------------------- adversarial review (docs/notes/research/2026-12-13_review_wp12.md)
+
+
+@pytest.mark.parametrize("damage", ["bytes", "link"])
+def test_a_damaged_or_replaced_file_of_the_previous_backup_is_copied_not_linked(
+    roots, backups, tmp_path, damage
+):
+    """A hard link to a bad previous file would carry the damage into every later night (R1)."""
+    first = backup(roots, backups, "2026-12-12", keep=3)
+    kept = first / "visible" / "messages.json"
+    outside = tmp_path / "outside.json"
+    if damage == "bytes":
+        kept.write_bytes(b"X" * kept.stat().st_size)  # in place, same size
+    else:  # the same bytes, but in a file that is not the backup's
+        outside.write_bytes(kept.read_bytes())
+        kept.unlink()
+        kept.symlink_to(outside)
+    second = backup(roots, backups, "2026-12-13", keep=3)
+    read_backup(second)  # whole, although the first is not
+    if damage == "link":
+        assert (
+            second / "visible" / "messages.json"
+        ).stat().st_ino != outside.stat().st_ino
+
+
+@pytest.mark.parametrize("only", [[], ["visible/experiments/1/idea.json"]])
+def test_restore_never_writes_through_a_folder_link_planted_in_the_live_tree(
+    roots, backups, tmp_path, only
+):
+    """A link where the backup has a folder is moved aside, not written through (R2)."""
+    backup(roots, backups, "2026-12-13", keep=3)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o755)
+    shutil.rmtree(roots["visible"] / "experiments")
+    (roots["visible"] / "experiments").symlink_to(outside)
+    record = restore(roots, backups, "2026-12-13", only=only)
+    assert list(outside.iterdir()) == [] and mode(outside) == 0o755
+    assert not (roots["visible"] / "experiments").is_symlink()
+    assert (
+        roots["visible"] / "experiments" / "1" / "idea.json"
+    ).read_text() == '{"idea": 1}\n'
+    assert "visible/experiments" in [
+        i["path"] for i in record["lost"]["new_since_backup"]
+    ]
+    assert (Path(record["lost_folder"]) / "visible" / "experiments").is_symlink()
+
+
+def test_a_scoped_restore_moves_aside_a_file_where_the_backup_has_a_folder(
+    roots, backups
+):
+    """Out of scope, but in the way: left in place it stopped the restore after the moves (R6)."""
+    backup(roots, backups, "2026-12-13", keep=3)
+    shutil.rmtree(roots["visible"] / "experiments")
+    (roots["visible"] / "experiments").write_text("a file now\n")
+    record = restore(
+        roots, backups, "2026-12-13", only=["visible/experiments/1/idea.json"]
+    )
+    assert record["completed"]
+    assert (
+        roots["visible"] / "experiments" / "1" / "idea.json"
+    ).read_text() == '{"idea": 1}\n'
+    assert (
+        Path(record["lost_folder"]) / "visible" / "experiments"
+    ).read_text() == "a file now\n"
+
+
+def test_the_backup_loop_survives_an_error_outside_the_copy(
+    roots, backups, caplog, monkeypatch
+):
+    """An unreadable backups folder makes the due-time check raise; the task must not die (R3).
+
+    A dead task stops all later backups silently, and ``serve``'s ``await`` of it at shutdown
+    would raise before the servers are stopped and the lock is released.
+    """
+    monkeypatch.setattr(backup_module, "RETRY_S", 0.05)
+    backups.mkdir()
+    backups.chmod(0)
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            run_backups(
+                roots, backups, BackupConfig(time="00:00", timezone="UTC"), stop
+            )
+        )
+        await asyncio.sleep(0.4)
+        done = task.done()
+        backups.chmod(0o700)  # the trouble goes away
+        await asyncio.sleep(0.4)
+        stop.set()
+        await asyncio.wait_for(task, 5)
+        return done
+
+    try:
+        with caplog.at_level(logging.ERROR):
+            assert not asyncio.run(go())
+    finally:
+        backups.chmod(0o700)
+    assert "backup failed" in caplog.text and len(list_backups(backups)) == 1
+
+
+def test_a_serve_started_during_a_long_restore_gives_up_instead_of_starting_after_it(
+    labbed, monkeypatch
+):
+    """``claim_lock`` blocked in ``flock`` ignores ``start``'s SIGHUP (measured), so it must not wait without end (R4)."""
+    monkeypatch.setattr(lab_manager, "CLAIM_WAIT_S", 0.5, raising=False)
+    seen: dict = {}
+
+    def claim():
+        try:
+            seen["record"] = claim_lock(labbed.state, Path("/tmp/s"))
+        except LockHeld as error:
+            seen["refused"] = str(error)
+
+    with (labbed.state / "serve.lock.claim").open("a") as restoring:
+        fcntl.flock(restoring, fcntl.LOCK_EX)
+        claimer = threading.Thread(target=claim, daemon=True)
+        claimer.start()
+        claimer.join(5)
+        gave_up = not claimer.is_alive()
+    claimer.join(5)
+    assert gave_up and "restore" in seen.get("refused", "")
+    # A short hold (a racing start's claim) is waited out.
+    with (labbed.state / "serve.lock.claim").open("a") as racing:
+        fcntl.flock(racing, fcntl.LOCK_EX)
+        claimer = threading.Thread(target=claim, daemon=True)
+        claimer.start()
+        claimer.join(0.2)
+    claimer.join(5)
+    assert seen["record"]["pid"] == os.getpid()

@@ -155,7 +155,11 @@ and home was about 97% full of its space quota that day. A full copy a night wou
 `keep` times the size of the folders and `keep` times their file count. A file whose bytes and
 mode equal the previous backup's is therefore a hard link to it: it costs a directory entry,
 no space and no new inode (measured on home, Section 7). A backup file is never changed after
-it is written, so a shared file is safe. Pruning the older of two backups leaves the newer
+it is written, so a shared file is safe. The previous copy is hashed again before it is
+linked, and a copy that no longer matches (damaged, or replaced by a link) is not linked but
+copied afresh: otherwise one damaged file would be shared by every later night, and every
+backup would fail its check (review R1, `research/2026-12-13_review_wp12.md`). This reads the
+unchanged files once more on home (verifying 130 MB took 2.0 s, below). Pruning the older of two backups leaves the newer
 whole, because the data lives until the last link goes (tested).
 
 **Where the cost is.** Measured on a synthetic lab of 8301 files and 130 MB (2000
@@ -190,8 +194,11 @@ The command does not use `control.sock`: no `serve` runs (spec Section 7). A sta
 does not block it, because a crash is the usual reason to restore.
 
 **While it runs**, the restore holds `flock` on `state/serve.lock.claim`, the file `claim_lock`
-also locks. A `start` begun meanwhile has its `serve` wait at step 2 until the restore is done
-(tested), so a lab never starts on half a restore. `flock` between two processes was measured
+also locks. A `start` begun meanwhile has its `serve` wait at step 2 for at most
+`CLAIM_WAIT_S` (10 s), then give up with "a restore or another start is running" (tested), so
+a lab never starts on half a restore. It does not wait longer: blocked in `flock`, `serve`
+ignores the SIGHUP that `start` sends when it gives up after 60 s, and would start without a
+tmux session once the restore ended (measured; review R4). `flock` between two processes was measured
 on home: the second one is refused.
 
 **Steps** (`backup.restore`):
@@ -199,7 +206,9 @@ on home: the second one is refused.
 1. Verify the whole backup against its manifest.
 2. Compare the live files in scope with the backup's. A file whose bytes differ is
    `changed`; one the backup lacks is `new_since_backup`; one the backup has and the live tree
-   lacks is `restored`.
+   lacks is `restored`. Anything in the way of a backup file, in scope or not, is also moved
+   aside: a link, FIFO or socket at a backup file's path or at one of its folders, and a file
+   where the backup has a folder. A restore never writes through a link (review R2).
 3. Write `backups/lost/<UTC time>/record.json` with `completed: false`, before any change.
 4. Move every `changed` and `new_since_backup` file into `lost/<time>/` (nothing is deleted;
    a rename on one file system, otherwise a copy and a delete). Remove folders the move left
@@ -271,7 +280,9 @@ self-check and the wall proofs of package 9g are the same attacks, so one suite 
    9g marks its wall proofs `selfcheck`; the owner adds nothing.
 
 **It does not report what it did not check.** Today no test carries the marker, so check 5
-prints `MISSING` and the command exits 1. It exits 0 only when all five pass. The end-to-end run
+prints `MISSING` and the command exits 1. An attack test that is skipped or marked as an
+expected failure blocked nothing, so check 5 fails when the summary has any (pytest itself exits
+0 for them; review R5). It exits 0 only when all five pass. The end-to-end run
 on the test problem (the last sentence of A5) is package 11's and is not part of this command.
 The pinned version itself is verified by `scripts/install_the_lab_api.sh`, which refuses a clone
 that is not the pin plus exactly the patches; the self-check does not repeat it.
