@@ -193,3 +193,26 @@ one trial state machine with `submit_unknown`; one Slurm query budget across bot
 and the lab; the HMAC on approvals dropped as redundant (only the lab process writes the
 decision log) while each approval stays bound to the request's hash. Approval asked in
 Q-SPEC-1.
+
+**D-023. the_lab.api pinned with 14 patches (WP4).** `vendor/the_lab_api/patches/` applied
+to `3641d23` by `scripts/install_the_lab_api.sh`, which refuses any clone that is not
+exactly the pin plus the series. Beyond P1, P3, P4, P10 and D-021 (see
+`docs/design/the_lab_api.qmd`): every scheduler command passes one sliding-window limiter
+kept in a file under `flock` (`THE_LAB_SLURM_RATE=10/300`), shared by both servers, waiting
+before any timeout starts; an `sbatch` whose outcome is uncertain (timeout, exit 0 without
+an id, "Socket timed out") is settled only by P3's search by job name, and `sbatch` runs
+outside the git lifecycle lock; job names are `thelab-<instance id>-<label>`, because
+labels restart in every store and the visible and hidden servers share one user (found by
+the adversarial review); executor git ignores system and global configuration, because
+the login node's `/etc/gitconfig` enables git-lfs with `required=true`; experiment meta
+records `slurm_elapsed_s` and `slurm_nodes` for charges; `query_interval` defaults to 180 s.
+`autoresearch/git_fetch.py` fetches agent commits only from a bundle below
+`<agent_root>/<agent_id>/`, read under R-READ into a private copy, verified, fetched with
+hardened git into `refs/lab/incoming/<agent_id>`, and required to be a commit. SP-uds:
+`uvicorn --uds` works with the admin login and opens no TCP or UDP socket; the socket file
+is mode 0666, so a mode-0700 folder is the access control. Verified on real Slurm: one
+debug job completed through the limiter (1 `sbatch`, 2 `squeue`, 1 `sacct`), and a refused
+submission failed and was cleaned. Not yet verified on real Slurm: the uncertain-submit
+settle, cancel, and two servers sharing one rate file; `flock` across login nodes; the
+dashboard build. Review: `research/2026-12-13_review_wp4.md`. *Reverse if:* S15 shows the
+rate or interval fail, or the pin moves.
