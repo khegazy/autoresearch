@@ -265,3 +265,26 @@ failed log write can leave one action without a line; `@<lab id>` mentions notif
 so the role pack (WP10) tells agents to mention the_lab.api ids. Review:
 `research/2026-12-13_review_wp7.md`. *Reverse if:* the_lab.api gains per-agent
 credentials, or a later version reads client WebSocket frames or new mention fields.
+
+**D-026. The agent image and its launch command (WP3b-1).** `containers/agent/Containerfile`
+builds a Debian image with Claude Code at a pinned version, the_lab.api's agent-side CLI,
+`socat` and the guard hook `lab-guard`; `autoresearch/agent.py` builds the one podman-hpc
+command that starts an agent. There is no image entrypoint: the launch command starts a
+forwarder from `127.0.0.1:8000` to the proxy socket (mounted read-only; connecting works,
+writing to the folder fails) and then `exec`s Claude Code, so the port and the socket path
+exist once, in `agent.py`. The agent runs as the host user (`--userns=keep-id`), because
+only the owner may open the proxy's 0600 socket. The adversarial review found that
+podman-hpc turns the system-call filter off and that its start-up hook mounts host folders
+named in the container's own environment; the launch now restores podman's seccomp profile,
+turns the hook off, makes the image read-only with a 1 GiB `/tmp`, limits memory to 4 GiB
+and processes to 512 (provisional until S5), accepts only the two secret names in the env
+file, and refuses site flags that would undo any of this (`--privileged`, host network or
+namespaces, `--cap-add`, `seccomp=unconfined`, extra mounts or environment). The guard hook
+is a filter of command text, not a wall: the agent can write the user settings that
+`--setting-sources=user` loads, so the managed settings forbid user permission rules and
+bypass mode; whether that holds, and whether a user `env` entry reaches the hook, is SP-agent
+item 10. Not fixed: unhashed `uv` and unpinned Debian packages in the build stage, and the
+agent's ability to fill the owner's scratch quota (`issues/agent_folder_quota.md`). Review:
+`research/2026-12-13_review_wp3b1.md`. *Reverse if:* SP-agent shows that the managed keys do
+not stop user settings from reaching the guard (then load no user settings, or mount that
+file read-only), or S5 measures a session that needs more than the limits above.
