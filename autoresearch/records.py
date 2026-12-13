@@ -45,6 +45,8 @@ from autoresearch.trial import utc_now, write_durable
 # ---------------------------------------------------------------------------------------
 
 # Digits of each id prefix (spec Sec. 3.2); an id may grow past its width (T-1000000).
+# Every pattern here writes digits as [0-9]: `\d` also accepts other scripts' digits
+# (full-width digits U+FF10 to U+FF19, for example), which look like an id and name nothing.
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
@@ -52,10 +54,10 @@ WIDTH = {
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses.
 AGENT_RE = (
-    r"postdoc|standin|student[1-8]-g\d+|skeptic-(?:RP-\d{3,}|F-\d{4,})"
-    r"|reviewer-RV-\d{3,}|investigator-IV-\d{3,}"
+    r"postdoc|standin|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
+    r"|reviewer-RV-[0-9]{3,}|investigator-IV-[0-9]{3,}"
 )
-TIME_RE = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"  # spec Sec. 0: UTC, seconds, Z
+TIME_RE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # spec Sec. 0: UTC, seconds, Z
 Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Commit = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
@@ -72,7 +74,7 @@ Verdict = Literal["good", "bad", "engineer", "refine"]
 def ident(prefix: str) -> type[str]:
     """Return the type of an id with this prefix (``ident("T")`` accepts ``T-000123``)."""
     return Annotated[
-        str, StringConstraints(pattern=rf"^{prefix}-\d{{{WIDTH[prefix]},}}$")
+        str, StringConstraints(pattern=rf"^{prefix}-[0-9]{{{WIDTH[prefix]},}}$")
     ]
 
 
@@ -136,12 +138,16 @@ class Record(Strict):
         return data
 
     @model_validator(mode="after")
-    def _check_id_and_kind(self) -> "Record":
-        id_re = self.ID_RE or rf"{self.PREFIX}-\d{{{WIDTH[self.PREFIX]},}}"
+    def _check_id_kind_and_hash(self) -> "Record":
+        id_re = self.ID_RE or rf"{self.PREFIX}-[0-9]{{{WIDTH[self.PREFIX]},}}"
         if self.kind != self.KIND or not re.fullmatch(id_re, self.id):
             raise ValueError(
                 f"{self.KIND} record needs kind {self.KIND!r} and id {id_re!r}"
             )
+        try:  # a float in a free-form author field (tables, fields) would fail only at the mark
+            record_sha256(self, "")
+        except TypeError as error:
+            raise ValueError(str(error)) from error
         return self
 
 
@@ -186,7 +192,7 @@ class IdeaNote(Record):
     idea: str = own("A")
     prompted_by: list[str] = own("A", [])
     belongs_to: Annotated[
-        str, StringConstraints(pattern=r"^(?:P-\d{3,}|DIR-\d{2,}|outside)$")
+        str, StringConstraints(pattern=r"^(?:P-[0-9]{3,}|DIR-[0-9]{2,}|outside)$")
     ] = own("A")
     status: Literal["open", "promoted", "parked", "dropped"] = own("P", "open")
     status_reason: str | None = own("P", None)
@@ -385,9 +391,9 @@ class Audit(Record):
     rerun_trial: ident("T") | None = own("A", None)
     gap_flag: bool = own("A")
     verdict: Literal["pass", "concerns", "fail"] = own("A")
-    target: Annotated[str, StringConstraints(pattern=r"^(?:RP-\d{3,}|F-\d{4,})$")] = (
-        own("L")
-    )
+    target: Annotated[
+        str, StringConstraints(pattern=r"^(?:RP-[0-9]{3,}|F-[0-9]{4,})$")
+    ] = own("L")
     skeptic: Agent = own("L")
 
 
@@ -518,7 +524,7 @@ class Digest(Record):
     """Daily digest (Plan L1093-1095). Id and path carry the date."""
 
     KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
-    ID_RE = r"D-\d{4}-\d\d-\d\d"
+    ID_RE = r"D-[0-9]{4}-[0-9]{2}-[0-9]{2}"
     period: Period = own("L")
     facts: dict[str, Any] = own("L")
     memo: ident("MEMO") | None = own("L", None)
@@ -598,8 +604,10 @@ def tool_input(
     Raises
     ------
     ValueError
-        If a name is not a field of ``cls`` carrying the label ``owner``.
+        If ``owner`` is not ``A`` or ``P``, or a name is not a field of ``cls`` carrying it.
     """
+    if owner not in ("A", "P"):  # "" or "L" would hand a tool the lab's own fields
+        raise ValueError(f"a tool sets A or P fields, not {owner!r}")
     fields = {
         n: (f.annotation, f)
         for n, f in cls.model_fields.items()
@@ -732,7 +740,7 @@ def record_path(record: Record, **path_fields: str) -> str:
             )
     slug = values.get("slug", "")
     if not re.fullmatch(r"[a-z0-9-]{0,60}", slug) or not re.fullmatch(
-        r"(?:P-\d{3,})?", values.get("problem", "")
+        r"(?:P-[0-9]{3,})?", values.get("problem", "")
     ):
         raise ValueError(
             f"malformed slug {slug!r} or problem {values.get('problem')!r}"
@@ -769,7 +777,7 @@ def next_id(root: Path, cls: type[Record]) -> str:
         int(n)
         for path in root.glob(pattern)
         for n in re.findall(
-            rf"(?<![A-Za-z]){cls.PREFIX}-(\d+)", path.relative_to(root).as_posix()
+            rf"(?<![A-Za-z]){cls.PREFIX}-([0-9]+)", path.relative_to(root).as_posix()
         )
     ]
     return f"{cls.PREFIX}-{max(found, default=0) + 1:0{WIDTH[cls.PREFIX]}d}"
@@ -872,18 +880,25 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
         raise ValueError(f"{relative}: unknown record kind")
     record = KINDS[fields["kind"]].model_validate(fields)
-    if record.id not in relative:
+    # The id is a whole path part: A-001 is not in .../A-0012.md.
+    if not re.search(rf"(?:^|[/_]){re.escape(record.id)}[/_.]", relative):
         raise ValueError(f"{relative}: its id is {record.id}")
     return record, body
 
 
 def _git_running(root: Path) -> bool:
-    """Whether a process of this user runs ``git`` with ``root`` as its folder or argument."""
+    """Whether a process of this user runs ``git`` with ``root`` as its folder or argument.
+
+    ``root`` is compared resolved and as given: ``/proc/<pid>/cwd`` is always resolved, and a
+    notebook reached through a symbolic link would otherwise never match.
+    """
+    names = {str(root), str(root.resolve())}
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             argv = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
             if Path(argv[0]).name == "git" and (
-                str(root) in argv or (proc / "cwd").resolve().is_relative_to(root)
+                names & set(argv)
+                or (proc / "cwd").resolve().is_relative_to(root.resolve())
             ):
                 return True
         except OSError:  # gone, or another user's process
@@ -1097,7 +1112,7 @@ class RunRecord(Strict):
     or approach (departure: the spec's example is an agent trial).
     """
 
-    trial: Annotated[str, StringConstraints(pattern=r"^[THL]-\d{6,}$")]
+    trial: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")]
     kind: Literal[
         "agent", "full_eval", "locked_test", "noise", "baseline", "planted", "review_test",
         "skeptic_rerun", "boundary_test",
@@ -1166,14 +1181,16 @@ class Subject(Strict):
         "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
         "criteria_change", "ranking_change",
     ]  # fmt: skip
-    target: Annotated[str, StringConstraints(pattern=rf"^(?:[A-Z]+-\d+|{AGENT_RE})$")]
+    target: Annotated[
+        str, StringConstraints(pattern=rf"^(?:[A-Z]+-[0-9]+|{AGENT_RE})$")
+    ]
     base: Sha256
     change: dict[str, Any]
 
     @model_validator(mode="after")
     def _change_has_the_keys_of_its_type(self) -> "Subject":
         kind = next(
-            (k for k, r in (("approach", r"A-\d+"), ("problem", r"P-\d+"), ("agent", AGENT_RE))
+            (k for k, r in (("approach", r"A-[0-9]+"), ("problem", r"P-[0-9]+"), ("agent", AGENT_RE))
              if re.fullmatch(r, self.target)),
             "any",
         )  # fmt: skip

@@ -742,7 +742,7 @@ def test_a_p_field_change_by_the_postdoc_does_not_change_the_hash():
 
 
 def test_record_sha256_refuses_a_float_in_an_author_field():
-    request = make("request", fields={"node_hours": 0.5})
+    request = make("request").model_copy(update={"fields": {"node_hours": 0.5}})
     with pytest.raises(TypeError, match="floats are not hashed"):
         record_sha256(request, "")
 
@@ -1054,3 +1054,72 @@ def test_alert_record_has_no_cleared_field():
 
 def test_question_records_are_the_postdocs_not_the_students():
     assert tool_input(Question, "A").model_fields.keys() == {"text", "links"}
+
+
+# ---- review WP10: adversarial cases ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("finding", "evidence_trial_ids", ["T-\uff11\uff12\uff13\uff14\uff15\uff16"]),
+        ("approach", "problem", "P-\u0660\u0660\u0661"),  # Arabic-Indic digits
+        ("question", "created_at", "2026-12-\uff11\uff13T00:00:00Z"),
+        ("intent", "author", "student1-g\uff11"),
+    ],
+)
+def test_ids_times_and_agent_names_take_ascii_digits_only(kind, field, value):
+    # `\d` accepts every script's digits: T-<full-width 123456> looked like a trial id.
+    with pytest.raises(ValidationError):
+        make(kind, **{field: value})
+
+
+@pytest.mark.parametrize("owner", ["", "L", "H", "PL"])
+def test_a_tool_cannot_be_derived_for_lab_or_professor_fields(owner):
+    # owner="" matched every label by substring and gave a tool the lab's own fields.
+    with pytest.raises(ValueError, match="A or P"):
+        tool_input(Approach, owner)
+
+
+def test_read_record_needs_the_id_as_a_whole_path_part(nb):
+    path = write_record(nb, make("question"))
+    (nb / "questions" / "Q-00010.md").write_text(path.read_text())
+    with pytest.raises(ValueError, match="its id is Q-0001"):
+        read_record(nb, "questions/Q-00010.md")
+
+
+def test_a_running_git_keeps_its_lock_when_the_notebook_is_reached_by_a_link(
+    nb, tmp_path
+):
+    # /proc/<pid>/cwd is resolved; the notebook path given to recovery may not be.
+    link = tmp_path / "link"
+    link.symlink_to(nb)
+    (nb / ".git" / "index.lock").write_text("")
+    holder = subprocess.Popen(["git", "30"], executable="/usr/bin/sleep", cwd=nb)
+    try:
+        time.sleep(0.2)
+        with pytest.raises(RuntimeError, match="running git"):
+            recover_notebook(link)
+        assert (nb / ".git" / "index.lock").exists()
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("report", "tables", {"main": {"T-000001": 0.5}}),
+        ("request", "fields", {"nodes": [1, 2.0]}),
+        ("intent", "preflight_answers", {}),  # control: a valid record
+    ],
+)
+def test_a_float_in_a_free_form_author_field_is_refused_when_the_record_is_made(
+    kind, field, value
+):
+    # record_sha256 refuses floats; without this, the record was written and its mark failed.
+    if value == {}:
+        record_sha256(make(kind, **{field: value}), "")
+        return
+    with pytest.raises(ValidationError, match="floats"):
+        make(kind, **{field: value})
