@@ -1,0 +1,122 @@
+"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists`` and ``rm``.
+
+State lives in ``$SCRATCH/fake_podman/`` (``SCRATCH`` is the cleaned environment's, so the
+fake finds its folder the way the real one finds its image store). ``calls.jsonl`` gets one
+line per call with the argument list and the names of the environment variables, so tests can
+check the cleaned environment. ``run`` plays the part of the real command as far as the lab
+manager sees it: it refuses a name in use, reads the ``--env-file`` (which must exist and be
+readable when the container starts), writes ``containers/<name>.json``, starts the command that
+follows ``agent`` (the fake ``claude``, found on ``PATH`` next to this script) with the home and
+clone mounts as ``HOME`` and working folder, and removes the record when the command ends or
+the process is signalled. Control files: ``fail_next`` (a count of starts that fail with
+podman's transient network-helper error) and ``fail_always`` (text of a permanent failure).
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path(os.environ["SCRATCH"]) / "fake_podman"
+TRANSIENT = "Error: pasta failed with exit code 1:\nnetlink: Unexpected sequence number"
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def record(name):
+    try:
+        info = json.loads((ROOT / "containers" / f"{name}.json").read_text())
+    except FileNotFoundError:
+        return None
+    return info if alive(info["pid"]) else None
+
+
+def run(args):
+    name = args[args.index("--name") + 1]
+    (ROOT / "containers").mkdir(exist_ok=True)
+    if record(name) is not None:
+        print(
+            f'Error: creating container storage: the container name "{name}" is already in use',
+            file=sys.stderr,
+        )
+        return 125
+    for control, text in (("fail_next", TRANSIENT), ("fail_always", None)):
+        path = ROOT / control
+        if path.exists():
+            if control == "fail_next":
+                left = int(path.read_text())
+                path.write_text(str(left - 1)) if left > 1 else path.unlink()
+            print(text or path.read_text(), file=sys.stderr)
+            return 126
+    if (ROOT / "delay").exists():
+        time.sleep(float((ROOT / "delay").read_text()))
+    env_file = args[args.index("--env-file") + 1]
+    secret = dict(
+        line.split("=", 1) for line in Path(env_file).read_text().splitlines()
+    )
+    volumes = {
+        v.split(":")[1]: v.split(":")[0]
+        for v in (args[i + 1] for i, a in enumerate(args) if a == "-v")
+    }
+    variables = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-e")
+    command = args[args.index("agent", args.index("-c")) + 1 :]
+    env = {
+        "PATH": f"{HERE}:/usr/bin:/bin",
+        **variables,
+        **secret,
+        "HOME": volumes["/home/agent"],
+    }
+    info = {
+        "pid": os.getpid(),
+        "args": args,
+        "env": env,
+        "volumes": volumes,
+        "command": command,
+        "env_file_mode": oct(os.stat(env_file).st_mode & 0o777),
+    }
+    (ROOT / "containers" / f"{name}.json").write_text(json.dumps(info))
+    child = subprocess.Popen(command, env=env, cwd=volumes["/work"])
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *a: child.terminate())
+    status = child.wait()
+    (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)  # --rm
+    return status
+
+
+def main(argv):
+    with (ROOT / "calls.jsonl").open("a") as log:
+        log.write(json.dumps({"argv": argv, "env": sorted(os.environ)}) + "\n")
+    if argv[0] == "run":
+        return run(argv[1:])
+    if argv[:2] == ["container", "exists"]:
+        return 0 if record(argv[2]) is not None else 1
+    if argv[0] == "rm":
+        name, wait = argv[-1], int(argv[argv.index("--time") + 1])
+        info = record(name)
+        if info is not None:
+            os.kill(info["pid"], signal.SIGTERM)
+            deadline = time.monotonic() + wait
+            while alive(info["pid"]) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if alive(info["pid"]):
+                os.kill(info["pid"], signal.SIGKILL)
+            (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)
+            print(name)
+        return 0
+    print(f"fake podman-hpc: unsupported command {argv}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    ROOT.mkdir(exist_ok=True)
+    sys.exit(main(sys.argv[1:]))

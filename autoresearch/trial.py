@@ -91,14 +91,19 @@ def utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_durable(path: Path, text: str) -> None:
+def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
     """Write ``text`` to ``path`` so that a crash leaves the old or the new file, never half.
 
     Temporary file in the same folder, flush, ``fsync``, ``os.replace``, ``fsync`` of the
-    folder (interface specification Sec. 9, write rules).
+    folder (interface specification Sec. 9, write rules). ``mode`` is the file's mode before
+    the umask applies; a secret passes ``0o600``, so it is never readable by others, not even
+    briefly.
     """
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-    with tmp.open("w") as f:
+    tmp.unlink(
+        missing_ok=True
+    )  # a leftover of a crashed write, whose mode or link is unknown
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w") as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())

@@ -48,6 +48,9 @@ AGENT_UID = 1000
 # the wrapper answers first, and ``onFailure: block`` covers the wrapper itself failing.
 GUARD_WRAPPER = "/usr/local/bin/lab-guard"
 GUARD_SECONDS = 10
+# Every lab hook gets this timeout: Claude Code's default is 600 s, so a hung hook script
+# would hold the agent for ten minutes (review R3-13). It exceeds ``GUARD_SECONDS``.
+HOOK_SECONDS = 15
 # Limits and walls added by the WP3b-1 review (docs/notes/research/2026-12-13_review_wp3b1.md),
 # each measured on a login node: podman-hpc turns seccomp off by default, so podman's own
 # profile is named; the image is read-only, so an agent cannot fill the node-local image
@@ -226,10 +229,16 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     """
     hooks_dir = "/opt/lab/hooks"
     command = lambda name: {"type": "command", "command": f"{hooks_dir}/{name}"}  # noqa: E731
+    hook = lambda name: command(name) | {"timeout": HOOK_SECONDS}  # noqa: E731
     hooks: dict[str, list] = {
-        "PostToolUse": [{"hooks": [command("post_tool")]}],
-        "Stop": [{"hooks": [command("stop")]}],
-        "SessionStart": [{"matcher": "compact", "hooks": [command("session_start")]}],
+        "PostToolUse": [{"hooks": [hook("post_tool")]}],
+        "Stop": [{"hooks": [hook("stop")]}],
+        # One script for both sources; it asks the lab for text only for the sources the lab
+        # has a route for (spec Section 5.4; ``resume``: WP9a, ``compact``: WP14).
+        "SessionStart": [
+            {"matcher": source, "hooks": [hook("session_start")]}
+            for source in ("compact", "resume")
+        ],
     }
     if site_hook is not None:
         if not site_hook.is_absolute() or not re.fullmatch(
@@ -248,7 +257,7 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
             ]
         )
         hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [{
-            "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,
+            "type": "command", "command": guard, "timeout": HOOK_SECONDS,
             "onFailure": "block",
         }]}]  # fmt: skip
     # The agent writes its own ~/.claude/settings.json, which --setting-sources=user loads:

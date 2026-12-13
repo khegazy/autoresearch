@@ -1,0 +1,742 @@
+"""Tests of the lab manager's lock, sockets folder, servers and cold start (WP9a, proofs S8 and S16).
+
+Units (lock record, sockets folder, configuration, the_lab.api server start) run on their own.
+The cold start runs ``serve`` for real as a process with the fake tmux, podman-hpc, claude and
+the_lab.api of ``tests/fakes``; ``tests/serve_driver.py`` kills it after a chosen step.
+"""
+
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import ClassVar
+
+import autoresearch.lab_manager as lab_manager
+import httpx
+import pytest
+import yaml
+from autoresearch.lab_manager import (
+    LockHeld,
+    choose_sockets,
+    claim_lock,
+    load_config,
+    lock_status,
+    process_start,
+    release_lock,
+    start,
+    start_server,
+)
+from autoresearch.sessions import ResumeRecord
+
+from conftest import ADMIN
+from helpers import (
+    gone,
+    make_lab,
+    records,
+    run_serve,
+    running_ok,
+    serve_pid,
+    stop_serve,
+    wait_for,
+)
+
+HERE = Path(__file__).parent
+HOOK = HERE.parent / "hooks" / "session_start"
+STEPS = range(1, 14)
+
+
+def finished_pid() -> int:
+    """The pid of a process that has ended."""
+    child = subprocess.Popen(["true"])
+    child.wait()
+    return child.pid
+
+
+def write_lock(state: Path, **fields: object) -> dict:
+    """Write ``serve.lock`` of a live process (this one) with some fields changed."""
+    record = {"host": socket.gethostname(), "pid": os.getpid(), "process_start": process_start(os.getpid()),
+              "started_at": "2026-01-01T00:00:00Z", "sockets": "/tmp/x"} | fields  # fmt: skip
+    (state / "serve.lock").write_text(json.dumps(record))
+    return record
+
+
+@pytest.fixture
+def short():
+    """A folder with a short path (a socket path holds at most 107 bytes; pytest's folders are longer)."""
+    path = Path(tempfile.mkdtemp(prefix="ar-s"))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
+def folder(tmp_path):
+    (tmp_path / "state").mkdir()
+    return tmp_path / "state"
+
+
+# --------------------------------------------------------------------------- lock record
+
+
+def test_a_free_lock_is_claimed_with_this_process(folder):
+    record = claim_lock(folder, Path("/tmp/s"))
+    on_disk = json.loads((folder / "serve.lock").read_text())
+    assert on_disk == record
+    assert set(record) == {"host", "pid", "process_start", "started_at", "sockets"}
+    assert record["pid"] == os.getpid()
+    assert record["host"] == socket.gethostname()
+    assert record["process_start"] == process_start(os.getpid())
+    assert stat.S_IMODE((folder / "serve.lock").stat().st_mode) == 0o600
+    assert lock_status(folder)[0] == "alive"
+    assert not list(folder.glob("serve.lock.tmp*"))
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_a_live_process_of_this_host_is_never_replaced(folder, force):
+    claim_lock(folder, Path("/tmp/s"))
+    before = (folder / "serve.lock").read_text()
+    with pytest.raises(LockHeld, match="runs on this host"):
+        claim_lock(folder, Path("/tmp/t"), force_takeover=force)
+    assert (folder / "serve.lock").read_text() == before
+
+
+def test_a_stale_record_is_replaced_without_force(folder):
+    write_lock(folder, pid=finished_pid())
+    assert lock_status(folder)[0] == "stale"
+    record = claim_lock(folder, Path("/tmp/s"))
+    assert record["pid"] == os.getpid()
+    assert "took_over_from" not in record
+    assert lock_status(folder)[0] == "alive"
+
+
+def test_a_reused_pid_is_stale_because_its_start_time_differs(folder):
+    write_lock(folder, process_start=process_start(os.getpid()) + 1)
+    assert lock_status(folder)[0] == "stale"
+    claim_lock(folder, Path("/tmp/s"))
+
+
+def test_another_host_needs_force_and_the_old_record_is_kept(folder):
+    old = write_lock(folder, host="some-other-node", pid=1)
+    assert lock_status(folder)[0] == "other_host"
+    with pytest.raises(LockHeld, match="some-other-node"):
+        claim_lock(folder, Path("/tmp/s"))
+    assert json.loads((folder / "serve.lock").read_text()) == old
+    record = claim_lock(folder, Path("/tmp/s"), force_takeover=True)
+    assert record["took_over_from"] == old
+    assert json.loads((folder / "serve.lock").read_text())["took_over_from"] == old
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "not json", "[]", "null", "{}", '{"host": "h"}',
+     json.dumps({"host": "h", "pid": "1", "process_start": 1, "sockets": "s"}),
+     json.dumps({"host": 1, "pid": 1, "process_start": 1, "sockets": "s"}),
+     json.dumps({"host": "h", "pid": 1, "process_start": None, "sockets": "s"}),
+     json.dumps({"host": "h", "pid": 1, "process_start": 1}), "\0\0\0"],
+)  # fmt: skip
+@pytest.mark.parametrize("force", [False, True])
+def test_a_lock_that_cannot_be_read_stops_everything(folder, text, force):
+    (folder / "serve.lock").write_text(text)
+    with pytest.raises(LockHeld, match="cannot be read"):
+        lock_status(folder)
+    with pytest.raises(LockHeld, match="cannot be read"):
+        claim_lock(folder, Path("/tmp/s"), force_takeover=force)
+    assert (folder / "serve.lock").read_text() == text
+
+
+def test_a_lock_that_is_a_folder_or_huge_is_refused(folder):
+    (folder / "serve.lock").write_bytes(b"{" + b" " * 70000 + b"}")
+    with pytest.raises(LockHeld):
+        lock_status(folder)
+
+
+def test_release_removes_only_this_process_record(folder):
+    record = claim_lock(folder, Path("/tmp/s"))
+    release_lock(folder, record | {"pid": record["pid"] + 1})
+    assert (folder / "serve.lock").exists()
+    release_lock(folder, record)
+    assert not (folder / "serve.lock").exists()
+    release_lock(folder, record)  # a second release is harmless
+    other = write_lock(folder, host="some-other-node")
+    release_lock(folder, other | {"pid": os.getpid()})
+    assert (folder / "serve.lock").exists()
+
+
+def test_racing_threads_make_exactly_one_claim(folder):
+    results, barrier = [], threading.Barrier(8)
+
+    def claim(sockets):
+        barrier.wait()
+        try:
+            results.append(claim_lock(folder, Path(f"/tmp/s{sockets}")))
+        except LockHeld as error:
+            results.append(error)
+
+    threads = [threading.Thread(target=claim, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert sum(isinstance(r, LockHeld) for r in results) == 7
+    assert json.loads((folder / "serve.lock").read_text()) in results
+
+
+def test_racing_processes_make_exactly_one_claim(folder):
+    """Separate processes (as separate ``serve`` are); each that wins keeps the lock until told."""
+    code = (
+        "import sys, time, pathlib\n"
+        "from autoresearch.lab_manager import claim_lock, LockHeld\n"
+        "state = pathlib.Path(sys.argv[1])\n"
+        "while not (state / 'go').exists(): time.sleep(0.01)\n"
+        "try: claim_lock(state, pathlib.Path('/tmp/s'))\n"
+        "except LockHeld: print('lost'); sys.exit()\n"
+        "print('won', flush=True)\n"
+        "while not (state / 'done').exists(): time.sleep(0.05)\n"
+    )  # fmt: skip
+    children = [subprocess.Popen([sys.executable, "-c", code, str(folder)], stdout=subprocess.PIPE, text=True) for _ in range(6)]  # fmt: skip
+    (folder / "go").touch()
+    time.sleep(3)
+    (folder / "done").touch()
+    outcomes = [child.communicate(timeout=30)[0].strip() for child in children]
+    assert sorted(outcomes) == ["lost"] * 5 + ["won"]
+
+
+def test_the_start_time_is_found_whatever_the_process_is_called():
+    """``/proc/<pid>/stat`` holds the name in brackets; a name with spaces and ``)`` must not shift the fields."""
+    code = (
+        "import ctypes, os\n"
+        "from autoresearch.lab_manager import process_start\n"
+        "before = process_start(os.getpid())\n"
+        "ctypes.CDLL(None).prctl(15, b'a) S 1 2 (x', 0, 0, 0)\n"
+        "print(before, process_start(os.getpid()))\n"
+    )  # fmt: skip
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()  # fmt: skip
+    assert out[0] == out[1] and int(out[0]) > 0
+    assert process_start(finished_pid()) is None
+
+
+# ----------------------------------------------------------------------- sockets folder
+
+
+def test_a_new_sockets_folder_is_private_and_named_at_random(short):
+    path, created = choose_sockets(None, short)
+    assert created and path.parent == short
+    assert len(path.name) == len("ar-") + 16 and path.name.startswith("ar-")
+    assert stat.S_IMODE(path.lstat().st_mode) == 0o700
+    again, _ = choose_sockets(None, short)
+    assert again != path
+
+
+def test_a_recorded_folder_is_reused_when_it_is_sound(short):
+    recorded = short / "ar-1"
+    recorded.mkdir(mode=0o700)
+    assert choose_sockets(str(recorded), short) == (recorded, False)
+
+
+def test_a_recorded_folder_that_is_gone_is_replaced(short):
+    path, created = choose_sockets(str(short / "ar-gone"), short)
+    assert created and path != short / "ar-gone" and path.is_dir()
+
+
+@pytest.mark.parametrize("kind", ["mode", "symlink", "file"])
+def test_a_recorded_folder_that_is_not_sound_is_refused(short, kind):
+    real = short / "real"
+    real.mkdir(mode=0o700)
+    recorded = short / "ar-1"
+    if kind == "mode":
+        recorded.mkdir()
+        recorded.chmod(0o755)
+    elif kind == "symlink":
+        recorded.symlink_to(real)
+    else:
+        recorded.write_text("x")
+    with pytest.raises(PermissionError, match="0700"):
+        choose_sockets(str(recorded), short)
+    assert not [
+        p for p in short.iterdir() if p.name.startswith("ar-") and p != recorded
+    ]
+
+
+def test_a_base_that_makes_socket_paths_too_long_is_refused(short):
+    base = short / ("d" * 60)
+    base.mkdir()
+    with pytest.raises(ValueError, match="longer than 107"):
+        choose_sockets(None, base)
+    assert not list(base.iterdir())
+
+
+# ------------------------------------------------------------------------- configuration
+
+
+def test_the_configuration_loads(lab):
+    lab.write_config()
+    config, site = load_config(lab.private)
+    assert config.lab_manager.stop_grace_minutes == 0.02
+    assert config.paths.role_dir == lab.root / "roles"
+    assert site.containers.podman_scratch == lab.podman
+    assert site.slurm_rate == "10/300"
+
+
+def test_the_hooks_and_role_folders_default_to_the_public_repository(lab):
+    lab.write_config()
+    _edit(lab, lambda d: [d["paths"].pop(key) for key in ("hooks_dir", "role_dir")])
+    paths = load_config(lab.private)[0].paths
+    assert (paths.hooks_dir, paths.role_dir) == (lab_manager.PUBLIC_REPO / "hooks", lab_manager.PUBLIC_REPO / "roles")  # fmt: skip
+
+
+def _edit(lab, change):
+    path = lab.private / "lab.yaml"
+    data = yaml.safe_load(path.read_text())
+    change(data)
+    path.write_text(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d["lab"].update(instance="other"),
+        lambda d: d["paths"].pop("scratch"),
+        lambda d: d["paths"].update(scratch="relative/path"),
+        lambda d: d["lab_manager"].update(admission_min_free_gib=-1),
+        lambda d: d["lab_manager"].update(stop_grace_minutes=0),
+        lambda d: d["lab_manager"].update(mystery=1),
+        lambda d: d.pop("agents"),
+        lambda d: d["agents"].update(image=3),
+    ],
+    ids=["instance", "no-scratch", "relative", "negative-memory", "zero-grace", "unknown-key", "no-agents", "image-type"],
+)  # fmt: skip
+def test_a_bad_configuration_is_refused_before_anything_starts(lab, change):
+    lab.write_config()
+    _edit(lab, change)
+    with pytest.raises(ValueError):
+        load_config(lab.private)
+    with pytest.raises(ValueError):
+        start(lab.private, base=lab.holder)
+    assert not [p for p in lab.holder.iterdir() if p.name.startswith("ar-")]
+    assert not lab.tmux_sessions()
+
+
+# ----------------------------------------------------------------------- the_lab.api server
+
+
+def server_args(lab, name="thelab"):
+    return (name, lab.bin / "the_lab_python", lab.scratch / "project", lab.sockets, lab.scratch / "servers" / name, ADMIN, "10/300")  # fmt: skip
+
+
+def test_the_server_gets_a_built_environment(lab, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-reach-the-server")
+    monkeypatch.setenv("SOME_OTHER_SECRET", "nor-this")
+    server = start_server(*server_args(lab))
+    try:
+        env = json.loads((lab.scratch / "servers" / "thelab" / "env.json").read_text())
+        env.pop(
+            "LC_CTYPE", None
+        )  # added by the fake's Python itself (PEP 538), not by the lab manager
+    finally:
+        server.terminate()
+        server.wait(10)
+    assert env == {
+        "PATH": "/usr/bin:/bin", "HOME": str(lab.scratch / "servers" / "thelab"),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "lab", "GIT_AUTHOR_EMAIL": "lab@localhost",
+        "GIT_COMMITTER_NAME": "lab", "GIT_COMMITTER_EMAIL": "lab@localhost",
+        "THE_LAB_SLURM_RATE": "10/300", "THE_LAB_SLURM_RATE_FILE": str(lab.sockets / "slurm_rate.log"),
+        "THE_LAB_REPO": str(lab.scratch / "project"), "THE_LAB_USER": ADMIN[0], "THE_LAB_PASSWORD": ADMIN[1],
+    }  # fmt: skip
+    assert stat.S_IMODE((lab.scratch / "servers" / "thelab").stat().st_mode) == 0o700
+
+
+def test_a_server_is_reachable_on_its_socket_only(lab):
+    server = start_server(*server_args(lab))
+    try:
+        client = httpx.Client(transport=httpx.HTTPTransport(uds=str(lab.sockets / "thelab.sock")), base_url="http://t", auth=ADMIN)  # fmt: skip
+        assert (
+            client.post("/api/v1/agents/register", json={"role": "student"}).status_code
+            == 200
+        )
+        assert httpx.Client(transport=httpx.HTTPTransport(uds=str(lab.sockets / "thelab.sock")), base_url="http://t").get("/openapi.json").status_code == 401  # fmt: skip
+    finally:
+        server.terminate()
+        server.wait(10)
+
+
+def test_a_leftover_socket_file_is_replaced(lab):
+    stale = lab.sockets / "thelab.sock"
+    with socket.socket(socket.AF_UNIX) as leftover:
+        leftover.bind(str(stale))  # nothing listens: a file left by a killed server
+    server = start_server(*server_args(lab))
+    server.terminate()
+    server.wait(10)
+
+
+def test_a_socket_that_something_listens_on_is_refused(lab):
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(lab.sockets / "thelab.sock"))
+        listener.listen()
+        with pytest.raises(RuntimeError, match="already listens"):
+            start_server(*server_args(lab))
+        assert (lab.sockets / "thelab.sock").exists()
+
+
+def test_a_server_that_exits_is_reported_with_its_log(lab):
+    broken = lab.bin / "broken"
+    broken.write_text(
+        f"#!{sys.executable}\nimport sys; print('boom', file=sys.stderr); sys.exit(3)\n"
+    )
+    broken.chmod(0o755)
+    args = (*server_args(lab)[:1], broken, *server_args(lab)[2:])
+    with pytest.raises(RuntimeError, match=r"server\.log"):
+        start_server(*args)
+    assert "boom" in (lab.scratch / "servers" / "thelab" / "server.log").read_text()
+
+
+def test_servers_die_when_the_lab_manager_is_killed(lab):
+    code = (
+        "import sys, time, pathlib\n"
+        "from autoresearch.lab_manager import start_server\n"
+        "a = sys.argv\n"
+        "s = start_server('thelab', pathlib.Path(a[1]), pathlib.Path(a[2]), pathlib.Path(a[3]), pathlib.Path(a[4]), ('u', 'p'), '10/300')\n"
+        "print(s.pid, flush=True); time.sleep(60)\n"
+    )  # fmt: skip
+    parent = subprocess.Popen([sys.executable, "-c", code, str(lab.bin / "the_lab_python"), str(lab.scratch / "project"), str(lab.sockets), str(lab.scratch / "servers" / "thelab")], stdout=subprocess.PIPE, text=True)  # fmt: skip
+    pid = int(parent.stdout.readline())
+    assert not gone(pid)
+    parent.kill()
+    parent.wait()
+    parent.stdout.close()
+    wait_for(lambda: gone(pid), "the server to die with its parent", 10)
+
+
+# ---------------------------------------------------------------------------- cold start
+
+
+@pytest.mark.parametrize("kill_after", STEPS)
+def test_a_crash_after_any_cold_start_step_is_recovered_by_start(lab, kill_after):
+    """Proof S16: kill ``serve`` after step N; ``autoresearch start`` brings the lab back and nothing is lost or doubled."""
+    make_lab(lab, "postdoc")
+    first = run_serve(lab, kill_after)
+    assert first.wait(60) == -signal.SIGKILL, (lab.root / "driver.err").read_text()
+    assert (lab.sockets / "step").read_text() == str(kill_after)
+    wait_for(lambda: not any(lab.sockets.glob("thelab*.sock")) or all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "the servers to die", 10)  # fmt: skip
+    if kill_after >= 2:
+        assert lock_status(lab.state)[0] == "stale"
+    sockets = start(lab.private, base=lab.holder)
+    assert (sockets == lab.sockets) == (
+        kill_after >= 2
+    )  # a stale record's folder is reused; before step 2 there is none
+    lab.sockets = sockets
+    running_ok(lab, "postdoc")
+    assert lock_status(lab.state)[0] == "alive"
+    assert len(lab.tmux_sessions()) == 2  # the agent and serve, never two of either
+    assert not list(lab.state.glob("serve.lock.tmp*"))
+    ResumeRecord.model_validate(records(lab)["postdoc"], strict=True)
+    stop_serve(lab)
+    assert lab.containers() == [
+        "test-lab-postdoc"
+    ]  # agent sessions outlive a clean stop of serve
+
+
+def _nobody_listens(path: Path) -> bool:
+    with socket.socket(socket.AF_UNIX) as probe:
+        return probe.connect_ex(str(path)) != 0
+
+
+def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
+    """The agents of the dead ``serve`` are still in tmux; the next cold start ends them and resumes the same sessions."""
+    make_lab(lab, "postdoc", "student1-g1")
+    first = run_serve(lab)
+    wait_for(lambda: (lab.sockets / "step").exists() and (lab.sockets / "step").read_text() == "13", "the first cold start")  # fmt: skip
+    running_ok(lab, "postdoc", "student1-g1")
+    sessions = {a: records(lab)[a]["session_id"] for a in ("postdoc", "student1-g1")}
+    wait_for(lambda: all((lab.scratch / "agents" / a / "home" / "claude_run.json").exists() for a in sessions), "claude")  # fmt: skip
+    old_containers = {n: lab.container(n)["pid"] for n in lab.containers()}
+    os.killpg(first.pid, signal.SIGKILL)
+    first.wait()
+    wait_for(lambda: all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "servers to die", 10)  # fmt: skip
+    start(lab.private, base=lab.holder)
+    names = [f"test-lab-{a}" for a in sessions]
+    wait_for(lambda: all(n in lab.containers() and lab.container(n)["pid"] != old_containers[n] for n in names), "new containers")  # fmt: skip
+    running_ok(lab, "postdoc", "student1-g1")
+    for agent_id, session in sessions.items():
+        assert (
+            records(lab)[agent_id]["session_id"] == session
+        )  # the same Claude session, resumed
+        assert records(lab)[agent_id]["restarts"] >= 1
+        assert f"--resume={session}" in lab.container(f"test-lab-{agent_id}")["command"]
+    stop_serve(lab)
+
+
+def test_start_refuses_while_a_lab_manager_runs(lab):
+    make_lab(lab, "postdoc")
+    lab.sockets = start(lab.private, base=lab.holder)
+    before = (lab.state / "serve.lock").read_text()
+    with pytest.raises(LockHeld, match="runs on this host"):
+        start(lab.private, base=lab.holder)
+    assert (lab.state / "serve.lock").read_text() == before
+    assert sorted(p.name for p in lab.holder.iterdir()) == sorted(
+        ["main", lab.sockets.name]
+    )
+    stop_serve(lab)
+
+
+@pytest.mark.parametrize("zero_agents", [True, False])
+def test_two_starts_at_once_make_one_lab_manager(lab, zero_agents):
+    make_lab(lab, *([] if zero_agents else ["postdoc"]))
+    outcomes, barrier = [], threading.Barrier(2)
+
+    def go():
+        barrier.wait()
+        try:
+            outcomes.append(start(lab.private, base=lab.holder))
+        except LockHeld as error:
+            outcomes.append(error)
+
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    winners = [o for o in outcomes if isinstance(o, Path)]
+    assert len(winners) == 1 and sum(isinstance(o, LockHeld) for o in outcomes) == 1, (
+        outcomes
+    )
+    assert lock_status(lab.state)[1]["sockets"] == str(winners[0])
+    folders = [p for p in lab.holder.iterdir() if p.name.startswith("ar-")]
+    assert folders == winners  # the loser removed the folder it made
+    stop_serve(lab)
+
+
+def test_a_stale_record_of_this_host_is_taken_over_without_force(lab):
+    make_lab(lab)
+    write_lock(lab.state, pid=finished_pid(), sockets=str(lab.sockets))
+    assert start(lab.private, base=lab.holder) == lab.sockets
+    assert lock_status(lab.state)[0] == "alive"
+    stop_serve(lab)
+
+
+def test_a_lock_of_another_host_needs_force_takeover_and_is_kept_in_the_record(lab):
+    make_lab(lab, "postdoc")
+    old = write_lock(lab.state, host="some-other-node", pid=1, sockets="/tmp/not-ours")
+    with pytest.raises(LockHeld, match="some-other-node"):
+        start(lab.private, base=lab.holder)
+    assert json.loads((lab.state / "serve.lock").read_text()) == old
+    assert not [p for p in lab.holder.iterdir() if p.name.startswith("ar-")]
+    sockets = start(lab.private, force_takeover=True, base=lab.holder)
+    assert sockets != Path("/tmp/not-ours") and sockets.parent == lab.holder
+    new = json.loads((lab.state / "serve.lock").read_text())
+    assert new["took_over_from"] == old and new["host"] == socket.gethostname()
+    running_ok(lab, "postdoc")
+    lab.sockets = sockets
+    stop_serve(lab)
+
+
+def test_a_serve_that_fails_leaves_nothing_behind(lab, monkeypatch):
+    make_lab(lab)
+    (lab.state / "serve.lock").write_text("garbage")
+    with pytest.raises(LockHeld, match="cannot be read"):
+        start(lab.private, base=lab.holder)
+    (lab.state / "serve.lock").unlink()
+    (
+        lab.private / "secrets" / "thelab_admin"
+    ).unlink()  # serve fails after the folder is made
+    monkeypatch.setattr(lab_manager, "START_TIMEOUT_S", 20.0)
+    with pytest.raises(LockHeld, match="did not claim"):
+        start(lab.private, base=lab.holder)
+    assert not [p for p in lab.holder.iterdir() if p.name.startswith("ar-")]
+    assert not (lab.state / "serve.lock").exists()
+
+
+def test_serve_stops_cleanly_on_sigterm_and_leaves_the_agents_running(lab):
+    make_lab(lab, "postdoc")
+    sockets = start(lab.private, base=lab.holder)
+    lab.sockets = sockets
+    running_ok(lab, "postdoc")
+    wait_for(
+        lambda: len(list((sockets / "agents").glob("*/proxy.sock"))) == 1,
+        "the proxy socket",
+    )
+    servers = [
+        p
+        for p in lab.processes()
+        if "uvicorn" in Path(f"/proc/{p}/cmdline").read_text()
+    ]
+    assert len(servers) == 2
+    stop_serve(lab)
+    assert all(gone(p) for p in servers)
+    assert lab.containers() == ["test-lab-postdoc"]
+    assert records(lab)["postdoc"]["state"] == "running"
+    assert stat.S_IMODE(sockets.stat().st_mode) == 0o700
+
+
+def test_no_network_port_is_opened_by_the_cold_start(lab):
+    make_lab(lab, "postdoc")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    pids = [serve_pid(lab), *[p for p in lab.processes() if "uvicorn" in Path(f"/proc/{p}/cmdline").read_text()]]  # fmt: skip
+    inodes = {line.split()[9] for name in ("tcp", "tcp6") for line in Path(f"/proc/net/{name}").read_text().splitlines()[1:] if line.split()[3] == "0A"}  # fmt: skip
+    for pid in pids:
+        held = {
+            os.readlink(f"/proc/{pid}/fd/{fd}") for fd in os.listdir(f"/proc/{pid}/fd")
+        }
+        assert not {f"socket:[{i}]" for i in inodes} & held
+    stop_serve(lab)
+
+
+# ------------------------------------------------------- the catch-up route and its hook
+
+
+def proxy_client(lab, agent_id="postdoc", token=None) -> httpx.Client:
+    token = (
+        token or (lab.state / "agents" / agent_id / "proxy_token").read_text().strip()
+    )
+    return httpx.Client(
+        transport=httpx.HTTPTransport(uds=str(lab.sockets / "agents" / agent_id / "proxy.sock")),
+        base_url="http://proxy", auth=(agent_id, token),
+    )  # fmt: skip
+
+
+def test_the_catch_up_route_answers_only_the_resume_hook(lab):
+    make_lab(lab, "postdoc")
+    lab.sockets = start(lab.private, base=lab.holder)
+    wait_for(
+        lambda: (lab.sockets / "agents" / "postdoc" / "proxy.sock").is_socket(),
+        "the proxy",
+    )
+    with proxy_client(lab) as client:
+        reply = client.get("/lab/v1/hooks/session_start")
+        assert reply.status_code == 200
+        text = reply.json()["text"]
+        assert text and len(text.encode()) <= 8192 and "lab_state" in text
+        assert client.post("/lab/v1/hooks/session_start", json={}).status_code == 405
+        assert client.get("/lab/v1/hooks/compact").status_code == 404
+        assert client.get("/lab/v1/nothing").status_code == 404
+    with proxy_client(lab, token="wrong-token") as client:  # noqa: S106
+        assert client.get("/lab/v1/hooks/session_start").status_code == 403
+    stop_serve(lab)
+
+
+class _Lab(http.server.BaseHTTPRequestHandler):
+    seen: ClassVar[list] = []
+    status = 200
+
+    def do_GET(self):
+        self.seen.append((self.path, self.headers.get("Authorization")))
+        data = json.dumps({"text": "catch up: call lab_state"}).encode()
+        self.send_response(self.status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def loopback():
+    _Lab.seen, _Lab.status = [], 200
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Lab)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def run_hook(url, stdin, user="postdoc"):
+    env = {
+        "THE_LAB_API_URL": url,
+        "THE_LAB_USER": user,
+        "THE_LAB_PASSWORD": "pw",
+        "PATH": "/usr/bin:/bin",
+    }
+    return subprocess.run([sys.executable, "-I", str(HOOK)], input=stdin, capture_output=True, text=True, env=env, timeout=30)  # fmt: skip
+
+
+def test_the_hook_prints_the_catch_up_for_a_resume(loopback):
+    done = run_hook(loopback, json.dumps({"source": "resume", "session_id": "x"}))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0,
+        "catch up: call lab_state",
+        "",
+    )
+    import base64
+
+    assert _Lab.seen == [
+        (
+            "/lab/v1/hooks/session_start",
+            "Basic " + base64.b64encode(b"postdoc:pw").decode(),
+        )
+    ]
+
+
+@pytest.mark.parametrize("source", ["compact", "startup", "clear", ""])
+def test_the_hook_is_silent_and_makes_no_request_for_other_sources(loopback, source):
+    done = run_hook(loopback, json.dumps({"source": source}))
+    assert (done.returncode, done.stdout) == (0, "")
+    assert _Lab.seen == []
+
+
+@pytest.mark.parametrize("stdin", ["", "not json", "[]", "null", "42"])
+def test_the_hook_survives_bad_input(loopback, stdin):
+    done = run_hook(loopback, stdin)
+    assert (done.returncode, done.stdout) == (0, "") and _Lab.seen == []
+
+
+def test_the_hook_survives_an_error_reply_and_a_dead_lab(loopback):
+    _Lab.status = 500
+    done = run_hook(loopback, '{"source": "resume"}')
+    assert (done.returncode, done.stdout) == (0, "") and "500" in done.stderr
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{free.getsockname()[1]}"
+    done = run_hook(dead, '{"source": "resume"}')
+    assert (done.returncode, done.stdout) == (0, "") and done.stderr
+    done = run_hook("not a url", '{"source": "resume"}')
+    assert (done.returncode, done.stdout) == (0, "")
+
+
+# ------------------------------------------------------------------------------ command
+
+
+def test_the_command_line(monkeypatch, tmp_path, capsys):
+    calls = []
+    monkeypatch.setattr(
+        lab_manager,
+        "start",
+        lambda private, **kw: calls.append(("start", private, kw)) or Path("/s"),
+    )
+    monkeypatch.setattr(lab_manager, "serve", lambda private, sockets, **kw: calls.append(("serve", private, sockets, kw)) or _done())  # fmt: skip
+    lab_manager.main(["start", str(tmp_path), "--force-takeover"])
+    assert calls[-1] == ("start", tmp_path.resolve(), {"force_takeover": True})
+    assert "lab manager started" in capsys.readouterr().out
+    lab_manager.main(["start", str(tmp_path)])
+    assert calls[-1][2] == {"force_takeover": False}
+    lab_manager.main(["serve", str(tmp_path), "--sockets", "/s"])
+    assert calls[-1] == (
+        "serve",
+        tmp_path.resolve(),
+        Path("/s"),
+        {"force_takeover": False},
+    )
+    for bad in (
+        [],
+        ["stop"],
+        ["serve", str(tmp_path)],
+        ["start"],
+        ["start", str(tmp_path), "--nope"],
+    ):
+        with pytest.raises(SystemExit) as error:
+            lab_manager.main(bad)
+        assert error.value.code == 2
+
+
+async def _done():
+    return None

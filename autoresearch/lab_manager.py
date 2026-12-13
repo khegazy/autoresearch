@@ -1,0 +1,675 @@
+"""The lab manager's process: ``autoresearch start`` and ``autoresearch serve`` (WP9a).
+
+``start`` is the owner's one command and also the cold start (interface specification
+Sections 7 and 9). It checks the lock record, chooses the sockets folder and starts the
+lab's tmux server with a session ``<lab>-serve`` running ``autoresearch serve``. ``serve``
+claims the lock record and runs the cold-start steps of Section 9 in order, then serves the
+agents' proxy sockets until it is told to stop. Steps whose components do not exist yet are
+marked ``HOOK`` below, each with the package that owns it; :func:`serve` calls ``after_step``
+after every step, which is how the cold-start proof S16 kills the process between any two
+steps.
+
+What the lock record is for: the lab has one writer, on one login node (Section 9, "Lock
+record"). The record names the host, the process and its start time; a second ``start``
+refuses while that process lives, replaces a record whose process is gone, and replaces one
+of another host only with ``--force-takeover``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import fcntl
+import json
+import logging
+import os
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+import yaml
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from autoresearch.agent import write_managed_settings
+from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
+from autoresearch.sessions import (
+    MIRROR_MOUNT,
+    AgentsConfig,
+    LabManagerConfig,
+    Sessions,
+    run_tmux,
+)
+from autoresearch.trial import utc_now, write_durable
+
+logger = logging.getLogger(__name__)
+PUBLIC_REPO = Path(__file__).resolve().parents[1]
+_SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
+_LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
+START_TIMEOUT_S = 60.0  # `start` waits this long for serve to claim the lock
+SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
+
+
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError(
+            f"{path}: paths in configuration are absolute (spec Section 0)"
+        )
+    return path
+
+
+AbsPath = Annotated[Path, AfterValidator(_absolute)]
+
+
+class _Keys(BaseModel):
+    """Only the keys 9a reads; the full ``lab.yaml`` model (spec Section 2) replaces these."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
+class LabPaths(_Keys):
+    """``paths``: the site file, the lab's scratch folder, notebook, library, and the_lab.api's Python."""
+
+    site_file: AbsPath
+    scratch: AbsPath
+    notebook: AbsPath
+    library: AbsPath
+    # PROPOSED keys (the spec names no home for them): the Python of the pinned the_lab.api, the
+    # folder mounted at /opt/lab/hooks (scripts: WP14; ``session_start``: WP9a) and the role pack
+    # (``<role>.md``, WP10). The last two default to folders of the public repository.
+    the_lab_python: AbsPath
+    hooks_dir: AbsPath = PUBLIC_REPO / "hooks"
+    role_dir: AbsPath = PUBLIC_REPO / "roles"
+
+
+class LabYaml(_Keys):
+    """The part of ``lab.yaml`` the lab manager reads (spec Section 2.3)."""
+
+    lab: dict[str, Any]  # ``instance`` (``[a-z0-9-]+``) and ``site``
+    paths: LabPaths
+    agents: AgentsConfig
+    lab_manager: LabManagerConfig = LabManagerConfig()
+    communication: dict[str, Any] = Field(
+        default_factory=lambda: {"message_max_chars": 4000}
+    )
+
+
+class Containers(_Keys):
+    """``containers`` of the site file (spec Section 2.2)."""
+
+    podman_scratch: AbsPath
+    agent_flags: list[str]
+
+
+class SiteYaml(_Keys):
+    """The part of the site file the lab manager reads."""
+
+    containers: Containers
+    site_hook: AbsPath | None = None
+    slurm_rate: str = "10/300"
+
+
+def load_config(private: Path) -> tuple[LabYaml, SiteYaml]:
+    """Read ``<private>/lab.yaml`` and the site file it names.
+
+    HOOK (spec Section 2.1, cold-start step 3): the full pydantic models with
+    ``extra="forbid"``, the check that both repositories are committed and the list of
+    ``null`` placeholders belong to the configuration package, which does not exist yet.
+    The ``lab_manager`` and ``agents`` keys are validated here with their final models.
+
+    Raises
+    ------
+    ValueError
+        If a key is missing or wrong, or ``lab.instance`` differs from the folder name.
+    """
+    lab = LabYaml.model_validate(yaml.safe_load((private / "lab.yaml").read_text()))
+    if lab.lab.get("instance") != private.name:
+        raise ValueError(
+            f"lab.instance {lab.lab.get('instance')!r} must be the folder name {private.name!r}"
+        )
+    return lab, SiteYaml.model_validate(yaml.safe_load(lab.paths.site_file.read_text()))
+
+
+# ------------------------------------------------------------------------------ lock record
+
+
+class LockHeld(RuntimeError):  # noqa: N818
+    """Another lab manager holds the lock record, or the record cannot be judged."""
+
+
+def process_start(pid: int) -> int | None:
+    """Return the start time of process ``pid`` in clock ticks since boot, or ``None`` if it does not exist.
+
+    Field 22 of ``/proc/<pid>/stat`` (``proc(5)``); the name field (2) may hold spaces and
+    brackets, so the fields are counted from its last ``)``. With the pid it identifies a
+    process: a reused pid has another start time.
+    """
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    except FileNotFoundError:
+        return None
+
+
+def lock_status(state: Path) -> tuple[str, dict[str, Any] | None]:
+    """Judge ``state/serve.lock``: ``free``, ``alive`` (a process of this host), ``stale`` (its process is gone) or ``other_host``.
+
+    Returns the status and the record. Raises :class:`LockHeld` for a record that cannot be
+    read, because nothing then says whether a lab manager runs; the owner removes the file
+    after checking.
+    """
+    path = state / "serve.lock"
+    try:
+        data = path.read_bytes()[:65536]
+    except FileNotFoundError:
+        return "free", None
+    try:
+        record = json.loads(data)
+        if not (isinstance(record["host"], str) and isinstance(record["pid"], int)
+                and isinstance(record["process_start"], int) and isinstance(record["sockets"], str)):  # fmt: skip
+            raise TypeError("a field has the wrong type")
+    except (ValueError, KeyError, TypeError) as error:
+        raise LockHeld(
+            f"{path} cannot be read ({error}); remove it by hand after checking that no lab runs"
+        ) from error
+    if record["host"] != socket.gethostname():
+        return "other_host", record
+    return (
+        "alive" if process_start(record["pid"]) == record["process_start"] else "stale"
+    ), record
+
+
+def claim_lock(
+    state: Path, sockets: Path, force_takeover: bool = False
+) -> dict[str, Any]:
+    """Write this process into ``state/serve.lock``, or raise :class:`LockHeld`.
+
+    Spec Section 9, "Lock record": a free record is created exclusively (``os.link`` of a
+    finished temporary file fails if the name exists, so the record is never half-written
+    and, on a shared file system, two nodes cannot both create it); a record whose process
+    is gone is replaced; one of another host only with ``force_takeover``, and the old
+    record is kept inside the new one as ``took_over_from``. A live process of this host is
+    never replaced. Racing starts on one host are serialized by ``flock`` on
+    ``serve.lock.claim``.
+
+    Returns
+    -------
+    dict
+        The record written: ``host``, ``pid``, ``process_start``, ``started_at``, ``sockets``.
+    """
+    lock = state / "serve.lock"
+    record: dict[str, Any] = {
+        "host": socket.gethostname(), "pid": os.getpid(), "process_start": process_start(os.getpid()),
+        "started_at": utc_now(), "sockets": str(sockets),
+    }  # fmt: skip
+    with (state / "serve.lock.claim").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        status, old = lock_status(state)
+        if status == "alive" and old is not None:
+            raise LockHeld(
+                f"a lab manager runs on this host (pid {old['pid']}); stop it first"
+            )
+        if status == "other_host" and old is not None:
+            if not force_takeover:
+                raise LockHeld(
+                    f"a lab manager may run on {old['host']}; if that node is down, use --force-takeover"
+                )
+            record["took_over_from"] = old
+        text = json.dumps(record, indent=2) + "\n"
+        if status == "free":
+            temporary = state / f"serve.lock.tmp.{os.getpid()}"
+            write_durable(temporary, text, 0o600)
+            try:
+                os.link(temporary, lock)
+            except (
+                FileExistsError
+            ) as error:  # another host created it since lock_status looked
+                raise LockHeld(
+                    f"{lock} was created by another lab manager just now"
+                ) from error
+            finally:
+                temporary.unlink(missing_ok=True)
+        else:
+            write_durable(lock, text, 0o600)
+    return record
+
+
+def release_lock(state: Path, record: dict[str, Any]) -> None:
+    """Remove ``state/serve.lock`` if it is still this process's record (a clean stop)."""
+    status, current = lock_status(state)
+    if status == "alive" and current is not None and current["pid"] == record["pid"]:
+        (state / "serve.lock").unlink(missing_ok=True)
+
+
+# ----------------------------------------------------------------------- sockets folder
+
+
+def choose_sockets(
+    recorded: str | None,
+    base: Path = Path("/tmp"),  # noqa: S108
+) -> tuple[Path, bool]:
+    """Return the sockets folder and whether it was newly made (spec Section 1.2, "Sockets folder").
+
+    A recorded folder (from a stale lock record) is reused only if ``lstat`` shows a real
+    folder owned by this user with mode exactly 0700; if it exists and fails, refuse; if it
+    is gone (a reboot), make ``<base>/ar-<16 hex>`` with ``os.mkdir(..., 0o700)``, drawing a
+    new name if it exists. The longest planned socket path must fit ``sun_path``.
+
+    Raises
+    ------
+    PermissionError
+        If the recorded folder exists and fails the check.
+    ValueError
+        If a socket path would be too long.
+    """
+    if recorded is not None:
+        path = Path(recorded)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not (
+                path.is_dir()
+                and not path.is_symlink()
+                and info.st_uid == os.getuid()
+                and (info.st_mode & 0o7777) == 0o700
+            ):
+                raise PermissionError(
+                    f"{path} must be a real folder of yours with mode 0700; remove it or fix it"
+                )
+            return path, False
+    while True:
+        path = base / f"ar-{secrets.token_hex(8)}"
+        if len(os.fsencode(path / _LONGEST_SOCKET)) > _SUN_PATH_BYTES:
+            raise ValueError(
+                f"{path / _LONGEST_SOCKET} is longer than {_SUN_PATH_BYTES} bytes"
+            )
+        try:
+            path.mkdir(mode=0o700)
+            return path, True
+        except FileExistsError:
+            continue
+
+
+# --------------------------------------------------------------------------- the_lab.api
+
+
+def start_server(
+    name: str,
+    python: Path,
+    repo: Path,
+    sockets: Path,
+    home: Path,
+    admin: tuple[str, str],
+    rate: str,
+) -> subprocess.Popen[bytes]:
+    """Start one the_lab.api server on ``<sockets>/<name>.sock`` and return when it listens.
+
+    Command and environment are those of ``docs/design/the_lab_api.qmd`` section 4 and spec
+    Section 1.5 (git ignores system and global configuration and has a lab identity; the
+    Slurm rate limit and its file are shared by both servers). The environment is built, not
+    inherited. The server is told to die with this process (``PR_SET_PDEATHSIG``, Linux
+    ``prctl(2)``), so a killed lab manager leaves none behind; a leftover socket file from a
+    killed server is removed, but a socket something still listens on is refused. Its standard
+    error goes to ``<home>/server.log``.
+
+    Raises
+    ------
+    RuntimeError
+        If a server already listens on the socket, the process exits, or it does not listen
+        within :data:`SERVER_TIMEOUT_S`.
+    """
+    path = sockets / f"{name}.sock"
+    with socket.socket(socket.AF_UNIX) as probe:
+        if probe.connect_ex(str(path)) == 0:
+            raise RuntimeError(f"something already listens on {path}")
+    path.unlink(missing_ok=True)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identity = {"NAME": "lab", "EMAIL": "lab@localhost"}
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        **{f"GIT_{who}_{key}": value for who in ("AUTHOR", "COMMITTER") for key, value in identity.items()},
+        "THE_LAB_SLURM_RATE": rate, "THE_LAB_SLURM_RATE_FILE": str(sockets / "slurm_rate.log"),
+        "THE_LAB_REPO": str(repo), "THE_LAB_USER": admin[0], "THE_LAB_PASSWORD": admin[1],
+    }  # fmt: skip
+
+    def die_with_parent() -> None:  # runs in the child before exec
+        import ctypes
+
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG = 1
+
+    with (home / "server.log").open("ab") as log:
+        server = subprocess.Popen(  # noqa: S603
+            [str(python), "-m", "uvicorn", "the_lab.app:app", "--uds", str(path), "--log-level", "warning"],
+            env=env, stdout=log, stderr=log, preexec_fn=die_with_parent,
+        )  # fmt: skip
+    deadline = time.monotonic() + SERVER_TIMEOUT_S
+    while True:
+        with socket.socket(socket.AF_UNIX) as probe:
+            if probe.connect_ex(str(path)) == 0:
+                return server
+        if server.poll() is not None or time.monotonic() > deadline:
+            server.kill()
+            raise RuntimeError(
+                f"the_lab.api server {name} did not start; see {home / 'server.log'}"
+            )
+        time.sleep(0.2)
+
+
+# ------------------------------------------------------------------------------- serve
+
+
+async def serve(
+    private: Path,
+    sockets: Path,
+    *,
+    force_takeover: bool = False,
+    after_step: Callable[[int], None] = lambda step: None,
+    agent_command: Sequence[str] | None = None,
+) -> None:
+    """Run the cold start of spec Section 9, then serve the agents' sockets until told to stop.
+
+    Parameters
+    ----------
+    private : pathlib.Path
+        ``<pa>/private/<lab>``.
+    sockets : pathlib.Path
+        The sockets folder chosen by :func:`start`.
+    force_takeover : bool
+        Replace the lock record of another host.
+    after_step : Callable[[int], None]
+        Called with the step number (1 to 13) after each step, including the hooks; S16 uses
+        it to kill the process between steps.
+    agent_command : Sequence[str] or None
+        Replaces Claude in every agent container (site tests; no real session is started).
+
+    Notes
+    -----
+    Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
+    (step 2). On SIGTERM, SIGINT or SIGHUP the proxy and the servers stop and the lock is
+    released; agent sessions are left running in tmux (a clean ``stop`` that winds them down
+    is WP9c's command), and the next cold start ends and resumes them.
+    """
+    lab, site = load_config(
+        private
+    )  # HOOK (WP2a config package, step 3): validity and clean repositories
+    state, root = private / "state", lab.paths.scratch
+    admin = tuple(
+        (private / "secrets" / "thelab_admin").read_text().strip().split(":", 1)
+    )
+    loop, stop = asyncio.get_running_loop(), asyncio.Event()
+    for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        loop.add_signal_handler(name, stop.set)
+    after_step(1)
+    record = claim_lock(state, sockets, force_takeover)  # step 2 (the lock record)
+    servers: list[subprocess.Popen[bytes]] = []
+    proxy: Proxy | None = None
+    proxy_task: asyncio.Task[None] | None = None
+    sessions: Sessions | None = None
+    try:
+        # HOOK (WP10): a takeover is a decision-log entry (kind takeover) and the event
+        # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
+        after_step(2)
+        after_step(3)  # HOOK (config package): both repositories clean and valid
+        after_step(
+            4
+        )  # HOOK (WP10): repair JSONL tails (JsonlLog does it on open) and the notebook
+        after_step(
+            5
+        )  # HOOK (WP9b): .the_lab/preamble.sh, instance.id, the lifecycle lock folder
+        for name, repo in (
+            ("thelab", root / "project"),
+            ("thelab-hidden", root / "project-hidden"),
+        ):
+            servers.append(
+                start_server(
+                    name,
+                    lab.paths.the_lab_python,
+                    repo,
+                    sockets,
+                    root / "servers" / name,
+                    admin,
+                    site.slurm_rate,
+                )
+            )  # step 6
+        after_step(6)
+        after_step(7)  # HOOK (WP9b): reconcile submissions
+        after_step(8)  # HOOK (WP9b, WP9c): budget counters from run records
+        mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
+        if site.site_hook:
+            mounts[str(site.site_hook)] = site.site_hook
+        api = httpx.Client(
+            transport=httpx.HTTPTransport(uds=str(sockets / "thelab.sock")), base_url="http://thelab",
+            auth=(admin[0], admin[1]), timeout=60,
+        )  # fmt: skip
+        sessions = Sessions(
+            lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
+            agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
+            command=agent_command, claude_token=private.parent / "secrets" / "claude_token", role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+        )  # fmt: skip
+        records, found = sessions.load()
+        problems: dict[str, Exception] = dict(found)  # agents that will not be resumed
+        sessions.lab_manager_api_id()
+        for agent_id in list(
+            records
+        ):  # step 9: an agent the server lost is registered again
+            try:
+                sessions.ensure_registered(agent_id)
+            except (httpx.HTTPError, KeyError) as error:
+                del records[agent_id]
+                problems[agent_id] = error
+        after_step(9)
+        # HOOK (WP9b): step 10, clean up scorer and fetch containers and folders after the crash.
+        after_step(10)
+        live = [
+            sessions.proxy_agent(a) for a, r in records.items() if r.state != "replaced"
+        ]
+        if live:  # a Proxy needs an agent; later agents need a proxy that can grow (docs/design/sessions.qmd)
+            proxy = Proxy(
+                live, upstream_socket=sockets / "thelab.sock", admin_login=(admin[0], admin[1]),
+                request_log=state / "proxy" / "requests.jsonl",
+                message_max_chars=lab.communication["message_max_chars"], lab_tools=_lab_tools(sessions),
+            )  # fmt: skip
+            proxy_task = asyncio.create_task(serve_proxy(proxy, sockets))
+            while not all(
+                (sockets / "agents" / a.lab_id / "proxy.sock").is_socket() for a in live
+            ):
+                if proxy_task.done():
+                    proxy_task.result()  # raises the proxy's error
+                await asyncio.sleep(0.1)
+        # HOOK (WP10, WP9c): step 11 also starts the console and the control socket.
+        after_step(11)
+        write_managed_settings(
+            root / "claude-code", site.site_hook
+        )  # rewritten at every start (spec Section 1.4)
+        problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
+        for agent_id, error in problems.items():  # HOOK (WP10): ping the owner as well
+            logger.error("agent %s was not resumed: %s", agent_id, error)
+        after_step(12)
+        # HOOK (WP10): step 13, emit lab_manager.restarted.
+        after_step(13)
+        waiting = [asyncio.create_task(stop.wait())] + (
+            [proxy_task] if proxy_task else []
+        )
+        await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        if proxy_task and proxy_task.done():
+            proxy_task.result()
+    finally:
+        if sessions is not None:
+            sessions.stopping.set()
+        if proxy_task is not None:
+            proxy_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await proxy_task
+        if proxy is not None:
+            await proxy.close()
+        for server in servers:
+            server.terminate()
+        for server in servers:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                server.wait(10)
+            server.kill()
+        release_lock(state, record)
+
+
+def _lab_tools(sessions: Sessions) -> LabTools:
+    """Return the proxy's ``/lab/v1/*`` handler: for now only ``GET /lab/v1/hooks/session_start``.
+
+    It answers the ``SessionStart`` hook of source ``resume`` with the catch-up message
+    (``Sessions.catch_up_text``). HOOK (WP14): the other hooks and the lab tools are added
+    here, on the same pattern.
+    """
+
+    async def handler(
+        agent: Agent, method: str, path: str, body: Json
+    ) -> tuple[int, Json]:
+        if path != "/lab/v1/hooks/session_start":
+            return 404, {"detail": "lab_tools: no such route"}
+        if method != "GET":
+            return 405, {"detail": "lab_tools: GET only"}
+        return 200, {
+            "text": await asyncio.to_thread(sessions.catch_up_text, agent.lab_id)
+        }
+
+    return handler
+
+
+# ------------------------------------------------------------------------------- start
+
+
+def start(
+    private: Path,
+    *,
+    force_takeover: bool = False,
+    base: Path = Path("/tmp"),  # noqa: S108
+) -> Path:
+    """Check the lock, choose the sockets folder and start ``serve`` in tmux (the owner's command).
+
+    Spec Section 7 and Section 9, steps 1 and 2: refuses while a lab manager of this host
+    lives (or one of another host without ``force_takeover``); reuses the sockets folder of
+    a stale record if it passes; starts ``tmux -S <sockets>/tmux.sock new-session -d -s
+    <lab>-serve -- python -m autoresearch.lab_manager serve ...`` and waits until ``serve``
+    has claimed the lock. If it did not (another ``start`` won, or ``serve`` failed), the
+    session is removed with its error text, and a sockets folder made here is removed.
+
+    Returns
+    -------
+    pathlib.Path
+        The sockets folder.
+
+    Raises
+    ------
+    LockHeld
+        If a lab manager holds the lock, or ``serve`` did not claim it.
+    """
+    load_config(
+        private
+    )  # refuses a lab that serve could not read, before anything is started
+    state = private / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    status, old = lock_status(state)
+    if status == "alive" and old is not None:
+        raise LockHeld(f"a lab manager runs on this host (pid {old['pid']})")
+    if status == "other_host" and old is not None and not force_takeover:
+        raise LockHeld(
+            f"a lab manager may run on {old['host']}; if that node is down, use --force-takeover"
+        )
+    sockets, created = choose_sockets(
+        old["sockets"] if old and status != "other_host" else None, base
+    )
+    session = f"{private.name}-serve"
+    command = [
+        sys.executable,
+        "-m",
+        "autoresearch.lab_manager",
+        "serve",
+        str(private),
+        "--sockets",
+        str(sockets),
+    ]
+    try:
+        run_tmux(
+            sockets, "new-session", "-d", "-s", session, "--", *command, *(["--force-takeover"] if force_takeover else []),
+            ";", "set-option", "-w", "-t", f"={session}:", "remain-on-exit", "on",
+        )  # fmt: skip
+    except (
+        subprocess.CalledProcessError
+    ) as error:  # another start is using this (reused) folder
+        raise LockHeld(
+            f"tmux session {session} could not be made: {error.stderr.strip()}"
+        ) from error
+    deadline = time.monotonic() + START_TIMEOUT_S
+    while time.monotonic() < deadline:
+        claimed, record = lock_status(state)
+        if (
+            claimed == "alive"
+            and record is not None
+            and record["sockets"] == str(sockets)
+        ):
+            return sockets
+        if (
+            run_tmux(
+                sockets,
+                "list-panes",
+                "-t",
+                f"={session}:",
+                "-F",
+                "#{pane_dead}",
+                check=False,
+            ).stdout.strip()
+            != "0"
+        ):
+            break
+        time.sleep(0.2)
+    text = run_tmux(
+        sockets, "capture-pane", "-p", "-t", f"={session}:", check=False
+    ).stdout.strip()
+    run_tmux(sockets, "kill-session", "-t", f"={session}", check=False)
+    if created:
+        shutil.rmtree(sockets, ignore_errors=True)
+    raise LockHeld(f"serve did not claim the lock: {text[-500:]!r}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``; ``serve`` is internal."""
+    parser = argparse.ArgumentParser(prog="autoresearch")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("start", "serve"):
+        sub = commands.add_parser(name)
+        sub.add_argument(
+            "private",
+            type=Path,
+            help="the lab's private repository, <pa>/private/<lab>",
+        )
+        sub.add_argument(
+            "--force-takeover",
+            action="store_true",
+            help="replace a lock record of another host",
+        )
+    commands.choices["serve"].add_argument(
+        "--sockets", type=Path, required=True, help="set by start"
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    private = args.private.resolve()
+    if args.command == "start":
+        sockets = start(private, force_takeover=args.force_takeover)
+        print(
+            f"lab manager started; sockets {sockets}\nattach: tmux -S {sockets}/tmux.sock attach -t ={private.name}-serve"
+        )
+    else:
+        asyncio.run(serve(private, args.sockets, force_takeover=args.force_takeover))
+
+
+if __name__ == "__main__":
+    main()
