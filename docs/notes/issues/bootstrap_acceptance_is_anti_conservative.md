@@ -39,6 +39,17 @@ to 9 standard errors. `test_bootstrap_does_not_exceed_its_level_at_the_boundary`
 strict expected failure that holds this measurement; it will fail (as an unexpected pass)
 once the rule is fixed, as a reminder to remove the mark.
 
+### Later candidates (adversarial review, same day)
+
+The independent review (`research/2026-12-13_review_acceptance.md`) measured candidate 6,
+whose level is 8.4e-4, with 10 seeds and 8 cases over 20,000 simulations: the bootstrap
+accepted at 0.00325, **3.8 times its level**, while Welch accepted at 0.00085. Its
+normal-theory estimate, not a measurement, is 14 times the level at candidate 20 and 72
+times at candidate 100, which would put the false-acceptance rate summed over 200
+candidates near 0.16 at a nominal alpha of 0.05. The excess therefore grows exactly where
+alpha-spending needs each level to hold. `test_bootstrap_holds_its_level_at_a_later_candidate`
+is a second strict expected failure that holds this.
+
 ## Likely cause (conjecture, not tested)
 
 With 10 to 20 seeds, a percentile bootstrap treats the observed spread of the seeds as if

@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-docs = ["quartodoc>=0.11"]
+# griffe 2 dropped the numpy-parser option quartodoc 0.11 passes (allow_section_blank_line).
+docs = ["quartodoc>=0.11", "griffe<2"]
 
 [dependency-groups]
 dev = [

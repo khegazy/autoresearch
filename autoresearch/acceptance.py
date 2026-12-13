@@ -15,6 +15,7 @@ and the challenger is accepted only if a one-sided upper confidence bound on Del
 level spent on this candidate, lies below ``-delta``.
 """
 
+import numbers
 from dataclasses import dataclass
 
 import numpy as np
@@ -87,8 +88,9 @@ def acceptance_test(
     Raises
     ------
     ValueError
-        If the scores are not finite and positive, the grids disagree in their number of
-        cases, an arm has fewer than 2 seeds, or a setting is out of range.
+        If the scores are masked, not finite or not positive; the grids disagree in their
+        number of cases; an arm has fewer than 2 seeds; neither arm varies from seed to
+        seed (the seed probably never reached the trial); or a setting is out of range.
 
     Notes
     -----
@@ -125,10 +127,18 @@ def acceptance_test(
         raise ValueError(f"delta must be finite and >= 0, got {delta}")
     if not 0 < alpha < 1:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    if int(candidate) != candidate or candidate < 1:
+    # bool is an Integral subclass; a narrow numpy integer would overflow when squared.
+    if isinstance(candidate, bool) or not isinstance(candidate, numbers.Integral):
+        raise ValueError(f"candidate must be an integer >= 1, got {candidate!r}")
+    if candidate < 1:
         raise ValueError(f"candidate must be an integer >= 1, got {candidate}")
+    if np.ptp(new_log.mean(axis=0)) == 0 and np.ptp(best_log.mean(axis=0)) == 0:
+        raise ValueError(
+            "no seed-to-seed variation in either arm: check that the seed reaches the "
+            "trial; a truly deterministic method needs a rule without seed noise"
+        )
 
-    level = alpha * 6.0 / (np.pi**2 * candidate**2)
+    level = alpha * 6.0 / (np.pi**2 * float(int(candidate)) ** 2)
     statistic = float(new_log.mean() - best_log.mean())  # Eq. (1): equal seeds per case
 
     if min(new_log.shape[1], best_log.shape[1]) < min_bootstrap_seeds:
@@ -147,22 +157,31 @@ def acceptance_test(
     n_cases = new_log.shape[0]
     resamples = int(np.ceil(20.0 / level))
     draws = np.empty(resamples)
-    for start in range(0, resamples, 4096):  # blocks bound memory to 4096 resamples
-        b = min(4096, resamples - start)
-        cases = generator.integers(0, n_cases, size=(b, n_cases))
+    # A resample is stored as counts: how often each case (shared by both arms) and each
+    # seed (per arm) was drawn. The resampled mean is then sum_cs n_c m_s L[c, s] / (C k),
+    # which needs memory ~ block * (cases + seeds) instead of block * cases * seeds.
+    for start in range(0, resamples, 1024):
+        b = min(1024, resamples - start)
+        case_counts = generator.multinomial(n_cases, np.full(n_cases, 1 / n_cases), b)
         arm_means = []
         for grid in (new_log, best_log):
-            seeds = generator.integers(0, grid.shape[1], size=(b, grid.shape[1]))
-            # per_case[j, c] = mean over resampled seeds of resample j, for every case c.
-            per_case = grid[:, seeds].mean(axis=2).T
-            arm_means.append(np.take_along_axis(per_case, cases, axis=1).mean(axis=1))
+            k = grid.shape[1]
+            seed_counts = generator.multinomial(k, np.full(k, 1 / k), b)
+            per_case = grid @ seed_counts.T  # (cases, b): seed-weighted sums per case
+            arm_means.append(
+                np.einsum("bc,cb->b", case_counts, per_case) / (n_cases * k)
+            )
         draws[start : start + b] = arm_means[0] - arm_means[1]
     upper = float(np.quantile(draws, 1.0 - level, method="higher"))
     return Verdict(upper < -delta, statistic, upper, level, "bootstrap", resamples)
 
 
 def _check_grid(scores: np.ndarray, name: str) -> np.ndarray:
-    """Return ``scores`` as a float array after checking shape and values."""
+    """Return ``scores`` as a float array after checking type, shape and values."""
+    if isinstance(scores, np.ma.MaskedArray):
+        raise ValueError(
+            f"{name}: masked arrays are refused; a missing score is a failure"
+        )
     grid = np.asarray(scores, dtype=float)
     if grid.ndim != 2 or grid.shape[0] < 1 or grid.shape[1] < 2:
         raise ValueError(

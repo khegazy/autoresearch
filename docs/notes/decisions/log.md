@@ -101,3 +101,43 @@ the lab's folder (podman-hpc otherwise writes `$SCRATCH/storage`). Trials run wi
 everything learned about running on Perlmutter and in containers goes to
 `docs/sites/perlmutter.qmd` for people and agents reusing the lab, and every measured claim
 there is re-checked by a `site` test that anyone can rerun on a new node.
+
+**D-011. Owner's answers: inputs complete for the build; job limits.** The acceptance-rule
+guide and the lab setup checklist are now in `resources/` (Q-PLAN-1). The Frontier site
+report is still missing and must arrive before Phase 7. The build may run at most 4 Slurm
+jobs. The lab's defaults are 2 students and at most 2 jobs per student (Q-ENV-2); until
+Q-ENV-3 is answered, a job launched for a student's candidate counts against that student,
+and the lab's own jobs wait for a free slot, so the lab never exceeds 4 jobs.
+
+**D-012. The repository moved.** On 2026-12-13 the owner moved the working tree to
+`projects/autoresearch/hegazy_lab`. Nothing in the code depends on the path; the scratch
+environment was re-synced so the editable install points at the new location.
+
+**D-013. Private repositories beside the public one.** Owner's answer to Q-ENV-1: the
+public repository now sits at `projects/autoresearch/hegazy_lab`, and the parent folder may
+hold private repositories. Each lab instance's private repository is
+`projects/autoresearch/private/<lab instance>/`. It is on home (not purged), outside the
+public repository (no accidental push), and mounted into no container. The location is a
+`lab.yaml` setting so other users choose their own.
+
+**D-014. Job limits per Q-ENV-3.** A student's cap of 2 jobs counts only the trial jobs it
+launches itself. Jobs the lab launches (hidden full evaluations, heavy scoring, code-review
+tests, baseline noise runs) have no lab-side count limit; they remain bound by budgets in
+node-hours and by Slurm's own limits, and a submission Slurm refuses waits in the lab's
+pending list. This replaces the provisional rule in D-011.
+
+**D-015. Acceptance rule hardened after its adversarial review.** Review:
+`research/2026-12-13_review_acceptance.md`; its tests are kept in
+`tests/test_acceptance_adversarial.py`. Fixed: the rule refuses grids with no
+seed-to-seed variation in either arm (most likely the seed never reached the trial;
+before, it accepted), refuses masked arrays (their mask was silently dropped), and takes
+the candidate number only as a true integer, converted to a Python int before squaring
+(an `int32` candidate overflowed into a lenient level; `True` passed as candidate 1). The
+bootstrap now draws resample counts instead of index arrays, so its memory grows with
+cases plus seeds, not their product. Not fixed, by design: the bootstrap's calibration,
+which worsens at later candidates (3.8 times the level at candidate 6), is the owner's
+call and is added to Q-STAT-1.
+
+**D-016. Docs: API reference from docstrings.** quartodoc builds `docs/reference/` from
+the NumPy docstrings (`docs/_quartodoc.yml`), in CI and locally. griffe is pinned below 2,
+because griffe 2 dropped an option of its NumPy parser that quartodoc 0.11 passes.

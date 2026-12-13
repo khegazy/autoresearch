@@ -15,20 +15,6 @@ never collide.
 
 ---
 
-## Q-PLAN-1. Three inputs the plan relies on are missing
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** The plan tells the coding agent to build from "Sections 4 to 14 and the
-  other two tabs", namely the *Acceptance rule guide* and the *Lab setup checklist*, and
-  from "the two site reports". Only the plan and the Perlmutter report are in `resources/`.
-  The Frontier report, the two tabs and the *Change history* tab are absent. The
-  acceptance-rule guide matters most: it holds the boundary tests the acceptance-rule tool
-  must pass, and the stand-in professor needs it.
-- **Options:** (a) you add them to `resources/`; (b) the build goes on without them, and
-  the acceptance-rule tests are written from the plan's Section 6 and graduation item 3.
-- **Recommendation:** (a) when convenient. Until then, (b). Frontier is Phase 7 anyway.
-- **Your answer:**
-
 ## Q-NAME-1. Package name
 
 - **Asked by:** lead coding agent, 2026-12-13.
@@ -38,41 +24,6 @@ never collide.
   (decision D-002). Renaming later touches every import, so it is cheapest to settle now.
 - **Options:** (a) `autoresearch` package, lab name in config; (b) `hegazylab` package.
 - **Recommendation:** (a).
-- **Your answer:**
-
-## Q-ENV-1. Where a lab's private repository lives
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** The plan keeps each lab's private material (lab.yaml, acceptance rule,
-  ranking, hidden cases) in `~/hegazylab/<project>/private`, because home is not purged and
-  no container mounts it. You told me not to write outside this repository and
-  `$SCRATCH/projects/autoresearch`. Scratch is purged after weeks without access, which is
-  acceptable for the test lab but not for a real project's hidden test set.
-- **Options:** (a) the location is a setting; the test lab uses scratch; real projects
-  use home, which you create yourself; (b) everything on scratch, with your laptop clone as
-  the only durable copy; (c) a CFS project folder readable only by you.
-- **Recommendation:** (a). The code never hard-codes the path. A full directory layout
-  (private repository, clones, `.the_lab/` state, notebook, job folders, container storage)
-  goes in the interface specification. The consistency pass (item C-01) suggested a
-  `private/` folder inside this repository's working tree; I advise against it, because
-  this repository is public and one careless `git add` would publish hidden test cases.
-- **Your answer:**
-
-## Q-ENV-2. Does the 5-job limit apply to the running lab, or only to the build?
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** You limited me to 5 Slurm jobs queued or running. The plan sets the
-  lab's own limit per site in `lab.yaml` (`sites.<site>.max_jobs`). Packed jobs (4 trials
-  per Perlmutter node) make 5 jobs equal to 20 GPUs.
-- **Options:** (a) the lab's default `max_jobs` is 5 and you raise it when you choose;
-  (b) the limit binds only the build.
-- **Recommendation:** (a), refined by consistency-pass item C-02: the cap of 5 counts *all*
-  of your jobs, including your own interactive ones, and every lab instance on the site.
-  So the lab reads your total with one `squeue -u` (which it runs anyway for polling) and
-  uses at most a share you set, `lab_job_share` (default 3, leaving 2 for you). The site
-  block of `lab.yaml` also names the GPU allocation, `--constraint gpu` and the QOS, and all
-  lab batch work (scoring and review tests included) runs on GPU nodes, because the CPU
-  allocation has no balance.
 - **Your answer:**
 
 ## Q-GH-1. GitHub Pages and license
@@ -86,21 +37,6 @@ never collide.
 - **Options:** license (a) MIT, (b) BSD-3-Clause (LBNL's usual choice), (c) none for now.
 - **Recommendation:** flip the Pages switch; choose (b) if LBNL's licensing policy applies
   to this work, else (a). I have not added a license file.
-- **Your answer:**
-
-## Q-GH-2. The repository is public; the plan and site reports are kept out of it
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** `github.com/khegazy/autoresearch` is public. The build plan and the
-  Perlmutter site report name your NERSC allocations, internal login-node IP addresses and
-  job ids, and the plan links a private review. I did not commit `resources/` (it is in
-  `.gitignore`), and the allocation name sits in an untracked `CLAUDE.local.md`. Their
-  design content is carried into `docs/` as each part is built, without those details.
-  Research notes by agents are checked for such details before they are committed.
-- **Options:** (a) keep as is; (b) make the repository private and commit `resources/`;
-  (c) commit a redacted copy of the plan.
-- **Recommendation:** (a), or (b) if you would rather keep the plan under version control.
-  Note that GitHub Pages on a private repository needs a paid plan.
 - **Your answer:**
 
 ## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
@@ -118,6 +54,10 @@ never collide.
 - **Recommendation:** (a). It is simpler, it holds its level, and the hidden full
   evaluation already tests whether a result carries over to new cases. Until you answer,
   the code keeps the plan's rule and the defect is pinned by a test.
+- **Worse at later candidates (adversarial review):** at candidate 6 the bootstrap
+  accepted 3.8 times its level, Welch matched it; an estimate (not measured) gives 14
+  times at candidate 20. The guarantee that false wins stay below alpha over all
+  candidates fails with the bootstrap.
 - **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
   false win in 10 candidates" assumes independent comparisons; against one shared best a
   simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
@@ -178,3 +118,25 @@ never collide.
 - **Recommendation:** (a). I review each recommendation before building the part it
   touches and record my reading in the build log.
 - **Your answer:** (list any item ids you want handled differently)
+
+## Q-SEC-1. A Claude credential for agents in containers, and approval for the first test turn
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** Proof S12 of the plan (a logged-in agent completes one reply and one tool
+  call inside its container) is the biggest unknown left: if it fails, the container design
+  changes. An agent in a container cannot use your interactive login, which lives in your
+  home folder that no container mounts. The plan's route is a one-year token made with
+  `claude setup-token` (NERSC's Claude Code page recommends it for sessions without a
+  browser), stored on the lab side and given only to Claude Code inside each container.
+  Agents have full internet access, so anything mounted into a container could be uploaded;
+  the plan accepts this for the token alone and replaces it on a schedule.
+- **What I need:** (1) that you run `claude setup-token` yourself and save the token in
+  `projects/autoresearch/private/secrets/claude_token` with permissions 600 (readable only
+  by you); and (2) your approval for me to run a short, supervised test in this session: one
+  container, one prompt, one tool call, then stop, using your subscription for a few
+  thousand tokens. No agent runs unattended until Phase 1.
+- **Options:** (a) as above; (b) use a separate Claude account or seat for agents, so
+  agent usage and a leaked token never touch your own seat; (c) defer S12.
+- **Recommendation:** (a) for the test. Consider (b) before real projects, because a token
+  inside a container with internet access is the one secret the walls cannot protect.
+- **Your answer:**
