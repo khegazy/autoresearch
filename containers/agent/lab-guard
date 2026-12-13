@@ -78,7 +78,13 @@ def main(argv: list[str]) -> int:
     if len(stdout) > MAX_BYTES:
         return block("the site hook printed too much")
     try:
-        if stdout.strip() and not isinstance(json.loads(stdout), dict):
+        # Only what a strict JSON parser such as Claude Code's accepts, or a deny would be
+        # passed on and then lost: no byte-order mark (json.loads skips one in bytes) and no
+        # NaN or Infinity (review WP3b-1).
+        if stdout.strip() and not isinstance(
+            json.loads(stdout.decode(), parse_constant=int),
+            dict,  # int("NaN") raises
+        ):
             raise ValueError
     except ValueError:
         return block("the site hook printed something that is not a JSON object")

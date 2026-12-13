@@ -212,7 +212,7 @@ proven by SP-agent and S12.
 | Per-agent Claude folder | `~/.claude` lives in the mounted agent home, so `claude --resume` finds the session after the container is recreated (SP-agent tests this) |
 | Mounted, not baked | Managed settings, lab hooks, role file, MCP file, NERSC guard hook (Section 1.3), so one image serves every role and site |
 | IPv4 | `/etc/gai.conf` prefers IPv4 (D-009) |
-| Entrypoint | **Revised by WP3b-1:** no image entrypoint. The launcher's command is `sh -c 'socat TCP-LISTEN:8000,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/lab/sock/proxy.sock & ...; exec "$@"'` (audit §3: the bridge and CLI speak TCP only; the shell checks that `socat` survived its start), so the port and the path exist once, in `autoresearch/agent.py`. It then runs `claude --permission-mode=auto --model=<id> --effort=<level> --append-system-prompt-file=/opt/lab/role.md --mcp-config=<inline JSON> --strict-mcp-config --setting-sources=user`, plus `--session-id=<uuid>` for a new session or `--resume=<uuid> --system-prompt-snapshot=off` for a resumed one (flags from SP-cli; the `=` form is used, audit §1). A resumed session gets `--system-prompt-snapshot=off`, because otherwise it keeps the first system prompt until it compacts, so a changed role file would not reach it (SP-cli, "Not shown here"). Container flags added by WP3b-1: `--userns=keep-id:uid=1000,gid=1000` (the agent is the host user, so it opens the proxy's 0600 socket in a 0700 folder; the default user namespace is refused, measured), `--cap-drop=all`, `--security-opt=no-new-privileges`, `--init` |
+| Entrypoint | **Revised by WP3b-1:** no image entrypoint. The launcher's command is `sh -c 'socat TCP-LISTEN:8000,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/lab/sock/proxy.sock & ...; exec "$@"'` (audit §3: the bridge and CLI speak TCP only; the shell checks that `socat` survived its start), so the port and the path exist once, in `autoresearch/agent.py`. It then runs `claude --permission-mode=auto --model=<id> --effort=<level> --append-system-prompt-file=/opt/lab/role.md --mcp-config=<inline JSON> --strict-mcp-config --setting-sources=user`, plus `--session-id=<uuid>` for a new session or `--resume=<uuid> --system-prompt-snapshot=off` for a resumed one (flags from SP-cli; the `=` form is used, audit §1). A resumed session gets `--system-prompt-snapshot=off`, because otherwise it keeps the first system prompt until it compacts, so a changed role file would not reach it (SP-cli, "Not shown here"). Container flags added by WP3b-1: `--userns=keep-id:uid=1000,gid=1000` (the agent is the host user, so it opens the proxy's 0600 socket in a 0700 folder; the default user namespace is refused, measured), `--cap-drop=all`, `--security-opt=no-new-privileges`, `--init`; and by its review (`research/2026-12-13_review_wp3b1.md`): podman's seccomp profile (podman-hpc turns seccomp off), `--annotation=podman_hpc.hook_tool=false` (podman-hpc's hook mounts host folders named in the container's environment), `--read-only` with a 1 GiB `/tmp` and 64 MiB `/dev/shm`, `--memory=4g` and `--pids-limit=512` (provisional until S5). The env file holds only `CLAUDE_CODE_OAUTH_TOKEN` and `THE_LAB_PASSWORD` |
 | MCP servers | **WP3b-1:** the configuration is inline in the command (names only `${THE_LAB_API_URL}`, `${THE_LAB_USER}` and `${THE_LAB_PASSWORD}`, expanded by Claude Code from the container's environment), not a mounted `/opt/lab/mcp.json`. `the_lab` (the_lab.api bridge, which builds its tools from the proxy's filtered `/openapi.json`, `lab_api_mcp.py:113-177`) and `lab` (`autoresearch-tools`, which builds its tools from `GET /lab/v1/tools`, so the image need not change when a tool changes). `--strict-mcp-config` makes these the only MCP servers, so a `.mcp.json` in `/work` is ignored |
 
 **Managed settings** (`/etc/claude-code/managed-settings.json`). The keys Plan L602
@@ -221,6 +221,8 @@ requires, plus the lab's hooks:
 | Key | Value | Source |
 | --- | --- | --- |
 | `allowManagedHooksOnly` | `true` | Plan L602 |
+| `allowManagedPermissionRulesOnly` | `true` | WP3b-1 review: the agent writes `~/.claude/settings.json`, which `--setting-sources=user` loads; only managed permission rules count |
+| `permissions.disableBypassPermissionsMode` | `"disable"` | WP3b-1 review, same reason |
 | `crossSessionInbound` | `"refuse"` | Plan L602 |
 | `permissions.deny` | `["SendMessage", "ListAgents"]` | Plan L602 |
 | `hooks` | NERSC's site hook (C-21), run as `lab-guard 10 /usr/bin/python3 -I <hook>` with `"onFailure": "block"`, so that a crash, timeout or oversized call blocks (Claude Code alone lets those through; WP3b-1);  `PostToolUse`, `Stop` and the `SessionStart` hook for the `compact` source, each a command under `/opt/lab/hooks/` (Section 5.4) | Plan L602; Section 5.4 |
@@ -275,6 +277,10 @@ the real `the-lab` CLI and a 0600 socket; IPv4 to Anthropic (TCP connect only). 
 8. Claude Code's own client reaches Anthropic over IPv4 (WP3b-1 checked the resolver order and a
    TCP connect), and `DISABLE_AUTOUPDATER=1` stops its update check.
 9. `socat` is listening before Claude Code's bridge first connects (the shell waits 0.2 s).
+10. A full session runs within the review's limits (read-only image, 1 GiB `/tmp`, 4 GiB,
+    512 processes, seccomp on), and user settings written by the agent cannot add permission
+    rules, turn on bypass mode, or change the guard's environment (`env`). The guard is a
+    filter of command text, not a wall (`docs/design/agent_image.qmd` section 4).
 
 ### 1.5 the_lab.api files the lab owns [WP2a]
 

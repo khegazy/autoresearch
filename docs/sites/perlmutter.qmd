@@ -126,7 +126,21 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
    command line on the host or in the container; one passed with `-e` is visible in `ps`.
 6. **Debian's `python3-minimal` is not enough** for NERSC's guard hook (no `shlex`); install
    `python3`.
-7. **A transient start failure.** Starting a container with the agent network occasionally
+7. **podman-hpc's own defaults that weaken a container** (found by the WP3b-1 review,
+   `docs/notes/research/2026-12-13_review_wp3b1.md`; tests in `tests/site/test_agent_image.py`):
+   - It adds `--security-opt seccomp=unconfined` to every `run`, so a container has no
+     system-call filter (`Seccomp: 0`). `--security-opt=seccomp=/etc/containers/seccomp.json`
+     restores podman's default filter (`Seccomp: 2`).
+   - Its prestart hook (`hook_tool`) reads the *container's* environment, not only podman's:
+     `-e MOUNT_HOME=1`, or the same line in an `--env-file`, bind-mounts a host folder.
+     `--annotation=podman_hpc.hook_tool=false` turns the hook off.
+   - The image's writable layer is on the login node's local image disk
+     (`/images/<uid>_hpc`), shared by every user's containers. `--read-only` with
+     `--read-only-tmpfs=false` and explicit size-limited `--tmpfs` mounts for `/tmp` and
+     `/dev/shm` keeps a container from filling it.
+   - `--memory` and `--pids-limit` work rootless here (cgroup v2 with the memory and pids
+     controllers delegated) and are enforced; without them both are unlimited.
+8. **A transient start failure.** Starting a container with the agent network occasionally
    failed with `Error: pasta failed with exit code 1: netlink: Unexpected sequence number`
    (once in about thirty starts, while other containers started on the node). A retry
    succeeded. The lab manager must retry a failed agent start; the site tests retry this one

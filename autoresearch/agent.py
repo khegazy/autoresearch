@@ -46,6 +46,24 @@ AGENT_UID = 1000
 # the wrapper answers first, and ``onFailure: block`` covers the wrapper itself failing.
 GUARD_WRAPPER = "/usr/local/bin/lab-guard"
 GUARD_SECONDS = 10
+# Limits and walls added by the WP3b-1 review (docs/notes/research/2026-12-13_review_wp3b1.md),
+# each measured on a login node: podman-hpc turns seccomp off by default, so podman's own
+# profile is named; the image is read-only, so an agent cannot fill the node-local image
+# disk that every user's containers share, and writes only /tmp and /dev/shm (bounded tmpfs) besides
+# its two mounts; memory and process limits keep one agent from exhausting the login node
+# or the owner's process count, which the lab manager shares; podman-hpc's prestart hook,
+# which mounts host folders when the *container's* environment names them (MOUNT_HOME, ...),
+# is switched off. Memory and process numbers are provisional, until S5 measures sessions.
+CONTAINER_LIMITS = (
+    "--security-opt=seccomp=/etc/containers/seccomp.json",
+    "--annotation=podman_hpc.hook_tool=false",
+    "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
+    "--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=64m",
+    "--memory=4g", "--pids-limit=512",
+)  # fmt: skip
+# The only names an env file may hold (interface specification, Section 1.3). The host's
+# podman-hpc hook reads the container's environment, so no other name may get in.
+SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "THE_LAB_PASSWORD")
 
 # Starts the forwarder, checks it survived its own start (a port in use would make it exit
 # at once), then replaces the shell with the real command, "$@".
@@ -56,7 +74,6 @@ FORWARD_THEN_EXEC = (
 )
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
-_ENV_KEY = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def podman_env(scratch: Path) -> dict[str, str]:
@@ -143,22 +160,29 @@ def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
     Parameters
     ----------
     path : Path
-        New file, in a folder only the owner can open.
+        New file, in a folder of yours that only you can open (checked).
     variables : Mapping[str, str]
-        Names and values. A value with a line break would add a variable of its own, so it
-        is refused.
+        Names (from ``SECRET_NAMES``) and values. A value with a line break would add a
+        variable of its own, so it is refused.
 
     Raises
     ------
     ValueError
-        If a name is not an upper-case identifier or a value is empty or has a line break
-        or NUL.
+        If a name is not in ``SECRET_NAMES``, a value is empty or has a line break or NUL,
+        or the folder is not yours with mode 700.
     FileExistsError
         If ``path`` exists.
     """
+    folder = path.parent.lstat()
+    if (
+        not stat.S_ISDIR(folder.st_mode)
+        or folder.st_uid != os.getuid()
+        or folder.st_mode & 0o077
+    ):
+        raise ValueError(f"{path.parent} must be a folder of yours with mode 700")
     lines = []
     for key, value in variables.items():
-        if not _ENV_KEY.fullmatch(key) or not value or re.search(r"[\r\n\0]", value):
+        if key not in SECRET_NAMES or not value or re.search(r"[\r\n\0]", value):
             raise ValueError(f"bad env-file entry {key!r}")
         lines.append(f"{key}={value}\n")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -225,10 +249,17 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
             "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,
             "onFailure": "block",
         }]}]  # fmt: skip
+    # The agent writes its own ~/.claude/settings.json, which --setting-sources=user loads:
+    # only managed permission rules count, and bypass mode is off (both names are in the
+    # 2.1.336 binary; behaviour is SP-agent's to test).
     settings = {
         "allowManagedHooksOnly": True,
+        "allowManagedPermissionRulesOnly": True,
         "crossSessionInbound": "refuse",
-        "permissions": {"deny": ["SendMessage", "ListAgents"]},
+        "permissions": {
+            "deny": ["SendMessage", "ListAgents"],
+            "disableBypassPermissionsMode": "disable",
+        },
         "hooks": hooks,
         "statusLine": command("status_line"),
     }
@@ -273,8 +304,12 @@ def agent_run_command(
       namespace the image's user maps to a subordinate uid and is refused (measured).
     - ``--cap-drop=all`` and ``no-new-privileges``: no capability, and no setuid program
       (``mount`` in the image) can regain one, so a read-only mount stays read-only.
+    - ``CONTAINER_LIMITS``: seccomp on, read-only image with a bounded ``/tmp``, memory
+      and process limits, podman-hpc's mount hook off (measured, see the constant).
     - ``agent_flags``: the site file's ``containers.agent_flags``, which must set the agent
-      network (without it podman maps the node's own address into the container).
+      network (without it podman maps the node's own address into the container). They
+      come first, so a site flag cannot override a lab flag that podman takes the last of;
+      ``--privileged``, ``--cap-add`` and host namespaces are refused.
     - Only the mounts below, all read-only except the clone and home.
     - Secrets only through ``--env-file``, which must be a mode-600 file owned by you.
 
@@ -321,7 +356,8 @@ def agent_run_command(
     ------
     ValueError
         On a bad name, effort, session id, mount path, or env file (not a regular file of
-        yours with mode 600), or if ``agent_flags`` sets no network.
+        yours with mode 600), or if ``agent_flags`` sets no network (in the ``--network=``
+        form) or a flag that weakens the wall.
     FileNotFoundError
         If a host path does not exist.
     """
@@ -331,8 +367,13 @@ def agent_run_command(
     if effort not in EFFORTS:
         raise ValueError(f"effort must be one of {EFFORTS}, got {effort!r}")
     uuid.UUID(session_id)  # raises ValueError if it is not a UUID
-    if not any(flag.startswith("--network") for flag in agent_flags):
-        raise ValueError("agent_flags must set the agent network (see the site docs)")
+    if not any(flag.startswith("--network") for flag in agent_flags) or any(
+        re.match(r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
+                 r"annotation|volume|mount|env|device)|-v|-e)\b", flag)
+        for flag in agent_flags
+    ):  # fmt: skip
+        raise ValueError(f"agent_flags must set the agent network and nothing that "
+                         f"weakens the wall: {agent_flags}")  # fmt: skip
     info = env_file.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
@@ -367,8 +408,9 @@ def agent_run_command(
     ]  # fmt: skip
     return [
         "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--name", name,
+        *agent_flags,  # before the lab's own flags, which win where podman takes the last
         f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}",
-        "--cap-drop=all", "--security-opt=no-new-privileges", *agent_flags,
+        "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS,
         "--env-file", str(env_file),
         "-e", f"HOME={AGENT_HOME}", "-e", f"THE_LAB_API_URL={API_URL}",
         "-e", f"THE_LAB_USER={agent_id}", "-e", "DISABLE_AUTOUPDATER=1",

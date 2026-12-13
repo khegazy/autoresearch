@@ -303,6 +303,7 @@ print(json.dumps({
     "nested": run("unshare", "-r", "-m", "sh", "-c",
                   "mount -o remount,rw /etc/claude-code && : > /etc/claude-code/x"),
     "cap_eff": status["CapEff"].strip(), "no_new_privs": status["NoNewPrivs"].strip(),
+    "cap_bnd": status["CapBnd"].strip(),
     "settings": open(managed).read(),
 }))
 """
@@ -316,6 +317,9 @@ def test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege(lab):
     assert set(report["rw"].values()) == {"allowed"}
     assert report["remount"] != 0 and report["nested"] != 0
     assert int(report["cap_eff"], 16) == 0 and report["no_new_privs"] == "1"
+    # A non-root user has CapEff 0 without --cap-drop=all too (review: this passed with the
+    # flag removed); the bounding set is what the flag changes.
+    assert int(report["cap_bnd"], 16) == 0
     assert json.loads(report["settings"])["allowManagedHooksOnly"] is True
     root = lab["root"]  # the files made in the clone and home belong to the host user
     assert (root / "clone" / "made").stat().st_uid == os.getuid()
@@ -463,3 +467,160 @@ def test_planted_python_startup_code_does_not_run_in_the_guard(lab):
     assert report["after"] == []
     assert report["guard"] == [0, deny + "\n"]
     assert report["writable"] == [] and report["n_checked"] >= 6
+
+
+# --- Adversarial tests added by the WP3b-1 review (docs/notes/research/2026-12-13_review_wp3b1.md)
+
+PROBE_LIMITS = r"""
+import errno, json, os
+def attempt(path):
+    try:
+        open(path, "w").close()
+        return "allowed"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+status = dict(l.split(":\t") for l in open("/proc/self/status").read().splitlines() if ":\t" in l)
+st = os.statvfs("/tmp")
+def cgroup(name):
+    try:
+        return open("/sys/fs/cgroup/" + name).read().strip()
+    except OSError:
+        return None
+def mknod():
+    try:
+        os.mknod("/work/dev", 0o600 | 0o020000, os.makedev(1, 3))
+        return "allowed"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+def hardlink():
+    open("/work/src", "w").close()
+    try:
+        os.link("/work/src", "/home/agent/linked")
+        return "allowed"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+print(json.dumps({
+    "seccomp": status["Seccomp"].strip(),
+    "writes": {p: attempt(p) for p in ("/x", "/var/tmp/x", "/usr/local/bin/x", "/etc/x",
+                                       "/proc/self/root/etc/x", "/proc/1/root/var/tmp/x",
+                                       "/run/x", "/tmp/x", "/dev/shm/x")},
+    "tmp_bytes": st.f_blocks * st.f_frsize,
+    "memory_max": cgroup("memory.max"), "pids_max": cgroup("pids.max"),
+    "mknod": mknod(), "hardlink": hardlink(),
+}))
+"""
+
+
+def test_the_container_is_bounded_and_its_image_read_only(lab):
+    """Review finding H1-H3: podman-hpc turns seccomp off by default; the image's own
+    layer was writable (and sits on the node-local disk every user's containers share);
+    memory and processes were unlimited, while the agent shares the owner's account and
+    so the lab manager's process count. Every one failed before the review's fix."""
+    report = run_python(lab, PROBE_LIMITS)
+    assert report["seccomp"] == "2", report  # 2 = filter mode
+    writes = report["writes"]
+    assert writes.pop("/tmp/x") == writes.pop("/dev/shm/x") == "allowed"  # noqa: S108 (in the container)
+    assert set(writes.values()) == {"EROFS"}, writes
+    assert 0 < report["tmp_bytes"] <= 2**30
+    assert report["memory_max"] == str(4 * 2**30) and report["pids_max"] == "512"
+    assert report["mknod"] == "EPERM"  # no device node in a folder the lab later reads
+    assert report["hardlink"] == "EXDEV"  # clone and home are separate mounts
+
+
+def test_a_mount_variable_in_the_containers_environment_mounts_nothing(lab, scratch):
+    """Review finding M1: podman-hpc's prestart hook reads the *container's* environment
+    (``hook_tool.py``) and bind-mounts host folders for ``MOUNT_HOME`` and friends; with
+    ``keep-id`` that would have given the agent the lab's image store. The launcher turns
+    the hook off. The variable is added here by hand, as an env-file line would add it."""
+    command = argv(
+        lab, ["sh", "-c", "grep -c ' /pscratch\\| /global' /proc/self/mountinfo"]
+    )
+    at = command.index("--env-file")
+    command[at:at] = [
+        "-e",
+        "MOUNT_HOME=1",
+        "-e",
+        "MOUNT_SCRATCH=1",
+        "-e",
+        "MOUNT_CFS=1",
+    ]
+    result = subprocess.run(command, env=lab["env"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=180)  # fmt: skip
+    assert result.stdout.strip().splitlines()[-1] == "0", result.stdout + result.stderr
+
+
+SHOW_NEIGHBOURS = r"""
+import json, os, socket
+def fetch():
+    try:
+        with socket.create_connection(("127.0.0.1", 8000), timeout=5) as s:
+            s.sendall(b"GET /x HTTP/1.0\r\n\r\n")
+            return s.recv(4096).decode(errors="replace").rsplit("\n", 1)[-1]
+    except Exception as e:
+        return type(e).__name__
+open("/dev/shm/mine-" + os.environ["THE_LAB_PASSWORD"][-6:], "w").close()
+print(json.dumps({
+    "ns": {n: os.readlink("/proc/self/ns/" + n) for n in ("pid", "net", "ipc", "mnt", "uts", "user")},
+    "pids": sorted(int(p) for p in os.listdir("/proc") if p.isdigit()),
+    "environs": sorted({v.split(b"=", 1)[1].decode() for p in os.listdir("/proc")
+                        if p.isdigit() and os.access(f"/proc/{p}/environ", os.R_OK)
+                        for v in open(f"/proc/{p}/environ", "rb").read().split(b"\0")
+                        if v.startswith(b"THE_LAB_PASSWORD=")}),
+    "shm": sorted(os.listdir("/dev/shm")), "tmp": sorted(os.listdir("/tmp")),
+    "forwarder": fetch(),
+}))
+"""
+
+
+def test_two_agents_share_nothing_but_the_host_user(lab, tmp_path):
+    """S19 between agents: both containers map to the same host uid (``keep-id``), so only
+    namespaces separate them. Agent B runs while A looks: A's namespaces, process list,
+    shared memory, /tmp and forwarder are its own; B's password is in no process A sees."""
+    other = tmp_path / "b"
+    other.mkdir(mode=0o700)
+    for folder in ("clone", "home", "managed", "hooks"):
+        (other / folder).mkdir()
+    (other / "sock").mkdir(mode=0o700)
+    (other / "role.md").write_text("role\n")
+    write_managed_settings(other / "managed")
+    password_b = "dummy-b-" + uuid.uuid4().hex
+    write_env_file(
+        other / "env",
+        {"CLAUDE_CODE_OAUTH_TOKEN": DUMMY_TOKEN, "THE_LAB_PASSWORD": password_b},
+    )
+    proxy_b = FakeProxy(str(other / "sock" / "proxy.sock"), FakeProxy.Handler)
+    proxy_b.requests = []
+    threading.Thread(target=proxy_b.serve_forever, daemon=True).start()
+    lab_b = {**lab, "root": other}
+    name_b = f"site-agent-b-{uuid.uuid4().hex[:8]}"
+    b_code = SHOW_NEIGHBOURS + "\nimport time; time.sleep(120)\n"
+    container_b = subprocess.Popen(
+        argv(lab_b, ["python3", "-c", b_code], name=name_b), env=lab["env"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )  # fmt: skip
+    try:
+        lines = []  # B is up and has looked once it prints its report
+        while not lines or not lines[-1].startswith("{"):
+            lines.append(container_b.stdout.readline())
+            assert lines[-1], "".join(lines)
+        b_report = json.loads(lines[-1])
+        lab["proxy"].requests.clear()
+        a_report = run_python(lab, SHOW_NEIGHBOURS)
+    finally:
+        subprocess.run(
+            ["podman-hpc", "rm", "-f", name_b], env=lab["env"], capture_output=True
+        )
+        container_b.wait(timeout=60)
+        container_b.stdout.close()
+        proxy_b.shutdown()
+        proxy_b.server_close()
+    shared = {n for n in a_report["ns"] if a_report["ns"][n] == b_report["ns"][n]}
+    assert shared == set(), shared
+    assert a_report["pids"] == b_report["pids"]  # same small private list in each ...
+    assert len(a_report["pids"]) <= 4  # ... catatonit, sh/socat, the probe
+    assert a_report["environs"] == [DUMMY_PASSWORD]  # its own only
+    assert b_report["environs"] == [password_b]
+    assert password_b[-6:] not in "".join(a_report["shm"])
+    assert len(a_report["shm"]) == 1 and a_report["tmp"] == []
+    # Each forwarder reached its own proxy only.
+    assert len(lab["proxy"].requests) == 1 and len(proxy_b.requests) == 1

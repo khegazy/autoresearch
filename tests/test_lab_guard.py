@@ -83,6 +83,14 @@ def test_the_hook_receives_the_input():
         "print('not json')",  # exit 0 but invalid output
         "print('[1, 2]')",  # JSON but not an object
         "print('{')",
+        # Review WP3b-1: outputs that a lenient parser might read as one allow.
+        "print('{}{}')",  # two objects
+        'print(\'{"a": 1}\\n{"hookSpecificOutput": 2}\')',  # two lines
+        "print('NaN')",
+        "print('{\"a\": NaN}')",  # Python reads it; a strict parser refuses it
+        "print('{\"a\": -Infinity}')",
+        "import sys; sys.stdout.buffer.write(b'\\xef\\xbb\\xbf{}')",  # BOM
+        "print('{}' + ' ' * (64 * 1024))",  # more than the cap
     ],
 )
 def test_every_failure_blocks(code):
@@ -114,6 +122,13 @@ def test_an_oversized_call_blocks_before_the_hook_runs(tmp_path):
     assert result.returncode == 2 and b"longer than" in result.stderr
     assert not marker.exists()
     assert guard(code, payload=PAYLOAD).returncode == 0 and marker.exists()  # control
+
+
+def test_a_payload_one_byte_over_the_limit_blocks():
+    """Review WP3b-1: the exact boundary, from the other side."""
+    pad = "x" * (64 * 1024 + 1 - len(json.dumps({"p": ""})))
+    result = guard("import sys; sys.stdin.read()", payload=json.dumps({"p": pad}))
+    assert result.returncode == 2 and b"longer than" in result.stderr
 
 
 def test_a_payload_at_the_limit_is_accepted():

@@ -53,18 +53,19 @@ def test_exact_argument_list(lab):
     argv = command(lab)
     mcp = claude_part(argv)[5]
     assert mcp.startswith("--mcp-config=")
-    assert argv[:11] == [
+    assert argv == [
         "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty",
-        "--name", "lab-agent-student1-g1",
+        "--name", "lab-agent-student1-g1", NETWORK,
         "--userns=keep-id:uid=1000,gid=1000", "--cap-drop=all",
         "--security-opt=no-new-privileges",
-    ]  # fmt: skip
-    assert argv[11:14] == [NETWORK, "--env-file", str(lab / "env")]
-    assert argv[14:22] == [
+        "--security-opt=seccomp=/etc/containers/seccomp.json",
+        "--annotation=podman_hpc.hook_tool=false",
+        "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
+        "--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=64m",
+        "--memory=4g", "--pids-limit=512",
+        "--env-file", str(lab / "env"),
         "-e", "HOME=/home/agent", "-e", "THE_LAB_API_URL=http://127.0.0.1:8000",
         "-e", "THE_LAB_USER=student1-g1", "-e", "DISABLE_AUTOUPDATER=1",
-    ]  # fmt: skip
-    assert argv[22:] == [
         "-v", f"{lab}/clone:/work:rw", "-v", f"{lab}/home:/home/agent:rw",
         "-v", f"{lab}/sock:/run/lab/sock:ro", "-v", f"{lab}/managed:/etc/claude-code:ro",
         "-v", f"{lab}/role.md:/opt/lab/role.md:ro",
@@ -141,6 +142,20 @@ def test_command_replaces_claude_but_keeps_the_forwarder(lab):
     [
         {"agent_flags": []},  # no agent network: podman would map the node's address
         {"agent_flags": ["--cpus=1"]},
+        # Review WP3b-1: a site flag must not undo the lab's wall, in any spelling.
+        {"agent_flags": ["--network", "host"]},
+        {"agent_flags": ["--network=host"]},
+        {"agent_flags": [NETWORK, "--net=host"]},
+        {"agent_flags": [NETWORK, "--privileged"]},
+        {"agent_flags": [NETWORK, "--cap-add=SYS_ADMIN"]},
+        {"agent_flags": [NETWORK, "--pid=host"]},
+        {"agent_flags": [NETWORK, "--userns=host"]},
+        {"agent_flags": [NETWORK, "--security-opt=seccomp=unconfined"]},
+        {"agent_flags": [NETWORK, "--annotation=podman_hpc.hook_tool=true"]},
+        {"agent_flags": [NETWORK, "-e", "MOUNT_HOME=1"]},
+        {"agent_flags": [NETWORK, "--env=ENABLE_GPU=1"]},
+        {"agent_flags": [NETWORK, "-v", "/:/host"]},
+        {"agent_flags": [NETWORK, "--device=/dev/fuse"]},
         {"effort": "extreme"},
         {"session_id": "not-a-uuid"},
         {"name": "bad name"},
@@ -171,14 +186,32 @@ def test_env_file_must_be_private(lab):
 
 def test_write_env_file_is_created_private_and_never_overwritten(tmp_path):
     path = tmp_path / "e.env"
-    write_env_file(path, {"A_B": "x y"})
-    assert path.read_text() == "A_B=x y\n" and path.stat().st_mode & 0o777 == 0o600
+    write_env_file(path, {"THE_LAB_PASSWORD": "x y"})
+    assert path.read_text() == "THE_LAB_PASSWORD=x y\n"
+    assert path.stat().st_mode & 0o777 == 0o600
     with pytest.raises(FileExistsError):
-        write_env_file(path, {"A": "1"})
-    for bad in ({"a": "1"}, {"A": "1\nB=2"}, {"A": ""}, {"A B": "1"}):
+        write_env_file(path, {"THE_LAB_PASSWORD": "1"})
+    for bad in (
+        {"the_lab_password": "1"}, {"THE_LAB_PASSWORD": "1\nMOUNT_HOME=1"},
+        {"THE_LAB_PASSWORD": ""},
+        # Review WP3b-1: podman-hpc's hook mounts host folders named by the container's
+        # environment, so no name but the two secrets may enter through the file.
+        {"MOUNT_HOME": "1"}, {"PODMANHPC_MODULES_DIR": "/x"}, {"LOG_PLUGIN": "/x"},
+    ):  # fmt: skip
         with pytest.raises(ValueError):
             write_env_file(tmp_path / "bad.env", bad)
     assert not (tmp_path / "bad.env").exists()
+
+
+def test_write_env_file_refuses_a_folder_others_can_open(tmp_path):
+    """Review WP3b-1: the docstring asked for a private folder but nothing checked it."""
+    (tmp_path / "open").mkdir(mode=0o755)
+    (tmp_path / "open").chmod(0o755)
+    with pytest.raises(ValueError, match="mode 700"):
+        write_env_file(tmp_path / "open" / "e.env", {"THE_LAB_PASSWORD": "x"})
+    (tmp_path / "link").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="mode 700"):
+        write_env_file(tmp_path / "link" / "e.env", {"THE_LAB_PASSWORD": "x"})
 
 
 def test_managed_settings(tmp_path):
@@ -188,6 +221,9 @@ def test_managed_settings(tmp_path):
     assert settings["allowManagedHooksOnly"] is True
     assert settings["crossSessionInbound"] == "refuse"
     assert settings["permissions"]["deny"] == ["SendMessage", "ListAgents"]
+    # Review WP3b-1: the agent writes ~/.claude/settings.json, which is loaded.
+    assert settings["allowManagedPermissionRulesOnly"] is True
+    assert settings["permissions"]["disableBypassPermissionsMode"] == "disable"
     assert settings["statusLine"]["command"] == "/opt/lab/hooks/status_line"
     assert set(settings["hooks"]) == {
         "PreToolUse",

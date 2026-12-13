@@ -63,8 +63,12 @@ start containers with it.
 | --- | --- |
 | `--userns=keep-id:uid=1000,gid=1000` | The agent's user is the host user (section 3.1) |
 | `--cap-drop=all`, `--security-opt=no-new-privileges` | No Linux capability, and no setuid program in the image (`mount`) can regain one. *Measured:* `CapEff` is 0 and `NoNewPrivs` is 1; a remount of a read-only mount, also from a nested user namespace, fails |
-| the site's `agent_flags` (Perlmutter: `--network=pasta:--map-guest-addr,none`) | Without it podman maps the node's own address into the container. The function refuses a list with no `--network` flag |
-| `--env-file <mode-600 file>` | The only way a secret enters (`CLAUDE_CODE_OAUTH_TOKEN`, `THE_LAB_PASSWORD`). The function refuses a file that is not a regular file of yours with mode 600; `write_env_file` creates it exclusively with mode 600 and refuses values with line breaks |
+| `--security-opt=seccomp=/etc/containers/seccomp.json` | podman-hpc adds `--security-opt seccomp=unconfined` to every `run` (its `siteconfig.py`), so without this the agent has no system-call filter. *Measured:* `Seccomp` in `/proc/self/status` is 0 without the flag and 2 (filter) with it. Added by the review (`docs/notes/research/2026-12-13_review_wp3b1.md`) |
+| `--annotation=podman_hpc.hook_tool=false` | podman-hpc's prestart hook bind-mounts host folders when the *container's* environment (any `-e` or env-file line) holds `MOUNT_HOME`, `MOUNT_SCRATCH`, `ENABLE_GPU` and similar. *Measured:* `-e MOUNT_HOME=1` mounts the podman folder (with `keep-id`, writable: the lab's image store); with the annotation, nothing. Added by the review |
+| `--read-only --read-only-tmpfs=false`, `--tmpfs=/tmp:...,size=1g`, `--tmpfs=/dev/shm:...,size=64m` | The image's own writable layer lives on the login node's local image disk, which every user's containers share; an agent could fill it. *Measured:* every write outside `/work`, `/home/agent`, `/tmp` and `/dev/shm` fails with `EROFS`, including through `/proc/self/root`. Added by the review |
+| `--memory=4g`, `--pids-limit=512` | The agent runs under the owner's account, so a fork bomb would also stop the lab manager from starting processes, and a memory hog would starve the login node. *Measured:* both limits are enforced (an 800 MB allocation under a 512 MB limit is killed; process 63 of 64 fails). The numbers are provisional until S5 measures a real session. Added by the review |
+| the site's `agent_flags` (Perlmutter: `--network=pasta:--map-guest-addr,none`) | Without it podman maps the node's own address into the container. The function refuses a list with no `--network=` flag, and any flag that would weaken the wall (`--privileged`, `--cap-add`, host namespaces, `--security-opt`, `--annotation`, mounts, environment, devices). The site flags come before the lab's own, so the lab's win where podman takes the last value |
+| `--env-file <mode-600 file>` | The only way a secret enters (`CLAUDE_CODE_OAUTH_TOKEN`, `THE_LAB_PASSWORD`). The function refuses a file that is not a regular file of yours with mode 600; `write_env_file` creates it exclusively with mode 600 in a folder of yours with mode 700, accepts only those two names, and refuses values with line breaks |
 | `-e HOME`, `THE_LAB_API_URL`, `THE_LAB_USER`, `DISABLE_AUTOUPDATER=1` | Not secret. *Measured:* with these, the container's environment is the image's plus exactly these and the two secrets |
 | `-v clone:/work:rw`, `-v home:/home/agent:rw` | The only writable mounts. The home holds `.claude/`, so `--resume` finds the session after the container is recreated |
 | `-v` of the proxy socket folder, `/etc/claude-code`, the role file, and any further folders, all `:ro` | Read-only. Mount paths containing `:`, `,` or white space are refused |
@@ -128,6 +132,20 @@ or set `PYTHONPATH`, and run code inside the guard. *Measured:* with all three p
 decision; the wrapper, the hook, the interpreter and every folder on its import path are not
 writable by the agent.
 
+**The guard is a filter, not a wall** (review finding). It sees only the text of a `Bash`
+call, so an agent that writes a script with the file tool and runs it passes any rule the
+hook applies to commands. The agent can also change the environment the hook runs in:
+Claude Code passes the `env` key of the user settings, which the agent can write
+(`~/.claude/settings.json`, loaded by `--setting-sources=user`), to the processes it starts,
+and hooks inherit that environment (Anthropic, Claude Code documentation, "Settings", `env`,
+and "Hooks reference", common input fields). *Measured:* with `LD_PRELOAD` naming a library in
+the agent's home, `lab-guard` and its shell exit 0 with no output, which allows the call;
+`python3 -I` does not cover the dynamic loader. What the guard protects inside the container
+is therefore the agent's own folders; the walls are the mounts and flags of section 3.
+`lab-guard` also refuses hook output that Python's parser reads but a strict JSON parser
+refuses (a byte-order mark, `NaN`), so a deny is never passed on in a form Claude Code
+would drop.
+
 A 64 KiB limit refuses a very long shell command (for example a large here-document); the
 agent is told to write such content with the file tool. Both layers sit in the managed
 settings and the image, so an agent can change neither (`allowManagedHooksOnly`). The other
@@ -143,6 +161,9 @@ call and a normal allow.
 `write_managed_settings(folder, site_hook)` writes `managed-settings.json` and an empty
 `managed-settings.d/` into the folder that is mounted read-only at `/etc/claude-code`. Keys
 (interface specification, Section 1.4; Plan L602): `allowManagedHooksOnly: true`,
+`allowManagedPermissionRulesOnly: true` and `permissions.disableBypassPermissionsMode:
+"disable"` (added by the review: the agent writes its own user settings, which are loaded,
+so permission rules there must not count; both names are in the 2.1.336 binary),
 `crossSessionInbound: "refuse"`, `permissions.deny: ["SendMessage", "ListAgents"]`, hooks
 (`PreToolUse` guard, `PostToolUse`, `Stop`, and `SessionStart` with matcher `compact`, each a
 command under `/opt/lab/hooks/`), and `statusLine`. The shape of the NERSC entry is copied
@@ -178,8 +199,13 @@ accepts `--setting-sources=` with an empty value (it parses; what it does is not
 7. That Claude Code reaches Anthropic over IPv4 (the test checks the resolver and a TCP
    connect, not Claude Code's own client), with `DISABLE_AUTOUPDATER` honoured.
 8. That `socat` is up before Claude Code's MCP bridge first connects (the shell waits 0.2 s).
-9. Whether any other path Claude Code reads with managed precedence is writable (otherwise
-   add `--read-only` and a tmpfs for `/tmp`).
+9. That Claude Code runs a full session with the review's limits (`--read-only` with a 1 GiB
+   `/tmp`, 4 GiB of memory, 512 processes, seccomp on); and whether any path it reads with
+   managed precedence is still writable (only `/work`, `/home/agent`, `/tmp` and `/dev/shm`
+   are).
+10. That `allowManagedPermissionRulesOnly` and `disableBypassPermissionsMode` ignore allow
+    rules and a bypass mode written into `~/.claude/settings.json`, and what else the user
+    settings the agent writes can change (`env`, `apiKeyHelper`, model).
 
 ## 7. Where this departs from the specification
 
@@ -204,7 +230,7 @@ accepts `--setting-sources=` with an empty value (it parses; what it does is not
 - **Unsure**: everything in section 6's list; how a changed podman, kernel or Claude Code
   version behaves. Rerun the site tests after any of them.
 - Judgments of mine, not measurements: choosing `keep-id` over container root; the 64 KiB and
-  10 s limits; no `--read-only` yet.
+  10 s limits; the memory and process limits (4 GiB, 512).
 
 ## Connections
 
