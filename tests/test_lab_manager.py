@@ -37,8 +37,8 @@ from autoresearch.lab_manager import (
 )
 from autoresearch.sessions import ResumeRecord
 
-from conftest import ADMIN
 from helpers import (
+    ADMIN,
     gone,
     make_lab,
     records,

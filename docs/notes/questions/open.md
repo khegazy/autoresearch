@@ -232,3 +232,22 @@ never collide.
   my reasoning; I have not measured how podman-hpc's memory limit interacts with Slurm's on
   compute nodes.
 - **Your answer:**
+
+## Q-SESS-1. Should the postdoc (or another fixed role) be replaceable?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP9a).
+- **Explanation:** The specification's `replace <agent>` command (Section 9, Commands) says
+  "stop it and start a fresh agent of the same role". The plan replaces students only, with
+  a new generation on the same slot when a problem is finished (Plan, "Fresh students"). WP9a
+  built `replace` for students only. The postdoc, skeptic, reviewer and investigator have one
+  fixed id each, so a fresh agent would reuse the old one's id, record and the_lab.api
+  registration. A postdoc whose conversation has gone bad can still be stopped and started
+  again, but that resumes the same conversation.
+- **Options:** (a) students only, as built; a postdoc's fresh start is a manual step (stop it,
+  move its transcript aside, start it), documented in the operations guide; (b) give fixed
+  roles generations too (`postdoc-g2`), which changes every place that addresses `postdoc` by
+  name (the proxy's identity table, `role:` addressing, hooks, the console).
+- **Recommendation:** (a). The plan gives no reason to replace the postdoc, and (b) touches
+  many interfaces for a case nobody has asked for. The spec's wording would change to
+  "students only" in revision 5. This is my reasoning, not a measurement.
+- **Your answer:**

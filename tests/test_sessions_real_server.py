@@ -16,7 +16,7 @@ import httpx
 import pytest
 from autoresearch.lab_manager import start_server
 
-from conftest import ADMIN, GIT_IDENTITY
+from helpers import ADMIN, GIT_IDENTITY
 
 STUDENT = "student1-g1"
 PYTHON = (

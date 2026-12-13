@@ -33,7 +33,7 @@ from autoresearch.sessions import (
     run_tmux,
 )
 
-from conftest import DUMMY_TOKEN
+from helpers import DUMMY_TOKEN
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
