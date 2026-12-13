@@ -1,0 +1,53 @@
+# Agent image of the autoresearch lab (WP3b-1): Claude Code, the pinned the_lab.api client,
+# git and socat, for one AI research agent per container. It holds nothing secret and no
+# lab path; the launcher (autoresearch/agent.py) mounts settings, hooks and role file and
+# passes tokens through a mode-600 env file. Design: docs/design/agent_image.qmd.
+#
+# Build with autoresearch.agent.build_image (it supplies the `the_lab_src` build context,
+# a `git archive` of the patched pin, and a cleaned environment); do not call
+# `podman-hpc build` by hand.
+
+# python:3.12-slim (Debian 13) pinned by digest, 2026-12-13.
+ARG BASE=docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Claude Code release and the SHA-256 of its linux-x64 binary, read from
+# https://downloads.claude.ai/claude-code-releases/2.1.336/manifest.json (the location the
+# official installer, https://claude.ai/install.sh, downloads from). The build fails if the
+# download differs, so the version is pinned by content, not by name.
+ARG CLAUDE_VERSION=2.1.336
+ARG CLAUDE_SHA256=5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da
+ARG UV_VERSION=0.13.6
+
+# --- Stage 1: the_lab.api and its locked dependencies in /opt/the_lab -------------------
+FROM ${BASE} AS the_lab
+ARG UV_VERSION
+RUN pip install --no-cache-dir uv==${UV_VERSION}
+COPY --from=the_lab_src . /src
+# The bridge (lab_api_mcp.py) is stdlib-only, but `the-lab wait` imports the full package
+# (audit section 7), so install it with the versions of the pin's uv.lock.
+RUN cd /src && UV_PROJECT_ENVIRONMENT=/opt/the_lab uv sync --locked --no-dev --no-editable \
+        --no-python-downloads --python /usr/local/bin/python3.12
+
+# --- Stage 2: the agent image -----------------------------------------------------------
+FROM ${BASE}
+ARG CLAUDE_VERSION
+ARG CLAUDE_SHA256
+# python3-minimal gives /usr/bin/python3, which NERSC's guard hook calls by that path.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git python3-minimal socat \
+    && curl -fsSL -o /usr/local/bin/claude \
+        "https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude" \
+    && echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c - \
+    && chmod 755 /usr/local/bin/claude \
+    && apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=the_lab /opt/the_lab /opt/the_lab
+RUN ln -s /opt/the_lab/bin/the-lab /usr/local/bin/the-lab \
+    # IPv6 connections to Anthropic time out on Perlmutter (D-009): prefer IPv4.
+    && echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf \
+    # uid 1000 is the agent; the launcher maps it onto the host user (--userns=keep-id).
+    && useradd --uid 1000 --user-group --create-home --shell /bin/bash agent \
+    && mkdir /work && chown agent:agent /work
+
+USER agent
+WORKDIR /work
