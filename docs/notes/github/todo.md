@@ -28,6 +28,11 @@ then show the already-merged commits again and may conflict.
    "GitHub Actions". Until then the docs site builds on every pull request but is not
    published when you merge into `main`. (Left over from Q-GH-1; the license part is answered.)
 
+2. **Protect `main`.** Settings, then Branches (or Rules), then add a rule for `main` that
+   requires a pull request and the CI checks (Lint, Tests on Python 3.12 and 3.13,
+   docs build). The setup checklist (Step A3) asks for this before any agent starts.
+   (Q-PLAN-5, item 2.)
+
 ## Decisions that change files in the repository
 
 These are open questions in [`questions/open.md`](../questions/open.md); the ones below

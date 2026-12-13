@@ -145,3 +145,39 @@ because griffe 2 dropped an option of its NumPy parser that quartodoc 0.11 passe
 **D-017. License: MIT.** The owner's answer to Q-GH-1. MIT matches the_lab.api, which the
 lab builds on. The copyright line names the owner; `pyproject.toml` declares the license
 with the PEP 639 fields, which need setuptools 77 or later.
+
+**D-018. Building on an unapproved interface specification (amends D-001).** The plan
+asks for the specification to be approved before further code; the owner asked that work
+never stop for an answer. The specification is therefore split (WP2a now, WP2b later), the
+build proceeds on its drafts, and changes the owner asks for are applied afterwards.
+*Reverse if:* the owner wants code to wait for his approval of WP2a.
+
+**D-019. What is public and what is private.** The plan lets agents read the acceptance
+rule (Build Plan v0.1, Sec. 11, table "Keeping evaluation material out of agents' reach":
+"Agents can read it but not change it"), so `autoresearch/acceptance.py` is generic, public
+code and does not break S18. What S18 hides is each instance's ranking calculation,
+full-evaluation code, hidden cases and their reference solutions, the hidden parameter
+ranges and the planted checks. These live only in `private/<lab instance>/` (D-013) and
+never in this repository or in `docs/` (same table: "The lab's scoring code for the full
+evaluation: Yes"). The test problem (WP6) is split accordingly. Public, in
+`examples/poisson1d/`: what agents may see, namely the baseline, a Hydra entry point that
+loads its model by `_target_` and writes outputs, and the working evaluation; WP13 copies it
+into the test lab's project repository. Private, in `private/test-lab/` (a local git
+repository, never pushed): the full evaluation, its hidden cases, and the known-answer and
+planted methods (single- and multi-scale Fourier features, the shortcut, the leaky loss),
+which the public entry point loads through `PYTHONPATH` and `_target_`. The build-order review's finding 3 read the acceptance rule
+as part of the ranking calculation; the plan says otherwise.
+
+**D-020. The build's job cap covers lab-launched jobs.** D-014 places no count limit on jobs
+the lab launches. While the lab is being built and tested, the owner's limit of 4 Slurm jobs
+for the build still holds, so the lab manager has a total job cap in `lab.yaml` (4 during
+the build; unset afterwards, as D-014 says). Slurm's own GPU debug limit is 2 running jobs
+per user, 5 queued, 30 minutes each (`sacctmgr show qos`, 2026-12-13).
+
+**D-021. the_lab.api job callbacks are removed (amends D-008).** The pinned Slurm executor's
+job script sends `Authorization: Bearer $THE_LAB_TOKEN` to `$THE_LAB_API_URL` over plain HTTP
+from the compute node (`the_lab/executors/slurm.py`, lines 728 to 805 at `3641d23`). That
+needs a TCP listener on the login node, which D-009 forbids, and another user on the node
+could bind the port and receive the token. The patch set removes the callbacks; the lab
+learns job state from the aggregate scheduler query (P4) and reads progress from the job
+folder. Consistency item C-22 recommended this.

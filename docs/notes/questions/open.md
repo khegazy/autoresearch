@@ -127,3 +127,38 @@ never collide.
 - **Recommendation:** (a) for the test. Consider (b) before real projects, because a token
   inside a container with internet access is the one secret the walls cannot protect.
 - **Your answer:**
+
+## Q-PLAN-5. Approvals the build will need later
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 10).
+- **Explanation:** None of these blocks work now. Each will block a later package if it
+  arrives late, so they are asked together, now.
+  1. **Unattended runs.** Your go-ahead, separately, for S2 (one hour), S9 (one day) and S5
+     (one week) in WP11. S5 uses your Claude seat for a week, and the lab pauses its own
+     use at 95% of the seat's limit; Q-SEC-1's option of a separate seat matters here.
+  2. **Branch protection and identities.** The setup checklist (Step A3) asks for branch
+     protection on `main` of this repository and of the test-project repository before any
+     agent starts, a GitHub machine account for the lab manager, and a separate merge
+     identity for the stand-in professor (C-32).
+  3. **Pings.** A Slack webhook and an email route, or a decision that Phase 1 uses only
+     the file inbox (C-41).
+  4. **Compute ceiling.** The test's total in GPU node-hours (C-40), which fixes WP9b's
+     budgets and WP11's length.
+- **Recommendation:** (1) decide when WP9g passes; I will ask again then. (2) Turn on
+  branch protection for `main` now (listed in `github/todo.md`); defer the machine
+  account to WP9a. (3) File inbox only for Phase 1. (4) 50 GPU node-hours for Phase 1,
+  revised after WP6 measures the trial time. This number is my guess, not a measurement.
+- **Your answer:**
+
+## Q-ENV-4. Does the 3-agent limit count the lab's own agents?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 11).
+- **Explanation:** Your build instructions allow at most 3 subagents at once
+  (paraphrased; the original wording is in the first build message). Phase 1 runs at least
+  four Claude sessions of the lab itself (a postdoc, two students, a stand-in professor).
+- **Options:** (a) the limit is for the build's own subagents; the lab's sessions under
+  test do not count; (b) everything counts, so Phase 1 runs with a smaller cast or no build
+  subagents at the same time.
+- **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
+  to leave login-node memory for the lab (the node has about 30 GiB, shared).
+- **Your answer:**
