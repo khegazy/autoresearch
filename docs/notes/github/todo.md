@@ -21,7 +21,9 @@ then show the already-merged commits again and may conflict.
 | PR | Branch | What it holds | Ready to merge? |
 | --- | --- | --- | --- |
 | [#1](https://github.com/khegazy/autoresearch/pull/1) | `build/00-foundation` | Repository foundation (packaging, ruff, pre-commit, CI, docs site, notes); acceptance rule and its tests; Perlmutter container guide and site tests; development rules | **Yes.** All checks pass (lint, tests on Python 3.12 and 3.13, docs build). |
-| [#2](https://github.com/khegazy/autoresearch/pull/2) | `build/02a-interface-spec` | The interface specification (WP2a; WP2b draft) and its adversarial review | **After #1, and after you review it.** Merging is your approval (Q-SPEC-1). Start with its section "Decisions to review first". A second, narrower review is running; its fixes will be added to this PR. |
+| [#2](https://github.com/khegazy/autoresearch/pull/2) | `build/02a-interface-spec` | The interface specification (WP2a; WP2b draft) and its adversarial review | **After #1, and after you review it.** Merging is your approval (Q-SPEC-1). Start with its section "Decisions to review first". Reviewed twice; both reviews and their fixes are in it. |
+| [#3](https://github.com/khegazy/autoresearch/pull/3) | `build/04-the-lab-api` | The pinned the_lab.api with 14 patches, its install script, the hardened bundle fetch, adapter tests, a CI job; adversarial review; D-023 | **After #2**, once its checks pass (its new CI job runs here for the first time). |
+| [#4](https://github.com/khegazy/autoresearch/pull/4) | `build/06-test-problem` | The Poisson test problem, its tests and the plan's measurements; adversarial review; D-024 | **After #3**, once its checks pass. |
 
 ## Repository settings
 
