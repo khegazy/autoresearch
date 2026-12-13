@@ -24,6 +24,7 @@ then show the already-merged commits again and may conflict.
 | [#2](https://github.com/khegazy/autoresearch/pull/2) | `build/02a-interface-spec` | The interface specification (WP2a; WP2b draft) and its adversarial review | **After #1, and after you review it.** Merging is your approval (Q-SPEC-1). Start with its section "Decisions to review first". Reviewed twice; both reviews and their fixes are in it. |
 | [#3](https://github.com/khegazy/autoresearch/pull/3) | `build/04-the-lab-api` | The pinned the_lab.api with 14 patches, its install script, the hardened bundle fetch, adapter tests, a CI job; adversarial review; D-023 | **After #2**, once its checks pass (its new CI job runs here for the first time). |
 | [#4](https://github.com/khegazy/autoresearch/pull/4) | `build/06-test-problem` | The Poisson test problem, its tests and the plan's measurements; adversarial review; D-024 | **After #3**, once its checks pass. |
+| [#5](https://github.com/khegazy/autoresearch/pull/5) | `build/07-proxy` | The proxy between agents and the_lab.api, its tests (fake and real server), its adversarial review; D-025 | **After #4**, once its checks pass. |
 
 ## Repository settings
 
