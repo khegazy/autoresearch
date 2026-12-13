@@ -384,10 +384,21 @@ def step_command(
         (code_dir, WORK, ":ro"), (trial_dir / "inputs.json", INPUTS, ":ro"),
         (Path(__file__).resolve(), LAUNCHER, ":ro"), (trial_dir / "out", OUT, ""),
     ]  # fmt: skip
+    # Lab-launched hidden kinds only (spec. Sec. 1.3, "Trial"): ``cases/`` holds copies of the
+    # hidden case inputs, ``methods/`` the private methods of a planted run, loaded by _target_.
+    mounts += [
+        (d, t, ":ro")
+        for d, t in (
+            (trial_dir / "cases", "/cases"),
+            (trial_dir / "methods", "/private"),
+        )
+        if d.is_dir()
+    ]
+    private = ["-e", "PYTHONPATH=/private"] if (trial_dir / "methods").is_dir() else []
     return [
         shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,
-        "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", "--workdir", f"{WORK}/{spec['workdir']}",
+        "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", *private, "--workdir", f"{WORK}/{spec['workdir']}",
         *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
         spec["image"], spec["entry"][0], LAUNCHER,
     ]  # fmt: skip

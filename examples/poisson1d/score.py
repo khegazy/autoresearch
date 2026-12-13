@@ -1,7 +1,11 @@
 """The working evaluation: score saved predictions against the exact solution.
 
-Public by design (decision D-019). ``score_run`` in ``problem.py`` does the work; this
-command prints one relative L2 error per run folder::
+Public by design (decision D-019). Two entry points share ``problem.relative_l2``:
+
+* :func:`evaluate` is what the lab's scorer container calls (``autoresearch/scorer.py``): it
+  scores arrays the scorer read safely, for the problem named by the lab's own record of the
+  trial (``inputs.json``), never by a file the trial wrote.
+* ``main`` prints one relative L2 error per run folder, for development on trusted folders::
 
     python -m poisson1d.score RUN_DIR [RUN_DIR ...]
 """
@@ -10,9 +14,61 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+import torch
+from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
-from poisson1d.problem import score_run
+from poisson1d.problem import Poisson1D, relative_l2, score_run
+
+CONF = Path(__file__).parent / "conf"  # the evaluator's own copy of the problem configs
+
+
+def evaluate(
+    arrays: dict[str, np.ndarray], trial: dict, refs: Path | None = None
+) -> dict:
+    """Score one trial's prediction; the evaluator function of the scorer contract.
+
+    The problem is composed from this evaluator's own pinned ``conf/`` with only the
+    ``problem`` overrides of the lab's record of the trial (``trial["overrides"]``), so a
+    trial that edits its own configuration cannot change what it is scored against.
+
+    Parameters
+    ----------
+    arrays : dict of str to numpy.ndarray
+        Exactly one array, the prediction ``u`` on ``eval_grid()``, shape ``(EVAL_POINTS,)``.
+    trial : dict
+        The trial's ``inputs.json`` (``overrides`` is used).
+    refs : pathlib.Path or None
+        Unused: the exact solution is analytic, so this problem has no reference files.
+
+    Returns
+    -------
+    dict
+        ``{"cases": {"problem": {"rel_l2": error}}, "checks": {}}``, the dimensionless
+        relative L2 error of ``problem.relative_l2``.
+
+    Raises
+    ------
+    ValueError
+        If there is not exactly one array, or ``relative_l2`` refuses it (shape, dtype, NaN).
+    """
+    if len(arrays) != 1:
+        raise ValueError(f"expected exactly one prediction file, got {len(arrays)}")
+    overrides = [
+        f"{key.removeprefix('+')}={value}"
+        for key, value in trial["overrides"].items()
+        if key.removeprefix("+").split(".")[0] == "problem"
+    ]
+    with initialize_config_dir(str(CONF), version_base="1.3"):
+        problem = Poisson1D(
+            **OmegaConf.to_container(compose("config", overrides).problem)
+        )
+    (array,) = arrays.values()
+    return {
+        "cases": {"problem": {"rel_l2": relative_l2(torch.tensor(array), problem)}},
+        "checks": {},
+    }
 
 
 def main() -> None:
