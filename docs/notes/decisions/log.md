@@ -141,3 +141,7 @@ call and is added to Q-STAT-1.
 **D-016. Docs: API reference from docstrings.** quartodoc builds `docs/reference/` from
 the NumPy docstrings (`docs/_quartodoc.yml`), in CI and locally. griffe is pinned below 2,
 because griffe 2 dropped an option of its NumPy parser that quartodoc 0.11 passes.
+
+**D-017. License: MIT.** The owner's answer to Q-GH-1. MIT matches the_lab.api, which the
+lab builds on. The copyright line names the owner; `pyproject.toml` declares the license
+with the PEP 639 fields, which need setuptools 77 or later.

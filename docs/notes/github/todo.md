@@ -26,16 +26,13 @@ then show the already-merged commits again and may conflict.
 
 1. **Turn on GitHub Pages from Actions.** Go to Settings, then Pages, then set Source to
    "GitHub Actions". Until then the docs site builds on every pull request but is not
-   published when you merge into `main`. (Question Q-GH-1.)
+   published when you merge into `main`. (Left over from Q-GH-1; the license part is answered.)
 
 ## Decisions that change files in the repository
 
 These are open questions in [`questions/open.md`](../questions/open.md); the ones below
 need a change to the repository itself once you answer.
 
-- **Q-GH-1, license.** The repository has no license file, so others cannot legally reuse
-  it. Recommendation: BSD-3-Clause if LBNL's licensing policy applies to this work,
-  otherwise MIT. Once you answer, an agent adds the file in the next pull request.
 - **Q-NAME-1, package name.** Renaming the package later touches every import, so it is
   cheapest to decide before more code is written.
 
