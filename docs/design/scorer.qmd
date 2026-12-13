@@ -1,0 +1,316 @@
+---
+title: "The scorer"
+subtitle: "How a trial's saved outputs become a score without running the trial or trusting it"
+---
+
+A trial only writes files. The *scorer* turns those files into numbers, in a container of its
+own, on the login node, reading everything the trial wrote under the safe-read rule. It never
+runs agent code. This page explains the pieces, what the scorer container can reach, how each
+kind of malicious output is stopped, how a saved output is scored again under a new evaluator,
+how the lab starts hidden runs and keeps their scores from agents, and what was measured on
+Perlmutter (proofs S7 and S15, score part). The rules come from Sections 1.1, 1.3, 3.4, 4, 4.1
+and 9 of the interface specification (revision 4; "R-READ" is its safe-read rule, Section 9,
+and "R-VIEW" its rule for what agents may see, Section 3.4). Where this page departs from the
+specification, Section 8 says so. What was learned about the site itself is in
+`docs/sites/perlmutter.qmd`, Section 8.
+
+## 1. The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `autoresearch/scorer.py` | lab repository | The program that runs inside the scorer container (Python standard library and NumPy only, mounted read-only as `/opt/lab/scorer.py`). It also holds the safe-read functions and the check of the result file, which the lab side imports, so each rule exists once. |
+| `autoresearch/scoring.py` | lab repository | The lab side: `score_trial` (run the container, write the score record), `launch_hidden_run` (start an `H-` or `L-` run) and `agent_view` (which score records an agent may see). |
+| `examples/poisson1d/score.py` | lab repository | The test problem's *evaluator*: `evaluate`, the one function the scorer calls. |
+| the trial image | `containers/trial/Containerfile` | The scorer runs in the image of the template it scores, because the evaluator needs the project's own libraries (the test problem's needs PyTorch and Hydra). No second image exists. |
+| `tests/test_scorer.py`, `tests/test_scoring.py`, `tests/test_scorer_poisson.py` | lab repository | Unit tests; `scoring` tests use a fake `podman-hpc`. |
+| `tests/site/test_scorer_site.py` | lab repository | The site test, with the real container. |
+
+`autoresearch/git_fetch.py` now opens the agent's bundle with `scorer.open_regular`, so the
+walk that refuses links exists once (before this package it had its own copy).
+
+## 2. Life of one scoring
+
+`score_trial(trial_dir, scores_dir, eval_src=..., evaluator=..., version=..., ...)`:
+
+1. **Check the arguments.** Paths, ids, the evaluator version and the evaluator's file name
+   are checked against short lists of allowed characters; the site's flags must hold
+   `--network=none` and nothing that weakens the wall; `outputs.format` must be `npy`
+   (Section 4); `out/` must be a real folder. A refusal happens before anything runs.
+2. **Take the lock.** A file lock in the trials folder lets one scorer run at a time (spec
+   Section 1.1); a second caller waits.
+3. **Stage.** `trials/<id>/score/` is made new (a leftover from a crash is removed). The
+   evaluator folder is copied to `score/eval/`, the references (hidden kinds only) to
+   `score/refs/`, and an empty `score/result/` is made.
+4. **Run the container** (Section 3) with the request on standard input: the trial's
+   `inputs.json` (the lab's own record of the problem, seed and overrides), the evaluator's
+   file name, the evaluator version and the case-set label. A run longer than
+   `timeout_s` (`evaluation.scorer_timeout_minutes`) is ended by name with
+   `podman-hpc rm --force --time=0`, because killing the `podman-hpc` client leaves the
+   container running (the same as for `srun`, `docs/design/trials.qmd`).
+5. **Inside the container** (`scorer.score_outputs`):
+   1. List `/in` under R-READ steps 1 to 5 (Section 5); refuse if the total size is over
+      `outputs.max_bytes`.
+   2. For each pattern of `outputs.files`, read every matching file and parse it
+      (Section 4). The file's SHA-256 is recorded.
+   3. Import the evaluator from `/eval` and call `evaluate(arrays, trial, refs)`.
+   4. Write `/result/result.json` once, with `fsync`.
+6. **Validate the result on the lab side** (`scorer.validate_result`, R-READ again): exactly
+   one file, at most 1 MiB, JSON without `NaN`, `Infinity` or repeated keys, exactly the
+   expected keys, naming *this* trial, *this* evaluator version and *this* case set, finite
+   scores, plain names. A result that fails any check counts like a crash.
+7. **Try again, then give up.** A crash, a timeout, a non-zero exit or an invalid result is
+   tried once more (`attempts=2`); then the record is `failed` (`failure: scorer_error`,
+   the lab's fault, not charged to the student, spec Section 4).
+8. **Write the score record** `state/runs/<id>/scores/<evaluator version>.json` with the
+   durable-write rule of spec Section 9 (`trial.write_durable`: temporary file, `fsync`,
+   rename, `fsync` of the folder), then remove `score/` and, for hidden kinds, `cases/`.
+   Scoring the same output under the same version again leaves the file untouched; a
+   `failed` result never replaces a stored `ok` or `invalid` one.
+
+The score record has the fields of spec Section 3.4 (`trial`, `evaluator_version`,
+`case_set`, `status`, `invalid_reason`, `cases`, `checks`, `scored_at`) plus `failure` and
+`detail` (for `failed`: why, and the last 400 bytes of the scorer's own output, as printable
+ASCII) and `outputs` (SHA-256 of every file read, so a later re-score can show it read the
+same bytes). The caller (`serve`) moves the trial to `scored`, `invalid` or `failed` from
+`status`.
+
+## 3. What the scorer container can reach
+
+The command is built in `score_trial`; `tests/test_scoring.py` compares it with the expected
+list, and `tests/site/test_scorer_site.py` measures the walls from inside the real container
+with an evaluator that probes its surroundings.
+
+```text
+podman-hpc run --rm --interactive --name <lab>-scorer-<id> --network=none
+  --cap-drop=all --security-opt=no-new-privileges
+  <CONTAINER_LIMITS of autoresearch.agent: seccomp profile, podman-hpc hook off, read-only image,
+   1 GiB /tmp, 64 MiB /dev/shm, 4 GiB memory, 512 processes>
+  -e HOME=/tmp
+  -v <trial>/out:/in:ro  -v <trial>/score/eval:/eval:ro  [-v <trial>/score/refs:/refs:ro]
+  -v <trial>/score/result:/result  -v <scorer.py>:/opt/lab/scorer.py:ro
+  <trial image> <entry[0]> -I -B /opt/lab/scorer.py
+```
+
+with the environment of `autoresearch.agent.podman_env` only (`PATH`, `HOME`, `SCRATCH`).
+
+| Closed or opened | How | Checked by |
+| --- | --- | --- |
+| Network | `--network=none` from the site file | `no_dns`, `no_tcp` of the probe |
+| Host folders | Four mounts (five with references); the lab state, the other trials, the private repository, `/global` and `/pscratch` are absent | `host_paths_absent`, `unexpected_mounts`, `missing_mounts` |
+| Writing | Only `/result` and a bounded `/tmp`; `/in`, `/eval`, `/refs`, the scorer file and the image are read-only | `*_readonly`, `tmp_writable`, `result_writable` |
+| References | `/refs` exists only for hidden kinds, and only the references of that run | `refs_absent_when_not_given`; mount list in `test_hidden_scoring_mounts_only_its_own_outputs_and_refs...` |
+| Sockets, environment | No socket anywhere; no `SLURM*`, `MOUNT_*`, `THE_LAB*`, `SCRATCH`, `USER` or `ENABLE_*` variable; one process | `unix_sockets`, `unexpected_env`, `processes` |
+| Kernel | Seccomp filter on (`Seccomp: 2`), no capabilities, no new privileges, 4 GiB memory, 512 processes | `seccomp`, `cap_eff`, `no_new_privs`, `memory_max`, `pids_max` |
+
+The container runs as the container's root, which podman maps to the owner outside, so it
+reads the mode-0700 trial folder; with all capabilities dropped it gains nothing from being
+root.
+
+The hidden kinds' outputs are mounted only into their own scorer: the `-v` source of `/in`
+is `trials/<id>/out` of that run, and every other source lies in the same trial folder
+(`test_hidden_scoring_mounts_only_its_own_outputs_and_refs_and_removes_the_copies`).
+
+## 4. Safe formats
+
+Phase 1 reads `npy` only. `outputs.format: safetensors` and `hdf5` (which the specification
+allows in Section 2.3) are refused by `score_trial` with the message "not supported; Phase 1
+reads ['npy'] only", before any container starts. Reason: the test problem and the plan's
+Phase 1 need no other format, and each format is a second parser to review on a security
+boundary. Adding `safetensors` later is one function in `scorer.PARSERS` (its header is a
+length and a JSON object, so a parser is about as long as `parse_npy`); HDF5 needs a library
+and is the larger task.
+
+`parse_npy` does not call `np.load`. `np.load` can unpickle (`allow_pickle`), can open an
+`.npz` archive saved under the name, and can memory-map. Instead:
+
+1. NumPy's own header reader parses the header (version 1.0 or 2.0 only), which it evaluates
+   as a literal, never as code. Any failure of it, including `tokenize.TokenError` for deeply
+   nested brackets (found by a test), becomes one refusal that does not quote the bytes.
+2. The type must be a boolean, integer or float of a plain kind: no object, string, complex,
+   datetime, structured or sub-array type. At most 8 dimensions, no negative one.
+3. The declared size, `header length + product(shape) * itemsize` computed in Python
+   integers, must equal the file's size exactly. A shape of $10^{12}$ elements in a 150-byte
+   file is refused before anything is allocated, and so is trailing data.
+4. The data are taken from the bytes with `np.frombuffer` (read-only), and floating-point
+   values must all be finite.
+
+What the evaluator then checks is the project's business (shape, units); it raises
+`ValueError` and the trial is `invalid`; any other exception is a scorer error.
+
+## 5. Safe reads (R-READ) and the attacks they stop
+
+The functions are `open_regular`, `read_file` and `list_tree` in `scorer.py`; steps 1 to 5 of
+spec Section 9 run inside the scorer's own process, which `serve` kills after the timeout.
+Step 6 (the reader child with a 30 s kill, for a stalled file system) belongs to `serve`'s
+reader of the lab-side files and is not built here.
+
+| Attack | Defence | Test |
+| --- | --- | --- |
+| A pickle saved as `.npy` (object dtype), or a raw pickle | No `np.load`; the type check; the magic string | `test_a_pickle_saved_as_npy_is_refused_and_never_run` (a `__reduce__` that would create a file: none appears), site `a_pickle` (would write into `/result`) |
+| An `.npz` archive under the `.npy` name, including a compressed bomb | Magic string | `test_an_archive_saved_under_the_npy_name_is_refused`, site `an_archive` |
+| A huge declared shape in a tiny file | Declared size must equal the file's size | `test_a_huge_declared_shape...`, site `a_huge_shape` |
+| NaN, Inf, wrong shape or type | Finite check; the evaluator's `ValueError` | `test_nan_and_inf_are_refused`, `test_wrong_shape_or_type...` |
+| A symbolic link to a reference (`/refs/<case>.npy`), to the evaluator, to `/proc/self/environ`, to anything | `O_PATH \| O_NOFOLLOW` below a descriptor; the listing refuses links | `test_links_are_refused_not_followed`, `test_the_reference_behind_a_link_is_never_read`, site `link_to_refs`, `link_to_eval`, `link_to_environment`, `link_in_a_subfolder` |
+| A FIFO or a device | Refused after `fstat` of the `O_PATH` descriptor, before any open for reading | `test_a_fifo_is_refused_without_opening_it` (a blocked call fails the test), site `a_fifo` |
+| A hard link | A file with more than one link is refused (stricter than the specification, Section 8) | `test_a_hard_link_is_refused`, site `a_hard_link` |
+| A file swapped for a link while it is read | The checked descriptor is the one read; a stress test flips the name between a plain file and a link to a secret 3000 reads long | `test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed` |
+| A file that grows, or reports a smaller size than it has | At most `cap + 1` bytes are read and the count must equal `st_size` | `test_a_file_that_grows_past_its_stated_size_is_caught` (a `/proc` file) |
+| Too many files, too deep, too large | 10 000 entries, depth 8, `outputs.max_bytes` over all files | `test_list_tree_refuses_more_than_10000_entries...`, site `too_many_files`, `over_max_bytes` |
+| A file name that is shell or path syntax | Names of matched files must match `[A-Za-z0-9._+/-]{1,200}` | `attack_odd_name` |
+| The reason leaking content | Magic and header errors are replaced by one fixed message; reasons are printable ASCII, 200 characters | `test_the_file_content_never_travels_in_the_reason` |
+
+Every refusal is `invalid` with a reason; the site test uses an evaluator that raises
+`RuntimeError` if it is called, so `invalid` (and not `failed`) shows that the scorer refused
+the output first.
+
+## 6. Scoring again under a new evaluator (S7)
+
+Calling `score_trial` with another `version` and another `eval_src` reads the same
+`trials/<id>/out/` and writes `scores/<new version>.json`; the old record is not touched
+("each decision keeps the version it was made under", spec Section 4). Nothing of the trial
+runs again, and `out/` is mounted read-only, so the saved outputs are not changed
+(`test_the_scorer_never_touches_out`). The record's `outputs` field holds the SHA-256 of the
+bytes read; two scorings of the same output have equal `outputs` and bit-identical scores
+(`test_same_output_gives_the_same_score_bit_for_bit`, and on the real container
+`test_rescoring_a_saved_output_under_a_new_version_is_bit_identical`).
+Re-scoring needs `out/` to still exist; what removes `out/` and when is `serve`'s rule.
+
+The lab side of "list the results whose status flips" (plan, step 9 of the evaluator-change
+process) is a comparison of two records of one trial; it belongs to `serve`.
+
+## 7. Hidden runs and what agents see
+
+**Starting one** (`launch_hidden_run`): the next id of the kind's own sequence (`H-` for
+`full_eval` and `locked_test`, `L-` for `planted`; one more than the largest existing, never
+reused), the run record `state/runs/<id>/run.json`, the trial folder through
+`trial.write_inputs` (lab-launched: any key may be overridden except the seed, the step count
+and `hydra.run.dir`), and a copy of the hidden case inputs (`cases/`) or the private methods
+(`methods/`). `trial.step_command` mounts `cases/` at `/cases` and `methods/` at `/private`
+(read-only, with `PYTHONPATH=/private`) only when those folders exist. Refusal leaves nothing
+behind and burns no id. The references stay in `score/refs/`, which the trial container never
+mounts (`test_cases_and_methods_are_copied_and_mounted_read_only_for_their_kinds_only`).
+
+**Left for the lab manager's submission code** (build order 9b, spec Sections 4 and 5.3):
+choosing the commit and the case overrides; the budget charge (`budget.lab_checks` or the
+problem pool, reserved sizes); the candidate's job-slot reservation; `retry_of`; writing the
+batch script with `trial.build_script`; creating the experiment on the *hidden* the_lab.api
+server (`thelab-hidden.sock`, with its own clone that gets commits from `project/`) and
+following it; producing the evaluator export (`git archive` of the pinned commit, or a copy of
+`private/<lab>/evaluator`) that `score_trial` takes as `eval_src`; and the clean-up of a
+crashed scorer's container and `score/` folder at cold start (spec Section 9, step 10).
+
+**Keeping their scores from agents** (R-VIEW, spec Section 3.4):
+
+- A hidden run's score record is written only under `state/runs/<id>/scores/` and the run's
+  own trial folder, which no agent container mounts. `test_a_hidden_score_is_written_only_to_lab_private_folders`
+  lists every file scoring creates (all lie below those two folders), builds an agent's
+  command with the real `agent_run_command` and checks that none of its mounts is the trials
+  folder or the state folder, and searches every folder an agent can mount for the run id and
+  its score.
+- `scoring.agent_view(kind, record)` is the one function that says which score records may be
+  passed on: a visible run's whole record, nothing of a `full_eval`, `locked_test` or
+  `planted` run. Agents see only a candidate's verdict and rounded overall score, which come
+  from the candidate record (a later package), never from a run's record. Every tool, notebook
+  writer and message that carries a score record must call `agent_view` first; no code that
+  does so exists yet, because `serve` does not.
+- The scorer's own output (`scorer.log`, the failed record's `detail`) can hold text from the
+  hidden evaluator; the failed record is for the owner, and R-VIEW must treat `detail` as
+  hidden for hidden kinds.
+
+## 8. Where this page departs from the specification, or fills a gap
+
+- **One image for trial and scorer.** The specification gives the scorer no image. It runs in
+  the template's image (`inputs.json["image"]`, Python `entry[0]`), the one place the project's
+  libraries are pinned.
+- **The request travels on standard input**, not in a mounted file, so the mount list is
+  exactly the specification's.
+- **Hard links are refused** (R-READ lists symbolic links, FIFOs and devices). A hard link is
+  the one kind of link `O_NOFOLLOW` cannot see.
+- **`failed` is recorded.** The specification's score record has `status: ok | invalid`; the
+  lab's brief for this package adds `failed`, with `failure` and `detail`, so one file per
+  version states every outcome. A `failed` record never replaces an `ok` or `invalid` one.
+- **Folders are opened with `O_NOFOLLOW | O_DIRECTORY`** in the listing, instead of
+  `O_PATH` and a reopen; both refuse links, and a directory cannot be a FIFO.
+- **Result keys.** The result file adds `outputs` (hashes) to the specification's fields; its
+  `evaluator_version` echo and `trial` are checked so that a leftover file for another version
+  is refused.
+- **`ValueError` means "invalid trial".** The evaluator's contract (`scorer.py` docstring) is
+  mine; the specification only says the scorer reads `/in` and writes one file.
+- **Hidden-kind evaluator.** The specification puts full-evaluation code in
+  `private/<lab>/evaluator/`; the test lab's lives in `testlab/full_eval.py`, which gained
+  an `evaluate` function of the scorer's contract. A hidden run is one hidden case and one
+  seed, launched with the case's four numbers as `problem.*` overrides; the lab assembles the
+  evaluator folder (public package plus the private one, copied) and stages
+  `hidden_cases.yaml` as the reference.
+
+## 9. Measured on Perlmutter
+
+Measured on 13 December 2026 on a login node (podman 5.8.2, podman-hpc 1.2.2), with the trial
+image `localhost/autoresearch-trial:wp5`.
+
+| Claim | Result |
+| --- | --- |
+| Every wall of Section 3 holds, for a visible and a hidden kind | All probe checks as expected (`test_the_scorer_container_walls`): no DNS and no TCP to four addresses, nothing but the listed mounts, nothing writable except `/result` and `/tmp`, no socket, no `SLURM*`, `MOUNT_*`, `THE_LAB*`, `SCRATCH`, `USER` or `ENABLE_*` variable, `Seccomp: 2`, `CapEff: 0`, `NoNewPrivs: 1`, `memory.max` 4 GiB, `pids.max` 512, one process |
+| Thirteen malicious outputs are refused before the evaluator runs | Each is `invalid`; none is `failed` (`test_a_malicious_output_is_refused_before_the_evaluator_runs`). The pickle's payload (it would write a file into `/result`) never ran |
+| A crash, a hang, a second file and an oversized result are failures | `failed` with the end of the scorer's output in `detail`; a hung scorer (a 20 s limit) was gone, with its container removed, after 20.9 s |
+| One scorer at a time | Two threads, two 8-second scorings: `podman-hpc ps` showed at most one scorer container at every poll |
+| Same output, new version: same score bit for bit | Equal `float.hex()` and equal `outputs` hashes |
+| The test lab's private evaluator, with references staged, in the real container | A hidden run scored 0.1 for a prediction of 1.1 times the exact solution (`test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator`, needs `AUTORESEARCH_PRIVATE_TEST_LAB`) |
+| One scoring takes about 4 to 6 s, most of it importing PyTorch in the container | Wall time of `test_the_scorer_runs_a_real_evaluation_and_leaves_nothing_behind` and the walls test |
+| S15, score part: the baseline trial's output scored in the scorer container | See below |
+
+**S15, score part.** One debug GPU job (one A100) ran the test problem's baseline (the paper's
+case, seed 0, 40,000 steps) as trial `T-000500` through `trial.build_script`, the same trial
+template as the batch jobs; the job was submitted with plain `sbatch`, because the submission
+path through the_lab.api is WP4's part of S15. The trial exited 0 after 139.064 s. The scorer
+container then scored its `prediction.npy`:
+
+| Quantity | Value |
+| --- | --- |
+| Relative L2 error from the scorer container (`score_trial`) | 8.967360431618667 |
+| Relative L2 error from `poisson1d.problem.score_run` on the same folder (development environment) | 8.967360431618667 (equal bit for bit) |
+| Seed 0 measured earlier, packed and alone (`docs/design/trials.qmd`, Sec. 8.2) | 8.9674 |
+| Scoring the same output under a second evaluator version | Equal `cases` and equal `outputs` hashes |
+
+The error is large because the plain baseline is bad at this problem (issue item 8 of
+`docs/notes/issues/test_problem_followups.md`), not because of the scorer. The test is
+`test_s15_baseline_trial_scored` (`AUTORESEARCH_RUN_S15=1`).
+
+## 10. Confidence
+
+**Sure of** (tests named above): the scorer's walls, the refusals of Section 5, the
+validation of the result file, re-scoring and idempotence, the numbers of the test problem's
+evaluator against hand computations (Poisson test file: orthogonality sums derived in its
+docstring), and that a hidden run's score is written nowhere an agent container mounts.
+Thirty one-line mutations of the scorer, the lab side and the trial template (following
+links, skipping the hard-link or size check, allowing NaN, quoting file bytes, trusting the
+version echo, dropping `--cap-drop`, the timeout removal, the lock, `fsync`, the retry, mounting
+references for visible runs, and others) were each applied to a copy; every one makes a test
+fail. The site tests were not mutation-checked.
+
+**Not sure of:**
+
+- R-READ step 6 (the reader child that `serve` kills after 30 s) is not built; `validate_result`
+  reads the result file in `serve`'s own process, which can block on a stalled file system.
+- The 4 GiB memory limit of the container bounds `outputs.max_bytes`: a 2 GiB array (the
+  specification's default) needs more than 4 GiB to parse and evaluate. Not tested; Phase 1
+  outputs are 8 kB.
+- The scorer log (`score/scorer.log`) is not size-limited, so a scorer that prints without end
+  fills scratch until its timeout. The evaluator is the lab's own code, so this needs a bug,
+  not an attack.
+- A `failed` record has no automatic retry as a *new trial* (spec Section 4, rule 2: "`scorer_error`
+  ... automatic retry"); that is `serve`'s decision.
+- Whether a symbolic link inside a W&B offline folder should make a whole trial `invalid`
+  (the specification says it does) is untested against a real W&B run.
+- The test lab's hidden evaluator (`full_eval.py`) is adapted to the scorer's contract in the
+  private repository; its hidden-case file is still the placeholder, which it refuses.
+
+## Connections
+
+- `serve` calls `score_trial` once per `finished` trial and again for every new evaluator
+  version, and moves the trial's state from the record's `status`.
+- The candidate record's verdict and rounded score (the only hidden number an agent sees) come
+  from `autoresearch.acceptance` over the hidden runs' records, through R-VIEW.
+- Heavy scoring that needs a GPU, or must run a network, is a batch job in the plan (Phase 2,
+  spec Section 12), not this scorer.
+- Frontier uses Apptainer: `score_trial`'s `podman` command is the one place to replace.

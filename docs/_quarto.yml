@@ -44,6 +44,8 @@ website:
             href: design/agent_image.qmd
           - text: "Trials"
             href: design/trials.qmd
+          - text: "The scorer"
+            href: design/scorer.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
