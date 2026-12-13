@@ -49,7 +49,15 @@ jobs:
           uv pip install --index-url https://download.pytorch.org/whl/cpu torch
           uv pip install hydra-core
       - name: Run tests
-        run: uv run --no-sync pytest -m "not site"
+        # Each failing test is also written as an error annotation (`::error::`, GitHub Docs,
+        # "Workflow commands for GitHub Actions"), shown on the pull request page and by the
+        # public checks API without opening the log. GitHub keeps at most 10 per step.
+        run: |
+          set -o pipefail
+          uv run --no-sync pytest -m "not site" -rfE 2>&1 | tee pytest.log || {
+            grep -E "^(FAILED|ERROR) " pytest.log | head -10 | sed 's/%/%25/g; s/^/::error title=pytest::/'
+            exit 1
+          }
 
   the-lab-api:
     # The pinned, patched the_lab.api: clone it from GitHub, apply vendor/the_lab_api/patches
