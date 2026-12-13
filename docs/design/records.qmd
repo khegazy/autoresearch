@@ -1,0 +1,210 @@
+---
+title: "Records, rendering, pings and the digest"
+subtitle: "What the lab writes down, how agent text is shown, and how the professor and the owner are told"
+---
+
+The lab's memory is a folder of files, the notebook, plus a few state files. Agents write
+text into it, and that text is later shown to people in a browser, a Slack channel, an e-mail
+and a terminal. This page describes the library code that does four jobs: it defines and
+writes the records (`autoresearch/records.py`), it makes agent text safe to show
+(`autoresearch/show.py`), it decides who is told about an event and sends the message
+(`autoresearch/pings.py`), and it builds the daily digest (`autoresearch/digest.py`). The
+section numbers refer to the interface specification (`docs/notes/plans/interface_spec.md`,
+revision 4), Sections 3, 7, 8 and 9. Everything here is library code. The `serve` process,
+the console web server and the control socket that call it are a later commit (Section 8).
+
+## 1. Records (`records.py`)
+
+A record is one markdown file with a YAML header (the frontmatter) and a body. Each kind is
+one pydantic model (`IdeaCard`, `Approach`, `Finding`, `Report`, and so on, 19 in all). The
+models refuse any field they do not define (`extra="forbid"`), and they check a value again
+every time it is assigned.
+
+**Field ownership.** Every field carries one of the labels of Section 3.1: `A` (the writing
+agent), `P` (the postdoc), `L` (the lab) or `H` (a human). `tool_input(Record, "A")` builds
+the input model of an agent's tool from these labels, so a student's tool cannot name a field
+it does not own, and the unknown-field refusal turns an attempt into an error instead of a
+silent drop. There is no second list of who may write what.
+
+**Writing.** `write_record` does these steps in order:
+
+1. **Validate.** The model is built from the input, so a wrong type or an unknown field
+   fails before anything is written.
+2. **Write.** The file is written with `autoresearch.trial.write_durable` (temporary file,
+   `fsync`, rename, `fsync` of the folder), so a power loss leaves the old file or the new
+   file and never half of one. A new id is taken from `next_id`, and an existing file is
+   never overwritten unless the caller says it is an update.
+3. **Commit.** The notebook is a git repository. The commit uses `lab_git` from
+   `autoresearch/git_fetch.py`, which already turns off every hook and every global and
+   system setting, plus `-c core.hooksPath=/dev/null`, and it commits only the named paths
+   (`commit --only -- <paths>`), so one writer never commits another writer's half-done file.
+
+If the process dies between step 2 and step 3, the file is on disk and not committed.
+`recover_notebook` runs at cold start and handles this: it creates the repository if it is
+missing, removes a stale `.git/index.lock` unless a `git` process is running in that folder
+(it looks through `/proc`), removes leftover `*.tmp.<pid>` files, cuts an unfinished last line
+from `decisions.jsonl`, and commits anything left as "cold-start recovery".
+
+**Other records.**
+
+- **Decision log.** `append_decision` writes one JSON line to `decisions.jsonl` through
+  `durable.JsonlLog`, and `current_mark` reads the latest mark for a target. `read_jsonl`
+  (new in `durable.py`) skips an unfinished last line and fails with the line number on a
+  damaged complete line.
+- **Run record.** `RunRecord` is the lab's own record of one run.
+- **Approval request.** `ApprovalRequest` has a `subject`, a small typed record of what the
+  owner or professor is asked to approve (`Subject` has one table of which keys identify a
+  change for each type), and `sha256`, the hash of that subject. `ApprovalRequest.issue()`
+  computes the hash and a validator checks it again on read.
+- **Hash encoding.** There is one encoding (`canonical_sha256`): JSON with sorted keys, no
+  spaces, non-ASCII characters left as they are, encoded as UTF-8. Floats, tuples and
+  non-string keys are refused, because two programs can print the same float differently.
+  Pinned hashes in the tests catch any accidental change of the encoding.
+  `record_sha256` hashes the author's fields (label `A`) and the body, so a change by the
+  lab or the postdoc does not change the hash the owner approved.
+- **State files.** `write_state_json` refuses to overwrite a file (write-once files such as
+  the run's frozen configuration), and `read_state_json` reads it back.
+
+## 2. Showing agent text (`show.py`)
+
+Agent text is data. Section 7 says it reaches a person only through one function,
+`show(text, medium, heading=None)`. The media are:
+
+| Medium | Used for | What `show` does |
+| --- | --- | --- |
+| `html_text` | console pages, plain text | HTML-escapes `&`, `<`, `>`, quotes |
+| `html_markdown` | console pages, markdown body | CommonMark parser with raw HTML off and links, images, autolinks, reference links and headings off; the result is escaped |
+| `notebook` | markdown in the git notebook | every line is quoted with `> `, and `\`, `<`, `[` are escaped, so text cannot make a heading, a list item at top level, a link or a tag |
+| `slack` | Slack messages | `&`, `<`, `>` escaped as Slack asks, one block of text |
+| `slack_code` | Slack, fallback | the same text inside a code span, if the webhook parses text anyway |
+| `text` | e-mail, terminals | the text with controls removed |
+
+**One first step in every medium.** Every character of Unicode category `Cf` (format,
+including the bidirectional controls that can reorder text on screen), `Cs`, `Zl` and `Zp`
+is replaced by its code, for example `<U+202E>`. Control characters (category `Cc`) other
+than newline and tab are removed, which stops a terminal escape sequence. This is a small
+extension of Section 7, which names only `Cf` and terminals; the reason is that text shown in
+one medium is often copied into another.
+
+**Other functions.** `slug(text)` returns `[a-z0-9-]{1,60}` or fails. `slack_payload(text)`
+returns the webhook body, with `parse: none` and both unfurl switches off.
+`email_message(sender, owner, subject, body)` checks that both addresses are plain
+addresses, cuts lines at 200 characters (RFC 5322 Sec. 2.1.1) and sets 8-bit transfer
+encoding. The renderer also holds `CONSOLE_CSP`, the content security policy for console
+pages, so the header is defined once.
+
+## 3. Events and pings (`pings.py`)
+
+`emit` appends one line to `state/events.jsonl`. This journal is the queue; `Pinger.step()`
+reads it and sends. The code keeps no queue of its own, so a crash cannot lose one.
+
+1. **Route.** `EVENTS` is the table of Section 8 (33 events): audience, urgent or not, class.
+   `PingConfig.routes` overrides audience or urgency. `event_class` decides the class
+   `hidden` in one place: an event is hidden if its `data.hidden` is true, and, as a second
+   check that fails closed, if a hidden or lab-only id (`H-...`, `L-...`) appears in its
+   subject, summary, links or data. Hidden events always go to the owner and to no
+   agent-facing channel (R3-18). The digest never includes them.
+2. **Group.** Events for the owner are grouped by (event, agent, rule or cause, audience).
+   The first goes at once. Later ones are held and sent as one event with a count, at most
+   one per 10 minutes (one per hour for `lab.paused`). The audience is in the key because two
+   events with the same name can be routed to different audiences, for example a hidden and
+   an agent-visible `scorer.failed` in a stand-in lab, and merging them would leak.
+3. **Batch.** For each audience and channel there is at most one Slack message and one
+   e-mail per `pings.batch_minutes`. The first goes at once, later ones together at the end
+   of the window. An urgent event skips the window. The stand-in inbox has no window.
+4. **Deliver.** Slack is a POST of `slack_payload`, and success means HTTP 200 with body
+   `ok`. E-mail runs the site's `sendmail -i -- <owner>` with the message on standard input,
+   never `-t`, so a header cannot add recipients. The inbox is a file per message. A failed
+   delivery is retried after 1, 2, 4, ... minutes up to 60. After 3 failures in a row,
+   `pings.channel_failed` is sent on the audience's other channels. Events wait meanwhile.
+5. **Resume.** `state/pings_sent.json` holds one cursor per `<audience>/<channel>`. The
+   cursor stops below the oldest event still waiting, so a crash can repeat a message and
+   never loses one. At cold start, events older than 24 hours are sent as one summary per
+   channel.
+
+**Refusals.** `RefusalMonitor` is the callback the proxy calls once per refused request,
+`on_refusal(agent, rule, detail)`, with the refusal's own rule. It emits `refusal.policy` when an agent passes
+`pings.policy_refusals_per_hour` policy refusals within an hour, and `lab.paused` when an
+agent passes `pings.attack_refusals_pause` attack refusals (rules `auth`, `framing`,
+`fetch_attack`). Its counting window is cleared when it fires, so one burst gives one event.
+
+**Stand-in lab.** The professor audience is the stand-in's inbox only. The owner receives
+only the classes `usage`, `allocation`, `security` and `hidden`; everything else the owner
+would have received goes to the stand-in's inbox.
+
+## 4. The daily digest (`digest.py`)
+
+`build_digest(state)` is a pure function from a `DigestState` (the lab's pools, the
+candidates as R-VIEW shows them, charges, approaches and objections in the period, refusal
+counts) to a `Digest` record and its text. It reads no files and holds only identifiers,
+counts and numbers, never agent text, so it needs no rendering. This is the Phase 1 fact
+list of Section 8. Loading the state from the notebook is the wiring commit's job.
+
+## 5. Tests
+
+All delivery tests use fakes: a shell script that stands in for `sendmail` and writes its
+standard input to a file, and an HTTP server on the loopback address that answers like Slack.
+Nothing leaves the node. Time is a fake clock. Counts at the time of writing:
+
+| File | Tests | Covers |
+| --- | --- | --- |
+| `tests/test_show.py` | 104 | every medium against the attack cases of S6 (forged headings, newline in a field, raw HTML, links, bare URL and `@here` in Slack, bidirectional controls in an approval subject, escape sequences); slugs; e-mail headers |
+| `tests/test_records.py` | 244 | every kind round-trips; a student cannot set a field it does not own; unknown fields refused; hash determinism and a pinned value, reordered keys, floats refused; crash between write and commit; unfinished last line; concurrent writers; stale lock and live lock |
+| `tests/test_pings.py` | 128 | routing table; grouping and batching with a fake clock; retry backoff and `pings.channel_failed`; cursor and crash resume; 24-hour summary; hidden never reaches agents; fake `sendmail` and fake Slack |
+| `tests/test_digest.py` | 15 | the fact list, hidden events excluded, determinism |
+| `tests/test_durable.py` | 14 | adds `read_jsonl` cases |
+
+**Mutation check.** The key tests were checked by changing the source one place at a time,
+on a copy, and confirming that the tests fail. All 58 changes were caught. One change
+survived the first run (raising `pings.channel_failed` after 2 failures instead of 3), and
+the retry test now checks the journal after each attempt. A change that survives means a
+test is too weak.
+
+## 6. Where this page departs from the specification, or fills a gap
+
+- **Floats in hashed records.** `node_hours` in `pool` and `budget_request` is stored as
+  integer `node_hours_milli`, because a float cannot be hashed by the one encoding.
+- **Flat storage of nested fields.** Some nested fields of Section 3 are stored flat:
+  `intent.preflight.*`, `finding.evidence.trial_ids` (as `evidence_trial_ids`), and the memo's
+  `refinements_spent` and `waiting_approvals`.
+- **`idea_card.direction`** may be null, because Phase 1 has no directions.
+- **Approval request.** `type` and `target` are stored only inside `subject`, not twice.
+- **Decision log.** `verdict` is its own field on `accepted_by_postdoc` marks, and `reason`
+  carries the changes sent back.
+- **`write_durable`.** Reused from `trial.py`. `the_lab.api`'s atomic write is not installed
+  in this environment, and `trial.py` has to stay standard-library only.
+- **R-SHOW.** Extended as in Section 2 above: `Cs`, `Zl`, `Zp` and all `Cc` handled in every
+  medium, headings disabled in console markdown, YAML header written with ASCII escapes.
+- **Attack and policy fetch refusals** share the rule name `fetch_refused` in the
+  specification. The monitor uses `fetch_attack` for the attack case, and the proxy must
+  report it that way.
+- **Hidden marking.** An event that carries a hidden evaluation says so in `data.hidden`.
+- **Digest.** The specification gives no time for "approvals agreed", so the digest lists the
+  approaches created in the period with their status, and the objections made in the period.
+- **`pings.slack_code_spans`** is a proposed configuration key (the Slack fallback).
+
+## 7. Not verified
+
+- Whether a Slack incoming webhook honours `parse: none` and the unfurl switches. The
+  Slack documentation read for this work (13 Dec 2026) describes `parse` for the Web API and
+  does not list it for incoming webhooks, and it says that plain URLs stay clickable even when
+  parsing is off. A bare URL in agent text will probably become a link. The fallback is
+  `slack_code_spans`.
+- `sendmail` on the login node, and how the site's mail system treats the headers.
+- The real HTTPS path to Slack. The tests use plain HTTP on the loopback address.
+
+## Confidence
+
+Confident: the record models, ownership, the hash encoding, the crash handling and the
+renderer are covered by tests that were checked by mutation, and the delivery logic is tested
+against fakes with a fake clock. Unsure: everything in Section 7, and whether the guessed
+types for loosely specified record fields (for example `tried`, `dead_ends`, `tables`) match
+what the roles will write. Those types are my reading of the specification, not something it
+states.
+
+## Connections
+
+The proxy (`autoresearch/proxy.py`) calls `RefusalMonitor` once per refusal and keeps no
+ping timers (`proxy.qmd`, Section 6). Grouping in the proxy would have reported a run of
+refusals under the last refusal's rule, hiding an attack behind a later ordinary refusal.
+The trial runner (`trials.qmd`) uses the same `write_durable`.

@@ -48,6 +48,8 @@ website:
             href: design/scorer.qmd
           - text: "Sessions"
             href: design/sessions.qmd
+          - text: "Records and pings"
+            href: design/records.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
