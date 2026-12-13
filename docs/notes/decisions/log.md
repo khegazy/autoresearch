@@ -315,3 +315,28 @@ unbounded on scratch (`issues/trial_output_is_unbounded_on_scratch.md`, Q-ENV-5)
 trial memory limit (Q-ENV-6). *Reverse if:* podman-hpc gains a GPU path without its hook, a
 trial needs a capability, or a podman-hpc update changes the start or kill behaviour (rerun
 `tests/site/test_trial_site.py`).
+
+**D-028. The scorer (WP8).** `autoresearch/scorer.py` (standard library and NumPy) runs in a
+hardened, `--network=none` container on the login node, one at a time, in the trial's own
+image with the request on stdin (`python -I -B`). It reads the trial's `out/` under R-READ,
+parses `.npy` itself (no `np.load`, no pickle, value types at most 8 bytes wide), refuses
+files with more than one hard link, calls the problem's `evaluate(arrays, trial, refs)` and
+writes one result file. `autoresearch/scoring.py` validates that file and writes a durable
+score record per evaluator version; a `failed` record never replaces a stored result; a
+timeout kill is `podman-hpc rm --force --time=0` by name, and `run --replace` clears a
+leftover container. Phase 1 reads `.npy` only. `git_fetch` reuses the scorer's R-READ open
+(one copy). The adversarial review (`research/2026-12-13_review_wp8.md`) set the rule: *a
+failure the trial can cause is `invalid`, never `scorer_error`* (unreadable or vanishing
+outputs, non-finite scores, value types or overrides the evaluator cannot take); only
+faults of the lab or the evaluator are `failed`, because `failed` is not charged, is retried
+and pages the owner. `step_command` mounts hidden cases only into `H-` runs and the private
+evaluator only into `L-` runs, never through a link; `agent_view` shows only visible kinds.
+Measured: S15's score part gave `rel_l2 = 8.967360431618667` for the baseline, bit-identical
+to scoring the folder directly. Accepted conditions: the scorer loads the trial image's
+`site-packages`, which is safe only while images come from the lab's templates (a scorer
+image of its own is required before templates let agents choose images); a hidden run's
+`stdout.log` and `out/` can hold hidden case data, so every later view of trial logs or
+outputs applies R-VIEW to `H-` and `L-` runs. Open: reading the result in `serve`'s own
+process and an unbounded `podman-hpc rm` can block `serve` (`issues/scoring_can_block_serve.md`;
+the fix is R-READ step 6 when `serve` is built). *Reverse if:* a problem needs a format other
+than `.npy` in Phase 1, or a podman-hpc update changes `rm --time` or `--replace`.
