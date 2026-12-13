@@ -49,7 +49,7 @@ from autoresearch.agent import (
 from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
 from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import fetch_commit
-from autoresearch.lab_tools import make_handler
+from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.records import Approach
 from autoresearch.sessions import (
@@ -618,8 +618,7 @@ async def run_steps(
     """
     while not stop.is_set():
         try:
-            async with lock:
-                await asyncio.to_thread(submission.step)
+            await run_locked(lock, submission.step)
         except Exception:
             logger.exception(
                 "a submission step failed; trying again in %s s", STEP_PERIOD_S

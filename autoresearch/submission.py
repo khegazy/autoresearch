@@ -38,7 +38,7 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -205,7 +205,9 @@ class Limits(Keys):
     """``students.max_jobs``, ``jobs.total_max`` and ``communication.max_open_requests`` (Sec. 2.3)."""
 
     max_jobs: int = Field(2, ge=1)
-    total_max: int | None = Field(None, ge=1)
+    total_max: int | None = Field(
+        4, ge=1
+    )  # spec Sec. 2.3: 4 during the build; null lifts it only when written
     max_open_requests: int = Field(3, ge=1)
 
 
@@ -507,21 +509,29 @@ class Submission:
 
     # ---------------------------------------------------------------------------- budgets
 
-    def charge(self, trial: str) -> int:
-        """Return what a trial costs now, in milli-node-hours.
+    def charges(self, trials: list[str]) -> dict[str, int]:
+        """Return what each trial of one batch costs now, in milli-node-hours.
 
-        Its reserved size until the job's accounting arrived (``result.json`` then holds the
-        share of the measured charge); nothing for a trial that never started (``rejected``,
-        ``cancelled`` before a start, a submission that failed).
+        A trial that never started costs nothing (``rejected``, ``cancelled`` before a start, a
+        submission that failed). A trial whose job's accounting arrived costs its share of the
+        measured charge (``result.json``, ``charge_source`` ``sacct``). Every other trial shares the
+        batch's whole reserved size (its trials' reserved sizes summed), rounded up: one batch is
+        one job on one node, so a sibling cancelled before its start moves its share to the
+        trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge").
         """
-        state, result = self.state(trial), self.results.get(trial)
-        started = result is not None and result.started_at is not None
-        no_job = self.last[trial].get("failure") in ("submit_error", "submit_lost")
-        if state == "rejected" or no_job or (state == "cancelled" and not started):
-            return 0
-        if result is not None and result.charge_node_hours is not None:
-            return round(result.charge_node_hours * 1000)
-        return round(self.runs[trial].reserved_node_hours * 1000)
+        cost, waiting = {}, []
+        for trial in trials:
+            state, result = self.state(trial), self.results.get(trial)
+            started = result is not None and result.started_at is not None
+            no_job = self.last[trial].get("failure") in ("submit_error", "submit_lost")
+            if state == "rejected" or no_job or (state == "cancelled" and not started):
+                cost[trial] = 0
+            elif result is not None and result.charge_source == "sacct":
+                cost[trial] = round(result.charge_node_hours * 1000)
+            else:
+                waiting.append(trial)
+        job = sum(round(self.runs[t].reserved_node_hours * 1000) for t in trials)
+        return cost | {t: -(-job // len(waiting)) for t in waiting}
 
     def spent(
         self, *, kinds: set[str] | None = None, student: str | None = None, **where: str
@@ -538,17 +548,19 @@ class Submission:
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
         total = count = 0
-        for trial, run in self.runs.items():
-            if (kinds and run.kind not in kinds) or any(
-                getattr(run, k) != v for k, v in where.items()
-            ):
-                continue
-            if student is not None and (
-                run.student != student or self.last[trial].get("failure") in LAB_FAULTS
-            ):
-                continue
-            milli_hours = self.charge(trial)
-            total, count = total + milli_hours, count + (milli_hours > 0)
+        for trials in self.batches().values():
+            for trial, milli_hours in self.charges(trials).items():
+                run = self.runs[trial]
+                if (kinds and run.kind not in kinds) or any(
+                    getattr(run, k) != v for k, v in where.items()
+                ):
+                    continue
+                if student is not None and (
+                    run.student != student
+                    or self.last[trial].get("failure") in LAB_FAULTS
+                ):
+                    continue
+                total, count = total + milli_hours, count + (milli_hours > 0)
         return total, count
 
     def pool(self, problem: Problem) -> PoolSize:
@@ -582,16 +594,14 @@ class Submission:
         Refusal
             ``budget_problem``, ``budget_student``, ``budget_site`` or ``budget_review``.
         """
-        pool, days = (
-            self.pool(problem),
-            (datetime.now(UTC) - datetime.fromisoformat(problem.created_at)).days,
-        )
+        pool = self.pool(problem)
         if kind in POOLED:
             used, count = self.spent(kinds=POOLED, problem=problem.id)
             if (
                 used + need_milli > pool.node_hours
                 or count + need_trials > pool.trials
-                or days > pool.days
+                or datetime.now(UTC) - datetime.fromisoformat(problem.created_at)
+                > timedelta(days=pool.days)
             ):
                 raise Refusal("budget_problem", f"the pool of {problem.id} has {max(pool.node_hours - used, 0) / 1000:g} node-hours and {max(pool.trials - count, 0)} trials left, and is open for {pool.days} days; this call needs {need_milli / 1000:g} node-hours and {need_trials} trials")  # fmt: skip
         if student is not None:
@@ -1007,6 +1017,10 @@ class Submission:
         run = self.runs.get(arguments.trial)
         if run is None or run.student != agent.lab_id or run.kind != "agent":
             raise Refusal("not_found", f"no trial {arguments.trial}")
+        if self.state(arguments.trial) in ("queued", "running"):
+            self.read_trial_files(
+                arguments.trial
+            )  # a start not yet seen is charged; an exit is final
         state = self.state(arguments.trial)
         if state not in CANCELLABLE:
             raise Refusal(
@@ -1182,7 +1196,9 @@ class Submission:
                 self.move(
                     [t for t in in_job if self.state(t) == "approved"], "submit_unknown"
                 )
-            elif status in ("running", "completed") and meta.get("slurm_job_id"):
+            elif meta.get(
+                "slurm_job_id"
+            ):  # a job exists, whatever status the lab sees first (a restart may see it ended)
                 self.move(
                     [
                         t
@@ -1202,14 +1218,14 @@ class Submission:
                         self.move([trial], "pending", waiting_for=["qos_limit"])
                     elif self.state(trial) == "approved":
                         self.move([trial], "failed", failure="submit_error")
+            for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
+                self.read_trial_files(trial)
             for trial in [
                 t
                 for t in trials
-                if t in self.cancel_asked and self.state(t) == "queued"
+                if t in self.cancel_asked and self.state(t) in ("queued", "running")
             ]:
                 self.apply_cancel(trial)
-            for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
-                self.read_trial_files(trial)
             if ended:
                 self.settle_experiment(batch, trials, status, meta)
             elif all(self.state(t) == "cancelled" for t in trials):

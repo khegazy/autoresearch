@@ -33,8 +33,8 @@ from autoresearch.trial import (
     _ID,
     HOST_PATH,
     RUN_PREFIX,
-    WEAKENING_FLAG,
     _check,
+    check_wall_flags,
     override_arg,
     utc_now,
     write_durable,
@@ -149,10 +149,7 @@ def score_trial(
         _check(_ABS_PATH, str(path), "path")  # a ":" or "," would misparse in -v
     if ".." in evaluator.split("/") or not (eval_src / evaluator).is_file():
         raise FileNotFoundError(f"no evaluator file {evaluator!r} below {eval_src}")
-    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
-        raise ValueError(
-            f"scorer flags must hold --network=none and nothing that weakens the wall: {flags}"
-        )
+    check_wall_flags(flags, "scorer")
     if spec["outputs"].get("format") not in scorer.PARSERS:
         raise ValueError(
             f"outputs.format {spec['outputs'].get('format')!r} is not supported; "

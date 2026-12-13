@@ -36,7 +36,9 @@ into the handler the proxy already calls for `/lab/v1/*`.
    each with its JSON schema and the first line of its function's docstring.
 2. **Call.** The role is checked first (`role`), then the phase (`not_offered`), then the
    arguments (`invalid`, with the first error), then the function runs in a worker thread
-   under the lab's asyncio lock.
+   under the lab's asyncio lock (`run_locked`, which the step loop uses too). A caller that is
+   cancelled, as at shutdown, keeps the lock until its thread has returned, so two writers never
+   run at once.
 3. **Result.** `{"ok": true, ...}` or `{"ok": false, "code", "reason", "retry_after"}`, always
    HTTP 200 for a refusal. A `Refusal` carries one of the 24 codes of Section 5.1 (any other
    code is a programming error). The refusal is passed to an `on_refusal` callback, with the
@@ -84,9 +86,12 @@ is not a whole number of milli-node-hours (`0.0004`) is refused at load.
   of trials in its batch: the job's `walltime x 1 node x f` (f = 1, whole nodes) shared by its
   trials, as Section 2.5 shares the charge. A call is charged the sum of its trials' sizes.
 - **Counters** (`Submission.spent`) are computed from the run records, the event journal and
-  `result.json`; none is stored. A trial costs its reserved size until the job's accounting
-  arrives, then its share of the measured charge. A trial that never started (rejected,
-  cancelled before a start, a submission that failed) costs nothing. A lab-fault failure
+  `result.json`; none is stored (`Submission.charges`, one batch at a time). Until the job's
+  accounting arrives, the trials still in the job share the batch's whole reserved size, rounded
+  up, so a sibling cancelled before its start moves its share to the others instead of freeing
+  it (the job still holds the node for its whole walltime); then each pays its share of the
+  measured charge. A trial that never started (rejected, cancelled before a start, a submission
+  that failed) costs nothing. A lab-fault failure
   (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) is left out of the student's counter
   and kept in the pool's and the project's, because the node-hours were used.
 - **Checks**, in this order, each against `used + this call <= limit` (a call that fits exactly
@@ -138,7 +143,7 @@ Holds, each named in the trial's `waiting_for`:
 | --- | --- |
 | `approval`, `approval_cap` | Section 5 above |
 | `student_jobs` | the student already has `students.max_jobs` jobs; only the student's own jobs count (D-014), lab-launched jobs have no student |
-| `total_jobs` | `jobs.total_max` jobs of the instance exist, lab-launched included (D-020) |
+| `total_jobs` | `jobs.total_max` jobs of the instance exist, lab-launched included (D-020). A `lab.yaml` without the key gets 4, the build's limit; only an explicit `null` lifts the cap |
 | `qos_limit` | the batch uses the short QOS and `min(max_queued, max_running)` short jobs exist |
 
 A batch occupies a slot from `approved` until its experiment has ended (the end is a
@@ -155,7 +160,9 @@ ends. A batch uses the short QOS if its walltime is at most `qos.short.max_minut
    `no-new-privileges`, the container limits of `agent.py`, `HOME=/tmp`,
    `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`). It runs only
    `git bundle create` with hooks and fsmonitor off. On a timeout the container is removed by
-   name.
+   name. The site file's flags are checked first by `trial.check_wall_flags`, the one check the
+   trial and scorer containers use too: they must hold `--network=none` and nothing that weakens
+   the container.
 2. The host imports the bundle with `fetch_agent_branch` (R-READ, `bundle verify`, hardened
    `lab_git`) into `refs/lab/incoming/<agent>`.
 3. The tree of the fetched commit is checked: every file matching `project.protected_files` is
@@ -181,7 +188,7 @@ with the same words as for an unknown id):
 | --- | --- |
 | `pending` | `cancelled` at once, left out of its batch |
 | `approved`, experiment not yet created | same, and the job script will not name it |
-| `approved` (experiment exists), `queued` | a `cancel` file in the trial's folder (the job script skips a step whose file exists), then `cancelled` |
+| `approved` (experiment exists), `queued` | the trial's `started` and `exit` files are read first (a trial that already started is charged; one that already exited is no longer cancellable), then a `cancel` file in the trial's folder (the job script skips a step whose file exists), then `cancelled` |
 | `running` | the same file (the job script sends `SIGTERM` to the step within 30 s); charged as usual because it started |
 | `submit_unknown` | only a `trial.cancel_requested` event; applied when the submission settles (found: the trial is `queued` and the cancel is applied; lost: `cancelled`, not `failed`) |
 | anything else | `invalid` |
@@ -193,7 +200,7 @@ experiment through the_lab.api; until then the job runs for the others.
 
 1. `follow` reads each live batch's experiment (`GET /api/v1/experiments/<label>`) and its trial
    folders. The experiment's status and meta map to `submit_unknown` (`meta.slurm_submit`
-   `unknown`), `queued` (a `slurm_job_id`), `pending` again (a Slurm limit), or `failed` with
+   `unknown`), `queued` (a `slurm_job_id`, whatever the status: a restart may first see the job ended), `pending` again (a Slurm limit), or `failed` with
    `submit_lost` or `submit_error`. The `started` and `exit` files (read under R-READ) make
    `running`, `finished` or `failed` (`nonzero_exit`). When the experiment ends, a trial with no
    `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or

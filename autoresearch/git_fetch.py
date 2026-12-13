@@ -66,6 +66,7 @@ import tempfile
 from pathlib import Path
 
 from autoresearch.scorer import open_regular
+from autoresearch.trial import check_wall_flags
 
 # Applied to every git command the lab runs against a repository an agent can influence.
 HARDENED_CONFIG: tuple[str, ...] = (
@@ -296,7 +297,10 @@ def fetch_commit(
     ------
     FetchRefused
         With ``attack`` true for a ``.the_lab`` entry in the tree or a bundle that R-READ refuses.
+    ValueError
+        If ``flags`` lack ``--network=none`` or weaken the container (:func:`autoresearch.trial.check_wall_flags`).
     """
+    check_wall_flags(flags, "fetch")
     out = fetch_root / agent_id
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(mode=0o700, parents=True)
@@ -342,7 +346,10 @@ def fetch_commit(
             raise FetchRefused(
                 f"the bundle of {branch} was refused: {error}", attack=True
             ) from error
-        except RuntimeError as error:
+        except (
+            RuntimeError,
+            OSError,
+        ) as error:  # git's refusal, or no bundle was written
             raise FetchRefused(
                 f"git refused the bundle of {branch}: {error}"
             ) from error

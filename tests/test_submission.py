@@ -1251,10 +1251,13 @@ def test_cancelling_a_queued_trial_writes_a_cancel_file_and_keeps_the_job_for_it
         "queued",
         "queued",
     ] and lab.api.cancelled == []
-    assert lab.sub.spent(problem="P-001") == (
-        93,
-        3,
-    )  # the cancelled trial costs nothing, the other three their reserved 31
+    assert (
+        lab.sub.spent(problem="P-001")
+        == (
+            126,
+            3,
+        )
+    )  # the cancelled trial costs nothing; the other three share the job's reserved 124 (42 each, rounded up)
 
 
 def test_cancelling_a_running_trial_is_charged_like_any_trial_that_started(tmp_path):
@@ -1452,3 +1455,239 @@ def test_every_run_record_either_path_writes_reads_back_through_the_one_model(tm
         if r.kind != "agent"
     )
     assert json.loads(files[0].read_text())["trial"] == files[0].parent.name
+
+
+# --- adversarial review of package 9b (docs/notes/research/2026-12-13_review_wp9b.md) ----------
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_a_job_that_ran_while_the_lab_was_not_looking_is_followed_and_charged_not_a_submit_error(
+    tmp_path, status
+):
+    # The lab saw the experiment created, then (a restart, a long step) next sees it ended with a
+    # Slurm job id: the job ran, so its trials were queued and their files tell what happened.
+    lab = make_submission(tmp_path)
+    a, b = (t["id"] for t in submit(lab, seeds=[0, 1])["trials"])
+    lab.sub.step()
+    write_file(lab, a, "started")
+    write_file(lab, a, "exit", exit_code=0)
+    write_file(lab, b, "started")
+    lab.api.set(
+        "e1",
+        status,
+        slurm_job_id="42",
+        slurm_state="FAILED",
+        slurm_elapsed_s=1800,
+        slurm_nodes=1,
+    )
+    lab.reopen().step()
+    sub = lab.reopen()
+    assert (sub.state(a), sub.state(b), sub.last[b]["failure"]) == (
+        "finished",
+        "failed",
+        "no_exit",
+    )
+    assert sub.spent(student="student1-g1", problem="P-001") == (500, 2)
+
+
+def test_a_trial_that_started_before_its_cancel_was_seen_is_charged(tmp_path):
+    # The job script wrote `started`, but no step has read it yet when the student cancels.
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    write_file(lab, ids[0], "started")
+    cancel(lab, ids[0])
+    assert lab.sub.results[ids[0]].started_at is not None
+    end_job(lab, label, elapsed_s=1800)
+    lab.sub.step()
+    assert lab.sub.spent(student="student1-g1", problem="P-001")[0] == 500
+
+
+def test_a_trial_that_exited_before_its_cancel_was_seen_cannot_be_cancelled(tmp_path):
+    lab = make_submission(tmp_path)
+    [t], _ = running_job(lab, seeds=[0])
+    write_file(lab, t, "started")
+    write_file(lab, t, "exit", exit_code=0)
+    with pytest.raises(Refusal) as caught:
+        cancel(lab, t)
+    assert caught.value.code == "invalid" and lab.sub.state(t) == "finished"
+
+
+def test_a_lab_yaml_without_jobs_keeps_the_builds_cap_of_four():
+    from autoresearch.submission import Settings
+
+    lab_yaml = {k: v for k, v in SUBMISSION_LAB.items() if k != "jobs"}
+    assert Settings.model_validate(lab_yaml).jobs.total_max == 4
+    assert (
+        Settings.model_validate(
+            {**lab_yaml, "jobs": {"total_max": None}}
+        ).jobs.total_max
+        is None
+    )
+
+
+def test_the_pool_closes_when_its_days_have_passed_not_a_day_later(tmp_path):
+    lab = make_submission(
+        tmp_path,
+        lab_changes=tight(problem__default={"node_hours": 10, "trials": 10, "days": 7}),
+    )
+    path = lab.notebook / "problems" / "P-001" / "problem.md"
+    created = datetime.now(UTC) - timedelta(days=7, hours=12)
+    text = path.read_text()
+    import re as _re
+
+    path.write_text(
+        _re.sub(
+            r"created_at: '?[0-9T:\-]+Z'?",
+            f"created_at: '{created.strftime('%Y-%m-%dT%H:%M:%SZ')}'",
+            text,
+            count=1,
+        )
+    )
+    assert refusal(lab).code == "budget_problem"  # open 7.5 days, the pool allows 7
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps(
+    tmp_path, seed
+):
+    """Random sequences of submits, cancels, lab-launched batches, steps, job events and restarts.
+
+    After every operation, the experiments the servers have not ended (the Slurm jobs that can
+    exist) number at most ``jobs.total_max`` = 4, and a student's at most ``students.max_jobs`` = 2.
+    """
+    import random
+
+    from autoresearch.records import Approach, write_record
+    from autoresearch.trial import utc_now
+
+    rng = random.Random(seed)  # noqa: S311  (a reproducible sequence, not a secret)
+    lab = make_submission(
+        tmp_path,
+        site_changes=ROOMY,
+        lab_changes=tight(
+            approval={"per_trial": 100, "per_batch": 100, "per_student": 100}
+        ),
+    )
+    second = make_agent("student2-g1")
+    write_record(lab.notebook, Approach(**{
+        "id": "A-002", "originator": "student2-g1", "created_at": utc_now(), "problem": "P-001", "claim": "c",
+        "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
+        "method_family": "pinn", "component_changed": "loss", "data_used": "none", "builds_on": [],
+        "template": "poisson", "trial_steps": 100, "status": "agreed", "student": "student2-g1", "branch": "idea/2",
+    }))  # fmt: skip
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student2-g1", value={"problem": "P-001", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    sub = lab.sub
+
+    def check():
+        live = {"student1-g1": 0, "student2-g1": 0, None: 0}
+        for api in (lab.api, lab.hidden_api):
+            for exp in api.experiments.values():
+                if exp["status"] not in ("completed", "failed", "cancelled"):
+                    batch = exp["meta"]["lab_batch_id"]
+                    student = next(
+                        r.student for r in sub.runs.values() if r.batch == batch
+                    )
+                    live[student] += 1
+        assert sum(live.values()) <= 4, live
+        assert live["student1-g1"] <= 2 and live["student2-g1"] <= 2, live
+
+    for _ in range(80):
+        op = rng.choice(
+            [
+                "submit",
+                "submit",
+                "cancel",
+                "lab",
+                "step",
+                "step",
+                "event",
+                "event",
+                "restart",
+            ]
+        )
+        if op == "submit":
+            agent, approach = rng.choice([(lab.agent, "A-001"), (second, "A-002")])
+            seeds = rng.sample(range(100), rng.randint(1, 8))
+            try:
+                sub.submit_trial(
+                    agent,
+                    SubmitTrial(template="poisson", seeds=seeds, approach=approach),
+                )
+            except Refusal:
+                pass
+        elif op == "cancel":
+            mine = [
+                t
+                for t, r in sub.runs.items()
+                if r.kind == "agent" and sub.state(t) in CANCELLABLE
+            ]
+            if mine:
+                t = rng.choice(mine)
+                who = lab.agent if sub.runs[t].student == "student1-g1" else second
+                sub.cancel_trial(who, CancelTrial(trial=t))
+        elif op == "lab":
+            sub.add_batch("noise", template="poisson", overrides={}, seeds=[rng.randint(0, 99)], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+        elif op == "step":
+            sub.step()
+        elif op == "event":
+            open_ = [e for api in (lab.api, lab.hidden_api) for e in api.experiments.values() if e["status"] not in ("completed", "failed", "cancelled")]  # fmt: skip
+            if open_:
+                exp = rng.choice(open_)
+                api = (
+                    lab.api
+                    if exp["label"] in lab.api.experiments
+                    and lab.api.experiments[exp["label"]] is exp
+                    else lab.hidden_api
+                )
+                kind = rng.choice(
+                    ["running", "completed", "failed", "limit", "unknown"]
+                )
+                if kind == "running":
+                    api.set(
+                        exp["label"], "running", slurm_job_id="7", slurm_state="RUNNING"
+                    )
+                elif kind == "completed":
+                    api.set(
+                        exp["label"],
+                        "completed",
+                        slurm_job_id="7",
+                        slurm_state="COMPLETED",
+                        slurm_elapsed_s=60,
+                        slurm_nodes=1,
+                    )
+                elif kind == "failed":
+                    api.set(
+                        exp["label"],
+                        "failed",
+                        error="slurm submit failed: invalid account",
+                    )
+                elif kind == "limit":
+                    if not exp["meta"].get("slurm_job_id"):
+                        api.set(
+                            exp["label"], "failed", error="QOSMaxSubmitJobPerUserLimit"
+                        )
+                else:
+                    api.set(exp["label"], "running", slurm_submit="unknown")
+        else:
+            sub = lab.reopen()
+        check()
+
+
+@pytest.mark.parametrize("when", ["approved", "queued"])
+def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_reserves(
+    tmp_path, when
+):
+    # Review of package 9b: four seeds reserve one node for 435 s (4 x 31 milli). Cancelling three
+    # before they start leaves the same node and walltime for the fourth, so the batch still
+    # reserves its 124 milli, not 31; otherwise the student could resubmit with the freed 93 and
+    # overspend until the accounting arrives.
+    lab = make_submission(tmp_path)
+    ids = [t["id"] for t in submit(lab, seeds=[0, 1, 2, 3])["trials"]]
+    if when == "queued":
+        lab.sub.step()
+        lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+        lab.sub.step()
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 4)
+    for t in ids[1:]:
+        cancel(lab, t)
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 1)

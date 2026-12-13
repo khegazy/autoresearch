@@ -199,3 +199,47 @@ def test_hooks_are_get_routes_and_calls_run_one_at_a_time():
         ["start a", "end a", "start b", "end b"],
         ["start b", "end b", "start a", "end a"],
     )
+
+
+def test_a_cancelled_call_holds_the_lock_until_its_worker_thread_has_returned():
+    # Review of package 9b: a caller that goes away (a proxy shutdown cancels its request) must
+    # not let a second writer in while the first tool still runs in its thread.
+    import threading
+
+    first_in, release, overlap = threading.Event(), threading.Event(), []
+
+    def slow(agent, arguments):
+        first_in.set()
+        release.wait(timeout=30)
+        return {}
+
+    def quick(agent, arguments):
+        overlap.append(
+            not release.is_set()
+        )  # True: it ran while `slow` was still running
+        return {}
+
+    handler = make(
+        [
+            Tool("slow", frozenset({"student"}), 1, Echo, slow),
+            Tool("quick", frozenset({"student"}), 1, Echo, quick),
+        ]
+    )
+
+    async def scenario():
+        first = asyncio.create_task(
+            handler(STUDENT, "POST", "/lab/v1/tools/slow", {"text": "a"})
+        )
+        await asyncio.to_thread(first_in.wait, 30)
+        first.cancel()
+        second = asyncio.create_task(
+            handler(STUDENT, "POST", "/lab/v1/tools/quick", {"text": "b"})
+        )
+        await asyncio.wait([second], timeout=0.5)  # time for a wrong overlap to show
+        release.set()
+        await second
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+    asyncio.run(scenario())
+    assert overlap == [False]

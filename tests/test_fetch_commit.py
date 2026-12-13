@@ -29,6 +29,8 @@ command = args[args.index("git"):]
 command = [mounts.get(c, c).replace("/out/", mounts["/out"] + "/") for c in command]
 if mode == "hang":
     import time; time.sleep(30)
+if mode == "nobundle":
+    sys.exit(0)
 if mode == "symlink":
     os.symlink("/etc/passwd", os.path.join(mounts["/out"], "branch.bundle")); sys.exit(0)
 sys.exit(subprocess.run(command).returncode)
@@ -237,3 +239,36 @@ def test_a_hanging_bundle_step_times_out_and_the_container_is_removed_by_name(fx
     with pytest.raises(FetchRefused, match="longer than 1 s"):
         fx.fetch("hang", timeout_s=1)
     assert ["rm", "--force", "--time=0", "test-fetch-student1-g1"] in fx.calls()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [],
+        ["--network=host"],
+        ["--network=none", "--privileged"],
+        ["--network=none", "-v=/:/host"],
+    ],
+)
+def test_site_flags_that_would_open_the_fetch_container_are_refused_before_it_runs(
+    fx, flags
+):
+    # Review of package 9b: the fetch container's flags come from the site file
+    # (containers.scorer_flags), so they are checked like the scorer's and the trials'.
+    fx.commit(model="x = 2\n")
+    (fx.bin / "mode").write_text("run")
+    with pytest.raises(ValueError, match="weakens the wall"):
+        fetch_commit(
+            lab_repo=fx.lab, mirror=fx.mirror, hidden=fx.hidden, fetch_root=fx.fetch_root, clone=fx.clone,
+            agent_id="student1-g1", branch="idea/1", protected=[], main_branch="main",
+            podman=str(fx.bin / "podman"), podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img",
+            flags=flags, container_args=(), name="test-fetch-student1-g1",
+        )  # fmt: skip
+    assert not (fx.bin / "calls.jsonl").exists()
+
+
+def test_a_container_that_leaves_no_bundle_is_a_refusal_not_a_crash(fx):
+    fx.commit(model="x = 2\n")
+    with pytest.raises(FetchRefused) as caught:
+        fx.fetch("nobundle")
+    assert caught.value.attack is False and "refs/heads/idea/1" not in refs(fx.mirror)

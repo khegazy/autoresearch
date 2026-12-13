@@ -122,6 +122,20 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
         os.close(fd)
 
 
+def check_wall_flags(flags: list[str], what: str) -> None:
+    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches.
+
+    Raises
+    ------
+    ValueError
+        Naming ``what`` and the flags.
+    """
+    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
+        raise ValueError(
+            f"{what} flags must hold --network=none and nothing that weakens the wall: {flags}"
+        )
+
+
 def override_arg(key: str, value: bool | int | float | str) -> str:
     """Render one Hydra override ``key=value`` from a scalar, or refuse it.
 
@@ -372,10 +386,7 @@ def build_script(
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
     _check(_ID, batch_id, "batch id")
-    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
-        raise ValueError(
-            f"trial flags must hold --network=none and nothing that weakens the wall: {flags}"
-        )
+    check_wall_flags(flags, "trial")
     for path in (trials_dir, job_python, podman_scratch):
         _check(_ABS_PATH, str(path), "path")
     launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])

@@ -15,9 +15,10 @@ shares, so no tool repeats it:
    A refusal is an ordinary result (HTTP 200); it is reported to ``on_refusal`` under its code
    (a refusal of an attack, ``fetch_attack``), which is how the digest counts policy refusals
    and how ``security.refused`` is raised (Section 6).
-4. **Serialization.** Every call runs under one lock, in a worker thread, so that ``serve``
-   is the only writer of lab files (Section 9) and the event loop is never blocked by git,
-   podman or the file system. The tool functions are therefore plain blocking functions.
+4. **Serialization.** Every call runs under one lock, in a worker thread (:func:`run_locked`),
+   so that ``serve`` is the only writer of lab files (Section 9) and the event loop is never
+   blocked by git, podman or the file system. The tool functions are therefore plain blocking
+   functions.
 
 Hooks (``GET /lab/v1/hooks/<name>``) are plain routes given to the same handler.
 """
@@ -25,6 +26,7 @@ Hooks (``GET /lab/v1/hooks/<name>``) are plain routes given to the same handler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -108,6 +110,26 @@ class Tool:
     run: Callable[[Agent, Any], dict[str, Any]]
 
 
+async def run_locked[*Args, Result](
+    lock: asyncio.Lock, function: Callable[[*Args], Result], *args: *Args
+) -> Result:
+    """Run a blocking function in a worker thread under ``lock``, for every writer of ``serve`` (spec Sec. 9).
+
+    A cancelled caller (a request dropped at shutdown) cannot stop a thread, so the lock is held
+    until the thread has returned and only then is the cancellation passed on; otherwise a second
+    writer would run beside the first.
+    """
+    async with lock:
+        work = asyncio.ensure_future(asyncio.to_thread(function, *args))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            while not work.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([work])
+            raise
+
+
 def make_handler(
     tools: Sequence[Tool],
     *,
@@ -171,8 +193,7 @@ def make_handler(
                 first = error.errors()[0]
                 where = ".".join(str(p) for p in first["loc"]) or "body"
                 raise Refusal("invalid", f"{where}: {first['msg']}") from error
-            async with lock:
-                result = await asyncio.to_thread(tool.run, agent, arguments)
+            result = await run_locked(lock, tool.run, agent, arguments)
             return 200, {"ok": True, **result}
         except Refusal as refusal:
             if on_refusal is not None:
