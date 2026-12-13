@@ -38,7 +38,7 @@ and L1 to L3) under the lead's second set of rulings; its changelog follows the 
 (`docs/notes/research/2026-12-13_review_interface_spec_wp2b.md`, findings W1 to W34) under
 the lead's third set of rulings; its changelog is last.
 
-Decisions D-001 to D-025 (`docs/notes/decisions/log.md`) bind this document. Where an open
+Decisions D-001 to D-026 (`docs/notes/decisions/log.md`) bind this document. Where an open
 question in `docs/notes/questions/open.md` decides a rule, the question's recommendation is
 followed and the rule is marked **provisional (Q-id)**. Where a consistency-pass item
 (`docs/notes/research/2026-12-13_plan_consistency_pass.md`, "C-nn") touches a rule, it is
