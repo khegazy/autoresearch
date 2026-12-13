@@ -12,7 +12,9 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
+import uuid
 from pathlib import Path
 
 import pytest
@@ -151,3 +153,71 @@ def test_mount_variables_in_the_environment_mount_host_folders(host):
         host, AGENT_NETWORK, extra_env={"MOUNT_HOME": "1", "HOME": os.environ["HOME"]}
     )
     assert os.environ["HOME"] in r["host_paths"]
+
+
+# Prints, as JSON, whether each "host:port" in TARGETS answered with NONCE. Runs both on the
+# host and inside a container. Checking the nonce, not just the connection, keeps the test
+# honest on a shared login node, where another user's service may hold the same port.
+READ_NONCE = r"""
+import json, os, socket
+def answer(target):
+    host, port = target.rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=4) as s:
+            return s.recv(64).decode(errors="replace") == os.environ["NONCE"]
+    except Exception:
+        return False
+print(json.dumps({t: answer(t) for t in os.environ["TARGETS"].split(",")}))
+"""
+
+
+def test_forwarder_in_one_container_is_private_to_it(host):
+    """Spike SP-fwd (build order): an agent's TCP-to-socket forwarder listens inside its
+    own container, on loopback (as the_lab.api's client expects) and, to be thorough, on
+    all addresses. Neither the host nor a second agent container may reach it."""
+    nonce = uuid.uuid4().hex
+    loop_port, any_port = 47011, 47012  # fixed inside the container's own namespace
+    serve = (
+        "import socket, threading\n"
+        "def run(addr):\n"
+        "    s = socket.create_server(addr)\n"
+        "    while True:\n"
+        "        c, _ = s.accept(); c.sendall(NONCE.encode()); c.close()\n"
+        f"NONCE = {nonce!r}\n"
+        f"threading.Thread(target=run, args=(('127.0.0.1', {loop_port}),)).start()\n"
+        f"run(('0.0.0.0', {any_port}))\n"
+    )
+    name = f"spfwd-{nonce[:12]}"
+    subprocess.run(
+        ["podman-hpc", "run", "-d", "--rm", "--name", name, "--network", AGENT_NETWORK,
+         IMAGE, "python", "-c", serve],
+        env=host["env"], check=True, capture_output=True, timeout=180,
+    )  # fmt: skip
+    try:
+        # The forwarder works from inside its own container (else the test proves nothing).
+        own = subprocess.run(
+            ["podman-hpc", "exec", "-e", f"NONCE={nonce}", "-e",
+             f"TARGETS=127.0.0.1:{loop_port},127.0.0.1:{any_port}", name,
+             "python", "-c", READ_NONCE],
+            env=host["env"], check=True, capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        assert set(json.loads(own.stdout).values()) == {True}
+        node = socket.gethostbyname(socket.gethostname())
+        targets = ",".join(
+            f"{h}:{p}" for h in ("127.0.0.1", node) for p in (loop_port, any_port)
+        )
+        from_host = subprocess.run(
+            [sys.executable, "-c", READ_NONCE], env={"NONCE": nonce, "TARGETS": targets},
+            check=True, capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        from_other = subprocess.run(
+            ["podman-hpc", "run", "--rm", "--network", AGENT_NETWORK,
+             "-e", f"NONCE={nonce}", "-e", f"TARGETS={targets}",
+             IMAGE, "python", "-c", READ_NONCE],
+            env=host["env"], check=True, capture_output=True, text=True, timeout=180,
+        )  # fmt: skip
+        assert not any(json.loads(from_host.stdout).values())
+        assert not any(json.loads(from_other.stdout.strip().splitlines()[-1]).values())
+    finally:
+        subprocess.run(["podman-hpc", "rm", "-f", name], env=host["env"],
+                       capture_output=True, timeout=120)  # fmt: skip
