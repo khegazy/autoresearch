@@ -5,8 +5,10 @@ hooks (``post-checkout``, ``reference-transaction``), ``uploadpack.packObjectsHo
 ``.gitattributes`` filter whose ``clean`` and ``smudge`` commands are set in its config.
 Each planted program writes a marker file. The controls first show that the same
 plants DO fire when git is run the naive way, so an empty marker folder means something.
-The fetch takes a bundle (the preferred source) or a clone, refuses clones that make git
-read from elsewhere, and refuses a ref that is not a commit.
+The only source is a bundle made in the clone with the fetch container's command
+(interface spec, Section 5.3, gate 3) and read under R-READ (Section 9): links, special
+files, other agents' folders and oversized files are refused, git reads only a private
+copy, and a ref that is not a commit is refused.
 """
 
 import os
@@ -14,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from autoresearch import git_fetch
 from autoresearch.git_fetch import fetch_agent_branch, lab_git
 
 ENV = {
@@ -105,7 +108,7 @@ def world(tmp_path):
         "agent": agent,
         "markers": markers,
         "tmp": tmp_path,
-        "root": tmp_path,
+        "root": tmp_path / "fetch",
     }
 
 
@@ -157,18 +160,42 @@ def test_control_a_trusted_pack_hook_and_a_lab_hook_do_fire_under_plain_fetch(wo
     assert "packObjectsHook" not in fired(world)
 
 
+def make_bundle(world, agent_id="agent1", ref="refs/heads/idea/x") -> Path:
+    """``<root>/<agent_id>/branch.bundle``, made with the fetch container's command (spec 5.3, gate 3.2)."""
+    folder = world["root"] / agent_id
+    folder.mkdir(parents=True, exist_ok=True)
+    bundle = folder / "branch.bundle"
+    bundle.unlink(missing_ok=True)
+    lab_git(world["agent"], "bundle", "create", "--quiet", str(bundle), ref)
+    return bundle
+
+
+def fetch(world, bundle=None, branch="idea/x", agent_id="agent1", lab=None) -> str:
+    """The hardened fetch of ``bundle`` (default: a fresh bundle of ``idea/x``)."""
+    bundle = bundle or make_bundle(world, agent_id)
+    return fetch_agent_branch(
+        lab or world["lab"], bundle, branch, agent_id, world["root"]
+    )
+
+
+def incoming(world) -> str:
+    return git(world["lab"], "for-each-ref", "refs/lab/")
+
+
 def test_hardened_fetch_runs_none_of_the_planted_code(world):
     commit = git(world["agent"], "rev-parse", "idea/x")
     before = git(world["lab"], "rev-parse", "HEAD")
-    got = fetch_agent_branch(
-        world["lab"], world["agent"], "idea/x", "agent1", world["root"]
-    )
-    assert got == commit
+    bundle = make_bundle(world)
+    assert fired(world) == set()  # making the bundle in the hostile clone ran nothing
+    assert fetch(world, bundle) == commit
     assert git(world["lab"], "rev-parse", "refs/lab/incoming/agent1") == commit
     assert (
         git(world["lab"], "rev-parse", "HEAD") == before
-    )  # the lab's own branch is untouched
+    )  # the lab's branch is untouched
     assert fired(world) == set()
+    assert bundle.exists()  # the original is the caller's to delete
+    git_dir = world["lab"] / ".git"
+    assert not list(git_dir.glob("incoming-bundle-*"))  # the private copy is gone
 
 
 def test_fetch_also_ignores_a_planted_pack_hook_in_a_hostile_global_config(
@@ -182,13 +209,13 @@ def test_fetch_also_ignores_a_planted_pack_hook_in_a_hostile_global_config(
         f"[uploadpack]\n\tpackObjectsHook = {hook}\n[core]\n\thooksPath = {world['tmp']}\n"
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
-    fetch_agent_branch(world["lab"], world["agent"], "idea/x", "agent1", world["root"])
+    fetch(world)
     assert fired(world) == set()
 
 
 def test_writing_the_fetched_commit_out_runs_no_filter_or_hook(world):
     """The agent's .gitattributes names a filter; the lab's config does not define it."""
-    fetch_agent_branch(world["lab"], world["agent"], "idea/x", "agent1", world["root"])
+    fetch(world)
     checkout = world["tmp"] / "checkout"
     lab_git(
         world["lab"],
@@ -226,26 +253,29 @@ def test_writing_the_fetched_commit_out_runs_no_filter_or_hook(world):
         ("idea/x", "a/b"),
         ("idea/x", "a.lock"),
         ("idea/x", ""),
+        ("idea/x", ".."),
+        ("idea/x", "-a"),
     ],
 )
 def test_names_that_could_inject_options_or_overwrite_lab_branches_are_refused(
     world, branch, agent_id
 ):
+    bundle = world["root"] / agent_id / "branch.bundle"
     with pytest.raises(ValueError, match="not allowed"):
-        fetch_agent_branch(
-            world["lab"], world["agent"], branch, agent_id, world["root"]
-        )
+        fetch_agent_branch(world["lab"], bundle, branch, agent_id, world["root"])
 
 
 def test_relative_paths_and_a_missing_branch_are_refused(world):
+    bundle = make_bundle(world)
     with pytest.raises(ValueError, match="absolute"):
-        fetch_agent_branch(world["lab"], Path("agent"), "idea/x", "a", world["root"])
-    with pytest.raises(ValueError, match="absolute"):
-        fetch_agent_branch(world["lab"], world["agent"], "idea/x", "a", Path("."))
-    with pytest.raises(RuntimeError, match="fetch failed"):
         fetch_agent_branch(
-            world["lab"], world["agent"], "no-such-branch", "a", world["root"]
+            world["lab"], Path("x/branch.bundle"), "idea/x", "a", world["root"]
         )
+    with pytest.raises(ValueError, match="absolute"):
+        fetch_agent_branch(world["lab"], bundle, "idea/x", "agent1", Path("."))
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        fetch(world, bundle, branch="no-such-branch")
+    assert not list((world["lab"] / ".git").glob("incoming-bundle-*"))
 
 
 def test_a_non_local_transport_is_refused(world):
@@ -259,132 +289,158 @@ def test_a_non_local_transport_is_refused(world):
         )
 
 
-# ---- bundles: the preferred source
-
-
-def make_bundle(world, name="x.bundle", ref="refs/heads/idea/x") -> Path:
-    """A bundle made the way the throwaway container makes it: hardened git run in the clone."""
-    folder = world["tmp"] / "bundles"
-    folder.mkdir(exist_ok=True)
-    lab_git(world["agent"], "bundle", "create", "--quiet", str(folder / name), ref)
-    return folder / name
-
-
-def test_a_bundle_is_fetched_and_nothing_planted_runs_even_when_it_is_made(world):
-    bundle = make_bundle(world)
-    commit = git(world["agent"], "rev-parse", "idea/x")
-    assert fired(world) == set()  # making the bundle in the hostile clone ran nothing
-    got = fetch_agent_branch(world["lab"], bundle, "idea/x", "agent1", world["root"])
-    assert got == commit
-    assert git(world["lab"], "rev-parse", "refs/lab/incoming/agent1") == commit
-    assert fired(world) == set()
-
-
 def test_a_rebased_branch_replaces_the_incoming_ref_without_an_error(world):
     """The + refspec: a rewritten history is accepted, not an alarm."""
-    fetch_agent_branch(world["lab"], world["agent"], "idea/x", "agent1", world["root"])
+    fetch(world)
     git(world["agent"], "reset", "-q", "--hard", "main", check=False)
     (world["agent"] / "other.txt").write_text("rebased\n")
     git(world["agent"], "add", ".", check=False)
     git(world["agent"], "commit", "-qm", "rewritten", check=False)
-    new = git(world["agent"], "rev-parse", "idea/x")
-    assert (
-        fetch_agent_branch(
-            world["lab"], world["agent"], "idea/x", "agent1", world["root"]
-        )
-        == new
-    )
+    assert fetch(world) == git(world["agent"], "rev-parse", "idea/x")
 
 
 def test_a_garbage_or_truncated_bundle_is_refused(world):
     bundle = make_bundle(world)
-    garbage = world["tmp"] / "bundles" / "garbage.bundle"
-    garbage.write_bytes(b"not a bundle\n")
-    truncated = world["tmp"] / "bundles" / "truncated.bundle"
-    truncated.write_bytes(bundle.read_bytes()[: bundle.stat().st_size // 2])
-    for bad in (garbage, truncated):
+    whole = bundle.read_bytes()
+    for bad in (b"not a bundle\n", whole[: len(whole) // 2]):
+        bundle.write_bytes(bad)
         # The header check ("bundle verify") fails on garbage; the fetch fails on a cut pack.
         with pytest.raises(RuntimeError, match="failed"):
-            fetch_agent_branch(world["lab"], bad, "idea/x", "agent1", world["root"])
-    assert git(world["lab"], "for-each-ref", "refs/lab/") == ""
+            fetch(world, bundle)
+    assert incoming(world) == ""
 
 
 def test_a_bundle_whose_prerequisites_the_lab_lacks_is_refused(world):
-    folder = world["tmp"] / "bundles"
-    folder.mkdir(exist_ok=True)
-    incremental = folder / "incremental.bundle"
-    lab_git(
-        world["agent"], "bundle", "create", "--quiet", str(incremental), "main..idea/x"
-    )
+    bundle = make_bundle(world, ref="main..idea/x")
     empty = world["tmp"] / "empty-lab"
     empty.mkdir()
     git(empty, "init", "-q")
     with pytest.raises(RuntimeError, match="bundle failed"):
-        fetch_agent_branch(empty, incremental, "idea/x", "agent1", world["root"])
+        fetch(world, bundle, lab=empty)
 
 
-# ---- clones: refusals
+def test_a_bundle_with_a_malformed_object_is_refused_by_fsck(world):
+    """transfer.fsckObjects also checks a bundle's pack: a tree entry named ``.GIT`` (CVE-2018-11235 family)."""
+    agent = world["agent"]
+    blob = git(agent, "rev-parse", "idea/x:hello.txt")
+    tree = subprocess.run(
+        ["git", "-C", str(agent), "mktree"],
+        input=f"100644 blob {blob}\t.GIT\n",
+        capture_output=True,
+        text=True,
+        check=True,
+        env=ENV,
+    ).stdout.strip()
+    evil = git(agent, "commit-tree", tree, "-p", "idea/x", "-m", "evil")
+    git(agent, "update-ref", "refs/heads/evil", evil)
+    with pytest.raises(RuntimeError, match="fsck"):
+        fetch(world, make_bundle(world, ref="refs/heads/evil"), branch="evil")
+    assert incoming(world) == ""
 
 
-def test_a_source_outside_the_agent_root_is_refused_even_through_a_link(world):
-    elsewhere = world["tmp"] / "elsewhere"
-    elsewhere.mkdir()
-    root = world["tmp"] / "agents"
-    root.mkdir()
-    (root / "link").symlink_to(
-        world["agent"]
-    )  # inside the root by name, outside by real path
-    for source in (world["agent"], root / "link", root):
-        with pytest.raises(ValueError, match="outside"):
-            fetch_agent_branch(world["lab"], source, "idea/x", "a", root)
-    assert fired(world) == set()
+def test_a_filtered_bundle_is_refused(world):
+    """A partial bundle passes ``bundle verify`` but would leave the lab with missing blobs."""
+    bundle = make_bundle(world)
+    bundle.unlink()
+    lab_git(
+        world["agent"],
+        "bundle",
+        "create",
+        "--quiet",
+        str(bundle),
+        "--filter=blob:none",
+        "refs/heads/idea/x",
+    )  # git 2.51: filters go with the revisions
+    with pytest.raises(RuntimeError, match="fetch failed"):
+        fetch(world, bundle)
+    assert incoming(world) == ""
 
 
-def test_a_clone_whose_dot_git_is_a_link_or_a_gitfile_is_refused(world):
-    real_git = world["tmp"] / "real.git"
-    (world["agent"] / ".git").rename(real_git)
-    (world["agent"] / ".git").symlink_to(real_git)
-    with pytest.raises(ValueError, match="real directory"):
-        fetch_agent_branch(world["lab"], world["agent"], "idea/x", "a", world["root"])
-    (world["agent"] / ".git").unlink()
-    (world["agent"] / ".git").write_text(f"gitdir: {real_git}\n")
-    with pytest.raises(ValueError, match="real directory"):
-        fetch_agent_branch(world["lab"], world["agent"], "idea/x", "a", world["root"])
+# ---- R-READ on the bundle (spec Section 9; review findings on the clone source)
 
 
-@pytest.mark.parametrize(
-    "name", ["objects/info/alternates", "objects/info/http-alternates", "commondir"]
-)
-def test_a_clone_that_makes_git_read_from_another_place_is_refused(world, name):
-    other = world["tmp"] / "other-agent" / ".git"
-    other.mkdir(parents=True)
-    target = world["agent"] / ".git" / name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(f"{other / 'objects'}\n")
-    with pytest.raises(ValueError, match="another place"):
-        fetch_agent_branch(world["lab"], world["agent"], "idea/x", "a", world["root"])
-    assert git(world["lab"], "for-each-ref", "refs/lab/") == ""
+def test_only_a_file_directly_in_the_agents_own_folder_is_accepted(world):
+    """Bound to the agent: another agent's bundle, a nested file or a path out of the root is refused."""
+    other = make_bundle(world, agent_id="agent2")
+    (world["root"] / "agent1" / "deeper").mkdir(parents=True)
+    for bundle in (
+        other,  # agent2's bundle handed in as agent1's
+        world["root"] / "agent1" / "deeper" / "branch.bundle",
+        world["root"] / "agent1" / ".." / "agent2" / "branch.bundle",
+        world["root"] / "branch.bundle",
+        world["tmp"] / "elsewhere" / "agent1" / "branch.bundle",
+    ):
+        with pytest.raises(ValueError, match="is not a file in"):
+            fetch(world, bundle)
+    assert incoming(world) == ""
 
 
-def test_a_clone_with_linked_objects_or_refs_is_refused(world):
-    for part in ("objects", "refs"):
-        real = world["agent"] / ".git" / part
-        moved = world["tmp"] / f"moved-{part}"
-        real.rename(moved)
-        real.symlink_to(moved)
-        with pytest.raises(ValueError, match="real directory"):
-            fetch_agent_branch(
-                world["lab"], world["agent"], "idea/x", "a", world["root"]
-            )
-        real.unlink()
-        moved.rename(real)
+def test_a_link_in_place_of_the_bundle_or_the_agent_folder_is_refused(world):
+    real = make_bundle(world, agent_id="agent2")
+    folder = world["root"] / "agent1"
+    folder.mkdir(parents=True)
+    (folder / "branch.bundle").symlink_to(real)  # a link to a valid bundle
+    # O_PATH | O_NOFOLLOW opens the link itself, and fstat shows a link (spec 9, step 2).
+    with pytest.raises(ValueError, match="link or of the wrong file type"):
+        fetch(world, folder / "branch.bundle")
+    (folder / "branch.bundle").unlink()
+    (folder / "branch.bundle").symlink_to("/etc/passwd")  # a host file
+    with pytest.raises(ValueError, match="link or of the wrong file type"):
+        fetch(world, folder / "branch.bundle")
+    folder.rename(world["tmp"] / "moved")
+    folder.symlink_to(world["root"] / "agent2")  # the agent's folder itself a link
+    with pytest.raises(ValueError, match="link or of the wrong file type"):
+        fetch(world, folder / "branch.bundle")
+    assert incoming(world) == ""
 
 
-def test_a_missing_source_is_refused(world):
-    with pytest.raises(ValueError, match="neither"):
-        fetch_agent_branch(
-            world["lab"], world["tmp"] / "nothing-here", "idea/x", "a", world["root"]
-        )
+def test_a_fifo_a_folder_or_a_missing_file_is_refused_without_blocking(world):
+    folder = world["root"] / "agent1"
+    folder.mkdir(parents=True)
+    os.mkfifo(folder / "branch.bundle")  # opening it for reading would block forever
+    with pytest.raises(ValueError, match="wrong file type"):
+        fetch(world, folder / "branch.bundle")
+    (folder / "branch.bundle").unlink()
+    (folder / "branch.bundle").mkdir()
+    with pytest.raises(ValueError, match="wrong file type"):
+        fetch(world, folder / "branch.bundle")
+    (folder / "branch.bundle").rmdir()
+    with pytest.raises(FileNotFoundError):
+        fetch(world, folder / "branch.bundle")
+    assert not list((world["lab"] / ".git").glob("incoming-bundle-*"))
+
+
+def test_a_bundle_over_the_size_cap_is_refused(world, monkeypatch):
+    bundle = make_bundle(world)
+    monkeypatch.setattr(git_fetch, "BUNDLE_CAP", bundle.stat().st_size - 1)
+    with pytest.raises(ValueError, match="larger than"):
+        fetch(world, bundle)
+    monkeypatch.setattr(git_fetch, "BUNDLE_CAP", bundle.stat().st_size)
+    assert fetch(world, bundle) == git(world["agent"], "rev-parse", "idea/x")
+
+
+def test_git_reads_only_the_private_copy_so_a_swap_after_the_checks_has_no_effect(
+    world, monkeypatch
+):
+    """Check-then-use: the agent's side replaces the bundle after ``bundle verify``; the fetch must not see it."""
+    bundle = make_bundle(world)
+    commit = git(world["agent"], "rev-parse", "idea/x")
+    real_lab_git = git_fetch.lab_git
+    seen = []
+
+    def swapping_lab_git(repo, *args):
+        out = real_lab_git(repo, *args)
+        if args[:2] == ("bundle", "verify"):
+            seen.append(args[2])
+            bundle.write_bytes(b"swapped after the check\n")
+        return out
+
+    monkeypatch.setattr(git_fetch, "lab_git", swapping_lab_git)
+    assert fetch(world, bundle) == commit
+    assert seen and seen[0] != str(
+        bundle
+    )  # git was handed the copy, not the agent's file
+    assert not Path(seen[0]).exists()  # and the copy is deleted
 
 
 # ---- the fetched ref must be a commit
@@ -403,11 +459,13 @@ def test_a_branch_that_is_not_a_commit_is_refused_and_its_ref_removed(world, kin
     else:
         sha = git(agent, "rev-parse", f"{commit}:hello.txt")
     (agent / ".git" / "refs" / "heads" / "planted").write_text(sha + "\n")
+    try:
+        bundle = make_bundle(world, ref="refs/heads/planted")
+    except RuntimeError:
+        pytest.skip(f"git bundle create itself refuses a branch naming a {kind}")
     with pytest.raises((ValueError, RuntimeError)) as caught:
-        fetch_agent_branch(world["lab"], agent, "planted", "agent1", world["root"])
-    assert (
-        git(world["lab"], "for-each-ref", "refs/lab/") == ""
-    )  # nothing is left behind
+        fetch(world, bundle, branch="planted")
+    assert incoming(world) == ""  # nothing is left behind
     if kind == "tag":  # a tag object fetches fine, so our own check is what refuses it
         assert "not a commit" in str(caught.value)
 
@@ -447,7 +505,7 @@ def test_a_system_lfs_filter_does_not_run_when_the_lab_checks_out_agent_files(
     agent_attributes.write_text("* filter=lfs\n")
     git(world["agent"], "add", ".gitattributes")
     git(world["agent"], "commit", "-qm", "lfs attributes")
-    fetch_agent_branch(world["lab"], world["agent"], "idea/x", "agent1", world["root"])
+    fetch(world)
     # Control: plain git with that system file runs the filter on checkout.
     plain = {**ENV, "GIT_CONFIG_SYSTEM": str(system)}
     plain.pop("GIT_CONFIG_NOSYSTEM", None)
