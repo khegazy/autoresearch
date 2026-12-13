@@ -7,6 +7,7 @@ import json
 import shutil
 import socket
 import stat
+import time
 
 import httpx
 import pytest
@@ -337,11 +338,11 @@ class TestRefusalEvents:
 
         async def run():
             # an attack, then an ordinary mistake: the attack must not be hidden behind it
-            proxy._ping("student1-g1", Refusal("auth", "forged token"))
+            await proxy._ping("student1-g1", Refusal("auth", "forged token"))
             assert events == [("student1-g1", "auth", "forged token")]
-            proxy._ping("student1-g1", Refusal("message_size", "too long"))
+            await proxy._ping("student1-g1", Refusal("message_size", "too long"))
             for i in range(3):
-                proxy._ping("student2-g1", Refusal("route", f"r{i}"))
+                await proxy._ping("student2-g1", Refusal("route", f"r{i}"))
             await proxy.close()
 
         asyncio.run(run())
@@ -359,10 +360,32 @@ class TestRefusalEvents:
         proxy = self._proxy(tmp_path, lambda *e: 1 / 0)
 
         async def run():
-            proxy._ping("postdoc", Refusal("route", "x"))
+            await proxy._ping("postdoc", Refusal("route", "x"))
             await proxy.close()
 
         asyncio.run(run())
+
+    def test_a_slow_handler_does_not_stall_the_event_loop(self, tmp_path):
+        # Review WP10: the callback writes the journal with fsync and may pause an agent.
+        # Run in the loop, a slow one would stall every agent's requests.
+        proxy = self._proxy(tmp_path, lambda *e: time.sleep(0.5))
+
+        async def run():
+            ticks = 0
+
+            async def tick():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            ticker = asyncio.create_task(tick())
+            await proxy._ping("student1-g1", Refusal("auth", "x"))
+            ticker.cancel()
+            await proxy.close()
+            return ticks
+
+        assert asyncio.run(run()) >= 10
 
     @pytest.mark.parametrize(
         ("request_kind", "rule"),

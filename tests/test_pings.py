@@ -1137,3 +1137,150 @@ def test_a_refusal_reaches_the_owner_urgently_on_slack_and_email(env, monitor):
         "security.refused" in env.texts()[0]
         and env.mails()[0]["Subject"] == "[test-lab] security.refused"
     )
+
+
+# ---- review WP10: adversarial cases ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "scorer output:\nH-000123 failed",  # JSON writes the newline as \n: "nH-..."
+        "see run_H-000123",
+        "trialL-000042",
+        "H-0001234a",
+    ],
+)
+def test_a_hidden_run_id_next_to_a_letter_digit_or_newline_is_still_hidden(summary):
+    event = Event(
+        at=iso(T0),
+        event="scorer.failed",
+        severity="urgent",
+        subject="student1-g1",
+        summary=summary,
+    )
+    assert event_class(event) == "hidden"
+
+
+def test_an_alert_id_is_not_taken_for_a_hidden_run():
+    event = Event(
+        at=iso(T0),
+        event="alert.raised",
+        severity="urgent",
+        subject="AL-000123",
+        summary="AL-000123 raised",
+    )
+    assert event_class(event) == "research"
+
+
+@pytest.mark.parametrize("flag", [1, "yes"])
+def test_any_true_hidden_flag_marks_the_event_hidden(flag):
+    event = Event(
+        at=iso(T0),
+        event="scorer.failed",
+        severity="urgent",
+        subject="student1-g1",
+        summary="failed",
+        data={"hidden": flag},
+    )
+    assert event_class(event) == "hidden"
+
+
+def test_a_hidden_run_after_a_line_break_never_reaches_the_standin(env):
+    p = env.pinger(env.standin_config(batch_minutes=1), standin=True)
+    env.ev("scorer.failed", "student1-g1", "stderr:\nH-000123: boom")
+    p.step()
+    assert env.inbox_files() == []
+    assert len(env.texts()) == 1  # the owner has it
+
+
+def test_the_owner_audience_cannot_list_the_standin_inbox(env):
+    inbox = Channels(normal=["inbox"], urgent=["inbox"])
+    config = env.config(audiences={"professor": inbox, "owner": inbox})
+    with pytest.raises(ValueError, match="owner audience"):
+        env.pinger(config, standin=True)
+
+
+def test_a_failing_pause_is_tried_again_at_the_next_attack(env):
+    calls = []
+
+    def pause(agent):
+        calls.append(agent)
+        if len(calls) == 1:
+            raise OSError("tmux is busy")
+
+    monitor = RefusalMonitor(env.config(), env.log, pause, env.clock)
+    for _ in range(4):
+        monitor("student1-g1", "auth", "x")
+    with pytest.raises(OSError):
+        monitor("student1-g1", "auth", "x")  # the fifth: pause fails
+    monitor("student1-g1", "auth", "x")  # the sixth must try again, not start over
+    assert calls == ["student1-g1", "student1-g1"]
+    assert len(env.journal("agent.paused")) == 1
+
+
+def test_a_failing_journal_does_not_stop_the_pause(env):
+    class BrokenLog:
+        def append(self, entry):
+            raise OSError("disk full")
+
+    paused = []
+    monitor = RefusalMonitor(env.config(), BrokenLog(), paused.append, env.clock)
+    for _ in range(5):
+        with pytest.raises(OSError):
+            monitor("student1-g1", "auth", "x")
+    assert paused == ["student1-g1"]
+
+
+def test_the_monitor_counts_exactly_from_many_threads(env):
+    paused = []
+    monitor = RefusalMonitor(env.config(), env.log, paused.append, env.clock)
+
+    def attack():
+        for _ in range(50):
+            monitor("student1-g1", "auth", "x")
+
+    threads = [threading.Thread(target=attack) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(paused) == 8 * 50 // 5
+
+
+def test_a_grouped_message_shows_the_latest_subject_with_the_latest_summary(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    data = {"agent": "student1-g1"}
+    env.ev("scorer.failed", "T-000001", "first failure", data=data)
+    p.step()
+    for n in (2, 3):  # held together
+        env.clock.advance(60)
+        env.ev("scorer.failed", f"T-00000{n}", f"failure {n}", data=data)
+        p.step()
+    env.clock.advance(600)
+    p.step()
+    last = env.texts()[-1]
+    assert "(x2)" in last and "failure 3" in last and "T-000003" in last
+    assert "T-000002" not in last
+
+
+def test_two_failing_channels_are_each_reported_at_once_on_the_others(env):
+    every = Channels(
+        normal=["slack", "email", "inbox"], urgent=["slack", "email", "inbox"]
+    )
+    owner = Channels(normal=["slack"], urgent=["slack"])
+    p = env.pinger(env.config(audiences={"professor": every, "owner": owner}))
+    env.slack.reply = (500, "no")
+    (env.mail_dir / "fail").write_text("")
+    env.ev("approval.needed", "AR-0001", "please approve")
+    p.step()  # failure 1 on slack and email
+    env.clock.advance(60)
+    p.step()  # failure 2
+    env.clock.advance(120)
+    p.step()  # failure 3: one pings.channel_failed per channel
+    p.step()  # both are read, and neither may wait for the other's group
+    failed = [f for f in env.inbox_files() if f["event"] == "pings.channel_failed"]
+    assert sorted(f["subject"] for f in failed) == [
+        "professor/email",
+        "professor/slack",
+    ]

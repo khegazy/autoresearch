@@ -475,7 +475,8 @@ class Proxy:
     on_refusal : Callable[[str, str, str], None], optional
         Called as ``(agent lab id, rule, detail)`` once for every refusal, with that refusal's
         own rule, so the caller can tell an attack from a mistake. It does no grouping: ``serve``
-        groups owner events once, keyed (event, agent, rule).
+        groups owner events once, keyed (event, agent, rule). It runs in a worker thread, so
+        it must be thread-safe (``pings.RefusalMonitor`` is).
     """
 
     def __init__(
@@ -701,7 +702,7 @@ class Proxy:
                     challenge,
                 )
                 if refusal.status < 500:
-                    self._ping(agent.lab_id, refusal)
+                    await self._ping(agent.lab_id, refusal)
             # No record on disk, no answer (spec Section 9, "Order").
             if not await self._record(
                 agent, scope, method, response.status_code, rule, sha
@@ -1111,7 +1112,7 @@ class Proxy:
             if state.inflight >= MAX_INFLIGHT:
                 raise Refusal("concurrency", f"at most {MAX_INFLIGHT} requests at once")
         except Refusal as refusal:
-            self._ping(agent.lab_id, refusal)
+            await self._ping(agent.lab_id, refusal)
             await self._record(agent, scope, "WS", 403, refusal.rule, None)
             with contextlib.suppress(*_CLIENT_GONE):
                 await ws.close(code=1008)
@@ -1173,12 +1174,19 @@ class Proxy:
     # ----------------------------------------------------------------------------------
     # Refusal events (spec Section 6, "Request log and refused attempts")
     # ----------------------------------------------------------------------------------
-    def _ping(self, lab_id: str, refusal: Refusal) -> None:
-        """Report one refusal, with its own rule, to ``on_refusal``; a failing callback is logged."""
+    async def _ping(self, lab_id: str, refusal: Refusal) -> None:
+        """Report one refusal, with its own rule, to ``on_refusal``; a failing callback is logged.
+
+        The callback runs in a worker thread (it writes the event journal with ``fsync`` and
+        may pause an agent), so a slow one delays only this agent's refused request, never
+        the event loop that serves every other agent.
+        """
         if self._on_refusal is None:
             return
         try:
-            self._on_refusal(lab_id, refusal.rule, refusal.detail)
+            await asyncio.to_thread(
+                self._on_refusal, lab_id, refusal.rule, refusal.detail
+            )
         except Exception:
             logger.exception("on_refusal failed")
 

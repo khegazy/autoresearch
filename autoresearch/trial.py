@@ -86,9 +86,15 @@ def _check(pattern: re.Pattern, value: object, what: str) -> str:
     return value
 
 
-def utc_now() -> str:
-    """Return the current UTC time as ``2026-12-13T05:00:00Z`` (interface specification Sec. 0)."""
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def utc_now(seconds: float | None = None) -> str:
+    """Return a UTC time as ``2026-12-13T05:00:00Z`` (interface specification Sec. 0).
+
+    ``seconds`` since the epoch (a test's fake clock); default now.
+    """
+    moment = (
+        datetime.now(UTC) if seconds is None else datetime.fromtimestamp(seconds, UTC)
+    )
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def write_durable(path: Path, text: str, mode: int = 0o666) -> None:

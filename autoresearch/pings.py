@@ -34,11 +34,12 @@ import json
 import logging
 import re
 import subprocess
+import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
 
@@ -103,7 +104,10 @@ ATTACK_RULES = frozenset({"auth", "framing", "fetch_attack"})
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
-_HIDDEN_ID = re.compile(r"\b[HL]-\d{6,}\b")  # a hidden run's id (Section 0)
+# A hidden run's id (Section 0), searched in JSON text. No word boundaries, which an id after
+# "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
+# is excluded, so an alert id such as AL-000123 is not taken for an L- run.
+_HIDDEN_ID = re.compile(r"(?<![A-Z])[HL]-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
 
@@ -166,7 +170,11 @@ class PingConfig(Strict):
 
 
 class Routing(NamedTuple):
-    """Where one event goes: ``owner_event`` is whether it is grouped (before any stand-in remap)."""
+    """Where one event goes: ``owner_event`` is whether it is grouped.
+
+    An owner event is grouped even when a stand-in lab sends it to the inbox;
+    ``pings.channel_failed`` is never grouped.
+    """
 
     audience: str
     urgent: bool
@@ -253,7 +261,7 @@ def event_class(event: Event) -> str | None:
     searched = json.dumps([event.subject, event.summary, event.links, event.data])
     if (
         EVENTS.get(event.event, ("", False, None))[2] == "hidden"
-        or event.data.get("hidden") is True
+        or bool(event.data.get("hidden"))
         or _HIDDEN_ID.search(searched)
     ):
         return "hidden"
@@ -297,34 +305,41 @@ class RefusalMonitor:
             clock,
         )
         self._windows: dict[tuple[str, bool], deque[float]] = {}
+        self._lock = threading.Lock()  # the proxy calls from worker threads
 
     def __call__(self, agent: str, rule: str, detail: str) -> None:
-        """Count one refusal of ``rule`` by ``agent`` in its own window; raise events as needed."""
-        now, attack = self._clock(), rule in ATTACK_RULES
-        stamp = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        window = self._windows.setdefault((agent, attack), deque())
-        window.append(now)
-        while window and window[0] <= now - 3600:
-            window.popleft()
-        data = {"agent": agent, "rule": rule}
-        if attack:
-            emit(
-                self._events,
-                "security.refused",
-                agent,
-                f"{agent} refused ({rule}): {detail}",
-                data=data,
-                at=stamp,
+        """Count one refusal of ``rule`` by ``agent`` in its own window; raise events as needed.
+
+        The pause comes first and the window is emptied only after it succeeded, so neither a
+        failing ``pause`` nor a failing journal write lets an attack go uncounted.
+        """
+        with self._lock:
+            now, attack = self._clock(), rule in ATTACK_RULES
+            window = self._windows.setdefault((agent, attack), deque())
+            window.append(now)
+            while window and window[0] <= now - 3600:
+                window.popleft()
+            limit = (
+                self._config.attack_refusals_pause
+                if attack
+                else self._config.policy_refusals_per_hour + 1
             )
-        limit = (
-            self._config.attack_refusals_pause
-            if attack
-            else self._config.policy_refusals_per_hour + 1
-        )
-        if len(window) >= limit:
-            window.clear()
-            if attack:
+            fired = len(window) >= limit
+            if fired and attack:
                 self._pause(agent)
+            if fired:
+                window.clear()
+            stamp, data = utc_now(now), {"agent": agent, "rule": rule}
+            if attack:
+                emit(
+                    self._events,
+                    "security.refused",
+                    agent,
+                    f"{agent} refused ({rule}): {detail}",
+                    data=data,
+                    at=stamp,
+                )
+            if fired and attack:
                 emit(
                     self._events,
                     "agent.paused",
@@ -333,7 +348,7 @@ class RefusalMonitor:
                     data={"agent": agent, "cause": "security"},
                     at=stamp,
                 )
-            else:
+            elif fired:
                 emit(
                     self._events,
                     "agent.policy_refusals",
@@ -416,6 +431,11 @@ class Pinger:
                 "the Slack webhook must be an https URL (or loopback http in tests)"
             )
         professor = config.audiences["professor"]
+        owner = config.audiences["owner"]
+        if "inbox" in owner.normal + owner.urgent:
+            raise ValueError(
+                "the owner audience never uses the stand-in's inbox: hidden events go there"
+            )
         if standin and (professor.normal != ["inbox"] or professor.urgent != ["inbox"]):
             raise ValueError(
                 "in a stand-in lab the professor audience must be [inbox] for both"
@@ -494,6 +514,9 @@ class Pinger:
                 for c in dict.fromkeys(every.normal + every.urgent)
                 if c != event.data["channel"]
             ]
+            # Sent once per failing channel, never grouped: a group would hold the second
+            # channel's failure for 10 minutes and send it on the first one's channels.
+            owner_event = False
         return Routing(audience, urgent, list(channels), owner_event)
 
     def step(self) -> int:
@@ -553,8 +576,10 @@ class Pinger:
                     routing.audience,  # a hidden event never shares a group with an agent-visible one
                 )
                 held, _ = self._held.get(group, (None, None))
-                if held:
-                    held.count, held.summary = held.count + 1, item.summary
+                if held:  # the count grows; the text is the latest event's, all of it
+                    held.subject, held.summary = item.subject, item.summary
+                    held.links, held.at = item.links, item.at
+                    held.count += 1
                     held.seqs.append(event.seq)
                 else:
                     self._held[group] = (
@@ -575,7 +600,7 @@ class Pinger:
                 text = ", ".join(f"{n} x {name}" for name, n in sorted(counts.items()))
                 summary = f"{sum(counts.values())} undelivered events older than 24 hours ({text}); see {self._url}"
                 self._queues.setdefault(key, []).append(
-                    Item("pings.backlog", "", summary, [], utc_now(), 1, seqs)
+                    Item("pings.backlog", "", summary, [], utc_now(now), 1, seqs)
                 )
             self._cold = False
         for group in list(self._held):

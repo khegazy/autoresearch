@@ -402,6 +402,23 @@ HIDDEN = [
     trial_event(
         28, "T-000001", "failed", hidden_note="see H-000004"
     ),  # a visible trial's event that names a hidden run
+    # Review WP10: an id after a line break or an underscore escaped the old \b rule.
+    event(
+        29,
+        "security.refused",
+        "student1-g1",
+        summary="log:\nH-000005",
+        agent="student1-g1",
+        rule="auth",
+    ),
+    event(
+        30,
+        "agent.paused",
+        "student1-g1",
+        summary="for run_L-000006",
+        agent="student1-g1",
+        cause="x",
+    ),
 ]
 
 
