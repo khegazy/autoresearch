@@ -488,6 +488,19 @@ class TestSizeAndRate:
             {"summary": "a" * 201},
         )
 
+    def test_fields_the_server_does_not_join_must_be_strings(self, stack, world):
+        # A list here would escape the size and mention checks, which read strings.
+        for field in ("title", "summary", "conclusion"):
+            stack.fake.calls.clear()
+            assert_refused(
+                stack,
+                "postdoc",
+                "bad_json",
+                "PATCH",
+                "/api/v1/threads/9",
+                {field: ["a" * 150, "b" * 150]},
+            )
+
     def test_thirty_message_writes_an_hour_per_agent(self, stack, world):
         with stack.client("student1-g1") as client:
             codes = [

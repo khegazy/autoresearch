@@ -989,6 +989,11 @@ class Proxy:
             if name in body:
                 body[name] = _joined(body[name], name)
         for name in _TEXT_FIELDS:
+            # After the join above every text field must be a string (or absent), so no
+            # field escapes the size and mention checks; the server's schemas take only
+            # strings for title, summary and conclusion (schemas.py:188, 381, 417-425).
+            if body.get(name) is not None and not isinstance(body[name], str):
+                raise Refusal("bad_json", f"{name} must be a string")
             if isinstance(body.get(name), str) and len(body[name]) > self._max_chars:
                 raise Refusal(
                     "message_size",
