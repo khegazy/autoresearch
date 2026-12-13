@@ -1,9 +1,10 @@
-"""Durable appends to a JSONL log (interface spec Section 9, "Write rules").
+"""Durable appends to a JSONL log, and reading one back (interface spec Section 9, "Write rules").
 
-Only the JSONL rule lives here. The rule for whole files (temporary file, ``fsync``, rename,
+Only the JSONL rules live here. The rule for whole files (temporary file, ``fsync``, rename,
 ``fsync`` of the folder) is :func:`autoresearch.trial.write_durable`: ``trial.py`` runs on
 compute nodes as a single standard-library file and needs it there, so it cannot import it
-from this package, and a second copy here would be two sources of truth.
+from this package, and a second copy here would be two sources of truth. The notebook
+commits are in :mod:`autoresearch.records`.
 """
 
 from __future__ import annotations
@@ -126,3 +127,43 @@ class JsonlLog:
     def close(self) -> None:
         """Close the file."""
         os.close(self._fd)
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Read every complete line of a JSONL log written by :class:`JsonlLog`.
+
+    A last line without a newline is a write the writer has not finished (or a crash cut
+    off): it is skipped and logged, never parsed. Any other bad line is an error.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The log file; a missing file reads as an empty log.
+
+    Returns
+    -------
+    list of dict
+        One object per line, in file order.
+
+    Raises
+    ------
+    ValueError
+        If a complete line is not a JSON object.
+    """
+    if not path.exists():
+        return []
+    lines = path.read_bytes().split(b"\n")
+    if (
+        lines.pop()
+    ):  # text after the last newline: the log has no newline-terminated tail
+        logger.error("%s: skipped an incomplete last line", path)
+    records = []
+    for number, line in enumerate(lines, 1):
+        try:
+            record = json.loads(line)
+        except ValueError as error:
+            raise ValueError(f"{path}: line {number} is not JSON") from error
+        if not isinstance(record, dict):
+            raise ValueError(f"{path}: line {number} is not a JSON object")
+        records.append(record)
+    return records

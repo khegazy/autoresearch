@@ -17,6 +17,7 @@ dependencies = [
   "pyyaml>=6.0",
   "starlette>=0.46,<1",  # the proxy's request and WebSocket classes (versions as the_lab.api pins)
   "httpx>=0.28",
+  "markdown-it-py>=3",  # R-SHOW: console markdown with raw HTML, links and images off
   "uvicorn>=0.42",
   "websockets>=14,<17",
 ]
