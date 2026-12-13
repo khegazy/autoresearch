@@ -71,7 +71,8 @@ Eight choices shape everything else and are listed first for review at the end
    file-based rate limit.
 6. Every number that leaves lab state toward an agent passes one filter, **R-VIEW**
    (Section 3.4): hidden runs show only a verdict and a rounded overall score, released
-   at fixed times, and hidden-run ids are never shown.
+   at fixed times, and hidden-run ids are never shown. Revision 5 extends it to every view
+   of a hidden run's logs and outputs (Section 3.4; D-028).
 7. Approvals are decision-log entries bound to the hash of the action they unlock, which
    `serve` recomputes before it acts; a professor's mark is bound the same way to the
    version of the record it judges.
@@ -106,7 +107,7 @@ that follows an open question's recommendation. Plan text is cited as `Plan L<li
 | `autoresearch serve` (lab manager, proxy, lab tools, console, pinger, digest builder) | The owner, outside every container, in the lab's tmux session, launched by `autoresearch start` (Section 7) | One Unix socket per agent, the console socket, the control socket; in test labs also the stand-in's console and relay sockets (Section 7) | **Proposed:** one asyncio process, so it is the only writer of every lab file and needs no lock on lab files. The Slurm rate limiter's file lock belongs to the two servers (Section 4.2). A lock record on home stops a second copy on any node (Section 9). No language model inside it (Plan L1356) |
 | the_lab.api server, "visible" | Owner, outside containers | `<sockets>/thelab.sock` via `<paths.the_lab_python> -m uvicorn the_lab.app:app --uds` (audit §3; SP-uds confirms; built by package 9a, `docs/design/sessions.qmd` Section 5) | Holds agents' trials, ideas, threads. Reached by agents only through the proxy. Both servers are started by `serve` at cold-start step 6 and die with it (`prctl(PR_SET_PDEATHSIG, SIGTERM)`), so a killed `serve` leaves no server (D-029) |
 | the_lab.api server, "hidden" | Owner, outside containers | `<sockets>/thelab-hidden.sock` | **Proposed.** Holds every lab-launched run whose details agents must not see: full evaluation, locked test, and runs of the private known-answer and planted methods (D-019). Never proxied. Reason: the_lab.api's list, compare, orient and chart routes would otherwise return hidden runs' metrics and logs to agents, and filtering about 30 read routes is fragile. One server per repository (`private_app.py:64-74`), so it has its own lab-owned clone. **Cost:** a second server process (its memory is measured in S5), a second clone and bare repository, a second poller in the Slurm budget (Section 4.2), one more fetch per candidate, and a second re-attach at cold start. Agents register only on the visible server |
-| Agent containers | podman-hpc, one per agent session (Plan L611) | Nothing | Started by `serve` with `env -i` and the site's flags (D-009). Each runs as the command of its own tmux session on the lab's tmux server (WP2b, review W6), which gives Claude Code its terminal and lets `attach postdoc` reach the postdoc's pane. **Names** (ruling of the lead agent, 13 Dec 2026; `issues/container_names_can_collide_between_labs.md`): the container and its tmux session share one name, `<lab>--<agent id>`. Agent ids contain only single hyphens and lab instance names may not contain `--` (Section 2.3), so the first `--` always ends the lab name and two labs of one owner on one node can never give one container name; podman's container names are shared by all of one user's containers on a node, and with a single `-` lab `x` with agent `skeptic-postdoc` and lab `x-skeptic` with agent `postdoc` gave the same name. The same rule holds for **every** lab-prefixed container or tmux name: `<lab>--serve`, `<lab>--scorer-<id>`, `<lab>--fetch-<agent id>` and any later one, so one rule proves all of them unique (ruling of the lead agent, 13 Dec 2026, on revision 5's first question). Package 9a built a single `-`; package 9c changes every name. Every tmux target is exact (`=<name>`, measured: `test-lab-student1-g1` also reached `test-lab-student1-g10`; D-029). Each session runs with `remain-on-exit on`, and `serve` finds exited containers by polling `tmux list-panes -t =<session> -F '#{pane_dead} #{pane_dead_status}'` on its watchdog cycle (tmux, not `serve`, is the container's parent; review R3-13) |
+| Agent containers | podman-hpc, one per agent session (Plan L611) | Nothing | Started by `serve` with `env -i` and the site's flags (D-009). Each runs as the command of its own tmux session on the lab's tmux server (WP2b, review W6), which gives Claude Code its terminal and lets `attach postdoc` reach the postdoc's pane. **Names** (ruling of the lead agent, 13 Dec 2026; `issues/container_names_can_collide_between_labs.md`): the container and its tmux session share one name, `<lab>--<agent id>`. Agent ids contain only single hyphens, every part after the lab name starts with a letter, and lab instance names may not contain `--` (Section 2.3), so no two pairs of a lab name and a suffix give one name, and two labs of one owner on one node can never give one container name; podman's container names are shared by all of one user's containers on a node, and with a single `-` lab `x`'s fetch container for its postdoc (`x-fetch-postdoc`) and lab `x-fetch`'s postdoc (`x-fetch-postdoc`) got the same name (revision 5 review, R5-8; the issue's example `skeptic-postdoc` is not an agent id under Section 0). The same rule holds for **every** lab-prefixed container or tmux name: `<lab>--serve`, `<lab>--scorer-<id>`, `<lab>--fetch-<agent id>` and any later one, so one rule proves all of them unique (ruling of the lead agent, 13 Dec 2026, on revision 5's first question). Packages 9a (`sessions.py`, `lab_manager.py`) and 8 (`scoring.py`, the scorer's name) built a single `-`; package 9c changes every name. Every tmux target is exact (`=<name>`, measured: `test-lab-student1-g1` also reached `test-lab-student1-g10`; D-029). Each session runs with `remain-on-exit on`, and `serve` finds exited containers by polling `tmux list-panes -t =<session> -F '#{pane_dead} #{pane_dead_status}'` on its watchdog cycle (tmux, not `serve`, is the container's parent; review R3-13) |
 | Trial and hidden-run containers | podman-hpc inside Slurm job steps on compute nodes | Nothing | `--network=none` (D-009) |
 | Scorer and fetch containers | podman-hpc on the login node, started by `serve`, named `<lab>--scorer-<id>` and `<lab>--fetch-<agent id>` (names as in "Agent containers") | Nothing | `--network=none`. Two separate limits: one scorer at a time, and one fetch at a time, so a long scoring run never delays `submit_trial`. The scorer runs here, not in a Slurm job, in the trial's own image (Section 4.1, "Scorer"; D-028) |
 | tmux | Owner | `<sockets>/tmux.sock` (`tmux -S`) | tmux only, never screen (C-54). Sessions: `<lab>--serve` and one `<lab>--<agent id>` per agent (names above). Whether a client is attached to `<lab>--postdoc` is how the lab knows the professor is present (Section 3.2). `start` first removes a `<lab>--serve` session whose pane is dead, which a killed `serve` leaves behind under `remain-on-exit` (D-029) |
@@ -149,11 +150,15 @@ where cited.
 
 **Secret files** (ruling of the lead agent, 13 Dec 2026; D-029). Every secret file the lab
 reads must pass `agent.check_private` (`autoresearch/agent.py`): checked with `lstat`, it
-must be a regular file (not a link) owned by the owner, with mode 600; a folder an env file
-is made in must be a folder of the owner with mode 700. This covers the Claude token, the
+must be a regular file (not a link) owned by the owner, with no permission bit for group or
+others (mode 600 or stricter); a folder an env file is made in must be a folder of the owner
+with no such bit (mode 700 or stricter). This covers the Claude token, the
 admin login, the env files, and every file of `secrets/` above (the console password and
 key, the Slack webhook, the GitHub token and the stand-in's password, as their packages
-read them). `serve` refuses to start, naming the file, if one fails. The admin login
+read them). If the admin login fails, `serve` refuses to start, naming the file. As built
+(package 9a), the Claude token and the env files are checked at each agent start instead:
+a failure stops that agent's start, which is logged, and `serve` goes on (revision 5
+review, R5-3). The admin login
 `secrets/thelab_admin` is one line `user:password`; any other content also stops the start
 (`docs/design/sessions.qmd` Section 9).
 
@@ -181,7 +186,7 @@ socket. Containers have their own `/tmp`, so host `/tmp` is unseen
 
 Every podman-hpc call runs from `env -i` with only `PATH=/usr/bin:/bin` and `HOME` and
 `SCRATCH` both set to the site file's `containers.podman_scratch` (`agent.podman_env`; on
-compute nodes also `USER`, which podman-hpc needs there), every container gets only the
+compute nodes `trial.container_env`, which adds `USER`, because podman-hpc needs it there), every container gets only the
 variables listed, and only the mounts listed (D-009; podman-hpc otherwise mounts home or
 scratch from environment variables, `docs/sites/perlmutter.qmd` §3). The podman call's
 `HOME` is the lab's podman folder, not `/tmp`, so podman-hpc's own state stays out of the
@@ -215,7 +220,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | Skeptic | As agent, but `/work` is a fresh clone at the audited commit, and no `/data` unless the problem has public data | rw | Gets working-evaluation files and rounded full results only (C-26) |
 | Reviewer | As agent; `/work` is a fresh clone on branch `review/<RV id>` at the head of the range | rw | |
 | Investigator | As agent without a `/work` clone of agent code; no hidden material (C-26). Reaches saved outputs only through the what-if tool | — | |
-| Stand-in professor (test labs) | `<pa>/notebooks/<lab>` → `/lab/notebook`; `<sockets>/standin/` → `/run/lab/standin/` (console socket, postdoc relay socket); `<sa>/labs/<lab>/standin/inbox` → `/lab/inbox`; `<sa>/labs/<lab>/standin/home` → `/home/agent` (rw) | ro, except the home | provisional (Q-PLAN-3). `connect()` works through the read-only socket mount (as for agents, M7). Env file holds `CLAUDE_CODE_OAUTH_TOKEN` and `STANDIN_CONSOLE_PASSWORD` (Section 7). No proxy socket, no clone and no MCP configuration: the stand-in reaches the lab only as the professor would (Plan L1290). Its launch is built by WP13, as its own function or a role flag in `autoresearch/agent.py`, which also extends `SECRET_NAMES` (`agent.py:66`) with its password (review R3-13) |
+| Stand-in professor (test labs) | `<pa>/notebooks/<lab>` → `/lab/notebook`; `<sockets>/standin/` → `/run/lab/standin/` (console socket, postdoc relay socket); `<sa>/labs/<lab>/standin/inbox` → `/lab/inbox`; `<sa>/labs/<lab>/standin/home` → `/home/agent` (rw) | ro, except the home | provisional (Q-PLAN-3). `connect()` works through the read-only socket mount (as for agents, M7). Env file holds `CLAUDE_CODE_OAUTH_TOKEN` and `STANDIN_CONSOLE_PASSWORD` (Section 7). No proxy socket, no clone and no MCP configuration: the stand-in reaches the lab only as the professor would (Plan L1290). Its launch is built by WP13, as its own function or a role flag in `autoresearch/agent.py`, which also extends `SECRET_NAMES` (`agent.py:71`) with its password (review R3-13) |
 | Trial (any kind) | `jobs/.../<label>/worktree` → `/work` | ro | `HOME=/tmp`, `CUDA_VISIBLE_DEVICES`; `--network=none`; GPU flag from the site file; working folder `/work/<workdir>` (`inputs.json`); command `<entry[0]> /opt/lab/run_trial.py` (Section 4.1). After the site's flags, `TRIAL_LIMITS` (`autoresearch/trial.py`): podman's seccomp profile, `--cap-drop=all`, `no-new-privileges`, a read-only image with an 8 GiB `/tmp`, 4096 processes (both sizes provisional). Site trial flags must hold `--network=none` and pass `trial.WEAKENING_FLAG`, shared with the agent launcher. podman-hpc's hook stays on, because `--gpu` needs it (measured), so the trial image is built by the lab from `containers/trial/Containerfile` and sets no `MOUNT_*`, `ENABLE_*`, `PODMANHPC_MODULES_DIR` or `LOG_PLUGIN` (D-027). Container name `<trial id>-<pid>` |
 | | `trials/<id>/inputs.json` → `/run/lab/inputs.json` | ro | Written by `serve` (gate 2); no agent string reaches a shell script |
 | | `<pa>/hegazy_lab/<launcher>` → `/opt/lab/run_trial.py` | ro | |
@@ -755,7 +760,8 @@ is made for it. The current mark of a target is its latest `mark` entry.
 | `sent_back_by_professor` | Console | The changes asked for, stored in `reason` (required) |
 
 The extra field is a field of the decision-log entry itself: `verdict` on an
-`accepted_by_postdoc` mark, and `reason` on the others (`records.Decision`; D-030,
+`accepted_by_postdoc` mark, and `reason` on the marks of the table that require one
+(`approved_by_professor` has none) (`records.Decision`; D-030,
 `docs/design/records.qmd` Section 6).
 
 Every `mark` entry carries `record_sha256`, the SHA-256 of the canonical encoding (Section
@@ -925,7 +931,7 @@ pool spent), which moves when a reserved charge is corrected (Section 2.5).
 
 | Type | `target` | `base` | `change` | Check before acting (Section 7) |
 | --- | --- | --- | --- | --- |
-| `large_compute`, from gate 9 | The approach (`A-id`) | The approach's `record_sha256` | `{trials, reserved_milli}`: the batch's stable inputs, per trial `{template, overrides, seed, steps, commit, nodes, gpus, walltime_s}`, sorted by their canonical encoding (`records.batch_change`), and the batch's reserved size in milli-node-hours | Rebuild from the pending batch; equal hash → submit |
+| `large_compute`, from gate 9 | The approach (`A-id`) | The approach's `record_sha256` | `{trials, reserved_milli}`: the batch's stable inputs, per trial `{template, overrides, seed, steps, commit, nodes, gpus, walltime_s}`, sorted by `json.dumps(trial, sort_keys=True)` (`records.batch_change`, the one place that sorts; not the canonical encoding, whose separators differ), and the batch's reserved size in milli-node-hours | Rebuild from the pending batch; equal hash → submit |
 | `large_compute`, from `allocate_budget` | The student's agent id | The problem's `record_sha256` | `{problem, node_hours_milli, trials}` of the allocation | Rebuild from the pending allocation; equal → apply |
 | `beyond_ceiling` | The problem (`P-id`) | The problem's `record_sha256` | The requested pool `{node_hours_milli, trials, days}` | Rebuild; equal → apply |
 | `direction_change` | The item whose locked field or professor share would change | The item's `record_sha256` | The proposed field values, or the allocation that would cut the share | Rebuild from the current record; a changed record gives a different `base`, so the request closes as `stale` |
@@ -1157,13 +1163,13 @@ before the job exists.
 
 | Rule | Detail (**Proposed** unless cited) |
 | --- | --- |
-| Script | Its first line after the_lab.api's preamble block is `cd <sa>/labs/<lab>/trials`, so it never runs in the agent's checkout, where the wrapper leaves it (`executors/slurm.py:713-750`; review M4). No `export` line at all, because the_lab.api hoists `export` lines above the preamble (`deps.py:350-371`, audit §2 item 3; `trial.build_script`). Programs by absolute path; any Python on the host runs as `job_python -I` (C-72; audit §2). Contains only lab-generated values: paths, ids matching `[A-Za-z0-9._/-]+`, and the site's flags, each quoted with `shlex`; the trial image (which holds `:` and `@`) appears only in `inputs.json`, never in the script. Starts one **supervisor** per trial in the background (`job_python -I trial.py step ...`, `trial.run_step`), waits for all of them and exits 0, so one failed trial never fails the batch (audit §2 items 1 and 2). Each supervisor writes `started`, runs one `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH,HOME,SCRATCH,USER` step, checks the trial's `cancel` file every 30 s (Section 4, `cancelled` rows) and writes `exit`. WP5 moved this logic from shell to Python, because JSON written from shell needs quoting and the Python is testable with fakes (D-027; `docs/design/trials.qmd` Section 7) |
+| Script | After the_lab.api's preamble block it records the checkout's path (`code="$(pwd -P)"`, the folder mounted at `/work`) and then runs `cd <sa>/labs/<lab>/trials`, so it never runs in the agent's checkout, where the wrapper leaves it (`executors/slurm.py:713-750`; review M4). No `export` line at all, because the_lab.api hoists `export` lines above the preamble (`deps.py:350-371`, audit §2 item 3; `trial.build_script`). Programs by absolute path; any Python on the host runs as `job_python -I` (C-72; audit §2). Contains only lab-generated values: paths, ids matching `[A-Za-z0-9._/-]+`, and the site's flags, each quoted with `shlex`; the trial image (which holds `:` and `@`) appears only in `inputs.json`, never in the script. Starts one **supervisor** per trial in the background (`job_python -I trial.py step ...`, `trial.run_step`), waits for all of them and exits 0, so one failed trial never fails the batch (audit §2 items 1 and 2). Each supervisor writes `started`, runs one `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH=/usr/bin:/bin,HOME=<podman_scratch>,SCRATCH=<podman_scratch>,USER=<owner>` step (values set by `trial.container_env`, not taken from the job's environment, whose `HOME` and `SCRATCH` are the owner's; Slurm adds its own `SLURM_*` and `CUDA_VISIBLE_DEVICES`), checks the trial's `cancel` file every 30 s (Section 4, `cancelled` rows) and writes `exit`. WP5 moved this logic from shell to Python, because JSON written from shell needs quoting and the Python is testable with fakes (D-027; `docs/design/trials.qmd` Section 7) |
 | Step output | Each step's stdout and stderr, including `srun`'s and podman-hpc's own messages, go to the trial's `stdout.log` and `stderr.log`, never to `script.log`. Reason: the runner fails the whole experiment when `script.log` holds an `Error:` line (`runner.py:1711-1740`), and podman prints such lines |
 | Launcher | The trial container runs `<entry[0]> /opt/lab/run_trial.py`. The launcher reads `/run/lab/inputs.json` and executes `entry` + overrides + `<seed_key>=<seed>` + `<steps_key>=<steps>` + `hydra.run.dir=/out` as an argument list, never through a shell, starting in `/work/<workdir>`. The launcher is `autoresearch/trial.py` itself, mounted read-only. It renders the overrides through the same checking function again, so `inputs.json` is safe on its own (`docs/design/trials.qmd` Section 4); revision 4 said it did not check them again (review M4) |
 | `started`, `exit` | Written by the trial's supervisor, outside the trial container, with `trial.write_durable` (the durable-write rule of Section 9: temporary file, `fsync`, rename, `fsync` of the folder). They are the trusted per-trial state |
 | `out/` contents | The files named by `templates.<t>.outputs.files`, in `npy`, `safetensors` or HDF5 without object types; pickle and ordinary PyTorch checkpoints are refused (Plan L620). Phase 1 accepts `npy` only: the scorer parses `.npy` itself (no `np.load`, no pickle, value types at most 8 bytes wide). The test problem writes `prediction.npy`, one plain array rather than an `.npz` archive, whose file size does not bound what it unpacks to (D-027, D-028). Also `train_log.jsonl` (one line per logged step: `step`, `loss` and any training measures) and Hydra's `.hydra/config.yaml`. An offline W&B folder may be written but is not uploaded in Phase 1 (Section 12). Everything in `out/` is untrusted input (Plan L615), read only under R-READ |
 | Size | `templates.<t>.outputs.max_bytes` per trial (default 2 GiB) and the R-READ listing limits; more makes the trial `invalid` |
-| Scorer | Runs in its own `--network=none` container on the login node, started by `serve`, one at a time (a limit separate from the fetch container's; a file lock in the trials folder), from copies staged in `score/` (Section 1.3), in a Python process (`python -I -B /opt/lab/scorer.py`) that never imports agent code (Plan L601). It takes its request on standard input, reads `/in` under R-READ, calls the problem's `evaluate(arrays, trial, refs)` (a `ValueError` means an invalid trial) and writes one file to `/result`; `serve` validates it under R-READ (one file, at most 1 MiB, strict JSON, naming this trial, evaluator version and case set) and writes the score record. A run longer than `evaluation.scorer_timeout_minutes` is ended with `podman-hpc rm --force --time=0` by name, and `run --replace` clears a leftover container (D-028). **Image** (ruling of the lead agent, 13 Dec 2026; D-028): the scorer runs in the trial's own image, the one place the project's libraries are pinned, and loads that image's `site-packages`. This is safe only while trial images come from the lab's templates (`templates.<t>.image`, built by the lab). Before templates let agents choose images, the lab must give the scorer an image of its own. Until `serve` calls it from the R-READ reader child, reading the result in `serve`'s process and the `rm` call without a timeout can block `serve` (`issues/scoring_can_block_serve.md`). Reason for the login node: a scoring job per trial would double the Slurm jobs against `jobs.total_max` = 4 and the debug limits, and add Slurm queries (Section 4.2). Scoring that needs a GPU is a Phase 2 open point (Section 12) |
+| Scorer | Runs in its own `--network=none` container on the login node, started by `serve`, one at a time (a limit separate from the fetch container's; a file lock in the trials folder), from copies staged in `score/` (Section 1.3), in a Python process (`<entry[0]> -I -B /opt/lab/scorer.py`, the trial image's Python) that never imports agent code (Plan L601). It takes its request on standard input, reads `/in` under R-READ, calls the problem's `evaluate(arrays, trial, refs)` (a `ValueError` means an invalid trial) and writes one file to `/result`; `serve` validates it under R-READ (one file, at most 1 MiB, strict JSON, naming this trial, evaluator version and case set) and writes the score record. A run longer than `evaluation.scorer_timeout_minutes` is ended with `podman-hpc rm --force --time=0` by name, and `run --replace` clears a leftover container (D-028). **Image** (ruling of the lead agent, 13 Dec 2026; D-028): the scorer runs in the trial's own image, the one place the project's libraries are pinned, and loads that image's `site-packages`. This is safe only while trial images come from the lab's templates (`templates.<t>.image`, built by the lab). Before templates let agents choose images, the lab must give the scorer an image of its own. Until `serve` calls it from the R-READ reader child, reading the result in `serve`'s process and the `rm` call without a timeout can block `serve` (`issues/scoring_can_block_serve.md`). Reason for the login node: a scoring job per trial would double the Slurm jobs against `jobs.total_max` = 4 and the debug limits, and add Slurm queries (Section 4.2). Scoring that needs a GPU is a Phase 2 open point (Section 12) |
 | SCRIPT_GUARD | the_lab.api prepends a guard that exits unless `THE_LAB_TOKEN` is set (`deps.py:74-79`). After D-021 the token authenticates nothing; WP4 keeps the wrapper setting it so the guard passes (WP4 design, "Patch 5") |
 
 ### 4.2 Where trial and job state come from [WP2a]
@@ -1306,8 +1312,11 @@ the_lab.api's own) and the hooks of Section 5.4 are built by build-order package
 the `resume` source, which package 9a builds and 14 extends to `compact` (review R3-13).
 `cancel_trial` belongs to package 9b with `submit_trial`. Package 10 built the refusal
 monitor (`pings.RefusalMonitor`), which turns each refusal it is told of into
-`security.refused`, `agent.paused` and `agent.policy_refusals` (D-030); the proxy reports its
-own refusals to it, and package 14 reports the lab tools' refusals, `fetch_attack` included.
+`security.refused`, `agent.paused` and `agent.policy_refusals` (D-030). The proxy reports its
+own refusals to it once `serve` passes the monitor as the proxy's `on_refusal`, which package
+10's wiring commit does: today `lab_manager.serve` builds the proxy without a callback, so a
+refusal pings no one and pauses no agent (revision 5 review, R5-1; Section 12). Package 14
+reports the lab tools' refusals, `fetch_attack` included.
 Package 10 delivers every event (review R3-12). Every tool of the table above is Phase 1 except `what_if` (Phase 2). A tool
 from a later phase is not offered by `GET /lab/v1/tools` while `lab.phase` is lower, and a
 call to it is refused with `not_offered`.
@@ -1390,8 +1399,11 @@ relative to that stored value is not applied; it files a `direction_change` requ
    - The postdoc and the investigator never submit. Lab-launched kinds (`full_eval`,
      `locked_test`, `planted`, `noise`, `baseline`, `boundary_test`) are created by `serve`
      and do not pass through the tool.
-2. **Overrides** (review F5). Each accepted value is parsed with Hydra's own override
-   parser (built by WP5, `trial.override_arg`; D-027). Refused: a `+`, `++` or `~` prefix; keys
+2. **Overrides** (review F5). Each accepted value is rendered by `trial.override_arg`
+   (built by WP5; D-027), an allowlist of scalars that does not import Hydra, because
+   `trial.py` is standard library only; a unit test checks that Hydra's own override parser
+   (hydra-core 1.3.8) reads each accepted value as one finite scalar under the checked key
+   (`tests/test_trial.py`). Refused: a `+`, `++` or `~` prefix; keys
    under `hydra.` or the `hydra/` groups; any key with a `_target_` component; the seed and step
    keys and `hydra.run.dir`; a key that matches no `templates.<t>.overridable` glob; any value
    other than a boolean (`true` or `false`), an integer, a finite float or a plain word of
@@ -1646,7 +1658,7 @@ Sections 2 and 6; D-030).
 | Console pages | Rendered on the server. Every agent string is HTML-escaped. Markdown is rendered with a CommonMark parser with raw HTML, links, images, autolinks, reference links and headings turned off, and the result escaped. Links are shown as plain text with the full URL, never as live links to agent-supplied URLs. Image syntax is shown as text, and no remote image is loaded. Every response sends `Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`: the pages carry no script, so script injected by an agent cannot read the CSRF token or submit a form |
 | Notebook files (read in VS Code) | Frontmatter is written only with `yaml.safe_dump`, with non-ASCII characters as escapes. Agent-written body sections are written as quoted blocks (every line prefixed `> `) under headings the lab writes, so a heading inside agent text cannot pass for a lab section such as "Professor's decision". In agent text `\`, `<` (no raw HTML) and `[` are escaped, so `[text](url)` is no live link and `![…](…)` no image (review R3-21). No code reads state from a body heading |
 | Slack | `&`, `<` and `>` are replaced by `&amp;`, `&lt;` and `&gt;` in every field, so `<!channel>`, `<!here>` and `<url\|label>` stay text (Slack's message formatting rules, as cited in review W4). The webhook payload is the top-level `text` only, with `"parse": "none"`, `"unfurl_links": false`, `"unfurl_media": false`, no `link_names` and no blocks, so a bare URL or a plain `@here` in agent text is not turned into a link or a mention (Slack's "Formatting message text", per review R3-15). If a test shows that the incoming webhook ignores `parse: none`, agent text is put in code spans instead (`pings.slack_code_spans`, Section 2.3). Package 10 read Slack's documentation on 13 Dec 2026: it describes `parse` for the Web API, not for incoming webhooks, and says plain URLs stay clickable even with parsing off, so a bare URL in agent text will probably become a link (`docs/design/records.qmd` Section 7). Links are only lab-built paths (notebook path, console page) |
-| Email | Fixed subject `[<lab name>] <event name>`, with no agent text. Plain-text body; agent text in it has CR removed. Sent with `sendmail -i -- <mail.owner>` with the message on standard input, never with `-t`; the only header lines are the lab's: `From`, `To`, `Subject`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and `Content-Transfer-Encoding: 8bit` (review R3-22). A batched email's subject is `[<lab name>] <n> events`. The recipient comes only from the site file. Sender and recipient must be plain addresses, and body lines are cut at 200 characters (`show.email_message`; D-030) |
+| Email | Fixed subject `[<lab name>] <event name>`, with no agent text. Plain-text body; agent text in it has CR removed. Sent with `sendmail -i -- <mail.owner>` with the message on standard input, never with `-t`; the only header lines are the lab's: `From`, `To`, `Subject`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and `Content-Transfer-Encoding: 8bit` (review R3-22). A batched email's subject is `[<lab name>] <n> events`. The recipient comes only from the site file. Sender and recipient must be plain addresses, and body lines longer than 200 characters are split into lines of 200 (`show.email_message`; D-030) |
 | Terminals | Every agent string a command prints, and every screen captured by the relay, has its C0 and C1 control characters removed (newline and tab kept), which removes every escape sequence |
 | File names | A slug from agent text is lower case `[a-z0-9-]`, 1 to 60 characters; if nothing is left, the name is the id alone |
 
@@ -1862,7 +1874,7 @@ has an `alternates` file, which must yield no host data in the bundle.
 
 | File type | How it is written |
 | --- | --- |
-| JSON and markdown records | Write to `<name>.tmp.<pid>` in the same folder, flush, `fsync` the file, `os.replace` onto the name, then `fsync` the folder. The lab's one write function is `trial.write_durable` (with a `mode` argument, so a secret is never world-readable even briefly), used by records, sessions, scoring and the trial supervisor. It lives in `trial.py`, not in the_lab.api's `jsonio.write_text_atomic` as revision 4 said, because `trial.py` runs alone on compute nodes with the standard library only and the_lab.api is not installed in the lab's environment (`docs/design/records.qmd` Section 6, `sessions.qmd` Section 9) |
+| JSON and markdown records | Write to `<name>.tmp.<pid>` in the same folder, flush, `fsync` the file, `os.replace` onto the name, then `fsync` the folder. The lab's one write function is `trial.write_durable` (with a `mode` argument, so a secret is never world-readable even briefly), used by records, sessions, the lock record, pings, scoring and the trial supervisor. It lives in `trial.py`, not in the_lab.api's `jsonio.write_text_atomic` as revision 4 said, because `trial.py` runs alone on compute nodes with the standard library only and the_lab.api is not installed in the lab's environment (`docs/design/records.qmd` Section 6, `sessions.qmd` Section 9) |
 | JSONL logs | Opened with `O_APPEND`; one complete line (with `seq`) per `write`, then `fsync`. On start, a last line without a newline is cut off and logged |
 | Notebook commits | After the file write: a commit of the named paths only (`commit --only -- <paths>`) through `lab_git` (hooks, global and system configuration off) with `-c core.hooksPath=/dev/null`, one commit at a time (`records.notebook_commit`; D-030). On start, a stale `.git/index.lock` with no running git process is removed, and record files written but not committed are committed as "cold-start recovery". This departs from Plan L800 ("a half-made commit is discarded"): a record on disk may already have been acknowledged (next row), so discarding it would lose an acknowledged write |
 | Order | A request is acknowledged to an agent or the console only after its record is on disk (Plan L795) |
@@ -1943,8 +1955,9 @@ nodes, so the lock lives there.
 13. Emit `lab_manager.restarted`.
 
 S16 tests it by killing the process between each pair of steps. Package 9a built the
-order with marked hooks for the steps later packages own (3, 4, 5, 7, 8, parts of 10, 11 and
-13), and its S16 test kills `serve` after each step 1 to 13 and checks that the next
+order with marked hooks for the steps later packages own (3, 4, 5, 7, 8, 13, and parts of 2,
+10, 11 and 12: the takeover's decision entry and event, the scorer and fetch clean-up, the
+console and control socket, the owner's ping for an agent not resumed), and its S16 test kills `serve` after each step 1 to 13 and checks that the next
 `start` leaves the lab whole (`docs/design/sessions.qmd` Section 5; D-029).
 
 ## 10. Known open details (Plan L1361) [WP2b]
@@ -2017,7 +2030,7 @@ These points stay open until the phase or package named.
 | Record ids | Allocating an id and writing its record under one lock (`issues/record_id_allocation_race.md`, package 10's wiring commit; Section 0) |
 | `fetch_attack` | Not raised by any code until package 14 builds the fetch tool (`issues/fetch_attack_rule_name.md`); until then such an attack counts as a policy refusal (Sections 5.1, 6) |
 | Ping batch cap | The 50-event cap of Section 8 is not built yet (`issues/ping_batch_size_unbounded.md`) |
-| Names and memory (package 9c) | Container and tmux names with `--` (`<lab>--<agent id>`, `--serve`, `--scorer-<id>`, `--fetch-<agent id>`) and the `--` check on lab names (Section 1.1); the cgroup walk from `/proc/self/cgroup` for free memory (Section 2.3). Package 9a built a single `-` and a fixed cgroup folder |
+| Names and memory (package 9c) | Container and tmux names with `--` (`<lab>--<agent id>`, `--serve`, `--scorer-<id>`, `--fetch-<agent id>`) and the `--` check on lab names (Section 1.1); the cgroup walk from `/proc/self/cgroup` for free memory (Section 2.3). Packages 9a and 8 (the scorer's name in `scoring.py`) built a single `-`, and 9a a fixed cgroup folder |
 | `replace` (Q-SESS-1) | Whether the postdoc or another fixed role can be replaced (Section 7) |
 | Image references | Whether podman-hpc accepts a digest reference for a locally built image (Section 2.3, `templates.<t>.image`) |
 | Scorer image | An image of the lab's own for the scorer, required before templates let agents choose images (Section 4.1) |
@@ -2025,6 +2038,8 @@ These points stay open until the phase or package named.
 | `+` overrides (WP5) | `trial.write_inputs` accepts `+key` for an agent trial whose name matches `overridable`, which gate 2 refuses; package 9b makes it refuse `+` when `overridable` is given (Section 5.3, gate 2) |
 | Lab name in container names | Package 9a takes `<lab>` from the private folder's name (`<pa>/private/<lab>/`), and nothing checks that it equals `lab.instance`; package 9c checks it at cold start (Sections 1.1, 1.2) |
 | Interim configuration model | Package 9a's `lab_manager.py` reads only its own keys with `extra="ignore"`, so unknown keys in `lab.yaml` and the site file are not refused until the full model replaces it (Section 2.1) |
+| Refusal monitor not wired | `lab_manager.serve` builds the proxy without `on_refusal`, so until package 10's wiring commit passes `pings.RefusalMonitor` no refusal raises `security.refused` and no attack pauses an agent (Sections 5.2, 6; revision 5 review, R5-1) |
+| Run records of hidden runs | `scoring.launch_hidden_run` writes `state/runs/<H- or L-id>/run.json` itself with eight fields (`trial`, `kind`, `commit`, `submitted_at`, `template`, `overrides`, `seed`, `steps`), which `records.RunRecord` would refuse; package 9b must write the full run record through `records` (Section 3.4; revision 5 review, R5-5) |
 
 **Build-effort estimate: method** (Plan L1266; "Measure it yourself", Plan L1362; review
 W34). Only the method is fixed here. The lead fills the numbers from the per-package agent
@@ -2043,7 +2058,7 @@ each new package.
 ## Decisions to review first
 
 Items 1 to 14 are in WP2a sections, items 15 to 25 in WP2b sections, and item 26 spans both.
-Items 27 to 33 are new in revision 5.
+Items 27 to 34 are new in revision 5.
 
 1. **R-READ** (Section 9). Every lab-side read of an agent- or trial-written file walks names
    without following links, accepts regular files only, checks size and listing limits
@@ -2153,8 +2168,8 @@ Items 27 to 33 are new in revision 5.
     D-028), not only its scores, because a hidden run's `stdout.log`, `stderr.log`, `out/`
     and the scorer's output can hold hidden case data. This widens choice 6.
 30. **Ping batches list at most 50 events** and end "and N more; see the console" (Section 8;
-    `issues/ping_batch_size_unbounded.md`). This departs from item 19's "one message listing
-    each event": after a long outage an unbounded message could be refused for its size at
+    `issues/ping_batch_size_unbounded.md`). This departs from revision 4's "one message listing
+    each event" (Section 8, Limits 3): after a long outage an unbounded message could be refused for its size at
     every retry and block the channel for good.
 31. **Refusal reporting as built** (Sections 5.1, 6; D-030): the proxy calls
     `on_refusal(agent, rule, detail)` once per refusal, with no `count`, and `serve` does
@@ -2168,6 +2183,11 @@ Items 27 to 33 are new in revision 5.
 33. **`replace` is for students only, pending Q-SESS-1** (Section 7). A postdoc whose
     conversation has gone bad can be stopped and started again, which resumes the same
     conversation; a fresh postdoc is a manual step until the owner answers.
+34. **Scoring rules that move cost to the student** (Sections 2.3, 4, 4.1; D-028): a scoring
+    failure the trial can cause is `invalid` (charged to the student, not retried), never
+    `scorer_error`, and this includes any `ValueError` the evaluator raises; and Phase 1
+    scores `npy` outputs only, although Plan L620 also allows `safetensors` and HDF5. Both
+    narrow what the plan allows (revision 5 review, R5-6).
 
 ## Confidence
 
@@ -2549,6 +2569,14 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | Lead's rulings, 4 to 7 | Kept as written: one admin login per lab, the agent sees `fetch_refused`, `containers.base_env` and `login.memory_gib` removed, `templates.<t>.workdir` Proposed | — |
 | Lead's request | Two real gaps added to Section 12: `<lab>` taken from the private folder's name, unchecked against `lab.instance` (package 9c checks it at cold start); the interim configuration model with `extra="ignore"` | 2.1, 12 |
 | Also | Revision 5 named in the summary; D-027 to D-030 added to the binding set; "Decisions to review first" items 27 to 33; Confidence and Connections updated; the WP5 checks named in Section 4.1 and Confidence (GNU `sync`, `SIGTERM` to `srun`, the GPU flag, the Hydra parser) marked as done or no longer needed | Summary, Decisions, Confidence, Connections |
+| Review of revision 5 (`research/2026-12-13_review_interface_spec_rev5.md`), R5-1 | Section 5.2 no longer says the proxy reports to the refusal monitor: `serve` does not pass it yet; Section 12 row added | 5.2, 12 |
+| R5-2 | `srun --export` sets the values of `trial.container_env` instead of naming variables to copy from the job; Section 1.3 names `trial.container_env` for compute nodes | 1.3, 4.1 |
+| R5-3 | The Claude token and env files are checked at each agent start, not before `serve` starts; mode "600 or stricter", as `agent.check_private` checks | 1.2 |
+| R5-4 | Gate 2: `trial.override_arg` is an allowlist that does not call Hydra; a test checks its values with Hydra's parser | 5.3 |
+| R5-5 | Section 12 row: the `run.json` of a hidden run, written by `scoring.launch_hidden_run`, is not a `records.RunRecord` | 12 |
+| R5-6 | Decisions item 34: `invalid` for every trial-caused scoring failure, and `npy` only in Phase 1 | Decisions |
+| R5-8 | Name-collision example replaced by one with valid ids (`x-fetch-postdoc`); the false claim that the first `--` ends the lab name replaced; package 8's scorer name named beside 9a | 1.1, 12 |
+| R5-9 to R5-18 | Smaller corrections: the script's first line, gate 9's sort key, the scorer's Python, the users of `write_durable`, the marks' extra field, e-mail line splitting, the cold-start hooks, item 30's cross-reference, summary choice 6, `agent.py:71` | 0 (summary), 1.3, 3.2, 3.4, 4.1, 7, 9, Decisions |
 
 **Not adopted, or left open, with reasons:**
 
