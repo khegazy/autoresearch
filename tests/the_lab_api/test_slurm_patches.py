@@ -855,3 +855,168 @@ def test_query_interval_defaults_to_180_seconds_and_is_validated(make_executor):
     for bad in (0, 3601, "x"):
         with pytest.raises(ValueError, match="query_interval"):
             make_executor(query_interval=bad)
+
+
+# ---------------------------------------------------------------- adversarial review (2026-12-13)
+
+
+def test_review_two_servers_of_one_user_never_share_a_job_name(
+    scheduler, tmp_path, python_path, lab_repo
+):
+    """Labels restart at 1.1 in each server; find_job must look for this server's job name only."""
+    for instance in ("lab", "lab-hidden"):  # the spec's visible and hidden servers
+        executor = slurm.SlurmExecutor(
+            "local",
+            {
+                "git_repo_path": str(tmp_path / f"{instance}.git"),
+                "remote_base": str(tmp_path / "jobs"),
+                "python": python_path,
+            },
+            instance_id=instance,
+        )
+        assert submit(executor, lab_repo) == "4242"
+        executor.find_job("1.1")
+    in_scripts = [
+        d.split("=", 1)[1] for d in scheduler.directives() if "--job-name=" in d
+    ]
+    searched = [c.split("--name=")[1].split()[0] for c in by_name(scheduler, "squeue")]
+    assert len(set(in_scripts)) == 2
+    assert searched == in_scripts  # find_job asks for exactly the name sbatch was given
+
+
+def test_review_find_job_refuses_more_than_one_job_or_an_odd_id(
+    scheduler, make_executor
+):
+    """Adopting the wrong job is worse than waiting: an ambiguous answer raises (and is retried)."""
+    executor = make_executor()
+    for answer in ("4242\n4343\n", "4242;touch /tmp/x\n", "4242_1\n"):
+        scheduler.set(**{"squeue.byname": answer})
+        with pytest.raises(RuntimeError, match="not one job"):
+            executor.find_job("1.1")
+    scheduler.set(
+        **{"squeue.byname": "4242\n4242\n"}
+    )  # one job listed twice is one job
+    assert executor.find_job("1.1") == "4242"
+
+
+def test_review_an_instance_id_that_could_add_a_directive_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="instance id"):
+        slurm.SlurmExecutor(
+            "local", {"remote_base": str(tmp_path)}, instance_id="x\n#SBATCH --qos=y"
+        )
+
+
+def test_review_sbatch_waits_for_its_rate_slot_without_holding_the_git_lock(
+    scheduler, make_executor, lab_repo, monkeypatch
+):
+    """The wait can exceed the 120 s that another submission or clean-up waits for that lock."""
+    executor = make_executor()
+    lock = Path(executor._resolve_git_repo_path() + ".the-lab-lifecycle-lock")
+    held_while_waiting = []
+    real = slurm._take_slot
+
+    def take_slot():
+        held_while_waiting.append(lock.exists())
+        real()
+
+    monkeypatch.setattr(slurm, "_take_slot", take_slot)
+    assert submit(executor, lab_repo) == "4242"
+    assert held_while_waiting == [
+        False
+    ]  # the one scheduler command of a submission: sbatch
+
+
+@pytest.mark.parametrize("mode", ["no_id", "timed_out"])
+def test_review_an_sbatch_that_may_have_made_a_job_is_unconfirmed_not_failed(
+    mode, scheduler, harness
+):
+    """rc 0 without a job id, or Slurm's "Socket timed out": keep the folder and settle by name."""
+    scheduler.set(**{"sbatch.mode": mode})
+
+    async def scenario():
+        result = await harness.start()
+        for task in harness.runner._tasks.values():
+            task.cancel()
+        return result
+
+    assert asyncio.run(scenario()) == {"status": "running", "slurm_job_id": None}
+    record = harness.record()
+    assert record["status"] == "running"
+    assert record["meta"]["slurm_submit"] == "unknown"
+    base = Path(harness.resource.executor_config["remote_base"])
+    assert list(base.glob(f"*/{harness.label}/wrapper.sh"))
+    harness.runner._allocator.release.assert_not_called()
+
+
+def take_slots_in_a_child(
+    rate_file: Path, rate: str, n: int, timeout: float
+) -> list[float]:
+    """Take ``n`` slots in a fresh process; it is killed after ``timeout`` seconds."""
+    code = (
+        "import sys, time\nfrom the_lab.executors.slurm import _take_slot\n"
+        "for _ in range(int(sys.argv[1])):\n    _take_slot(); print(time.time(), flush=True)\n"
+    )
+    env = {
+        **os.environ,
+        "THE_LAB_SLURM_RATE_FILE": str(rate_file),
+        "THE_LAB_SLURM_RATE": rate,
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(n)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=True,
+    )
+    return [float(t) for t in done.stdout.split()]
+
+
+@pytest.mark.parametrize("ahead", [3.0e7, float("inf")])
+def test_review_a_time_from_a_clock_far_ahead_blocks_for_at_most_one_window(
+    tmp_path, ahead
+):
+    """Another host's clock a year ahead (or a corrupt 'inf') must not stop every Slurm command."""
+    rate = tmp_path / "rate"
+    rate.write_text(f"{time.time() + ahead}\n")
+    times = take_slots_in_a_child(rate, "1/1", 2, timeout=15)
+    assert len(times) == 2 and times[1] - times[0] >= 1 - 0.15  # still one per window
+
+
+def test_review_a_process_killed_while_holding_the_rate_lock_blocks_nobody(
+    tmp_path, monkeypatch
+):
+    rate = tmp_path / "rate"
+    code = (
+        "import fcntl, os, signal, sys\nf = open(sys.argv[1], 'a')\n"
+        "fcntl.flock(f, fcntl.LOCK_EX)\nos.kill(os.getpid(), signal.SIGKILL)\n"
+    )
+    assert (
+        subprocess.run([sys.executable, "-c", code, str(rate)], check=False).returncode
+        == -9
+    )
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(rate))
+    monkeypatch.setenv("THE_LAB_SLURM_RATE", "10/300")
+    started = time.monotonic()
+    slurm._take_slot()
+    assert time.monotonic() - started < 1
+
+
+def test_review_an_error_inside_the_shared_query_releases_its_lock(
+    scheduler, make_executor, monkeypatch, tmp_path
+):
+    """_take_slot raising inside the per-key lock must not leave every later poll stuck."""
+    monkeypatch.setenv("THE_LAB_SLURM_RATE_FILE", str(tmp_path / "rate"))
+    monkeypatch.setenv("THE_LAB_SLURM_RATE", "bad")
+    with pytest.raises(RuntimeError, match="must be set together"):
+        make_executor().poll_status("101")
+    monkeypatch.delenv("THE_LAB_SLURM_RATE")
+    monkeypatch.delenv("THE_LAB_SLURM_RATE_FILE")
+    scheduler.set(**{"squeue.out": squeue_rows("101")})
+    answer = []
+    poll = threading.Thread(
+        target=lambda: answer.append(make_executor().poll_status("101")), daemon=True
+    )
+    poll.start()
+    poll.join(10)
+    assert answer == ["RUNNING"]

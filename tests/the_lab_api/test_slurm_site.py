@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -39,6 +41,21 @@ pytestmark = [
         reason="no Slurm",
     ),
 ]
+
+
+@pytest.fixture
+def tmp_path():
+    """A folder on scratch in place of pytest's, which is usually in the login node's ``/tmp``.
+
+    The job folders, the bare repository and the interpreter link of ``python_path`` must
+    be visible on the compute node; in ``/tmp`` the job cannot even open its log and
+    ends ``FAILED`` at once. The conftest fixtures built on ``tmp_path`` use this one.
+    """
+    root = Path(os.environ["AUTORESEARCH_SCRATCH"]) / "tmp" / "site-tests"
+    root.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(dir=root))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def make(tmp_path, lab_repo, python_path, qos):

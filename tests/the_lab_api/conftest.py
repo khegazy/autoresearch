@@ -29,6 +29,8 @@ echo "SLURM_CONF=${SLURM_CONF:-unset}" >> @DIR@/slurm_conf.log
 case "$(cat @DIR@/sbatch.mode)" in
   ok) echo 4242 ;;
   fail) echo "sbatch: error: Batch job submission failed" >&2; exit 1 ;;
+  timed_out) echo "sbatch: error: Batch job submission failed: Socket timed out on send/recv operation" >&2; exit 1 ;;
+  no_id) echo "sbatch: unexpected banner" ;;
   hang) exec sleep 60 ;;
   submit_then_hang) echo submitted >> @DIR@/submitted; exec sleep 60 ;;
 esac

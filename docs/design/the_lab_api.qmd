@@ -1,6 +1,6 @@
 ---
 title: "The pinned the_lab.api"
-subtitle: "Lambda's experiment server, fixed at one commit, with thirteen patches for Slurm sites like NERSC"
+subtitle: "Lambda's experiment server, fixed at one commit, with fourteen patches for Slurm sites like NERSC"
 ---
 
 The lab uses Lambda's `the_lab.api` [@lambda2026thelabapi] for its experiment queue, Slurm
@@ -43,6 +43,7 @@ clone and a separate virtual environment on scratch.
 | 11 | H3: the outcome of an unconfirmed submission is written to the experiment | review of the interface spec, H3 | `runner.py:1283-1309` |
 | 12 | Upstream tests: `sacct` now goes through the same function as `sbatch` | | `tests/` |
 | 13 | `sacct` also reports elapsed seconds and node count, which the runner records; `query_interval` defaults to 180 s | interface spec, Sec. 4.2 | `slurm.py:983-1011`; `runner.py:1558-1565` |
+| 14 | Review fixes: per-server job names, `sbatch` outside the Git lock, an `sbatch` without a job id is unconfirmed, rate-log clock skew | adversarial review of WP4 | `slurm.py` (`submit`, `_stage_submission`, `_job_name`, `find_job`, `_take_slot`) |
 
 ### Patch 1: partition, qos and constraint (P1)
 
@@ -101,13 +102,13 @@ retry failed on the leftover job folder (`runner.py:1306-1309`, `queue.py:70`, `
   exited, so the lifecycle lock (`slurm.py:173-223`) is released instead of kept.
 - **Unconfirmed submission** (sbatch timed out, was killed, or the link dropped). A job may exist, so
   nothing is deleted. The experiment stays `running` with `meta.slurm_submit` set to `"unknown"`, and its token and
-  reserved units are kept. A task looks for the job named `thelab-<label>` in `squeue`, then
+  reserved units are kept. A task looks for the job named `thelab-<instance id>-<label>` (patch 14) in `squeue`, then
   `sacct`, and again after one `query_interval`. If found, the job is monitored as usual. If
   absent both times, the experiment is failed, the checkout and folder are removed, and the units
   are released. This task is the only place that settles an unconfirmed submission (patch 11 records
-  the outcome in `meta.slurm_submit`: `"adopted"` or `"failed"`). The task restarts after a server restart. `sbatch` writes no Git state, so only this
-  error releases the lifecycle lock; every other uncertain error still keeps it (upstream rule,
-  `slurm.py:173-223`).
+  the outcome in `meta.slurm_submit`: `"adopted"` or `"failed"`). The task restarts after a server restart. Since patch 14,
+  `sbatch` runs after the lifecycle lock is released (it writes no Git state), so every uncertain error raised while the
+  lock is held still keeps it (upstream rule, `slurm.py:173-223`).
 - A brief scheduler error now fails a trial for good. Resubmission is the lab manager's decision.
 
 ### Patch 5: no job callbacks (D-021)
@@ -153,7 +154,7 @@ The default-wrapper hashes, the `squeue` output format, one wrapper assertion ab
 and one test of the pre-start check reaping a progress watcher changed on purpose. `conftest.py` clears
 the shared query cache before each test.
 
-### Patches 9 to 13: after the review of the interface specification
+### Patches 9 to 14: after the review of the interface specification, and the adversarial review
 
 - **Patch 9, git configuration (M2).** The login node's `/etc/gitconfig` defines `filter.lfs.*` with `required=true`
   (measured by the reviewer; `git config --system --list` shows it on the node used here too), so a committed
@@ -168,10 +169,9 @@ the shared query cache before each test.
   allows C + rT commands in a window T). `sbatch`, `squeue`, `sacct`, `scontrol` and `scancel` all go through `_ssh`, which
   takes the slot first, before `subprocess.run` starts its timeout, so a long wait is never mistaken for a timed-out `sbatch`.
   Neither variable set: no limit. Only one set, or a malformed value: an error. The file must live where `flock` works
-  between the hosts of all servers. Clocks must agree to about a second, because the times are wall-clock. A submission that waits for
-  a slot holds the shared Git lifecycle lock, so another submission to the same bare repository waits for that lock and fails
-  after 120 s (upstream's deadline, `slurm.py:223`) if the slot wait is longer; a failed submission is the lab manager's to
-  retry.
+  between the hosts of all servers (`/pscratch` is Lustre mounted with `flock`, which is cluster-wide; a process killed while
+  holding the lock releases it, tested). Clocks must agree to about a second, because the times are wall-clock; since patch 14
+  a time ahead of the reading host's clock is stored as that host's now, so a wrong clock blocks for at most one window.
 - **Patch 11, outcome of an unconfirmed submission (H3).** `meta.slurm_submit` is `"unknown"` until the settling task decides,
   then `"adopted"` (status stays `running`, `meta.slurm_job_id` set) or `"failed"` (status `failed`). It replaces the
   boolean `meta.slurm_submit_unknown` of patch 4. Commands used: with `query_interval` Q, a first look (one `squeue --name`, then
@@ -183,6 +183,16 @@ the shared query cache before each test.
   `slurm_elapsed_s` and `slurm_nodes` when the job ends, from the one shared `sacct` query. `query_interval` defaults to 180 s.
   `ElapsedRaw` of a requeued job is that of its latest attempt (conjecture: a job that was preempted and requeued
   therefore under-reports; the debug QOS does not preempt).
+- **Patch 14, review fixes (adversarial review, `docs/notes/research/2026-12-13_review_wp4.md`).**
+  - The Slurm job name is `thelab-<instance id>-<label>`. Labels restart at `1.1` in every server and the lab runs a visible
+    and a hidden server under one user, so a search by `thelab-<label>` could adopt the other server's job. The instance
+    id is validated (`[A-Za-z0-9._-]*`), since it reaches an `#SBATCH` line.
+  - `find_job` refuses an answer that is not exactly one numeric job id; the settling task retries it.
+  - Staging moves to `_stage_submission`, which holds the Git lifecycle lock; `sbatch` runs after it is released, so a long
+    wait for a rate-limit slot no longer makes another submission or clean-up fail on the lock's 120 s deadline.
+  - An `sbatch` that exits 0 without a job id, or fails with "timed out", is an unconfirmed submission (settled by name),
+    not a failure that deletes the folder of a job that may exist. Whether Slurm can queue a job after reporting
+    "Socket timed out" is not documented in a source found here; treating it as unconfirmed is the cautious choice.
 
 ## 3. Install
 
@@ -197,7 +207,8 @@ The script:
 1. clones `https://github.com/LambdaLabsML/the_lab.api` at the pinned commit into
    `$AUTORESEARCH_SCRATCH/vendor/the_lab.api-pinned` and checks the full commit hash;
 2. applies the patches with `git am`, or recognises that exactly these patches are applied (checked with
-   `git patch-id`); any other state, uncommitted changes or a different origin stops it with a message;
+   `git patch-id`; an empty or merge commit counts as a non-matching patch); any other state, uncommitted changes,
+   untracked files or a different origin stops it with a message (tested in `tests/the_lab_api/test_install.py`);
 3. installs the clone with its locked dependencies into `$AUTORESEARCH_SCRATCH/venvs/the_lab` (Python 3.12, uv);
 4. builds the dashboard if `npm` is on `PATH` (skip with `--no-dashboard`; without `npm` it warns and the API still works).
 
@@ -252,30 +263,33 @@ held three sockets, all Unix, and no TCP or UDP socket. `ss -tunapH` showed no r
 
 ## 5. Fetching an agent's branch (SP-gitfetch)
 
-Not part of the_lab.api, but it settles an audit item (Sec. 3, P14, "unverified"): can `git fetch` from an
-agent-owned clone run the agent's code? The module `autoresearch/git_fetch.py` holds the command and the reason
+Not part of the_lab.api, but it settles an audit item (Sec. 3, P14, "unverified"): can fetching an agent's
+commits run the agent's code? Since the interface spec's revision 2, only a bundle is fetched. The module `autoresearch/git_fetch.py` holds the command and the reason
 for each flag, with sources; `tests/test_git_fetch.py` plants every mechanism and checks that nothing runs.
-`fetch_agent_branch(lab_repo, source, branch, agent_id, agent_root)` is the one function.
+`fetch_agent_branch(lab_repo, bundle, branch, agent_id, agent_root)` is the one function.
 
-- **Source.** A git bundle file (preferred: a data file, made in a throwaway container by `git bundle create`
-  with the same hardened settings) or an agent's clone. Its real path must lie below `agent_root`. A bundle is
-  checked with `git bundle verify` first. A clone is refused if `.git`, `.git/objects` or `.git/refs` is a link or
-  not a directory (a `gitdir:` file is a file), or if `objects/info/alternates`, `objects/info/http-alternates`
-  or `commondir` exists, because each makes git read objects or refs from another place, for example another agent's clone.
+- **Source: a bundle only** (interface spec Sec. 5.3, gate 3). The throwaway container writes it into the empty
+  `fetch/<agent id>/` folder; git on the host never opens an agent's clone. The bundle must be
+  `<agent_root>/<agent_id>/<name>`, so one agent cannot hand in another's file.
+- **Read under R-READ** (spec Sec. 9, steps 1 to 4). Both names are opened with `O_PATH | O_NOFOLLOW` below a descriptor of
+  `agent_root` (a link is refused, not followed; a FIFO or device is refused before anything opens it for reading), the
+  file is reopened through `/proc/self/fd` and must be the same regular file of at most 1 GiB, and at most that many bytes
+  are copied into a fresh mode-0700 folder inside the lab repository's git directory. `git bundle verify` and `git fetch`
+  read only that copy, which is deleted afterwards, so a swap of the agent's file after the checks has no effect (tested).
+  Step 6 (the read in a child process with a 30 s kill) is the caller's (`serve`).
 - **Ref.** Always `refs/lab/incoming/<agent_id>`, fetched with a `+` refspec, so a rebased branch replaces the old ref
   without an error. After the fetch the ref must name a commit itself; a tag, tree or blob is refused and its ref deleted.
-- The lab runs `git fetch` **from its own repository**, never git inside the agent's clone.
+- The lab runs `git fetch` **from its own repository** on its private copy of the bundle.
+- `transfer.fsckObjects` also checks a bundle's pack (Git 2.51; a tree entry `.GIT` is refused, tested), and a
+  filtered (partial) bundle passes `bundle verify` but fails the fetch's connectivity check (tested).
 - Settings (all via `-c`, which reaches the `upload-pack` child in protected scope): `core.hooksPath=/dev/null`,
   `core.fsmonitor=false`, `protocol.allow=never` with `protocol.file.allow=always`, `transfer.fsckObjects=true`,
   `gc.auto=0`; the global configuration emptied and the system configuration ignored (`GIT_CONFIG_GLOBAL=/dev/null`,
   `GIT_CONFIG_NOSYSTEM=1`); `--no-recurse-submodules --no-tags --no-write-fetch-head`.
-- `uploadpack.packObjectsHook` in the clone's own config is ignored: Git honours it only in protected
-  configuration (Git 2.51 `Documentation/config/uploadpack.adoc`; `Documentation/config.adoc`, "Protected configuration").
 - Hooks and `.gitattributes` filters run only where a worktree or refs are written, and the fetch writes only
   refs in the lab repository, where hooks are disabled. A filter named in the agent's `.gitattributes` is undefined
   in the lab's configuration; with no system file there is no `lfs` filter either (test with a system file that sets one, and
   with this node's real `/etc/gitconfig`).
-- The checks on a clone and the fetch are not atomic, so a clone must not be running agent code while it is fetched.
 - Related advisories behind individual flags: CVE-2017-1000117 (SSH host names), CVE-2018-11235 (`.gitmodules`,
   caught by fsck), CVE-2022-24765 (ownership check; never set `safe.directory=*`).
 
@@ -297,9 +311,10 @@ for each flag, with sources; `tests/test_git_fetch.py` plants every mechanism an
   the socket results above; the fetch result with Git 2.51.
 - **Not tested here.** The dashboard build (no `npm` on the login node used); several simultaneous servers
   on one `query_interval`; the rate limit's `flock` across two login nodes (tested only between processes on one node); Slurm versions before 24.05 for the `sacct` fallback (kept from upstream, now inside the shared query);
-  that Git releases other than 2.51 treat `packObjectsHook` as stated.
-- **Judgment.** Defaults of 180 s for `query_interval` (the interface spec's value) and two looks for an unconfirmed submission; releasing the
-  lifecycle lock only for an unanswered `sbatch`.
+  that Git releases other than 2.51 check a bundle's pack with `transfer.fsckObjects`.
+- **Judgment.** Defaults of 180 s for `query_interval` (the interface spec's value) and two looks for an unconfirmed submission;
+  running `sbatch` outside the lifecycle lock (patch 14: the checkout is already locked in git and attested, and the job's
+  own pre-start attestation runs outside any lock anyway).
 
 ## 8. Connections
 
