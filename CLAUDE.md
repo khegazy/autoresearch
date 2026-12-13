@@ -69,6 +69,7 @@ Working notes, each a markdown file with a frontmatter block (`kind`, `area`, `s
 | `plans/` | Designs not yet built. |
 | `research/` | Dated audits, surveys and measurements, kept as written. |
 | `questions/` | Questions for the owner, one file, indexed by id (see below). |
+| `github/` | `todo.md`: pull requests ready to merge and repository actions only the owner can take. Kept current by the agents. |
 
 **Questions for the owner** go in `docs/notes/questions/open.md`, never block work.
 Each has an id `Q-<area>-<n>` (e.g. `Q-PLAN-3`), the asking agent, a plain explanation,
