@@ -233,9 +233,8 @@ class ResumeRecord(BaseModel):
     @field_validator("session_id")
     @classmethod
     def _canonical_uuid(cls, value: str) -> str:
-        if (
-            str(uuid.UUID(value)) != value
-        ):  # UUID() also accepts braces, urn: and upper case
+        # UUID() also accepts braces, urn: and upper case.
+        if str(uuid.UUID(value)) != value:
             raise ValueError("session_id must be a lower-case canonical UUID")
         return value
 
@@ -324,9 +323,7 @@ def free_memory_gib(
     cgroup = cgroup or Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
     try:
         limit = (cgroup / "memory.max").read_text().strip()
-    except (
-        FileNotFoundError
-    ):  # no cgroup v2 limit at this path (cgroup v1, another layout)
+    except FileNotFoundError:  # no cgroup v2 limit here (cgroup v1, other layout)
         return free
     if limit != "max":  # a limit whose usage cannot be read fails loudly, not ignored
         used = int((cgroup / "memory.current").read_text())
@@ -399,9 +396,8 @@ class Sessions:
             raise ValueError(f"bad lab instance {self.lab!r}")
         if MIRROR_MOUNT not in self.mounts:
             raise ValueError(f"mounts must contain {MIRROR_MOUNT}")
-        podman = shutil.which(
-            "podman-hpc"
-        )  # an absolute path: tmux runs it under ``env -i``
+        # An absolute path: tmux runs it under ``env -i``.
+        podman = shutil.which("podman-hpc")
         if podman is None:
             raise FileNotFoundError("podman-hpc must be on PATH")
         self.podman = podman
@@ -433,17 +429,6 @@ class Sessions:
             return ResumeRecord.model_validate_json(data)
         except (OSError, ValueError) as error:
             raise ResumeRecordError(f"{path}: {error}") from error
-
-    def known_agents(self) -> list[str]:
-        """Return the ids of the agent folders under ``state/agents/``; others are logged and skipped."""
-        ids = []
-        for folder in sorted((self.state / "agents").glob("*")):
-            try:
-                role_of(folder.name)
-                ids.append(folder.name)
-            except ValueError:
-                logger.warning("%s is not an agent id; skipped", folder)
-        return ids
 
     def _write(
         self, agent_id: str, record: ResumeRecord, **changes: object
@@ -503,22 +488,14 @@ class Sessions:
             path.chmod(0o700)  # an earlier folder may have been made with another mode
         if not (folder / "proxy_token").exists():
             write_durable(folder / "proxy_token", secrets.token_hex(32), 0o600)
-        if not (
-            work / "clone"
-        ).exists():  # clone beside, then rename: a crash leaves no half clone
+        # Clone beside, then rename: a crash leaves no half clone.
+        if not (work / "clone").exists():
             partial = work / "clone.partial"
             if partial.exists():
                 shutil.rmtree(partial)
             # --no-hardlinks: a hard link would let the agent, who owns its clone, change an
             # object file of the mirror. origin then names the mirror as the agent sees it.
-            lab_git(
-                work,
-                "clone",
-                "--no-hardlinks",
-                "--no-tags",
-                str(self.mounts[MIRROR_MOUNT]),
-                partial.name,
-            )
+            lab_git(work, "clone", "--no-hardlinks", "--no-tags", str(self.mounts[MIRROR_MOUNT]), partial.name)  # fmt: skip
             lab_git(partial, "remote", "set-url", "origin", MIRROR_MOUNT)
             partial.chmod(0o700)  # git clone follows the umask
             partial.rename(work / "clone")
@@ -571,9 +548,7 @@ class Sessions:
         """
         path = self.state / "lab_manager_api_id"
         known = path.read_text().strip() if path.exists() else None
-        if known is not None and not _IDENT.fullmatch(
-            known
-        ):  # it becomes part of a URL
+        if known is not None and not _IDENT.fullmatch(known):  # it goes into a URL
             raise ValueError(f"{path} does not hold a the_lab.api id")
         api_id = self._register("lab_manager", known)
         if api_id != known:
@@ -854,15 +829,18 @@ class Sessions:
     def load(self) -> tuple[dict[str, ResumeRecord], dict[str, ResumeRecordError]]:
         """Read every agent's record; return the valid ones and the errors of the others.
 
-        An agent whose record is missing, truncated or tampered is not resumed (spec Section
-        3.4); the caller tells the owner (WP10's ping).
+        Every folder under ``state/agents/`` is an agent; one whose name is not an agent id is
+        logged and skipped. An agent whose record is missing, truncated or tampered is not
+        resumed (spec Section 3.4); the caller tells the owner (WP10's ping).
         """
         records, errors = {}, {}
-        for agent_id in self.known_agents():
+        for folder in sorted((self.state / "agents").glob("*")):
             try:
-                records[agent_id] = self.read_record(agent_id)
+                records[folder.name] = self.read_record(folder.name)
             except ResumeRecordError as error:
-                errors[agent_id] = error
+                errors[folder.name] = error
+            except ValueError:  # from role_of, before any path is used
+                logger.warning("%s is not an agent id; skipped", folder)
         return records, errors
 
     def resume_all(self, records: Mapping[str, ResumeRecord]) -> dict[str, Exception]:

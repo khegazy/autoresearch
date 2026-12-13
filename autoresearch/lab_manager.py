@@ -425,21 +425,8 @@ async def serve(
         after_step(4)
         # HOOK (WP9b): .the_lab/preamble.sh, instance.id, the lifecycle lock folder
         after_step(5)
-        for name, repo in (
-            ("thelab", root / "project"),
-            ("thelab-hidden", root / "project-hidden"),
-        ):
-            servers.append(
-                start_server(
-                    name,
-                    lab.paths.the_lab_python,
-                    repo,
-                    sockets,
-                    root / "servers" / name,
-                    admin,
-                    site.slurm_rate,
-                )
-            )  # step 6
+        for name, repo in (("thelab", "project"), ("thelab-hidden", "project-hidden")):
+            servers.append(start_server(name, lab.paths.the_lab_python, root / repo, sockets, root / "servers" / name, admin, site.slurm_rate))  # fmt: skip
         after_step(6)
         after_step(7)  # HOOK (WP9b): reconcile submissions
         after_step(8)  # HOOK (WP9b, WP9c): budget counters from run records
@@ -458,9 +445,8 @@ async def serve(
         records, found = sessions.load()
         problems: dict[str, Exception] = dict(found)  # agents that will not be resumed
         sessions.lab_manager_api_id()
-        for agent_id in list(
-            records
-        ):  # step 9: an agent the server lost is registered again
+        # Step 9: an agent the server lost is registered again.
+        for agent_id in list(records):
             try:
                 sessions.ensure_registered(agent_id)
             except (httpx.HTTPError, KeyError, ValueError) as error:
@@ -474,7 +460,9 @@ async def serve(
         live = [
             sessions.proxy_agent(a) for a, r in records.items() if r.state != "replaced"
         ]
-        if live:  # a Proxy needs an agent; later agents need a proxy that can grow (docs/design/sessions.qmd)
+        # A Proxy needs an agent; later agents need a proxy that can grow
+        # (docs/notes/issues/replaced_student_has_no_proxy_socket.md).
+        if live:
             proxy = Proxy(
                 live, upstream_socket=sockets / "thelab.sock", admin_login=admin,
                 request_log=state / "proxy" / "requests.jsonl",
@@ -571,9 +559,8 @@ def start(
     LockHeld
         If a lab manager holds the lock, or ``serve`` did not claim it.
     """
-    load_config(
-        private
-    )  # refuses a lab that serve could not read, before anything starts
+    # Refuse a lab that serve could not read, before anything starts.
+    load_config(private)
     state = private / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     status, old = lock_status(state)

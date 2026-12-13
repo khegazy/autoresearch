@@ -318,12 +318,14 @@ def test_no_method_touches_the_disk_for_a_bad_id(lab, agent_id):
     assert not lab.requests and not lab.tmux_sessions() and not lab.containers()
 
 
-def test_known_agents_skips_folders_that_are_not_agents(lab, caplog):
+def test_load_skips_folders_that_are_not_agents(lab, caplog):
     sessions = lab.sessions()
     sessions.create("postdoc")
     (lab.state / "agents" / "stray folder").mkdir()
     (lab.state / "agents" / "..evil").mkdir()
-    assert sessions.known_agents() == ["postdoc"]
+    (lab.state / "agents" / "lab_manager").mkdir()
+    records, errors = sessions.load()
+    assert list(records) == ["postdoc"] and not errors
     assert "not an agent id" in caplog.text
 
 
