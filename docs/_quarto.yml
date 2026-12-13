@@ -36,6 +36,8 @@ website:
             href: design/index.qmd
           - text: "The pinned the_lab.api"
             href: design/the_lab_api.qmd
+          - text: "Test problem"
+            href: design/test_problem.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
