@@ -10,10 +10,21 @@ import subprocess
 import time
 
 import autoresearch.lab_manager as lab_manager
-from autoresearch.lab_manager import _lab_tools, run_steps
+import httpx
+import yaml
+from autoresearch.lab_manager import _lab_tools, run_steps, start
 from autoresearch.submission import Settings, SubmitTrial, hash_data, provenance
 
-from helpers import GIT_IDENTITY, SUBMISSION_LAB, make_agent, make_submission
+from helpers import (
+    GIT_IDENTITY,
+    SUBMISSION_LAB,
+    SUBMISSION_SITE,
+    make_agent,
+    make_lab,
+    make_submission,
+    stop_serve,
+    wait_for,
+)
 
 STUDENT = make_agent("student1-g1")
 
@@ -188,3 +199,64 @@ def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_h
     assert hash_data([data / "a.npy"]) == {
         str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest()
     }
+
+
+def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
+    """The whole cold start with a lab.yaml that has ``templates``: configuration, git heads, servers, ``Submission.load``, proxy route."""
+    make_lab(lab, "student1-g1")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    site_file = lab.private.parent / "sites" / "test.yaml"
+    site = yaml.safe_load(site_file.read_text())
+    config.update(
+        {k: v for k, v in SUBMISSION_LAB.items() if k not in ("lab", "communication")}
+    )
+    # A partial ``communication`` replaces the default entirely (lab_manager.LabConfig), so the proxy's key is given too.
+    config["communication"] = {
+        "message_max_chars": 4000,
+        **SUBMISSION_LAB["communication"],
+    }
+    config["lab"]["phase"] = 1
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    site_file.write_text(
+        yaml.safe_dump(
+            {
+                **SUBMISSION_SITE,
+                "containers": {**SUBMISSION_SITE["containers"], **site["containers"]},
+            }
+        )
+    )
+    for folder in (lab.private, site_file.parent):
+        subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
+        git(folder, "add", ".")
+        git(folder, "commit", "-qm", "x")
+    lab.sockets = start(lab.private, base=lab.holder)
+    wait_for(
+        lambda: (lab.sockets / "agents" / "student1-g1" / "proxy.sock").is_socket(),
+        "the proxy",
+    )
+    token = (lab.state / "agents" / "student1-g1" / "proxy_token").read_text().strip()
+    with httpx.Client(
+        transport=httpx.HTTPTransport(
+            uds=str(lab.sockets / "agents" / "student1-g1" / "proxy.sock")
+        ),
+        base_url="http://proxy",
+        auth=("student1-g1", token),
+    ) as client:
+        reply = client.get("/lab/v1/tools")
+        assert reply.status_code == 200
+        assert [t["name"] for t in reply.json()["tools"]] == [
+            "submit_trial",
+            "cancel_trial",
+        ]
+    for folder in ("project", "project-hidden"):
+        assert (
+            lab.scratch / folder / ".the_lab" / "instance.id"
+        ).read_text() == "test-lab\n"
+        assert (lab.scratch / folder / ".the_lab" / "preamble.sh").is_file()
+    for server in (
+        "thelab",
+        "thelab-hidden",
+    ):  # the site's resource was defined on both (fake server's request log)
+        log = (lab.scratch / "servers" / server / "requests.jsonl").read_text()
+        assert '"PUT", "path": "/api/v1/resources/test"' in log
+    stop_serve(lab)

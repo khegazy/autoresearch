@@ -8,7 +8,7 @@ appended to ``$HOME/requests.jsonl``. Imported, it offers :func:`route`, the rou
 function, which the in-process fake of ``tests/conftest.py`` shares.
 
 Routes: ``POST /api/v1/agents/register`` (``resume_agent_id`` of an unknown id answers 404, as
-the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``. The
+the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``, ``PUT /api/v1/resources/<name>`` (answers the body). The
 real server and its patches are tested in ``tests/the_lab_api``; the registration route is
 checked against it in ``tests/test_sessions_real_server.py``.
 """
@@ -27,6 +27,10 @@ def route(registry, method, path, body):
     """Answer one request; return ``(status, result)``. ``registry`` is changed in place."""
     if path == "/openapi.json":
         return 200, {"openapi": "3.1.0", "paths": {}, "components": {}}
+    if method == "PUT" and path.startswith(
+        "/api/v1/resources/"
+    ):  # WP9b: Submission.configure_servers
+        return 200, body
     known = path.removeprefix("/api/v1/agents/")
     if method == "POST" and path == "/api/v1/agents/register":
         wanted = body.get("resume_agent_id")
@@ -75,7 +79,7 @@ def main():
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = do_DELETE = handle_any  # noqa: N815
+        do_GET = do_POST = do_PUT = do_DELETE = handle_any  # noqa: N815
 
         def log_message(self, *args):
             pass
