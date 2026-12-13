@@ -475,6 +475,56 @@ def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
     stop_serve(lab)
 
 
+def test_start_after_serve_was_killed_in_its_tmux_session(lab):
+    """The real crash: ``serve`` started by ``start`` dies; remain-on-exit keeps its dead pane."""
+    make_lab(lab, "postdoc")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    pid = serve_pid(lab)
+    os.kill(pid, signal.SIGKILL)
+    wait_for(lambda: gone(pid), "serve to die")
+    assert lock_status(lab.state)[0] == "stale"
+    assert start(lab.private, base=lab.holder) == lab.sockets
+    running_ok(lab, "postdoc")
+    assert serve_pid(lab) != pid and len(lab.tmux_sessions()) == 2
+    stop_serve(lab)
+
+
+def test_a_leftover_env_file_is_removed_by_the_cold_start(lab):
+    """A crash between writing an env file and deleting it leaves both secrets in /tmp."""
+    make_lab(lab, "postdoc")
+    (lab.sockets / "env").mkdir(mode=0o700)
+    leftover = lab.sockets / "env" / "student9-g1.env"
+    leftover.write_text("CLAUDE_CODE_OAUTH_TOKEN=x\n")
+    write_lock(lab.state, pid=finished_pid(), sockets=str(lab.sockets))
+    assert start(lab.private, base=lab.holder) == lab.sockets
+    running_ok(lab, "postdoc")
+    assert not leftover.exists()
+    stop_serve(lab)
+
+
+@pytest.mark.parametrize("problem", ["mode", "link", "no_colon", "two_lines"])
+def test_serve_refuses_an_admin_login_that_is_not_a_private_one_line_file(
+    lab, monkeypatch, problem
+):
+    make_lab(lab)
+    path = lab.private / "secrets" / "thelab_admin"
+    if problem == "mode":
+        path.chmod(0o644)
+    elif problem == "link":
+        real = lab.root / "elsewhere"
+        real.write_text("admin:pw\n")
+        real.chmod(0o600)
+        path.unlink()
+        path.symlink_to(real)
+    else:
+        path.write_text("adminpw\n" if problem == "no_colon" else "admin:pw\nmore\n")
+    monkeypatch.setattr(lab_manager, "START_TIMEOUT_S", 20.0)
+    with pytest.raises(LockHeld, match="did not claim"):
+        start(lab.private, base=lab.holder)
+    assert not (lab.state / "serve.lock").exists()
+
+
 def test_start_refuses_while_a_lab_manager_runs(lab):
     make_lab(lab, "postdoc")
     lab.sockets = start(lab.private, base=lab.holder)
@@ -627,10 +677,11 @@ def test_the_catch_up_route_answers_only_the_resume_hook(lab):
 class _Lab(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list] = []
     status = 200
+    text = "catch up: call lab_state"
 
     def do_GET(self):
         self.seen.append((self.path, self.headers.get("Authorization")))
-        data = json.dumps({"text": "catch up: call lab_state"}).encode()
+        data = json.dumps({"text": self.text}, ensure_ascii=False).encode()
         self.send_response(self.status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -642,7 +693,7 @@ class _Lab(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def loopback():
-    _Lab.seen, _Lab.status = [], 200
+    _Lab.seen, _Lab.status, _Lab.text = [], 200, "catch up: call lab_state"
     server = http.server.HTTPServer(("127.0.0.1", 0), _Lab)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -675,6 +726,14 @@ def test_the_hook_prints_the_catch_up_for_a_resume(loopback):
             "Basic " + base64.b64encode(b"postdoc:pw").decode(),
         )
     ]
+
+
+def test_the_hook_prints_a_full_size_catch_up_whatever_json_makes_of_it(loopback):
+    """8 KiB of text (the route's cap) can be six times longer as JSON (control characters)."""
+    _Lab.text = "\x01" * 4096 + '"\n' * 2048
+    assert len(_Lab.text.encode()) == 8192
+    done = run_hook(loopback, '{"source": "resume"}')
+    assert (done.returncode, done.stdout, done.stderr) == (0, _Lab.text, "")
 
 
 @pytest.mark.parametrize("source", ["compact", "startup", "clear", ""])

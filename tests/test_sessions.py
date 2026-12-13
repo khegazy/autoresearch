@@ -180,6 +180,21 @@ def test_free_memory_fails_loudly_when_memavailable_is_unreadable(tmp_path, text
         free_memory_gib(meminfo(tmp_path, 0, text=text), tmp_path / "none")
 
 
+@pytest.mark.parametrize("missing", ["memory.current", "memory.stat"])
+def test_a_cgroup_limit_whose_usage_cannot_be_read_fails_loudly(tmp_path, missing):
+    """A finite limit must never be silently dropped because a usage file is unreadable."""
+    group = cgroup(tmp_path, limit=2**30, current=2**29)
+    (group / missing).unlink()
+    with pytest.raises(FileNotFoundError):
+        free_memory_gib(meminfo(tmp_path, 400 * 2**20), group)
+
+
+def test_a_full_cgroup_gives_negative_headroom_and_delays_the_start(tmp_path):
+    gib = 2**30
+    group = cgroup(tmp_path, limit=30 * gib, current=31 * gib)
+    assert free_memory_gib(meminfo(tmp_path, 400 * 2**20), group) == pytest.approx(-1.0)
+
+
 def test_this_nodes_free_memory_is_a_positive_number():
     assert free_memory_gib() > 0
 
@@ -1121,9 +1136,33 @@ def test_replace_refuses_everything_but_students_and_a_second_replace(lab):
         sessions.replace("postdoc")
     sessions.create(STUDENT)
     assert sessions.replace(STUDENT) == "student1-g2"
-    with pytest.raises(ValueError, match="not allowed"):
-        sessions.replace(STUDENT)  # already replaced
+    with pytest.raises(ValueError, match="already replaced by student1-g2"):
+        sessions.replace(STUDENT)
     assert sessions.replace("student1-g2") == "student1-g3"
+
+
+def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
+    lab, monkeypatch
+):
+    """Crash after the old record says ``replaced`` but before the successor exists."""
+    sessions = lab.sessions()
+    old = sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    monkeypatch.setattr(
+        Sessions,
+        "create",
+        lambda self, agent_id: (_ for _ in ()).throw(KeyboardInterrupt),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        sessions.replace(STUDENT)
+    monkeypatch.undo()
+    assert sessions.read_record(STUDENT).state == "replaced" and not lab.containers()
+    assert not (lab.state / "agents" / "student1-g2").exists()
+    again = lab.sessions()
+    assert again.replace(STUDENT) == "student1-g2"
+    assert again.read_record("student1-g2").state == "stopped"
+    assert again.read_record(STUDENT).stop_reason == "replaced"
+    assert old.lab_api_agent_id not in lab.registry
 
 
 def test_replace_stops_a_running_student_through_the_wind_down(lab):
@@ -1152,6 +1191,26 @@ def test_the_catch_up_text_comes_from_the_record_and_is_capped(lab):
     big = lab.sessions(catch_up_events=lambda agent, seq: ["é" * 10_000])
     capped = big.catch_up_text(STUDENT)
     assert len(capped.encode()) <= 8192 and capped.startswith("[lab]")
+
+
+def test_the_catch_up_after_a_crash_says_the_agent_was_stopped_mid_turn_now(lab):
+    """A session the lab manager lost is a stop; an older, finished stop must not be reported."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    sessions.stop(STUDENT, reason="owner_stop", wind_down=lambda a, s: True)
+    start(lab, sessions, STUDENT)  # running again; then the lab manager dies
+    again = lab.sessions()
+    start(lab, again, STUDENT)
+    record = again.read_record(STUDENT)
+    assert record.stop_reason == "lab_restart" and record.stopped_mid_turn
+    text = again.catch_up_text(STUDENT)
+    assert (
+        "lab_restart" in text
+        and "middle of a step" in text
+        and "owner_stop" not in text
+    )
+    assert record.restarts == 2
 
 
 def test_the_catch_up_says_the_step_was_finished_when_the_agent_confirmed_it(lab):
@@ -1207,6 +1266,29 @@ def test_resume_all_starts_running_and_never_started_agents_only(lab):
     assert f"--session-id={again.read_record('student1-g1').session_id}" in claude_args(
         lab, "student1-g1"
     )
+
+
+def test_resume_all_retries_an_agent_whose_container_did_not_start(lab):
+    """A transient failure at one cold start must not keep the agent down at every later one."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("fail_always", "Error: image not known")
+    with pytest.raises(SessionStartError):
+        sessions.start(STUDENT)
+    assert sessions.read_record(STUDENT).stop_reason == "start_failed"
+    (lab.podman / "fake_podman" / "fail_always").unlink()
+    records, _ = sessions.load()
+    assert sessions.resume_all(records) == {}
+    assert lab.containers() == [f"test-lab-{STUDENT}"]
+    assert sessions.read_record(STUDENT).state == "running"
+
+
+def test_the_lab_manager_id_file_is_validated_before_it_reaches_a_url(lab):
+    sessions = lab.sessions()
+    (lab.state / "lab_manager_api_id").write_text("../agents/x?y\n")
+    with pytest.raises(ValueError, match=r"the_lab\.api id"):
+        sessions.lab_manager_api_id()
+    assert not lab.requests
 
 
 def test_resume_all_ends_the_container_of_an_agent_that_should_not_run(lab):

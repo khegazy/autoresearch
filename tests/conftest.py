@@ -194,6 +194,7 @@ class Lab:
         secrets = self.private / "secrets"
         secrets.mkdir(mode=0o700, exist_ok=True)
         (secrets / "thelab_admin").write_text(f"{ADMIN[0]}:{ADMIN[1]}\n")
+        (secrets / "thelab_admin").chmod(0o600)
         for name in ("project", "project-hidden"):
             (self.scratch / name).mkdir(exist_ok=True)
 

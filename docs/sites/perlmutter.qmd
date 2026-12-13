@@ -255,7 +255,9 @@ described in `docs/design/sessions.qmd`.
    after its command ends, so `tmux list-panes -t =<name>: -F '#{pane_dead} #{pane_dead_status}'`
    reads `1 <exit code>` and `capture-pane -p` shows podman's error text. A container that exited
    with 7 gave `1 7`; one removed with `podman-hpc rm --force` gave `1 143` (SIGTERM). Without this
-   option the session vanishes with the container and the error is lost.
+   option the session vanishes with the container and the error is lost. The same holds for
+   `<lab>-serve`: a killed `serve` leaves its dead pane, and a new `new-session -s <lab>-serve`
+   fails with "duplicate session" until that session is killed (measured in the review of WP9a).
 4. **Two cheap podman-hpc calls.** `podman-hpc container exists <name>` takes about 0.6 s and
    exits 1 if there is no such container. `podman-hpc rm --force --time <seconds> --ignore <name>`
    stops a running container (SIGTERM, then SIGKILL after the time) and removes it in about
@@ -265,8 +267,13 @@ described in `docs/design/sessions.qmd`.
    about 375 GiB, but each user's processes share the cgroup `user.slice/user-<uid>.slice`, whose
    `memory.max` was 30 GiB. The limit that kills processes is the cgroup's. The headroom is
    `memory.max - memory.current + inactive_file` (`memory.stat`; page cache the kernel can drop).
-6. **Dead sessions need no hook.** The lab manager finds that a session has started or ended by
-   polling `container exists` and the pane's `pane_dead` flag; it uses no tmux hook and does not
+6. **A failed start creates the container first.** A `podman-hpc run` whose pasta network
+   helper fails leaves a container in state `created` (seen without `--rm`; with `--rm` it is
+   removed a moment later), so "the container exists" does not mean "it started". The lab
+   manager waits for `podman-hpc container inspect --format '{{.State.Status}}'` to read
+   `running` (measured in the review of WP9a, with a pasta option that does not exist).
+7. **Dead sessions need no hook.** The lab manager finds that a session has started or ended by
+   polling the container's state and the pane's `pane_dead` flag; it uses no tmux hook and does not
    poll `podman-hpc ps`.
 
 ## Sources

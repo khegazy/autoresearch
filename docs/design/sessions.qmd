@@ -71,15 +71,23 @@ cleared only at the agent's first start.
 2. **New or resumed?** The session is resumed if `home/.claude/projects/*/<session id>.jsonl`
    exists, and created otherwise (`--session-id` for a new session; `--resume` plus
    `--system-prompt-snapshot=off` for a resumed one, `agent_run_command`). The check looks
-   only whether the file exists. Reason: `--session-id` on an existing session, and `--resume`
-   on a missing one, are both errors (a lab assumption, see Section 11).
-3. **Secrets.** The token file must be a regular file of yours with mode 0600. The env file
-   (`sockets/env/<id>.env`, mode 0600 from creation) holds the token and the proxy password;
-   it is deleted as soon as the container exists, and also if the start fails. No secret is on
+   only whether the file exists. Reason: `--session-id` on an existing session ("Session ID
+   ... is already in use") and `--resume` on a missing one ("No conversation found with
+   session ID") are both errors, and both look in every project folder, not only the one of
+   the working folder (measured with Claude Code 2.1.336 in print mode, review of WP9a,
+   `docs/notes/research/2026-12-13_review_wp9a.md`).
+3. **Secrets.** The token file must be a regular file of yours with mode 0600, not a link
+   (`agent.check_private`, which also checks the admin login, the env file and its folder).
+   The env file (`sockets/env/<id>.env`, mode 0600 from creation) holds the token and the
+   proxy password; it is deleted as soon as the container runs, and also if the start fails.
+   A crash in between leaves it; the cold start removes the whole `env/` folder at step 10. No secret is on
    any command line (a test spies on every `subprocess.run`; the site test searches every
    `/proc/<pid>/cmdline` of the node).
 4. **Record** `running` is written before the container is started, so a crash after this point
-   is recovered by the cold start.
+   is recovered by the cold start. If the record already said `running`, the lab manager lost
+   that session (a crash), and the record now says so: `stop_reason` `lab_restart`,
+   `stopped_at` now, `stopped_mid_turn` true, so the catch-up message does not report an
+   older, finished stop.
 5. **Leftovers ended**: `podman-hpc rm --force --time 10 --ignore <name>` and
    `tmux kill-session -t =<name>`. This is what a cold start relies on to avoid two containers
    of one agent.
@@ -94,12 +102,16 @@ cleared only at the agent's first start.
 
    The container's name is the session's name, so one name finds both. `remain-on-exit` keeps
    a finished pane, so the podman error can be read and `#{pane_dead_status}` gives the
-   exit code. The lab manager polls `podman-hpc container exists` and `list-panes` every
-   0.5 s for up to 120 s. Only the error `pasta failed` (Section 7 of
+   exit code. The lab manager polls `podman-hpc container inspect --format
+   '{{.State.Status}}'` (until `running`) and `list-panes` every 0.5 s for up to 120 s. It
+   waits for `running`, not for the container to exist: a start that fails in pasta first
+   creates the container (state `created`), which `--rm` then removes (measured), so an
+   existence check could take a failed start for a good one and skip the retry. Only the error `pasta failed` (Section 7 of
    `docs/sites/perlmutter.qmd`, item 8: once in about thirty starts) is tried again, up to three
    attempts in all; any other error fails at once with the pane's text.
 
-A failed start leaves the record `stopped` with reason `start_failed`.
+A failed start leaves the record `stopped` with reason `start_failed`; the next cold start
+tries it again, like a `running` one.
 
 ### 2.3 Every tmux target is exact
 
@@ -128,7 +140,9 @@ control package (WP9c), which has the message channel. The kill-after-grace logi
 are here and tested.
 
 `replace` is for students: `student1-g1` gives `student1-g2`. It stops the old agent for good,
-deregisters it, and creates (but does not start) the successor.
+deregisters it, and creates (but does not start) the successor. Each step may be repeated, so
+a replace that a crash interrupted is finished by calling it again; once the successor exists,
+`replace` refuses.
 
 ## 3. The lock record and the sockets folder
 
@@ -175,7 +189,9 @@ never starts before an earlier one; a wait ends when `stopping` is set.
 `autoresearch start <private repo> [--force-takeover]` checks the lock, chooses the sockets
 folder and starts `serve` as the command of a tmux session `<lab>-serve`, then waits until
 `serve` has claimed the lock (up to 60 s; otherwise it prints the pane's text, removes the
-session and raises). `serve` runs the steps of Section 9; `after_step(n)` is called after each,
+session and raises). A `<lab>-serve` session whose pane is dead (a killed `serve`, kept by
+`remain-on-exit`) is removed first; without this, every `start` after a crash failed with
+"duplicate session" (found and measured with real tmux in the review of WP9a). `serve` runs the steps of Section 9; `after_step(n)` is called after each,
 which is how the S16 test kills the process at every point.
 
 | Step | What | Where |
@@ -189,7 +205,7 @@ which is how the S16 test kills the process at every point.
 | 7 | Reconcile submissions | hook (WP9b) |
 | 8 | Budget counters from run records | hook (WP9b, WP9c) |
 | 9 | Register the `lab_manager` identity; register again any agent the server lost | here |
-| 10 | Clean up scorer and fetch containers and folders | hook (WP9b) |
+| 10 | Remove leftover env files; clean up scorer and fetch containers and folders | here; hook (WP9b) |
 | 11 | Start the proxy, one socket per live agent | here; the console and control socket are a hook (WP10, WP9c) |
 | 12 | Rewrite the managed settings, resume the agents | here |
 | 13 | Emit `lab_manager.restarted` | hook (WP10) |
@@ -290,7 +306,14 @@ without. If the id changes, the resume record follows. The registry cap is 64 (t
   which Perlmutter does not allow; the watchdog loop (dead panes via the ruled
   `list-panes -F '#{pane_dead} #{pane_dead_status}'` format, no progress, memory) is WP9c's.
 - **`write_durable` gained a `mode` argument** (creates the temporary file with that mode, so a
-  secret is never world-readable) and is imported from `trial.py`.
+  secret is never world-readable) and is imported from `trial.py`. It stays there: `trial.py`
+  runs alone on compute nodes with the standard library, so it cannot import it from
+  `durable.py`.
+- **The `lab_manager` identity's id is kept in `state/lab_manager_api_id`**, not in
+  `state/agents/lab_manager/resume.json` with null fields as Section 6 says: a record with null
+  fields would not pass the strict `ResumeRecord`, and `lab_manager` is not an agent id.
+- **The admin login** `secrets/thelab_admin` must be a regular file of yours with mode 600 and
+  one line `user:password`, or `serve` refuses to start.
 
 ## 10. Measured on a Perlmutter login node (13 December 2026)
 
@@ -314,12 +337,10 @@ new one whose container is new.
 
 ## 11. Limits and unverified points
 
-- **Not tested with a real Claude session** (no credential was used). That `--session-id` on an
-  existing session and `--resume` on a missing one both fail is my assumption, not a finding:
-  the spike (`docs/notes/research/2026-12-13_spike_claude_cli.md`) shows only, from `--help`,
-  that the flags exist. The transcript path `home/.claude/projects/<slug>/<uuid>.jsonl` was
-  seen only in the owner's own home. If a real session shows that Claude Code accepts
-  `--resume` for every session, the transcript check can be dropped.
+- **Not tested with a real, logged-in Claude session.** That `--session-id` on an existing
+  session and `--resume` on a missing one both fail was measured with Claude Code 2.1.336 in
+  print mode without a login, in a throw-away home (review of WP9a); the interactive mode the
+  lab uses was not run.
 - **The proxy's agent set is fixed when it is built** (`Proxy(agents, ...)`). A student created
   by `replace` has no proxy socket until the proxy is rebuilt or learns `add_agent`; `serve`
   starts the proxy only if at least one agent is live.

@@ -1,4 +1,4 @@
-"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists`` and ``rm``.
+"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect`` and ``rm``.
 
 State lives in ``$SCRATCH/fake_podman/`` (``SCRATCH`` is the cleaned environment's, so the
 fake finds its folder the way the real one finds its image store). ``calls.jsonl`` gets one
@@ -10,6 +10,8 @@ follows ``agent`` (the fake ``claude``, found on ``PATH`` next to this script) w
 clone mounts as ``HOME`` and working folder, and removes the record when the command ends or
 the process is signalled. Control files: ``fail_next`` (a count of starts that fail with
 podman's transient network-helper error) and ``fail_always`` (text of a permanent failure).
+Like the real one (measured on Perlmutter), a start that fails in the network helper first
+creates the container, which exists in state ``created`` for a moment before ``--rm`` removes it.
 """
 
 import json
@@ -22,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ["SCRATCH"]) / "fake_podman"
+CREATED_S = 0.3  # how long a container whose start fails exists in state "created"
 TRANSIENT = "Error: pasta failed with exit code 1:\nnetlink: Unexpected sequence number"
 
 
@@ -56,6 +59,10 @@ def run(args):
             if control == "fail_next":
                 left = int(path.read_text())
                 path.write_text(str(left - 1)) if left > 1 else path.unlink()
+            created = {"pid": os.getpid(), "status": "created"}
+            (ROOT / "containers" / f"{name}.json").write_text(json.dumps(created))
+            time.sleep(CREATED_S)
+            (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)
             print(text or path.read_text(), file=sys.stderr)
             return 126
     if (ROOT / "delay").exists():
@@ -78,6 +85,7 @@ def run(args):
     }
     info = {
         "pid": os.getpid(),
+        "status": "running",
         "args": args,
         "env": env,
         "volumes": volumes,
@@ -100,6 +108,13 @@ def main(argv):
         return run(argv[1:])
     if argv[:2] == ["container", "exists"]:
         return 0 if record(argv[2]) is not None else 1
+    if argv[:4] == ["container", "inspect", "--format", "{{.State.Status}}"]:
+        info = record(argv[4])
+        if info is None:
+            print(f"Error: no such container {argv[4]}", file=sys.stderr)
+            return 125
+        print(info["status"])
+        return 0
     if argv[0] == "rm":
         name, wait = argv[-1], int(argv[argv.index("--time") + 1])
         info = record(name)

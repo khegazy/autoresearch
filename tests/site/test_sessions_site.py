@@ -265,6 +265,23 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     second.wait(30)
 
 
+def test_start_again_after_the_real_serve_was_killed_in_its_tmux_session(cold):
+    """Real tmux keeps the dead ``<lab>-serve`` pane (remain-on-exit); the next ``start`` must replace it."""
+    cold.sockets = start(cold.private, base=cold.holder)
+    pid = serve_pid(cold)
+    os.kill(pid, signal.SIGKILL)
+    wait_for(
+        lambda: gone(pid) and not servers(cold), "serve and its servers to die", 30
+    )
+    dead = run_tmux(
+        cold.sockets, "list-panes", "-t", "=test-lab-serve:", "-F", "#{pane_dead}"
+    )
+    assert dead.stdout.strip() == "1"  # the session outlived its command
+    assert start(cold.private, base=cold.holder) == cold.sockets
+    assert serve_pid(cold) != pid and lock_status(cold.state)[0] == "alive"
+    stop_serve(cold)
+
+
 def servers(lab) -> list[int]:
     """Pids of the_lab.api servers on this lab's sockets (a process may end while ``/proc`` is read)."""
     found = []

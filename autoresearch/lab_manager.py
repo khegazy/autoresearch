@@ -39,13 +39,14 @@ import httpx
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from autoresearch.agent import write_managed_settings
+from autoresearch.agent import check_private, write_managed_settings
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
     LabManagerConfig,
     Sessions,
+    pane_dead,
     run_tmux,
 )
 from autoresearch.trial import utc_now, write_durable
@@ -398,13 +399,14 @@ async def serve(
     released; agent sessions are left running in tmux (a clean ``stop`` that winds them down
     is WP9c's command), and the next cold start ends and resumes them.
     """
-    lab, site = load_config(
-        private
-    )  # HOOK (WP2a config package, step 3): validity and clean repositories
+    # HOOK (WP2a config package, step 3): validity and clean repositories
+    lab, site = load_config(private)
     state, root = private / "state", lab.paths.scratch
-    admin = tuple(
-        (private / "secrets" / "thelab_admin").read_text().strip().split(":", 1)
-    )
+    login = check_private(private / "secrets" / "thelab_admin").read_text().strip()
+    user, _, password = login.partition(":")
+    if not (user and password) or "\n" in login:
+        raise ValueError("secrets/thelab_admin must be one line user:password")
+    admin = (user, password)
     loop, stop = asyncio.get_running_loop(), asyncio.Event()
     for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(name, stop.set)
@@ -419,12 +421,10 @@ async def serve(
         # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
         after_step(2)
         after_step(3)  # HOOK (config package): both repositories clean and valid
-        after_step(
-            4
-        )  # HOOK (WP10): repair JSONL tails (JsonlLog does it on open) and the notebook
-        after_step(
-            5
-        )  # HOOK (WP9b): .the_lab/preamble.sh, instance.id, the lifecycle lock folder
+        # HOOK (WP10): repair JSONL tails (JsonlLog does it on open) and the notebook
+        after_step(4)
+        # HOOK (WP9b): .the_lab/preamble.sh, instance.id, the lifecycle lock folder
+        after_step(5)
         for name, repo in (
             ("thelab", root / "project"),
             ("thelab-hidden", root / "project-hidden"),
@@ -448,7 +448,7 @@ async def serve(
             mounts[str(site.site_hook)] = site.site_hook
         api = httpx.Client(
             transport=httpx.HTTPTransport(uds=str(sockets / "thelab.sock")), base_url="http://thelab",
-            auth=(admin[0], admin[1]), timeout=60,
+            auth=admin, timeout=60,
         )  # fmt: skip
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
@@ -463,18 +463,20 @@ async def serve(
         ):  # step 9: an agent the server lost is registered again
             try:
                 sessions.ensure_registered(agent_id)
-            except (httpx.HTTPError, KeyError) as error:
+            except (httpx.HTTPError, KeyError, ValueError) as error:
                 del records[agent_id]
                 problems[agent_id] = error
         after_step(9)
-        # HOOK (WP9b): step 10, clean up scorer and fetch containers and folders after the crash.
+        # Step 10. An env file that a crash left holds both secrets; no start runs yet.
+        # HOOK (WP9b): clean up scorer and fetch containers and folders after the crash.
+        shutil.rmtree(sockets / "env", ignore_errors=True)
         after_step(10)
         live = [
             sessions.proxy_agent(a) for a, r in records.items() if r.state != "replaced"
         ]
         if live:  # a Proxy needs an agent; later agents need a proxy that can grow (docs/design/sessions.qmd)
             proxy = Proxy(
-                live, upstream_socket=sockets / "thelab.sock", admin_login=(admin[0], admin[1]),
+                live, upstream_socket=sockets / "thelab.sock", admin_login=admin,
                 request_log=state / "proxy" / "requests.jsonl",
                 message_max_chars=lab.communication["message_max_chars"], lab_tools=_lab_tools(sessions),
             )  # fmt: skip
@@ -487,9 +489,8 @@ async def serve(
                 await asyncio.sleep(0.1)
         # HOOK (WP10, WP9c): step 11 also starts the console and the control socket.
         after_step(11)
-        write_managed_settings(
-            root / "claude-code", site.site_hook
-        )  # rewritten at every start (spec Section 1.4)
+        # Rewritten at every start (spec Section 1.4).
+        write_managed_settings(root / "claude-code", site.site_hook)
         problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
         for agent_id, error in problems.items():  # HOOK (WP10): ping the owner as well
             logger.error("agent %s was not resumed: %s", agent_id, error)
@@ -572,7 +573,7 @@ def start(
     """
     load_config(
         private
-    )  # refuses a lab that serve could not read, before anything is started
+    )  # refuses a lab that serve could not read, before anything starts
     state = private / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     status, old = lock_status(state)
@@ -586,15 +587,11 @@ def start(
         old["sockets"] if old and status != "other_host" else None, base
     )
     session = f"{private.name}-serve"
-    command = [
-        sys.executable,
-        "-m",
-        "autoresearch.lab_manager",
-        "serve",
-        str(private),
-        "--sockets",
-        str(sockets),
-    ]
+    command = [sys.executable, "-m", "autoresearch.lab_manager", "serve", str(private), "--sockets", str(sockets)]  # fmt: skip
+    # A serve that died (crash, kill) leaves its session: remain-on-exit keeps the dead pane.
+    # A live one is left alone, so a racing start fails below on the duplicate name.
+    if pane_dead(sockets, session):
+        run_tmux(sockets, "kill-session", "-t", f"={session}", check=False)
     try:
         run_tmux(
             sockets, "new-session", "-d", "-s", session, "--", *command, *(["--force-takeover"] if force_takeover else []),
@@ -615,18 +612,7 @@ def start(
             and record["sockets"] == str(sockets)
         ):
             return sockets
-        if (
-            run_tmux(
-                sockets,
-                "list-panes",
-                "-t",
-                f"={session}:",
-                "-F",
-                "#{pane_dead}",
-                check=False,
-            ).stdout.strip()
-            != "0"
-        ):
+        if pane_dead(sockets, session) is not False:
             break
         time.sleep(0.2)
     text = run_tmux(

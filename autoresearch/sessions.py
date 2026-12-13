@@ -33,7 +33,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import subprocess
 import threading
 import time
@@ -46,7 +45,12 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from autoresearch.agent import agent_run_command, podman_env, write_env_file
+from autoresearch.agent import (
+    agent_run_command,
+    check_private,
+    podman_env,
+    write_env_file,
+)
 from autoresearch.git_fetch import lab_git
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.trial import _IMAGE, utc_now, write_durable
@@ -77,12 +81,9 @@ TRANSITIONS: dict[str | None, set[str]] = {
     "replaced": set(),
 }
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
-START_ATTEMPTS = (
-    3  # tries at a container start (Perlmutter's pasta start failure, see below)
-)
-START_TIMEOUT_S = (
-    120.0  # a container that is neither up nor dead after this is given up
-)
+# Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
+# container that is neither up nor dead is waited for.
+START_ATTEMPTS, START_TIMEOUT_S = 3, 120.0
 START_POLL_S = 0.5
 ADMISSION_POLL_S = 30.0  # how often a delayed start looks at free memory again
 _RECORD_MAX_BYTES = 64 * 1024  # a record is a few hundred bytes
@@ -256,6 +257,17 @@ def run_tmux(
     )  # fmt: skip
 
 
+def pane_dead(sockets: Path, name: str) -> bool | None:
+    """Return whether the command of tmux session ``name`` has ended, or ``None`` if there is no such session.
+
+    A session made with ``remain-on-exit on`` keeps its dead pane, so its text can be read
+    and the session must still be killed. The format is the ruled one,
+    ``#{pane_dead} #{pane_dead_status}`` (``docs/sites/perlmutter.qmd`` Section 8).
+    """
+    done = run_tmux(sockets, "list-panes", "-t", f"={name}:", "-F", "#{pane_dead} #{pane_dead_status}", check=False)  # fmt: skip
+    return None if done.returncode != 0 else done.stdout.split(" ")[0] != "0"
+
+
 def role_of(agent_id: str) -> str:
     """Return an agent's role, or raise ``ValueError`` if the id is not one of Section 0's forms.
 
@@ -312,16 +324,17 @@ def free_memory_gib(
     cgroup = cgroup or Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
     try:
         limit = (cgroup / "memory.max").read_text().strip()
-        if limit != "max":
-            used = int((cgroup / "memory.current").read_text())
-            inactive = re.search(
-                r"^inactive_file (\d+)$", (cgroup / "memory.stat").read_text(), re.M
-            )
-            free = min(
-                free, (int(limit) - used + int(inactive[1] if inactive else 0)) / 2**30
-            )
-    except FileNotFoundError:
-        pass
+    except (
+        FileNotFoundError
+    ):  # no cgroup v2 limit at this path (cgroup v1, another layout)
+        return free
+    if limit != "max":  # a limit whose usage cannot be read fails loudly, not ignored
+        used = int((cgroup / "memory.current").read_text())
+        stat = (cgroup / "memory.stat").read_text()
+        inactive = re.search(r"^inactive_file (\d+)$", stat, re.M)
+        free = min(
+            free, (int(limit) - used + int(inactive[1] if inactive else 0)) / 2**30
+        )
     return free
 
 
@@ -386,13 +399,12 @@ class Sessions:
             raise ValueError(f"bad lab instance {self.lab!r}")
         if MIRROR_MOUNT not in self.mounts:
             raise ValueError(f"mounts must contain {MIRROR_MOUNT}")
-        tmux, podman = (
-            shutil.which("tmux"),
-            shutil.which("podman-hpc"),
-        )  # absolute paths
-        if tmux is None or podman is None:
-            raise FileNotFoundError("tmux and podman-hpc must be on PATH")
-        self.tmux, self.podman = tmux, podman
+        podman = shutil.which(
+            "podman-hpc"
+        )  # an absolute path: tmux runs it under ``env -i``
+        if podman is None:
+            raise FileNotFoundError("podman-hpc must be on PATH")
+        self.podman = podman
 
     # ------------------------------------------------------------------ records and paths
 
@@ -559,6 +571,10 @@ class Sessions:
         """
         path = self.state / "lab_manager_api_id"
         known = path.read_text().strip() if path.exists() else None
+        if known is not None and not _IDENT.fullmatch(
+            known
+        ):  # it becomes part of a URL
+            raise ValueError(f"{path} does not hold a the_lab.api id")
         api_id = self._register("lab_manager", known)
         if api_id != known:
             write_durable(path, api_id + "\n", 0o600)
@@ -591,16 +607,7 @@ class Sessions:
 
     def is_running(self, agent_id: str) -> bool:
         """Return whether the agent's tmux session exists and its command is still running."""
-        done = run_tmux(
-            self.sockets,
-            "list-panes",
-            "-t",
-            f"={self.session_name(agent_id)}:",
-            "-F",
-            "#{pane_dead} #{pane_dead_status}",
-            check=False,
-        )
-        return done.returncode == 0 and done.stdout.split(" ")[0] == "0"
+        return pane_dead(self.sockets, self.session_name(agent_id)) is False
 
     def start(self, agent_id: str) -> ResumeRecord:
         """Start the agent's session: new (``--session-id``) or resumed (``--resume``).
@@ -614,7 +621,7 @@ class Sessions:
         values before anything changes; (4) write the record (``running``); (5) end any
         session or container of this name that a crashed lab manager left; (6) start the tmux
         session with the container as its command, retrying podman's transient
-        network-helper failure, and delete the env file once the container exists (or the
+        network-helper failure, and delete the env file once the container runs (or the
         start failed).
 
         The model, effort and image are the current configuration's, and are written to the
@@ -647,24 +654,13 @@ class Sessions:
             resume = any(
                 (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
             )
-            secrets_file, env_file = (
-                self.claude_token,
-                self.sockets / "env" / f"{agent_id}.env",
-            )
-            info = secrets_file.lstat()
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o077
-            ):
-                raise ValueError(
-                    f"{secrets_file} must be a regular file of yours with mode 600"
-                )
+            env_file = self.sockets / "env" / f"{agent_id}.env"
+            token = check_private(self.claude_token).read_text().strip()
             env_file.parent.mkdir(mode=0o700, exist_ok=True)
             env_file.unlink(missing_ok=True)
             try:
                 write_env_file(env_file, {
-                    "CLAUDE_CODE_OAUTH_TOKEN": secrets_file.read_text().strip(),
+                    "CLAUDE_CODE_OAUTH_TOKEN": token,
                     "THE_LAB_PASSWORD": self.proxy_agent(agent_id).token,
                 })  # fmt: skip
                 argv = agent_run_command(
@@ -676,35 +672,34 @@ class Sessions:
                     role_file=self.role_dir / f"{role_of(agent_id)}.md",
                     read_only_mounts=self.mounts, command=self.command,
                 )  # fmt: skip
+                # A record that says ``running`` is a session the lab manager lost (a crash):
+                # that is the last stop, mid-turn, and the catch-up message must say so.
+                # Otherwise "created" is no longer true after the first start.
+                stop = (
+                    {"stop_reason": "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": True}
+                    if record.state == "running"
+                    else {"stop_reason": record.stop_reason if record.started_at else None}
+                )  # fmt: skip
                 record = self._write(
                     agent_id, record, state="running", image=self.agents.image, model=model.model,
                     effort=model.effort, profile=self.agents.profile,
-                    started_at=record.started_at or utc_now(),
-                    stop_reason=record.stop_reason if record.started_at else None,
-                    restarts=record.restarts + resume,  # "created" is no longer true after the first start
+                    started_at=record.started_at or utc_now(), restarts=record.restarts + resume,
+                    **stop,
                 )  # fmt: skip
+                # End a session or container left by a crashed lab manager, then launch. On
+                # failure the record must not claim a session that is not there.
                 try:
-                    self.end(
-                        agent_id
-                    )  # a session or container left by a crashed lab manager
+                    self.end(agent_id)
                     self._launch(name, argv)
-                except (
-                    Exception
-                ):  # the record must not claim a session that is not there
-                    self._write(
-                        agent_id,
-                        record,
-                        state="stopped",
-                        stop_reason="start_failed",
-                        stopped_at=utc_now(),
-                    )
+                except Exception:
+                    self._write(agent_id, record, state="stopped", stop_reason="start_failed", stopped_at=utc_now())  # fmt: skip
                     raise
             finally:
                 env_file.unlink(missing_ok=True)
             return record
 
     def _launch(self, name: str, argv: list[str]) -> None:
-        """Run the container as the command of a new tmux session; return when the container exists.
+        """Run the container as the command of a new tmux session; return when the container runs.
 
         The command is ``env -i <cleaned environment> podman-hpc run ...``: tmux would
         otherwise hand the container tool its own environment (podman-hpc mounts host
@@ -719,51 +714,19 @@ class Sessions:
         command = ["/usr/bin/env", "-i", *env, self.podman, *argv[1:]]
         for attempt in range(1, START_ATTEMPTS + 1):
             run_tmux(
-                self.sockets,
-                "new-session",
-                "-d",
-                "-s",
-                name,
-                "--",
-                *command,
-                ";",
-                "set-option",
-                "-w",
-                "-t",
-                f"={name}:",
-                "remain-on-exit",
-                "on",
-            )
-            deadline, text = (
-                time.monotonic() + START_TIMEOUT_S,
-                "the container did not appear in time",
-            )
+                self.sockets, "new-session", "-d", "-s", name, "--", *command,
+                ";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "on",
+            )  # fmt: skip
+            deadline = time.monotonic() + START_TIMEOUT_S
+            text = "the container did not appear in time"
             while time.monotonic() < deadline:
-                if (
-                    self._podman("container", "exists", name, check=False).returncode
-                    == 0
-                ):
+                # "running", not merely existing: a start that fails in the network helper
+                # creates the container first ("created", then removed by --rm; measured).
+                status = self._podman("container", "inspect", "--format", "{{.State.Status}}", name, check=False)  # fmt: skip
+                if status.stdout.strip() == "running":
                     return
-                pane = run_tmux(
-                    self.sockets,
-                    "list-panes",
-                    "-t",
-                    f"={name}:",
-                    "-F",
-                    "#{pane_dead}",
-                    check=False,
-                )
-                if (
-                    pane.returncode != 0 or pane.stdout.strip() == "1"
-                ):  # the command has ended
-                    text = run_tmux(
-                        self.sockets,
-                        "capture-pane",
-                        "-p",
-                        "-t",
-                        f"={name}:",
-                        check=False,
-                    ).stdout.strip()
+                if pane_dead(self.sockets, name) is not False:  # the command has ended
+                    text = run_tmux(self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False).stdout.strip()  # fmt: skip
                     break
                 time.sleep(START_POLL_S)
             run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
@@ -833,22 +796,27 @@ class Sessions:
         ``docs/design/sessions.qmd``). Only students can be replaced: the other roles'
         ids would collide with their old records.
 
+        Every step may be repeated, so a call that a crash interrupted (record already
+        ``replaced``, successor not yet made) is finished by calling it again.
+
         Raises
         ------
         ValueError
-            If the agent is not a student, or is already replaced.
+            If the agent is not a student, or its successor exists already.
         """
         match = re.fullmatch(r"(student[1-8])-g([0-9]+)", agent_id)
         if match is None:
             raise ValueError(f"only students can be replaced, not {agent_id!r}")
+        new_id = f"{match[1]}-g{int(match[2]) + 1}"
+        if (self.state / "agents" / new_id / "resume.json").exists():
+            raise ValueError(f"{agent_id} was already replaced by {new_id}")
         with self._lock(agent_id):
-            record = self.stop(
-                agent_id, reason="replaced", state="replaced", wind_down=wind_down
-            )
+            record = self.read_record(agent_id)
+            if record.state != "replaced":
+                record = self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
             reply = self.api.delete(f"/api/v1/agents/{record.lab_api_agent_id}")
             if reply.status_code != 404:  # already gone is fine
                 reply.raise_for_status()
-        new_id = f"{match[1]}-g{int(match[2]) + 1}"
         self.create(new_id)
         return new_id
 
@@ -900,17 +868,16 @@ class Sessions:
     def resume_all(self, records: Mapping[str, ResumeRecord]) -> dict[str, Exception]:
         """Cold-start step 12: bring back the agents that should run; end leftovers of the others.
 
-        Should run: state ``running`` (the lab went down with it running) or never started
-        (``stopped`` with ``stop_reason`` ``created``). Every other agent's container and
+        Should run: state ``running`` (the lab went down with it running), never started
+        (``stopped`` with ``stop_reason`` ``created``), or meant to run but its container did
+        not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
         tmux session, if one survived a crash of the lab manager, is ended. The agents
         start in admission order (:meth:`start_in_order`).
         """
         wanted = [
-            a
-            for a, r in records.items()
-            if r.state == "running"
-            or (r.state == "stopped" and r.stop_reason == "created")
-        ]
+            a for a, r in records.items()
+            if r.state == "running" or (r.state == "stopped" and r.stop_reason in ("created", "start_failed"))
+        ]  # fmt: skip
         for agent_id in records.keys() - set(wanted):
             self.end(agent_id)
         return self.start_in_order(wanted)
