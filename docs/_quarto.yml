@@ -42,6 +42,8 @@ website:
             href: design/proxy.qmd
           - text: "Agent image and launch"
             href: design/agent_image.qmd
+          - text: "Trials"
+            href: design/trials.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
