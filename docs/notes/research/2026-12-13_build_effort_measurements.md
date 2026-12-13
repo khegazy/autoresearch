@@ -47,6 +47,8 @@ usage was not recorded and is not estimated here.
 | WP9a review | Opus, medium | 261,736 | 2,219 |
 | Spec revision 5 (with follow-up) | Opus, high | 335,263 | 933 |
 | Spec revision 5 review | Opus, medium | 306,518 | 678 |
+| WP12 backup and restore | Sonnet, high | 302,117 | 2,124 |
+| WP12 review | Opus, medium | 173,951 | 1,797 |
 
 ## What the numbers show so far
 

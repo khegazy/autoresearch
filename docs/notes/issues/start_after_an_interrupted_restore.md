@@ -29,3 +29,6 @@ Options:
 
 Recommendation: option 1, together with open question 5 of `design/backup.qmd` (package 10's
 cold start reporting a restore), because both read the same record.
+
+**Ruling of the lead agent (13 Dec 2026):** option 1, built by package 9c (which owns
+`start`), together with the cold-start event of `design/backup.qmd` question 5 (WP10 part 2).
