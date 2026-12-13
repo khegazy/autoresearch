@@ -386,7 +386,7 @@ default shown. A blank "From phase" means Phase 1.
 | --- | --- | --- | --- |
 | `schema_version` | int | 1 | |
 | `lab.name` | str | `HegazyLab` | Display name (D-002, provisional Q-NAME-1) |
-| `lab.instance` | str `[a-z0-9-]+`, never containing `--` | — | Instance id used in paths, container names and the_lab.api `instance.id` (Section 1.5). `--` is forbidden so that `<lab>--<agent id>` names cannot collide between labs (Section 1.1; ruling of the lead agent, 13 Dec 2026; built by package 9c) |
+| `lab.instance` | str `[a-z0-9]+(-[a-z0-9]+)*`: lowercase letters and digits in words joined by single hyphens, so no leading, trailing or double `-` (review R5, question 3; ruling of the lead agent) | — | Instance id used in paths, container names and the_lab.api `instance.id` (Section 1.5). `--` is forbidden so that `<lab>--<agent id>` names cannot collide between labs (Section 1.1; ruling of the lead agent, 13 Dec 2026; built by package 9c) |
 | `lab.site` | str | — | Must match a site file |
 | `lab.professor` | `professor` or `stand_in` | `professor` | `stand_in` enables the test-only routes (provisional Q-PLAN-3) |
 | `lab.phase` | int 1..5 | 1 | Build phase (Plan L1272). Selects the Phase 1 placeholders of Section 4.3 (C-33) and which sections are required (Section 2.1). Raised by the owner when the phase's tools exist |
@@ -534,7 +534,7 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `pings.audiences` | {professor: {normal: [channels], urgent: [channels]}, owner: {…}}, channels from `slack`, `email`, `inbox` | Where each audience's normal and urgent events go (Section 8). Email goes only to the site file's `mail.owner`. In a stand-in lab the professor audience must be `[inbox]` for both, or the start is refused (Plan L1291). The owner audience may never list `inbox`, because hidden events go to the owner (`Pinger` refuses it; D-030) | |
 | `pings.routes` | map event → {audience: `professor`\|`owner`, urgent: bool} | Overrides of Section 8's defaults; empty means the defaults. Naming an unknown event is refused | |
 | `pings.batch_minutes` | 15 | At most one email and one Slack message per audience per this many minutes; the first goes at once, later ones are batched, at most 50 events to a message (Section 8; reviews W3, R3-7; ruling of the lead agent, 13 Dec 2026) | |
-| `pings.slack_code_spans` | `false` | Send Slack text inside code spans, the fallback of Section 7 if the webhook turns out to parse text anyway. Proposed by package 10 (`docs/design/records.qmd` Section 6) | |
+| `pings.slack_code_spans` | `true` | Send Slack text inside code spans, the fallback of Section 7 if the webhook parses text anyway. `true` until a real webhook test shows that `parse: none` keeps bare URLs and mentions as text, so R-SHOW fails closed (review R5-7; ruling of the lead agent, pending the owner's answer to Q-PING-1). Proposed by package 10 (`docs/design/records.qmd` Section 6) | |
 | `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner (Section 6; **Proposed**, review R3-6) | |
 | `pings.attack_refusals_pause` | 5 | Attack-class refusals from one agent in an hour that pause that agent (Section 6; **Proposed**, review R3-7) | |
 | `claude_token.created`, `.lifetime_days`, `.warn_days` | —, 365, 30 | Expiry computed from the creation date (C-43) | |
@@ -594,7 +594,7 @@ templates:
     entry: ["/usr/local/bin/python", "-m", "poisson1d.train"]   # as run by WP5's site test
     image: <trial image>@sha256:<digest>
     workdir: examples              # proposed in revision 5; default "."
-    overridable: ["model.*", "optim.*", "loss.*", "features.*", "data.n_collocation"]
+    overridable: ["model.*", "train.lr", "train.lr_decay", "train.lr_decay_every", "train.n_residual"]
     seed_key: seed
     steps_key: train.steps
     max_steps: 20000
@@ -671,7 +671,7 @@ pings:
   batch_minutes: 15
   policy_refusals_per_hour: 20
   attack_refusals_pause: 5
-  slack_code_spans: false
+  slack_code_spans: true
 claude_token: {created: <date the token was made>, lifetime_days: 365, warn_days: 30}
 wandb: null                       # from phase 2
 github: null                      # from phase 2
@@ -2577,6 +2577,9 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-6 | Decisions item 34: `invalid` for every trial-caused scoring failure, and `npy` only in Phase 1 | Decisions |
 | R5-8 | Name-collision example replaced by one with valid ids (`x-fetch-postdoc`); the false claim that the first `--` ends the lab name replaced; package 8's scorer name named beside 9a | 1.1, 12 |
 | R5-9 to R5-18 | Smaller corrections: the script's first line, gate 9's sort key, the scorer's Python, the users of `write_durable`, the marks' extra field, e-mail line splitting, the cold-start hooks, item 30's cross-reference, summary choice 6, `agent.py:71` | 0 (summary), 1.3, 3.2, 3.4, 4.1, 7, 9, Decisions |
+| R5-7 (ruling) | `pings.slack_code_spans` defaults to `true` until a real webhook test passes, so bare URLs and mentions in agent text stay text (pending Q-PING-1) | 2.3, 2.4 |
+| R5-19 (ruling) | The test lab's `overridable` keys are the built test problem's (`model.*`, `train.lr`, `train.lr_decay`, `train.lr_decay_every`, `train.n_residual`; `examples/poisson1d/conf/config.yaml`) | 2.4 |
+| R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**
 
