@@ -433,8 +433,11 @@ class TestIdentity:
             },
         ) as ws:
             seen = json.loads(ws.recv())
-            ws.send("hello")
-            assert ws.recv() == "echo:hello"
+            ws.send(
+                "hello"
+            )  # the fake echoes what reaches it; nothing may (one-way socket)
+            with pytest.raises(TimeoutError):
+                ws.recv(timeout=1)
         assert seen["headers"]["x-agent-id"] == student.api_id
         assert seen["query"] == [["ack", "1"], ["since", "3"]]
         assert "x-the-lab-source" not in seen["headers"]
@@ -845,8 +848,6 @@ class TestLongRequests:
                 additional_headers={"Authorization": basic(agent.lab_id, agent.token)},
             ) as ws:
                 assert json.loads(ws.recv())["headers"]["x-agent-id"] == agent.api_id
-                ws.send("ping")
-                assert ws.recv() == "echo:ping"
 
     @pytest.mark.parametrize(
         ("lab_id", "token", "path"),

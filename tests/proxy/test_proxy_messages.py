@@ -7,6 +7,7 @@ few messages and threads so the proxy's admin reads have something to find.
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -16,37 +17,6 @@ from .test_proxy_requests import BY_ROLE, refused
 
 POSTDOC = "postdoc_unreachable"
 HUMAN = "no_humans"
-
-
-def member(*ids: str) -> dict:
-    return {"members": [{"agent_id": i} for i in ids]}
-
-
-@pytest.fixture
-def world(stack, fake):
-    """Threads: 5 has the postdoc, 9 is students only, 11 has a human, 20 is lab-managed."""
-    fake.state["messages"] = {
-        5: {"id": 5, "from_agent": "wise_owl", "thread_id": 5},
-        7: {"id": 7, "from_agent": "keen_gecko", "thread_id": 5},
-        8: {"id": 8, "from_agent": "wise_owl", "thread_id": 8},
-        9: {"id": 9, "from_agent": "keen_gecko", "thread_id": 9},
-        10: {"id": 10, "from_agent": "calm_fox", "thread_id": 9},
-        11: {"id": 11, "from_agent": "keen_gecko", "thread_id": 11},
-        13: "error",
-        20: {"id": 20, "from_agent": "wise_owl", "thread_id": 20},
-        21: {"id": 21, "from_agent": "keen_gecko", "thread_id": 20},
-    }
-    fake.state["threads"] = {
-        5: member("wise_owl", "keen_gecko"),
-        8: member("wise_owl"),
-        9: member("keen_gecko", "calm_fox"),
-        11: member("keen_gecko", "user:david"),
-        20: member("keen_gecko", "wise_owl"),
-    }
-    stack.lab_threads.clear()
-    stack.lab_threads.add(20)
-    yield fake
-    stack.lab_threads.clear()
 
 
 def write(stack, role, method, path, body=None, expect=None):
@@ -493,7 +463,7 @@ class TestSizeAndRate:
             "message_size",
             "POST",
             "/api/v1/messages",
-            {"to": "all", "text": ["a" * 100, "b" * 99]},
+            {"to": "all", "text": ["a" * 100, "b" * 100]},  # 201 with the one space
         )
         stack.fake.calls.clear()
         assert_allowed(
@@ -501,7 +471,11 @@ class TestSizeAndRate:
             "postdoc",
             "POST",
             "/api/v1/messages",
-            {"to": "all", "text": ["a" * 100, "b" * 98]},
+            {"to": "all", "text": ["a" * 100, "b" * 99]},  # exactly the limit
+        )
+        assert (
+            json.loads(stack.fake.forwarded()[0]["body"])["text"]
+            == "a" * 100 + " " + "b" * 99
         )
 
     def test_thread_edits_are_sized_too(self, stack, world):

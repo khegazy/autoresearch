@@ -330,3 +330,34 @@ def fake(stack):
     stack.refusals.clear()
     stack.proxy._counters = {lab_id: _Counters() for lab_id in stack.agents}
     return stack.fake
+
+
+def member(*ids: str) -> dict:
+    return {"members": [{"agent_id": i} for i in ids]}
+
+
+@pytest.fixture
+def world(stack, fake):
+    """Threads: 5 has the postdoc, 9 is students only, 11 has a human, 20 is lab-managed."""
+    fake.state["messages"] = {
+        5: {"id": 5, "from_agent": "wise_owl", "thread_id": 5},
+        7: {"id": 7, "from_agent": "keen_gecko", "thread_id": 5},
+        8: {"id": 8, "from_agent": "wise_owl", "thread_id": 8},
+        9: {"id": 9, "from_agent": "keen_gecko", "thread_id": 9},
+        10: {"id": 10, "from_agent": "calm_fox", "thread_id": 9},
+        11: {"id": 11, "from_agent": "keen_gecko", "thread_id": 11},
+        13: "error",
+        20: {"id": 20, "from_agent": "wise_owl", "thread_id": 20},
+        21: {"id": 21, "from_agent": "keen_gecko", "thread_id": 20},
+    }
+    fake.state["threads"] = {
+        5: member("wise_owl", "keen_gecko"),
+        8: member("wise_owl"),
+        9: member("keen_gecko", "calm_fox"),
+        11: member("keen_gecko", "user:david"),
+        20: member("keen_gecko", "wise_owl"),
+    }
+    stack.lab_threads.clear()
+    stack.lab_threads.add(20)
+    yield fake
+    stack.lab_threads.clear()

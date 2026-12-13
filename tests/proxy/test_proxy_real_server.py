@@ -344,6 +344,46 @@ def test_a_student_cannot_reach_the_postdoc_in_any_way_the_server_offers(real, a
     assert not [m for m in messages_of(real, postdoc) if m["text"] == "x"]
 
 
+def test_a_mention_the_server_finds_only_after_removing_code_is_refused(real, agents):
+    # Adversarial review, finding 3: the server removes code spans before it looks for
+    # mentions (message_refs.py:25-27, routes/messages.py:130), so "@`x`<id>" notifies <id>.
+    student, postdoc, mate = (
+        agents["student1-g1"],
+        agents["postdoc"],
+        agents["student2-g1"],
+    )
+    text = f"@`x`{postdoc.api_id} split mention"
+    direct = (
+        real.admin.post(  # the server itself, without the proxy: the threat is real
+            f"{API}/messages",
+            json={"to": f"agent:{mate.api_id}", "text": text},
+            headers={"X-Agent-Id": student.api_id},
+        )
+    )
+    assert direct.is_success, direct.text
+    assert any(m["text"] == text for m in messages_of(real, postdoc))
+    with real.proxy.client(student) as client:
+        attempt = client.post(
+            f"{API}/messages",
+            json={"to": f"agent:{mate.api_id}", "text": text + " again"},
+        )
+    assert refused(attempt, "postdoc_unreachable"), attempt.text
+    assert not [m for m in messages_of(real, postdoc) if m["text"] == text + " again"]
+
+
+def test_a_message_to_a_lab_id_reaches_that_agent(real, agents):
+    # The server knows only its own ids (routes/messages.py:110-115, messages.py:528); the
+    # proxy forwards a lab id as the agent's the_lab.api id.
+    student, mate = agents["student1-g1"], agents["student2-g1"]
+    with real.proxy.client(student) as client:
+        sent = client.post(
+            f"{API}/messages", json={"to": f"agent:{mate.lab_id}", "text": "by lab id"}
+        )
+    assert sent.is_success, sent.text
+    assert sent.json()["to"] == f"agent:{mate.api_id}"
+    assert any(m["text"] == "by lab id" for m in messages_of(real, mate))
+
+
 def test_students_can_talk_to_each_other_in_a_thread_the_postdoc_is_not_in(
     real, agents
 ):

@@ -66,7 +66,10 @@ missing credential, Section 6).
    the query. A `Set-Cookie`, hop-by-hop headers and the server's `Server` and `Date` are
    removed from the answer, and the proxy's HTTP client keeps no cookies.
 8. **Log.** One line is written to `state/proxy/requests.jsonl` before the answer goes back
-   (Section 9 of the specification). If the line cannot be written, the answer is 503.
+   (Section 9 of the specification). If the line cannot be written, the answer is 503,
+   and after one failed write the log refuses every later one until `serve` restarts and
+   repairs its tail, so every later request is answered 503 too. A forwarded write has
+   already reached the server when its line fails: the 503 then hides a done action.
 
 A bug in the proxy never leaves a request unlogged: an unexpected error is caught, logged as
 `internal`, and answered with 500.
@@ -75,9 +78,9 @@ A bug in the proxy never leaves a request unlogged: an unexpected error is caugh
 
 `ROUTE_SETS` and `ROLE_SETS` in `autoresearch/proxy.py` are the allowlist, written as the
 specification's "Allowlist" tables. A route is a line such as `POST /messages/{msg}/read`.
-The tokens are `{n}` (digits), `{msg}` (a message reference: `5`, `msg/5`, `msg/3/5` or
-`3/5`), `{self}` (the caller's own id, by its lab id or its `the_lab.api` id, rewritten to
-the latter) and `{}` (one path segment).
+The tokens are `{n}` (digits), `{msg}` (a message reference: `5`, `msg/5` or `msg/3/5`,
+forwarded as `5` or `msg/3/5` rebuilt from its numbers), `{self}` (the caller's own id, by
+its lab id or its `the_lab.api` id, rewritten to the latter) and `{}` (one path segment).
 
 | Role | Sets |
 | --- | --- |
@@ -106,20 +109,32 @@ name nobody and are not counted. They are Section 6, "Message rules", of the spe
 
 1. **No human.** `user`, `user:*`, a human's name from the server's `GET /humans` in an
    `@mention`, and a thread that has a human member are refused (`no_humans`).
+
+   Mentions are found as the server finds them: the server joins a `text` or `tldr` given
+   as a list of words (`schemas.py:233-255`), removes code spans and fences
+   (`message_refs.py:25-27`) and then looks for `@name` in `text + "\n" + tldr`
+   (`routes/messages.py:130`, `:253-257`). Removing code can join `@` to a name
+   (`` @`x`name ``), so the proxy joins the words itself, forwards the joined strings, and
+   looks for mentions with and without the code, in every string and in the server's
+   combination, comparing names case-blind.
 2. **A student cannot reach the postdoc.** In `to`, `notify`, `request.responders`,
    `members`, `agent_ids`, an `@mention`, a thread or message reference whose thread has the
    postdoc as a member, or a message the postdoc wrote (`postdoc_unreachable`).
 3. **Lab-managed threads** (the callable `lab_threads`) accept no write from any agent
    (`lab_thread`). A message reference is resolved to its thread through the server's
-   `GET /messages/{n}`, because `GET /threads/{n}` of a message that is not a thread root
-   returns a made-up private thread.
+   `GET /messages/{n}`. A thread id is checked as itself, because the server treats a
+   message that is not a thread root as a thread of its own (`messages.py:1043-1054`), and
+   as the thread that message is in, the safer reading. A reference `msg/<thread>/<n>` whose
+   message is not in that thread is refused (`bad_reference`), as the server would.
 4. **Size and rate.** `text`, `tldr`, `title`, `summary` and `conclusion` at most
    `message_max_chars` (`message_size`), and 30 message writes per agent per hour
    (`rate_limit`). A refused write does not count.
 
 Choices that are stricter than the specification, all in the safe direction (`Proposed`,
 listed for the owner in the decision log): recipients must be agents of this lab
-(`unknown_recipient`); message references must be one of the four forms (`bad_reference`);
+(`unknown_recipient`), and a lab id is forwarded as the agent's `the_lab.api` id, the only
+id the server knows (`to` becomes `agent:<id>`); message references must be one of the
+three forms, in ASCII digits (`bad_reference`);
 a student's `join`, `claim` or `PATCH` on a thread the postdoc is in is refused, not only a
 message to it; a mention inside a code block still counts. If a rule cannot be checked, for
 example because the server does not answer, the answer is 502 `rule_check_failed` and the
@@ -131,8 +146,15 @@ write is not sent.
   upstream request is cancelled and the log records status 499.
 - **`/messages/ws`** is a WebSocket. The proxy accepts the upgrade after the same checks,
   opens its own upstream socket with the admin login and the agent's `X-Agent-Id`, and passes
-  frames both ways. The client's header and `?agent_id=` never reach the server. A frame from
-  the client may be at most 64 KiB.
+  the server's frames to the agent. It is **one-way**: the server only discards client frames
+  after refreshing its "listening" mark (`private_app.py:1462-1468`), which its own 30-second
+  ping loop refreshes anyway, so the proxy forwards no client frame and the socket cannot be
+  a way around the message rules, the write limit or a read-only role. A client frame may be
+  at most 64 KiB (uvicorn closes the socket beyond that). The client's header and
+  `?agent_id=` never reach the server. Each open socket counts as a request in flight.
+- **Connections.** An agent socket keeps at most 32 connections open; uvicorn sets no
+  timeout before a connection's first request, so idle connections beyond that are closed at
+  once, and one agent cannot use up the file descriptors of `serve`.
 
 ## 6. Refusal events and the log
 
@@ -217,7 +239,9 @@ To try it by hand, start the pinned server on a socket (see the page on the pinn
   faster `httptools`, so parser differences with the server's own were not measured; the
   graceful shutdown of streams still open after 5 s.
 - **Known leaks, allowed by the specification:** `GET /agents` returns the agents' worktree
-  paths and process ids, and the server puts notifications into every response.
+  paths and process ids, and the server puts notifications into every response. See the
+  adversarial review (`docs/notes/research/2026-12-13_review_wp7.md`) for the owner's
+  decision on them.
 
 ## Connections
 

@@ -43,6 +43,9 @@ class JsonlLog:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = path
         self.seq = 0
+        self._broken: OSError | None = (
+            None  # the first failed append; set, it refuses every later one
+        )
         self._lock = threading.Lock()
         self._fd = os.open(
             path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600
@@ -97,19 +100,26 @@ class JsonlLog:
         ValueError
             If ``record`` has a ``seq`` key.
         OSError
-            If the write or the fsync fails or is partial; the log then stays usable only
-            after a restart repairs its tail.
+            If the write or the fsync fails or is partial, and for every append after that:
+            a partial line or a line whose fsync failed may be on disk, so a later line would
+            follow a torn one or repeat its ``seq``. A restart repairs the tail.
         """
         if "seq" in record:
             raise ValueError("the log assigns seq itself")
         with self._lock:
+            if self._broken is not None:
+                raise OSError(f"{self.path}: an earlier append failed: {self._broken}")
             line = json.dumps(
                 {"seq": self.seq + 1, **record}, separators=(",", ":")
             ).encode()
             line += b"\n"
-            if os.write(self._fd, line) != len(line):
-                raise OSError(f"{self.path}: partial write")
-            os.fsync(self._fd)
+            try:
+                if os.write(self._fd, line) != len(line):
+                    raise OSError(f"{self.path}: partial write")
+                os.fsync(self._fd)
+            except OSError as error:
+                self._broken = error
+                raise
             self.seq += 1
             return self.seq
 

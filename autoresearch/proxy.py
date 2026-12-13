@@ -53,6 +53,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
+from uvicorn.protocols.http.h11_impl import H11Protocol
 from websockets.asyncio.client import unix_connect
 
 from autoresearch.durable import JsonlLog
@@ -68,7 +69,7 @@ API = "/api/v1"
 
 # ---------------------------------------------------------------------------------------
 # The allowlist (spec Section 6, "Allowlist"). Paths are relative to /api/v1. Template
-# tokens: {n} digits, {msg} a message reference (5, msg/5, msg/3/5, 3/5), {self} the caller's
+# tokens: {n} digits, {msg} a message reference (5, msg/5, msg/3/5), {self} the caller's
 # own id (lab id or the_lab.api id), {} any one path segment. Route sets are from the
 # decorators at 3641d23 (audit section 4); "WS" is a WebSocket route.
 # ---------------------------------------------------------------------------------------
@@ -173,7 +174,7 @@ INBOX_ACKS = frozenset(
 )
 _TOKENS = {
     "{n}": "(?P<n>[0-9]+)",
-    "{msg}": "(?P<msg>(?:msg/)?(?:[0-9]+/)?[0-9]+)",
+    "{msg}": "(?P<msg>(?:msg/(?:[0-9]+/)?)?[0-9]+)",
     "{self}": "(?P<self>[^/]+)",
     "{}": "[^/]+",
 }
@@ -211,6 +212,9 @@ MESSAGE_WRITES_PER_HOUR = 30  # spec Section 6, "Rate and size"
 MAX_BODY_BYTES = 256 * 1024  # Proposed: a message is at most a few thousand characters
 MAX_JSON_DEPTH = 16  # Proposed: a message body is at most 3 levels deep
 MAX_INFLIGHT = 8  # Proposed: requests and sockets held open at once, per agent
+MAX_CONNECTIONS = (
+    4 * MAX_INFLIGHT
+)  # Proposed: open connections per agent socket (idle ones too)
 WS_FRAME_BYTES = 64 * 1024  # largest frame an agent may send on the messages socket
 _WAIT_GRACE_S = 30  # spec: `wait` is held open up to its timeout + 30 s
 _DEFAULT_WAIT_S = 3600  # the server's own default (routes/overview.py:677)
@@ -225,10 +229,12 @@ _DROPPED_RESPONSE_HEADERS = frozenset(
 )
 _HIDDEN_FIELDS = frozenset({"as_user", "agent_id"})  # dropped from queries and OpenAPI
 _PATH = re.compile(r"/(?:[A-Za-z0-9._~:+-]+(?:/[A-Za-z0-9._~:+-]+)*)?")
-_MESSAGE_REF = re.compile(
-    r"(?:msg/(?:[0-9]+/)?)?([0-9]+)"
-)  # routes/messages.py; message_refs.py:6
+# message_refs.py:6-22, without its re.I and Unicode digits (the proxy refuses those forms)
+_MESSAGE_REF = re.compile(r"(?:msg/(?:([0-9]+)/)?)?([0-9]+)")
 _MENTION = re.compile(r"(?<![\w@])@([a-zA-Z0-9_-]+)\b")  # routes/messages.py:130
+# Code the server removes before it looks for mentions (message_refs.py:25-27, ``prose``).
+# Removing it can join "@" to a name ("@`x`name"), so the proxy scans the text both ways.
+_CODE = re.compile(r"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`")
 _TEXT_FIELDS = ("text", "tldr", "title", "summary", "conclusion")
 _IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _UNSET = float("-inf")
@@ -312,13 +318,29 @@ def _names(value: Json, what: str) -> list[str]:
     return value
 
 
-def _text_length(value: Json) -> int:
-    """Characters of a ``text``-like field: a string, or words the server joins with spaces."""
-    if isinstance(value, str):
-        return len(value)
-    if isinstance(value, list) and all(isinstance(word, str) for word in value):
-        return sum(map(len, value)) + len(value)
-    return 0
+def _joined(value: Json, name: str) -> Json:
+    """Join a ``text`` or ``tldr`` given as a list of words as the server joins it.
+
+    Copy of ``schemas.py:233-255`` (``join_body_words``, ``join_summary_words``): the proxy
+    forwards the joined string, so the text it checks is the text the server stores.
+    """
+    if not isinstance(value, list):
+        return value
+    if not all(isinstance(word, str) for word in value):
+        raise Refusal("bad_json", f"{name} words must be strings")
+    if name == "tldr":
+        return " ".join(word.strip() for word in value if word.strip())
+    parts, previous = [], ""
+    for word in filter(None, value):
+        if (
+            previous
+            and not previous.endswith(("\n", "\r"))
+            and not word.startswith(("\n", "\r"))
+        ):
+            parts.append(" ")
+        parts.append(word)
+        previous = word
+    return "".join(parts)
 
 
 def _without_identity(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -326,14 +348,25 @@ def _without_identity(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return [(key, value) for key, value in items if key.lower() not in _HIDDEN_FIELDS]
 
 
-def _message_number(value: Json) -> int:
+def _message_ref(value: Json) -> tuple[int, int | None]:
+    """``(message, thread or None)`` of a reference ``5``, ``"5"``, ``"msg/5"`` or ``"msg/3/5"``.
+
+    The server reads the same forms (``message_refs.py:10-22``); the proxy forwards
+    ``str(message)`` or ``msg/<thread>/<message>`` rebuilt from the numbers it checked.
+    """
     match = _MESSAGE_REF.fullmatch(value) if isinstance(value, str) else None
-    number = int(match[1]) if match else value
-    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+    message = int(match[2]) if match else value
+    thread = int(match[1]) if match and match[1] else None
+    if (
+        isinstance(message, bool)
+        or not isinstance(message, int)
+        or message < 1
+        or thread == 0
+    ):
         raise Refusal(
             "bad_reference", "a message reference must be 5, msg/5 or msg/3/5"
         )
-    return number
+    return message, thread
 
 
 def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -417,7 +450,8 @@ class Proxy:
     ----------
     agents : collections.abc.Iterable[Agent]
         Every agent that gets a socket. No id (lab or the_lab.api) may belong to two agents.
-        The recipients a message may name are exactly these agents' ids.
+        The recipients a message may name are exactly these agents' ids; a lab id is
+        forwarded as the agent's the_lab.api id, the only id the server knows.
     upstream_socket : str or pathlib.Path
         The visible the_lab.api server's Unix socket (``<sockets>/thelab.sock``). The proxy
         never connects anywhere else.
@@ -465,7 +499,7 @@ class Proxy:
         if message_max_chars < 1:
             raise ValueError("message_max_chars must be positive")
         self.agents = {agent.lab_id: agent for agent in agents}
-        self._ids = set(owner)
+        self._api_ids = {i: agents[number].api_id for i, number in owner.items()}
         self._roles = {agent.role for agent in self.agents.values()}
         self._postdoc = {
             i for i, number in owner.items() if agents[number].role == "postdoc"
@@ -800,15 +834,18 @@ class Proxy:
                     f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
                 )
             window.append(now)
-        path = request.scope["raw_path"].decode("ascii")
-        if match.groupdict().get(
-            "self"
-        ):  # the caller's own record, by its the_lab.api id
-            path = (
-                path[: len(API) + match.start("self")]
-                + agent.api_id
-                + path[len(API) + match.end("self") :]
-            )
+        # The path is rebuilt from what was checked: the caller's own record by its the_lab.api
+        # id, a message reference in its canonical form (5 or msg/3/5).
+        path, groups = request.scope["raw_path"].decode("ascii"), match.groupdict()
+        if groups.get("msg") is not None:
+            number, thread = _message_ref(groups["msg"])
+            groups["msg"] = f"msg/{thread}/{number}" if thread else str(number)
+        if groups.get("self") is not None:
+            groups["self"] = agent.api_id
+        for group, value in groups.items():  # a route has at most one such group
+            if value is not None and group in ("self", "msg"):
+                start, end = len(API) + match.start(group), len(API) + match.end(group)
+                path = path[:start] + value + path[end:]
         # Only these client headers go on; the identity is the proxy's (spec "Overwritten").
         headers = {
             name: request.headers[name]
@@ -870,22 +907,47 @@ class Proxy:
         3 lab-managed threads (every role); 4 size (the rate limit is in ``_forward``).
         Beyond the spec (**Proposed**, the safer reading): a recipient must be an agent of this
         lab, a student may not ``announce``, a write into a thread with a human member is
-        refused, and every message reference must be in the strict forms below.
+        refused, and every message reference must be in the strict forms of ``_message_ref``.
+
+        ``body`` is rewritten in place to what was checked: recipients as the_lab.api ids,
+        ``to`` as ``agent:<id>`` or ``thread:<n>``, message references rebuilt from their
+        numbers, and ``text`` and ``tldr`` joined as the server joins them.
         """
         student = agent.role == "student"
+
+        def recipient(raw: str) -> str:
+            """Check one named recipient; return its the_lab.api id (forwarded in its place)."""
+            name = (
+                raw.strip().removeprefix("@").removeprefix("agent:")
+            )  # messages.py:122
+            if name == "user" or name.startswith("user:"):
+                raise Refusal(
+                    "no_humans",
+                    "questions for the professor go through request_professor_meeting",
+                )
+            if name not in self._api_ids:
+                raise Refusal(
+                    "unknown_recipient", f"{name[:50]!r} is not an agent of this lab"
+                )
+            if student and name in self._postdoc:
+                raise Refusal(
+                    "postdoc_unreachable", "students cannot reach the postdoc"
+                )
+            return self._api_ids[name]
+
         request_field = body.get("request")
         if request_field is not None and not isinstance(request_field, dict):
             raise Refusal("bad_json", "request must be an object")
-        recipients = [
-            *_names(body.get("notify"), "notify"),
-            *_names((request_field or {}).get("responders"), "responders"),
-            *_names(body.get("members"), "members"),
-            *_names(body.get("agent_ids"), "agent_ids"),
-        ]
-        threads: list[
-            int
-        ] = []  # each a message number: the thread is that message's thread
-        messages: list[int] = []
+        for holder, name in (
+            (body, "notify"),
+            (request_field or {}, "responders"),
+            (body, "members"),
+            (body, "agent_ids"),
+        ):
+            if holder.get(name) is not None:
+                holder[name] = [recipient(raw) for raw in _names(holder[name], name)]
+        threads: list[int] = []  # each a thread id, which is its root message's id
+        messages: list[tuple[int, int | None]] = []  # (message, thread named with it)
         to = body.get("to")
         if to is not None:
             if not isinstance(to, str):
@@ -908,82 +970,90 @@ class Proxy:
                         "students cannot address the postdoc's role",
                     )
             elif sep and kind == "thread":
-                if not (rest.isascii() and rest.isdigit()):
-                    raise Refusal("bad_reference", "thread:<id> needs a number")
+                if not (rest.isascii() and rest.isdigit() and int(rest) > 0):
+                    raise Refusal(
+                        "bad_reference", "thread:<id> needs a positive number"
+                    )
                 threads.append(int(rest))
-            else:
-                recipients.append(rest if sep and kind == "agent" else to)
-        for name in (
-            raw.strip().removeprefix("@").removeprefix("agent:") for raw in recipients
-        ):
-            if name == "user" or name.startswith("user:"):
-                raise Refusal(
-                    "no_humans",
-                    "questions for the professor go through request_professor_meeting",
-                )
-            if name not in self._ids:
-                raise Refusal(
-                    "unknown_recipient", f"{name[:50]!r} is not an agent of this lab"
-                )
-            if student and name in self._postdoc:
-                raise Refusal(
-                    "postdoc_unreachable", "students cannot reach the postdoc"
+                body["to"] = f"thread:{int(rest)}"
+            else:  # routes/messages.py:110-115 reads "agent:<id>" and a bare id alike
+                body["to"] = "agent:" + recipient(
+                    rest if sep and kind == "agent" else to
                 )
         if student and body.get("announce") is True:
             raise Refusal(
                 "postdoc_unreachable",
                 "announce sends the thread to all agents, the postdoc included",
             )
-        mentions = {name for text in _leaves(body) for name in _MENTION.findall(text)}
-        if student and mentions & (self._postdoc | {"postdoc"}):
-            raise Refusal("postdoc_unreachable", "students cannot mention the postdoc")
-        if (
-            mentions - self._ids
-        ):  # a mention can also name a human the server knows by name
-            humans = (await self._admin_get("/humans")) or {}
-            if mentions & {human.get("name") for human in humans.get("humans", [])}:
-                raise Refusal(
-                    "no_humans",
-                    "questions for the professor go through request_professor_meeting",
-                )
+        for name in ("text", "tldr"):
+            if name in body:
+                body[name] = _joined(body[name], name)
         for name in _TEXT_FIELDS:
-            if _text_length(body.get(name)) > self._max_chars:
+            if isinstance(body.get(name), str) and len(body[name]) > self._max_chars:
                 raise Refusal(
                     "message_size",
                     f"{name} may be at most {self._max_chars} characters",
                 )
-        messages += [
-            _message_number(body[name])
-            for name in ("in_reply_to", "answers")
-            if body.get(name) is not None
-        ]
-        if body.get("thread_id") is not None:
-            threads.append(
-                _message_number(body["thread_id"])
-                if isinstance(body["thread_id"], int)
-                else 0
-            )
-        if (
-            reference := match.groupdict().get("msg")
-        ) is not None:  # claim, request: the message
-            messages.append(_message_number(reference.rsplit("/", 1)[-1]))
+        # Mentions, as the server finds them (routes/messages.py:130, :253-257, :972) and in
+        # every string as sent; compared case-blind, which is never narrower than the server.
+        texts = [*_leaves(body)]
+        if all(isinstance(body.get(name, ""), str) for name in ("text", "tldr")):
+            text, tldr = body.get("text") or "", body.get("tldr") or ""
+            texts += [f"{text.strip() or tldr.strip()}\n{tldr}", f"{text}\n{tldr}"]
+        mentions = {
+            name.casefold()
+            for item in texts
+            for variant in (item, _CODE.sub("", item))
+            for name in _MENTION.findall(variant)
+        }
+        if student and mentions & {i.casefold() for i in self._postdoc | {"postdoc"}}:
+            raise Refusal("postdoc_unreachable", "students cannot mention the postdoc")
+        if mentions - {i.casefold() for i in self._api_ids}:
+            # a mention can also name a human the server knows by name (messages.py:100-102)
+            humans = (await self._admin_get("/humans")) or {}
+            names = {
+                str(h.get("name") or "").casefold() for h in humans.get("humans", [])
+            }
+            if mentions & names:
+                raise Refusal(
+                    "no_humans",
+                    "questions for the professor go through request_professor_meeting",
+                )
+        for name in ("in_reply_to", "answers"):
+            if body.get(name) is not None:
+                number, thread = _message_ref(body[name])
+                messages.append((number, thread))
+                body[name] = f"msg/{thread}/{number}" if thread else number
+        thread_id = body.get("thread_id")
+        if thread_id is not None:
+            if (
+                isinstance(thread_id, bool)
+                or not isinstance(thread_id, int)
+                or thread_id < 1
+            ):
+                raise Refusal("bad_reference", "thread_id must be a positive integer")
+            threads.append(thread_id)
+        if (reference := match.groupdict().get("msg")) is not None:  # claim, request
+            messages.append(_message_ref(reference))
         if (number := match.groupdict().get("n")) is not None:  # /threads/{n}/...
             threads.append(int(number))
-        if 0 in threads:
-            raise Refusal("bad_reference", "thread_id must be a positive integer")
-        keys: set[int] = set()
-        for number in messages + threads:
-            message = await self._admin_get(f"/messages/{number}")
-            if (
-                number in messages
-                and student
-                and (message or {}).get("from_agent") in self._postdoc
-            ):
+        # A thread id is checked as itself (a non-root message id is a thread of its own to the
+        # server, messages.py:1043-1054) and as the thread its message is in, the safer reading.
+        keys = set(threads)
+        for number, thread in messages + [(t, None) for t in threads]:
+            message = (await self._admin_get(f"/messages/{number}")) or {}
+            key = message.get("thread_id") or number  # messages.py:933, thread_key
+            if thread is not None and thread != key:
+                raise Refusal(
+                    "bad_reference", f"message {number} is not in thread {thread}"
+                )
+            named = (number, thread) in messages
+            if named and student and message.get("from_agent") in self._postdoc:
                 raise Refusal(
                     "postdoc_unreachable",
                     "students cannot answer or claim the postdoc's messages",
                 )
-            keys.add((message or {}).get("thread_id") or number)
+            keys.add(key)
         lab = set(self._lab_threads())
         for key in keys:
             if key in lab:
@@ -1011,7 +1081,14 @@ class Proxy:
     async def _websocket(
         self, agent: Agent, scope: Scope, receive: Receive, send: Send
     ) -> None:
-        """Admit the upgrade, then pass frames both ways with the proxy's identity upstream."""
+        """Admit the upgrade, then pass the server's frames to the agent and nothing back.
+
+        The socket is one-way: the server reads client frames only to refresh its
+        "listening" mark and discards them (``private_app.py:1462-1468``), and its own ping
+        loop refreshes that mark every 30 s (``:1470-1485``), so no client frame is ever
+        forwarded. Client frames (at most ``WS_FRAME_BYTES``, uvicorn's ``ws_max_size``) are
+        read and dropped, only to notice when the agent leaves.
+        """
         ws, state = WebSocket(scope, receive, send), self._counters[agent.lab_id]
         try:
             _, route, _ = self._admit(agent, scope, "WS", ws.headers)
@@ -1025,13 +1102,15 @@ class Proxy:
             with contextlib.suppress(*_CLIENT_GONE):
                 await ws.close(code=1008)
             return
-        if not await self._record(agent, scope, "WS", 101, None, None):
-            with contextlib.suppress(*_CLIENT_GONE):
-                await ws.close(code=1011)
-            return
-        query = _without_identity(ws.query_params.multi_items())
-        state.inflight += 1
+        state.inflight += (
+            1  # before any await, so parallel upgrades cannot pass the cap
+        )
         try:
+            if not await self._record(agent, scope, "WS", 101, None, None):
+                with contextlib.suppress(*_CLIENT_GONE):
+                    await ws.close(code=1011)
+                return
+            query = _without_identity(ws.query_params.multi_items())
             async with unix_connect(
                 self._socket,
                 f"ws://localhost{API}/messages/ws"
@@ -1054,22 +1133,13 @@ class Proxy:
                             else ws.send_bytes(frame)
                         )
 
-                async def to_server() -> None:
-                    while (message := await ws.receive())[
-                        "type"
-                    ] == "websocket.receive":
-                        data = (
-                            message["text"]
-                            if message.get("text") is not None
-                            else message.get("bytes") or b""
-                        )
-                        if len(data) > WS_FRAME_BYTES:
-                            raise ValueError("frame too large")
-                        await upstream.send(data)
+                async def until_client_leaves() -> None:
+                    while (await ws.receive())["type"] == "websocket.receive":
+                        pass
 
                 tasks = [
                     asyncio.ensure_future(to_client()),
-                    asyncio.ensure_future(to_server()),
+                    asyncio.ensure_future(until_client_leaves()),
                 ]
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in tasks:
@@ -1132,6 +1202,20 @@ async def _client_gone(receive: Receive) -> None:
         pass
 
 
+class _Connection(H11Protocol):
+    """uvicorn's HTTP/1.1 connection, closed at once beyond ``MAX_CONNECTIONS`` on its socket.
+
+    Each agent socket has its own server and so its own set of connections: an agent that
+    opens many idle connections (uvicorn sets no timeout before the first request) uses up
+    its own share only, not the file descriptors of ``serve``.
+    """
+
+    def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
+        super().connection_made(transport)
+        if len(self.connections) > MAX_CONNECTIONS:
+            transport.close()
+
+
 class _Server(uvicorn.Server):
     """A uvicorn server that leaves signal handling to the process that embeds it."""
 
@@ -1189,8 +1273,9 @@ async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
                 sock.close()
                 raise
             config = uvicorn.Config(
-                proxy.app(agent), http="h11", lifespan="off", access_log=False, log_level="warning",
-                server_header=False, timeout_graceful_shutdown=5,
+                proxy.app(agent), http=_Connection, ws_max_size=WS_FRAME_BYTES, lifespan="off",
+                access_log=False, log_level="warning", server_header=False,
+                timeout_graceful_shutdown=5,
             )  # fmt: skip
             servers.append((_Server(config), sock, path))
         await asyncio.gather(
