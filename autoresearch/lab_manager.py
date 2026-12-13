@@ -157,7 +157,10 @@ def process_start(pid: int) -> int | None:
     """
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except FileNotFoundError:
+    except (
+        FileNotFoundError,
+        ProcessLookupError,
+    ):  # ESRCH: it ended between open and read
         return None
     return None if fields[0] in ("Z", "X") else int(fields[19])
 

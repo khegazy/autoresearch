@@ -224,6 +224,16 @@ def test_the_start_time_is_found_whatever_the_process_is_called():
     assert process_start(finished_pid()) is None
 
 
+def test_a_process_that_ends_while_its_stat_is_read_counts_as_ended(monkeypatch):
+    """Reading ``/proc/<pid>/stat`` of a process that exits meanwhile raises ESRCH (seen in CI)."""
+
+    def vanished(self, *args, **kwargs):
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(Path, "read_text", vanished)
+    assert process_start(os.getpid()) is None
+
+
 def test_a_zombie_counts_as_ended_and_its_lock_is_stale(tmp_path):
     """A killed ``serve`` whose parent has not reaped it yet (CI saw this) must not hold the lock."""
     child = subprocess.Popen(["sleep", "60"])
