@@ -56,17 +56,20 @@ fi
 [ -d "$clone/.git" ] || fail "$clone exists but is not a git clone"
 [ "$(git_ remote get-url origin)" = "$URL" ] || fail "$clone: origin is not $URL"
 git_ cat-file -e "$PIN^{commit}" || fail "$clone does not contain commit $PIN"
-[ -z "$(git_ status --porcelain --untracked-files=no)" ] || fail "$clone has uncommitted changes"
+# Untracked files count too: a stray module in the package would be importable.
+[ -z "$(git_ status --porcelain)" ] || fail "$clone has uncommitted changes or untracked files"
 
 # --- 2. apply the patches, or recognise that they are applied ----------------
-# `git patch-id --stable` identifies a diff regardless of commit hash or message.
+# `git patch-id --stable` identifies a diff regardless of commit hash or message. A
+# commit with no patch id of its own (an empty commit or a merge) is counted as "none",
+# so it can never pass for the series.
 head="$(git_ rev-parse HEAD)"
 if [ "$head" = "$PIN" ]; then
     git_ am --quiet "${patches[@]}" || { git_ am --abort || true; fail "a patch does not apply to $PIN"; }
 else
     expected="$(for p in "${patches[@]}"; do git patch-id --stable < "$p" | cut -d' ' -f1; done)"
     actual="$(git_ rev-list --reverse "$PIN..$head" | while read -r c; do
-        git_ show "$c" | git patch-id --stable | cut -d' ' -f1; done)"
+        id="$(git_ show "$c" | git patch-id --stable | cut -d' ' -f1)"; echo "${id:-none}"; done)"
     [ "$(git_ merge-base "$PIN" "$head")" = "$PIN" ] && [ "$actual" = "$expected" ] \
         || fail "$clone is not $PIN plus exactly the patches in vendor/the_lab_api/patches"
 fi
