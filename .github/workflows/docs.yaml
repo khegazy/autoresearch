@@ -1,0 +1,50 @@
+name: Docs
+# Builds the Quarto site in docs/ and publishes it to GitHub Pages on every push to main.
+# Pull requests build the site without publishing, so a broken page fails the PR.
+# One-time setup: repository Settings -> Pages -> Source: "GitHub Actions".
+on:
+  pull_request:
+    paths: ["docs/**", "autoresearch/**", ".github/workflows/docs.yaml"]
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install package and quartodoc
+        run: uv sync --locked --extra docs
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.9
+      - name: Render site
+        run: uv run quarto render docs
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: docs/_site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

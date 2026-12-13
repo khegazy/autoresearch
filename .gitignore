@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Docs build output (Quarto)
+docs/_site/
+docs/.quarto/
+docs/_freeze/
+docs/reference/
+docs/objects.json
+
+# Lab state never lives in this repository: it lives on scratch or in the private repo.
+.the_lab/
+*.sock
+
+# Editors
+.vscode/
+.idea/
+
+# Owner-private, never pushed (the repository is public): the build plan and site reports
+# name accounts, internal addresses and job ids; CLAUDE.local.md holds the allocation.
+resources/
+CLAUDE.local.md

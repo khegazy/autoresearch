@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoresearch"
+version = "0.0.1"
+description = "A lab of AI research agents on HPC login nodes, built on the_lab.api, with OS-level walls, a lab-side scorer and professor approval gates."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.13",
+  "pydantic>=2.7,<3",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+docs = ["quartodoc>=0.11"]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "hypothesis>=6.100",
+  "pre-commit>=4.0",
+  "ruff>=0.14",
+]
+
+[tool.setuptools.packages.find]
+include = ["autoresearch*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+markers = [
+  "slow: long-running statistical calibration tests (deselect with -m 'not slow')",
+  "site: needs a real HPC site (podman-hpc, Slurm); skipped in CI",
+]
+xfail_strict = true
+filterwarnings = ["error"]

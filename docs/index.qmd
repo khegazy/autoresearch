@@ -1,0 +1,32 @@
+---
+title: "autoresearch"
+subtitle: "A lab of AI research agents on HPC login nodes"
+---
+
+autoresearch runs a small research group of AI agents on the login node of a
+supercomputer. A *postdoc* agent and several *student* agents plan and run experiments
+(called *trials*) as Slurm batch jobs. A plain program with no language model, the *lab
+manager*, enforces budgets and approval gates. The professor, a person, sets directions and
+approves anything large, anything that changes how results are judged, and any change of
+direction.
+
+The lab is a layer on top of Lambda's open-source experiment tracker
+[the_lab.api](https://github.com/LambdaLabsML/the_lab.api) [@lambda2026thelabapi]. Its
+safeguards rest on walls an agent cannot reach, not on instructions:
+
+- Each agent runs in its own rootless container that shows it only its own files.
+- Agents reach the lab only through a proxy, so they never hold the tracker's
+  administrator login.
+- A trial only writes outputs. A separate *scorer*, which agents cannot touch, turns
+  outputs into scores, judged against reference data the agents never see.
+
+## Status
+
+The lab is being built. The design is Build Plan v0.1 (in `resources/` of the repository)
+and the evidence about the first site is the Perlmutter site test of 13 December 2026. The
+[design pages](design/index.qmd) describe what is built and why.
+
+## References
+
+::: {#refs}
+:::
