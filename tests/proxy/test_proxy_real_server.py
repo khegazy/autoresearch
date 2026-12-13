@@ -21,7 +21,15 @@ from pathlib import Path
 
 import httpx
 import pytest
-from autoresearch.proxy import API, Agent, _Counters, normalize
+from autoresearch.proxy import (
+    _HIDDEN_FIELDS,
+    _WRITE_QUERY,
+    API,
+    ROUTE_SETS,
+    Agent,
+    _Counters,
+    normalize,
+)
 from websockets.sync.client import unix_connect
 
 from .conftest import ADMIN, AGENT_TABLE, MAX_CHARS, Harness, basic, socket_folder
@@ -173,6 +181,28 @@ def test_the_route_snapshot_is_the_live_route_list(real):
     pairs = {tuple(line.split(" ", 1)) for line in live.splitlines()}
     # HEAD is added automatically next to GET by the framework.
     assert pairs == {tuple(r) for r in UPSTREAM_ROUTES}
+
+
+def test_the_write_query_table_is_what_the_server_reads(real):
+    """``_WRITE_QUERY`` must list exactly the query parameters of each allowed write route."""
+    live = real.python(
+        "from the_lab.app import app\n"
+        "for r in app.routes:\n"
+        "    for m in sorted(getattr(r, 'methods', None) or []):\n"
+        "        if m not in ('GET', 'HEAD') and hasattr(r, 'dependant'):\n"
+        "            print(m, r.path, *sorted(q.alias for q in r.dependant.query_params))\n"
+    )
+    server = {}
+    for line in live.splitlines():
+        method, path, *names = line.split()
+        server[(method, normalize(path.removeprefix(API)))] = (
+            set(names) - _HIDDEN_FIELDS
+        )
+    for line in {line for lines in ROUTE_SETS.values() for line in lines}:
+        method, template = line.split(" ", 1)
+        if method not in ("GET", "WS"):
+            wanted = server[(method, normalize(template))]
+            assert set(_WRITE_QUERY.get(line, ())) == wanted, line
 
 
 @pytest.mark.parametrize("role", ROLES)

@@ -248,6 +248,9 @@ the_lab.api adds, and tests are generated from a snapshot of the pinned server's
 routes. Stricter than the specification, for safety: any `Transfer-Encoding` refused; JSON
 re-serialised, depth-limited and free of duplicate keys and NaN; a path character
 whitelist; recipients limited to the lab's agents and lab ids rewritten to the_lab.api ids;
+on writes only the query parameters the server reads (`_WRITE_QUERY`, else `bad_query`) and
+`announce` only as a JSON boolean, which the server would read laxly (both after the push
+security review);
 students barred from every operation on threads the postdoc is in, including mentions
 hidden in code spans (the server strips code before reading mentions; found by the
 adversarial review and confirmed on the real server); the messages WebSocket one-way

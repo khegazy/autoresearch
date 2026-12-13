@@ -228,6 +228,16 @@ _DROPPED_RESPONSE_HEADERS = frozenset(
     "transfer-encoding upgrade set-cookie server date".split()
 )
 _HIDDEN_FIELDS = frozenset({"as_user", "agent_id"})  # dropped from queries and OpenAPI
+# The query parameters the pinned server reads on each write route the tables allow (read from
+# the live app's FastAPI dependants, 13 Dec 2026); every other is refused, so a parameter a
+# later the_lab.api adds cannot reach a write unchecked. Identity parameters are stripped first.
+_WRITE_QUERY: dict[str, frozenset[str]] = {
+    "POST /messages": frozenset({"view"}),
+    "POST /threads": frozenset({"view"}),
+    "PATCH /threads/{n}": frozenset({"view"}),
+    "POST /messages/read_all": frozenset({"before_id", "older_than"}),
+    "POST /threads/{n}/join": frozenset({"muted"}),
+}
 _PATH = re.compile(r"/(?:[A-Za-z0-9._~:+-]+(?:/[A-Za-z0-9._~:+-]+)*)?")
 # message_refs.py:6-22, without its re.I and Unicode digits (the proxy refuses those forms)
 _MESSAGE_REF = re.compile(r"(?:msg/(?:([0-9]+)/)?)?([0-9]+)")
@@ -804,6 +814,11 @@ class Proxy:
         """Apply the message rules and the write limit, set the identity, send, stream back."""
         method, _, line, set_name = route
         query = _without_identity(request.query_params.multi_items())
+        extra = {key for key, _ in query} - _WRITE_QUERY.get(line, frozenset())
+        if method not in ("GET", "HEAD") and extra:
+            raise Refusal(
+                "bad_query", f"{line} takes no query parameter {min(extra)[:50]!r}"
+            )
         timeout = _REQUEST_TIMEOUT_S
         if line == "GET /wait":  # spec: held open up to its timeout + 30 s
             try:
@@ -980,6 +995,10 @@ class Proxy:
                 body["to"] = "agent:" + recipient(
                     rest if sep and kind == "agent" else to
                 )
+        # The server's schema reads announce as a lax bool ("true", 1 and "on" mean True,
+        # schemas.py:398), so only a JSON boolean is let through, and checked as sent.
+        if body.get("announce") is not None and not isinstance(body["announce"], bool):
+            raise Refusal("bad_json", "announce must be true or false")
         if student and body.get("announce") is True:
             raise Refusal(
                 "postdoc_unreachable",

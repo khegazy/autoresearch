@@ -368,6 +368,30 @@ class TestIdentity:
             )
         assert fake.forwarded()[-1]["query"] == [("limit", "5")]
 
+    def test_writes_take_only_the_query_parameters_the_server_reads(self, stack, fake):
+        """A write route gets only its known parameters; any other refuses the request."""
+        with stack.client("student1-g1") as client:
+            ok = client.post(
+                "/api/v1/messages/read_all?before_id=9&older_than=1h&as_user=david"
+            )
+            bad = [
+                client.post(
+                    "/api/v1/messages?view=ack&notify=wise_owl",
+                    json={"text": "hi", "to": "role:student"},
+                ),
+                client.post("/api/v1/threads/4/leave?muted=true"),
+                client.patch(
+                    "/api/v1/messages/3/request?status=closed", json={"status": "open"}
+                ),
+            ]
+        assert ok.status_code == 200
+        assert fake.forwarded()[-1]["query"] == [
+            ("before_id", "9"),
+            ("older_than", "1h"),
+        ]
+        assert all(refused(r, "bad_query") for r in bad)
+        assert len(fake.forwarded()) == 1
+
     def test_as_user_is_stripped_from_message_and_thread_bodies(self, stack, fake):
         with stack.client("student1-g1") as client:
             client.post(

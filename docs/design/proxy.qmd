@@ -54,7 +54,11 @@ missing credential, Section 6).
    token. Both comparisons always run, with `secrets.compare_digest`, so timing does not
    say which one failed. A token that is right for another agent is wrong here (`auth`).
 4. **Route.** The role's allowlist (Section 3 of this page) decides. Everything not on it,
-   including every route the server adds later, is refused (`route`).
+   including every route the server adds later, is refused (`route`). A write route also
+   takes only the query parameters the pinned server reads on it (`_WRITE_QUERY`: `view`,
+   `before_id`, `older_than`, `muted`); any other refuses the request (`bad_query`), so a
+   parameter a later server adds cannot reach a write unchecked. A real-server test compares
+   the table with the server's own route parameters.
 5. **Body.** At most 256 KiB, one JSON object, no duplicate keys, no `NaN`, nesting at most
    16 levels, a JSON content type, and no body on a GET (`body_too_large`, `bad_json`). The
    body is parsed and **re-serialised**, so what the server reads is what the proxy checked.
@@ -119,7 +123,10 @@ name nobody and are not counted. They are Section 6, "Message rules", of the spe
    combination, comparing names case-blind.
 2. **A student cannot reach the postdoc.** In `to`, `notify`, `request.responders`,
    `members`, `agent_ids`, an `@mention`, a thread or message reference whose thread has the
-   postdoc as a member, or a message the postdoc wrote (`postdoc_unreachable`).
+   postdoc as a member, or a message the postdoc wrote (`postdoc_unreachable`). A student may
+   not `announce` a thread, which sends it to every agent. The server reads `announce` as a
+   lax boolean (`"true"`, `1` and `"on"` all mean true, `schemas.py:398`), so the proxy
+   accepts only a JSON `true` or `false` there, from any agent (`bad_json`).
 3. **Lab-managed threads** (the callable `lab_threads`) accept no write from any agent
    (`lab_thread`). A message reference is resolved to its thread through the server's
    `GET /messages/{n}`. A thread id is checked as itself, because the server treats a

@@ -156,6 +156,12 @@ class TestStudentsCannotReachThePostdoc:
             {"title": "t", "text": "x", "members": ["agent:postdoc"]},
         )
         refuse("POST", "/api/v1/threads", {"title": "t", "text": "x", "announce": True})
+        # The server reads announce as a lax bool, so every other type is refused, for anyone.
+        for value in ("true", "on", 1, "1", [True]):
+            body = {"title": "t", "text": "x", "announce": value}
+            assert_refused(
+                stack, "student", "bad_json", "POST", "/api/v1/threads", body
+            )
         refuse(
             "POST",
             "/api/v1/threads",
