@@ -92,3 +92,20 @@ never collide.
 - **Recommendation:** (a), or (b) if you would rather keep the plan under version control.
   Note that GitHub Pages on a private repository needs a paid plan.
 - **Your answer:**
+
+## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** I built the acceptance rule as Section 6 states it and tested it the way
+  graduation item 3 asks: a challenger better by exactly delta should be accepted at the
+  stated level. With 10 to 20 seeds, the bootstrap accepts it 1.3 to 1.8 times as often
+  (for example 5.4% at a stated 3.0%). Welch's test on per-seed scores, which the plan uses
+  for fewer than about 8 seeds, holds its level everywhere I measured. Details and numbers:
+  `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`. The rule is yours to
+  set, so I have not changed it.
+- **Options:** (a) Welch at every seed count; (b) a studentized bootstrap; (c) keep the
+  bootstrap with a tightened level.
+- **Recommendation:** (a). It is simpler, it holds its level, and the hidden full
+  evaluation already tests whether a result carries over to new cases. Until you answer,
+  the code keeps the plan's rule and the defect is pinned by a test.
+- **Your answer:**

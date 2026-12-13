@@ -42,3 +42,22 @@ rule sets, because this package guards a security boundary.
 **D-005. Code shape.** Owner's instruction during the build: concise code, no aliases, few
 broad functions, and no more than 3 or 4 levels of calls to follow. Recorded in `CLAUDE.md`
 so every coding agent is bound by it.
+
+**D-006. Acceptance rule built as written; its bootstrap is miscalibrated (Q-STAT-1).**
+`autoresearch/acceptance.py` implements Section 6: Eq. (1), the alpha-spending levels
+`alpha * 6 / (pi^2 i^2)`, a bootstrap with `ceil(20 / level)` resamples, and Welch's test
+below a seed threshold. A trial is one seed scored on every case, so the bootstrap
+resamples whole seeds within each arm and cases shared by both arms (Owen 2007). Its
+boundary test shows the bootstrap accepts 1.3 to 1.8 times its level; Welch holds it. The
+plan's form stays until the owner answers. Welch uses `scipy.stats.ttest_ind` rather than
+a hand-written formula, which a test checks against the textbook formula.
+
+**D-007. Lambda survey: no group-meeting website exists to reuse; link to the dashboard.**
+Research note `2026-12-13_lambda_education_and_examples.md`. Lambda's education docs do not
+cover the_lab.api. No public Lambda repository has a group-meeting view. the_lab.api's own
+dashboard already shows threads with members, summaries, conclusions, a per-thread board of
+decisions and action items, artifacts and agent costs. So the console will not copy the
+dashboard's TypeScript. It links to it, and a meeting is one the_lab.api thread plus a
+lab-side markdown record. Sealed positions, approvals and approval marks are the console's
+own work, because the_lab.api has neither. `finance-autoresearch` (Apache-2.0) has a
+supervisor loop and an outside scorer worth reading before the lab manager is written.
