@@ -53,6 +53,12 @@ walk that refuses links exists once (before this package it had its own copy).
    2. For each pattern of `outputs.files`, read every matching file and parse it
       (Section 4). The file's SHA-256 is recorded.
    3. Import the evaluator from `/eval` and call `evaluate(arrays, trial, refs)`.
+
+   An output the trial made unreadable, removed or swapped during the walk (`EACCES`,
+   `EPERM`, `ENOENT`, `ELOOP`, `ENOTDIR`), and a score that comes out NaN or Inf from finite
+   outputs, make the trial `invalid`, not a scorer error: otherwise a student could turn its
+   own bad output into a lab fault (free retry, owner ping). Any other `OSError` (`EIO`) and
+   any evaluator exception but `ValueError` stay scorer errors (review of WP8, F1 and F2).
    4. Write `/result/result.json` once, with `fsync`.
 6. **Validate the result on the lab side** (`scorer.validate_result`, R-READ again): exactly
    one file, at most 1 MiB, JSON without `NaN`, `Infinity` or repeated keys, exactly the
@@ -81,7 +87,7 @@ list, and `tests/site/test_scorer_site.py` measures the walls from inside the re
 with an evaluator that probes its surroundings.
 
 ```text
-podman-hpc run --rm --interactive --name <lab>-scorer-<id> --network=none
+podman-hpc run --rm --replace --interactive --name <lab>-scorer-<id> --network=none
   --cap-drop=all --security-opt=no-new-privileges
   <CONTAINER_LIMITS of autoresearch.agent: seccomp profile, podman-hpc hook off, read-only image,
    1 GiB /tmp, 64 MiB /dev/shm, 4 GiB memory, 512 processes>
@@ -92,6 +98,9 @@ podman-hpc run --rm --interactive --name <lab>-scorer-<id> --network=none
 ```
 
 with the environment of `autoresearch.agent.podman_env` only (`PATH`, `HOME`, `SCRATCH`).
+`--replace` removes a container of the same name that a crashed `serve`, or a timeout kill
+that came before the container existed, left behind; without it `run` fails at once with
+"name already in use" and every attempt fails (measured on Perlmutter, review of WP8, F8).
 
 | Closed or opened | How | Checked by |
 | --- | --- | --- |
@@ -186,8 +195,10 @@ reused), the run record `state/runs/<id>/run.json`, the trial folder through
 `trial.write_inputs` (lab-launched: any key may be overridden except the seed, the step count
 and `hydra.run.dir`), and a copy of the hidden case inputs (`cases/`) or the private methods
 (`methods/`). `trial.step_command` mounts `cases/` at `/cases` and `methods/` at `/private`
-(read-only, with `PYTHONPATH=/private`) only when those folders exist. Refusal leaves nothing
-behind and burns no id. The references stay in `score/refs/`, which the trial container never
+(read-only, with `PYTHONPATH=/private`) only when those folders exist, and refuses to build
+the step if `cases/` is in a folder that is not an `H-` run's, `methods/` in one that is not an
+`L-` run's, or either is not a real folder (review of WP8, F7). Refusal leaves nothing
+behind, burns no id, and never removes a trial folder that already existed (F5). The references stay in `score/refs/`, which the trial container never
 mounts (`test_cases_and_methods_are_copied_and_mounted_read_only_for_their_kinds_only`).
 
 **Left for the lab manager's submission code** (build order 9b, spec Sections 4 and 5.3):
@@ -209,7 +220,8 @@ crashed scorer's container and `score/` folder at cold start (spec Section 9, st
   its score.
 - `scoring.agent_view(kind, record)` is the one function that says which score records may be
   passed on: a visible run's whole record, nothing of a `full_eval`, `locked_test` or
-  `planted` run. Agents see only a candidate's verdict and rounded overall score, which come
+  `planted` run. It fails closed: an unknown or misspelt kind, or a record whose id is not a
+  `T-` id, shows nothing (review of WP8, F6). Agents see only a candidate's verdict and rounded overall score, which come
   from the candidate record (a later package), never from a run's record. Every tool, notebook
   writer and message that carries a score record must call `agent_view` first; no code that
   does so exists yet, because `serve` does not.
