@@ -44,7 +44,7 @@ def test_exact_argument_list_environment_and_request(lab):
     (call,) = lab.calls()
     trial_dir, out = lab.trials / "T-000001", lab.trials / "T-000001" / "out"
     assert call["argv"] == [
-        "run", "--rm", "--interactive", "--name", "testlab-scorer-T-000001", *FLAGS,
+        "run", "--rm", "--replace", "--interactive", "--name", "testlab-scorer-T-000001", *FLAGS,
         "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS, "-e", "HOME=/tmp",
         "-v", f"{out}:/in:ro", "-v", f"{trial_dir}/score/eval:/eval:ro",
         "-v", f"{trial_dir}/score/result:/result", "-v", f"{Path(scorer.__file__).resolve()}:/opt/lab/scorer.py:ro",

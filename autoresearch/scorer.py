@@ -27,6 +27,7 @@ exception is a scorer error, not an invalid trial.
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import hashlib
 import importlib.util
@@ -237,8 +238,8 @@ def parse_npy(raw: bytes) -> np.ndarray:
     Returns
     -------
     numpy.ndarray
-        Read-only array of a boolean, integer or floating-point type (no object, string,
-        complex or structured type), at most :data:`MAX_NDIM` dimensions, all values finite.
+        Read-only array of a boolean, integer or floating-point type of at most 8 bytes (no
+        object, string, complex, structured or long-double type), at most :data:`MAX_NDIM` dimensions, all values finite.
 
     Raises
     ------
@@ -263,8 +264,15 @@ def parse_npy(raw: bytes) -> np.ndarray:
         # crash, and its messages quote the bytes it met, which the reason must not (spec
         # Sec. 9, step 7).
         raise ValueError("not a plain .npy file: bad magic string or header") from None
-    if dtype.kind not in "biuf" or dtype.hasobject or dtype.fields or dtype.subdtype:
-        raise ValueError(f"array type {dtype} is not a plain boolean, integer or float")
+    # At most 8 bytes per value: long double (``f16``, ``f12``) is platform-dependent and
+    # ``torch.tensor`` raises TypeError on it (measured), which would be a scorer error.
+    if (
+        dtype.kind not in "biuf" or dtype.hasobject or dtype.fields or dtype.subdtype
+        or dtype.itemsize > 8
+    ):  # fmt: skip
+        raise ValueError(
+            f"array type {dtype} is not a plain boolean, integer or float of at most 8 bytes"
+        )
     if len(shape) > MAX_NDIM or any(n < 0 for n in shape):
         raise ValueError(f"array shape {shape} is not allowed")
     count = math.prod(shape)  # Python integers: no overflow
@@ -352,6 +360,21 @@ def score_outputs(
                 hashes[name], arrays[name] = hashlib.sha256(raw).hexdigest(), parse(raw)
     except ValueError as error:
         result.update(status="invalid", invalid_reason=printable(error))
+    except OSError as error:
+        # What the trial can cause in its own out/: a file or folder made unreadable (chmod 000),
+        # removed or replaced during the walk. Any other errno (EIO, ...) stays a scorer error.
+        if error.errno not in (
+            errno.EACCES,
+            errno.EPERM,
+            errno.ENOENT,
+            errno.ELOOP,
+            errno.ENOTDIR,
+        ):
+            raise
+        result.update(
+            status="invalid",
+            invalid_reason=f"an output file or folder cannot be read ({errno.errorcode[error.errno]})",
+        )
     else:
         sys.path.insert(0, str(eval_dir))
         spec = importlib.util.spec_from_file_location(
@@ -363,6 +386,13 @@ def score_outputs(
             score = evaluator.evaluate(
                 arrays, trial, None if refs_dir is None else Path(refs_dir)
             )
+            # Finite outputs can still give an infinite score (an error norm of entries near
+            # 1e308 overflows): the trial's fault, and JSON could not hold it anyway.
+            scores = [v for m in score["cases"].values() for v in m.values()]
+            if not all(
+                math.isfinite(v) for v in scores + list(score["checks"].values())
+            ):
+                raise ValueError("the outputs give a score that is NaN or Inf")
             result.update(cases=score["cases"], checks=score["checks"])
         except ValueError as error:
             result.update(status="invalid", invalid_reason=printable(error))
@@ -462,7 +492,11 @@ def validate_result(
         raise ValueError("an ok result needs cases; an invalid one has no scores")
 
     def number(value: object) -> float:
-        if type(value) not in (int, float) or not math.isfinite(value):
+        # A comparison, not math.isfinite: an int beyond the float range would raise OverflowError.
+        if (
+            type(value) not in (int, float)
+            or not -sys.float_info.max <= value <= sys.float_info.max
+        ):
             raise ValueError("a score is not a finite number")
         return float(value)
 

@@ -27,6 +27,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -61,6 +62,8 @@ WEAKENING_FLAG = re.compile(
     r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
     r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns)|-v|-e)\b"
 )
+# Hidden kinds (spec Sec. 3.4): id prefix of each. ``H-`` and ``L-`` have their own sequences.
+RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
 CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
 
@@ -361,7 +364,7 @@ def step_command(
 
     The step takes one GPU of the job. ``--export`` gives ``srun`` and everything below it
     only :func:`container_env`; Slurm still adds its own ``CUDA_VISIBLE_DEVICES``, which
-    ``-e`` passes into the container. The container gets exactly four mounts: the code
+    ``-e`` passes into the container. The container gets four mounts (plus ``cases/`` or ``methods/`` for an ``H-`` or ``L-`` run, below): the code
     (read-only), ``inputs.json`` (read-only), this file as the launcher (read-only) and
     ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
     :data:`TRIAL_LIMITS` follow the site's flags.
@@ -384,17 +387,24 @@ def step_command(
         (code_dir, WORK, ":ro"), (trial_dir / "inputs.json", INPUTS, ":ro"),
         (Path(__file__).resolve(), LAUNCHER, ":ro"), (trial_dir / "out", OUT, ""),
     ]  # fmt: skip
-    # Lab-launched hidden kinds only (spec. Sec. 1.3, "Trial"): ``cases/`` holds copies of the
-    # hidden case inputs, ``methods/`` the private methods of a planted run, loaded by _target_.
-    mounts += [
-        (d, t, ":ro")
-        for d, t in (
-            (trial_dir / "cases", "/cases"),
-            (trial_dir / "methods", "/private"),
-        )
-        if d.is_dir()
-    ]
-    private = ["-e", "PYTHONPATH=/private"] if (trial_dir / "methods").is_dir() else []
+    # Lab-launched hidden kinds only (spec. Sec. 1.3, "Trial"): ``cases/`` of an ``H-`` run holds
+    # copies of the hidden case inputs, ``methods/`` of an ``L-`` run the private methods, loaded
+    # by _target_. The folder's presence decides the mount, so the id must agree: private
+    # material in any other trial's folder (a lab fault) is refused, never mounted.
+    for folder, target, kind in (
+        ("cases", "/cases", "full_eval"),
+        ("methods", "/private", "planted"),
+    ):
+        if os.path.lexists(trial_dir / folder):
+            if not (
+                trial_dir.name.startswith(f"{RUN_PREFIX[kind]}-")
+                and stat.S_ISDIR(os.lstat(trial_dir / folder).st_mode)
+            ):
+                raise ValueError(
+                    f"{trial_dir}/{folder} is only for a real folder of an {RUN_PREFIX[kind]}- run"
+                )
+            mounts.append((trial_dir / folder, target, ":ro"))
+    private = ["-e", "PYTHONPATH=/private"] if mounts[-1][1] == "/private" else []
     return [
         shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,

@@ -138,6 +138,9 @@ def box():
     for name in ("trials", "state", "eval", "refs"):
         (path / name).mkdir(mode=0o700)
     yield path
+    subprocess.run(
+        ["chmod", "-R", "u+rwx", str(path)], check=False
+    )  # the chmod 000 attacks
     shutil.rmtree(path, ignore_errors=True)
 
 
@@ -304,12 +307,29 @@ def missing(out: Path) -> None:
     (out / "other.npy").write_bytes(npy(np.arange(3.0)))
 
 
+def an_unreadable_file(out: Path) -> None:  # review of WP8, F1
+    (out / "pred.npy").write_bytes(npy(np.arange(3.0)))
+    (out / "pred.npy").chmod(0)
+
+
+def an_unreadable_folder(out: Path) -> None:  # review of WP8, F1
+    (out / "sub").mkdir()
+    (out / "pred.npy").write_bytes(npy(np.arange(3.0)))
+    (out / "sub").chmod(0)
+
+
+def a_long_double(out: Path) -> None:  # review of WP8, F3
+    (out / "pred.npy").write_bytes(npy(np.arange(3, dtype=np.longdouble)))
+
+
 ATTACKS = [
     (a_pickle, "plain boolean"), (an_archive, "bad magic"), (a_huge_shape, "declared shape"),
     (a_nan, "NaN or Inf"), (link_to_refs, "not a regular file"), (link_to_eval, "not a regular file"),
     (link_to_environment, "not a regular file"), (link_in_a_subfolder, "not a regular file"),
     (a_fifo, "not a regular file"), (a_hard_link, "hard link"), (too_many_files, "more than 10000"),
     (over_max_bytes, "more than"), (missing, "no output file"),
+    (an_unreadable_file, "cannot be read"), (an_unreadable_folder, "cannot be read"),
+    (a_long_double, "at most 8 bytes"),
 ]  # fmt: skip
 
 
@@ -358,6 +378,25 @@ def test_a_hung_scorer_is_killed_and_its_container_removed(box):
     assert record["status"] == "failed" and "longer than 20" in record["detail"]
     assert wall < 60 and containers() == []
     print(f"\nhung scorer killed after {wall:.1f} s")
+
+
+def test_a_leftover_container_of_the_same_name_does_not_fail_the_scoring(box):
+    """Review of WP8, F8: without ``--replace`` every attempt failed with "name already in use"."""
+    folder = new_trial(box, "T-000204")
+    (folder / "out" / "pred.npy").write_bytes(npy(np.arange(3.0)))
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(PODMAN_SCRATCH),
+        "SCRATCH": str(PODMAN_SCRATCH),
+    }
+    subprocess.run(
+        [shutil.which("podman-hpc"), "run", "-d", "--rm", "--name", "wp8site-scorer-T-000204",
+         "--network=none", IMAGE, PYTHON, "-c", "import time; time.sleep(600)"],
+        env=env, capture_output=True, check=True,
+    )  # fmt: skip
+    record = run_scorer(box, "T-000204", TRIVIAL)
+    assert record["status"] == "ok", record
+    assert containers() == []
 
 
 def test_a_scorer_that_writes_a_second_file_or_a_huge_one_is_failed(box):

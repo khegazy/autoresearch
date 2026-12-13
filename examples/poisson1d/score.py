@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
+from hydra.errors import HydraException
 from omegaconf import OmegaConf
 
 from poisson1d.problem import Poisson1D, relative_l2, score_run
@@ -51,7 +52,8 @@ def evaluate(
     Raises
     ------
     ValueError
-        If there is not exactly one array, or ``relative_l2`` refuses it (shape, dtype, NaN).
+        If there is not exactly one array, the trial's ``problem`` overrides do not compose
+        with this evaluator's ``conf/``, or ``relative_l2`` refuses the array (shape, dtype, NaN).
     """
     if len(arrays) != 1:
         raise ValueError(f"expected exactly one prediction file, got {len(arrays)}")
@@ -61,9 +63,15 @@ def evaluate(
         if key.removeprefix("+").split(".")[0] == "problem"
     ]
     with initialize_config_dir(str(CONF), version_base="1.3"):
-        problem = Poisson1D(
-            **OmegaConf.to_container(compose("config", overrides).problem)
-        )
+        try:
+            config = compose("config", overrides).problem
+        except HydraException as error:
+            # A ``problem`` key this evaluator's configuration lacks (an agent may add one in its
+            # own config): the trial cannot be scored, which is the trial's fault, not a scorer error.
+            raise ValueError(
+                f"the trial's problem overrides do not compose: {error}"
+            ) from None
+        problem = Poisson1D(**OmegaConf.to_container(config))
     (array,) = arrays.values()
     return {
         "cases": {"problem": {"rel_l2": relative_l2(torch.tensor(array), problem)}},

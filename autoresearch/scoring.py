@@ -29,6 +29,7 @@ from autoresearch.trial import (
     _ABS_PATH,
     _ID,
     HOST_PATH,
+    RUN_PREFIX,
     WEAKENING_FLAG,
     _check,
     utc_now,
@@ -40,8 +41,10 @@ _VERSION = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}"
 )  # an evaluator version names a file
 _EVALUATOR = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.py")
-# Hidden kinds (spec Sec. 3.4): id prefix of each. ``H-`` and ``L-`` have their own sequences.
-RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
+# Visible kinds (spec Sec. 3.4): the only ones whose score records R-VIEW shows; ``T-`` ids.
+VISIBLE_KINDS = {
+    "agent", "noise", "baseline", "review_test", "skeptic_rerun", "boundary_test",
+}  # fmt: skip
 LOG_TAIL = 400  # bytes of the end of the scorer's own output kept in a failed record
 
 
@@ -70,7 +73,10 @@ def score_trial(
     copies of the evaluator (``/eval``) and, for hidden kinds, of the references (``/refs``)
     read-only, and an empty ``/result``, the only writable path. The request travels on
     standard input. One scorer runs at a time: a file lock in the trials folder queues
-    callers. The scorer is killed by container name after ``timeout_s``. A run that crashes,
+    callers. ``--replace`` removes a container of the same name left by a crashed ``serve``
+    or a kill that came before the container existed (measured on Perlmutter: without it,
+    ``run`` fails at once with "name already in use", so every attempt would fail). The
+    scorer is killed by container name after ``timeout_s``. A run that crashes,
     times out, exits non-zero or leaves anything but one valid ``result.json`` is tried
     again up to ``attempts`` times (spec Sec. 4: "twice"), then recorded ``failed``.
 
@@ -180,7 +186,7 @@ def score_trial(
                 (Path(scorer.__file__).resolve(), scorer.SCORER, ":ro"),
             ]
             command = [
-                podman, "run", "--rm", "--interactive", "--name", name, *flags,
+                podman, "run", "--rm", "--replace", "--interactive", "--name", name, *flags,
                 "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS, "-e", "HOME=/tmp",
                 *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
                 spec["image"], spec["entry"][0], "-I", "-B", scorer.SCORER,
@@ -309,8 +315,11 @@ def launch_hidden_run(
     run_id = f"{prefix}-{max(numbers, default=0) + 1:06d}"
     run_dir = runs / run_id
     run_dir.mkdir(mode=0o700)  # an id is never reused: this fails if it exists
+    trial_dir = None
     try:
-        trial_dir = write_inputs(trials_dir, run_id, **inputs)
+        trial_dir = write_inputs(
+            trials_dir, run_id, **inputs
+        )  # fails if the folder exists
         if src is not None:
             shutil.copytree(
                 src,
@@ -329,7 +338,8 @@ def launch_hidden_run(
         )
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)
-        shutil.rmtree(trials_dir / run_id, ignore_errors=True)
+        if trial_dir is not None:  # never a folder this call did not make
+            shutil.rmtree(trial_dir, ignore_errors=True)
         raise
     return run_id
 
@@ -354,6 +364,10 @@ def agent_view(kind: str, record: dict) -> dict | None:
     Returns
     -------
     dict or None
-        ``record`` for a visible kind, ``None`` for a hidden one.
+        ``record`` for a visible kind of :data:`VISIBLE_KINDS` whose record names a ``T-``
+        run; ``None`` otherwise (a hidden kind, an unknown or misspelt kind, another id).
     """
-    return None if kind in RUN_PREFIX else record
+    # Fail closed: a hidden kind, an unknown kind or an id that is not a visible run's shows nothing.
+    return (
+        record if kind in VISIBLE_KINDS and record["trial"].startswith("T-") else None
+    )
