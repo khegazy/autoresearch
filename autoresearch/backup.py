@@ -144,6 +144,11 @@ def _fsync_folder(path: Path) -> None:
         os.close(fd)
 
 
+def _raise(error: OSError) -> None:
+    """``os.walk`` skips a folder it cannot read unless told otherwise; a backup must not."""
+    raise error
+
+
 def _walk(roots: Mapping[str, Path]) -> Iterator[tuple[str, Path, bool]]:
     """Yield ``(name in the backup, live path, is a regular file)`` for what a backup holds.
 
@@ -156,7 +161,7 @@ def _walk(roots: Mapping[str, Path]) -> Iterator[tuple[str, Path, bool]]:
             raise BackupError(
                 f"{root} is not a folder, so the backup of {label!r} cannot be made"
             )
-        for folder, dirs, names in os.walk(root):
+        for folder, dirs, names in os.walk(root, onerror=_raise):
             here = Path(folder)
             if here == root:
                 dirs[:] = [d for d in dirs if d not in _EXCLUDED_TOP]

@@ -244,6 +244,19 @@ def test_a_root_that_is_missing_or_a_link_is_an_error_not_an_empty_backup(
         backup(roots, backups, "2026-12-13", keep=3)
 
 
+def test_a_folder_that_cannot_be_read_stops_the_backup_instead_of_being_skipped(
+    roots, backups
+):
+    locked = roots["visible"] / "experiments" / "1"
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            backup(roots, backups, "2026-12-13", keep=3)
+    finally:
+        locked.chmod(0o700)
+    assert list(backups.iterdir()) == []
+
+
 def test_a_file_that_vanishes_during_the_backup_is_left_out(
     roots, backups, monkeypatch
 ):
