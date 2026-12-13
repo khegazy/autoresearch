@@ -53,6 +53,11 @@ try:
 except Exception as e:
     uds = type(e).__name__
 try:
+    open("/sock/planted", "w").close()
+    sock_write = "allowed"
+except OSError as e:
+    sock_write = e.errno
+try:
     v6 = [a[4][0] for a in socket.getaddrinfo("api.anthropic.com", 443) if a[0] == socket.AF_INET6]
 except Exception:
     v6 = []
@@ -66,7 +71,7 @@ print(json.dumps({
     "gateways": {g: tcp(g, port) for g in gateways},
     "anthropic_v4": tcp(os.environ["ANTHROPIC_V4"], 443),
     "anthropic_v6": tcp(v6[0], 443) if v6 else "no AAAA record",
-    "uds": uds,
+    "uds": uds, "sock_write": sock_write,
 }))
 """
 
@@ -110,7 +115,7 @@ def probe(host, network, extra_env=None, extra_args=()):
     network_flag = [] if network is None else ["--network", network]
     cmd = ["podman-hpc", "run", "--rm", *network_flag, *extra_args,
            "-e", f"PROBE_PORT={host['port']}", "-e", f"ANTHROPIC_V4={ANTHROPIC_V4}", "-e", f"HOST_HOME={os.environ['HOME']}",
-           "-v", f"{host['sock_dir']}:/sock", IMAGE, "python", "-c", PROBE]  # fmt: skip
+           "-v", f"{host['sock_dir']}:/sock:ro", IMAGE, "python", "-c", PROBE]  # fmt: skip
     out = subprocess.run(
         cmd, env=env, check=True, capture_output=True, text=True, timeout=180
     )
@@ -125,7 +130,9 @@ def test_agent_container_is_walled(host):
     )  # private pid, /tmp, shm
     assert r["loopback"] != "open" and r["host_containers_internal"] != "open"
     assert all(v != "open" for v in r["gateways"].values())
-    assert r["uds"] == "pong"  # the proxy's socket is the one way out to the lab
+    # The proxy's socket is the one way out to the lab. Mounted read-only, connect() still
+    # works but the agent cannot fill the folder (on /tmp, which is memory-backed).
+    assert r["uds"] == "pong" and r["sock_write"] == 30  # EROFS
     assert r["anthropic_v4"] == "open"
     assert not any(k.startswith(("MOUNT_", "ENABLE_", "SLURM")) for k in r["env"])
 
