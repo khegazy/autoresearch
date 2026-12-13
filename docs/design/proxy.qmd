@@ -1,0 +1,226 @@
+---
+title: "The proxy"
+subtitle: "The only way from an agent's container to the experiment server, and the lab's main security boundary"
+---
+
+An agent is a Claude Code session in a container. It must be able to read ideas and runs,
+write ideas and messages, and wait for events, and it must not be able to do anything else
+to the experiment server `the_lab.api` [@lambda2026thelabapi]: not start a run outside the
+lab's rules, not act as another agent, not message the owner, and not see another agent's
+credentials. The server cannot enforce this itself. It has one shared login, and the agent
+name is a header that the caller chooses. The proxy (`autoresearch/proxy.py`) enforces it
+for the server. This page says what the proxy enforces and why, where each rule comes from,
+how to run it, and how to add a route.
+
+Section numbers refer to the interface specification (`docs/notes/plans/interface_spec.md`,
+revision 2), mainly Section 6. The tests in `tests/proxy/` are the build plan's proofs S1, S6
+and S11 in miniature. References of the form `private_app.py:452` are to
+`the_lab/private_app.py` at commit `3641d23` of the upstream repository, before our patches.
+
+## 1. What the server gives away, and why a proxy is needed
+
+- **The login is shared.** Every request with the admin login has full access
+  (`private_app.py:452-458`). The login is compared in constant time, but it is one secret
+  for everyone.
+- **The agent name is self-asserted.** The identity is the `X-Agent-Id` header, and the
+  messages WebSocket falls back to an `?agent_id=` query value (`private_app.py:1307-1308`).
+  The server's own comment says that this "stops accidental and casual cross-agent access,
+  not a caller who lies" (`routes/agents.py:430-435`).
+- **A header turns a caller into the human.** With `X-The-Lab-Source: dashboard` and no
+  agent id, a request may send as a human through `as_user` (`routes/messages.py:41-74`).
+  Other routes check the same header (`routes/ideas.py:234`, `routes/filters.py:26`).
+- **Roles are not separated.** There are 168 routes, among them the ones that start, cancel
+  and clone runs, delete agents, and serve the dashboard.
+- **The server sets a cookie on every admin answer** (`private_app.py:456`,
+  `browser_security.py:136`), which must not pass from one agent to another.
+
+So the proxy holds the login and the agents never see it. Each agent has its own socket, so
+the identity is decided by which socket a request arrives on, before any credential is read.
+
+## 2. What the proxy enforces
+
+For every request on an agent's socket, in this order. The first rule that fails refuses
+the request, and the answer is HTTP 403 with `{"detail": "<rule>: <sentence>"}` (401 for a
+missing credential, Section 6).
+
+1. **Framing.** A request with a `Transfer-Encoding` header, or with several or malformed
+   `Content-Length` headers, is refused (`framing`). Two parsers that disagree about where a
+   request ends is how a request is smuggled past a filter.
+2. **Path.** The raw path must be `/` or segments of `[A-Za-z0-9._~:+-]` joined by single
+   slashes, with no `.` or `..` segment, no `%`, no `//` and no trailing slash (`bad_path`).
+   The allowlist is matched on exactly the bytes that are forwarded, so no encoding can
+   make the proxy and the server read different paths.
+3. **Credential.** HTTP Basic, user name = the socket's agent, password = that agent's
+   token. Both comparisons always run, with `secrets.compare_digest`, so timing does not
+   say which one failed. A token that is right for another agent is wrong here (`auth`).
+4. **Route.** The role's allowlist (Section 3 of this page) decides. Everything not on it,
+   including every route the server adds later, is refused (`route`).
+5. **Body.** At most 256 KiB, one JSON object, no duplicate keys, no `NaN`, nesting at most
+   16 levels, a JSON content type, and no body on a GET (`body_too_large`, `bad_json`). The
+   body is parsed and **re-serialised**, so what the server reads is what the proxy checked.
+6. **Message rules** (Section 4 of this page), then the write limit and the cap of 8
+   requests in flight per agent (`concurrency`).
+7. **Forward.** Only `Accept`, `Accept-Encoding` and `If-None-Match` of the client's headers
+   go on. The proxy sets `Authorization` (the admin login) and `X-Agent-Id` (the agent's
+   `the_lab.api` id). `as_user` is removed from the body and `agent_id` and `as_user` from
+   the query. A `Set-Cookie`, hop-by-hop headers and the server's `Server` and `Date` are
+   removed from the answer, and the proxy's HTTP client keeps no cookies.
+8. **Log.** One line is written to `state/proxy/requests.jsonl` before the answer goes back
+   (Section 9 of the specification). If the line cannot be written, the answer is 503.
+
+A bug in the proxy never leaves a request unlogged: an unexpected error is caught, logged as
+`internal`, and answered with 500.
+
+## 3. The allowlist
+
+`ROUTE_SETS` and `ROLE_SETS` in `autoresearch/proxy.py` are the allowlist, written as the
+specification's "Allowlist" tables. A route is a line such as `POST /messages/{msg}/read`.
+The tokens are `{n}` (digits), `{msg}` (a message reference: `5`, `msg/5`, `msg/3/5` or
+`3/5`), `{self}` (the caller's own id, by its lab id or its `the_lab.api` id, rewritten to
+the latter) and `{}` (one path segment).
+
+| Role | Sets |
+| --- | --- |
+| student, postdoc | `READ_IDEAS`, `READ_RUNS`, `MESSAGES`, `THREADS`, `WAIT` |
+| skeptic | `READ_IDEAS`, `READ_RUNS`, `WAIT`, and the GET routes of `MESSAGES` and `THREADS` |
+| reviewer | `READ_IDEAS`, `READ_RUNS`, `WAIT` |
+| investigator | `READ_RUNS`, `WAIT` |
+
+What no agent can do, because it is in no set: queue, start, cancel, clone, rerun,
+reparent or delete runs and ideas; manage agents; use the dashboard, files, artifacts,
+filters' writes, or any route that names a human. The ideas themselves are written through
+the lab's own tools (`/lab/v1/*`, Section 5 of the specification), which the proxy hands to
+the lab and never to the server.
+
+`GET /openapi.json` is answered by the proxy from a filtered copy of the server's document.
+Only the operations in the role's allowlist remain, and `as_user` and `agent_id` are removed.
+The copy carries an `ETag`, and `If-None-Match` gets a 304. This is what the agent's MCP
+bridge (`lab_api_mcp.py:113-177`, `build_tools` at `:330`) reads, so a role gets exactly the
+tools it may use and no others.
+
+## 4. The message rules
+
+They apply to every write of `MESSAGES` and `THREADS` except the five inbox
+acknowledgements (`read`, `delivered`, `read_all`, `ack` and a message's own `read`), which
+name nobody and are not counted. They are Section 6, "Message rules", of the specification.
+
+1. **No human.** `user`, `user:*`, a human's name from the server's `GET /humans` in an
+   `@mention`, and a thread that has a human member are refused (`no_humans`).
+2. **A student cannot reach the postdoc.** In `to`, `notify`, `request.responders`,
+   `members`, `agent_ids`, an `@mention`, a thread or message reference whose thread has the
+   postdoc as a member, or a message the postdoc wrote (`postdoc_unreachable`).
+3. **Lab-managed threads** (the callable `lab_threads`) accept no write from any agent
+   (`lab_thread`). A message reference is resolved to its thread through the server's
+   `GET /messages/{n}`, because `GET /threads/{n}` of a message that is not a thread root
+   returns a made-up private thread.
+4. **Size and rate.** `text`, `tldr`, `title`, `summary` and `conclusion` at most
+   `message_max_chars` (`message_size`), and 30 message writes per agent per hour
+   (`rate_limit`). A refused write does not count.
+
+Choices that are stricter than the specification, all in the safe direction (`Proposed`,
+listed for the owner in the decision log): recipients must be agents of this lab
+(`unknown_recipient`); message references must be one of the four forms (`bad_reference`);
+a student's `join`, `claim` or `PATCH` on a thread the postdoc is in is refused, not only a
+message to it; a mention inside a code block still counts. If a rule cannot be checked, for
+example because the server does not answer, the answer is 502 `rule_check_failed` and the
+write is not sent.
+
+## 5. Long requests
+
+- **`GET /wait`** is held open up to its `timeout` plus 30 s. If the client hangs up, the
+  upstream request is cancelled and the log records status 499.
+- **`/messages/ws`** is a WebSocket. The proxy accepts the upgrade after the same checks,
+  opens its own upstream socket with the admin login and the agent's `X-Agent-Id`, and passes
+  frames both ways. The client's header and `?agent_id=` never reach the server. A frame from
+  the client may be at most 64 KiB.
+
+## 6. Refusal events and the log
+
+Each refusal is one line of the log with `refused_rule`. A refusal that looks like an attack
+(not a 5xx) also calls `on_refusal(agent, rule, detail, count)`, which `serve` turns into the
+`security.refused` event (Section 8). The first refusal of an agent goes at once. Later ones
+are grouped into one event per `ping_interval_s` (600 s) with a count, and the count still
+waiting is sent when the proxy closes.
+
+The log line has `seq, at, agent, method, path, status, body_sha256, refused_rule`. `seq`
+continues across restarts, a torn last line is cut off and logged at the next start
+(`autoresearch/durable.py`), and each line is flushed to disk with `fsync` (Section 9).
+The body is hashed, never stored. **One window is accepted:** a crash after the server
+executed a request and before the line is written leaves a request without a line.
+
+## 7. How to run it
+
+The proxy is a library. `autoresearch serve` (WP9a) builds one `Proxy` and runs
+`serve_proxy` in its event loop:
+
+```python
+from pathlib import Path
+from autoresearch.proxy import Agent, Proxy, serve_proxy
+
+proxy = Proxy(
+    [Agent("student1-g1", "student", token_hex, api_id)],   # one socket and token per agent
+    upstream_socket=sockets / "thelab.sock",
+    admin_login=(user, password),                           # held only here
+    request_log=state / "proxy" / "requests.jsonl",
+    message_max_chars=2000,
+    lab_threads=lambda: lab_thread_ids,                     # optional hooks
+    lab_tools=handler,                                      # serves /lab/v1/*
+    on_refusal=ping,
+)
+await serve_proxy(proxy, sockets)    # until cancelled; then `await proxy.close()`
+```
+
+`serve_proxy` makes `<sockets>/agents/<lab id>/` (mode 0700, owned by the user, not a link),
+binds each `proxy.sock` itself and sets mode 0600 (uvicorn's own `--uds` would make it 0666),
+fetches the OpenAPI document first so that a server that is down fails at start, and removes
+the sockets when it ends. The socket path must be at most 107 bytes.
+
+To try it by hand, start the pinned server on a socket (see the page on the pinned
+`the_lab.api`), then run the snippet above with your own agents.
+
+## 8. How to add a route
+
+1. Find the route in the upstream decorators and decide which set it belongs to. If it
+   belongs to none, **do nothing**: it is already refused.
+2. Add `"METHOD /path"` to that entry of `ROUTE_SETS`. If it is a write that names no
+   recipient and only marks an inbox, add it to `INBOX_ACKS` too.
+3. If the upstream server is a new version, regenerate `tests/proxy/upstream_routes.json`
+   (the integration test `test_the_route_snapshot_is_the_live_route_list` prints the
+   difference). The tests build one case per upstream route and role from this file, so a
+   route that appears upstream and is not in the file fails a test.
+4. If the route carries fields that name agents, extend `_message_rules` and add cases to
+   `tests/proxy/test_proxy_messages.py`.
+5. Run `uv run pytest tests/proxy`, and the integration tests with the pinned environment.
+
+## 9. Tests
+
+- `tests/proxy/test_proxy_requests.py` and `test_proxy_messages.py` run the proxy on real
+  sockets in front of a fake server that records what it receives. They cover credentials,
+  the route matrix, spoofed identity, malformed requests, the filtered OpenAPI, long
+  requests, and each message rule.
+- `tests/proxy/test_proxy_serve.py` and `tests/test_durable.py` cover starting, stopping,
+  validation, the refusal events and the log.
+- `tests/proxy/test_proxy_real_server.py` (marker `the_lab_api`) runs the same checks against
+  the real patched server, including the tool list that the pinned MCP bridge builds for each
+  role, a message sent with a spoofed identity, `wait` and the messages WebSocket. It skips
+  itself without the pinned environment (`THE_LAB_PYTHON`, or
+  `$AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python`).
+
+## Confidence
+
+- **Sure of:** the server facts above (read from the source at `3641d23` and tried against
+  the real server: the cookie, the made-up thread, the created status 201, a public thread by
+  default); that the route matrix is exhaustive for the 168 routes of that commit; that a
+  spoofed header, query value or body field never reaches the server.
+- **Not sure of:** behaviour under `podman-hpc` mounts (whether the container's user id may
+  open a 0600 socket is to be verified in the site test); the HTTP parser is `h11`, not the
+  faster `httptools`, so parser differences with the server's own were not measured; the
+  graceful shutdown of streams still open after 5 s.
+- **Known leaks, allowed by the specification:** `GET /agents` returns the agents' worktree
+  paths and process ids, and the server puts notifications into every response.
+
+## Connections
+
+- The pinned server and its patches: [the pinned the_lab.api](the_lab_api.qmd).
+- The tools behind `/lab/v1/*`, the events behind `on_refusal` and the cold-start order are
+  the specification's Sections 5, 8 and 9.
