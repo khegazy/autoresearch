@@ -39,9 +39,19 @@ import httpx
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from autoresearch.agent import check_private, write_managed_settings
+from autoresearch.agent import (
+    AGENT_UID,
+    CONTAINER_LIMITS,
+    check_private,
+    podman_env,
+    write_managed_settings,
+)
 from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
+from autoresearch.durable import JsonlLog
+from autoresearch.git_fetch import fetch_commit
+from autoresearch.lab_tools import make_handler
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
+from autoresearch.records import Approach
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
@@ -50,12 +60,22 @@ from autoresearch.sessions import (
     pane_dead,
     run_tmux,
 )
+from autoresearch.submission import (
+    Settings,
+    SiteSettings,
+    Submission,
+    provenance,
+    write_lab_files,
+)
 from autoresearch.trial import utc_now, write_durable
 
 logger = logging.getLogger(__name__)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
 _LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
+STEP_PERIOD_S = (
+    10.0  # submission's step (approvals, holds, launch, follow) runs this often
+)
 START_TIMEOUT_S = 60.0  # `start` waits this long for serve to claim the lock
 # serve waits this long for `serve.lock.claim`: long enough for a racing claim, not a restore
 CLAIM_WAIT_S = 10.0
@@ -113,6 +133,9 @@ class Containers(_Keys):
 
     podman_scratch: AbsPath
     agent_flags: list[str]
+    scorer_flags: list[str] = [
+        "--network=none"
+    ]  # also the fetch container's flags (spec Section 2.2)
 
 
 class SiteYaml(_Keys):
@@ -432,7 +455,7 @@ async def serve(
     if not (user and password) or "\n" in login:
         raise ValueError("secrets/thelab_admin must be one line user:password")
     admin = (user, password)
-    loop, stop = asyncio.get_running_loop(), asyncio.Event()
+    loop, stop, lock = asyncio.get_running_loop(), asyncio.Event(), asyncio.Lock()
     for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(name, stop.set)
     after_step(1)
@@ -442,6 +465,8 @@ async def serve(
     proxy_task: asyncio.Task[None] | None = None
     sessions: Sessions | None = None
     backups: asyncio.Task[None] | None = None
+    submission: Submission | None = None
+    submission_task: asyncio.Task[None] | None = None
     try:
         # HOOK (WP10): a takeover is a decision-log entry (kind takeover) and the event
         # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
@@ -449,20 +474,50 @@ async def serve(
         after_step(3)  # HOOK (config package): both repositories clean and valid
         # HOOK (WP10): repair JSONL tails (JsonlLog does it on open) and the notebook
         after_step(4)
-        # HOOK (WP9b): .the_lab/preamble.sh, instance.id, the lifecycle lock folder
+        # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
+        raw = yaml.safe_load((private / "lab.yaml").read_text())
+        settings = Settings.model_validate(raw) if "templates" in raw else None
+        site_settings = SiteSettings.model_validate(yaml.safe_load(lab.paths.site_file.read_text())) if settings else None  # fmt: skip
+        if settings and site_settings:
+            write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
+        # HOOK (WP9b, remaining): the lifecycle lock folder
         after_step(5)
         for name, repo in (("thelab", "project"), ("thelab-hidden", "project-hidden")):
             servers.append(start_server(name, lab.paths.the_lab_python, root / repo, sockets, root / "servers" / name, admin, site.slurm_rate))  # fmt: skip
         after_step(6)
-        after_step(7)  # HOOK (WP9b): reconcile submissions
-        after_step(8)  # HOOK (WP9b, WP9c): budget counters from run records
-        mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
-        if site.site_hook:
-            mounts[str(site.site_hook)] = site.site_hook
         api = httpx.Client(
             transport=httpx.HTTPTransport(uds=str(sockets / "thelab.sock")), base_url="http://thelab",
             auth=admin, timeout=60,
         )  # fmt: skip
+        hidden_api = httpx.Client(
+            transport=httpx.HTTPTransport(uds=str(sockets / "thelab-hidden.sock")), base_url="http://thelab",
+            auth=admin, timeout=60,
+        )  # fmt: skip
+        if settings and site_settings:
+            # Steps 7 and 8: the index of trials and the counters are rebuilt from run records and the event journal
+            # (Submission.load); batches that were mid-submission are found again by their lab_batch_id and attempt at
+            # the next step.
+            def fetch(agent: Agent, approach: Approach) -> str:
+                return fetch_commit(
+                    lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden",
+                    fetch_root=root / "fetch", clone=root / "agents" / agent.lab_id / "clone", agent_id=agent.lab_id,
+                    branch=approach.branch, protected=settings.project.protected_files, main_branch=settings.project.main_branch,
+                    podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch), image=lab.agents.image,
+                    flags=site.containers.scorer_flags, container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=f"{private.name}-fetch-{agent.lab_id}",
+                )  # fmt: skip
+
+            submission = Submission(
+                lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
+                events=JsonlLog(state / "events.jsonl"), decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
+                clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
+                fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file),
+            )  # fmt: skip
+            submission.configure_servers()
+        after_step(7)
+        after_step(8)
+        mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
+        if site.site_hook:
+            mounts[str(site.site_hook)] = site.site_hook
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
@@ -492,7 +547,8 @@ async def serve(
             proxy = Proxy(
                 live, upstream_socket=sockets / "thelab.sock", admin_login=admin,
                 request_log=state / "proxy" / "requests.jsonl",
-                message_max_chars=lab.communication["message_max_chars"], lab_tools=_lab_tools(sessions),
+                message_max_chars=lab.communication["message_max_chars"],
+                lab_tools=_lab_tools(sessions, submission, lock, settings.lab.phase if settings else 1),
             )  # fmt: skip
             proxy_task = asyncio.create_task(serve_proxy(proxy, sockets))
             while not all(
@@ -516,16 +572,23 @@ async def serve(
                 backup_roots(private, root), private / "backups", lab.backup, stop
             )
         )  # WP12
-        waiting = [asyncio.create_task(stop.wait())] + (
-            [proxy_task] if proxy_task else []
-        )
+        if submission is not None:
+            submission_task = asyncio.create_task(run_steps(submission, lock, stop))
+        waiting = [asyncio.create_task(stop.wait())] + [
+            t for t in (proxy_task, submission_task) if t
+        ]
         await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-        if proxy_task and proxy_task.done():
-            proxy_task.result()
+        for task in (proxy_task, submission_task):
+            if task and task.done():
+                task.result()  # raises the task's error
     finally:
-        stop.set()  # ends the backup loop; a backup under way finishes before the lock is released
+        stop.set()  # ends the backup loop and the step loop
+        if submission_task is not None:
+            submission_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await submission_task
         if backups is not None:
-            await backups
+            await backups  # a backup under way finishes before the lock is released
         if sessions is not None:
             sessions.stopping.set()
         if proxy_task is not None:
@@ -545,26 +608,44 @@ async def serve(
         release_lock(state, record)
 
 
-def _lab_tools(sessions: Sessions) -> LabTools:
-    """Return the proxy's ``/lab/v1/*`` handler: for now only ``GET /lab/v1/hooks/session_start``.
+async def run_steps(
+    submission: Submission, lock: asyncio.Lock, stop: asyncio.Event
+) -> None:
+    """Run :meth:`Submission.step` every :data:`STEP_PERIOD_S` seconds under the lab's lock until told to stop.
 
-    It answers the ``SessionStart`` hook of source ``resume`` with the catch-up message
-    (``Sessions.catch_up_text``). HOOK (WP14): the other hooks and the lab tools are added
-    here, on the same pattern.
+    A step that fails is logged and tried again at the next period: the experiments and files it
+    reads are the truth, so a failed pass loses nothing.
+    """
+    while not stop.is_set():
+        try:
+            async with lock:
+                await asyncio.to_thread(submission.step)
+        except Exception:
+            logger.exception(
+                "a submission step failed; trying again in %s s", STEP_PERIOD_S
+            )
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), STEP_PERIOD_S)
+
+
+def _lab_tools(
+    sessions: Sessions, submission: Submission | None, lock: asyncio.Lock, phase: int
+) -> LabTools:
+    """Return the proxy's ``/lab/v1/*`` handler: the submission tools and ``GET /lab/v1/hooks/session_start``.
+
+    The hook answers the ``SessionStart`` hook of source ``resume`` with the catch-up message
+    (``Sessions.catch_up_text``). HOOK (WP14): the other hooks and tools are added here, on the
+    same pattern (:func:`autoresearch.lab_tools.make_handler`). The refusal counters of Section 6
+    are package 14's (``on_refusal``).
     """
 
-    async def handler(
-        agent: Agent, method: str, path: str, body: Json
-    ) -> tuple[int, Json]:
-        if path != "/lab/v1/hooks/session_start":
-            return 404, {"detail": "lab_tools: no such route"}
-        if method != "GET":
-            return 405, {"detail": "lab_tools: GET only"}
-        return 200, {
-            "text": await asyncio.to_thread(sessions.catch_up_text, agent.lab_id)
-        }
+    async def session_start(agent: Agent) -> Json:
+        return {"text": await asyncio.to_thread(sessions.catch_up_text, agent.lab_id)}
 
-    return handler
+    return make_handler(
+        submission.tools() if submission else [], phase=phase, lock=lock,
+        hooks={"/lab/v1/hooks/session_start": session_start},
+    )  # fmt: skip
 
 
 # ------------------------------------------------------------------------------- start

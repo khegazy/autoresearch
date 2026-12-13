@@ -1,0 +1,190 @@
+"""The pieces ``serve`` wires together: the tool handler over a real ``Submission``, the step loop, and the provenance of run records."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+import subprocess
+import time
+
+import autoresearch.lab_manager as lab_manager
+from autoresearch.lab_manager import _lab_tools, run_steps
+from autoresearch.submission import Settings, SubmitTrial, hash_data, provenance
+
+from helpers import GIT_IDENTITY, SUBMISSION_LAB, make_agent, make_submission
+
+STUDENT = make_agent("student1-g1")
+
+
+class Sessions:
+    def catch_up_text(self, agent_id):
+        return f"hello {agent_id}"
+
+
+def handler(lab, phase=1):
+    return _lab_tools(Sessions(), lab.sub, asyncio.Lock(), phase)
+
+
+def test_the_handler_offers_a_student_both_tools_a_postdoc_none_and_keeps_the_resume_hook(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    call = handler(lab)
+    _, body = asyncio.run(call(STUDENT, "GET", "/lab/v1/tools", None))
+    assert [t["name"] for t in body["tools"]] == ["submit_trial", "cancel_trial"]
+    assert (
+        asyncio.run(
+            call(make_agent("postdoc", "postdoc"), "GET", "/lab/v1/tools", None)
+        )[1]["tools"]
+        == []
+    )
+    assert asyncio.run(call(STUDENT, "GET", "/lab/v1/hooks/session_start", None)) == (
+        200,
+        {"text": "hello student1-g1"},
+    )
+
+
+def test_a_student_submits_and_cancels_through_the_handler_and_a_refusal_is_a_result(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    call = handler(lab)
+    _, ok = asyncio.run(
+        call(
+            STUDENT,
+            "POST",
+            "/lab/v1/tools/submit_trial",
+            {"template": "poisson", "seeds": [0], "approach": "A-001"},
+        )
+    )
+    assert (
+        ok["ok"] is True
+        and ok["trials"][0]["state"] == "approved"
+        and ok["reserved_node_hours"] == 0.121
+    )
+    _, refused = asyncio.run(
+        call(
+            STUDENT,
+            "POST",
+            "/lab/v1/tools/submit_trial",
+            {
+                "template": "poisson",
+                "seeds": [0],
+                "approach": "A-001",
+                "overrides": ["seed=1"],
+            },
+        )
+    )
+    assert refused["ok"] is False and refused["code"] == "invalid"
+    _, cancelled = asyncio.run(
+        call(
+            STUDENT,
+            "POST",
+            "/lab/v1/tools/cancel_trial",
+            {"trial": ok["trials"][0]["id"]},
+        )
+    )
+    assert cancelled == {
+        "ok": True,
+        "trial": ok["trials"][0]["id"],
+        "state": "cancelled",
+        "applied": True,
+    }
+    other = asyncio.run(
+        call(
+            make_agent("student2-g1"),
+            "POST",
+            "/lab/v1/tools/cancel_trial",
+            {"trial": ok["trials"][0]["id"]},
+        )
+    )[1]
+    assert other["code"] == "not_found"
+
+
+def test_a_lab_without_templates_offers_no_submission_tools():
+    call = _lab_tools(Sessions(), None, asyncio.Lock(), 1)
+    assert asyncio.run(call(STUDENT, "GET", "/lab/v1/tools", None))[1]["tools"] == []
+
+
+def test_the_step_loop_runs_until_told_to_stop_and_survives_a_failing_step(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr(lab_manager, "STEP_PERIOD_S", 0.05)
+    lab = make_submission(tmp_path)
+    real_step, calls = lab.sub.step, []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("a bad pass")
+        real_step()
+
+    monkeypatch.setattr(lab.sub, "step", flaky)
+    lab.sub.submit_trial(
+        lab.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
+    )
+
+    async def run():
+        stop, lock = asyncio.Event(), asyncio.Lock()
+        task = asyncio.create_task(run_steps(lab.sub, lock, stop))
+        deadline = time.monotonic() + 30
+        while not lab.api.experiments and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, 30)
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(run())
+    assert len(calls) >= 2 and list(lab.api.experiments) == ["e1"]
+    assert "a submission step failed" in caplog.text
+
+
+def git(repo, *args):
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **GIT_IDENTITY},
+    )
+    return done.stdout.strip()
+
+
+def test_provenance_names_the_heads_of_both_repositories_the_evaluator_and_the_hashes_of_public_data(
+    tmp_path,
+):
+    private, sites, data = tmp_path / "private", tmp_path / "sites", tmp_path / "data"
+    for repo in (private, sites):
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "f").write_text(repo.name)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "x")
+    (data / "sub").mkdir(parents=True)
+    (data / "a.npy").write_bytes(b"aaa")
+    (data / "sub" / "b.npy").write_bytes(b"bbb")
+    changes = {
+        "templates": {
+            "poisson": {**SUBMISSION_LAB["templates"]["poisson"], "data": [str(data)]}
+        }
+    }
+    lab = Settings.model_validate({**SUBMISSION_LAB, **changes})
+    found = provenance(lab, private, sites / "test.yaml")
+    assert found["config_commits"] == {
+        "lab_yaml": git(private, "rev-parse", "HEAD"),
+        "site_file": git(sites, "rev-parse", "HEAD"),
+    }
+    assert found["evaluator"] == {
+        "working_commit": "a" * 40,
+        "private_commit": git(private, "rev-parse", "HEAD"),
+        "case_set": "sel-v1",
+    }
+    assert found["data_sha256"] == {
+        str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest(),
+        str(data / "sub" / "b.npy"): hashlib.sha256(b"bbb").hexdigest(),
+    }
+    assert hash_data([data / "a.npy"]) == {
+        str(data / "a.npy"): hashlib.sha256(b"aaa").hexdigest()
+    }

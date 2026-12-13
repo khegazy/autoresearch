@@ -19,7 +19,7 @@ specification, Section 8 says so. What was learned about the site itself is in
 | Piece | Where | Role |
 | --- | --- | --- |
 | `autoresearch/scorer.py` | lab repository | The program that runs inside the scorer container (Python standard library and NumPy only, mounted read-only as `/opt/lab/scorer.py`). It also holds the safe-read functions and the check of the result file, which the lab side imports, so each rule exists once. |
-| `autoresearch/scoring.py` | lab repository | The lab side: `score_trial` (run the container, write the score record), `launch_hidden_run` (start an `H-` or `L-` run) and `agent_view` (which score records an agent may see). |
+| `autoresearch/scoring.py` | lab repository | The lab side: `score_trial` (run the container, write the score record), `create_run` (make a run of any kind; the hidden kinds use it too) and `agent_view` (which score records an agent may see). |
 | `examples/poisson1d/score.py` | lab repository | The test problem's *evaluator*: `evaluate`, the one function the scorer calls. |
 | the trial image | `containers/trial/Containerfile` | The scorer runs in the image of the template it scores, because the evaluator needs the project's own libraries (the test problem's needs PyTorch and Hydra). No second image exists. |
 | `tests/scorer/` (`test_scorer.py`, `test_scoring.py`, `test_scorer_poisson.py`, `test_scorer_adversarial.py`) | lab repository | Unit tests; `scoring` tests use a fake `podman-hpc`. |
@@ -189,7 +189,7 @@ process) is a comparison of two records of one trial; it belongs to `serve`.
 
 ## 7. Hidden runs and what agents see
 
-**Starting one** (`launch_hidden_run`): the next id of the kind's own sequence (`H-` for
+**Starting one** (`create_run`, the one function that makes a run of every kind; [submission](submission.qmd)): the next id of the kind's own sequence (`H-` for
 `full_eval` and `locked_test`, `L-` for `planted`; one more than the largest existing, never
 reused), the run record `state/runs/<id>/run.json`, the trial folder through
 `trial.write_inputs` (lab-launched: any key may be overridden except the seed, the step count

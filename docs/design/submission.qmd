@@ -1,0 +1,323 @@
+---
+title: "Submitting trials"
+subtitle: "The tools, the ten gates, budgets, approvals, caps, cancellation and the path from a request to a finished job"
+---
+
+A student asks the lab to run its training code by calling `submit_trial`. Between that call and
+a trial's final state the lab must check many rules, charge compute against several budgets,
+ask the professor when a request is large, pack trials into Slurm jobs, and keep an exact record
+even if the lab manager dies at any moment. This page describes the code that does it
+(`autoresearch/submission.py`, `autoresearch/lab_tools.py`, `gate 3` in
+`autoresearch/git_fetch.py`). The section numbers refer to the interface specification
+(`docs/notes/plans/interface_spec.md`, revision 4), Sections 2.5, 4, 5, 7 and 9.
+
+All of it is plain blocking Python called in worker threads under one lock, so the lab manager
+stays the only writer of lab files. The functions are few and broad on purpose: the longest
+path from a tool to a state change goes through `submit_trial` -> `add_batch` -> `create_run`
+-> `write_inputs`.
+
+## 1. The pieces
+
+| Part | File | What it does |
+| --- | --- | --- |
+| Transport | `lab_tools.py` | `GET /lab/v1/tools` and `POST /lab/v1/tools/<name>`: role, phase and argument checks, one result shape, one lock |
+| Submission | `submission.py`, class `Submission` | gates, budgets, caps, approvals, cancel, batches, launch and follow |
+| Run creation | `scoring.create_run` | the one function that makes a run (record, folder, inputs) for every kind |
+| Commit fetch (gate 3) | `git_fetch.fetch_commit` | bundle in a throwaway container, import, tree check, publish |
+| Wiring | `lab_manager.serve` | cold-start steps 5, 7 and 8, the step loop, the tool handler |
+
+## 2. The transport (`lab_tools.py`)
+
+A `Tool` is a name, the roles that may call it, the first phase that offers it, a pydantic
+input model that refuses unknown fields, and a function. `make_handler` turns a list of tools
+into the handler the proxy already calls for `/lab/v1/*`.
+
+1. **List.** `GET /lab/v1/tools` returns the tools of the caller's role that `lab.phase` offers,
+   each with its JSON schema and the first line of its function's docstring.
+2. **Call.** The role is checked first (`role`), then the phase (`not_offered`), then the
+   arguments (`invalid`, with the first error), then the function runs in a worker thread
+   under the lab's asyncio lock.
+3. **Result.** `{"ok": true, ...}` or `{"ok": false, "code", "reason", "retry_after"}`, always
+   HTTP 200 for a refusal. A `Refusal` carries one of the 24 codes of Section 5.1 (any other
+   code is a programming error). The refusal is passed to an `on_refusal` callback, with the
+   rule `fetch_attack` when the refusal is one a confused agent cannot cause. The callback is
+   package 14's to fill; `serve` does not set it yet.
+4. **Failures.** An exception that is not a `Refusal` is logged with its traceback and the agent
+   gets HTTP 500 with a sentence that names no path.
+
+## 3. `submit_trial`: the gates in the order of Section 5.3
+
+| Gate | What the code does | Refusal |
+| --- | --- | --- |
+| 1 | The caller is a student (a skeptic or reviewer gets `not_offered`: their kinds are Phase 2). The approach exists, is the caller's, and is `agreed` or `student_choice_stands`. The template is the approach's, its steps are within `max_steps`, and there are 1 to `4 x gpus_per_node` distinct seeds of at least 0 | `not_offered`, `not_found`, `approach_not_agreed`, `invalid` |
+| 2 | Every override is parsed (`trial.parse_override`) and checked (`trial.check_overrides`): no `+`, `++` or `~` prefix, no `hydra` or `_target_` part, not the seed or step key, one of the template's globs, scalar values only, no `${`, at most 64 overrides and 256 characters per value, no key twice | `invalid` |
+| 3 | `git_fetch.fetch_commit` (Section 7 below) | `fetch_refused` |
+| 4 | The caller's resume record says `paused` | `paused` |
+| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint or unseen-refinement gate yet | none |
+| 7 | Budgets (Section 4 below) | `budget_problem`, `budget_student`, `budget_site` |
+| 9 | A trial above `budget.approval.per_trial` or a call above `per_batch` files an approval request (Section 5 below) | `duplicate_open` |
+| 10 | Holds (Section 6 below); a trial the gates passed starts `pending` and moves to `approved` when nothing holds it | none (the trial waits, with `waiting_for`) |
+
+A refused call creates nothing: no run record, no folder, no event. A test per refusal checks
+this, and one test checks that the first failing gate is the one reported (an invalid override
+is refused before the fetch is tried, and the fetch before the pause).
+
+**One path for every run.** `submit_trial` does not create trials itself. It calls
+`Submission.add_batch`, which takes seeds, splits them into batches of `gpus_per_node` (one batch
+is one Slurm job on one node), and calls `scoring.create_run` once per trial. A kind the lab
+launches itself (`full_eval`, `locked_test`, `planted`, `noise`, `baseline`) calls
+`add_batch` directly, with no student, and takes the same states, the same caps and the same
+launch. The hidden kinds run on the hidden the_lab.api server. `create_run` validates every run
+record with `records.RunRecord`; there is no other writer of `run.json`, so every record, agent
+or lab-launched, has one shape (a test reads back all kinds).
+
+## 4. Budgets (Sections 2.5 and 5.3, gate 7)
+
+All money is an integer number of **milli-node-hours**, in memory and in every hashed record.
+`lab.yaml` node-hours (`0.5`) are converted exactly with `Decimal` (`milli`), and a value that
+is not a whole number of milli-node-hours (`0.0004`) is refused at load.
+
+- **Requested walltime** is `ceil(steps x seconds_per_step x (1 + walltime_margin)) + 300`
+  seconds, computed with `Decimal`. (`50 x 1.1` is `55.00000000000001` as a float and would
+  round up to 56; the test checks 55.)
+- **A trial's reserved size** is `ceil(walltime_s x 1000 / (3600 x n))`, where `n` is the number
+  of trials in its batch: the job's `walltime x 1 node x f` (f = 1, whole nodes) shared by its
+  trials, as Section 2.5 shares the charge. A call is charged the sum of its trials' sizes.
+- **Counters** (`Submission.spent`) are computed from the run records, the event journal and
+  `result.json`; none is stored. A trial costs its reserved size until the job's accounting
+  arrives, then its share of the measured charge. A trial that never started (rejected,
+  cancelled before a start, a submission that failed) costs nothing. A lab-fault failure
+  (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) is left out of the student's counter
+  and kept in the pool's and the project's, because the node-hours were used.
+- **Checks**, in this order, each against `used + this call <= limit` (a call that fits exactly
+  is accepted; one milli-node-hour more is refused):
+  1. the problem pool: node-hours, trials, and days since the problem was opened; the pool is the
+     latest `pool_extension` decision, else the problem's own, else `budget.problem.default`;
+  2. the student's allocation, the latest `budget_allocation` decision for the student and the
+     problem (no allocation is a refusal);
+  3. `budget.project.<site>`.
+
+  `budget.review` and `budget.lab_checks` are in the model and are used by the Phase 2 kinds and
+  the planted runs (extension).
+
+## 5. Large compute and approvals (Sections 3.4, 5.3 gate 9, 7)
+
+A call whose largest trial is above `per_trial`, or whose total is above `per_batch`, files one
+`large_compute` request for the whole call (several batches, one request) and its trials wait in
+`pending` with `waiting_for: ["approval"]`.
+
+- **The subject** is built by one function, `Submission.subject`: `{type, target: approach,
+  base: the approach's record_sha256, change: batch_change(trials, reserved_milli)}`. The trials
+  are listed by their stable inputs (template, overrides, seed, steps, commit, nodes, gpus,
+  walltime), sorted, so a cancelled and resubmitted batch with the same inputs has the same hash
+  (a test checks it).
+- **At most one open request** per (requester, type, target): a second large call on the same
+  approach is refused with `duplicate_open`, and nothing is created.
+- **The cap** `communication.max_open_requests`: a request that would go over it is not filed;
+  the trials wait with `waiting_for: ["approval_cap"]` and the request is filed at the first step
+  after one of the student's open requests closes. (The professor's questions do not count yet,
+  because `ask_professor` does not exist yet.)
+- **Applying a decision.** `apply_approvals` runs at every step. For an `approve` it rebuilds the
+  subject from the trials still held, with the same function, and compares its hash with the
+  request's and with the `request_sha256` of the decision. Equal: the approval hold is released.
+  Different (the approach was amended, a sibling was cancelled, the template changed): the lab
+  appends a `stale` decision (`by: lab_manager`), which closes the request, and files a new
+  request for what the trials are now. A request that was applied is never applied twice,
+  because only trials still waiting for it are touched.
+- **Reject and send back** make the held trials `rejected` (terminal); the student may file a
+  revised request at once.
+- **A moot request** (all its trials were cancelled) is closed as `stale` at the next step.
+
+## 6. Job caps and holds (Section 5.3 gate 10, D-014, D-020)
+
+`Submission.promote` runs at every step and at the end of `submit_trial`. It looks at each
+`pending` batch, oldest first, and moves the whole batch to `approved` when no hold remains.
+Holds, each named in the trial's `waiting_for`:
+
+| Hold | Rule |
+| --- | --- |
+| `approval`, `approval_cap` | Section 5 above |
+| `student_jobs` | the student already has `students.max_jobs` jobs; only the student's own jobs count (D-014), lab-launched jobs have no student |
+| `total_jobs` | `jobs.total_max` jobs of the instance exist, lab-launched included (D-020) |
+| `qos_limit` | the batch uses the short QOS and `min(max_queued, max_running)` short jobs exist |
+
+A batch occupies a slot from `approved` until its experiment has ended (the end is a
+`trial.batch_ended` event), not only while its trials run: Slurm holds the node until the job
+ends. A batch uses the short QOS if its walltime is at most `qos.short.max_minutes`, else
+`qos.full_node`. When Slurm itself reports a limit (the executor's error text matches
+`QOSMax`, `AssocGrp`, and the like) the trials go back from `approved` to `pending` with
+`waiting_for: ["qos_limit"]`, and the next submission of the batch is a new attempt (D-014).
+
+## 7. Gate 3: the commit fetch (`git_fetch.fetch_commit`)
+
+1. The agent's clone (read-only at `/src`) and an empty `fetch/<agent>/` (at `/out`) are the
+   only mounts of a throwaway container (agent image, `--network=none`, `--cap-drop=all`,
+   `no-new-privileges`, the container limits of `agent.py`, `HOME=/tmp`,
+   `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`). It runs only
+   `git bundle create` with hooks and fsmonitor off. On a timeout the container is removed by
+   name.
+2. The host imports the bundle with `fetch_agent_branch` (R-READ, `bundle verify`, hardened
+   `lab_git`) into `refs/lab/incoming/<agent>`.
+3. The tree of the fetched commit is checked: every file matching `project.protected_files` is
+   identical to `main`'s (a file added, edited or deleted under a protected glob is refused), and
+   no entry at any depth is named `.the_lab`, `.claude`, `.mcp.json`, `CLAUDE.md`,
+   `CLAUDE.local.md`, `.gitattributes`, `.lfsconfig` or `.gitmodules`. Only a `.the_lab` entry
+   or a bundle R-READ refuses is an attack (`FetchRefused.attack`, reported as `fetch_attack`).
+   A refusal deletes the incoming ref.
+4. The exact refs are pushed: `+refs/lab/incoming/<agent>:refs/heads/<branch>` to the mirror and
+   `+refs/lab/incoming/<agent>` to `project-hidden/`, nothing else.
+
+## 8. States, cancellation and the step
+
+A trial's state is its last `trial.state` event in `state/events.jsonl`. `TRANSITIONS` is one
+list of `(from, to)` pairs (the table of Section 4), and `Submission.move` refuses any other
+pair; a move to the state a trial is in is a hold update, written only if `waiting_for` changed.
+The test checks that every non-terminal state has an exit and that no terminal state has one.
+
+**Cancel** (`cancel_trial`, the caller's own agent trials only, `not_found` for anything else
+with the same words as for an unknown id):
+
+| State | Effect |
+| --- | --- |
+| `pending` | `cancelled` at once, left out of its batch |
+| `approved`, experiment not yet created | same, and the job script will not name it |
+| `approved` (experiment exists), `queued` | a `cancel` file in the trial's folder (the job script skips a step whose file exists), then `cancelled` |
+| `running` | the same file (the job script sends `SIGTERM` to the step within 30 s); charged as usual because it started |
+| `submit_unknown` | only a `trial.cancel_requested` event; applied when the submission settles (found: the trial is `queued` and the cancel is applied; lost: `cancelled`, not `failed`) |
+| anything else | `invalid` |
+
+Siblings are never touched. When every trial of a batch is `cancelled`, the step cancels the
+experiment through the_lab.api; until then the job runs for the others.
+
+**The step** (`Submission.step`, called every 10 s by `serve` under the lock):
+
+1. `follow` reads each live batch's experiment (`GET /api/v1/experiments/<label>`) and its trial
+   folders. The experiment's status and meta map to `submit_unknown` (`meta.slurm_submit`
+   `unknown`), `queued` (a `slurm_job_id`), `pending` again (a Slurm limit), or `failed` with
+   `submit_lost` or `submit_error`. The `started` and `exit` files (read under R-READ) make
+   `running`, `finished` or `failed` (`nonzero_exit`). When the experiment ends, a trial with no
+   `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or
+   `no_exit`, and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
+   by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
+   command: only the patched the_lab.api does.
+2. `apply_approvals`, then 3. `promote`, then 4. `launch`.
+
+**Launch without double counting** (Section 9). For each `approved` batch with no live
+experiment: append `trial.submit_intent` (once per batch and attempt); look for an experiment on
+the server with this `lab_batch_id` and `lab_attempt` (a crash after the create call and before the
+next line leaves one) and adopt it, else create an idea pinned at the batch's commit and an
+experiment in it (`meta`: `lab_batch_id`, `lab_attempt`, `EXPECTED_COMMIT`, `slurm_options` with the
+walltime and QOS, and the GPU requirement); then append `trial.experiment` with the label. A 4xx
+answer fails the batch (`submit_error`); a connection error or a 5xx leaves it `approved` to be
+tried at the next step.
+
+## 9. Start
+
+`serve` builds a `Submission` only if `lab.yaml` has `templates`. Step 5 writes
+`.the_lab/preamble.sh` and `.the_lab/instance.id` into both server clones
+(`write_lab_files`); step 7 (`Submission.load` at construction, then `configure_servers`) rebuilds
+the index and the counters from `state/runs/`, the result files and the journal, and defines the
+site's resource on both servers (capacity 1024, so the_lab.api's allocator never blocks; the
+lab's caps do). A run whose creation was cut off before its first event is cancelled at start. A
+`run.json` that does not read stops the start, because the budget could not be trusted.
+
+## 10. Tests
+
+| File | Tests | What |
+| --- | --- | --- |
+| `tests/test_submission.py` | 117 | every gate and refusal code, their order, budget arithmetic at the boundary (pool, trials, days, allocation, site, one milli-node-hour either side), caps, QOS limits, approvals (apply, stale by a changed approach, a changed hash, a cancelled sibling, reject, send back, cap, duplicate, same hash after resubmission), cancel in every cancellable state, the lifecycle with a fake the_lab.api, restart, run records of every kind read back through `RunRecord` |
+| `tests/test_lab_tools.py` | 13 | list, call, role, phase, invalid, refusals and the attack rule, 500, routes, hooks, one at a time |
+| `tests/test_submission_wiring.py` | 5 | the handler over a real `Submission` (list, submit, cancel, refusal, no templates), the step loop (stops, survives a failing pass), provenance |
+| `tests/test_fetch_commit.py` | 20 | gate 3 with a fake container that runs the same git command: exact refs, mounts and flags, every forbidden name, protected files edited, deleted and added, bundle refused, timeout |
+| `tests/test_submission_real_server.py` | 4 | the pinned the_lab.api (visible and hidden) with a fake Slurm: submission to a measured charge, cancel through the real route, hidden routing, adoption after a crash |
+| `tests/site/test_fetch_site.py` | 2 (`site`) | gate 3 with the real podman-hpc container on the login node |
+
+Waits in the real-server tests poll a condition with a 120 s deadline and never sleep for a fixed
+time; the servers are terminated and waited for in the fixture.
+
+## 11. Where this page departs from the specification, or fills a gap
+
+- **A trial's reserved size is the job's size divided by the trials in its batch**, so
+  `per_trial` is compared with a trial's share and `per_batch` with the batch's whole size (the
+  specification table calls `per_trial` a "reserved share"). The other reading, a whole node per
+  trial, would make a four-trial batch four times dearer than what it is charged. Reasoned, not
+  confirmed by the owner.
+- **One batch is one call's seeds, chunked by `gpus_per_node`.** Trials of different calls are not
+  packed together, and `packing.wait_minutes` does nothing yet. Reason: waiting to fill a node
+  needs a timer and a second submission path; the cost is more jobs, which the caps count.
+- **One approval request covers a whole call** (all its batches), not one per batch, because
+  Section 3.4 allows one open request per (requester, type, target) and the target is the approach.
+- **The `+` override prefix is refused for an agent** (Section 5.3 gate 2). Work package 5 had
+  allowed it for a key that matches a glob; its test changed.
+- **A lab.yaml without `templates` runs no trials.** The full configuration models of Section 2
+  do not exist yet; this package reads the keys it needs (`Settings`, `SiteSettings`).
+- **Proposed keys:** `project.case_set` (the run record has a case set and no key names it),
+  `project.working_evaluator.commit` (Section 2.3 has it), `job_preamble` in the site file (the
+  text of `.the_lab/preamble.sh`), and `containers.scorer_flags` defaulting to `--network=none`.
+- **`lab_launched` runs and a student's runs share the caps by the rules of D-014 and D-020**;
+  the student cap counts only the student's own jobs.
+- **A short-QOS limit holds the batch** (`qos_limit`) instead of sending it to `full_node`, which
+  Section 2.2 allows as an alternative.
+- **The fetch container runs with `--userns=keep-id:uid=1000,gid=1000`** (the agent's flag).
+  Without it the container's user cannot enter the mounted clone (measured, Section 12).
+- **`trial.state` data** carries `waiting_for`, `approval`, `failure` and the state; extra events
+  `trial.submit_intent`, `trial.experiment`, `trial.batch_ended` and `trial.cancel_requested`
+  (journal only; not in the pings table).
+- **The decision conventions** `budget_allocation` (`target` the student, `value` `{problem,
+  node_hours_milli, trials}`) and `pool_extension` (`target` the problem, `value` `{node_hours_milli,
+  trials, days}`) are mine; Section 3.4 names the kinds and not their values. Package 14 writes them.
+- **Gates 5, 6 and 8, the alert hold, candidate reservation, the Phase 2 kinds and the usage pause
+  are extension points,** marked `EXTENSION` in the code (Section 13).
+- **`run.json` is written through `create_run`**, which replaces `scoring.launch_hidden_run` (its
+  record had eight fields and `RunRecord` would have refused it); `RunRecord.retry_of` accepts an
+  id of the run's own letter (a failed hidden seed is rerun as a new hidden run).
+
+## 12. Measured, and only reasoned
+
+**Measured** (the real servers and the login node, 13 to 14 December 2026):
+
+- Against the pinned, patched the_lab.api with a fake Slurm: the resource `PUT` needs `name` in
+  the body; an idea made with a `commit` pins `idea/<id>` without a checkout; creating an
+  experiment queues it in one call; the server submits to Slurm after roughly 13 to 15 s; the
+  list route answers `{"experiments": [...], "count": n}`; `meta.slurm_job_id` appears at
+  submission and `slurm_elapsed_s`, `slurm_nodes` after `sacct` reports the job; a cancel through
+  `POST /api/v1/experiments/<label>/cancel` ends the experiment `cancelled`.
+- The executor's `python` must be Python 3.7 or newer (`/usr/bin/python3` is 3.6 and fails the
+  worktree attestation).
+- The fetch container on the login node: with the default user mapping, `git -C /src` fails with
+  "cannot change to '/src': Permission denied"; with `--userns=keep-id:uid=1000,gid=1000` the
+  bundle is made, with no `safe.directory` setting; both site tests pass (about 5 s).
+
+**Only reasoned** (not measured on Perlmutter): the regular expression for Slurm's own limits;
+the real `sbatch` flags for a whole node of four GPUs (the fake `sbatch` ignores them); the
+charge reported by `sacct` for a job (the tests give the fake's numbers); the dispatch time of
+the real server with many experiments; that `squeue` and `sacct` stay within the rate limit
+(that is the_lab.api's limiter, tested in its own suite).
+
+## 13. Not built yet (`docs/notes/plans/wp9b_part2.md`)
+
+Scoring glue (`finished` to `scored` or `invalid`), the review placeholder, the candidate slots
+of rule 6, alert holds, packing across calls, automatic retries of lab-fault failures, the
+R-READ child process for reading files, `digest_read` holds (gate 8), and the shared QOS.
+
+## Confidence
+
+- **Sure** (tests, run here): the gate order and every refusal code; the budget arithmetic at its
+  boundaries; that an approval cannot be applied to a changed request; the state list; that a
+  restart finds the same states and counters; the whole path against the real server with a fake
+  Slurm; the fetch container on the login node.
+- **Fairly sure:** that the fake the_lab.api behaves like the real one where the unit tests lean on
+  it (the real-server tests repeat the main paths).
+- **Unsure:** the reading of "reserved share" (Section 11); the cap rules when two students and the
+  lab compete (tested with the fake, not under load); the real Slurm's error text for a limit;
+  `qos_limit` using `min(max_queued, max_running)`, my reading of Section 5.3 gate 10.
+
+## Connections
+
+- [The pinned the_lab.api](the_lab_api.qmd) lists the routes and the patched behaviour used here.
+- [Trials](trials.qmd) builds the job script and the step that `launch` submits.
+- [The scorer](scorer.qmd) scores a `finished` trial; `create_run` is where its hidden runs begin.
+- [Sessions](sessions.qmd) owns the resume record whose state gate 4 reads and the cold start that
+  calls this package.
+- [Records and pings](records.qmd) defines the run record, the approval request and the events.
+- [Running on Perlmutter](../sites/perlmutter.qmd) holds the site facts behind the fetch container.

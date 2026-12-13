@@ -331,7 +331,7 @@ SUBMISSION_LAB = {
         "project": {"test": 100}, "lab_checks": 2, "review": 2,
     },
     "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3},
-    "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1"},
+    "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
     "site": "test", "account": "acct", "constraint": "gpu", "gpus_per_node": 4,
@@ -391,7 +391,13 @@ class FakeLabApi:
             self.resources[path.rsplit("/", 1)[1]] = body
             return httpx.Response(200, json=body)
         if method == "GET" and path == "/api/v1/experiments":
-            return httpx.Response(200, json=list(self.experiments.values()))
+            return httpx.Response(
+                200,
+                json={
+                    "experiments": list(self.experiments.values()),
+                    "count": len(self.experiments),
+                },
+            )
         if method == "POST" and path == "/api/v1/ideas/new":
             self.ideas.append(body)
             return httpx.Response(200, json={"id": len(self.ideas)})
@@ -423,12 +429,13 @@ def make_submission(
     site_changes=None,
     approach=None,
     pool=None,
+    clients=None,
 ):
     """Build a ``Submission`` over an in-memory the_lab.api and a notebook with problem ``P-001`` and approach ``A-001`` (agreed, by ``student1-g1``).
 
     Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
     ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``. ``student1-g1`` is allocated 5
-    node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given.
+    node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given. ``clients`` (``{visible, hidden}`` httpx clients) replace the fakes, for the real server.
     """
     from types import SimpleNamespace
 
@@ -476,7 +483,7 @@ def make_submission(
         lab=Settings.model_validate({**SUBMISSION_LAB, **(lab_changes or {})}),
         site=SiteSettings.model_validate({**SUBMISSION_SITE, **(site_changes or {})}),
         private=private, root=root, notebook=notebook, events=events, decisions=decisions,
-        clients={k: v.client for k, v in apis.items()}, agent_state=lambda agent: states.get(agent, "running"),
+        clients=clients or {k: v.client for k, v in apis.items()}, agent_state=lambda agent: states.get(agent, "running"),
         fetch=fetch or (lambda agent, approach: "e" * 40), provenance=PROVENANCE,
     )  # fmt: skip
     return SimpleNamespace(

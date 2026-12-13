@@ -26,6 +26,7 @@ from autoresearch.submission import (
     milli,
     reserved_milli,
     walltime_s,
+    write_lab_files,
 )
 
 from helpers import SUBMISSION_LAB, make_agent, make_submission
@@ -1181,12 +1182,15 @@ def test_a_run_whose_creation_was_cut_off_before_its_first_event_is_cancelled_at
 
 def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp_path):
     lab = make_submission(tmp_path)
-    lab.sub.prepare_servers()
+    write_lab_files(lab.root, "test-lab", "module load x")
+    lab.sub.configure_servers()
     for folder, api in (("project", lab.api), ("project-hidden", lab.hidden_api)):
         assert (
             lab.root / folder / ".the_lab" / "instance.id"
         ).read_text() == "test-lab\n"
-        assert (lab.root / folder / ".the_lab" / "preamble.sh").exists()
+        assert (
+            lab.root / folder / ".the_lab" / "preamble.sh"
+        ).read_text() == "module load x\n"
         resource = api.resources["test"]
         assert (
             resource["capacity"] == 1024

@@ -44,9 +44,17 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
 from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.git_fetch import FetchRefused, lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent
@@ -176,8 +184,17 @@ class LabIds(Keys):
     phase: int = 1
 
 
+class WorkingEvaluator(Keys):
+    """``project.working_evaluator``: the visible evaluation code, pinned."""
+
+    path: str
+    commit: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+
 class ProjectKeys(Keys):
     """``project``: the keys submission reads."""
+
+    working_evaluator: WorkingEvaluator
 
     protected_files: list[str] = []
     main_branch: str = "main"
@@ -427,20 +444,14 @@ class Submission:
             self.move([trial], "pending")
             self.move([trial], "cancelled")
 
-    def prepare_servers(self) -> None:
-        """Cold-start step 5, the part that needs the servers' folders: the lab's files in both clones, and the resource on both servers.
+    def configure_servers(self) -> None:
+        """Cold-start step 7: define the site's resource on both running servers (``PUT /api/v1/resources/<site>``).
 
-        ``.the_lab/preamble.sh`` (what every job runs first) and ``.the_lab/instance.id`` (the
-        instance a job folder belongs to) must exist in a server's repository before it
-        submits (the_lab.api audit Sec. 3). The resource has a capacity far above any lab cap,
-        so the_lab.api's own allocator never blocks; the lab's gates do (Sec. 4).
+        The resource has a capacity far above any lab cap, so the_lab.api's own allocator never
+        blocks; the lab's gates do (Sec. 4). Its executor configuration names the site's account,
+        constraint and ``job_python`` and the folders of the job checkouts. Idempotent.
         """
-        for name, folder in (("visible", "project"), ("hidden", "project-hidden")):
-            lab_dir = self.root / folder / ".the_lab"
-            lab_dir.mkdir(exist_ok=True)
-            write_durable(lab_dir / "preamble.sh", self.site.job_preamble + "\n")
-            write_durable(lab_dir / "instance.id", self.lab.lab.instance + "\n")
-            server = "thelab" if name == "visible" else "thelab-hidden"
+        for name, server in (("visible", "thelab"), ("hidden", "thelab-hidden")):
             reply = self.clients[name].put(f"/api/v1/resources/{self.site.site}", json={
                 "name": self.site.site, "kind": "slurm", "unit_kind": "gpu", "capacity": 1024,
                 "executor_config": {
@@ -687,7 +698,10 @@ class Submission:
         except ValueError as error:
             raise Refusal("invalid", str(error)) from error
         # Gate 3: the commit fetch (the lab derives the ref from the approach; the caller names none).
-        commit = self.fetch(agent, approach)
+        try:
+            commit = self.fetch(agent, approach)
+        except FetchRefused as error:
+            raise Refusal("fetch_refused", str(error), attack=error.attack) from error
         # Gate 4: pause. EXTENSION: the usage pause and a lab-wide pause (package 9c) also refuse here.
         if self.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
@@ -1070,7 +1084,7 @@ class Submission:
                     params={"all": "true", "fields": "label,meta"},
                 )
                 listing.raise_for_status()
-                found = [e for e in listing.json() if (e.get("meta") or {}).get("lab_batch_id") == batch and e["meta"].get("lab_attempt") == attempt]  # fmt: skip
+                found = [e for e in listing.json()["experiments"] if (e.get("meta") or {}).get("lab_batch_id") == batch and e["meta"].get("lab_attempt") == attempt]  # fmt: skip
                 if found:
                     label = found[0]["label"]
                 else:
@@ -1279,6 +1293,41 @@ class Submission:
         self.apply_approvals()
         self.promote()
         self.launch()
+
+
+def write_lab_files(root: Path, instance: str, preamble: str) -> None:
+    """Cold-start step 5: write ``.the_lab/preamble.sh`` (what every job runs first) and ``.the_lab/instance.id`` in both server clones.
+
+    Both files must exist in a server's repository before it submits a job (the_lab.api audit
+    Sec. 3). They are the lab's, written before the servers start; a ``.the_lab`` entry in an
+    agent's branch is refused at gate 3, so nothing an agent commits can replace them.
+    """
+    for folder in ("project", "project-hidden"):
+        lab_dir = root / folder / ".the_lab"
+        lab_dir.mkdir(exist_ok=True)
+        write_durable(lab_dir / "preamble.sh", preamble + "\n")
+        write_durable(lab_dir / "instance.id", instance + "\n")
+
+
+def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:
+    """Return what every run record of this start carries: evaluator versions, configuration commits and the hashes of the templates' public data.
+
+    ``working_commit`` is ``project.working_evaluator.commit``; ``private_commit`` and the two
+    configuration commits are the heads of the private repository and of the site file's repository.
+    """
+    heads = {
+        name: lab_git(folder, "rev-parse", "HEAD")
+        for name, folder in (("lab_yaml", private), ("site_file", site_file.parent))
+    }
+    return {
+        "evaluator": {
+            "working_commit": lab.project.working_evaluator.commit,
+            "private_commit": heads["lab_yaml"],
+            "case_set": lab.project.case_set,
+        },
+        "config_commits": heads,
+        "data_sha256": hash_data([p for t in lab.templates.values() for p in t.data]),
+    }
 
 
 def hash_data(paths: list[Path]) -> dict[str, str]:
