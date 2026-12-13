@@ -49,6 +49,7 @@ shared input run in parallel. Revised after the adversarial review
 | 10 (part 1) | Records, R-SHOW, events, pings and the digest as library modules; the proxy reports each refusal once; reviewed. Part 2 (console pages, role pack, wiring into `serve`) is open | PR #11 |
 | 2c | Interface specification revision 5 (as built after 3b-1 to 10, the lead's rulings); reviewed | PR #12 |
 | 12 | Nightly backup, restore, self-check; reviewed | PR #13 |
+| 9b (part 1) | Lab tools transport, `submit_trial` gates, budgets, caps, approvals, `cancel_trial`, following and charging; reviewed. Part 2 in `plans/wp9b_part2.md` | PR #14 |
 | 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 

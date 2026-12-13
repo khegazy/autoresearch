@@ -25,3 +25,6 @@ freed) or a back-off time passes (for example doubling from one `query_interval`
 the `trial.state` event so a restart keeps it.
 
 Delete this note when the hold has a back-off and a test.
+
+**Ruling of the lead agent (13 Dec 2026):** add a back-off (held batches are retried no more often
+than the site's limit allows) before the first unattended run. WP9b part 2, item 15.

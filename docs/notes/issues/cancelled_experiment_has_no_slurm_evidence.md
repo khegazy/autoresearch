@@ -42,3 +42,8 @@ failure is only printed (`except Exception: print(...)`). No accounting is read 
   reserved size until accounting arrives.
 
 Delete this note when one of these is built and tested.
+
+**Ruling of the lead agent (13 Dec 2026):** the reviewer's recommendation. Once an experiment has a
+Slurm job id, the lab no longer cancels it through the_lab.api: the job script skips the cancelled
+trials' steps and the job ends by itself, so its accounting arrives and is charged. The patched
+`cancel` route also reports a failed `scancel`. Built in WP9b part 2 (`plans/wp9b_part2.md`, item 13).

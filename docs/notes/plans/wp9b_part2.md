@@ -49,3 +49,19 @@ left, in the order I would build it, each with where it hooks in (`EXTENSION` ma
     produces for four GPUs of a whole node, the real `sacct` charge, the real text of a QOS limit
     refusal (to confirm the regular expression `SLURM_LIMIT`), the `started` and `exit` files from a
     real batch on a compute node, and the dispatch time with several experiments.
+
+## Added after the adversarial review (rulings of the lead agent, 13 Dec 2026)
+
+13. **Cancel after a job id exists** (`issues/cancelled_experiment_has_no_slurm_evidence.md`):
+    skip the cancelled trials' steps instead of cancelling the experiment; the patched `cancel`
+    reports a failed `scancel`.
+14. **Gate 3's container step outside the lock** (`issues/fetch_holds_the_lab_lock.md`).
+15. **Back-off for batches refused by a Slurm limit** (`issues/slurm_limit_resubmits_without_backoff.md`).
+16. **Decision values as models.** `budget_allocation` and `pool_extension` values become models in
+    `records.py`, validated when the decision is appended, so gate 7 never reads a malformed one.
+17. **Skeptic and reviewer roles.** Until Phase 2 they are refused with `role` (spec Section 5.3,
+    gate 1) and do not see `submit_trial` in the tool list.
+18. **An unreadable trial file** (`OSError`, for example `EIO`) is `failed: lab_io`, not charged
+    to the student (with item 7).
+19. **`templates` missing from `lab.yaml`**: log loudly at cold start until the full configuration
+    model makes it required.

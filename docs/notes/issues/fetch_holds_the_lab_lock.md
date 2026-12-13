@@ -26,3 +26,6 @@ Give the `podman-hpc rm` a timeout. Spec Section 9 ("every write serialized") al
 because the bundle step writes no lab file.
 
 Delete this note when the fetch's container step runs outside the lock.
+
+**Ruling of the lead agent (13 Dec 2026):** the fetch container step runs outside the lock (it
+writes only `fetch/<agent>/`); the import and pushes stay serialized. WP9b part 2, item 14.
