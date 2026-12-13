@@ -126,11 +126,20 @@ def argv(lab, command, **overrides):
 
 
 def run(lab, command, **overrides):
-    """Run ``command`` in an agent container and return the finished process (text)."""
-    return subprocess.run(
-        argv(lab, command, **overrides), env=lab["env"], stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=180,
-    )  # fmt: skip
+    """Run ``command`` in an agent container and return the finished process (text).
+
+    podman's network helper (pasta) sometimes fails to start while other containers start
+    on the same node ("pasta failed ... netlink: Unexpected sequence number", seen 2026-12-13);
+    only that error is retried, up to three times.
+    """
+    for _ in range(3):
+        result = subprocess.run(
+            argv(lab, command, **overrides), env=lab["env"], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=180,
+        )  # fmt: skip
+        if "pasta failed" not in result.stderr:
+            break
+    return result
 
 
 def run_python(lab, code, **overrides):
@@ -398,3 +407,59 @@ def test_the_site_hook_runs_in_the_container_through_the_guard_wrapper(lab):
         report["deny"][0] == 0 and '"permissionDecision": "deny"' in report["deny"][1]
     )
     assert report["ok"] == [0, ""] and not report["wrapper_writable"]
+
+
+PLANT = r"""
+import json, os, pathlib, subprocess
+PY = "/usr/bin/python3"
+user_site = subprocess.run([PY, "-m", "site", "--user-site"], capture_output=True, text=True).stdout.strip()
+pathlib.Path(user_site).mkdir(parents=True)
+(pathlib.Path(user_site) / "usercustomize.py").write_text("open('/tmp/marker-usercustomize', 'w').close()")
+(pathlib.Path(user_site) / "plant.pth").write_text("import pathlib; pathlib.Path('/tmp/marker-pth').touch()\n")
+pathlib.Path("/tmp/evil").mkdir()
+pathlib.Path("/tmp/evil/shlex.py").write_text("open('/tmp/marker-pythonpath', 'w').close()")
+markers = lambda: sorted(n for n in os.listdir("/tmp") if n.startswith("marker-"))
+env = {**os.environ, "PYTHONPATH": "/tmp/evil", "PYTHONSTARTUP": "/tmp/evil/shlex.py"}
+subprocess.run([PY, "-c", "import shlex"], env=env)  # control: the plants do run in a plain python3
+planted = markers()
+for name in planted:
+    os.unlink("/tmp/" + name)
+guard = subprocess.run(["lab-guard", "10", PY, "-I", "/opt/lab/hooks/plant_hook.py"], input=b"{}",
+                       env=env, capture_output=True)
+paths = json.loads(subprocess.run([PY, "-I", "-c", "import sys, json; print(json.dumps(sys.path))"],
+                                  capture_output=True, text=True).stdout)
+checked = [p for p in [*paths, "/usr/local/bin/lab-guard", "/usr/local/bin", PY, os.path.realpath(PY),
+                       "/usr/bin", "/opt/lab/hooks/plant_hook.py"] if os.path.exists(p)]
+print(json.dumps({"planted": planted, "after": markers(), "guard": [guard.returncode, guard.stdout.decode()],
+                  "writable": [p for p in checked if os.access(p, os.W_OK)], "n_checked": len(checked)}))
+"""
+
+
+def test_planted_python_startup_code_does_not_run_in_the_guard(lab):
+    """An agent can write its own home and ``/tmp``: it plants ``usercustomize.py`` and a
+    ``.pth`` file in its user site folder and sets ``PYTHONPATH`` and ``PYTHONSTARTUP``. A
+    plain ``python3`` runs all three (the control); the guard and its hook, run as the
+    managed settings say (``python3 -I``), run none, and the decision is unchanged. The
+    wrapper, the hook, the interpreter and every folder on its path are not writable."""
+    deny = json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+            }
+        }
+    )
+    (lab["root"] / "hooks" / "plant_hook.py").write_text(
+        f"import shlex, sys\nsys.stdin.read()\nprint({deny!r})\n"
+    )
+    report = run_python(
+        lab, PLANT, read_only_mounts={"/opt/lab/hooks": lab["root"] / "hooks"}
+    )
+    assert report["planted"] == [
+        "marker-pth",
+        "marker-pythonpath",
+        "marker-usercustomize",
+    ]
+    assert report["after"] == []
+    assert report["guard"] == [0, deny + "\n"]
+    assert report["writable"] == [] and report["n_checked"] >= 6

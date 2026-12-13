@@ -40,6 +40,8 @@ website:
             href: design/test_problem.qmd
           - text: "The proxy"
             href: design/proxy.qmd
+          - text: "Agent image and launch"
+            href: design/agent_image.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"

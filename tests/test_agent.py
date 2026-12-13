@@ -198,7 +198,7 @@ def test_managed_settings(tmp_path):
     assert settings["hooks"]["SessionStart"][0]["matcher"] == "compact"
     guard = settings["hooks"]["PreToolUse"][0]
     assert guard["hooks"][0]["command"] == (
-        f"/usr/local/bin/lab-guard 10 /usr/bin/python3 {tmp_path}/guard.py"
+        f"/usr/local/bin/lab-guard 10 /usr/bin/python3 -I {tmp_path}/guard.py"
     )
     assert guard["hooks"][0]["onFailure"] == "block"  # fail closed, as lab-guard does
     assert guard["hooks"][0]["timeout"] > 10  # longer than the wrapper's own limit

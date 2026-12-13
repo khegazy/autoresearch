@@ -184,7 +184,8 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         Folder to fill; created if missing. Rewritten at every start of the lab manager.
     site_hook : Path or None
         The site's guard script (Perlmutter: NERSC's filesystem guard), run for every
-        ``Bash`` call with the image's ``/usr/bin/python3`` through ``lab-guard``, so that a
+        ``Bash`` call with the image's ``/usr/bin/python3 -I`` (isolated: nothing an agent
+        can write is imported) through ``lab-guard``, so that a
         crash, timeout or oversized command blocks the call instead of letting it through.
         It must be mounted at the same path (``read_only_mounts`` of
         :func:`agent_run_command`). ``onFailure`` needs Claude Code 2.1.295 or later (docs,
@@ -212,7 +213,13 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
                 f"site_hook must be a plain absolute path, got {site_hook}"
             )
         guard = shlex.join(
-            [GUARD_WRAPPER, str(GUARD_SECONDS), "/usr/bin/python3", str(site_hook)]
+            [
+                GUARD_WRAPPER,
+                str(GUARD_SECONDS),
+                "/usr/bin/python3",
+                "-I",
+                str(site_hook),
+            ]
         )
         hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [{
             "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,

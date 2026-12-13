@@ -94,3 +94,40 @@ Trials run agent-written code, so they get no network at all:
 - NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
+
+## 6. Building images with podman-hpc and making them visible
+
+The agent image is built on a login node (`docs/design/agent_image.qmd`); the code is
+`autoresearch.agent.build_image`. What was measured (13 December 2026; test
+`tests/site/test_agent_image.py`):
+
+1. **Build.** `podman-hpc build` works rootless, with the lab's cleaned environment
+   (section 2), multi-stage files, `COPY --from=<stage>`, `apt-get` and downloads inside
+   `RUN` (the build has network access), and `--build-context name=<folder>` to add a second
+   source folder. About 70 s for the agent image (733 MB), minutes for larger ones.
+2. **Visible to other nodes.** `build` leaves the image in node-local storage only
+   (`podman-hpc images` shows `R/O false`). `podman-hpc migrate <image>` then writes the
+   read-only squashed copy to the shared folder (`<scratch>/podman`; `R/O true`), in seconds.
+   `podman-hpc pull` does both in one step. Run `migrate` after every build, with the same
+   cleaned environment.
+3. **One image store per user.** Images built by other tools or agents of the same user
+   appear in the same list (`podman-hpc images`); do not prune or remove images you did not
+   build.
+4. **User identity inside.** With rootless podman, the container's default user namespace maps
+   a non-root image user to a subordinate uid. Such a user is refused by a Unix socket the
+   host user created with mode 0600 (`PermissionError`), even through a read-only mount.
+   `--userns=keep-id:uid=<n>,gid=<n>` maps the host user to the image's uid `<n>` instead
+   (works; the container's root, `--user 0`, also works but keeps capabilities). Combine it with
+   `--cap-drop=all --security-opt=no-new-privileges`; read-only mounts then stay read-only
+   (no write, rename, delete, `chmod` or remount succeeds). Files the container creates in a
+   mounted folder belong to the host user.
+5. **Other flags accepted:** `--init`, `--interactive --tty` (also with no terminal attached),
+   `--env-file`. A secret passed with `--env-file` is in the container's environment and in no
+   command line on the host or in the container; one passed with `-e` is visible in `ps`.
+6. **Debian's `python3-minimal` is not enough** for NERSC's guard hook (no `shlex`); install
+   `python3`.
+7. **A transient start failure.** Starting a container with the agent network occasionally
+   failed with `Error: pasta failed with exit code 1: netlink: Unexpected sequence number`
+   (once in about thirty starts, while other containers started on the node). A retry
+   succeeded. The lab manager must retry a failed agent start; the site tests retry this one
+   error up to three times.

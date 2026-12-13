@@ -3,6 +3,7 @@ hook fail closed: whatever goes wrong, the tool call is blocked (exit 2); only a
 answer passes. Claude Code alone treats a crash, timeout or exit 1 as "go ahead"."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -28,13 +29,31 @@ DENY = json.dumps(
 )
 
 
-def guard(hook_code, payload=PAYLOAD, seconds="5", hook=None):
-    """Run lab-guard around a Python one-liner (or an explicit ``hook`` command)."""
+def guard(hook_code, payload=PAYLOAD, seconds="5", hook=None, env=None):
+    """Run lab-guard around a Python one-liner (or an explicit ``hook`` command).
+
+    The wrapper runs as its shebang line says, ``python3 -I``.
+    """
     command = hook or [sys.executable, "-c", hook_code]
     return subprocess.run(
-        [sys.executable, str(GUARD), seconds, *command], input=payload.encode(),
-        capture_output=True, timeout=60,
+        [sys.executable, "-I", str(GUARD), seconds, *command], input=payload.encode(),
+        capture_output=True, timeout=60, env=env,
     )  # fmt: skip
+
+
+def test_the_wrapper_is_isolated_and_the_hook_gets_a_cleaned_environment():
+    assert GUARD.read_text().splitlines()[0] == "#!/usr/bin/python3 -I"
+    environment = dict(
+        os.environ, PYTHONPATH="/evil", PYTHONSTARTUP="/evil/x.py", LAB_X="s"
+    )
+    result = guard(
+        "import os, json; print(json.dumps({'env': sorted(os.environ)}))",
+        env=environment,
+    )
+    names = set(json.loads(result.stdout)["env"]) - {
+        "LC_CTYPE"
+    }  # added by Python itself
+    assert names == {"HOME", "PATH", "PYTHONNOUSERSITE"}
 
 
 def test_a_normal_allow_still_allows():

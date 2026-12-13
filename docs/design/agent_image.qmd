@@ -1,0 +1,214 @@
+---
+title: "The agent image and launch command"
+subtitle: "One container per AI research agent: what is inside, what is mounted, and what each flag closes"
+---
+
+Each agent of the lab is a Claude Code session inside its own rootless podman-hpc container.
+This page describes the image (`containers/agent/`), the code that builds it and starts an
+agent (`autoresearch/agent.py`), and what was measured on a Perlmutter login node without a
+Claude token (work package WP3b-1). The rules come from Sections 1.3 and 1.4 of the
+interface specification (revision 2). Every claim marked *measured* is held by a test in
+`tests/site/test_agent_image.py` or `tests/site/test_container_wall.py`; the commands to
+rerun them, and what podman-hpc does on this site, are in
+[Running on Perlmutter](../sites/perlmutter.qmd).
+
+Two terms. A *user namespace* is the Linux feature that lets a program be "root" inside a
+container while being an ordinary user outside it. A *forwarder* is a small program that
+accepts connections on one address and passes them on to another; here it passes TCP
+connections on `127.0.0.1` inside the container to the proxy's Unix socket.
+
+## 1. What is in the image
+
+| Item | Value | Why |
+| --- | --- | --- |
+| Base | `python:3.12-slim` (Debian 13), pinned by digest in the Containerfile | Used in the container-wall test (D-009) |
+| Claude Code | 2.1.336, downloaded from `downloads.claude.ai/claude-code-releases`, the place Anthropic's installer (`claude.ai/install.sh`) downloads from; the build checks the file's SHA-256 against a value written in the Containerfile | Pinned by content. The installer itself is not run, because it installs into a home folder and fetches the *latest* version unless told otherwise |
+| the_lab.api | The patched pin, installed with the versions of its own `uv.lock` into `/opt/the_lab` (Python 3.12). `the-lab` is on `PATH`; the MCP bridge is `/opt/the_lab/lib/python3.12/site-packages/the_lab/agent_skills/skills/lab_api_mcp.py` | The bridge and CLI are the agent-side clients (audit sections 4 and 5). `the-lab wait` imports the full package (audit section 7) |
+| `git`, `socat`, `/usr/bin/python3` | Debian packages | `socat` is the forwarder. `/usr/bin/python3` is what NERSC's guard hook is run with. The full `python3` package is needed: `python3-minimal` lacks `shlex`, and NERSC's hook crashed on it (found by the site test) |
+| `/etc/gai.conf` | `precedence ::ffff:0:0/96  100` | Prefer IPv4: IPv6 connections to Anthropic time out from the container (D-009). *Measured:* the first address `getaddrinfo` returns for `api.anthropic.com` is IPv4 |
+| `/usr/local/bin/lab-guard` | Root-owned wrapper that makes the site's guard hook fail closed (section 4) | Claude Code lets a crashing guard hook through |
+| User | `agent`, uid 1000, no administrator rights | |
+| Secrets | None. No token, key or lab path is baked in | The same image serves the fetch container |
+
+The image is 733 MB; Claude Code is 407 MB of it.
+
+## 2. Building
+
+`autoresearch.agent.build_image(scratch, the_lab_pin, tag)` runs two podman-hpc commands in
+the cleaned environment of section 3:
+
+1. `podman-hpc build`, with `containers/agent/` as the context and the pin added as a second,
+   named context (`--build-context the_lab_src=...`). The pin enters as `git archive HEAD`
+   of four paths, so only committed files reach the image. *Measured:* the first build takes
+   about 70 s; the build needs network access, which podman's default network gives it.
+2. `podman-hpc migrate <image>`, which copies a read-only squashed image to the shared folder
+   under `<scratch>/podman`, so that other nodes can use it. *Measured:* `build` alone leaves
+   the image only in node-local storage (`R/O false` in `podman-hpc images`); `migrate` takes
+   about 4 s and adds the `R/O true` entry.
+
+The result is referred to by digest in `lab.yaml` (`agents.image`). The Containerfile holds
+the Claude Code version and its checksum; `agents.claude_code_version` must equal it. The site
+test reads the version from the Containerfile and compares it with `claude --version` run in
+the container.
+
+## 3. Starting an agent
+
+`agent_run_command(...)` returns the argument list of one `podman-hpc run`; the lab manager
+runs it with `env=podman_env(scratch)`, an environment of `PATH`, `HOME` and `SCRATCH` only
+(podman-hpc otherwise turns on host mounts from `MOUNT_*` and `ENABLE_*` variables and writes
+`$SCRATCH/storage`). Unit tests (`tests/test_agent.py`) fix the exact list; the site tests
+start containers with it.
+
+| Part of the command | What it closes |
+| --- | --- |
+| `--userns=keep-id:uid=1000,gid=1000` | The agent's user is the host user (section 3.1) |
+| `--cap-drop=all`, `--security-opt=no-new-privileges` | No Linux capability, and no setuid program in the image (`mount`) can regain one. *Measured:* `CapEff` is 0 and `NoNewPrivs` is 1; a remount of a read-only mount, also from a nested user namespace, fails |
+| the site's `agent_flags` (Perlmutter: `--network=pasta:--map-guest-addr,none`) | Without it podman maps the node's own address into the container. The function refuses a list with no `--network` flag |
+| `--env-file <mode-600 file>` | The only way a secret enters (`CLAUDE_CODE_OAUTH_TOKEN`, `THE_LAB_PASSWORD`). The function refuses a file that is not a regular file of yours with mode 600; `write_env_file` creates it exclusively with mode 600 and refuses values with line breaks |
+| `-e HOME`, `THE_LAB_API_URL`, `THE_LAB_USER`, `DISABLE_AUTOUPDATER=1` | Not secret. *Measured:* with these, the container's environment is the image's plus exactly these and the two secrets |
+| `-v clone:/work:rw`, `-v home:/home/agent:rw` | The only writable mounts. The home holds `.claude/`, so `--resume` finds the session after the container is recreated |
+| `-v` of the proxy socket folder, `/etc/claude-code`, the role file, and any further folders, all `:ro` | Read-only. Mount paths containing `:`, `,` or white space are refused |
+| `--init`, `--rm`, `--interactive --tty` | A reaper as process 1 (it also forwards stop signals); no leftover container; Claude Code needs a terminal |
+| `sh -c '<start socat>; exec "$@"'` | The forwarder from `127.0.0.1:8000` to `/run/lab/sock/proxy.sock`, then Claude Code. The shell checks that the forwarder survived its start |
+
+The Claude Code command line is: `claude --permission-mode=auto --model=<id> --effort=<level>
+--append-system-prompt-file=/opt/lab/role.md --mcp-config=<json> --strict-mcp-config
+--setting-sources=user` plus `--session-id=<uuid>` for a new session, or `--resume=<uuid>
+--system-prompt-snapshot=off` for a resumed one. The `=` forms are used throughout
+(audit section 1). The MCP configuration is given inline, not as a file: it holds only
+`${THE_LAB_API_URL}`, `${THE_LAB_USER}` and `${THE_LAB_PASSWORD}`, which Claude Code expands
+from the container's environment, so no secret is in the command line. It names one
+server, `the_lab`; the lab's own tool server (`autoresearch-tools`) is added when it exists.
+
+### 3.1 Which user is the agent?
+
+The proxy (WP7) binds each agent's socket itself with mode 0600, owned by the host user,
+inside a 0700 folder. A rootless container's default user namespace maps the image's `agent`
+user to a *subordinate* uid, which is neither the owner nor in the group, so the kernel
+refuses it. Three options were tried with a socket of that kind, mounted read-only
+(*measured*, 13 December 2026):
+
+| Option | Opens the 0600 socket? | Capabilities | Verdict |
+| --- | --- | --- | --- |
+| Default user namespace, `agent` (uid 1000) | No: `PermissionError` | none | Refused (test `test_default_user_namespace_is_refused_by_a_private_socket`) |
+| Container root (`--user 0`), which maps to the host user | Yes | 11 of the default set (`CapEff 0x800405fb`) | Works, but root keeps capabilities inside its namespace |
+| `--userns=keep-id:uid=1000,gid=1000` with `--cap-drop=all` | Yes | none | **Chosen**: the host user appears as `agent`, with no capability |
+
+Files the agent creates in its clone and home belong to the host user on the host (tested),
+and read-only mounts stay read-only: the mount flag does not depend on who owns the files, and
+without a capability nothing can remount (tested with 12 write, rename, delete and `chmod`
+attempts, all refused with `EROFS`).
+
+## 4. The guard hook fails closed
+
+The managed settings include NERSC's `PreToolUse` hook for `Bash` (it refuses wide file
+searches). Anthropic's documentation says a hook that crashes, times out, fails to start, or
+exits with a code other than 0 or 2 is a *non-blocking* error: the tool call goes ahead
+(Anthropic, 2026, Claude Code documentation, "Hooks reference", exit codes and timeouts,
+<https://code.claude.com/docs/en/hooks>). Only exit 2 blocks, and a hook can also deny with
+JSON on exit 0, which is how NERSC's hook denies. That would make a guard fail open.
+
+Two layers close it:
+
+1. The hook entry sets `"onFailure": "block"`, documented for Claude Code 2.1.295 and later
+   (the name is in the 2.1.336 binary; its behaviour is unverified, see section 6).
+2. The command is `lab-guard 10 /usr/bin/python3 -I <hook>`. `lab-guard` (stdlib Python, about 90
+   lines) gives the hook 10 s, while Claude Code's own limit is 15 s. It exits 2 with a short
+   reason on a timeout (killing the hook's whole process group), a hook that cannot start, any
+   exit code but 0 and 2, output that is not one JSON object, and a hook input longer than
+   64 KiB, which is refused before the hook runs. A clean answer, including the hook's own
+   `deny` JSON, passes through unchanged.
+
+Both programs run *isolated* (`python3 -I`: no user site folder, no `PYTHON*` variable, no
+script or working folder on the import path), and the hook gets an environment of its own
+(`PATH`, a `HOME` that does not exist, `PYTHONNOUSERSITE=1`). Otherwise an agent, which can write
+its own home and `/tmp`, could plant `usercustomize.py` or a `.pth` file in its user site folder,
+or set `PYTHONPATH`, and run code inside the guard. *Measured:* with all three planted (and
+`PYTHONSTARTUP`), a plain `python3` runs them and the guard runs none, with an unchanged
+decision; the wrapper, the hook, the interpreter and every folder on its import path are not
+writable by the agent.
+
+A 64 KiB limit refuses a very long shell command (for example a large here-document); the
+agent is told to write such content with the file tool. Both layers sit in the managed
+settings and the image, so an agent can change neither (`allowManagedHooksOnly`). The other
+hooks (`PostToolUse`, `Stop`, `SessionStart`) carry no guard role and are left as Claude Code
+runs them. *Measured:* inside the container, NERSC's hook run through `lab-guard` denies
+`find / -name x`, allows `echo hello`, and the wrapper is not writable by the agent. Unit tests
+(`tests/test_lab_guard.py`) cover a crashing hook, a hanging hook (also one whose child holds
+the pipes), exit codes 1, 2 and 3, a killed hook, invalid output, a missing hook, an oversized
+call and a normal allow.
+
+## 5. Managed settings
+
+`write_managed_settings(folder, site_hook)` writes `managed-settings.json` and an empty
+`managed-settings.d/` into the folder that is mounted read-only at `/etc/claude-code`. Keys
+(interface specification, Section 1.4; Plan L602): `allowManagedHooksOnly: true`,
+`crossSessionInbound: "refuse"`, `permissions.deny: ["SendMessage", "ListAgents"]`, hooks
+(`PreToolUse` guard, `PostToolUse`, `Stop`, and `SessionStart` with matcher `compact`, each a
+command under `/opt/lab/hooks/`), and `statusLine`. The shape of the NERSC entry is copied
+from NERSC's own managed settings on Perlmutter. The scripts under `/opt/lab/hooks/` are a
+later work package; until they exist, only the guard entry is meaningful. The function refuses
+a non-empty drop-in folder and a site-hook path with anything but plain path characters.
+
+## 6. Checked without a token, and what is left for SP-agent
+
+*Checked here* (site tests, no token): the version of Claude Code in the image; the clients,
+`git`, `socat` and `/usr/bin/python3`; the environment; the token in no command line (host
+`ps`, or the container's `/proc/*/cmdline`) while present in the container's environment; the
+real `the-lab` CLI reaching a fake proxy through the forwarder, with the agent's login as Basic
+authentication; the 0600 socket in a 0700 folder; read-only mounts; no capabilities; IPv4 to
+Anthropic (a TCP connect only); the host's loopback and the node's address unreachable;
+`/global`, `/pscratch`, home and the host folders absent; the guard hook. `claude --help`
+accepts `--setting-sources=` with an empty value (it parses; what it does is not known).
+
+*Left for SP-agent*, which needs a token and a real session (the specification's list, Section
+1.4, is updated to match):
+
+1. That Claude Code honours the managed file from the read-only mount, and that the hooks and
+   keys behave as Plan L602 assumes (`allowManagedHooksOnly`, `crossSessionInbound`, the deny
+   entries, the guard's `onFailure: block`, a blocked call showing `lab-guard`'s reason).
+2. Which `--setting-sources` value excludes project settings and whether the empty value is
+   accepted *and* drops `user` too; whether `CLAUDE.md` in `/work` is still loaded.
+3. That `--strict-mcp-config` ignores a `.mcp.json` in `/work`, and that Claude Code expands
+   `${NAME}` in the inline `--mcp-config` so that the bridge receives its three variables.
+4. That `--resume=<id>` with `--system-prompt-snapshot=off` picks up a changed role file.
+5. That the token in `CLAUDE_CODE_OAUTH_TOKEN` works, and that a session started with
+   `--session-id` is found by `--resume` after the container is recreated.
+6. That the status-line script receives `rate_limits`.
+7. That Claude Code reaches Anthropic over IPv4 (the test checks the resolver and a TCP
+   connect, not Claude Code's own client), with `DISABLE_AUTOUPDATER` honoured.
+8. That `socat` is up before Claude Code's MCP bridge first connects (the shell waits 0.2 s).
+9. Whether any other path Claude Code reads with managed precedence is writable (otherwise
+   add `--read-only` and a tmpfs for `/tmp`).
+
+## 7. Where this departs from the specification
+
+- **Entrypoint.** The specification describes an image entrypoint that starts `socat`. The
+  launcher passes the `sh -c` wrapper instead, so the port and the socket path exist once, in
+  `agent.py`, and the image needs no script.
+- **MCP file.** The specification mounts `/opt/lab/mcp.json`. The configuration is inline in
+  the command, generated from the same constants.
+- **`HOME` of the podman call.** The site file's `containers.base_env` gives `HOME=/tmp`
+  (D-009); the launcher uses the lab's podman folder for `HOME` and `SCRATCH`, so
+  podman-hpc's own state stays out of the shared `/tmp`.
+- **User namespace, capabilities, `--init`.** Added (section 3).
+- **Python package.** The specification lists `autoresearch-tools` in the image; it does not
+  exist yet and is added with its work package.
+
+## Confidence
+
+- **Sure** (measured on one login node, 13 December 2026, podman 5.8.2, podman-hpc 1.2.2): the
+  results of sections 1 to 4 marked *measured*.
+- **Fairly sure** (documentation, not run here): the exit-code semantics of hooks and
+  `onFailure`. The page was read on 13 December 2026; the binary contains the name.
+- **Unsure**: everything in section 6's list; how a changed podman, kernel or Claude Code
+  version behaves. Rerun the site tests after any of them.
+- Judgments of mine, not measurements: choosing `keep-id` over container root; the 64 KiB and
+  10 s limits; no `--read-only` yet.
+
+## Connections
+
+- [Running on Perlmutter](../sites/perlmutter.qmd) for the container wall itself.
+- [The pinned the_lab.api](the_lab_api.qmd) for the clients installed here.
+- The proxy (WP7) binds the socket this page assumes; the trial image (WP5) uses the same
+  podman-hpc rules with `--network none`.
