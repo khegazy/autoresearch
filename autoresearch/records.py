@@ -1,0 +1,1266 @@
+"""Records: typed models, durable writes, notebook commits, the decision log, hashes.
+
+Interface spec Section 3 (formats, ids, originator, marks, markdown frontmatter, JSON records)
+and Section 9 (write rules). One module, three parts:
+
+1. **Markdown records** (Sec. 3.2, 3.3). Every kind is a pydantic model that refuses unknown
+   fields. Each field carries the label of who sets it (``A`` author, ``P`` postdoc, ``L``
+   lab, ``H`` professor) once, in the model; :func:`tool_input` derives from it the input
+   model of the tool a caller may use, so a student cannot set a field it does not own.
+   :func:`write_record` writes the file durably and commits it; :func:`read_record` reads it
+   back and validates it; :func:`next_id` allocates ids; :func:`recover_notebook` is the cold
+   start repair.
+2. **The decision log** (Sec. 3.4, ``Decision``, :func:`append_decision`).
+3. **JSON state records and hashes** (Sec. 3.4): ``RunRecord``, ``ApprovalRequest``,
+   :func:`canonical_sha256` (the one hash encoding of the document), :func:`record_sha256`.
+
+Agent text never reaches a file unescaped: bodies are built with ``autoresearch.show.show``
+(medium ``notebook``) and frontmatter only with ``yaml.safe_dump`` (Sec. 7, "Notebook files").
+"""
+
+import hashlib
+import json
+import re
+import threading
+from pathlib import Path
+from typing import Annotated, Any, ClassVar, Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    create_model,
+    model_validator,
+)
+from pydantic_core import PydanticUndefined
+
+from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.git_fetch import lab_git
+from autoresearch.trial import utc_now, write_durable
+
+# ---------------------------------------------------------------------------------------
+# Types shared by the models
+# ---------------------------------------------------------------------------------------
+
+# Digits of each id prefix (spec Sec. 3.2); an id may grow past its width (T-1000000).
+WIDTH = {
+    "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
+    "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
+    "H": 6, "L": 6, "B": 6, "AR": 4,
+}  # fmt: skip
+# Agent ids (spec Sec. 0): the one pattern every field that names an agent uses.
+AGENT_RE = (
+    r"postdoc|standin|student[1-8]-g\d+|skeptic-(?:RP-\d{3,}|F-\d{4,})"
+    r"|reviewer-RV-\d{3,}|investigator-IV-\d{3,}"
+)
+TIME_RE = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"  # spec Sec. 0: UTC, seconds, Z
+Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$")]
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+Commit = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+Agent = Annotated[str, StringConstraints(pattern=f"^(?:{AGENT_RE})$")]
+Originator = Annotated[
+    str,
+    StringConstraints(
+        pattern=f"^(?:professor|professor_present|stand_in|lab_manager|{AGENT_RE})$"
+    ),
+]
+Verdict = Literal["good", "bad", "engineer", "refine"]
+
+
+def ident(prefix: str) -> type[str]:
+    """Return the type of an id with this prefix (``ident("T")`` accepts ``T-000123``)."""
+    return Annotated[
+        str, StringConstraints(pattern=rf"^{prefix}-\d{{{WIDTH[prefix]},}}$")
+    ]
+
+
+class Strict(BaseModel):
+    """A model that refuses unknown fields and checks every assignment."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+
+def own(owner: str, default: object = PydanticUndefined, **kwargs: object) -> object:
+    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3)."""
+    return Field(default, json_schema_extra={"owner": owner}, **kwargs)
+
+
+class Tags(Strict):
+    """``{problems, components, method_families}``: a report's tags, a finding's ``affects``."""
+
+    problems: list[ident("P")] = []
+    components: list[str] = []
+    method_families: list[str] = []
+
+
+class Budget(Strict):
+    """A request for compute; node-hours are integer milli-node-hours (Sec. 3.4, no floats)."""
+
+    node_hours_milli: int = Field(ge=0)
+    trials: int = Field(ge=0)
+
+
+class Pool(Budget):
+    """A problem's pool: a budget and a number of days."""
+
+    days: int = Field(ge=0)
+
+
+# ---------------------------------------------------------------------------------------
+# Markdown records (spec Sec. 3.3). One class per kind; PATH is Sec. 3.2's notebook path.
+# ---------------------------------------------------------------------------------------
+
+
+class Record(Strict):
+    """Fields every markdown record has (all set by the lab) and what each kind adds."""
+
+    KIND: ClassVar[str]
+    PREFIX: ClassVar[str]
+    PATH: ClassVar[str]
+    ID_RE: ClassVar[str | None] = (
+        None  # only where the id is not a counter (the digest)
+    )
+
+    id: str = own("L")
+    kind: str = own("L")
+    originator: Originator = own("L")
+    created_at: Time = own("L")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_kind(cls, data: object) -> object:
+        if isinstance(data, dict):
+            data = {"kind": cls.KIND, **data}
+        return data
+
+    @model_validator(mode="after")
+    def _check_id_and_kind(self) -> "Record":
+        id_re = self.ID_RE or rf"{self.PREFIX}-\d{{{WIDTH[self.PREFIX]},}}"
+        if self.kind != self.KIND or not re.fullmatch(id_re, self.id):
+            raise ValueError(
+                f"{self.KIND} record needs kind {self.KIND!r} and id {id_re!r}"
+            )
+        return self
+
+
+class ExpectedEffect(Strict):
+    """An idea card's expected effect."""
+
+    metric: str
+    direction: str
+    size: str
+
+
+class IdeaCard(Record):
+    """Idea card (Plan L213-214). ``direction`` may be null until directions exist (Phase 3)."""
+
+    KIND, PREFIX, PATH = "idea_card", "I", "ideas/{id}.md"
+    title: str = own("A")
+    direction: ident("DIR") | None = own("A", None)
+    claim: str = own("A")
+    why: str = own("A")
+    expected_effect: ExpectedEffect = own("A")
+    kill_criterion: str = own("A")
+    cheapest_test: str = own("A")
+    nearest_prior_work: list[str] = own("A", [])
+    status: Literal["proposed", "chosen", "parked", "dropped"] = own("P", "proposed")
+    problem: ident("P") | None = own("P", None)
+    lab_api_idea_id: str | None = own("L", None)
+
+
+class Comment(Strict):
+    """A comment on an idea note."""
+
+    by: Agent
+    at: Time
+    text: str = Field(max_length=300)
+    link: str | None = None
+
+
+class IdeaNote(Record):
+    """Idea note (Plan L451-455, L544); no body."""
+
+    KIND, PREFIX, PATH = "idea_note", "N", "idea_log/{id}.md"
+    idea: str = own("A")
+    prompted_by: list[str] = own("A", [])
+    belongs_to: Annotated[
+        str, StringConstraints(pattern=r"^(?:P-\d{3,}|DIR-\d{2,}|outside)$")
+    ] = own("A")
+    status: Literal["open", "promoted", "parked", "dropped"] = own("P", "open")
+    status_reason: str | None = own("P", None)
+    comments: list[Comment] = own("L", [])
+
+
+class PreflightAnswer(Strict):
+    """An intent's answer about one match found by the pre-flight check."""
+
+    answer: Literal["use", "extend", "disagree", "unrelated"]
+    reason: str
+
+
+class Intent(Record):
+    """Intent (Plan L438-441); no body. Spec's ``preflight.*`` is stored flat (A and L mixed)."""
+
+    KIND, PREFIX, PATH = "intent", "IN", "board/intents/{id}.md"
+    problem: ident("P") = own("A")
+    text: str = own("A", pattern=r"^[^\n\r]*$")  # one line
+    method_family: str = own("A")
+    component_changed: str = own("A")
+    data_used: str = own("A")
+    links: list[str] = own("A", [])
+    preflight_answers: dict[str, PreflightAnswer] = own("A", {})
+    author: Agent = own("L")
+    preflight_run_at: Time | None = own("L", None)
+    preflight_matches: list[dict[str, Any]] = own("L", [])
+
+
+class Problem(Record):
+    """Problem statement (Plan L281). Whether it is closed is derived, not stored."""
+
+    KIND, PREFIX, PATH = "problem", "P", "problems/{id}/problem.md"
+    direction: ident("DIR") | None = own("A", None)
+    question: str = own("A")
+    success_test: str = own("A")
+    baseline: str = own("A")
+    site: str = own("A")
+    pool: Pool | None = own("A", None)
+    references: list[str] = own("A", [])
+    baseline_commit: Commit | None = own("L", None)
+    lab_api_idea_id: str | None = own("L", None)
+
+
+class Amendment(Strict):
+    """An approach amendment."""
+
+    at: Time
+    text: str
+    reason: str
+
+
+class Objection(Strict):
+    """A postdoc objection to an approach."""
+
+    at: Time
+    reason: str
+
+
+class Approach(Record):
+    """Approach note (Plan L194). ``status`` is the postdoc's (agreed, abandoned) or the lab's."""
+
+    KIND, PREFIX, PATH = "approach", "A", "problems/{problem}/approaches/{id}.md"
+    problem: ident("P") = own("A")
+    intent: ident("IN") | None = own("A", None)
+    claim: str = own("A")
+    first_decisive_test: str = own("A")
+    kill_criterion: str = own("A")
+    budget_request: Budget = own("A")
+    method_family: str = own("A")
+    component_changed: str = own("A")
+    data_used: str = own("A")
+    builds_on: list[str] = own("A")
+    template: str = own("A")
+    trial_steps: int = own("A", ge=1)
+    status: Literal["proposed", "agreed", "abandoned", "student_choice_stands"] = own(
+        "PL", "proposed"
+    )
+    student: Agent = own("L")
+    branch: str = own("L")
+    lab_api_idea_id: str | None = own("L", None)
+    amendments: list[Amendment] = own("L", [])
+    objections: list[Objection] = own("L", [])
+
+
+class Checkpoint(Record):
+    """Checkpoint (Plan L321, L371). Its path needs the approach's ``problem``."""
+
+    KIND, PREFIX, PATH = "checkpoint", "CP", "problems/{problem}/checkpoints/{id}.md"
+    approach: ident("A") = own("A")
+    tried: list[str] = own("A")
+    best_trial_ids: list[ident("T")] = own("A", [])
+    dead_ends: list[str] = own("A", [])
+    next_step: str = own("A")
+    scores: dict[str, Any] = own("L", {})
+    budget_used: dict[str, Any] = own("L", {})
+    current_best: Any = own("L", None)
+    open_questions_on_own_findings: list[str] = own("L", [])
+
+
+class Response(Strict):
+    """A peer's response to a key finding."""
+
+    response: Literal["use", "test", "stop", "no_effect", "disagree"]
+    reason: str
+    at: Time
+
+
+class FindingQuestion(Strict):
+    """A question about a finding."""
+
+    by: Agent
+    msg_id: str
+    answered: bool
+
+
+class Finding(Record):
+    """Finding (Plan L339-365, L543). Spec's ``evidence.trial_ids`` (A) is ``evidence_trial_ids``."""
+
+    KIND, PREFIX, PATH = "finding", "F", "findings/{id}.md"
+    problems: list[ident("P")] = own("A")
+    claim: str = own("A")
+    category: Literal[
+        "method_works", "method_fails", "shared_code_trap", "setting_matters",
+        "data_issue", "evaluator_issue", "other",
+    ] = own("A")  # fmt: skip
+    key: bool = own("A", False)
+    evidence_trial_ids: list[ident("T")] = own("A")
+    affects: Tags = own("A", Tags())
+    not_yet_done: str = own("A", "")
+    references: list[str] = own("A", [])
+    warranted: bool | None = own("P", None)
+    status: Literal["tentative", "replicated", "retracted"] = own("PL", "tentative")
+    route: Literal["none", "author", "automatic", "postdoc"] = own("L", "none")
+    evidence: dict[str, Any] = own(
+        "L", {}
+    )  # n_seeds, n_cases, working_scores, full_rounded
+    evaluator_version: str | None = own("L", None)
+    thread_id: str | None = own("L", None)
+    claim_released: bool = own("L", False)
+    skeptic_check: ident("AU") | None = own("L", None)
+    questions: list[FindingQuestion] = own("L", [])
+    responses: dict[Agent, Response] = own("L", {})
+
+
+class Report(Record):
+    """Report (Plan L516, L551, L966). Marks live in the decision log, not here."""
+
+    KIND, PREFIX, PATH = "report", "RP", "problems/{problem}/reports/{id}.md"
+    problem: ident("P") = own("A")
+    approach: ident("A") = own("A")
+    revises: ident("RP") | None = own("A", None)
+    stage: Literal["screen", "full", "ablation", "close"] = own("A")
+    proposed_verdict: Verdict = own("A")
+    claim: str = own("A")
+    trial_ids: list[ident("T")] = own("A", [])
+    candidates: list[str] = own("A", [])
+    tables: dict[str, Any] = own(
+        "A", {}
+    )  # cells are {{T-000123:<metric>}} placeholders
+    references: list[str] = own("A", [])
+    summary: str = own("A", max_length=2000)
+    tags: Tags = own("A", Tags())
+    pending_capabilities: list[str] = own("L", [])
+    review: ident("RV") | Literal["placeholder"] = own("L", "placeholder")
+    audit: ident("AU") | Literal["placeholder"] = own("L", "placeholder")
+    checks: Literal["placeholder", "passed", "failed"] = own("L", "placeholder")
+    acks: dict[Agent, Literal["affects_me", "no_effect"]] = own("L", {})
+    affects_others: list[str] = own("L", [])
+
+    @model_validator(mode="after")
+    def _summary_is_short(self) -> "Report":
+        if len(self.summary.splitlines()) > 5:
+            raise ValueError("summary is at most 5 lines")
+        return self
+
+
+class Rederived(Strict):
+    """One re-derived cell of a report."""
+
+    cell: str
+    reported: Any
+    recomputed: Any
+    match: bool
+
+
+class Audit(Record):
+    """Audit (Plan L1013, L307)."""
+
+    KIND, PREFIX, PATH = "audit", "AU", "audits/{id}.md"
+    rederived: list[Rederived] = own("A", [])
+    method_vs_code: str = own("A")
+    references_checked: list[str] = own("A", [])
+    config_check: str = own("A")
+    break_attempts: list[str] = own("A", [])
+    rerun_trial: ident("T") | None = own("A", None)
+    gap_flag: bool = own("A")
+    verdict: Literal["pass", "concerns", "fail"] = own("A")
+    target: Annotated[str, StringConstraints(pattern=r"^(?:RP-\d{3,}|F-\d{4,})$")] = (
+        own("L")
+    )
+    skeptic: Agent = own("L")
+
+
+class ReviewFinding(Strict):
+    """One finding of a code review."""
+
+    severity: str
+    location: str
+    description: str
+    test: str
+
+
+class Review(Record):
+    """Review record (Plan L944-949)."""
+
+    KIND, PREFIX, PATH = "review", "RV", "reviews/{id}.md"
+    verdict: Literal["pass", "fail"] = own("A")
+    findings: list[ReviewFinding] = own("A", [])
+    tests_added: list[str] = own("A", [])
+    tests_run: dict[Literal["passed", "failed"], int] = own("A", {})
+    commit_range: str = own("L")
+    purpose: str = own("L")
+    requested_by: Agent = own("L")
+    reviewer: Agent = own("L")
+    recheck_of: ident("RV") | None = own("L", None)
+
+
+class Investigation(Record):
+    """Investigation report (Plan L993-999), written lab-side and shown unedited."""
+
+    KIND, PREFIX, PATH = "investigation", "IV", "investigations/{id}.md"
+    answers: dict[str, str] = own("A")  # keyed by the seven questions of Plan L993-999
+    what_if_runs: list[str] = own("A", [])
+    verdict: Literal["adopt", "adopt_narrower", "reject"] = own("A")
+    not_checked: str = own("A", "")
+    proposal: str = own("L")
+    requested_by: Literal["postdoc"] = own("L", "postdoc")
+
+
+class Refinement(Strict):
+    """A refinement underway."""
+
+    approach: ident("A")
+    reason: str
+
+
+class WaitingChange(Strict):
+    """A direction change waiting for the professor."""
+
+    item: str
+    recommendation: str
+
+
+class Period(Strict):
+    """A time span."""
+
+    start: Time
+    end: Time
+
+
+class Memo(Record):
+    """Memo (Plan L273).
+
+    Each refinement's ``spent`` and each waiting change's ``approval`` (L in the spec) are
+    the dicts ``refinements_spent`` and ``waiting_approvals``.
+    """
+
+    KIND, PREFIX, PATH = "memo", "MEMO", "memos/{id}.md"
+    refinements_underway: list[Refinement] = own("A", [])
+    direction_changes_waiting: list[WaitingChange] = own("A", [])
+    period: Period = own("L")
+    results_table: list[Any] = own("L", [])
+    refinements_spent: dict[str, int] = own("L", {})
+    waiting_approvals: dict[str, ident("AR")] = own("L", {})
+
+
+class Figure(Strict):
+    """A meeting figure request."""
+
+    trials: list[ident("T")]
+    measure: str
+
+
+class Meeting(Record):
+    """Meeting record (Plan L522-529). Path: ``meetings/<date>_<id>[_<slug>].md``."""
+
+    KIND, PREFIX, PATH = "meeting", "M", "meetings/{date}_{id}{_slug}.md"
+    type: Literal[
+        "planning", "result_review", "alert", "refinement", "fault", "key_finding", "general"
+    ] = own("A")  # fmt: skip
+    problem: ident("P") | None = own("A", None)
+    invitees: list[Agent] = own("A", [])
+    figures: list[Figure] = own("A", [])
+    convener: Agent = own("L")
+    professor: Literal["none", "requested", "attending"] = own("L", "none")
+    thread_id: str | None = own("L", None)
+    position_deadline: Time | None = own("L", None)
+    round: int = own("L", 0, ge=0)
+    status: Literal["packet", "positions", "critique", "synthesis", "closed"] = own(
+        "L", "packet"
+    )
+    outcome: str | None = own("L", None)
+    board: list[dict[str, Any]] = own("L", [])
+
+
+class Request(Record):
+    """Postdoc request (Plan L410-420)."""
+
+    KIND, PREFIX, PATH = "request", "R", "requests/{id}.md"
+    reason: Literal[
+        "approach_note", "report_verdict", "blocked", "problem_change", "more_budget",
+        "early_kill", "early_success", "overlap", "alert", "fault",
+    ] = own("A")  # fmt: skip
+    problem: ident("P") = own("A")
+    fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
+    links: list[ident("R")] = own("A", [])
+    mark: Literal["warranted", "unwarranted"] | None = own("P", None)
+    student: Agent = own("L")
+    judged: bool = own("L")
+    status: Literal["open", "held", "answered", "closed"] = own("L", "open")
+    round_cap: int = own("L", ge=0)
+    extensions: list[Amendment] = own("L", [])
+    unresolved: bool = own("L", False)
+    thread_id: str | None = own("L", None)
+
+
+class Digest(Record):
+    """Daily digest (Plan L1093-1095). Id and path carry the date."""
+
+    KIND, PREFIX, PATH = "digest", "D", "digests/{id}.md"
+    ID_RE = r"D-\d{4}-\d\d-\d\d"
+    period: Period = own("L")
+    facts: dict[str, Any] = own("L")
+    memo: ident("MEMO") | None = own("L", None)
+
+
+class Handoff(Record):
+    """Handoff note (Plan L769)."""
+
+    KIND, PREFIX, PATH = "handoff", "HO", "problems/{problem}/handoffs/{id}.md"
+    next_ideas: list[str] = own("A", [])
+    traps_in_code: list[str] = own("A", [])
+    open_items: list[str] = own("A", [])
+    student: Agent = own("L")
+    problem: ident("P") = own("L")
+
+
+class Scope(Strict):
+    """What an alert holds: project file globs and data paths."""
+
+    paths: list[str] = []
+    data: list[str] = []
+
+
+class Alert(Record):
+    """Alert (Plan L1274, L1079). Who raised it is the ``originator``; clearing is a decision."""
+
+    KIND, PREFIX, PATH = "alert", "AL", "alerts/{id}.md"
+    scope: Scope = own("A")
+    reason: str = own("A")
+    main_commit: Commit = own("L")
+
+
+class Question(Record):
+    """Question to the professor (review R3-2)."""
+
+    KIND, PREFIX, PATH = "question", "Q", "questions/{id}.md"
+    text: str = own("A")
+    links: list[str] = own("A", [])
+    thread_id: str | None = own("L", None)
+    status: Literal["open", "answered", "closed"] = own("L", "open")
+
+
+class Direction(Record):
+    """Direction (Phase 3)."""
+
+    KIND, PREFIX, PATH = "direction", "DIR", "directions/{id}.md"
+    title: str = own("A")
+    goal: str = own("A")
+    lab_api_idea_id: str | None = own("L", None)
+
+
+KINDS: dict[str, type[Record]] = {c.KIND: c for c in Record.__subclasses__()}
+
+
+def tool_input(
+    cls: type[Record], owner: str = "A", names: tuple[str, ...] | None = None
+) -> type[Strict]:
+    """Derive the input model of a tool from the field labels of ``cls`` (spec Sec. 3.3).
+
+    The creating tool takes the ``A`` fields; a postdoc tool takes named ``P`` fields. The
+    model refuses every other field, so no tool accepts an ``L`` or ``H`` field.
+
+    Parameters
+    ----------
+    cls : type of Record
+        The stored model.
+    owner : str
+        The label whose fields the tool may set: ``A`` or ``P``.
+    names : tuple of str, optional
+        Only these fields (a postdoc tool sets named fields, not every ``P`` field).
+
+    Returns
+    -------
+    type
+        A pydantic model with ``extra="forbid"``.
+
+    Raises
+    ------
+    ValueError
+        If a name is not a field of ``cls`` carrying the label ``owner``.
+    """
+    fields = {
+        n: (f.annotation, f)
+        for n, f in cls.model_fields.items()
+        if owner in f.json_schema_extra["owner"]
+    }
+    if names is not None and not set(names) <= fields.keys():
+        raise ValueError(
+            f"{set(names) - fields.keys()} are not {owner} fields of {cls.KIND}"
+        )
+    chosen = {n: fields[n] for n in (names or fields)}
+    return create_model(
+        f"{cls.__name__}{owner}Input", __config__=ConfigDict(extra="forbid"), **chosen
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# Canonical encoding and hashes (spec Sec. 3.4)
+# ---------------------------------------------------------------------------------------
+
+
+def _check_json_types(obj: object, where: str) -> None:
+    """Refuse floats and anything JSON would change on the way (tuples, non-string keys)."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if not isinstance(key, str):
+                raise TypeError(f"{where}: key {key!r} is not a string")
+            _check_json_types(value, f"{where}.{key}")
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            _check_json_types(value, f"{where}[{index}]")
+    elif isinstance(obj, float):
+        raise TypeError(
+            f"{where}: floats are not hashed; use integers (milli-node-hours, seconds)"
+        )
+    elif obj is not None and not isinstance(obj, str | int):  # bool is an int
+        raise TypeError(f"{where}: {type(obj).__name__} is not JSON")
+
+
+def canonical_sha256(obj: object) -> str:
+    """Hash ``obj`` with the one encoding of the interface spec (Sec. 3.4, "Canonical encoding").
+
+    ``sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)``
+    ``.encode("utf-8"))``. Used for every hash: an approval request's ``sha256`` and a
+    record's ``record_sha256``.
+
+    Parameters
+    ----------
+    obj : dict, list, str, int, bool or None
+        Nested JSON values with string keys.
+
+    Returns
+    -------
+    str
+        64 lower-case hex digits.
+
+    Raises
+    ------
+    TypeError
+        For a float, a tuple, a non-string key or any other non-JSON value.
+    """
+    _check_json_types(obj, "$")
+    encoded = json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def record_sha256(record: Record, body: str) -> str:
+    """Hash a record's author fields and body (spec Sec. 3.2, "Approval marks").
+
+    Fields the lab or the postdoc fill later (labels ``L``, ``P``, ``PL``) are not in the
+    hash, so they never change it. ``tables`` hold placeholders, so filled numbers are not
+    in it either.
+
+    Parameters
+    ----------
+    record : Record
+        The record.
+    body : str
+        Its body as stored.
+
+    Returns
+    -------
+    str
+        64 hex digits.
+    """
+    author = {
+        n
+        for n, f in type(record).model_fields.items()
+        if "A" in f.json_schema_extra["owner"]
+    }
+    return canonical_sha256(
+        {"author": record.model_dump(mode="json", include=author), "body": body}
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# Markdown files and notebook commits (spec Sec. 3.3, Sec. 9 "Write rules")
+# ---------------------------------------------------------------------------------------
+
+_SAFE_PATH = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md")
+_COMMIT_LOCK = threading.Lock()  # one commit at a time: git's index admits one writer
+# A lab identity for commits; no global git configuration is read (lab_git).
+_IDENTITY = ("-c", "user.name=autoresearch lab", "-c", "user.email=lab@localhost")
+
+
+def record_path(record: Record, **path_fields: str) -> str:
+    """Return a record's notebook path, relative to the notebook (spec Sec. 3.2).
+
+    Parameters
+    ----------
+    record : Record
+        The record; its ``id``, ``problem`` (if it has one) and ``created_at`` date fill
+        the path template.
+    **path_fields : str
+        ``problem`` for a checkpoint, whose path needs the approach's problem; ``slug`` for
+        a meeting (already passed through ``autoresearch.show.slug``).
+
+    Raises
+    ------
+    ValueError
+        If a template field is missing, a slug or problem is malformed, or the path would
+        not be plain ``name/name.md`` characters (no ``..``, no absolute path).
+    """
+    values = {"date": record.created_at[:10], **path_fields}
+    for name, value in record.model_dump().items():
+        if isinstance(value, str) and values.setdefault(name, value) != value:
+            raise ValueError(
+                f"path field {name}={values[name]!r} contradicts the record's {value!r}"
+            )
+    slug = values.get("slug", "")
+    if not re.fullmatch(r"[a-z0-9-]{0,60}", slug) or not re.fullmatch(
+        r"(?:P-\d{3,})?", values.get("problem", "")
+    ):
+        raise ValueError(
+            f"malformed slug {slug!r} or problem {values.get('problem')!r}"
+        )
+    try:
+        path = record.PATH.format_map({**values, "_slug": f"_{slug}" if slug else ""})
+    except KeyError as error:
+        raise ValueError(f"{record.KIND} needs the path field {error}") from error
+    if "//" in path or not _SAFE_PATH.fullmatch(path) or ".." in path:
+        raise ValueError(f"unsafe notebook path {path!r}")
+    return path
+
+
+def next_id(root: Path, cls: type[Record]) -> str:
+    """Allocate the next id of a kind: 1 + the largest existing one (spec Sec. 0).
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The notebook.
+    cls : type of Record
+        A kind whose ids are counters (not the digest).
+
+    Returns
+    -------
+    str
+        For example ``A-004``, zero-padded to the kind's width.
+    """
+    if cls.ID_RE is not None:
+        raise ValueError(f"{cls.KIND} ids are not counters")
+    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
+    pattern = pattern.replace("{id}", f"{cls.PREFIX}-*")
+    found = [
+        int(n)
+        for path in root.glob(pattern)
+        for n in re.findall(
+            rf"(?<![A-Za-z]){cls.PREFIX}-(\d+)", path.relative_to(root).as_posix()
+        )
+    ]
+    return f"{cls.PREFIX}-{max(found, default=0) + 1:0{WIDTH[cls.PREFIX]}d}"
+
+
+def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
+    """Commit exactly these files of the notebook (spec Sec. 9, "Notebook commits").
+
+    ``git -c core.hooksPath=/dev/null add`` then ``commit --only``: other files that are
+    written but not yet committed stay out of this commit. A commit with nothing changed is
+    skipped. ``lab_git`` also sets ``core.hooksPath=/dev/null`` and ignores the login node's
+    git configuration.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The notebook, a git repository.
+    paths : list of pathlib.Path
+        Files inside ``root``.
+    message : str
+        Commit message (lab-written, never agent text).
+
+    Raises
+    ------
+    RuntimeError
+        If git fails, for example on a stale ``.git/index.lock`` (:func:`recover_notebook`
+        removes one at a cold start).
+    """
+    rels = [str(p.relative_to(root)) for p in paths]
+    with _COMMIT_LOCK:
+        lab_git(root, "add", "--", *rels)
+        if lab_git(root, "status", "--porcelain", "--", *rels):
+            lab_git(
+                root, *_IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
+            )
+
+
+def write_record(
+    root: Path, record: Record, body: str = "", **path_fields: str
+) -> Path:
+    """Write a markdown record durably and commit it (spec Sec. 3.3 and Sec. 9).
+
+    The file is ``---``, ``yaml.safe_dump`` of the frontmatter, ``---``, and the body. The
+    dump escapes every non-ASCII character (a bidirectional override is written as
+    ``\u202e``, never raw), and a multi-line value stays inside its YAML scalar, so no field
+    can end the frontmatter. The file is written with ``write_durable`` before the commit;
+    a crash between them leaves a record that :func:`recover_notebook` commits.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The notebook, a git repository.
+    record : Record
+        A validated record.
+    body : str
+        Markdown body whose agent text was built with ``autoresearch.show.show``
+        (medium ``notebook``).
+    **path_fields : str
+        See :func:`record_path`.
+
+    Returns
+    -------
+    pathlib.Path
+        The file's absolute path.
+    """
+    path = root / record_path(record, **path_fields)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    frontmatter = yaml.safe_dump(record.model_dump(mode="json"), sort_keys=False)
+    write_durable(path, f"---\n{frontmatter}---\n{body}")
+    notebook_commit(root, [path], f"{record.kind} {record.id}")
+    return path
+
+
+def read_record(root: Path, relative: str) -> tuple[Record, str]:
+    """Read and validate a markdown record (spec Sec. 3.3).
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The notebook.
+    relative : str
+        The record's path relative to ``root``.
+
+    Returns
+    -------
+    tuple of (Record, str)
+        The validated record and its body. No code reads state from the body.
+
+    Raises
+    ------
+    ValueError
+        If the file has no frontmatter, names an unknown ``kind``, has an unknown or
+        invalid field, or its ``id`` is not in its path.
+    """
+    text = (root / relative).read_text(encoding="utf-8")
+    head, found, body = text.removeprefix("---\n").partition("\n---\n")
+    if not text.startswith("---\n") or not found:
+        raise ValueError(f"{relative}: no frontmatter between --- lines")
+    fields = yaml.safe_load(head)
+    if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
+        raise ValueError(f"{relative}: unknown record kind")
+    record = KINDS[fields["kind"]].model_validate(fields)
+    if record.id not in relative:
+        raise ValueError(f"{relative}: its id is {record.id}")
+    return record, body
+
+
+def _git_running(root: Path) -> bool:
+    """Whether a process of this user runs ``git`` with ``root`` as its folder or argument."""
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            argv = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            if Path(argv[0]).name == "git" and (
+                str(root) in argv or (proc / "cwd").resolve().is_relative_to(root)
+            ):
+                return True
+        except OSError:  # gone, or another user's process
+            continue
+    return False
+
+
+def recover_notebook(root: Path) -> list[str]:
+    """Repair the notebook at a cold start (spec Sec. 9, write rules and cold-start step 4).
+
+    1. Make the repository if there is none.
+    2. Remove a ``.git/index.lock`` if no ``git`` process runs in the notebook.
+    3. Remove temporary files a crash left (``<name>.tmp.<pid>``).
+    4. Cut a torn last line off ``decisions.jsonl`` (opening it does that).
+    5. Commit every record written but not committed, as "cold-start recovery". This departs
+       from Plan L800 ("a half-made commit is discarded"): a record on disk may already have
+       been acknowledged.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The notebook.
+
+    Returns
+    -------
+    list of str
+        The files committed by step 5.
+
+    Raises
+    ------
+    RuntimeError
+        If the lock is held by a running git process.
+    """
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not (root / ".git").exists():
+        lab_git(root, "init", "-q", "-b", "main")
+    lock = root / ".git" / "index.lock"
+    if lock.exists():
+        if _git_running(root):
+            raise RuntimeError(f"{lock} is held by a running git process")
+        lock.unlink()
+    for leftover in root.glob("**/*.tmp.[0-9]*"):
+        if ".git" not in leftover.parts:
+            leftover.unlink()
+    JsonlLog(root / "decisions.jsonl").close()
+    pending = [
+        line[3:]
+        for line in lab_git(root, "status", "--porcelain", "-uall").splitlines()
+    ]
+    if pending:
+        lab_git(root, "add", "-A")
+        lab_git(root, *_IDENTITY, "commit", "-q", "-m", "cold-start recovery")
+    return pending
+
+
+# ---------------------------------------------------------------------------------------
+# The decision log (spec Sec. 3.4, "Decision-log entry")
+# ---------------------------------------------------------------------------------------
+
+_MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
+    "accepted_by_postdoc": ({"postdoc"}, "verdict"),
+    "returned_by_postdoc": ({"postdoc"}, "reason"),
+    "approved_by_professor": ({"professor", "stand_in"}, None),
+    "rejected_by_professor": ({"professor", "stand_in"}, "reason"),
+    "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
+}
+_HUMAN = {"professor", "stand_in"}
+_BY = {  # decision kinds whose writer the spec names; others are not restricted here
+    "digest_read": _HUMAN,
+    "originator_disowned": _HUMAN,
+    "alert_cleared": _HUMAN | {"postdoc"},
+    "acceptance": {"lab_manager"},
+    "takeover": {"owner"},
+    "config_reload": {"owner", "stand_in"},
+}
+
+
+class Decision(Strict):
+    """One line of ``notebook/decisions.jsonl``, with the rules of spec Sec. 3.4 and 3.2.
+
+    ``value`` is the approval outcome or the mark name, and for ``acceptance`` exactly
+    ``{verdict, rounded_full_score}``. ``verdict`` is the extra field of an
+    ``accepted_by_postdoc`` mark; ``reason`` carries a ``sent_back_by_professor`` mark's
+    changes.
+    """
+
+    seq: int | None = None
+    at: Time = Field(default_factory=utc_now)
+    kind: Literal[
+        "approval", "mark", "direction_decision", "method_disagreement",
+        "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
+        "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
+        "config_reload", "capability_rejected", "takeover",
+    ]  # fmt: skip
+    by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
+    target: Annotated[
+        str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+    ]
+    value: str | dict[str, Any] | None = None
+    reason: str | None = None
+    verdict: Verdict | None = None
+    request_sha256: Sha256 | None = None
+    record_sha256: Sha256 | None = None
+
+    @model_validator(mode="after")
+    def _rules(self) -> "Decision":
+        problems = []
+        if self.kind == "approval":
+            if self.value not in ("approve", "reject", "send_back", "stale"):
+                problems.append("approval value is approve, reject, send_back or stale")
+            if (self.by == "lab_manager") != (self.value == "stale") or (
+                self.by not in _HUMAN | {"lab_manager"}
+            ):
+                problems.append(
+                    "only lab_manager writes stale; humans write the others"
+                )
+            if self.value in ("reject", "send_back") and not self.reason:
+                problems.append("reject and send_back need a reason")
+        elif self.kind == "mark":
+            by, required = _MARKS.get(
+                self.value if isinstance(self.value, str) else "", (set(), None)
+            )
+            if self.by not in by:
+                problems.append(f"{self.value!r} is not a mark {self.by} may set")
+            if required and not getattr(self, required):
+                problems.append(f"{self.value} needs {required}")
+        elif self.kind == "acceptance":
+            ok = isinstance(self.value, dict) and set(self.value) == {
+                "verdict",
+                "rounded_full_score",
+            }
+            if not ok or self.value["verdict"] not in (
+                "accepted",
+                "rejected",
+                "not_judged",
+            ):
+                problems.append(
+                    "acceptance value is {verdict, rounded_full_score} only"
+                )
+        elif self.kind == "alert_cleared" and not self.reason:
+            problems.append("alert_cleared needs a reason")
+        if self.kind in _BY and self.by not in _BY[self.kind]:
+            problems.append(f"{self.kind} is not written by {self.by}")
+        for name, kind in (("request_sha256", "approval"), ("record_sha256", "mark")):
+            if (getattr(self, name) is not None) != (self.kind == kind):
+                problems.append(f"{name} belongs on {kind} entries, and they need it")
+        if self.verdict and self.value != "accepted_by_postdoc":
+            problems.append("verdict belongs on accepted_by_postdoc marks")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
+def append_decision(log: JsonlLog, **entry: object) -> int:
+    """Validate a decision, append it durably, and commit ``decisions.jsonl``.
+
+    Parameters
+    ----------
+    log : JsonlLog
+        ``<notebook>/decisions.jsonl``; the notebook is its folder.
+    **entry : Any
+        The fields of :class:`Decision` except ``seq``.
+
+    Returns
+    -------
+    int
+        The entry's ``seq``.
+    """
+    decision = Decision(**entry)
+    seq = log.append(decision.model_dump(exclude_none=True, exclude={"seq"}))
+    notebook_commit(log.path.parent, [log.path], f"decision {seq} {decision.kind}")
+    return seq
+
+
+def read_decisions(path: Path) -> list[Decision]:
+    """Read and validate every complete line of a decision log (see ``read_jsonl``)."""
+    return [Decision.model_validate(entry) for entry in read_jsonl(path)]
+
+
+def current_mark(decisions: list[Decision], target: str) -> Decision | None:
+    """Return the latest ``mark`` entry of ``target`` (spec Sec. 3.2), or None."""
+    marks = [d for d in decisions if d.kind == "mark" and d.target == target]
+    return marks[-1] if marks else None
+
+
+# ---------------------------------------------------------------------------------------
+# JSON state records (spec Sec. 3.4): the run record and the approval request
+# ---------------------------------------------------------------------------------------
+
+
+class Evaluator(Strict):
+    """The evaluator versions of a run."""
+
+    working_commit: Commit
+    private_commit: Commit | None
+    case_set: str
+
+
+class ConfigCommits(Strict):
+    """The commits of the two configuration repositories a run was made under."""
+
+    lab_yaml: Commit
+    site_file: Commit
+
+
+class RunRecord(Strict):
+    """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
+
+    ``full_eval`` and ``locked_test`` runs take ``H-`` ids, ``planted`` runs ``L-`` ids and
+    every other kind ``T-`` ids. Lab-launched kinds have no student, and may have no problem
+    or approach (departure: the spec's example is an agent trial).
+    """
+
+    trial: Annotated[str, StringConstraints(pattern=r"^[THL]-\d{6,}$")]
+    kind: Literal[
+        "agent", "full_eval", "locked_test", "noise", "baseline", "planted", "review_test",
+        "skeptic_rerun", "boundary_test",
+    ]  # fmt: skip
+    batch: ident("B")
+    lab: str
+    site: str
+    problem: ident("P") | None
+    approach: ident("A") | None
+    student: Agent | None
+    template: str
+    overrides: list[str]
+    seed: int
+    steps: int = Field(ge=1)
+    commit: Commit
+    branch: str
+    pending_capabilities: list[str]
+    evaluator: Evaluator
+    config_commits: ConfigCommits
+    data_sha256: dict[str, Sha256]
+    reserved_node_hours: float = Field(ge=0, allow_inf_nan=False)
+    review_required: bool
+    submitted_at: Time
+    retry_of: ident("T") | None
+
+    @model_validator(mode="after")
+    def _id_letter_follows_kind(self) -> "RunRecord":
+        letter = {"full_eval": "H", "locked_test": "H", "planted": "L"}.get(
+            self.kind, "T"
+        )
+        if not self.trial.startswith(letter + "-"):
+            raise ValueError(f"a {self.kind} run has a {letter}- id, not {self.trial}")
+        return self
+
+
+# Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of
+# target. A gate-9 batch is built by `batch_change`, the one place that sorts it.
+_TRIAL_KEYS = {
+    "template",
+    "overrides",
+    "seed",
+    "steps",
+    "commit",
+    "nodes",
+    "gpus",
+    "walltime_s",
+}
+_CHANGE_KEYS = {
+    ("large_compute", "approach"): {"trials", "reserved_milli"},
+    ("large_compute", "agent"): {"problem", "node_hours_milli", "trials"},
+    ("beyond_ceiling", "problem"): {"node_hours_milli", "trials", "days"},
+    ("evaluation_change", "any"): {"proposal"},
+    ("criteria_change", "any"): {"proposal"},
+    ("ranking_change", "any"): {"proposal"},
+}
+
+
+class Subject(Strict):
+    """What an approval request asks for: ``{type, target, base, change}`` (spec Sec. 3.4).
+
+    ``base`` pins the state the request was made against (a record's ``record_sha256``);
+    ``change`` is what would be done. Neither holds a running total or a float.
+    """
+
+    type: Literal[
+        "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
+        "criteria_change", "ranking_change",
+    ]  # fmt: skip
+    target: Annotated[str, StringConstraints(pattern=rf"^(?:[A-Z]+-\d+|{AGENT_RE})$")]
+    base: Sha256
+    change: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _change_has_the_keys_of_its_type(self) -> "Subject":
+        kind = next(
+            (k for k, r in (("approach", r"A-\d+"), ("problem", r"P-\d+"), ("agent", AGENT_RE))
+             if re.fullmatch(r, self.target)),
+            "any",
+        )  # fmt: skip
+        wanted = _CHANGE_KEYS.get((self.type, kind)) or _CHANGE_KEYS.get(
+            (self.type, "any")
+        )
+        if self.type == "direction_change":
+            wanted = set(self.change)  # the proposed fields: any, but not none
+            if not wanted:
+                raise ValueError("a direction_change proposes at least one field")
+        if wanted is None or set(self.change) != wanted:
+            raise ValueError(
+                f"{self.type} on a {kind} target needs change keys {wanted}"
+            )
+        canonical_sha256(self.change)  # no floats, no non-JSON values
+        return self
+
+
+def batch_change(trials: list[dict[str, Any]], reserved_milli: int) -> dict[str, Any]:
+    """Build the ``change`` of a gate-9 ``large_compute`` request (spec Sec. 3.4 table).
+
+    The batch's stable inputs, with the trials sorted by their canonical encoding, so a
+    cancelled and resubmitted batch with the same inputs gives the same hash whatever its
+    trial ids.
+
+    Parameters
+    ----------
+    trials : list of dict
+        Per trial ``{template, overrides, seed, steps, commit, nodes, gpus, walltime_s}``.
+    reserved_milli : int
+        The batch's reserved size in milli-node-hours.
+
+    Raises
+    ------
+    ValueError
+        If a trial lacks or adds a key.
+    """
+    for trial in trials:
+        if set(trial) != _TRIAL_KEYS:
+            raise ValueError(f"a trial needs exactly the keys {sorted(_TRIAL_KEYS)}")
+    ordered = sorted(trials, key=lambda t: json.dumps(t, sort_keys=True))
+    return {"trials": ordered, "reserved_milli": reserved_milli}
+
+
+class ApprovalRequest(Strict):
+    """``state/approvals/AR-<n>.json``, written once by ``serve`` (spec Sec. 3.4).
+
+    The spec lists ``type`` and ``target`` beside ``subject``, which holds both; they are not
+    stored twice (read ``subject.type`` and ``subject.target``). ``note`` is agent text,
+    never hashed, and shown only through ``autoresearch.show``.
+    """
+
+    id: ident("AR")
+    requested_by: Agent | Literal["lab_manager"]
+    created_at: Time
+    subject: Subject
+    sha256: Sha256
+    note: str
+
+    @classmethod
+    def issue(cls, **fields: object) -> "ApprovalRequest":
+        """Build a request, computing ``sha256`` from its ``subject`` (a ``Subject``)."""
+        return cls(
+            sha256=canonical_sha256(fields["subject"].model_dump(mode="json")), **fields
+        )
+
+    @model_validator(mode="after")
+    def _sha256_matches_subject(self) -> "ApprovalRequest":
+        if self.sha256 != canonical_sha256(self.subject.model_dump(mode="json")):
+            raise ValueError("sha256 is not the hash of the subject")
+        return self
+
+
+def write_state_json(path: Path, model: Strict) -> None:
+    """Write a JSON state record once, durably (spec Sec. 9, write rules).
+
+    Raises
+    ------
+    FileExistsError
+        If the file exists: these records are written once.
+    """
+    if path.exists():
+        raise FileExistsError(f"{path} is written once")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_durable(path, model.model_dump_json(indent=2) + "\n")
+
+
+def read_state_json[M: Strict](path: Path, model: type[M]) -> M:
+    """Read a JSON state record and validate it (unknown fields, truncation and NaN fail)."""
+    return model.model_validate_json(path.read_bytes())
