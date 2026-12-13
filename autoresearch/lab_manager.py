@@ -359,6 +359,7 @@ def start_server(
                 return server
         if server.poll() is not None or time.monotonic() > deadline:
             server.kill()
+            server.wait()  # reaped, so no zombie is left behind
             raise RuntimeError(
                 f"the_lab.api server {name} did not start; see {home / 'server.log'}"
             )
@@ -503,9 +504,11 @@ async def serve(
         for server in servers:
             server.terminate()
         for server in servers:
-            with contextlib.suppress(subprocess.TimeoutExpired):
+            try:
                 server.wait(10)
-            server.kill()
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
         release_lock(state, record)
 
 

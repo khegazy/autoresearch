@@ -49,13 +49,20 @@ jobs:
           uv pip install --index-url https://download.pytorch.org/whl/cpu torch
           uv pip install hydra-core
       - name: Run tests
-        # Each failing test is also written as an error annotation (`::error::`, GitHub Docs,
-        # "Workflow commands for GitHub Actions"), shown on the pull request page and by the
-        # public checks API without opening the log. GitHub keeps at most 10 per step.
+        # Each failing test is also written as an error annotation with the end of its
+        # traceback (`::error::`, GitHub Docs, "Workflow commands for GitHub Actions"), shown
+        # on the pull request page and by the public checks API without signing in. GitHub
+        # keeps at most 10 error annotations per step.
         run: |
-          set -o pipefail
-          uv run --no-sync pytest -m "not site" -rfE 2>&1 | tee pytest.log || {
-            grep -E "^(FAILED|ERROR) " pytest.log | head -10 | sed 's/%/%25/g; s/^/::error title=pytest::/'
+          uv run --no-sync pytest -m "not site" --junitxml=junit.xml || {
+            python3 - <<'EOF'
+          import xml.etree.ElementTree as ET
+          for case in ET.parse("junit.xml").iter("testcase"):
+              for bad in case.findall("failure") + case.findall("error"):
+                  text = (bad.get("message", "") + "\n" + (bad.text or ""))[-3000:]
+                  text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                  print(f"::error title={case.get('classname')}::{case.get('name')}: {text}")
+          EOF
             exit 1
           }
 

@@ -330,7 +330,8 @@ failure the trial can cause is `invalid`, never `scorer_error`* (unreadable or v
 outputs, non-finite scores, value types or overrides the evaluator cannot take); only
 faults of the lab or the evaluator are `failed`, because `failed` is not charged, is retried
 and pages the owner. `step_command` mounts hidden cases only into `H-` runs and the private
-evaluator only into `L-` runs, never through a link; `agent_view` shows only visible kinds.
+planted methods only into `L-` runs (corrected 13 Dec 2026: the evaluator is never
+mounted into a run), never through a link; `agent_view` shows only visible kinds.
 Measured: S15's score part gave `rel_l2 = 8.967360431618667` for the baseline, bit-identical
 to scoring the folder directly. Accepted conditions: the scorer loads the trial image's
 `site-packages`, which is safe only while images come from the lab's templates (a scorer
@@ -356,8 +357,11 @@ container). New or resumed is decided by the session transcript in the agent's h
 `resume` hook through `GET /lab/v1/hooks/session_start`; every lab hook has a 15 s timeout.
 Memory admission uses the smaller of `MemAvailable` and the user's cgroup headroom (measured
 on a login node: about 375 GiB against a 30 GiB limit). Every secret file the lab reads
-(Claude token, admin login, env files) must be a regular file of the owner with mode 600,
-not a link (`agent.check_private`); `serve` refuses to start otherwise. The `lab_manager`
+(Claude token, admin login) must be a regular file of the owner, not a link, with no group
+or other permission bits (`agent.check_private`). `serve` refuses to start if the admin
+login fails the check; the Claude token is checked at each agent start, and an agent whose
+token fails is not started while `serve` goes on (corrected after review R5-3; package 9c
+moves the token check before the lock, ruling of the lead agent). The `lab_manager`
 identity's the_lab.api id is kept in `state/lab_manager_api_id`, not in a resume record (it
 is not an agent). The adversarial review (`research/2026-12-13_review_wp9a.md`) fixed a lab
 that could not restart after `serve` was killed (its dead tmux pane blocked every later

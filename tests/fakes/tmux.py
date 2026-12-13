@@ -8,6 +8,8 @@ that runs the command, writes its output and exit status, and (without ``remain-
 removes the session. ``new-session`` of an existing name fails as the real one does.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -25,25 +27,43 @@ def alive(pid):
     return True
 
 
+@contextlib.contextmanager
+def locked(folder):
+    """Hold the fake server's one lock: ``new-session``, the panes and ``kill-session`` all
+    read, change and write the same files, and on a busy machine they interleave."""
+    with (folder / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def save(path, info):
+    """Write a session's state whole (rename), so a concurrent reader never sees half of it."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(info))
+    os.replace(temporary, path)
+
+
 def pane(folder, name, command):
     """The detached wrapper: run ``command``, record how it ended."""
     state = folder / f"{name}.json"
     out = (folder / f"{name}.out").open("ab")
     child = subprocess.Popen(command, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
-    info = json.loads(state.read_text())
-    info["child"] = child.pid
-    state.write_text(json.dumps(info))
+    with locked(folder):
+        info = json.loads(state.read_text())
+        info["child"] = child.pid
+        save(state, info)
     signal.signal(signal.SIGHUP, lambda *a: child.terminate())
     status = child.wait()
-    try:
-        info = json.loads(state.read_text())
-    except FileNotFoundError:  # kill-session removed the session
-        return
-    if info["remain"]:
-        info.update(dead=True, status=status)
-        state.write_text(json.dumps(info))
-    else:
-        state.unlink(missing_ok=True)
+    with locked(folder):
+        try:
+            info = json.loads(state.read_text())
+        except FileNotFoundError:  # kill-session removed the session
+            return
+        if info["remain"]:
+            info.update(dead=True, status=status)
+            save(state, info)
+        else:
+            state.unlink(missing_ok=True)
 
 
 def main(argv):
@@ -72,20 +92,16 @@ def main(argv):
         rest = args[args.index("--") + 1 :]
         end = rest.index(";") if ";" in rest else len(rest)
         remain = "remain-on-exit" in rest[end:]
-        if load(name) is not None:
-            print(f"duplicate session: {name}", file=sys.stderr)
-            return 1
-        (folder / f"{name}.json").write_text(
-            json.dumps({"dead": False, "status": None, "remain": remain, "child": None})
-        )
-        wrapper = subprocess.Popen(
-            [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
-            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )  # fmt: skip
-        info = load(name)
-        info["pid"] = wrapper.pid
-        (folder / f"{name}.json").write_text(json.dumps(info))
+        with locked(folder):  # the pane cannot touch the state until it holds the pid
+            if load(name) is not None:
+                print(f"duplicate session: {name}", file=sys.stderr)
+                return 1
+            wrapper = subprocess.Popen(
+                [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
+                start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+            save(folder / f"{name}.json", {"dead": False, "status": None, "remain": remain, "child": None, "pid": wrapper.pid})  # fmt: skip
         return 0
     if command in {"list-panes", "capture-pane", "kill-session", "list-clients"}:
         name = session_of(args[args.index("-t") + 1])
@@ -113,8 +129,9 @@ def main(argv):
             except ProcessLookupError:
                 pass
             time.sleep(0.2)
-            for suffix in ("json", "out", "clients"):
-                (folder / f"{name}.{suffix}").unlink(missing_ok=True)
+            with locked(folder):
+                for suffix in ("json", "out", "clients"):
+                    (folder / f"{name}.{suffix}").unlink(missing_ok=True)
         return 0
     print(f"fake tmux: unsupported command {command}", file=sys.stderr)
     return 1

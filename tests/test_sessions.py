@@ -1150,14 +1150,16 @@ def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
     sessions = lab.sessions()
     old = sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
-    monkeypatch.setattr(
-        Sessions,
-        "create",
-        lambda self, agent_id: (_ for _ in ()).throw(KeyboardInterrupt),
-    )
-    with pytest.raises(KeyboardInterrupt):
-        sessions.replace(STUDENT)
-    monkeypatch.undo()
+    # A scoped patch: ``monkeypatch.undo()`` would also undo the fixture's PATH, after which
+    # ``podman-hpc`` is the real one on Perlmutter and missing in CI.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Sessions,
+            "create",
+            lambda self, agent_id: (_ for _ in ()).throw(KeyboardInterrupt),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            sessions.replace(STUDENT)
     assert sessions.read_record(STUDENT).state == "replaced" and not lab.containers()
     assert not (lab.state / "agents" / "student1-g2").exists()
     again = lab.sessions()

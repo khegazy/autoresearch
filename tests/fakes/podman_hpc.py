@@ -36,6 +36,14 @@ def alive(pid):
     return True
 
 
+def save(name, info):
+    """Write a container record whole (rename), so a concurrent reader never sees half of it."""
+    path = ROOT / "containers" / f"{name}.json"
+    temporary = path.with_name(f".{name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(info))
+    os.replace(temporary, path)
+
+
 def record(name):
     try:
         info = json.loads((ROOT / "containers" / f"{name}.json").read_text())
@@ -60,7 +68,7 @@ def run(args):
                 left = int(path.read_text())
                 path.write_text(str(left - 1)) if left > 1 else path.unlink()
             created = {"pid": os.getpid(), "status": "created"}
-            (ROOT / "containers" / f"{name}.json").write_text(json.dumps(created))
+            save(name, created)
             time.sleep(CREATED_S)
             (ROOT / "containers" / f"{name}.json").unlink(missing_ok=True)
             print(text or path.read_text(), file=sys.stderr)
@@ -92,7 +100,7 @@ def run(args):
         "command": command,
         "env_file_mode": oct(os.stat(env_file).st_mode & 0o777),
     }
-    (ROOT / "containers" / f"{name}.json").write_text(json.dumps(info))
+    save(name, info)
     child = subprocess.Popen(command, env=env, cwd=volumes["/work"])
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *a: child.terminate())
