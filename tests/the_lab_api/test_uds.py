@@ -43,11 +43,14 @@ USER, PASSWORD = "admin", "spike-password"
 
 def inet_sockets(pid: int) -> list[tuple[str, str]]:
     """(table, local address) of every TCP or UDP socket that process ``pid`` holds open."""
-    own = {
-        os.readlink(f"/proc/{pid}/fd/{fd}")[len("socket:[") : -1]
-        for fd in os.listdir(f"/proc/{pid}/fd")
-        if os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:[")
-    }
+    own = set()
+    for fd in os.listdir(f"/proc/{pid}/fd"):
+        try:  # the server may close a descriptor between listdir and readlink
+            target = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except FileNotFoundError:
+            continue
+        if target.startswith("socket:["):
+            own.add(target[len("socket:[") : -1])
     found = []
     for table in ("tcp", "tcp6", "udp", "udp6"):
         for row in Path(f"/proc/{pid}/net/{table}").read_text().splitlines()[1:]:
