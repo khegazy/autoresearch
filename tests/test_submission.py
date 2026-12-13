@@ -1,0 +1,1450 @@
+"""Tests of ``autoresearch.submission``: the gates of spec Sec. 5.3 in order, budgets, caps, approvals, cancellation and the state machine.
+
+The_lab.api is an in-memory fake here (``helpers.FakeLabApi``); ``test_submission_real_server.py``
+runs the same path against the pinned server.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from autoresearch.lab_tools import Refusal
+from autoresearch.records import (
+    append_decision,
+    read_decisions,
+    read_state_json,
+)
+from autoresearch.submission import (
+    CANCELLABLE,
+    TERMINAL,
+    TRANSITIONS,
+    CancelTrial,
+    SubmitTrial,
+    Template,
+    milli,
+    reserved_milli,
+    walltime_s,
+)
+
+from helpers import SUBMISSION_LAB, make_agent, make_submission
+
+TEMPLATE = Template.model_validate(SUBMISSION_LAB["templates"]["poisson"])
+
+
+def submit(
+    lab, seeds=(0,), overrides=(), approach="A-001", template="poisson", agent=None
+):
+    """Call ``submit_trial`` as the lab's student; return the result."""
+    return lab.sub.submit_trial(
+        agent or lab.agent,
+        SubmitTrial(
+            template=template,
+            overrides=list(overrides),
+            seeds=list(seeds),
+            approach=approach,
+        ),
+    )
+
+
+def refusal(lab, **kwargs) -> Refusal:
+    """The refusal a ``submit`` raises (fails the test if it does not)."""
+    with pytest.raises(Refusal) as caught:
+        submit(lab, **kwargs)
+    return caught.value
+
+
+def states(lab) -> dict[str, str]:
+    return {t: lab.sub.state(t) for t in sorted(lab.sub.runs)}
+
+
+def events(lab, name="trial.state") -> list[dict]:
+    return [
+        json.loads(line)
+        for line in lab.events.path.read_text().splitlines()
+        if json.loads(line)["event"] == name
+    ]
+
+
+def cap_config(**changes):
+    """``lab_changes`` that replace one limit of the test lab."""
+    lab = {k: dict(v) if isinstance(v, dict) else v for k, v in SUBMISSION_LAB.items()}
+    for path, value in changes.items():
+        top, _, key = path.partition("__")
+        lab[top] = {**lab[top], key: value}
+    return lab
+
+
+# --- arithmetic ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("hours", "expected"),
+    [
+        (0.5, 500),
+        (2, 2000),
+        ("0.001", 1),
+        (0, 0),
+        (8.25, 8250),
+        (0.1 + 0.2, None),
+        (0.0004, None),
+        (-1, None),
+    ],
+)
+def test_node_hours_become_exact_milli_node_hours_or_are_refused(hours, expected):
+    if expected is None:
+        with pytest.raises(ValueError, match="milli-node-hours"):
+            milli(hours)
+    else:
+        assert milli(hours) == expected
+
+
+@pytest.mark.parametrize(
+    ("steps", "sps", "margin", "seconds"),
+    [
+        (100, 0.9, 0.5, 435),
+        (1, 0.1, 0.5, 301),
+        (50, 1.1, 0.0, 355),
+        (1000, 0.9, 0.5, 1650),
+        (1, 1.0, 0.0, 301),
+    ],
+)
+def test_walltime_is_steps_times_seconds_times_margin_rounded_up_plus_five_minutes(
+    steps, sps, margin, seconds
+):
+    template = TEMPLATE.model_copy(
+        update={"seconds_per_step": sps, "walltime_margin": margin}
+    )
+    assert (
+        walltime_s(template, steps) == seconds
+    )  # 50 x 1.1 is 55.00000000000001 as a float: it must not round up to 56
+
+
+@pytest.mark.parametrize(
+    ("seconds", "trials", "expected"),
+    [
+        (3600, 1, 1000),
+        (3601, 1, 1001),
+        (3600, 4, 250),
+        (3601, 4, 251),
+        (435, 1, 121),
+        (435, 4, 31),
+        (1, 4, 1),
+        (14400, 4, 1000),
+    ],
+)
+def test_a_trials_reserved_size_is_its_share_of_the_jobs_walltime_rounded_up(
+    seconds, trials, expected
+):
+    assert reserved_milli(seconds, trials) == expected
+
+
+# --- the state machine ---------------------------------------------------------------------
+
+
+def test_every_non_terminal_state_has_an_exit_and_every_cancellable_state_can_be_cancelled():
+    every = {a for a, _ in TRANSITIONS if a} | {b for _, b in TRANSITIONS}
+    for state in every - TERMINAL:
+        assert any(a == state for a, _ in TRANSITIONS), f"{state} has no exit"
+    for state in CANCELLABLE:
+        assert (state, "cancelled") in TRANSITIONS
+    assert not any(a in TERMINAL for a, _ in TRANSITIONS), "a terminal state moves on"
+    assert {"rejected", "cancelled", "failed", "invalid"} == TERMINAL
+
+
+def test_a_move_outside_the_list_raises_and_an_unchanged_hold_writes_no_event(tmp_path):
+    lab = make_submission(tmp_path)
+    [trial] = submit(lab)["trials"]
+    t = trial["id"]
+    with pytest.raises(ValueError, match="not a transition"):
+        lab.sub.move([t], "running")
+    before = len(events(lab))
+    lab.sub.move([t], lab.sub.state(t), waiting_for=lab.sub.last[t]["waiting_for"])
+    assert len(events(lab)) == before
+
+
+# --- gate 1: role, kind and approach --------------------------------------------------------
+
+
+def test_a_submission_creates_pending_trials_a_run_record_and_a_trial_folder_and_is_approved_when_nothing_holds(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    result = submit(lab, seeds=[3, 5], overrides=["model.width=64"])
+    assert [t["state"] for t in result["trials"]] == ["approved", "approved"]
+    assert result["trials"][0]["waiting_for"] == []
+    assert (
+        result["reserved_node_hours"] == 2 * 0.061
+    )  # 435 s on one node shared by two trials: 61 milli each
+    first = result["trials"][0]["id"]
+    run = read_state_json(
+        lab.private / "state" / "runs" / first / "run.json",
+        __import__("autoresearch.records", fromlist=["RunRecord"]).RunRecord,
+    )
+    assert (
+        run.kind,
+        run.student,
+        run.problem,
+        run.approach,
+        run.seed,
+        run.steps,
+        run.overrides,
+    ) == ("agent", "student1-g1", "P-001", "A-001", 3, 100, ["model.width=64"])
+    assert (run.commit, run.branch, run.batch, run.reserved_node_hours) == (
+        "e" * 40,
+        "idea/1",
+        "B-000001",
+        0.061,
+    )
+    inputs = json.loads((lab.root / "trials" / first / "inputs.json").read_text())
+    assert (
+        inputs["seed"] == 3
+        and inputs["steps"] == 100
+        and inputs["overrides"] == {"model.width": 64}
+    )
+    assert [e["data"]["state"] for e in events(lab) if e["subject"] == first] == [
+        "pending",
+        "approved",
+    ]
+
+
+def test_seeds_beyond_gpus_per_node_make_further_batches(tmp_path):
+    lab = make_submission(tmp_path)
+    ids = [t["id"] for t in submit(lab, seeds=range(6))["trials"]]
+    assert [lab.sub.runs[t].batch for t in ids] == ["B-000001"] * 4 + ["B-000002"] * 2
+    assert (
+        lab.sub.runs[ids[0]].reserved_node_hours == 0.031
+        and lab.sub.runs[ids[5]].reserved_node_hours == 0.061
+    )
+
+
+@pytest.mark.parametrize("who", ["postdoc", "skeptic", "reviewer"])
+def test_only_a_student_submits_and_a_phase_two_role_is_not_offered(tmp_path, who):
+    lab = make_submission(tmp_path)
+    caught = refusal(lab, agent=make_agent("x-" + who, who))
+    assert caught.code == "not_offered"
+    assert lab.sub.runs == {}
+
+
+def test_an_unknown_approach_and_a_peers_approach_look_alike(tmp_path):
+    lab = make_submission(tmp_path)
+    unknown, peer = (
+        refusal(lab, approach="A-009"),
+        refusal(lab, agent=make_agent("student2-g1")),
+    )
+    assert unknown.code == peer.code == "not_found"
+    assert (
+        unknown.reason.split()[-1] != peer.reason.split()[-1]
+    )  # the id differs; nothing else tells them apart
+    assert lab.sub.runs == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("proposed", "approach_not_agreed"),
+        ("abandoned", "approach_not_agreed"),
+        ("agreed", None),
+        ("student_choice_stands", None),
+    ],
+)
+def test_the_approach_must_be_agreed_or_have_passed_its_objection_window(
+    tmp_path, status, code
+):
+    lab = make_submission(tmp_path, approach={"status": status})
+    if code:
+        assert refusal(lab).code == code
+    else:
+        assert submit(lab)["trials"]
+
+
+def test_the_template_must_be_the_approachs_and_the_steps_within_its_maximum(tmp_path):
+    lab = make_submission(tmp_path, approach={"trial_steps": 20001})
+    assert refusal(lab).code == "invalid"  # 20001 > max_steps
+    lab = make_submission(tmp_path / "b")
+    other = {
+        "templates": {
+            **SUBMISSION_LAB["templates"],
+            "other": SUBMISSION_LAB["templates"]["poisson"],
+        }
+    }
+    lab2 = make_submission(tmp_path / "c", lab_changes=other)
+    assert refusal(lab2, template="other").code == "invalid"
+    assert refusal(lab, template="nope").code == "invalid"
+
+
+@pytest.mark.parametrize("seeds", [[], list(range(17)), [1, 1], [-1], [0, 1, 1]])
+def test_seeds_are_one_to_four_nodes_worth_of_distinct_non_negative_integers(
+    tmp_path, seeds
+):
+    lab = make_submission(tmp_path)
+    assert refusal(lab, seeds=seeds).code == "invalid"
+    assert lab.sub.runs == {}
+
+
+def test_sixteen_seeds_are_accepted(tmp_path):
+    assert len(submit(make_submission(tmp_path), seeds=range(16))["trials"]) == 16
+
+
+# --- gate 2: overrides ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "+model.width=1",
+        "++model.width=1",
+        "~model.width",
+        "hydra.run.dir=/x",
+        "hydra=x",
+        "model._target_=os.system",
+        "seed=1",
+        "trainer.steps=5",
+        "other.key=1",
+        "model.width",
+        "model.width=${oc.env:HOME}",
+        "model.width=[1,2]",
+        "model.width={a: 1}",
+        "model.width=a b",
+        "model.width=" + "x" * 257,
+    ],
+)
+def test_an_override_the_spec_forbids_is_invalid_and_leaves_nothing_behind(
+    tmp_path, override
+):
+    lab = make_submission(tmp_path)
+    assert refusal(lab, overrides=[override]).code == "invalid"
+    assert lab.sub.runs == {} and list((lab.root / "trials").iterdir()) == []
+
+
+def test_more_than_64_overrides_or_a_key_given_twice_is_invalid(tmp_path):
+    lab = make_submission(tmp_path)
+    assert (
+        refusal(lab, overrides=[f"model.k{i}=1" for i in range(65)]).code == "invalid"
+    )
+    assert refusal(lab, overrides=["model.a=1", "model.a=2"]).code == "invalid"
+    assert submit(lab, overrides=[f"model.k{i}=1" for i in range(64)])["trials"]
+
+
+# --- the gates run in the spec's order ------------------------------------------------------
+
+
+def test_gates_report_the_first_failure_in_spec_order(tmp_path):
+    calls = []
+
+    def fetch(agent, approach):
+        calls.append(approach.id)
+        raise Refusal("fetch_refused", "no")
+
+    lab = make_submission(
+        tmp_path, fetch=fetch, agent_state={"student1-g1": "paused"}, pool=None
+    )
+    assert (
+        refusal(lab, overrides=["seed=1"]).code == "invalid" and calls == []
+    )  # gate 2 before the fetch
+    assert refusal(lab).code == "fetch_refused" and calls == [
+        "A-001"
+    ]  # gate 3 before the pause
+    ok = make_submission(tmp_path / "ok", agent_state={"student1-g1": "paused"})
+    assert refusal(ok).code == "paused"
+
+
+def test_a_paused_student_with_no_budget_is_told_it_is_paused_before_the_budget(
+    tmp_path,
+):
+    lab = make_submission(
+        tmp_path,
+        agent_state={"student1-g1": "paused"},
+        lab_changes=cap_config(budget__project={"test": 0}),
+    )
+    assert refusal(lab).code == "paused"
+
+
+# --- gate 7: budgets ------------------------------------------------------------------------
+# One trial of 100 steps reserves 121 milli-node-hours (435 s on a node alone).
+
+
+def tight(**budget):
+    """``lab_changes`` with a smaller part of ``budget``."""
+    changes = json.loads(json.dumps(SUBMISSION_LAB))
+    for path, value in budget.items():
+        node = changes["budget"]
+        *parents, key = path.split("__")
+        for p in parents:
+            node = node[p]
+        node[key] = value
+    return changes
+
+
+@pytest.mark.parametrize(("pool", "fits"), [(0.121, True), (0.120, False)])
+def test_the_problem_pool_admits_a_call_that_fits_exactly_and_refuses_one_milli_hour_more(
+    tmp_path, pool, fits
+):
+    lab = make_submission(
+        tmp_path,
+        lab_changes=tight(
+            problem__default={"node_hours": pool, "trials": 10, "days": 7}
+        ),
+    )
+    if fits:
+        assert submit(lab)["reserved_node_hours"] == 0.121
+    else:
+        assert refusal(lab).code == "budget_problem"
+
+
+def test_the_problem_pool_counts_trials_and_days_and_an_extension_raises_it(tmp_path):
+    lab = make_submission(
+        tmp_path,
+        lab_changes=tight(problem__default={"node_hours": 10, "trials": 1, "days": 7}),
+    )
+    submit(lab)
+    assert refusal(lab).code == "budget_problem"  # one trial allowed, one used
+    append_decision(
+        lab.decisions,
+        kind="pool_extension",
+        by="postdoc",
+        target="P-001",
+        value={"node_hours_milli": 10000, "trials": 2, "days": 7},
+    )
+    assert submit(lab, seeds=[1])["trials"]
+    old = make_submission(
+        tmp_path / "old",
+        lab_changes=tight(problem__default={"node_hours": 10, "trials": 10, "days": 7}),
+    )
+    lab_old_problem = old.notebook / "problems" / "P-001" / "problem.md"
+    lab_old_problem.write_text(
+        lab_old_problem.read_text().replace(
+            datetime.now(UTC).strftime("%Y-%m-%d"),
+            (datetime.now(UTC) - timedelta(days=8)).strftime("%Y-%m-%d"),
+            1,
+        )
+    )
+    assert refusal(old).code == "budget_problem"  # open for 8 days, pool allows 7
+
+
+def test_the_students_allocation_is_a_budget_of_its_own(tmp_path):
+    lab = make_submission(tmp_path)
+    append_decision(
+        lab.decisions,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 120, "trials": 5},
+    )
+    assert (
+        refusal(lab).code == "budget_student"
+    )  # the latest allocation is 120 milli, a trial reserves 121
+    append_decision(
+        lab.decisions,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 121, "trials": 5},
+    )
+    assert submit(lab)["trials"]
+    assert refusal(lab, seeds=[1]).code == "budget_student"
+    nobody = make_submission(tmp_path / "n")
+    nobody.decisions.path.write_text("")
+    assert refusal(nobody).code == "budget_student"  # no allocation at all
+
+
+def test_the_projects_budget_at_the_site_is_the_last_budget_checked(tmp_path):
+    lab = make_submission(tmp_path, lab_changes=tight(project={"test": 0.12}))
+    assert refusal(lab).code == "budget_site"
+    both = make_submission(
+        tmp_path / "b",
+        lab_changes=tight(
+            project={"test": 0.12},
+            problem__default={"node_hours": 0.1, "trials": 5, "days": 7},
+        ),
+    )
+    assert refusal(both).code == "budget_problem"  # the pool is checked before the site
+
+
+def test_a_cancelled_trial_gives_its_reserved_size_back(tmp_path):
+    lab = make_submission(
+        tmp_path,
+        lab_changes=tight(
+            problem__default={"node_hours": 0.121, "trials": 10, "days": 7}
+        ),
+    )
+    [t] = submit(lab)["trials"]
+    assert refusal(lab, seeds=[1]).code == "budget_problem"
+    lab.sub.cancel_trial(lab.agent, CancelTrial(trial=t["id"]))
+    assert submit(lab, seeds=[1])["trials"]
+
+
+def test_a_lab_fault_is_not_charged_to_the_student_but_still_to_the_pool(tmp_path):
+    lab = make_submission(tmp_path)
+    [t] = submit(lab)["trials"]
+    lab.sub.move([t["id"]], "queued")
+    lab.sub.move([t["id"]], "failed", failure="node_fault")
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (0, 0)
+    assert lab.sub.spent(problem="P-001") == (121, 1)
+
+
+# --- gate 10: job slots and holds -----------------------------------------------------------
+
+
+def launch_all(lab):
+    """Run one step: approvals, holds, experiments."""
+    lab.sub.step()
+
+
+def end_job(lab, label, elapsed_s=60, nodes=1, status="completed", **meta):
+    """Make the fake executor report an experiment as finished."""
+    lab.api.set(
+        label,
+        status,
+        slurm_job_id="42",
+        slurm_state="COMPLETED",
+        slurm_elapsed_s=elapsed_s,
+        slurm_nodes=nodes,
+        **meta,
+    )
+
+
+ROOMY = {
+    "qos": {
+        "full_node": "regular",
+        "short": {
+            "name": "debug",
+            "max_minutes": 30,
+            "max_running": 9,
+            "max_queued": 9,
+        },
+    }
+}
+
+
+def test_a_student_has_at_most_max_jobs_jobs_and_the_third_waits_until_one_ends(
+    tmp_path,
+):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    first, second, third = (submit(lab, seeds=[i])["trials"][0] for i in range(3))
+    assert (first["state"], second["state"], third["state"]) == (
+        "approved",
+        "approved",
+        "pending",
+    )
+    assert third["waiting_for"] == ["student_jobs"]
+    launch_all(lab)
+    assert sorted(lab.api.experiments) == [
+        "e1",
+        "e2",
+    ]  # the third batch is not launched
+    end_job(lab, "e1")
+    launch_all(lab)
+    assert lab.sub.state(third["id"]) == "approved" and sorted(lab.api.experiments) == [
+        "e1",
+        "e2",
+        "e3",
+    ]
+
+
+def test_the_student_cap_counts_only_the_students_own_jobs_and_the_total_cap_counts_every_job(
+    tmp_path,
+):
+    lab = make_submission(
+        tmp_path, site_changes=ROOMY, lab_changes=cap_config(jobs__total_max=3)
+    )
+    for i in range(
+        2
+    ):  # two jobs the lab launches itself: no student, so they never count against a student's two
+        lab.sub.add_batch(
+            "noise",
+            template="poisson",
+            overrides={},
+            seeds=[i],
+            steps=100,
+            commit="e" * 40,
+            branch="main",
+        )
+    lab.sub.promote()
+    mine = [submit(lab, seeds=[i])["trials"][0] for i in range(2)]
+    assert (mine[0]["state"], mine[1]["state"]) == (
+        "approved",
+        "pending",
+    )  # 3 jobs in all: the total cap, not the student cap
+    assert mine[1]["waiting_for"] == ["total_jobs"]
+    assert lab.sub.last[mine[0]["id"]]["waiting_for"] == []
+    assert (
+        states(lab)["T-000001"] == "approved" and states(lab)["T-000002"] == "approved"
+    )
+
+
+def test_with_no_total_cap_only_the_student_cap_applies(tmp_path):
+    lab = make_submission(
+        tmp_path, site_changes=ROOMY, lab_changes=cap_config(jobs__total_max=None)
+    )
+    for i in range(3):
+        lab.sub.add_batch(
+            "noise",
+            template="poisson",
+            overrides={},
+            seeds=[i],
+            steps=100,
+            commit="e" * 40,
+            branch="main",
+        )
+    lab.sub.promote()
+    assert all(lab.sub.state(t) == "approved" for t in lab.sub.runs)
+
+
+def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_path):
+    site = {
+        "qos": {
+            "full_node": "regular",
+            "short": {
+                "name": "debug",
+                "max_minutes": 30,
+                "max_running": 2,
+                "max_queued": 1,
+            },
+        }
+    }
+    lab = make_submission(
+        tmp_path,
+        site_changes=site,
+        lab_changes=cap_config(students__max_jobs=5, jobs__total_max=None),
+    )
+    one = submit(lab, seeds=[0])["trials"][0]
+    two = submit(lab, seeds=[1])["trials"][0]
+    assert (one["state"], two["state"], two["waiting_for"]) == (
+        "approved",
+        "pending",
+        ["qos_limit"],
+    )
+    # 1300 steps ask for 2055 s, more than the 30 minutes of the debug QOS: that job uses the regular QOS, whose limits are not the debug ones.
+    long_lab = make_submission(
+        tmp_path / "long",
+        site_changes=site,
+        approach={"trial_steps": 1300},
+        lab_changes=tight(approval__per_trial=5),
+    )
+    a, b = (submit(long_lab, seeds=[i])["trials"][0] for i in range(2))
+    assert (a["state"], b["state"]) == ("approved", "approved")
+    assert (
+        long_lab.sub.qos_of(a["id"]) == "regular"
+        and lab.sub.qos_of(one["id"]) == "debug"
+    )
+
+
+def test_a_batch_moves_whole_and_a_held_batch_does_not_hold_up_a_younger_one_that_can_run(
+    tmp_path,
+):
+    lab = make_submission(
+        tmp_path, site_changes=ROOMY, lab_changes=cap_config(students__max_jobs=1)
+    )
+    a = submit(lab, seeds=[0, 1])["trials"]
+    b = submit(lab, seeds=[2, 3])["trials"]
+    assert {t["state"] for t in a} == {"approved"} and {t["state"] for t in b} == {
+        "pending"
+    }
+    lab.sub.add_batch(
+        "noise",
+        template="poisson",
+        overrides={},
+        seeds=[9],
+        steps=100,
+        commit="e" * 40,
+        branch="main",
+    )
+    lab.sub.promote()
+    assert (
+        lab.sub.state("T-000005") == "approved"
+    )  # the lab's own job has no student cap
+
+
+# --- gate 9: large compute and approvals ----------------------------------------------------
+
+
+def large(lab, **kwargs):
+    """Submit a trial of 20000 steps: 27300 s, 7.6 node-hours, far above ``per_trial``."""
+    return submit(lab, **kwargs)["trials"]
+
+
+@pytest.fixture
+def big(tmp_path):
+    """A lab whose approach asks for 20000 steps and whose student has a large allocation."""
+    lab = make_submission(
+        tmp_path,
+        approach={"trial_steps": 20000},
+        lab_changes=tight(
+            problem__default={"node_hours": 100, "trials": 100, "days": 7},
+            project={"test": 1000},
+        ),
+    )
+    append_decision(
+        lab.decisions,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 100000, "trials": 50},
+    )
+    return lab
+
+
+def approvals(lab):
+    return lab.sub.approvals()
+
+
+def decide(lab, request, value, **fields):
+    append_decision(
+        lab.decisions,
+        kind="approval",
+        by="professor",
+        target=request.id,
+        value=value,
+        request_sha256=fields.pop("sha", request.sha256),
+        **fields,
+    )
+
+
+def test_a_trial_above_per_trial_files_one_request_and_waits_for_it(big):
+    [trial] = large(big)
+    assert (trial["state"], trial["waiting_for"]) == ("pending", ["approval"])
+    [(request, decision)] = approvals(big)
+    assert (
+        decision is None
+        and request.id == "AR-0001"
+        and request.requested_by == "student1-g1"
+    )
+    assert (request.subject.type, request.subject.target) == ("large_compute", "A-001")
+    assert (
+        request.subject.change["reserved_milli"] == 7584
+        and request.subject.change["trials"][0]["walltime_s"] == 27300
+    )
+    assert [e["event"] for e in events(big, "approval.needed")] == ["approval.needed"]
+    big.sub.step()
+    assert big.api.experiments == {} and big.sub.state(trial["id"]) == "pending"
+
+
+def test_a_call_above_per_batch_needs_approval_though_each_trial_is_small(tmp_path):
+    lab = make_submission(
+        tmp_path, approach={"trial_steps": 4000}
+    )  # 4 seeds: 396 milli each, 1584 total, then 8 seeds: 3168
+    append_decision(
+        lab.decisions,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 9000, "trials": 50},
+    )
+    assert {t["waiting_for"] == [] for t in submit(lab, seeds=range(4))["trials"]} == {
+        True
+    }
+    again = submit(lab, seeds=range(4, 12))["trials"]
+    assert {tuple(t["waiting_for"]) for t in again} == {
+        ("approval",)
+    }  # 12 - 4 = 8 trials, 3168 milli > 2000
+
+
+@pytest.mark.parametrize(("per_trial", "needs"), [(0.121, False), (0.120, True)])
+def test_the_per_trial_limit_is_exclusive_at_its_boundary(tmp_path, per_trial, needs):
+    lab = make_submission(tmp_path, lab_changes=tight(approval__per_trial=per_trial))
+    assert (submit(lab)["trials"][0]["waiting_for"] == ["approval"]) is needs
+
+
+def test_a_second_request_for_the_same_approach_is_refused_while_the_first_is_open(big):
+    large(big)
+    assert refusal(big, seeds=[1]).code == "duplicate_open"
+    assert len(big.sub.runs) == 1  # nothing was created by the refused call
+
+
+def test_an_approval_applies_when_the_rebuilt_subject_has_the_same_hash(big):
+    [trial] = large(big)
+    [(request, _)] = approvals(big)
+    decide(big, request, "approve")
+    big.sub.step()
+    assert (
+        big.sub.state(trial["id"]) == "approved"
+        and big.sub.last[trial["id"]]["waiting_for"] == []
+    )
+    assert sorted(big.api.experiments) == ["e1"]
+    assert big.sub.last[trial["id"]]["approval"] == "AR-0001"
+    big.sub.step()
+    assert len(big.api.experiments) == 1  # applied once
+
+
+def test_an_approval_does_not_carry_over_to_a_changed_approach(big):
+    [trial] = large(big)
+    [(request, _)] = approvals(big)
+    path = next(big.notebook.glob("problems/*/approaches/A-001.md"))
+    path.write_text(path.read_text().replace("claim: c", "claim: a bigger claim"))
+    decide(big, request, "approve")
+    big.sub.step()
+    assert (
+        big.sub.state(trial["id"]) == "pending" and big.api.experiments == {}
+    )  # nothing launched on the old approval
+    assert [d.value for r, d in approvals(big) if d and r.id == "AR-0001"] == ["stale"]
+    new = [r for r, d in approvals(big) if d is None]
+    assert [r.id for r in new] == ["AR-0002"] and new[0].sha256 != request.sha256
+    assert big.sub.last[trial["id"]]["approval"] == "AR-0002" and big.sub.last[
+        trial["id"]
+    ]["waiting_for"] == ["approval"]
+    decide(big, new[0], "approve")
+    big.sub.step()
+    assert big.sub.state(trial["id"]) == "approved"
+
+
+def test_a_decision_that_names_another_hash_does_not_apply(big):
+    [trial] = large(big)
+    [(request, _)] = approvals(big)
+    decide(big, request, "approve", sha="0" * 64)
+    big.sub.step()
+    assert big.sub.state(trial["id"]) == "pending" and big.api.experiments == {}
+    assert read_decisions(big.decisions.path)[-1].value == "stale"
+
+
+def test_cancelling_a_sibling_changes_the_batch_so_the_old_approval_goes_stale(big):
+    a, b = large(big, seeds=[0, 1])
+    [(request, _)] = approvals(big)
+    big.sub.cancel_trial(big.agent, CancelTrial(trial=b["id"]))
+    decide(big, request, "approve")
+    big.sub.step()
+    assert big.sub.state(a["id"]) == "pending" and big.api.experiments == {}
+    assert [r.id for r, d in approvals(big) if d is None] == ["AR-0002"]
+
+
+@pytest.mark.parametrize("value", ["reject", "send_back"])
+def test_a_rejected_or_sent_back_request_rejects_its_trials(big, value):
+    a, b = large(big, seeds=[0, 1])
+    [(request, _)] = approvals(big)
+    decide(big, request, value, reason="too much")
+    big.sub.step()
+    assert {big.sub.state(t["id"]) for t in (a, b)} == {
+        "rejected"
+    } and big.api.experiments == {}
+    assert (
+        big.sub.spent(student="student1-g1")[0] == 0
+    )  # nothing is charged for a rejected trial
+    assert (
+        submit
+    )  # the student may file a revised request at once (the old one is closed)
+    assert large(big, seeds=[2])[0]["waiting_for"] == ["approval"]
+
+
+def test_cancelling_every_held_trial_closes_the_request_and_a_resubmission_has_the_same_hash(
+    big,
+):
+    [first] = large(big)
+    [(request, _)] = approvals(big)
+    big.sub.cancel_trial(big.agent, CancelTrial(trial=first["id"]))
+    big.sub.step()
+    assert [d.value for r, d in approvals(big)] == ["stale"]
+    [second] = large(big)
+    new = next(r for r, d in approvals(big) if d is None)
+    assert (
+        new.id == "AR-0002"
+        and new.subject == request.subject
+        and new.sha256 == request.sha256
+    )  # spec Sec. 3.4, test (2)
+    assert second["id"] != first["id"]
+
+
+def test_an_approved_trial_needs_a_new_request_for_a_new_identical_batch(big):
+    [trial] = large(big)
+    [(request, _)] = approvals(big)
+    decide(big, request, "approve")
+    big.sub.step()
+    [again] = large(big, seeds=[0])
+    assert again["waiting_for"] == ["approval"] and [
+        r.id for r, d in approvals(big) if d is None
+    ] == ["AR-0002"]
+    assert big.sub.state(trial["id"]) == "approved"
+
+
+def test_beyond_the_open_request_cap_trials_wait_for_a_slot_and_the_request_is_filed_when_one_closes(
+    tmp_path,
+):
+    lab = make_submission(
+        tmp_path,
+        approach={"trial_steps": 20000},
+        lab_changes=tight(
+            problem__default={"node_hours": 100, "trials": 100, "days": 7},
+            project={"test": 1000},
+        )
+        | {"communication": {"max_open_requests": 1}},
+    )
+    append_decision(
+        lab.decisions,
+        kind="budget_allocation",
+        by="postdoc",
+        target="student1-g1",
+        value={"problem": "P-001", "node_hours_milli": 100000, "trials": 50},
+    )
+    approach = next(lab.notebook.glob("problems/*/approaches/A-001.md"))
+    second = approach.read_text().replace("id: A-001", "id: A-002")
+    (approach.parent / "A-002.md").write_text(second)
+    first = submit(lab)["trials"][0]
+    capped = submit(lab, approach="A-002")["trials"][0]
+    assert capped["waiting_for"] == ["approval_cap"] and len(approvals(lab)) == 1
+    [(request, _)] = approvals(lab)
+    decide(lab, request, "reject", reason="no")
+    lab.sub.step()
+    assert lab.sub.state(first["id"]) == "rejected"
+    assert [r.subject.target for r, d in approvals(lab) if d is None] == ["A-002"]
+    assert lab.sub.last[capped["id"]]["waiting_for"] == ["approval"]
+
+
+def test_a_request_whose_trials_are_all_gone_closes_as_stale_on_the_next_step(big):
+    [trial] = large(big)
+    big.sub.cancel_trial(big.agent, CancelTrial(trial=trial["id"]))
+    big.sub.step()
+    assert [d.value for _, d in approvals(big)] == ["stale"]
+    assert read_decisions(big.decisions.path)[-1].by == "lab_manager"
+
+
+# --- launch and follow ----------------------------------------------------------------------
+
+
+def write_file(lab, trial, name, **fields):
+    """Write a job script's ``started`` or ``exit`` file in a trial's folder."""
+    (lab.root / "trials" / trial / name).write_text(
+        json.dumps({"at": "2026-12-14T10:00:00Z", **fields})
+    )
+
+
+def running_job(lab, seeds=(0, 1, 2, 3)):
+    """Submit a batch, launch it and make the fake executor report its job running; return trial ids and the label."""
+    ids = [t["id"] for t in submit(lab, seeds=seeds)["trials"]]
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    lab.sub.step()
+    return ids, "e1"
+
+
+def test_an_approved_batch_gets_one_experiment_pinned_at_its_commit_with_the_job_script_and_limits(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids = [t["id"] for t in submit(lab, seeds=[0, 1])["trials"]]
+    lab.sub.step()
+    [exp] = lab.api.experiments.values()
+    assert lab.api.ideas == [
+        {"description": "B-000001", "parent_ids": [], "commit": "e" * 40}
+    ]
+    assert exp["meta"] == {
+        "lab_batch_id": "B-000001", "lab_attempt": 1, "EXPECTED_COMMIT": "e" * 40,
+        "slurm_options": {"time": "00:07:15", "qos": "debug"}, "requirements": {"kind": "gpu", "units": 2},
+    }  # fmt: skip
+    assert all(t in exp["script"] for t in ids) and "lab_batch" in exp["script"]
+    assert [e["subject"] for e in events(lab, "trial.submit_intent")] == ["B-000001"]
+    assert [e["data"] for e in events(lab, "trial.experiment")] == [
+        {"attempt": 1, "label": "e1"}
+    ]
+    assert (
+        read_state_json(
+            lab.private / "state" / "runs" / ids[0] / "result.json",
+            __import__("autoresearch.records", fromlist=["RunResult"]).RunResult,
+        ).experiment_label
+        == "e1"
+    )
+    lab.sub.step()
+    assert (
+        len(lab.api.experiments) == 1 and lab.hidden_api.experiments == {}
+    )  # not created twice
+
+
+def test_a_lab_launched_kind_takes_the_same_path_to_the_hidden_server(tmp_path):
+    lab = make_submission(tmp_path)
+    [trial] = lab.sub.add_batch(
+        "full_eval",
+        template="poisson",
+        overrides={"model._target_": "pkg.Net"},
+        seeds=[0],
+        steps=100,
+        commit="e" * 40,
+        branch="main",
+    )
+    assert trial == "H-000001" and lab.sub.runs[trial].student is None
+    lab.sub.step()
+    assert lab.api.experiments == {} and list(lab.hidden_api.experiments) == ["e1"]
+    assert lab.sub.state(trial) == "approved"
+
+
+def test_the_lifecycle_from_a_job_id_to_a_finished_trial_and_its_measured_charge(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab)
+    assert {lab.sub.state(t) for t in ids} == {"queued"}
+    write_file(lab, ids[0], "started", host="nid1", gpu="0")
+    write_file(lab, ids[1], "started", host="nid1", gpu="1")
+    lab.sub.step()
+    assert [lab.sub.state(t) for t in ids] == ["running", "running", "queued", "queued"]
+    write_file(lab, ids[0], "exit", exit_code=0, elapsed_s=30)
+    write_file(lab, ids[1], "exit", exit_code=3, elapsed_s=30)
+    lab.sub.step()
+    assert (lab.sub.state(ids[0]), lab.sub.state(ids[1])) == ("finished", "failed")
+    assert lab.sub.last[ids[1]]["failure"] == "nonzero_exit"
+    write_file(
+        lab, ids[2], "exit", exit_code=0
+    )  # an exit without a started file passes through running
+    lab.sub.step()
+    assert lab.sub.state(ids[2]) == "finished"
+    assert [e["data"]["state"] for e in events(lab) if e["subject"] == ids[2]] == [
+        "pending",
+        "approved",
+        "queued",
+        "running",
+        "finished",
+    ]
+    end_job(lab, label, elapsed_s=1800, nodes=1)
+    lab.sub.step()
+    assert (
+        lab.sub.state(ids[3]) == "failed"
+        and lab.sub.last[ids[3]]["failure"] == "no_exit"
+    )  # the job ended without its exit file
+    assert lab.sub.experiment["B-000001"]["ended"] is True
+    # The job's 500 milli-node-hours are shared by the 4 trials that were in it: 125 each, replacing the reserved 31.
+    results = [
+        json.loads((lab.private / "state" / "runs" / t / "result.json").read_text())
+        for t in ids
+    ]
+    assert [r["charge_node_hours"] for r in results] == [0.125] * 4 and {
+        r["charge_source"] for r in results
+    } == {"sacct"}
+    assert (
+        results[0]["started_at"] == "2026-12-14T10:00:00Z"
+        and results[0]["exit_code"] == 0
+        and results[0]["slurm_job_id"] == "42"
+    )
+    assert lab.sub.spent(problem="P-001") == (500, 4)
+
+
+@pytest.mark.parametrize(
+    ("slurm_state", "failure"),
+    [
+        ("TIMEOUT", "walltime"),
+        ("NODE_FAIL", "node_fault"),
+        ("FAILED", "no_exit"),
+        ("CANCELLED by 0", "no_exit"),
+    ],
+)
+def test_a_trial_without_an_exit_file_when_its_job_ended_fails_for_the_reason_slurm_gives(
+    tmp_path, slurm_state, failure
+):
+    lab = make_submission(tmp_path)
+    [trial], label = running_job(lab, seeds=[0])
+    write_file(lab, trial, "started")
+    lab.sub.step()
+    lab.api.set(label, "failed", slurm_state=slurm_state)
+    lab.sub.step()
+    assert (lab.sub.state(trial), lab.sub.last[trial]["failure"]) == ("failed", failure)
+
+
+def test_a_job_that_is_reported_before_its_trials_started_does_not_confuse_the_trial_states(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    [t] = submit(lab)["trials"]
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_submit="unknown")
+    lab.sub.step()
+    assert lab.sub.state(t["id"]) == "submit_unknown"
+    lab.api.set("e1", "running", slurm_submit="adopted", slurm_job_id="42")
+    lab.sub.step()
+    assert lab.sub.state(t["id"]) == "queued"
+
+
+def test_an_unsettled_submission_that_fails_makes_the_trial_fail_as_lost_and_costs_nothing(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    [t] = submit(lab)["trials"]
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_submit="unknown")
+    lab.sub.step()
+    lab.api.set(
+        "e1",
+        "failed",
+        error="slurm submit failed: sbatch gave no answer and no job exists",
+        slurm_submit="failed",
+    )
+    lab.sub.step()
+    assert (lab.sub.state(t["id"]), lab.sub.last[t["id"]]["failure"]) == (
+        "failed",
+        "submit_lost",
+    )
+    assert lab.sub.spent(problem="P-001") == (0, 0)
+
+
+def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then_the_batch_tries_again_as_attempt_two(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    [a] = submit(lab)["trials"]
+    lab.sub.step()
+    lab.api.set(
+        "e1",
+        "failed",
+        error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit",
+    )
+    lab.sub.step()
+    assert (lab.sub.state(a["id"]), lab.sub.last[a["id"]]["waiting_for"]) == (
+        "approved",
+        [],
+    )  # held, promoted and relaunched in the same pass
+    assert [e["meta"]["lab_attempt"] for e in lab.api.experiments.values()] == [1, 2]
+    lab.api.set(
+        "e2", "failed", error="slurm submit failed: sbatch: error: invalid account"
+    )
+    lab.sub.step()
+    assert (lab.sub.state(a["id"]), lab.sub.last[a["id"]]["failure"]) == (
+        "failed",
+        "submit_error",
+    )
+    assert lab.sub.spent(problem="P-001") == (0, 0)
+
+
+def test_the_server_refusing_the_experiment_fails_the_batch_and_an_outage_waits_and_tries_again(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    [a] = submit(lab, seeds=[0])["trials"]
+    lab.api.fail_next = 0  # connection refused
+    lab.sub.step()
+    assert lab.sub.state(a["id"]) == "approved" and lab.api.experiments == {}
+    lab.api.fail_next = 503
+    lab.sub.step()
+    assert lab.sub.state(a["id"]) == "approved"
+    lab.sub.step()
+    assert list(lab.api.experiments) == ["e1"]
+    assert (
+        len(events(lab, "trial.submit_intent")) == 1
+    )  # the intent is one fact, however many tries
+    [b] = submit(lab, seeds=[1])["trials"]
+    lab.api.fail_next = 422
+    lab.sub.step()
+    assert (lab.sub.state(b["id"]), lab.sub.last[b["id"]]["failure"]) == (
+        "failed",
+        "submit_error",
+    )
+
+
+def test_an_experiment_that_exists_for_the_batch_is_adopted_not_created_twice(tmp_path):
+    lab = make_submission(tmp_path)
+    [a] = submit(lab)["trials"]
+    lab.api.experiments["e1"] = {
+        "label": "e1",
+        "status": "running",
+        "error": None,
+        "script": "",
+        "meta": {"lab_batch_id": "B-000001", "lab_attempt": 1, "slurm_job_id": "7"},
+    }  # a crash after the create call
+    lab.sub.step()
+    assert list(lab.api.experiments) == ["e1"] and lab.api.ideas == []
+    lab.sub.step()
+    assert lab.sub.state(a["id"]) == "queued"
+
+
+def test_the_server_state_survives_a_restart_and_counters_are_rebuilt_from_the_records(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    write_file(lab, ids[0], "started")
+    lab.sub.step()
+    spent = lab.sub.spent(problem="P-001")
+    again = lab.reopen()
+    assert {t: again.state(t) for t in ids} == {ids[0]: "running", ids[1]: "queued"}
+    assert again.spent(problem="P-001") == spent == (122, 2)
+    assert again.experiment == {
+        "B-000001": {"attempt": 1, "label": "e1", "ended": False}
+    }
+    end_job(lab, label)
+    again.step()
+    assert again.experiment["B-000001"]["ended"] and again.state(ids[0]) == "failed"
+    assert lab.reopen().experiment["B-000001"][
+        "ended"
+    ]  # the end of a job is a fact in the journal
+
+
+def test_a_run_whose_creation_was_cut_off_before_its_first_event_is_cancelled_at_start(
+    tmp_path,
+):
+    from autoresearch.scoring import create_run
+
+    from helpers import run_record
+
+    lab = make_submission(tmp_path)
+    create_run(lab.private / "state", lab.root / "trials", "agent", record=run_record(student="student1-g1", problem="P-001", approach="A-001"), template="poisson", image="i", entry=["/p"], seed_key="seed", seed=0, steps_key="s", steps=10, outputs={"files": []}, overrides={}, overridable=[])  # fmt: skip
+    again = lab.reopen()
+    assert again.state("T-000001") == "cancelled" and again.spent(problem="P-001") == (
+        0,
+        0,
+    )
+
+
+def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp_path):
+    lab = make_submission(tmp_path)
+    lab.sub.prepare_servers()
+    for folder, api in (("project", lab.api), ("project-hidden", lab.hidden_api)):
+        assert (
+            lab.root / folder / ".the_lab" / "instance.id"
+        ).read_text() == "test-lab\n"
+        assert (lab.root / folder / ".the_lab" / "preamble.sh").exists()
+        resource = api.resources["test"]
+        assert (
+            resource["capacity"] == 1024
+            and resource["executor_config"]["account"] == "acct"
+        )
+        assert resource["executor_config"]["remote_base"].endswith(
+            "/servers/"
+            + ("thelab" if folder == "project" else "thelab-hidden")
+            + "/jobs"
+        )
+
+
+# --- cancel_trial ---------------------------------------------------------------------------
+
+
+def cancel(lab, trial, agent=None):
+    return lab.sub.cancel_trial(agent or lab.agent, CancelTrial(trial=trial))
+
+
+def test_cancelling_a_pending_trial_removes_it_from_its_batch_and_leaves_its_siblings(
+    big,
+):
+    a, b = large(big, seeds=[0, 1])
+    assert cancel(big, a["id"]) == {
+        "trial": a["id"],
+        "state": "cancelled",
+        "applied": True,
+    }
+    assert (big.sub.state(a["id"]), big.sub.state(b["id"])) == ("cancelled", "pending")
+    assert not (
+        big.root / "trials" / a["id"] / "cancel"
+    ).exists()  # no job exists yet: no file is needed
+
+
+def test_cancelling_an_approved_trial_before_its_experiment_exists_removes_it_from_the_script(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids = [t["id"] for t in submit(lab, seeds=[0, 1, 2, 3])["trials"]]
+    cancel(lab, ids[1])
+    lab.sub.step()
+    script = lab.api.experiments["e1"]["script"]
+    assert ids[1] not in script and ids[0] in script
+    assert lab.api.experiments["e1"]["meta"]["requirements"]["units"] == 3
+
+
+def test_cancelling_a_queued_trial_writes_a_cancel_file_and_keeps_the_job_for_its_siblings(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab)
+    assert cancel(lab, ids[1])["state"] == "cancelled"
+    assert (lab.root / "trials" / ids[1] / "cancel").exists()
+    lab.sub.step()
+    assert [lab.sub.state(t) for t in ids] == [
+        "queued",
+        "cancelled",
+        "queued",
+        "queued",
+    ] and lab.api.cancelled == []
+    assert lab.sub.spent(problem="P-001") == (
+        93,
+        3,
+    )  # the cancelled trial costs nothing, the other three their reserved 31
+
+
+def test_cancelling_a_running_trial_is_charged_like_any_trial_that_started(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    write_file(lab, ids[0], "started")
+    lab.sub.step()
+    cancel(lab, ids[0])
+    assert (
+        lab.sub.state(ids[0]) == "cancelled"
+        and (lab.root / "trials" / ids[0] / "cancel").exists()
+    )
+    end_job(lab, label, elapsed_s=1800)
+    lab.sub.step()
+    # The job's 500 milli are shared by the trial that started and the one that stayed queued until the job ended; the cancelled
+    # trial did start, so it pays its half.
+    assert lab.sub.spent(student="student1-g1", problem="P-001")[0] == 250 + 250
+    assert lab.sub.state(ids[0]) == "cancelled"
+
+
+def test_cancelling_every_trial_of_a_batch_cancels_its_experiment_through_the_api(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=[0, 1])
+    cancel(lab, ids[0])
+    lab.sub.step()
+    assert lab.api.cancelled == []
+    cancel(lab, ids[1])
+    lab.sub.step()
+    assert lab.api.cancelled == ["e1"]
+    lab.sub.step()  # the server now reports it cancelled: the slot is free
+    assert lab.sub.experiment["B-000001"]["ended"] and lab.sub.spent(
+        problem="P-001"
+    ) == (0, 0)
+
+
+def test_a_cancel_asked_while_the_submission_is_unsettled_waits_for_it(tmp_path):
+    lab = make_submission(tmp_path)
+    a, b = (t["id"] for t in submit(lab, seeds=[0, 1])["trials"])
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_submit="unknown")
+    lab.sub.step()
+    assert cancel(lab, a) == {"trial": a, "state": "submit_unknown", "applied": False}
+    cancel(lab, a)  # asking again changes nothing
+    assert len(events(lab, "trial.cancel_requested")) == 1
+    lab.api.set(
+        "e1", "running", slurm_submit="adopted", slurm_job_id="7"
+    )  # P3 found the job: the cancel is applied to the queued trial
+    lab.sub.step()
+    assert (lab.sub.state(a), lab.sub.state(b)) == ("cancelled", "queued")
+    assert (lab.root / "trials" / a / "cancel").exists()
+
+
+def test_a_cancel_asked_while_unsettled_ends_as_cancelled_not_failed_when_the_job_is_lost(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    [a] = (t["id"] for t in submit(lab, seeds=[0])["trials"])
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_submit="unknown")
+    lab.sub.step()
+    cancel(lab, a)
+    lab.api.set(
+        "e1",
+        "failed",
+        error="slurm submit failed: sbatch gave no answer and no job exists",
+    )
+    lab.sub.step()
+    assert lab.sub.state(a) == "cancelled"
+
+
+def test_the_cancel_request_survives_a_restart(tmp_path):
+    lab = make_submission(tmp_path)
+    [a] = (t["id"] for t in submit(lab, seeds=[0])["trials"])
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_submit="unknown")
+    lab.sub.step()
+    cancel(lab, a)
+    assert lab.reopen().cancel_asked == {a}
+
+
+@pytest.mark.parametrize("who", ["student2-g1", "nobody"])
+def test_a_trial_that_is_not_the_callers_or_does_not_exist_is_not_found_in_the_same_words(
+    tmp_path, who
+):
+    lab = make_submission(tmp_path)
+    [t] = submit(lab)["trials"]
+    target = t["id"] if who != "nobody" else "T-000099"
+    with pytest.raises(Refusal) as caught:
+        cancel(lab, target, make_agent("student2-g1"))
+    assert (
+        caught.value.code == "not_found" and caught.value.reason == f"no trial {target}"
+    )
+
+
+def test_a_lab_launched_run_is_not_a_students_to_cancel(tmp_path):
+    lab = make_submission(tmp_path)
+    [t] = lab.sub.add_batch(
+        "noise",
+        template="poisson",
+        overrides={},
+        seeds=[0],
+        steps=100,
+        commit="e" * 40,
+        branch="main",
+    )
+    with pytest.raises(Refusal) as caught:
+        cancel(lab, t)
+    assert caught.value.code == "not_found"
+
+
+@pytest.mark.parametrize("state", ["finished", "failed", "cancelled", "rejected"])
+def test_a_trial_that_is_over_cannot_be_cancelled(tmp_path, state):
+    lab = make_submission(tmp_path)
+    [t] = (x["id"] for x in submit(lab)["trials"])
+    path = {
+        "finished": ["queued", "running", "finished"],
+        "failed": ["queued", "failed"],
+        "cancelled": ["cancelled"],
+    }.get(state)
+    if path:
+        lab.sub.move([t], path[0]) if state != "cancelled" else None
+        for step in path[1:] if state != "cancelled" else path:
+            lab.sub.move([t], step)
+    else:
+        lab.sub.move([t], "pending")
+        lab.sub.move([t], "rejected")
+    with pytest.raises(Refusal) as caught:
+        cancel(lab, t)
+    assert caught.value.code == "invalid" and state in caught.value.reason
+
+
+def test_every_cancellable_state_cancels(tmp_path):
+    """Spec Sec. 4, cancel rows: pending, approved, queued and running cancel at once; submit_unknown records the request."""
+    seen = {}
+    for state in CANCELLABLE:
+        lab = make_submission(tmp_path / state)
+        [t] = (x["id"] for x in submit(lab)["trials"])
+        path = {
+            "pending": [],
+            "approved": [],
+            "submit_unknown": ["submit_unknown"],
+            "queued": ["queued"],
+            "running": ["queued", "running"],
+        }[state]
+        if state == "pending":
+            lab.sub.move([t], "pending", waiting_for=["student_jobs"]) if lab.sub.state(
+                t
+            ) == "pending" else None
+            lab.sub.last[t] = {**lab.sub.last[t], "state": "pending"}
+        for step in path:
+            lab.sub.move([t], step)
+        seen[state] = cancel(lab, t)["applied"]
+    assert seen == {
+        "pending": True,
+        "approved": True,
+        "submit_unknown": False,
+        "queued": True,
+        "running": True,
+    }
+
+
+def test_every_run_record_either_path_writes_reads_back_through_the_one_model(tmp_path):
+    """One file, one writer, one shape (review R5-5): agent trials and every lab-launched kind write ``run.json`` through ``RunRecord``."""
+    from autoresearch.records import RunRecord
+
+    lab = make_submission(tmp_path)
+    submit(lab, seeds=[0, 1])
+    for kind in ("noise", "baseline", "full_eval", "locked_test", "planted"):
+        lab.sub.add_batch(
+            kind,
+            template="poisson",
+            overrides={"model._target_": "pkg.Net"},
+            seeds=[0],
+            steps=100,
+            commit="e" * 40,
+            branch="main",
+        )
+    files = sorted((lab.private / "state" / "runs").glob("*/run.json"))
+    assert len(files) == 7
+    read = {f.parent.name: read_state_json(f, RunRecord) for f in files}
+    assert {r.kind for r in read.values()} == {
+        "agent",
+        "noise",
+        "baseline",
+        "full_eval",
+        "locked_test",
+        "planted",
+    }
+    assert {t[0] for t in read} == {"T", "H", "L"}
+    assert all(
+        r.student is None and r.problem is None
+        for t, r in read.items()
+        if r.kind != "agent"
+    )
+    assert json.loads(files[0].read_text())["trial"] == files[0].parent.name

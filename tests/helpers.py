@@ -314,3 +314,176 @@ def run_record(**changes: object) -> dict:
         "config_commits": {"lab_yaml": "b" * 40, "site_file": "c" * 40}, "data_sha256": {},
         "reserved_node_hours": 0.0625, "review_required": False, "retry_of": None, **changes,
     }  # fmt: skip
+
+
+# --- the submission tests (WP9b) ----------------------------------------------------------
+
+SUBMISSION_LAB = {
+    "lab": {"instance": "test-lab", "site": "test", "phase": 1},
+    "templates": {"poisson": {
+        "entry": ["/opt/py/bin/python", "-m", "train"], "image": "localhost/trial@sha256:" + "d" * 64,
+        "overridable": ["model.*", "optim.lr"], "seed_key": "seed", "steps_key": "trainer.steps", "max_steps": 20000,
+        "seconds_per_step": 0.9, "walltime_margin": 0.5, "outputs": {"format": "npy", "files": ["u.npy"], "max_bytes": 1 << 20},
+    }},
+    "budget": {
+        "approval": {"per_trial": 0.5, "per_batch": 2, "per_student": 8},
+        "problem": {"default": {"node_hours": 10, "trials": 2000, "days": 7}, "ceiling": {"node_hours": 20, "trials": 4000, "days": 14}},
+        "project": {"test": 100}, "lab_checks": 2, "review": 2,
+    },
+    "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3},
+    "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1"},
+}  # fmt: skip
+SUBMISSION_SITE = {
+    "site": "test", "account": "acct", "constraint": "gpu", "gpus_per_node": 4,
+    "qos": {"full_node": "regular", "short": {"name": "debug", "max_minutes": 30, "max_running": 2, "max_queued": 5}},
+    "query_interval": 5, "job_python": sys.executable,
+    "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu"]},
+}  # fmt: skip
+PROVENANCE = {
+    "evaluator": {"working_commit": "a" * 40, "private_commit": "b" * 40, "case_set": "sel-v1"},
+    "config_commits": {"lab_yaml": "c" * 40, "site_file": "c" * 40}, "data_sha256": {},
+}  # fmt: skip
+
+
+def make_agent(lab_id: str, role: str = "student"):
+    """A proxy ``Agent`` with a valid token (64 hex digits) and the_lab.api id."""
+    from autoresearch.proxy import Agent
+
+    return Agent(lab_id, role, "a" * 64, "api-" + lab_id.replace("_", "-"))
+
+
+class FakeLabApi:
+    """The parts of the_lab.api that submission uses, in memory, behind ``httpx.MockTransport``.
+
+    Experiments are created ``queued``; a test moves one with :meth:`set` as the patched
+    executor would (``running`` with ``slurm_job_id``, ``completed`` with ``slurm_elapsed_s`` and
+    ``slurm_nodes``, ``failed`` with an ``error``). ``fail_next`` makes the next create answer with
+    that HTTP status (or raise a connection error for ``0``).
+    """
+
+    def __init__(self) -> None:
+        self.experiments: dict[str, dict] = {}
+        self.ideas: list[dict] = []
+        self.resources: dict[str, dict] = {}
+        self.cancelled: list[str] = []
+        self.fail_next: int | None = None
+        self.client = httpx.Client(
+            transport=httpx.MockTransport(self._route), base_url="http://thelab"
+        )
+
+    def set(
+        self,
+        label: str,
+        status: str | None = None,
+        error: str | None = None,
+        **meta: object,
+    ) -> None:
+        """Change an experiment's status, error and meta, as the executor would."""
+        exp = self.experiments[label]
+        exp["status"] = status or exp["status"]
+        exp["error"] = error if error is not None else exp["error"]
+        exp["meta"].update(meta)
+
+    def _route(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        path, method = request.url.path, request.method
+        if method == "PUT" and path.startswith("/api/v1/resources/"):
+            self.resources[path.rsplit("/", 1)[1]] = body
+            return httpx.Response(200, json=body)
+        if method == "GET" and path == "/api/v1/experiments":
+            return httpx.Response(200, json=list(self.experiments.values()))
+        if method == "POST" and path == "/api/v1/ideas/new":
+            self.ideas.append(body)
+            return httpx.Response(200, json={"id": len(self.ideas)})
+        if method == "POST" and path.endswith("/experiments"):
+            if self.fail_next is not None:
+                status, self.fail_next = self.fail_next, None
+                if status == 0:
+                    raise httpx.ConnectError("refused")
+                return httpx.Response(status, json={"detail": "refused"})
+            label = f"e{len(self.experiments) + 1}"
+            self.experiments[label] = {"label": label, "status": "queued", "error": None, "script": body["script_content"], "meta": body["meta"]}  # fmt: skip
+            return httpx.Response(200, json={"label": label, "status": "queued"})
+        label = path.split("/")[4] if path.count("/") >= 4 else ""
+        if label not in self.experiments:
+            return httpx.Response(404, json={"detail": "no such experiment"})
+        if method == "POST" and path.endswith("/cancel"):
+            self.cancelled.append(label)
+            self.experiments[label]["status"] = "cancelled"
+            return httpx.Response(200, json={})
+        return httpx.Response(200, json=self.experiments[label])
+
+
+def make_submission(
+    tmp_path: Path,
+    *,
+    fetch=None,
+    agent_state=None,
+    lab_changes=None,
+    site_changes=None,
+    approach=None,
+    pool=None,
+):
+    """Build a ``Submission`` over an in-memory the_lab.api and a notebook with problem ``P-001`` and approach ``A-001`` (agreed, by ``student1-g1``).
+
+    Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
+    ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``. ``student1-g1`` is allocated 5
+    node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given.
+    """
+    from types import SimpleNamespace
+
+    from autoresearch.durable import JsonlLog
+    from autoresearch.records import (
+        Approach,
+        Problem,
+        append_decision,
+        recover_notebook,
+        write_record,
+    )
+    from autoresearch.submission import Settings, SiteSettings, Submission
+    from autoresearch.trial import utc_now
+
+    private, root, notebook = (
+        tmp_path / "private",
+        tmp_path / "scratch",
+        tmp_path / "notebook",
+    )
+    for folder in (
+        private / "state",
+        root / "trials",
+        root / "project",
+        root / "project-hidden",
+    ):
+        folder.mkdir(parents=True, exist_ok=True)
+    recover_notebook(notebook)
+    base = {"originator": "professor", "created_at": utc_now()}
+    write_record(notebook, Problem(id="P-001", question="q", success_test="s", baseline="b", site="test", pool=pool, **base))  # fmt: skip
+    write_record(notebook, Approach(**{
+        "id": "A-001", "originator": "student1-g1", "created_at": utc_now(), "problem": "P-001", "claim": "c",
+        "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
+        "method_family": "pinn", "component_changed": "loss", "data_used": "none", "builds_on": [],
+        "template": "poisson", "trial_steps": 100, "status": "agreed", "student": "student1-g1", "branch": "idea/1",
+        **(approach or {}),
+    }))  # fmt: skip
+    events, decisions = (
+        JsonlLog(private / "state" / "events.jsonl"),
+        JsonlLog(notebook / "decisions.jsonl"),
+    )
+    append_decision(decisions, kind="budget_allocation", by="postdoc", target="student1-g1", value={"problem": "P-001", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    apis = {"visible": FakeLabApi(), "hidden": FakeLabApi()}
+    states = agent_state or {}
+    sub = Submission(
+        lab=Settings.model_validate({**SUBMISSION_LAB, **(lab_changes or {})}),
+        site=SiteSettings.model_validate({**SUBMISSION_SITE, **(site_changes or {})}),
+        private=private, root=root, notebook=notebook, events=events, decisions=decisions,
+        clients={k: v.client for k, v in apis.items()}, agent_state=lambda agent: states.get(agent, "running"),
+        fetch=fetch or (lambda agent, approach: "e" * 40), provenance=PROVENANCE,
+    )  # fmt: skip
+    return SimpleNamespace(
+        sub=sub, api=apis["visible"], hidden_api=apis["hidden"], agent=make_agent("student1-g1"),
+        notebook=notebook, private=private, root=root, events=events, decisions=decisions, agent_states=states,
+        reopen=lambda: Submission(
+            lab=sub.lab, site=sub.site, private=private, root=root, notebook=notebook, events=JsonlLog(events.path),
+            decisions=decisions, clients=sub.clients, agent_state=sub.agent_state, fetch=sub.fetch, provenance=PROVENANCE,
+        ),
+    )  # fmt: skip
