@@ -1284,3 +1284,37 @@ def test_two_failing_channels_are_each_reported_at_once_on_the_others(env):
         "professor/email",
         "professor/slack",
     ]
+
+
+def test_an_event_that_breaks_routing_does_not_lose_the_events_after_it(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    env.ev(
+        "pings.channel_failed", "owner/slack", "no data"
+    )  # routing needs data.audience
+    env.ev("approval.needed", "AR-0001", "please approve")
+    with pytest.raises(KeyError):
+        p.step()
+    p.step()
+    assert any("please approve" in t for t in env.texts())
+
+
+def test_a_restart_with_channels_at_different_cursors_loses_no_grouped_event(env):
+    both = Channels(normal=["slack", "email"], urgent=["slack", "email"])
+    config = env.config(audiences={"professor": both, "owner": both}, batch_minutes=1)
+    data = {"agent": "student1-g1", "rule": "auth"}
+    (env.mail_dir / "fail").write_text("")
+    first = env.pinger(config)
+    env.ev("security.refused", "student1-g1", "one", data=data)
+    env.ev("security.refused", "student1-g1", "two", data=data)
+    first.step()
+    env.clock.advance(600)
+    first.step()  # Slack has both; e-mail has failed: the cursors now differ
+    assert env.cursor()["owner/slack"] == 2 and env.cursor()["owner/email"] == 0
+    (env.mail_dir / "fail").unlink()
+    second = env.pinger(config)  # the restart
+    env.ev("security.refused", "student1-g1", "three", data=data)
+    second.step()
+    env.clock.advance(600)
+    second.step()
+    assert any("three" in t for t in env.texts())  # Slack must get the new one too
+    assert env.cursor()["owner/slack"] == 3

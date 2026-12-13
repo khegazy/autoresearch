@@ -531,8 +531,10 @@ class Pinger:
         complete = data[
             : data.rfind(b"\n") + 1
         ]  # a last line without a newline is unfinished
-        self._offset += len(complete)
-        for line in complete.splitlines():
+        for line in complete.splitlines(keepends=True):
+            # Past this line before it is handled: an event that raises is skipped once,
+            # and the lines after it are read at the next step, not lost until a restart.
+            self._offset += len(line)
             try:
                 event = Event.model_validate_json(line)
             except ValueError:
@@ -575,22 +577,20 @@ class Pinger:
                     event.data.get("rule") or event.data.get("cause") or "",
                     routing.audience,  # a hidden event never shares a group with an agent-visible one
                 )
-                held, _ = self._held.get(group, (None, None))
-                if held:  # the count grows; the text is the latest event's, all of it
+                held, kept = self._held.get(
+                    group, (item, routing._replace(channels=[]))
+                )
+                if held is not item:  # the count grows; the text is the latest event's
                     held.subject, held.summary = item.subject, item.summary
                     held.links, held.at = item.links, item.at
                     held.count += 1
                     held.seqs.append(event.seq)
-                else:
-                    self._held[group] = (
-                        item,
-                        Routing(
-                            routing.audience,
-                            routing.urgent,
-                            [k.split("/")[1] for k in keys],
-                            True,
-                        ),
-                    )
+                # The channels this event still needs, added to the group's: after a restart
+                # an older event may be due on fewer channels than a newer one.
+                channels = dict.fromkeys(
+                    [*kept.channels, *(k.split("/")[1] for k in keys)]
+                )
+                self._held[group] = (held, kept._replace(channels=list(channels)))
                 self._release(group, now)  # the first of a key goes at once
             else:
                 for key in keys:
