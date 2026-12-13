@@ -124,7 +124,7 @@ def test_training_is_deterministic_for_a_fixed_seed(tmp_path):
     for d, seed in zip(dirs, (3, 3, 4), strict=True):
         d.mkdir()
         train(make_cfg(*TINY, f"seed={seed}"), d)
-    pred = [np.load(d / "prediction.npz")["u"] for d in dirs]
+    pred = [np.load(d / "prediction.npy") for d in dirs]
     assert np.array_equal(pred[0], pred[1])
     assert not np.array_equal(pred[0], pred[2])
     assert score_run(dirs[0]) == score_run(dirs[1])
@@ -152,7 +152,7 @@ def test_other_models_plug_in_by_target(tmp_path):
         ],
     }
     result = train(cfg, tmp_path)
-    assert np.load(tmp_path / "prediction.npz")["u"].shape == (EVAL_POINTS,)
+    assert np.load(tmp_path / "prediction.npy").shape == (EVAL_POINTS,)
     assert result["device"] == "cpu"
 
 
@@ -173,7 +173,7 @@ def test_entry_point_writes_outputs_and_no_score(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert {"prediction.npz", "config.yaml", "result.json"} <= {
+    assert {"prediction.npy", "config.yaml", "result.json"} <= {
         p.name for p in run.iterdir()
     }
     result = json.loads((run / "result.json").read_text())
@@ -191,5 +191,5 @@ def test_entry_point_writes_outputs_and_no_score(tmp_path):
         assert not any(
             word in path.read_text().lower() for word in ("rel_l2", "relative", "score")
         )
-    assert set(np.load(run / "prediction.npz").files) == {"u"}
+    assert np.load(run / "prediction.npy", allow_pickle=False).shape == (EVAL_POINTS,)
     assert score_run(run) > 0

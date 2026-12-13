@@ -61,7 +61,8 @@ reads them from a config file.
 Install the optional dependencies (`uv sync --extra examples`), then, from the repository root:
 
 ```bash
-# train the baseline on the paper's case (outputs go to Hydra's run folder)
+# train the baseline on the paper's case (outputs go to Hydra's run folder, which defaults
+# to $AUTORESEARCH_SCRATCH/runs/poisson1d/<time>, or $SCRATCH when that is unset)
 PYTHONPATH=examples python -m poisson1d.train problem=paper seed=0 hydra.run.dir=<run folder>
 # the three visible problems and several seeds at once
 PYTHONPATH=examples python -m poisson1d.train -m problem=paper,visible_b,visible_c seed=0,1,2
@@ -69,7 +70,8 @@ PYTHONPATH=examples python -m poisson1d.train -m problem=paper,visible_b,visible
 PYTHONPATH=examples python -m poisson1d.score <run folder> [<run folder> ...]
 ```
 
-A run folder holds `prediction.npz` (the prediction on a fixed grid of 1001 points),
+A run folder holds `prediction.npy` (the prediction on a fixed grid of 1001 points, one plain
+float64 array: a `.npz` archive could unpack to more than its file size shows),
 `config.yaml`, `train_log.jsonl` (step, mean loss over each 100 iterations, learning rate),
 and `result.json` (device, steps, final training loss as the mean over the last
 100 iterations, training time, time per iteration and wall time). The tests

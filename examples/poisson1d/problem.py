@@ -119,7 +119,7 @@ def score_run(run_dir: Path) -> float:
     Parameters
     ----------
     run_dir : pathlib.Path
-        Folder holding ``config.yaml`` and ``prediction.npz`` (array ``u``, shape
+        Folder holding ``config.yaml`` and ``prediction.npy`` (one array, shape
         ``(EVAL_POINTS,)``).
 
     Returns
@@ -131,8 +131,9 @@ def score_run(run_dir: Path) -> float:
     Raises
     ------
     ValueError
-        If ``prediction.npz`` holds anything but the one array ``u``, holds pickled
-        objects, or ``u`` fails the checks of ``relative_l2``.
+        If ``prediction.npy`` is not a plain ``.npy`` array (a pickled object array, or an
+        archive such as ``.npz`` saved under that name) or fails the checks of
+        ``relative_l2``.
 
     Notes
     -----
@@ -142,9 +143,10 @@ def score_run(run_dir: Path) -> float:
     """
     cfg = OmegaConf.load(run_dir / "config.yaml")
     problem = Poisson1D(**OmegaConf.to_container(cfg.problem))
-    with np.load(run_dir / "prediction.npz", allow_pickle=False) as saved:
-        if saved.files != ["u"]:
-            raise ValueError(
-                f"prediction.npz must hold only the array 'u', got {saved.files}"
-            )
-        return relative_l2(torch.from_numpy(saved["u"]), problem)
+    saved = np.load(run_dir / "prediction.npy", allow_pickle=False)
+    if not isinstance(saved, np.ndarray):  # an .npz archive: not the agreed format
+        saved.close()
+        raise ValueError(
+            f"prediction.npy must be one plain .npy array, got {type(saved)}"
+        )
+    return relative_l2(torch.from_numpy(saved), problem)
