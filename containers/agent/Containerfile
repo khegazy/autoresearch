@@ -31,9 +31,10 @@ RUN cd /src && UV_PROJECT_ENVIRONMENT=/opt/the_lab uv sync --locked --no-dev --n
 FROM ${BASE}
 ARG CLAUDE_VERSION
 ARG CLAUDE_SHA256
-# python3-minimal gives /usr/bin/python3, which NERSC's guard hook calls by that path.
+# python3 (not python3-minimal, which lacks shlex and more) gives /usr/bin/python3, which
+# NERSC's guard hook is run with by that path.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git python3-minimal socat \
+    && apt-get install -y --no-install-recommends ca-certificates curl git python3 socat \
     && curl -fsSL -o /usr/local/bin/claude \
         "https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude" \
     && echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c - \
@@ -42,6 +43,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=the_lab /opt/the_lab /opt/the_lab
+# Makes NERSC's PreToolUse guard hook fail closed (see the file); root-owned, so read-only to the agent.
+COPY --chmod=755 lab-guard /usr/local/bin/lab-guard
 RUN ln -s /opt/the_lab/bin/the-lab /usr/local/bin/the-lab \
     # IPv6 connections to Anthropic time out on Perlmutter (D-009): prefer IPv4.
     && echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf \

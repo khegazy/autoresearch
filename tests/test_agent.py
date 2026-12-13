@@ -5,6 +5,7 @@ containers with the same argument list."""
 import json
 import re
 import uuid
+from pathlib import Path
 
 import pytest
 from autoresearch.agent import (
@@ -196,14 +197,20 @@ def test_managed_settings(tmp_path):
     }
     assert settings["hooks"]["SessionStart"][0]["matcher"] == "compact"
     guard = settings["hooks"]["PreToolUse"][0]
-    assert guard["hooks"][0]["command"] == f"/usr/bin/python3 {tmp_path}/guard.py"
+    assert guard["hooks"][0]["command"] == (
+        f"/usr/local/bin/lab-guard 10 /usr/bin/python3 {tmp_path}/guard.py"
+    )
+    assert guard["hooks"][0]["onFailure"] == "block"  # fail closed, as lab-guard does
+    assert guard["hooks"][0]["timeout"] > 10  # longer than the wrapper's own limit
     commands = [
         h["command"]
         for hooks in settings["hooks"].values()
         for e in hooks
         for h in e["hooks"]
     ]
-    assert all(c.startswith(("/opt/lab/hooks/", "/usr/bin/python3 ")) for c in commands)
+    assert all(
+        c.startswith(("/opt/lab/hooks/", "/usr/local/bin/lab-guard ")) for c in commands
+    )
     assert list((folder / "managed-settings.d").iterdir()) == []
     assert (
         folder / "managed-settings.json"
@@ -215,6 +222,12 @@ def test_managed_settings(tmp_path):
         "PreToolUse"
         not in json.loads((folder / "managed-settings.json").read_text())["hooks"]
     )
+
+
+@pytest.mark.parametrize("bad", ["relative/guard.py", "/x;rm -rf ~", "/x y.py"])
+def test_managed_settings_refuses_an_unsafe_site_hook_path(tmp_path, bad):
+    with pytest.raises(ValueError, match="site_hook"):
+        write_managed_settings(tmp_path, site_hook=Path(bad))
 
 
 def test_managed_settings_refuses_a_filled_dropin_folder(tmp_path):

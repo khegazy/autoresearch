@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import tarfile
@@ -39,6 +40,12 @@ API_URL = f"http://127.0.0.1:{FORWARDER_PORT}"
 # The agent's user in the image (uid 1000, see the Containerfile). ``keep-id`` maps it to
 # the host user, whose 0600 socket and 0700 folders it must open (measured, see the docs).
 AGENT_UID = 1000
+# The site's guard hook runs through the image's ``lab-guard``, which blocks the tool call
+# on any failure; Claude Code alone would let it through (``containers/agent/lab-guard``).
+# ``GUARD_SECONDS`` is how long the hook may take; Claude Code's own limit is longer, so
+# the wrapper answers first, and ``onFailure: block`` covers the wrapper itself failing.
+GUARD_WRAPPER = "/usr/local/bin/lab-guard"
+GUARD_SECONDS = 10
 
 # Starts the forwarder, checks it survived its own start (a port in use would make it exit
 # at once), then replaces the shell with the real command, "$@".
@@ -177,11 +184,16 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         Folder to fill; created if missing. Rewritten at every start of the lab manager.
     site_hook : Path or None
         The site's guard script (Perlmutter: NERSC's filesystem guard), run for every
-        ``Bash`` call with the image's ``/usr/bin/python3``. It must be mounted at the same
-        path (``read_only_mounts`` of :func:`agent_run_command`).
+        ``Bash`` call with the image's ``/usr/bin/python3`` through ``lab-guard``, so that a
+        crash, timeout or oversized command blocks the call instead of letting it through.
+        It must be mounted at the same path (``read_only_mounts`` of
+        :func:`agent_run_command`). ``onFailure`` needs Claude Code 2.1.295 or later (docs,
+        "Hooks reference"; the name is in the 2.1.336 binary).
 
     Raises
     ------
+    ValueError
+        If ``site_hook`` is not a plain absolute path.
     FileExistsError
         If ``managed-settings.d`` holds anything; the drop-in folder must stay empty.
     """
@@ -193,8 +205,18 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         "SessionStart": [{"matcher": "compact", "hooks": [command("session_start")]}],
     }
     if site_hook is not None:
+        if not site_hook.is_absolute() or not re.fullmatch(
+            r"[\w./+-]+", str(site_hook)
+        ):
+            raise ValueError(
+                f"site_hook must be a plain absolute path, got {site_hook}"
+            )
+        guard = shlex.join(
+            [GUARD_WRAPPER, str(GUARD_SECONDS), "/usr/bin/python3", str(site_hook)]
+        )
         hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [{
-            "type": "command", "command": f"/usr/bin/python3 {site_hook}", "timeout": 2,
+            "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,
+            "onFailure": "block",
         }]}]  # fmt: skip
     settings = {
         "allowManagedHooksOnly": True,
