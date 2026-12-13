@@ -1,0 +1,16 @@
+# Trial image: Python, CUDA PyTorch and Hydra, at exactly the versions in uv.lock.
+#
+# Build from the repository root (see docs/design/trials.qmd, "The trial image"):
+#   podman-hpc build -f containers/trial/Containerfile -t autoresearch-trial:<tag> .
+# Nothing lab-specific is baked in: the code, inputs and launcher are mounted at run time.
+FROM docker.io/library/python:3.12-slim
+
+# The lock file is the one place that pins versions (also the GPU wheels: torch bundles its
+# CUDA runtime). `uv export` reads it; the project itself is not installed.
+COPY pyproject.toml uv.lock /tmp/lock/
+RUN pip install --no-cache-dir uv \
+ && uv export --project /tmp/lock --frozen --no-dev --extra examples --no-emit-project --no-hashes \
+      -o /tmp/requirements.txt \
+ && uv pip install --system --no-cache -r /tmp/requirements.txt \
+ && pip uninstall -y uv \
+ && rm -rf /tmp/lock /tmp/requirements.txt
