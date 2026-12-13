@@ -247,7 +247,6 @@ _MENTION = re.compile(r"(?<![\w@])@([a-zA-Z0-9_-]+)\b")  # routes/messages.py:13
 _CODE = re.compile(r"```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`")
 _TEXT_FIELDS = ("text", "tldr", "title", "summary", "conclusion")
 _IDENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_UNSET = float("-inf")
 
 
 class Refusal(Exception):  # noqa: N818
@@ -297,14 +296,10 @@ LabTools = Callable[[Agent, str, str, Json], Awaitable[tuple[int, Json]]]
 
 @dataclass
 class _Counters:
-    """Per-agent mutable state: write times, requests in flight, refusal-ping bookkeeping."""
+    """Per-agent mutable state: write times and requests in flight."""
 
     writes: collections.deque[float] = field(default_factory=collections.deque)
     inflight: int = 0
-    pending: int = 0
-    last_refusal: Refusal | None = None
-    last_ping: float = _UNSET
-    timer: asyncio.TimerHandle | None = None
 
 
 def _leaves(node: Json) -> Iterator[str]:
@@ -477,12 +472,10 @@ class Proxy:
     lab_tools : LabTools, optional
         ``async (agent, method, path, json_body) -> (status, json_result)``, the handler of
         ``/lab/v1/*`` (Section 5). Default: those paths answer 404.
-    on_refusal : Callable[[str, str, str, int], None], optional
-        Called as ``(agent lab id, rule, detail, count)`` for the ``security.refused`` event:
-        at once for an agent's first refusal, then at most once per ``ping_interval_s`` with the
-        number of refusals since the last call.
-    ping_interval_s : float
-        Seconds between refusal events per agent (spec: 10 minutes).
+    on_refusal : Callable[[str, str, str], None], optional
+        Called as ``(agent lab id, rule, detail)`` once for every refusal, with that refusal's
+        own rule, so the caller can tell an attack from a mistake. It does no grouping: ``serve``
+        groups owner events once, keyed (event, agent, rule).
     """
 
     def __init__(
@@ -495,8 +488,7 @@ class Proxy:
         message_max_chars: int,
         lab_threads: Callable[[], Collection[int]] = lambda: (),
         lab_tools: LabTools | None = None,
-        on_refusal: Callable[[str, str, str, int], None] | None = None,
-        ping_interval_s: float = 600.0,
+        on_refusal: Callable[[str, str, str], None] | None = None,
     ) -> None:
         agents = list(agents)
         owner: dict[str, int] = {}
@@ -533,7 +525,7 @@ class Proxy:
         )
         self._log = JsonlLog(request_log)
         self._lab_threads, self._lab_tools = lab_threads, lab_tools
-        self._on_refusal, self._ping_interval = on_refusal, ping_interval_s
+        self._on_refusal = on_refusal
         self._counters = {lab_id: _Counters() for lab_id in self.agents}
         self._openapi: dict[str, tuple[bytes, str]] = {}
 
@@ -564,9 +556,7 @@ class Proxy:
         self._openapi = {role: _filtered_openapi(spec, role) for role in ROLE_ROUTES}
 
     async def close(self) -> None:
-        """Report the pending refusal counts, then close the upstream client and the log."""
-        for lab_id in self.agents:
-            self._flush_ping(lab_id)
+        """Close the upstream client and the log."""
         await self._client.aclose()
         self._log.close()
 
@@ -1184,36 +1174,13 @@ class Proxy:
     # Refusal events (spec Section 6, "Request log and refused attempts")
     # ----------------------------------------------------------------------------------
     def _ping(self, lab_id: str, refusal: Refusal) -> None:
-        """Count a refusal; raise the event at once if the agent's window is open, else later."""
-        state = self._counters[lab_id]
-        state.pending += 1
-        state.last_refusal = refusal
-        if state.timer is None:
-            wait = state.last_ping + self._ping_interval - time.monotonic()
-            if wait <= 0:
-                self._flush_ping(lab_id)
-            else:
-                state.timer = asyncio.get_running_loop().call_later(
-                    wait, self._flush_ping, lab_id
-                )
-
-    def _flush_ping(self, lab_id: str) -> None:
-        state = self._counters[lab_id]
-        if state.timer is not None:
-            state.timer.cancel()
-            state.timer = None
-        if (
-            state.pending
-            and self._on_refusal is not None
-            and state.last_refusal is not None
-        ):
-            count, state.pending, state.last_ping = state.pending, 0, time.monotonic()
-            try:
-                self._on_refusal(
-                    lab_id, state.last_refusal.rule, state.last_refusal.detail, count
-                )
-            except Exception:
-                logger.exception("on_refusal failed")
+        """Report one refusal, with its own rule, to ``on_refusal``; a failing callback is logged."""
+        if self._on_refusal is None:
+            return
+        try:
+            self._on_refusal(lab_id, refusal.rule, refusal.detail)
+        except Exception:
+            logger.exception("on_refusal failed")
 
 
 async def _drop_cookies(request: httpx.Request) -> None:

@@ -861,7 +861,7 @@ class TestLongRequests:
             t.join()
         assert results.count(200) == proxy_module.MAX_INFLIGHT
         assert results.count(403) == 3
-        assert any(rule == "concurrency" for _, rule, _, _ in stack.refusals)
+        assert any(rule == "concurrency" for _, rule, _ in stack.refusals)
 
     def test_websocket_works_end_to_end_for_the_roles_that_have_it(self, stack, fake):
         for lab_id in ("student1-g1", "postdoc", "skeptic-T-000001"):
@@ -982,7 +982,7 @@ class TestRequestLog:
     def test_every_refusal_raises_the_security_event(self, stack, fake):
         with stack.client("student1-g1") as client:
             client.post("/api/v1/queue/pause")
-        assert [(a, rule) for a, rule, _, _ in stack.refusals] == [
+        assert [(a, rule) for a, rule, _ in stack.refusals] == [
             ("student1-g1", "route")
         ]
         with stack.client("student1-g1") as client:

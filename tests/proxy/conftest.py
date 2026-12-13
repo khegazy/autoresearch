@@ -114,7 +114,7 @@ class Harness:
         **proxy_options: Any,
     ) -> None:
         self.folder, self.agents = folder, agents
-        self.refusals: list[tuple[str, str, str, int]] = []
+        self.refusals: list[tuple[str, str, str]] = []
         self.lab_threads: set[int] = set()
         self.log_path = folder / "state" / "requests.jsonl"
         self.proxy = Proxy(

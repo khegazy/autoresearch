@@ -263,7 +263,7 @@ def event_class(event: Event) -> str | None:
 class RefusalMonitor:
     """Turn the proxy's refusal reports into events (spec Sec. 6, "Which refusals are security events").
 
-    An instance is the proxy's ``on_refusal(agent, rule, detail, count)`` callback. Each
+    An instance is the proxy's ``on_refusal(agent, rule, detail)`` callback, called once per refusal with that refusal's own rule. Each
     attack-class refusal is a ``security.refused`` event; ``pings.attack_refusals_pause`` of
     them from one agent within an hour pause that agent (``agent.paused``, cause
     ``security``). Policy refusals are counted per agent; past
@@ -298,12 +298,12 @@ class RefusalMonitor:
         )
         self._windows: dict[tuple[str, bool], deque[float]] = {}
 
-    def __call__(self, agent: str, rule: str, detail: str, count: int = 1) -> None:
-        """Record ``count`` refusals of ``rule`` by ``agent``; raise events as needed."""
+    def __call__(self, agent: str, rule: str, detail: str) -> None:
+        """Count one refusal of ``rule`` by ``agent`` in its own window; raise events as needed."""
         now, attack = self._clock(), rule in ATTACK_RULES
         stamp = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         window = self._windows.setdefault((agent, attack), deque())
-        window.extend([now] * count)
+        window.append(now)
         while window and window[0] <= now - 3600:
             window.popleft()
         data = {"agent": agent, "rule": rule}
@@ -312,7 +312,7 @@ class RefusalMonitor:
                 self._events,
                 "security.refused",
                 agent,
-                f"{agent} refused ({rule}){f' x{count}' if count > 1 else ''}: {detail}",
+                f"{agent} refused ({rule}): {detail}",
                 data=data,
                 at=stamp,
             )

@@ -455,8 +455,8 @@ def test_grouping_is_keyed_by_event_agent_and_rule(env):
 def test_an_attack_is_not_hidden_behind_a_later_policy_refusal(env):
     # The issue of docs/notes/issues/proxy_ping_grouping.md: each refusal's rule reaches serve intact.
     monitor = RefusalMonitor(env.config(), env.log, lambda agent: None, env.clock)
-    monitor("student1-g1", "auth", "another agent's token", 1)
-    monitor("student1-g1", "message_size", "too long", 1)
+    monitor("student1-g1", "auth", "another agent's token")
+    monitor("student1-g1", "message_size", "too long")
     env.pinger(env.config(batch_minutes=1)).step()
     assert (
         len(env.texts()) == 1
@@ -718,6 +718,8 @@ def test_a_failing_endpoint_is_retried_after_1_2_4_minutes_and_channel_failed_is
         env.clock.advance(wait)
         p.step()
         assert len(env.slack.bodies) == attempts
+        # only the third failure in a row raises it, not the second
+        assert len(env.journal("pings.channel_failed")) == (attempts == 3)
     p.step()  # reads the pings.channel_failed event the third failure wrote
     assert [e["data"] for e in env.journal("pings.channel_failed")] == [
         {"audience": "professor", "channel": "slack"}
@@ -1010,10 +1012,10 @@ def test_attack_rules_raise_security_events_and_the_fifth_in_an_hour_pauses_the_
 ):
     mon, paused = monitor
     for _ in range(4):
-        mon("student1-g1", rule, "detail", 1)
+        mon("student1-g1", rule, "detail")
         env.clock.advance(60)
     assert paused == [] and len(env.journal("security.refused")) == 4
-    mon("student1-g1", rule, "detail", 1)
+    mon("student1-g1", rule, "detail")
     assert paused == ["student1-g1"]
     assert env.journal("security.refused")[-1]["data"] == {
         "agent": "student1-g1",
@@ -1030,25 +1032,25 @@ def test_attack_refusals_older_than_an_hour_do_not_count_and_agents_are_counted_
 ):
     mon, paused = monitor
     for _ in range(4):
-        mon("a", "auth", "d", 1)
+        mon("a", "auth", "d")
     env.clock.advance(3601)
-    mon("a", "auth", "d", 1)
+    mon("a", "auth", "d")
     for _ in range(4):
-        mon("b", "auth", "d", 1)
+        mon("b", "auth", "d")
     assert paused == []
-    mon("b", "framing", "d", 1)  # the rule does not matter, the class does
+    mon("b", "framing", "d")  # the rule does not matter, the class does
     assert paused == ["b"]
 
 
 def test_a_resumed_agent_needs_a_fresh_set_of_refusals_to_be_paused_again(env, monitor):
     mon, paused = monitor
     for _ in range(5):
-        mon("a", "auth", "d", 1)
+        mon("a", "auth", "d")
     assert paused == ["a"]
     for _ in range(4):
-        mon("a", "auth", "d", 1)
+        mon("a", "auth", "d")
     assert paused == ["a"]
-    mon("a", "auth", "d", 1)
+    mon("a", "auth", "d")
     assert paused == ["a", "a"]
 
 
@@ -1071,7 +1073,7 @@ def test_a_resumed_agent_needs_a_fresh_set_of_refusals_to_be_paused_again(env, m
 def test_policy_rules_raise_no_security_event_and_never_pause(env, monitor, rule):
     mon, paused = monitor
     for _ in range(20):
-        mon("a", rule, "d", 1)
+        mon("a", rule, "d")
     assert (
         not env.journal("security.refused")
         and not env.journal("agent.paused")
@@ -1083,7 +1085,7 @@ def test_policy_rules_raise_no_security_event_and_never_pause(env, monitor, rule
 def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor):
     mon, paused = monitor
     for i in range(21):
-        mon("a", ["route", "bad_json", "message_size"][i % 3], "d", 1)
+        mon("a", ["route", "bad_json", "message_size"][i % 3], "d")
         env.clock.advance(60)  # 21 refusals in 21 minutes
     (event,) = env.journal("agent.policy_refusals")
     assert event["subject"] == "a" and "20" in event["summary"] and paused == []
@@ -1093,26 +1095,43 @@ def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor)
 def test_policy_refusals_spread_over_more_than_an_hour_never_cross(env, monitor):
     mon, _ = monitor
     for _ in range(100):
-        mon("a", "route", "d", 1)
+        mon("a", "route", "d")
         env.clock.advance(300)  # 12 an hour
     assert not env.journal("agent.policy_refusals")
 
 
-def test_the_monitor_accepts_the_proxy_callback_signature_with_a_count(env, monitor):
+def test_an_attack_refusal_followed_by_a_policy_refusal_still_counts_as_an_attack(
+    env, monitor
+):
+    # The proxy reports each refusal with its own rule (docs/notes/issues/proxy_ping_grouping.md);
+    # a policy refusal after an attack must not turn the attack into a policy refusal.
     mon, paused = monitor
-    mon("a", "auth", "d", 5)  # an old-style grouped report of five
+    for _ in range(4):
+        mon("a", "auth", "probe")
+        mon("a", "message_size", "too long")
+        env.clock.advance(60)
+    assert paused == [] and len(env.journal("security.refused")) == 4
+    assert not env.journal("agent.policy_refusals")
+    mon("a", "framing", "probe")  # the 5th attack refusal, whatever came between
     assert paused == ["a"]
+    assert [e["data"]["rule"] for e in env.journal("security.refused")] == [
+        "auth",
+        "auth",
+        "auth",
+        "auth",
+        "framing",
+    ]
 
 
 def test_a_long_detail_is_cut_to_the_summary_limit(env, monitor):
     mon, _ = monitor
-    mon("a", "auth", "d" * 1000, 1)
+    mon("a", "auth", "d" * 1000)
     assert len(env.journal("security.refused")[0]["summary"]) == 200
 
 
 def test_a_refusal_reaches_the_owner_urgently_on_slack_and_email(env, monitor):
     mon, _ = monitor
-    mon("student1-g1", "auth", "another agent's token", 1)
+    mon("student1-g1", "auth", "another agent's token")
     env.pinger().step()
     assert (
         "security.refused" in env.texts()[0]
