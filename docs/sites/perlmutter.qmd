@@ -148,6 +148,21 @@ and by `tests/site/test_trial_site.py`.
 - Mounts other than podman's own and the GPU libraries are exactly `/work`, `/run/lab/inputs.json`,
   `/opt/lab/run_trial.py` and `/out`. Writing to the first three gives `EROFS`.
 
+**Kernel walls of a trial container** (review of WP5, `docs/notes/research/2026-12-13_review_wp5.md`)
+
+- With podman-hpc's defaults a trial container has no system-call filter (`Seccomp: 0`), the
+  default capabilities, and can create a nested user namespace (`unshare -Ur` works). With
+  `--security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all
+  --security-opt=no-new-privileges` it has `Seccomp: 2`, no capabilities, `NoNewPrivs: 1`, and
+  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` and `--pids-limit` also work.
+  PyTorch still ran a matrix product on the GPU with all of these.
+- `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
+  the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
+  for trials (it is off for agents, Section 7).
+- The hook puts all four `/dev/nvidia<n>` files into every container, but opening any but the
+  step's own fails with `EPERM` (the step's device cgroup). PyTorch saw one GPU with
+  `CUDA_VISIBLE_DEVICES` unset or set to `0,1,2,3`: GPUs are walled by Slurm, not by the variable.
+
 ## 7. Building images with podman-hpc and making them visible
 
 The agent image is built on a login node (`docs/design/agent_image.qmd`); the code is
