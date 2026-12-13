@@ -1,0 +1,256 @@
+---
+title: "The pinned the_lab.api"
+subtitle: "Lambda's experiment server, fixed at one commit, with eight patches for Slurm sites like NERSC"
+---
+
+The lab uses Lambda's `the_lab.api` [@lambda2026thelabapi] for its experiment queue, Slurm
+monitoring, records, threads and dashboard (decision D-008). It does not use that project's
+agent launcher or agent worktrees. This page explains the pinned copy, what each patch
+changes and why, how to install it, and how to start the server so that it listens on
+a Unix socket and not on a network port.
+
+References of the form `slurm.py:143` are to `the_lab/executors/slurm.py` at commit
+`3641d23` of the upstream repository, before our patches. The evidence for each change is
+the audit, `docs/notes/research/2026-12-13_the_lab_api_audit.md` in the repository.
+
+## 1. What is pinned
+
+- **Upstream commit.** `3641d237d4d223b6bd0d7f5c1f3a0a73d8e59ceb`
+  (`LambdaLabsML/the_lab.api`, MIT license).
+- **Patches.** `vendor/the_lab_api/patches/0001-*.patch` to `0008-*.patch`, in
+  `git format-patch` form against that commit. We keep patches, not a fork, so that each
+  change is reviewable on its own and a newer upstream can be tried by re-applying them.
+- **Dependencies.** The versions in upstream's `uv.lock`, installed with `uv sync --locked`.
+- **Dashboard.** Built from the pinned sources and `dashboard/package-lock.json` (patch 6), never downloaded.
+
+Nothing is installed into the lab's own environment. The pinned copy lives in a separate
+clone and a separate virtual environment on scratch.
+
+## 2. The patches
+
+| No. | Patch | Audit | Upstream place |
+| --- | --- | --- | --- |
+| 1 | P1: no `--partition` by default; optional `--constraint`; strict value checks | Sec. 2, P1 | `slurm.py:143,152,635`; `queue.py:443-509` |
+| 2 | Explicit Python: the executor config key `python` | Sec. 2, Python in jobs | `slurm.py:402,417,532,612,893` |
+| 3 | P4: one shared `squeue` and `sacct` query for all jobs | Sec. 2, P4 | `slurm.py:952-1039`; `runner.py:1382-1534` |
+| 4 | P3: a failed submission is marked failed and cleaned up; an unconfirmed one is settled by name | Sec. 2, P3 | `runner.py:1283-1309`; `slurm.py:173-223,812-939` |
+| 5 | D-021: no job callbacks | Sec. 3 (callbacks); consistency pass C-22 | `slurm.py:728-805`; `runner.py:1183-1203` |
+| 6 | P10: `the-lab init` never downloads a dashboard | Sec. 7 (network calls) | `cli.py:162-205,1610-1727` |
+| 7 | `slurm_conf` is optional: no Lambda path exported as `SLURM_CONF` | found by the real-Slurm check | `slurm.py:153,182,269` |
+| 8 | Upstream tests whose expectations the patches change on purpose | | `tests/` |
+
+### Patch 1: partition, qos and constraint (P1)
+
+The job script always started with `#SBATCH --partition=<partition>`, defaulted the partition
+to `lowprio` (`slurm.py:143`) and the QOS to the partition name (`slurm.py:152`). On Perlmutter a
+GPU job takes no partition line and selects hardware with `--constraint gpu` (site test T8).
+
+- `partition` and `qos` now default to unset, and an unset value writes no directive.
+- A new `constraint` key writes `#SBATCH --constraint=...`.
+- `partition`, `account`, `qos` and `constraint` are checked against a strict pattern in
+  `_validate_executor_config`. They become `#SBATCH` lines, so a line break would add a
+  directive; upstream checked none of them (audit Sec. 2).
+- Set `account` and an explicit `qos`, for example `debug`, in the resource's `executor_config`.
+
+### Patch 2: explicit Python
+
+Slurm commands run through `bash -lc` with a reduced environment, which on NERSC resolves
+`python3` to the system Python 3.6. The job script runs a checkout-verification helper
+that needs Python 3.7 or later (`worktree_attestation.py:7,108`), so every job would exit with
+code 125 before the trial started. The audit found five bare `python3` calls: the helper
+before start-up and again before `exec`, the snapshot check, the per-job venv, and the same
+helper over `bash -lc` at submit and cleanup time.
+
+The executor key `python` names the interpreter for all of them. Set it to an absolute path
+(the lab environment's `python`). The default stays `python3`, so an unconfigured resource
+behaves as upstream does. The value is checked against `[A-Za-z0-9_./+-]+` because it is
+spliced into shell text.
+
+### Patch 3: shared scheduler queries (P4)
+
+Upstream ran one `squeue -j`, a second `squeue` for the start time, and one `sacct` per job
+every 30 seconds (`slurm.py:952-1039`). NERSC counts every Slurm command against a per-user
+rate.
+
+- All executors for the same scheduler share one result per tool. It is reused for
+  `query_interval` seconds (executor key, default 60).
+- `squeue --me` lists every live job once. `sacct --jobs=<ids>` covers every job that asked in the
+  last ten minutes, so the monitors' routine `squeue` polls already put all running jobs
+  in the one `sacct` query.
+- Each key (host, tool) has its own lock, held across the scheduler call. Callers of one key
+  wait for one query and reuse it, and a slow `sacct` never blocks `squeue`.
+- A failed query raises and is not kept. The runner reads an exception as "state unknown"
+  and a missing job as "possibly finished" (`runner.py:1403-1407`), so failure must raise.
+- Costs: a state change is seen up to `query_interval` late, a finished job reads as absent
+  instead of `COMPLETED` (the monitor confirms through `sacct` either way), a submission drops
+  the cached `squeue` result, and `squeue --me` needs Slurm 20.11 or later.
+
+### Patch 4: failed and unconfirmed submissions (P3)
+
+Upstream left a failed submission queued; the scheduler (every 2 s) retried it at once, and each
+retry failed on the leftover job folder (`runner.py:1306-1309`, `queue.py:70`, `slurm.py:841`).
+
+- **Known failure** (sbatch exited non-zero, or a step before it failed). The experiment is
+  marked `failed` with the error. `SlurmExecutor.abandon_submission` unlocks and removes the
+  checkout, then removes the job folder. With `ssh_host: local` a failed `git push` has
+  exited, so the lifecycle lock (`slurm.py:173-223`) is released instead of kept.
+- **Unconfirmed submission** (sbatch timed out, was killed, or the link dropped). A job may exist, so
+  nothing is deleted. The experiment stays `running` with `meta.slurm_submit_unknown`, and its token and
+  reserved units are kept. A task looks for the job named `thelab-<label>` in `squeue`, then
+  `sacct`, and again after one `query_interval`. If found, the job is monitored as usual. If
+  absent both times, the experiment is failed, the checkout and folder are removed, and the units
+  are released. The task restarts after a server restart. `sbatch` writes no Git state, so only this
+  error releases the lifecycle lock; every other uncertain error still keeps it (upstream rule,
+  `slurm.py:173-223`).
+- A brief scheduler error now fails a trial for good. Resubmission is the lab manager's decision.
+
+### Patch 5: no job callbacks (D-021)
+
+The job script posted progress, `/pull` and `/slurm_done` to `$THE_LAB_API_URL` with
+`Authorization: Bearer $THE_LAB_TOKEN` (`slurm.py:728-805`). The address was guessed with a
+UDP connect to 8.8.8.8 and the port from `THE_LAB_PORT` (`runner.py:1183-1203`). A compute node
+cannot reach a Unix socket, and anyone who could bind that TCP address would receive the token.
+
+Removed: the progress watcher, the final progress post, the `/pull` and `/slurm_done` calls, the wait
+for stable artifact files that preceded them, the callback URL detection, and registration of the run token.
+
+Nothing else waited for them:
+
+- Completion is decided by the monitor from `squeue` and `sacct` (`runner.py:1382-1774`). For native-requeue
+  jobs `/slurm_done` already changed nothing (`routes/experiments.py:2510-2540`).
+- Progress and results: the monitor links the job folder into the experiment folder on every poll
+  (`link_results`, `slurm.py:1056-1116`), including `script.progress`, and builds a progress snapshot
+  from the log (`runner.py:1451-1500`).
+- Every experiment script still refuses to run without `THE_LAB_TOKEN` (`deps.py:74-79`), so the variable is
+  still exported. It is a random string that no longer matches any registered token.
+- The server routes remain and are unused; `executor_config.callback_url` is accepted and ignored.
+
+### Patch 6: dashboard pin (P10)
+
+`the-lab init` downloaded the dashboard from the latest GitHub release, falling back to the rolling
+`main` build, without asking and without a checksum (`cli.py:162-205,1610-1727`). Patch 6 removes that
+download: with no dashboard installed it prints how to build one. The install script builds the dashboard
+from the pinned sources and lockfile (`npm ci && npm run build`) when `npm` is available. `the-lab
+fetch-dashboard --tag <tag>` remains for a deliberate, named download. The lab starts the server with
+`uvicorn` directly, which never calls either.
+
+### Patch 7: `slurm_conf` (found by the real-Slurm check)
+
+The executor put `SLURM_CONF=/data/slurm/etc/slurm.conf`, a path on Lambda's cluster, in front of every Slurm
+command unless the resource set `slurm_conf` (`slurm.py:153,182,269`). On Perlmutter `sbatch` then retried for 60 s and
+failed with "ClusterName needs to be specified", so every submission failed. The key now defaults to unset, and `SLURM_CONF`
+is exported only when it is set. The audit did not catch this because it ran no Slurm command.
+
+### Patch 8: upstream tests
+
+The default-wrapper hashes, the `squeue` output format, one wrapper assertion about a callback header,
+and one test of the pre-start check reaping a progress watcher changed on purpose. `conftest.py` clears
+the shared query cache before each test.
+
+## 3. Install
+
+```bash
+cd hegazy_lab
+source scripts/dev_env.sh
+scripts/install_the_lab_api.sh            # or: scripts/install_the_lab_api.sh /other/clone/dir
+```
+
+The script:
+
+1. clones `https://github.com/LambdaLabsML/the_lab.api` at the pinned commit into
+   `$AUTORESEARCH_SCRATCH/vendor/the_lab.api-pinned` and checks the full commit hash;
+2. applies the patches with `git am`, or recognises that exactly these patches are applied (checked with
+   `git patch-id`); any other state, uncommitted changes or a different origin stops it with a message;
+3. installs the clone with its locked dependencies into `$AUTORESEARCH_SCRATCH/venvs/the_lab` (Python 3.12, uv);
+4. builds the dashboard if `npm` is on `PATH` (skip with `--no-dashboard`; without `npm` it warns and the API still works).
+
+Run it again at any time: it changes nothing when the state is right. To start over, delete the clone.
+
+Run the adapter tests with that environment's Python (the lab's own environment does not contain
+`the_lab`, and the tests skip there):
+
+```bash
+$AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest tests/the_lab_api
+```
+
+## 4. Start the server on a Unix socket (SP-uds)
+
+`the-lab serve` accepts only a host and a port (`cli.py:1893-1896`) and writes the admin password into
+`.the_lab/env` (`cli.py:2043`). The lab therefore starts the app the way `the-lab serve` does at its end
+(`uvicorn.run("the_lab.app:app", ...)`, `cli.py:2135`), with a socket instead of a port:
+
+```bash
+sock_dir=$AUTORESEARCH_SCRATCH/run/lab1        # keep the path short: a socket path may be at most about 107 bytes
+mkdir -p -m 700 "$sock_dir" && rm -f "$sock_dir/lab.sock"
+THE_LAB_REPO=<lab repository> THE_LAB_USER=<admin name> THE_LAB_PASSWORD=<admin password> \
+  $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m uvicorn the_lab.app:app \
+  --uds "$sock_dir/lab.sock" --log-level warning
+```
+
+- **The login must be set.** Without it the server accepts only direct loopback connections, and a
+  Unix socket has no client address, so it would refuse everything (`local_access.py:21-23`,
+  `private_app.py:439-441`).
+- **Who can connect.** uvicorn 0.42 sets the socket file to mode 0666 itself after binding
+  (`uvicorn/config.py:508-509`), so a `umask` does not help. The mode-700 directory is the access control; the admin
+  login is the second barrier.
+- **A stale socket file** from a killed server makes the next start fail, so remove it first.
+- **Clients.** Use `curl --unix-socket "$sock_dir/lab.sock" -u <name>:<password> http://localhost/api/v1/queue`.
+  The agent-side clients speak only TCP (audit Sec. 3); the proxy and forwarder work packages deal with that.
+
+Measured on a Perlmutter login node (13 Dec 2026, uvicorn 0.42.0, Python 3.12.16):
+
+| Request over the socket | Status |
+| --- | --- |
+| `GET /api/v1/queue`, admin login | 200 |
+| same, no login | 401 |
+| same, wrong password | 401 |
+
+The server process (pid-owned file descriptors matched against `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`)
+held three sockets, all Unix, and no TCP or UDP socket. `ss -tunapH` showed no row for its pid. The check is in
+`tests/the_lab_api/test_uds.py`, with a control that detects a process that does listen on TCP.
+
+## 5. Fetching an agent's branch (SP-gitfetch)
+
+Not part of the_lab.api, but it settles an audit item (Sec. 3, P14, "unverified"): can `git fetch` from an
+agent-owned clone run the agent's code? The module `autoresearch/git_fetch.py` holds the command and the reason
+for each flag, with sources; `tests/test_git_fetch.py` plants every mechanism and checks that nothing runs.
+
+- The lab runs `git fetch` **from its own repository**, never git inside the agent's clone.
+- Settings (all via `-c`, which reaches the `upload-pack` child in protected scope): `core.hooksPath=/dev/null`,
+  `core.fsmonitor=false`, `protocol.allow=never` with `protocol.file.allow=always`, `transfer.fsckObjects=true`,
+  `gc.auto=0`; global and system config emptied; `--no-recurse-submodules --no-tags --no-write-fetch-head`.
+- `uploadpack.packObjectsHook` in the clone's own config is ignored: Git honours it only in protected
+  configuration (Git 2.51 `Documentation/config/uploadpack.adoc`; `Documentation/config.adoc`, "Protected configuration").
+- Hooks and `.gitattributes` filters run only where a worktree or refs are written, and the fetch writes only
+  refs in the lab repository, where hooks are disabled. A filter named in the agent's `.gitattributes` is undefined
+  in the lab's configuration.
+- Related advisories behind individual flags: CVE-2017-1000117 (SSH host names), CVE-2018-11235 (`.gitmodules`,
+  caught by fsck), CVE-2022-24765 (ownership check; never set `safe.directory=*`).
+
+## 6. End-to-end check on Perlmutter
+
+`tests/the_lab_api/test_slurm_site.py` (marker `site`; the allocation comes from the environment variable
+`AUTORESEARCH_GPU_ALLOCATION`, never from the repository) drives the real runner and real Slurm. Measured on 13 Dec 2026:
+
+- **One job.** `-q debug -C gpu -t 00:05:00 -N 1`, running `nvidia-smi -L` and printing one JSON line. The experiment ended
+  `completed` with `slurm_state COMPLETED`. The executor made one `sbatch`, two `squeue` and one `sacct` query for it.
+- **A refused submission.** `sbatch` rejected a QOS that does not exist ("Job request does not match any supported policy").
+  The experiment was marked `failed`; the job folder, the checkout and the lifecycle lock were gone; `squeue` had no job of that name.
+- **What it caught.** The first attempt failed on the unpatched `slurm_conf` default (patch 7), which the fake-scheduler tests
+  could not show.
+
+## 7. Confidence
+
+- **Confident.** Each patch's behaviour in the fake-scheduler tests (`tests/the_lab_api/test_slurm_patches.py`);
+  the socket results above; the fetch result with Git 2.51.
+- **Not tested here.** The dashboard build (no `npm` on the login node used); several simultaneous servers
+  on one `query_interval`; Slurm versions before 24.05 for the `sacct` fallback (kept from upstream, now inside the shared query);
+  that Git releases other than 2.51 treat `packObjectsHook` as stated.
+- **Judgment.** Defaults of 60 s for `query_interval` and two looks for an unconfirmed submission; releasing the
+  lifecycle lock only for an unanswered `sbatch`.
+
+## 8. Connections
+
+- The proxy (WP7) sits in front of this socket and holds the admin login (audit Sec. 4).
+- Proof S15 measures the query rate and the submit-fail-poll behaviour end to end; S16 (cold start) uses
+  the retained-lock rule described under patch 4.
