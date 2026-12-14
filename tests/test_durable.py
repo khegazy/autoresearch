@@ -106,3 +106,32 @@ def test_lines_from_many_threads_do_not_interleave(tmp_path):
     log.close()
     records = [json.loads(line) for line in path.read_text().splitlines()]
     assert sorted(r["seq"] for r in records) == list(range(1, 161))
+
+
+def test_read_jsonl_reads_what_the_log_wrote_and_skips_an_unfinished_last_line(
+    tmp_path, caplog
+):
+    from autoresearch.durable import read_jsonl
+
+    path = tmp_path / "log.jsonl"
+    assert read_jsonl(path) == []  # a missing log is an empty one
+    log = JsonlLog(path)
+    log.append({"a": 1})
+    log.append({"a": 2})
+    log.close()
+    assert read_jsonl(path) == [{"seq": 1, "a": 1}, {"seq": 2, "a": 2}]
+    with path.open("ab") as f:
+        f.write(b'{"seq":3,"a":')
+    with caplog.at_level("ERROR"):
+        assert [r["a"] for r in read_jsonl(path)] == [1, 2]
+    assert "incomplete last line" in caplog.text
+
+
+@pytest.mark.parametrize("bad", [b"not json\n", b"[1, 2]\n", b'"text"\n', b"\n"])
+def test_read_jsonl_fails_loudly_on_a_complete_bad_line(tmp_path, bad):
+    from autoresearch.durable import read_jsonl
+
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b'{"seq":1}\n' + bad)
+    with pytest.raises(ValueError, match="line 2"):
+        read_jsonl(path)

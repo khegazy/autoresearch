@@ -381,3 +381,29 @@ session (then the transcript check can go), or the watchdog needs `serve` to ado
 sessions. Tests import shared test code from `tests/helpers.py`, never from a `conftest.py`:
 with two of them in the tree (`tests/` and `tests/scorer/`) pytest loads both as module
 `conftest`, and `from conftest import` reached the wrong one in the full run.
+
+**D-030. Records, R-SHOW, pings and the digest as library modules (WP10, part 1).**
+`autoresearch/records.py` (19 record kinds as strict pydantic models with ownership labels
+A/P/L/H; `tool_input` gives an agent only the fields its label owns; durable writes then a
+notebook commit with hooks off; cold-start recovery of the notebook), `show.py` (R-SHOW for
+the console, notebook files, Slack, e-mail and terminals; Unicode format and separator
+characters shown as visible codes), `pings.py` (the event table, the one rule for the
+`hidden` class, routing, one grouping keyed by event, agent, rule and audience, batching,
+retry, cursors per audience and channel, the stand-in's file inbox, `RefusalMonitor`) and
+`digest.py` (a pure function that never includes hidden events). One hash encoding (sorted
+keys, compact separators, UTF-8, floats refused) serves approval subjects and
+`record_sha256`; budgets in hashed records are integer milli-node-hours. The proxy no longer
+groups refusals: it calls `on_refusal(agent, rule, detail)` once per refusal, in a worker
+thread, and the monitor counts each under its own rule, so an attack cannot hide behind a
+later ordinary refusal. The adversarial review (`research/2026-12-13_review_wp10.md`) made
+the hidden-run rule fail closed (an `H-` or `L-` id anywhere, preceded by no capital letter,
+makes an event hidden), made a failing pause keep its attack count, kept one bad journal
+line from stalling delivery, refused an owner audience that lists the stand-in's inbox, and
+restricted ids and times to ASCII digits. Rulings of the lead agent on the review's
+questions (spec revision 5 adopts them): an attack fetch refusal is reported as
+`fetch_attack`; a ping batch lists at most 50 events and ends "and N more; see the console";
+the spec's callback drops its `count`. Open: `issues/ping_batch_size_unbounded.md` (until
+the cap is built), `issues/record_id_allocation_race.md` (the wiring commit),
+`issues/fetch_attack_rule_name.md` (package 14). *Reverse if:* lab ids that look like
+`H-`/`L-` run ids appear in events (false positives), or `pause` can hang (then pauses move
+to `serve`'s own thread).

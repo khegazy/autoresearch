@@ -88,7 +88,7 @@ class TestTheMessagesSocketIsOneWay:
             thread.join(60)
         try:
             assert len(opened) <= proxy_module.MAX_INFLIGHT
-            assert any(rule == "concurrency" for _, rule, _, _ in stack.refusals)
+            assert any(rule == "concurrency" for _, rule, _ in stack.refusals)
         finally:
             for ws in opened:
                 ws.close()

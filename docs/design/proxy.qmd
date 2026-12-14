@@ -165,11 +165,15 @@ write is not sent.
 
 ## 6. Refusal events and the log
 
-Each refusal is one line of the log with `refused_rule`. A refusal that looks like an attack
-(not a 5xx) also calls `on_refusal(agent, rule, detail, count)`, which `serve` turns into the
-`security.refused` event (Section 8). The first refusal of an agent goes at once. Later ones
-are grouped into one event per `ping_interval_s` (600 s) with a count, and the count still
-waiting is sent when the proxy closes.
+Each refusal is one line of the log with `refused_rule`. Every refusal that is not a 5xx
+also calls `on_refusal(agent, rule, detail)` once, with that refusal's own rule, in a worker
+thread, so a slow callback (it writes the event journal with `fsync` and may pause an agent)
+delays only the refused request and not the event loop. The proxy does no grouping and
+keeps no timer: `autoresearch.pings.RefusalMonitor` decides which rules
+are attacks and which are policy refusals, and `serve` groups the owner's events once,
+keyed (event, agent, rule). Grouping in the proxy would report a run of refusals under the
+last refusal's rule, so an attack followed by one ordinary mistake would look like the
+mistake.
 
 The log line has `seq, at, agent, method, path, status, body_sha256, refused_rule`. `seq`
 continues across restarts, a torn last line is cut off and logged at the next start

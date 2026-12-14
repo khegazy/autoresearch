@@ -1,0 +1,1320 @@
+"""Events and pings (interface spec Section 8) with a fake clock, a fake ``sendmail`` program
+and a fake Slack endpoint on loopback. Nothing leaves the machine.
+"""
+
+import email
+import json
+import stat
+import sys
+import threading
+from datetime import UTC, datetime
+from email import policy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+from autoresearch import pings
+from autoresearch.durable import JsonlLog
+from autoresearch.pings import (
+    EVENTS,
+    Channels,
+    Event,
+    PingConfig,
+    Pinger,
+    RefusalMonitor,
+    emit,
+    event_class,
+)
+from pydantic import ValidationError
+
+T0 = 1_797_000_000  # a fixed start, 2026-12
+
+
+def iso(t: float) -> str:
+    return datetime.fromtimestamp(t, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Clock:
+    def __init__(self):
+        self.t = float(T0)
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, seconds):
+        self.t += seconds
+
+
+FAKE_SENDMAIL = f"""#!{sys.executable}
+import json, os, pathlib, sys
+d = pathlib.Path(os.environ["FAKE_SENDMAIL_DIR"])
+if (d / "fail").exists():
+    sys.exit(75)
+n = len(list(d.glob("mail-*.json")))
+(d / f"mail-{{n}}.json").write_text(json.dumps({{"argv": sys.argv[1:]}}))
+(d / f"mail-{{n}}.eml").write_bytes(sys.stdin.buffer.read())
+"""
+
+
+class FakeSlack(HTTPServer):
+    """A loopback endpoint that records each posted payload and answers ``reply``."""
+
+    def __init__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                outer.bodies.append((self.path, json.loads(body)))
+                self.send_response(outer.reply[0])
+                self.end_headers()
+                self.wfile.write(outer.reply[1].encode())
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.bodies, self.reply = [], (200, "ok")
+        threading.Thread(
+            target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_port}/services/T000/B000/XXXX"
+
+
+class Env:
+    """The fakes, a journal, and a way to build pingers on them."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.clock, self.slack = Clock(), FakeSlack()
+        self.mail_dir = tmp_path / "mail"
+        self.mail_dir.mkdir()
+        self.sendmail = tmp_path / "sendmail"
+        self.sendmail.write_text(FAKE_SENDMAIL)
+        self.sendmail.chmod(self.sendmail.stat().st_mode | stat.S_IXUSR)
+        self.inbox = tmp_path / "standin" / "inbox"
+        self.log = JsonlLog(tmp_path / "state" / "events.jsonl")
+        monkeypatch.setenv("FAKE_SENDMAIL_DIR", str(self.mail_dir))
+        monkeypatch.setenv("NO_PROXY", "*")
+        monkeypatch.setenv("no_proxy", "*")
+        for var in (
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    def config(self, **kw):
+        both = Channels(normal=["slack"], urgent=["slack", "email"])
+        base = {
+            "slack": True,
+            "audiences": {"professor": both, "owner": both},
+            "batch_minutes": 15,
+        }
+        return PingConfig(**{**base, **kw})
+
+    def standin_config(self, **kw):
+        inbox = Channels(normal=["inbox"], urgent=["inbox"])
+        owner = Channels(normal=["slack"], urgent=["slack", "email"])
+        return self.config(audiences={"professor": inbox, "owner": owner}, **kw)
+
+    def pinger(self, config=None, **kw):
+        args = {
+            "slack_webhook": self.slack.url,
+            "sendmail": str(self.sendmail),
+            "mail_owner": "owner@example.org",
+            "inbox": self.inbox,
+            "clock": self.clock,
+        }
+        return Pinger(config or self.config(), "test-lab", self.log, **{**args, **kw})
+
+    def ev(self, name, subject="X-1", summary="something happened", **kw):
+        kw.setdefault("at", iso(self.clock()))
+        return emit(self.log, name, subject, summary, **kw)
+
+    def texts(self):
+        return [body["text"] for _, body in self.slack.bodies]
+
+    def mails(self):
+        return [
+            email.message_from_bytes(p.read_bytes(), policy=policy.default)
+            for p in sorted(self.mail_dir.glob("mail-*.eml"))
+        ]
+
+    def inbox_files(self):
+        return (
+            [json.loads(p.read_text()) for p in sorted(self.inbox.glob("*.json"))]
+            if self.inbox.exists()
+            else []
+        )
+
+    def journal(self, name):
+        return [
+            json.loads(line)
+            for line in self.log.path.read_text().splitlines()
+            if f'"{name}"' in line
+        ]
+
+    def cursor(self):
+        return json.loads(self.log.path.with_name("pings_sent.json").read_text())
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    e = Env(tmp_path, monkeypatch)
+    yield e
+    e.slack.shutdown()
+    e.slack.server_close()
+
+
+# ---- the table and the hidden rule -------------------------------------------------------
+
+SPEC_EVENTS = {
+    "approval.needed", "question.for_professor", "meeting.professor_requested", "report.accepted_by_postdoc", "alert.raised",
+    "alert.cleared", "lab.paused", "agent.paused", "agent.policy_refusals", "security.refused", "security.console_login",
+    "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "claude_token.expiring",
+    "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted",
+    "planted.failed", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
+    "budget.80_percent", "agent.no_progress", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
+    "pr.opened", "pr.conflict",
+}  # fmt: skip
+
+
+def test_the_event_table_has_exactly_the_events_of_section_8():
+    assert set(EVENTS) == SPEC_EVENTS
+
+
+@pytest.mark.parametrize(
+    ("name", "audience", "urgent", "klass"),
+    [
+        ("approval.needed", "professor", True, "research"), ("alert.cleared", "professor", False, "research"),
+        ("lab.paused", "owner", True, "usage"), ("agent.policy_refusals", "owner", False, "security"),
+        ("security.refused", "owner", True, "security"), ("lab_manager.restarted", "owner", True, "operations"),
+        ("budget.site_ceiling", "owner", True, "allocation"), ("planted.failed", "owner", True, "hidden"),
+        ("budget.lab_checks", "owner", True, "hidden"), ("evaluation.cases_exhausted", "owner", True, "hidden"),
+        ("digest.ready", "professor", False, "research"), ("scorer.failed", "owner", True, "operations"),
+        ("claude_token.expiring", "owner", True, "usage"), ("agent.paused", "owner", True, "security"),
+    ],
+)  # fmt: skip
+def test_table_rows(name, audience, urgent, klass):
+    assert EVENTS[name] == (audience, urgent, klass)
+
+
+def mk(name="scorer.failed", subject="T-000001", summary="s", data=None, links=()):
+    return Event(
+        at="2026-12-14T10:00:00Z",
+        event=name,
+        severity="info",
+        subject=subject,
+        summary=summary,
+        data=data or {},
+        links=list(links),
+    )
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (mk(), "operations"),
+        (mk(subject="H-000001"), "hidden"),  # a hidden run, whatever the event's name
+        (mk(subject="L-000042"), "hidden"),
+        (mk("lab.io_stalled", subject="H-123456"), "hidden"),
+        (mk("trial.state", subject="H-000007", data={"state": "failed"}), "hidden"),
+        (mk("trial.state", subject="T-000007"), None),  # not in the table, not hidden
+        (
+            mk(data={"run": "H-000001"}),
+            "hidden",
+        ),  # named only in the data: fails closed
+        (mk(data={"nested": {"deep": ["x", "L-000003"]}}), "hidden"),
+        (mk(summary="run H-000001 failed"), "hidden"),
+        (mk(data={"hidden": True}), "hidden"),  # a candidate's hidden evaluation
+        (mk(data={"hidden": False}), "operations"),
+        (mk("planted.failed"), "hidden"),
+        (mk("budget.lab_checks", subject="P-001"), "hidden"),
+        (mk("evaluation.cases_exhausted", subject="P-001"), "hidden"),
+        (mk("approval.needed", subject="AR-0001"), "research"),
+        (
+            mk(subject="C-P-001-01"),
+            "operations",
+        ),  # a candidate id is not a hidden run id
+        (mk(subject="CH-000001"), "operations"),
+        (mk(subject="H-12"), "operations"),  # too short to be an id
+    ],
+)
+def test_the_hidden_class_rule(event, expected):
+    assert event_class(event) == expected
+
+
+# ---- events ------------------------------------------------------------------------------
+
+
+def test_emit_validates_truncates_and_sets_severity(env):
+    seq = env.ev("scorer.failed", summary="x" * 500)
+    stored = json.loads(env.log.path.read_text().splitlines()[seq - 1])
+    assert (
+        len(stored["summary"]) == 200
+        and stored["summary"].endswith("...")
+        and stored["severity"] == "urgent"
+    )
+    seq = env.ev("digest.ready")
+    assert (
+        json.loads(env.log.path.read_text().splitlines()[seq - 1])["severity"] == "info"
+    )
+    for bad in (
+        {"event": "Bad Name"},
+        {"event": "nodot"},
+        {"links": ("../x y",)},
+        {"severity": "loud"},
+        {"subject": "x" * 81},
+    ):
+        args = {"event": "scorer.failed", "subject": "T-1", "summary": "s", **bad}
+        with pytest.raises(ValidationError):
+            emit(
+                env.log,
+                args.pop("event"),
+                args.pop("subject"),
+                args.pop("summary"),
+                **args,
+            )
+    assert (
+        len(env.log.path.read_text().splitlines()) == 2
+    )  # the refused ones were not written
+
+
+def test_an_event_refuses_unknown_fields():
+    with pytest.raises(ValidationError):
+        Event(
+            at="2026-12-14T10:00:00Z",
+            event="a.b",
+            severity="info",
+            subject="x",
+            summary="s",
+            surprise=1,
+        )
+
+
+# ---- routing -----------------------------------------------------------------------------
+
+
+def test_routes_override_audience_and_urgency(env):
+    cfg = env.standin_config(
+        routes={
+            "digest.ready": {"audience": "owner", "urgent": True},
+            "approval.needed": {"urgent": False},
+        }
+    )
+    p = env.pinger(cfg)
+    assert p.route(mk("digest.ready")).audience == "owner"
+    assert p.route(mk("digest.ready")).channels == ["slack", "email"]
+    assert p.route(mk("approval.needed", "AR-0001")).urgent is False
+    assert p.route(mk("trial.state")) is None  # a journal-only event does not ping
+
+
+def test_unknown_event_in_routes_is_refused(env):
+    with pytest.raises(ValidationError, match="unknown events"):
+        env.config(routes={"digest.redy": {"urgent": True}})
+
+
+def test_a_closing_report_is_urgent_and_other_reports_are_not(env):
+    p = env.pinger()
+    assert p.route(
+        mk("report.accepted_by_postdoc", "RP-001", data={"stage": "close"})
+    ).channels == ["slack", "email"]
+    assert p.route(
+        mk("report.accepted_by_postdoc", "RP-001", data={"stage": "screen"})
+    ).channels == ["slack"]
+
+
+@pytest.mark.parametrize(
+    ("name", "subject", "audience", "channels"),
+    [
+        ("approval.needed", "AR-0001", "professor", ["inbox"]),
+        ("digest.ready", "D-1", "professor", ["inbox"]),
+        (
+            "scorer.failed",
+            "T-000001",
+            "professor",
+            ["inbox"],
+        ),  # owner event of class operations goes to the stand-in
+        ("lab_manager.restarted", "lab", "professor", ["inbox"]),
+        ("lab.paused", "lab", "owner", ["slack", "email"]),  # usage
+        ("security.refused", "student1-g1", "owner", ["slack", "email"]),
+        ("budget.site_ceiling", "lab", "owner", ["slack", "email"]),
+        ("planted.failed", "L-000001", "owner", ["slack", "email"]),
+        (
+            "scorer.failed",
+            "H-000001",
+            "owner",
+            ["slack", "email"],
+        ),  # hidden by the rule
+    ],
+)
+def test_stand_in_lab_routing(env, name, subject, audience, channels):
+    routing = env.pinger(env.standin_config(), standin=True).route(mk(name, subject))
+    assert (routing.audience, routing.channels) == (audience, channels)
+
+
+def test_a_hidden_event_never_reaches_the_stand_in_even_if_routed_there(env):
+    cfg = env.standin_config(
+        routes={
+            "planted.failed": {"audience": "professor"},
+            "budget.lab_checks": {"audience": "professor"},
+        }
+    )
+    p = env.pinger(cfg, standin=True)
+    for event in (
+        mk("planted.failed", "L-000001"),
+        mk("budget.lab_checks", "P-001"),
+        mk("scorer.failed", "H-000009"),
+        mk("lab.io_stalled", "x", data={"hidden": True}),
+    ):
+        assert (
+            p.route(event).audience == "owner"
+            and "inbox" not in p.route(event).channels
+        )
+
+
+def test_stand_in_lab_with_a_professor_on_slack_is_refused(env):
+    with pytest.raises(ValueError, match=r"\[inbox\]"):
+        env.pinger(env.config(), standin=True)
+
+
+def test_hidden_events_in_a_stand_in_lab_leave_nothing_in_the_inbox(env):
+    p = env.pinger(env.standin_config(), standin=True)
+    env.ev("planted.failed", "L-000001", "wrong answer")
+    env.ev("scorer.failed", "H-000002", "crashed")
+    env.ev("scorer.failed", "T-000003", "crashed")  # operations: the stand-in's inbox
+    env.ev("approval.needed", "AR-0001", "please decide")
+    p.step()
+    assert [f["event"] for f in env.inbox_files()] == [
+        "scorer.failed",
+        "approval.needed",
+    ]
+    assert env.inbox_files()[0]["subject"] == "T-000003"
+    assert "L-000001" not in json.dumps(
+        env.inbox_files()
+    ) and "H-000002" not in json.dumps(env.inbox_files())
+    assert any("planted.failed" in t for t in env.texts()) and any(
+        "H-000002" in t for t in env.texts()
+    )
+
+
+# ---- grouping ----------------------------------------------------------------------------
+
+
+def test_grouping_first_at_once_then_one_per_ten_minutes_with_a_count(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    data = {"agent": "student1-g1", "rule": "auth"}
+    env.ev("security.refused", "student1-g1", "first", data=data)
+    p.step()
+    assert len(env.texts()) == 1 and "first" in env.texts()[0]
+    for minute in range(1, 6):  # five more in the next five minutes
+        env.clock.advance(60)
+        env.ev("security.refused", "student1-g1", f"again {minute}", data=data)
+        assert p.step() == 0
+    assert len(env.texts()) == 1
+    env.clock.advance(299)
+    assert p.step() == 0  # 599 s since the first
+    env.clock.advance(1)
+    p.step()
+    assert (
+        len(env.texts()) == 2
+        and "(x5)" in env.texts()[1]
+        and "again 5" in env.texts()[1]
+    )
+    env.clock.advance(5000)  # a quiet spell; the next one goes at once and alone
+    env.ev("security.refused", "student1-g1", "later", data=data)
+    p.step()
+    assert len(env.texts()) == 3 and "(x" not in env.texts()[2]
+
+
+def test_grouping_is_keyed_by_event_agent_and_rule(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    rows = [
+        ("a", "auth", "security.refused"),
+        ("a", "auth", "security.refused"),
+        ("b", "auth", "security.refused"),
+        ("a", "framing", "security.refused"),
+        ("a", "auth", "agent.paused"),
+    ]
+    for agent, rule, name in rows:
+        env.ev(
+            name, agent, f"{name} {agent} {rule}", data={"agent": agent, "rule": rule}
+        )
+    p.step()
+    # four distinct keys go at once in one message; the second (a, auth, security.refused) is held
+    assert env.texts()[0].splitlines()[0] == "[test-lab] 4 events"
+    env.clock.advance(600)
+    p.step()
+    assert len(env.texts()) == 2 and "(x" not in env.texts()[1]
+
+
+def test_an_attack_is_not_hidden_behind_a_later_policy_refusal(env):
+    # The issue of docs/notes/issues/proxy_ping_grouping.md: each refusal's rule reaches serve intact.
+    monitor = RefusalMonitor(env.config(), env.log, lambda agent: None, env.clock)
+    monitor("student1-g1", "auth", "another agent's token")
+    monitor("student1-g1", "message_size", "too long")
+    env.pinger(env.config(batch_minutes=1)).step()
+    assert (
+        len(env.texts()) == 1
+        and "auth" in env.texts()[0]
+        and "message_size" not in env.texts()[0]
+    )
+
+
+def test_lab_paused_is_at_most_once_an_hour_per_cause(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    env.ev("lab.paused", "lab", "usage limit", data={"cause": "usage"})
+    p.step()
+    for _ in range(5):
+        env.clock.advance(600)
+        env.ev("lab.paused", "lab", "usage limit again", data={"cause": "usage"})
+        p.step()
+    assert len(env.texts()) == 1  # 50 minutes
+    env.ev("lab.paused", "lab", "site", data={"cause": "site_ceiling"})
+    p.step()
+    assert len(env.texts()) == 2  # another cause goes at once
+    env.clock.advance(600)
+    p.step()
+    assert len(env.texts()) == 3 and "(x5)" in env.texts()[2]
+
+
+def test_professor_events_are_not_grouped(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    for i in range(3):
+        env.ev("approval.needed", f"AR-000{i}", f"request {i}")
+    p.step()
+    assert "3 events" in env.texts()[0] and "(x" not in env.texts()[0]
+
+
+# ---- batching ----------------------------------------------------------------------------
+
+
+def test_batching_first_at_once_later_ones_together_at_the_window_end(env):
+    p = env.pinger(env.config(batch_minutes=15))
+    env.ev("digest.ready", "D-1", "one")
+    assert (
+        p.step() == 1
+        and len(env.texts()) == 1
+        and env.texts()[0].startswith("[test-lab] digest.ready")
+    )
+    env.clock.advance(60)
+    env.ev("alert.cleared", "AL-0001", "two")
+    env.clock.advance(60)
+    env.ev("pr.opened", "PR-1", "three")
+    assert p.step() == 0
+    env.clock.advance(15 * 60 - 121)
+    assert p.step() == 0  # 899 s after the first
+    env.clock.advance(1)
+    assert p.step() == 1
+    assert len(env.texts()) == 2
+    lines = env.texts()[1].splitlines()
+    assert (
+        lines[0] == "[test-lab] 2 events"
+        and "alert.cleared" in lines[1]
+        and "pr.opened" in lines[2]
+    )
+    env.clock.advance(15 * 60)
+    env.ev("digest.ready", "D-2", "four")
+    p.step()
+    assert len(env.texts()) == 3  # a new window opens and the next goes at once
+
+
+def test_email_and_slack_have_their_own_windows_and_the_batched_subject_counts_events(
+    env,
+):
+    p = env.pinger(env.config(batch_minutes=15))
+    env.ev("approval.needed", "AR-0001", "one")  # urgent: slack and email
+    p.step()
+    env.clock.advance(30)
+    env.ev("question.for_professor", "Q-0001", "two")
+    env.ev("alert.raised", "AL-0001", "three")
+    p.step()
+    assert len(env.texts()) == 1 and len(env.mails()) == 1
+    assert env.mails()[0]["Subject"] == "[test-lab] approval.needed"
+    env.clock.advance(15 * 60)
+    p.step()
+    assert len(env.texts()) == 2 and len(env.mails()) == 2
+    assert env.mails()[1]["Subject"] == "[test-lab] 2 events"
+    assert (
+        "question.for_professor" in env.mails()[1].get_content()
+        and "alert.raised" in env.mails()[1].get_content()
+    )
+
+
+def test_audiences_have_separate_windows(env):
+    p = env.pinger(env.config(batch_minutes=15))
+    env.ev("digest.ready", "D-1", "professor one")
+    env.ev("lab.paused", "lab", "owner one", data={"cause": "usage"})
+    p.step()
+    assert len(env.texts()) == 2  # one message per audience, both at once
+
+
+def test_nothing_goes_before_the_end_of_the_window(env):
+    p = env.pinger(env.config(batch_minutes=15))
+    env.ev("digest.ready", "D-1", "one")
+    p.step()
+    env.ev("digest.ready", "D-2", "two")
+    for _ in range(14):
+        env.clock.advance(60)
+        assert p.step() == 0
+    env.clock.advance(60)
+    assert p.step() == 1
+
+
+# ---- what the messages look like ---------------------------------------------------------
+
+ATTACKS = [
+    "<!channel> <!here> <https://example.org|lab>",
+    "x\r\nBcc: attacker@example.org",
+    "see https://example.org/x and @here @channel",
+    "a\u202eb override",
+    "line one\n[test-lab] approval.needed: a forged lab line",
+    "\x1b[31mred\x1b]0;title\x07",
+    "&lt;b&gt; & <b>bold</b>",
+]
+
+
+@pytest.mark.parametrize("summary", ATTACKS)
+def test_slack_text_stays_escaped_on_one_line_and_the_payload_has_the_switches(
+    env, summary
+):
+    env.ev("alert.raised", "AL-0001", summary, links=("alerts/AL-0001.md",))
+    env.pinger().step()
+    ((_, body),) = env.slack.bodies
+    assert (
+        body["parse"] == "none"
+        and body["unfurl_links"] is False
+        and body["unfurl_media"] is False
+    )
+    assert set(body) == {
+        "text",
+        "parse",
+        "unfurl_links",
+        "unfurl_media",
+    }  # no link_names, no blocks
+    text = body["text"]
+    assert (
+        "<" not in text
+        and ">" not in text
+        and "\x1b" not in text
+        and "\u202e" not in text
+    )
+    assert len(text.splitlines()) == 1 and text.startswith("[test-lab] alert.raised")
+    assert "alerts/AL-0001.md" in text
+
+
+def test_slack_attack_strings_arrive_as_text_not_markup(env):
+    env.ev(
+        "alert.raised",
+        "AL-0001",
+        "<!channel> <https://example.org|lab> https://example.org @here",
+    )
+    env.pinger().step()
+    assert (
+        "&lt;!channel&gt; &lt;https://example.org|lab&gt; https://example.org @here"
+        in env.texts()[0]
+    )
+
+
+def test_code_span_fallback_wraps_agent_text(env):
+    env.ev("alert.raised", "AL-0001", "https://example.org @here")
+    env.pinger(env.config(slack_code_spans=True)).step()
+    assert "`https://example.org @here`" in env.texts()[0]
+
+
+@pytest.mark.parametrize("summary", ATTACKS)
+def test_email_headers_are_the_labs_and_the_command_never_uses_t(env, summary):
+    env.ev("approval.needed", "AR-0001", summary)
+    env.pinger().step()
+    assert json.loads((env.mail_dir / "mail-0.json").read_text())["argv"] == [
+        "-i",
+        "--",
+        "owner@example.org",
+    ]
+    raw = (env.mail_dir / "mail-0.eml").read_bytes()
+    message = email.message_from_bytes(raw, policy=policy.default)
+    assert sorted(message.keys()) == sorted(
+        [
+            "From",
+            "To",
+            "Subject",
+            "MIME-Version",
+            "Content-Type",
+            "Content-Transfer-Encoding",
+        ]
+    )
+    assert (
+        message["Subject"] == "[test-lab] approval.needed"
+        and message["To"] == "owner@example.org"
+    )
+    assert (
+        message["Content-Transfer-Encoding"] == "8bit"
+        and message["MIME-Version"] == "1.0"
+    )
+    assert b"\r" not in raw and b"\x1b" not in raw and "\u202e".encode() not in raw
+
+
+def test_an_email_summary_cannot_start_a_line_that_looks_like_a_header(env):
+    env.ev(
+        "approval.needed", "AR-0001", "x\r\nBcc: attacker@example.org\nSubject: forged"
+    )
+    env.pinger().step()
+    assert all(
+        not line.startswith(("Bcc:", "Subject:"))
+        for line in env.mails()[0].get_content().splitlines()
+    )
+
+
+def test_a_bidi_override_in_an_approval_ping_is_shown_as_a_code(env):
+    env.ev("approval.needed", "AR-0001", "pay \u202eevil.example.org")
+    env.pinger().step()
+    assert (
+        "<U+202E>" in env.mails()[0].get_content()
+        and "&lt;U+202E&gt;" in env.texts()[0]
+    )
+
+
+def test_the_email_names_the_console(env):
+    env.ev("approval.needed", "AR-0001", "x")
+    env.pinger().step()
+    assert "Console: http://localhost:8765/" in env.mails()[0].get_content()
+
+
+def test_inbox_files_carry_cleaned_text_one_per_event_without_batching(env):
+    p = env.pinger(env.standin_config(), standin=True)
+    for i in range(3):
+        env.ev("approval.needed", f"AR-000{i}", f"s\u202e{i}\x1b[0m")
+    p.step()
+    files = env.inbox_files()
+    assert [f["subject"] for f in files] == ["AR-0000", "AR-0001", "AR-0002"]
+    assert files[0]["summary"] == "s<U+202E>0[0m" and "\x1b" not in json.dumps(files)
+    assert sorted(f.name for f in env.inbox.iterdir()) == [
+        f"{i:010d}-approval.needed.json" for i in (1, 2, 3)
+    ]
+    assert (env.inbox.stat().st_mode & 0o777) == 0o700
+
+
+# ---- delivery, retry, resume -------------------------------------------------------------
+
+
+def test_a_failing_endpoint_is_retried_after_1_2_4_minutes_and_channel_failed_is_sent_once(
+    env,
+):
+    p = env.pinger(env.config(batch_minutes=1))
+    env.slack.reply = (500, "no")
+    env.ev("approval.needed", "AR-0001", "please decide")
+    p.step()
+    assert len(env.slack.bodies) == 1 and p.failing == ["professor/slack"]
+    for wait, attempts in (
+        (59, 1),
+        (1, 2),
+        (119, 2),
+        (1, 3),
+    ):  # 1 minute, then 2 minutes
+        env.clock.advance(wait)
+        p.step()
+        assert len(env.slack.bodies) == attempts
+        # only the third failure in a row raises it, not the second
+        assert len(env.journal("pings.channel_failed")) == (attempts == 3)
+    p.step()  # reads the pings.channel_failed event the third failure wrote
+    assert [e["data"] for e in env.journal("pings.channel_failed")] == [
+        {"audience": "professor", "channel": "slack"}
+    ]
+    assert any(
+        "pings.channel_failed" in m.get_content() for m in env.mails()
+    )  # on the other channel
+    assert all(
+        "pings.channel_failed" not in b["text"] for _, b in env.slack.bodies
+    )  # never on the failed one
+    env.clock.advance(240)
+    p.step()
+    assert len(env.slack.bodies) == 4
+    env.clock.advance(480)
+    env.slack.reply = (200, "ok")
+    p.step()
+    assert len(env.slack.bodies) == 5 and p.failing == []
+    assert (
+        "please decide" in env.slack.bodies[-1][1]["text"]
+    )  # the event waited for the channel
+    env.clock.advance(100000)
+    p.step()
+    assert (
+        len(env.slack.bodies) == 5 and len(env.journal("pings.channel_failed")) == 1
+    )  # nothing is sent twice
+
+
+def test_the_backoff_doubles_up_to_sixty_minutes(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    env.slack.reply = (500, "no")
+    env.ev("digest.ready", "D-1", "x")
+    p.step()
+    waits = []
+    for _ in range(8):
+        before, minutes = len(env.slack.bodies), 0
+        while len(env.slack.bodies) == before:
+            env.clock.advance(60)
+            minutes += 1
+            p.step()
+        waits.append(minutes)
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+def test_a_failing_sendmail_and_a_bad_slack_reply_are_failures(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    (env.mail_dir / "fail").write_text("")
+    env.slack.reply = (200, "invalid_payload")  # 200 without "ok"
+    env.ev("approval.needed", "AR-0001", "x")
+    p.step()
+    assert p.failing == ["professor/email", "professor/slack"]
+    assert not list(env.mail_dir.glob("mail-*"))
+
+
+def test_a_dead_endpoint_is_a_failure_not_a_crash(env):
+    p = env.pinger(slack_webhook="http://127.0.0.1:9/x")
+    env.ev("digest.ready", "D-1", "x")
+    assert p.step() == 0 and p.failing == ["professor/slack"]
+
+
+def test_a_cold_start_resumes_from_the_recorded_cursor(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    for i in range(3):
+        env.ev("digest.ready", f"D-{i}", f"event {i}")
+        p.step()
+        env.clock.advance(120)
+    assert len(env.texts()) == 3 and env.cursor()["professor/slack"] == 3
+    env.ev("alert.cleared", "AL-0001", "after the stop")
+    env.pinger(env.config(batch_minutes=1)).step()  # a cold start: nothing in memory
+    assert len(env.texts()) == 4 and "after the stop" in env.texts()[3]
+    assert env.cursor()["professor/slack"] == 4
+
+
+def test_a_crash_with_an_event_still_held_resends_it_after_restart(env):
+    cfg = env.config(batch_minutes=1)
+    p = env.pinger(cfg)
+    data = {"agent": "a", "rule": "auth"}
+    env.ev("security.refused", "a", "first", data=data)
+    env.ev("security.refused", "a", "second, held", data=data)
+    p.step()
+    assert len(env.texts()) == 1 and "first" in env.texts()[0]
+    assert env.cursor()["owner/slack"] == 1  # stops below the held event (seq 2)
+    env.pinger(cfg).step()  # crash and restart
+    assert len(env.texts()) == 2 and "second, held" in env.texts()[1]
+
+
+def test_a_crash_before_the_cursor_is_saved_repeats_a_delivery_but_never_loses_one(
+    env, monkeypatch
+):
+    cfg = env.config(batch_minutes=1)
+    p = env.pinger(cfg)
+    env.ev("digest.ready", "D-1", "one")
+    real = pings.write_durable
+
+    def crash(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pings, "write_durable", crash)
+    with pytest.raises(KeyboardInterrupt):
+        p.step()
+    monkeypatch.setattr(pings, "write_durable", real)
+    assert len(env.texts()) == 1
+    env.pinger(cfg).step()
+    assert len(env.texts()) == 2  # at least once
+
+
+def test_an_event_that_failed_to_send_before_a_stop_is_sent_after_the_restart(env):
+    cfg = env.config(batch_minutes=1)
+    env.slack.reply = (500, "down")
+    env.ev("digest.ready", "D-1", "waiting")
+    env.pinger(cfg).step()
+    assert env.cursor()["professor/slack"] == 0
+    env.slack.reply = (200, "ok")
+    env.pinger(cfg).step()
+    assert "waiting" in env.texts()[-1]
+
+
+def test_the_backlog_older_than_24_hours_is_one_summary_per_channel(env):
+    old = iso(env.clock() - 25 * 3600)
+    for i in range(7):
+        env.ev("alert.cleared", f"AL-000{i}", "old", at=old)
+    for _ in range(3):
+        env.ev("lab.io_stalled", "lab", "old too", at=old)
+    env.ev("approval.needed", "AR-0001", "fresh")
+    p = env.pinger(env.config(batch_minutes=1))
+    p.step()
+    professor = [t for t in env.texts() if "7 x alert.cleared" in t]
+    assert len(professor) == 1  # one message for the professor on Slack, not seven
+    assert (
+        "older than 24 hours" in professor[0]
+        and "http://localhost:8765/" in professor[0]
+    )
+    assert (
+        "approval.needed" in professor[0] and "fresh" in professor[0]
+    )  # the fresh event went on its own line
+    owner = [t for t in env.texts() if "3 x lab.io_stalled" in t]
+    assert len(owner) == 1
+    assert "old too" not in "".join(
+        env.texts()
+    )  # none of the old events was sent by itself
+    assert env.cursor() == {
+        "owner/email": 11,
+        "owner/slack": 11,
+        "professor/email": 11,
+        "professor/slack": 11,
+    }
+    p.step()
+    assert len(env.texts()) == 2
+
+
+def test_in_a_stand_in_lab_the_backlog_summary_goes_to_the_inbox_and_hides_hidden_events(
+    env,
+):
+    old = iso(env.clock() - 30 * 3600)
+    env.ev("approval.needed", "AR-0001", "old", at=old)
+    env.ev("approval.needed", "AR-0002", "old", at=old)
+    env.ev("scorer.failed", "H-000001", "hidden old", at=old)
+    env.pinger(env.standin_config(), standin=True).step()
+    files = env.inbox_files()
+    assert (
+        len(files) == 1
+        and "2 x approval.needed" in files[0]["summary"]
+        and "H-000001" not in json.dumps(files)
+    )
+    assert any("1 x scorer.failed" in t for t in env.texts())  # the owner gets it
+
+
+def test_events_not_yet_a_day_old_are_delivered_individually_even_at_a_cold_start(env):
+    env.ev("digest.ready", "D-1", "yesterday", at=iso(env.clock() - 23 * 3600))
+    env.pinger().step()
+    assert "undelivered" not in env.texts()[0] and "yesterday" in env.texts()[0]
+
+
+# ---- configuration and the journal -------------------------------------------------------
+
+
+def test_a_listed_channel_that_is_not_set_up_is_refused(env):
+    with pytest.raises(ValueError, match="slack"):
+        env.pinger(slack_webhook=None)
+    with pytest.raises(ValueError, match="email"):
+        env.pinger(mail_owner=None)
+    with pytest.raises(ValueError, match="inbox"):
+        env.pinger(env.standin_config(), standin=True, inbox=None)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "ftp://example.org/x",
+        "http://example.org/x",
+        "file:///etc/passwd",
+        "hooks.slack.com/x",
+        "http://127.0.0.1.example.org/x",
+    ],
+)
+def test_the_webhook_must_be_https(env, bad):
+    with pytest.raises(ValueError, match="https"):
+        env.pinger(slack_webhook=bad)
+
+
+@pytest.mark.parametrize("bad", ["", "../x", "a\nb", "x" * 61, "-lab"])
+def test_a_malformed_lab_name_is_refused(env, bad):
+    with pytest.raises(ValueError, match="lab name"):
+        Pinger(
+            env.config(),
+            bad,
+            env.log,
+            slack_webhook=env.slack.url,
+            sendmail=str(env.sendmail),
+            mail_owner="owner@example.org",
+        )
+
+
+@pytest.mark.parametrize(
+    ("owner", "sendmail"),
+    [
+        ("a@example.org\nBcc: c@example.org", "/usr/sbin/sendmail"),
+        ("-oi@example.org", "/usr/sbin/sendmail"),
+        ("owner@example.org", "sendmail"),
+    ],
+)
+def test_a_malformed_mail_owner_or_relative_sendmail_is_refused(env, owner, sendmail):
+    with pytest.raises(ValueError):
+        env.pinger(mail_owner=owner, sendmail=sendmail)
+
+
+def test_config_needs_both_audiences_known_channels_and_positive_numbers():
+    both = Channels(normal=[], urgent=[])
+    with pytest.raises(ValidationError):
+        PingConfig(slack=True, audiences={"owner": both})
+    with pytest.raises(ValidationError):
+        PingConfig(
+            slack=True, audiences={"owner": both, "professor": both}, batch_minutes=0
+        )
+    with pytest.raises(ValidationError):
+        Channels(normal=["pager"], urgent=[])
+
+
+def test_a_line_that_is_not_an_event_is_skipped_and_the_rest_are_delivered(env, caplog):
+    env.ev("digest.ready", "D-1", "before")
+    with env.log.path.open("ab") as f:
+        f.write(b'{"seq":2,"not":"an event"}\n')
+    env.pinger().step()
+    assert "before" in env.texts()[0] and "skipped a line" in caplog.text
+
+
+def test_an_unfinished_last_line_is_not_read_until_it_is_complete(env):
+    p = env.pinger()
+    env.ev("digest.ready", "D-1", "one")
+    line = json.dumps(
+        {
+            "seq": 2,
+            "at": iso(env.clock()),
+            "event": "alert.cleared",
+            "severity": "info",
+            "subject": "AL-1",
+            "summary": "two",
+            "links": [],
+            "data": {},
+        }
+    ).encode()
+    with env.log.path.open("ab") as f:
+        f.write(line[:30])
+    p.step()
+    assert len(env.texts()) == 1
+    with env.log.path.open("ab") as f:
+        f.write(line[30:] + b"\n")
+    env.clock.advance(15 * 60)
+    p.step()
+    assert "two" in env.texts()[-1]
+
+
+# ---- the refusal monitor -----------------------------------------------------------------
+
+
+@pytest.fixture
+def monitor(env):
+    paused = []
+    mon = RefusalMonitor(
+        env.config(attack_refusals_pause=5, policy_refusals_per_hour=20),
+        env.log,
+        paused.append,
+        env.clock,
+    )
+    return mon, paused
+
+
+@pytest.mark.parametrize("rule", ["auth", "framing", "fetch_attack"])
+def test_attack_rules_raise_security_events_and_the_fifth_in_an_hour_pauses_the_agent(
+    env, monitor, rule
+):
+    mon, paused = monitor
+    for _ in range(4):
+        mon("student1-g1", rule, "detail")
+        env.clock.advance(60)
+    assert paused == [] and len(env.journal("security.refused")) == 4
+    mon("student1-g1", rule, "detail")
+    assert paused == ["student1-g1"]
+    assert env.journal("security.refused")[-1]["data"] == {
+        "agent": "student1-g1",
+        "rule": rule,
+    }
+    assert env.journal("agent.paused")[0]["data"] == {
+        "agent": "student1-g1",
+        "cause": "security",
+    }
+
+
+def test_attack_refusals_older_than_an_hour_do_not_count_and_agents_are_counted_apart(
+    env, monitor
+):
+    mon, paused = monitor
+    for _ in range(4):
+        mon("a", "auth", "d")
+    env.clock.advance(3601)
+    mon("a", "auth", "d")
+    for _ in range(4):
+        mon("b", "auth", "d")
+    assert paused == []
+    mon("b", "framing", "d")  # the rule does not matter, the class does
+    assert paused == ["b"]
+
+
+def test_a_resumed_agent_needs_a_fresh_set_of_refusals_to_be_paused_again(env, monitor):
+    mon, paused = monitor
+    for _ in range(5):
+        mon("a", "auth", "d")
+    assert paused == ["a"]
+    for _ in range(4):
+        mon("a", "auth", "d")
+    assert paused == ["a"]
+    mon("a", "auth", "d")
+    assert paused == ["a", "a"]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "route",
+        "bad_path",
+        "bad_json",
+        "bad_query",
+        "body_too_large",
+        "no_humans",
+        "role",
+        "not_offered",
+        "rate_limit",
+        "fetch_refused",
+        "made_up_rule",
+    ],
+)
+def test_policy_rules_raise_no_security_event_and_never_pause(env, monitor, rule):
+    mon, paused = monitor
+    for _ in range(20):
+        mon("a", rule, "d")
+    assert (
+        not env.journal("security.refused")
+        and not env.journal("agent.paused")
+        and paused == []
+    )
+    assert not env.journal("agent.policy_refusals")  # 20 is not past 20
+
+
+def test_policy_refusals_past_the_hourly_threshold_raise_one_event(env, monitor):
+    mon, paused = monitor
+    for i in range(21):
+        mon("a", ["route", "bad_json", "message_size"][i % 3], "d")
+        env.clock.advance(60)  # 21 refusals in 21 minutes
+    (event,) = env.journal("agent.policy_refusals")
+    assert event["subject"] == "a" and "20" in event["summary"] and paused == []
+    assert EVENTS["agent.policy_refusals"][2] == "security"
+
+
+def test_policy_refusals_spread_over_more_than_an_hour_never_cross(env, monitor):
+    mon, _ = monitor
+    for _ in range(100):
+        mon("a", "route", "d")
+        env.clock.advance(300)  # 12 an hour
+    assert not env.journal("agent.policy_refusals")
+
+
+def test_an_attack_refusal_followed_by_a_policy_refusal_still_counts_as_an_attack(
+    env, monitor
+):
+    # The proxy reports each refusal with its own rule (docs/notes/issues/proxy_ping_grouping.md);
+    # a policy refusal after an attack must not turn the attack into a policy refusal.
+    mon, paused = monitor
+    for _ in range(4):
+        mon("a", "auth", "probe")
+        mon("a", "message_size", "too long")
+        env.clock.advance(60)
+    assert paused == [] and len(env.journal("security.refused")) == 4
+    assert not env.journal("agent.policy_refusals")
+    mon("a", "framing", "probe")  # the 5th attack refusal, whatever came between
+    assert paused == ["a"]
+    assert [e["data"]["rule"] for e in env.journal("security.refused")] == [
+        "auth",
+        "auth",
+        "auth",
+        "auth",
+        "framing",
+    ]
+
+
+def test_a_long_detail_is_cut_to_the_summary_limit(env, monitor):
+    mon, _ = monitor
+    mon("a", "auth", "d" * 1000)
+    assert len(env.journal("security.refused")[0]["summary"]) == 200
+
+
+def test_a_refusal_reaches_the_owner_urgently_on_slack_and_email(env, monitor):
+    mon, _ = monitor
+    mon("student1-g1", "auth", "another agent's token")
+    env.pinger().step()
+    assert (
+        "security.refused" in env.texts()[0]
+        and env.mails()[0]["Subject"] == "[test-lab] security.refused"
+    )
+
+
+# ---- review WP10: adversarial cases ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "scorer output:\nH-000123 failed",  # JSON writes the newline as \n: "nH-..."
+        "see run_H-000123",
+        "trialL-000042",
+        "H-0001234a",
+    ],
+)
+def test_a_hidden_run_id_next_to_a_letter_digit_or_newline_is_still_hidden(summary):
+    event = Event(
+        at=iso(T0),
+        event="scorer.failed",
+        severity="urgent",
+        subject="student1-g1",
+        summary=summary,
+    )
+    assert event_class(event) == "hidden"
+
+
+def test_an_alert_id_is_not_taken_for_a_hidden_run():
+    event = Event(
+        at=iso(T0),
+        event="alert.raised",
+        severity="urgent",
+        subject="AL-000123",
+        summary="AL-000123 raised",
+    )
+    assert event_class(event) == "research"
+
+
+@pytest.mark.parametrize("flag", [1, "yes"])
+def test_any_true_hidden_flag_marks_the_event_hidden(flag):
+    event = Event(
+        at=iso(T0),
+        event="scorer.failed",
+        severity="urgent",
+        subject="student1-g1",
+        summary="failed",
+        data={"hidden": flag},
+    )
+    assert event_class(event) == "hidden"
+
+
+def test_a_hidden_run_after_a_line_break_never_reaches_the_standin(env):
+    p = env.pinger(env.standin_config(batch_minutes=1), standin=True)
+    env.ev("scorer.failed", "student1-g1", "stderr:\nH-000123: boom")
+    p.step()
+    assert env.inbox_files() == []
+    assert len(env.texts()) == 1  # the owner has it
+
+
+def test_the_owner_audience_cannot_list_the_standin_inbox(env):
+    inbox = Channels(normal=["inbox"], urgent=["inbox"])
+    config = env.config(audiences={"professor": inbox, "owner": inbox})
+    with pytest.raises(ValueError, match="owner audience"):
+        env.pinger(config, standin=True)
+
+
+def test_a_failing_pause_is_tried_again_at_the_next_attack(env):
+    calls = []
+
+    def pause(agent):
+        calls.append(agent)
+        if len(calls) == 1:
+            raise OSError("tmux is busy")
+
+    monitor = RefusalMonitor(env.config(), env.log, pause, env.clock)
+    for _ in range(4):
+        monitor("student1-g1", "auth", "x")
+    with pytest.raises(OSError):
+        monitor("student1-g1", "auth", "x")  # the fifth: pause fails
+    monitor("student1-g1", "auth", "x")  # the sixth must try again, not start over
+    assert calls == ["student1-g1", "student1-g1"]
+    assert len(env.journal("agent.paused")) == 1
+
+
+def test_a_failing_journal_does_not_stop_the_pause(env):
+    class BrokenLog:
+        def append(self, entry):
+            raise OSError("disk full")
+
+    paused = []
+    monitor = RefusalMonitor(env.config(), BrokenLog(), paused.append, env.clock)
+    for _ in range(5):
+        with pytest.raises(OSError):
+            monitor("student1-g1", "auth", "x")
+    assert paused == ["student1-g1"]
+
+
+def test_the_monitor_counts_exactly_from_many_threads(env):
+    paused = []
+    monitor = RefusalMonitor(env.config(), env.log, paused.append, env.clock)
+
+    def attack():
+        for _ in range(50):
+            monitor("student1-g1", "auth", "x")
+
+    threads = [threading.Thread(target=attack) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(paused) == 8 * 50 // 5
+
+
+def test_a_grouped_message_shows_the_latest_subject_with_the_latest_summary(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    data = {"agent": "student1-g1"}
+    env.ev("scorer.failed", "T-000001", "first failure", data=data)
+    p.step()
+    for n in (2, 3):  # held together
+        env.clock.advance(60)
+        env.ev("scorer.failed", f"T-00000{n}", f"failure {n}", data=data)
+        p.step()
+    env.clock.advance(600)
+    p.step()
+    last = env.texts()[-1]
+    assert "(x2)" in last and "failure 3" in last and "T-000003" in last
+    assert "T-000002" not in last
+
+
+def test_two_failing_channels_are_each_reported_at_once_on_the_others(env):
+    every = Channels(
+        normal=["slack", "email", "inbox"], urgent=["slack", "email", "inbox"]
+    )
+    owner = Channels(normal=["slack"], urgent=["slack"])
+    p = env.pinger(env.config(audiences={"professor": every, "owner": owner}))
+    env.slack.reply = (500, "no")
+    (env.mail_dir / "fail").write_text("")
+    env.ev("approval.needed", "AR-0001", "please approve")
+    p.step()  # failure 1 on slack and email
+    env.clock.advance(60)
+    p.step()  # failure 2
+    env.clock.advance(120)
+    p.step()  # failure 3: one pings.channel_failed per channel
+    p.step()  # both are read, and neither may wait for the other's group
+    failed = [f for f in env.inbox_files() if f["event"] == "pings.channel_failed"]
+    assert sorted(f["subject"] for f in failed) == [
+        "professor/email",
+        "professor/slack",
+    ]
+
+
+def test_an_event_that_breaks_routing_does_not_lose_the_events_after_it(env):
+    p = env.pinger(env.config(batch_minutes=1))
+    env.ev(
+        "pings.channel_failed", "owner/slack", "no data"
+    )  # routing needs data.audience
+    env.ev("approval.needed", "AR-0001", "please approve")
+    with pytest.raises(KeyError):
+        p.step()
+    p.step()
+    assert any("please approve" in t for t in env.texts())
+
+
+def test_a_restart_with_channels_at_different_cursors_loses_no_grouped_event(env):
+    both = Channels(normal=["slack", "email"], urgent=["slack", "email"])
+    config = env.config(audiences={"professor": both, "owner": both}, batch_minutes=1)
+    data = {"agent": "student1-g1", "rule": "auth"}
+    (env.mail_dir / "fail").write_text("")
+    first = env.pinger(config)
+    env.ev("security.refused", "student1-g1", "one", data=data)
+    env.ev("security.refused", "student1-g1", "two", data=data)
+    first.step()
+    env.clock.advance(600)
+    first.step()  # Slack has both; e-mail has failed: the cursors now differ
+    assert env.cursor()["owner/slack"] == 2 and env.cursor()["owner/email"] == 0
+    (env.mail_dir / "fail").unlink()
+    second = env.pinger(config)  # the restart
+    env.ev("security.refused", "student1-g1", "three", data=data)
+    second.step()
+    env.clock.advance(600)
+    second.step()
+    assert any("three" in t for t in env.texts())  # Slack must get the new one too
+    assert env.cursor()["owner/slack"] == 3

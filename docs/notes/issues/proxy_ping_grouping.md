@@ -5,24 +5,18 @@ status: open
 opened: 2026-12-13
 ---
 
-# The proxy's refusal pings can hide an attack behind a later ordinary refusal
+# Messages that lab tools post are not counted against the proxy's message limit
 
-`Proxy._ping` and `Proxy._flush_ping` (`autoresearch/proxy.py`) keep one counter per
-agent and remember only the last refusal. When an agent's ping window is closed, all its
-refusals until the window reopens are reported as one event carrying the last refusal's
-rule. An agent that probes a forbidden route and then makes one ordinary mistake (a
-message one character too long) is therefore reported under the ordinary rule, with a
-count.
+The proxy counts each agent's message writes against a per-agent limit (30 an hour).
+Messages that an agent posts through a lab tool (`/lab/v1/*`) do not pass through the
+proxy's message route, so they are not counted. An agent could exceed the limit by posting
+through tools.
 
-Revision 4 of the interface specification (Sections 6 and 8) pings an attack-class
-refusal (`auth`, `framing`) at once and a policy refusal only past an hourly count per
-agent, so each refusal's rule must reach `serve` intact.
+**Fix (spec revision 4, Section 6; review R3-19):** the `lab_tools` handler counts every
+tool-posted message against the proxy's per-agent message-write counter. Test: a message
+posted by a lab tool counts towards the 30-per-hour limit. Owner: build-order package 14,
+which builds the lab tools.
 
-**Fix (spec revision 4, Section 6):** remove the grouping from the proxy. `_ping` calls
-`on_refusal` once per refusal with count 1, and `_flush_ping`, the timers and the per-agent
-ping state go; `serve` groups every owner event once, keyed (event, agent, rule), so there is
-one grouping, not two. The same package lets the `lab_tools` handler count tool-posted
-messages against the proxy's per-agent message-write counter (review R3-19). Tests: one
-attack-class refusal followed by a policy refusal reaches `on_refusal` as two calls with their
-own rules; a message posted by a lab tool counts towards the 30-per-hour limit. Owner:
-build-order package 14, which raises the security events; package 10 delivers them.
+The earlier part of this issue, that the proxy grouped an agent's refusals and reported them
+under the last refusal's rule, is fixed: the proxy calls `on_refusal(agent, rule, detail)` once
+per refusal, and `autoresearch.pings.RefusalMonitor` counts each under its own rule.

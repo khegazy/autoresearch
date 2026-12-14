@@ -41,6 +41,12 @@ shared input run in parallel. Revised after the adversarial review
 | 4 | Pinned the_lab.api: 14 patches, install script, hardened bundle fetch, adapter tests; reviewed | PR #3 |
 | 6 | Test problem (public baseline, entry point, working evaluation; private Fourier features and full evaluation) and the plan's measurements; reviewed | PR #4 |
 | 7 | Proxy on Unix sockets: allowlist, identity, message rules, filtered OpenAPI, request log; reviewed | PR #5 |
+| 3b-1 | Agent image and its launch command (no token); site tests; reviewed | PR #6 |
+| 2b | Interface specification revisions 3 and 4 (WP2b sections); two reviews; package 14 added | PR #7 |
+| 5 | Trial template: batch script, supervised steps, launcher, trial image; S14 on GPU nodes; reviewed | PR #8 |
+| 8 | Scorer: safe `.npy` reading in a hardened container, score records, re-scoring, lab-launched hidden runs; S15's score part; reviewed | PR #9 |
+| 9a | Sessions and the cold start: tmux and containers, resume records, memory admission, `autoresearch start`, `serve`; site tests; reviewed | PR #10 |
+| 10 (part 1) | Records, R-SHOW, events, pings and the digest as library modules; the proxy reports each refusal once; reviewed. Part 2 (console pages, role pack, wiring into `serve`) is open | PR #11 |
 | 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 

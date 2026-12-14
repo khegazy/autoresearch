@@ -7,6 +7,7 @@ import json
 import shutil
 import socket
 import stat
+import time
 
 import httpx
 import pytest
@@ -321,76 +322,70 @@ class TestLabToolsHook:
 
 # --------------------------------------------------------------------------- refusal events
 class TestRefusalEvents:
-    def _proxy(self, tmp_path, events, interval):
+    def _proxy(self, tmp_path, on_refusal):
         return Proxy(
             make_agents().values(),
             upstream_socket=tmp_path / "up.sock",
             admin_login=ADMIN,
             request_log=tmp_path / "log.jsonl",
             message_max_chars=10,
-            on_refusal=lambda *event: events.append(event),
-            ping_interval_s=interval,
+            on_refusal=on_refusal,
         )
 
-    def test_first_at_once_then_one_per_window_with_a_count(self, tmp_path):
+    def test_every_refusal_is_reported_at_once_with_its_own_rule(self, tmp_path):
         events: list = []
-        proxy = self._proxy(tmp_path, events, 0.3)
+        proxy = self._proxy(tmp_path, lambda *event: events.append(event))
 
         async def run():
-            proxy._ping("student1-g1", Refusal("route", "first"))
-            assert events == [("student1-g1", "route", "first", 1)]  # at once
-            proxy._ping("student1-g1", Refusal("route", "second"))
-            proxy._ping("student1-g1", Refusal("auth", "third"))
-            assert len(events) == 1  # held back
-            proxy._ping("student2-g1", Refusal("route", "other agent"))
-            assert events[-1] == (
-                "student2-g1",
-                "route",
-                "other agent",
-                1,
-            )  # own window
-            await asyncio.sleep(0.5)
-            assert events[-1] == (
-                "student1-g1",
-                "auth",
-                "third",
-                2,
-            )  # one event, with the count
-            await asyncio.sleep(0.4)
-            proxy._ping("student1-g1", Refusal("route", "quiet then new"))
-            assert events[-1] == ("student1-g1", "route", "quiet then new", 1)
+            # an attack, then an ordinary mistake: the attack must not be hidden behind it
+            await proxy._ping("student1-g1", Refusal("auth", "forged token"))
+            assert events == [("student1-g1", "auth", "forged token")]
+            await proxy._ping("student1-g1", Refusal("message_size", "too long"))
+            for i in range(3):
+                await proxy._ping("student2-g1", Refusal("route", f"r{i}"))
             await proxy.close()
 
         asyncio.run(run())
-        assert len(events) == 4
-
-    def test_counts_still_waiting_are_reported_when_the_proxy_closes(self, tmp_path):
-        events: list = []
-        proxy = self._proxy(tmp_path, events, 600)
-
-        async def run():
-            for _ in range(5):
-                proxy._ping("postdoc", Refusal("route", "x"))
-            await proxy.close()
-
-        asyncio.run(run())
-        assert [e[3] for e in events] == [1, 4]
+        assert events[:2] == [
+            ("student1-g1", "auth", "forged token"),
+            ("student1-g1", "message_size", "too long"),
+        ]
+        assert [e[2] for e in events[2:]] == [
+            "r0",
+            "r1",
+            "r2",
+        ]  # none held back or merged
 
     def test_a_failing_handler_does_not_break_the_request(self, tmp_path):
-        proxy = Proxy(
-            make_agents().values(),
-            upstream_socket=tmp_path / "up.sock",
-            admin_login=ADMIN,
-            request_log=tmp_path / "log.jsonl",
-            message_max_chars=10,
-            on_refusal=lambda *e: 1 / 0,
-        )
+        proxy = self._proxy(tmp_path, lambda *e: 1 / 0)
 
         async def run():
-            proxy._ping("postdoc", Refusal("route", "x"))
+            await proxy._ping("postdoc", Refusal("route", "x"))
             await proxy.close()
 
         asyncio.run(run())
+
+    def test_a_slow_handler_does_not_stall_the_event_loop(self, tmp_path):
+        # Review WP10: the callback writes the journal with fsync and may pause an agent.
+        # Run in the loop, a slow one would stall every agent's requests.
+        proxy = self._proxy(tmp_path, lambda *e: time.sleep(0.5))
+
+        async def run():
+            ticks = 0
+
+            async def tick():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            ticker = asyncio.create_task(tick())
+            await proxy._ping("student1-g1", Refusal("auth", "x"))
+            ticker.cancel()
+            await proxy.close()
+            return ticks
+
+        assert asyncio.run(run()) >= 10
 
     @pytest.mark.parametrize(
         ("request_kind", "rule"),
