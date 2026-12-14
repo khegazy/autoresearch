@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q-PLAN-2 items 1 to 9 and Q-PLAN-7
+status: draft; open points are Q-PLAN-2 items 1 to 9
 opened: 2026-12-14
 ---
 
@@ -217,8 +217,10 @@ Problems in one project overlap: a result on one can change another, and one can
 by an issue that another problem covers. The plan's channels already run across the whole
 project, not inside one problem. Your answers to Q-PLAN-6 (14 Dec; all three (a), with two
 additions) add a record that one problem waits on another, a look at every other problem
-before a new approach, a rule for shared fixes, and meetings across problems. Spec revision
-R5-23 and decision D-040 carry the details. One point is still open (Q-PLAN-7, dashed).
+before a new approach, a rule for shared fixes, and meetings across problems; your answer to
+Q-PLAN-7 lets a candidate be judged on a second problem it addresses, with a refund if it is
+accepted there. Spec revisions R5-23 and R5-24 and decisions D-040 and D-041 carry the
+details.
 
 ```mermaid
 flowchart LR
@@ -236,7 +238,7 @@ flowchart LR
   WAIT["Problem 2 waits on Problem 1:<br/>waits_on set by the postdoc or you,<br/>day clock stopped"]
   CLEAR["Postdoc asked to review:<br/>Problem 1 posts a finding, a summary<br/>or code, or a student says use<br/>Cleared at once if Problem 1 closes"]
   MEET["Meeting: a student may invite<br/>the authors of findings or<br/>reports it cites"]
-  XN["Candidate also judged on<br/>Problem 2's leaderboard (Q-PLAN-7)"]
+  XN["Candidate also judged by<br/>Problem 2's evaluator<br/>Accepted: 25% of the approach's<br/>cost given back"]
   A --> KF --> B
   A --> SUM --> B
   A --> PEND --> B
@@ -249,9 +251,7 @@ flowchart LR
   PEND --> CLEAR
   CLEAR -->|still blocked| WAIT
   B --> MEET --> A
-  PF -.-> XN
-  classDef open stroke-dasharray: 6 4
-  class XN open
+  A -->|candidate that addresses Problem 2| XN
 ```
 
 What the plan already provided:
@@ -304,10 +304,15 @@ What your answers add:
    reports that its meeting's evidence cites, whatever their problem, within its meeting
    allowance.
 
-**Still open (Q-PLAN-7).** An approach that `addresses` a second problem is still run, paid
-for and judged on its own problem. The question is whether its candidate may also go on the
-second problem's leaderboard. I recommend yes, once the postdoc agrees: that problem's
-evaluator judges it and that problem's pool pays the hidden run.
+5. **A candidate judged on a second problem** (your answer to Q-PLAN-7). An approach still
+   belongs to one problem, whose pool pays its trials. If its intent answered `addresses`
+   for another problem, its student may also nominate a commit there: that problem's
+   evaluator and acceptance rule judge it against that problem's current best, and the
+   hidden run uses that problem's candidate numbering and full-evaluation count. If the
+   acceptance rule accepts it there, the lab gives back 25% of the node-hours and trials
+   charged to the approach, to the student's allocation and the approach's own pool, "as a
+   reward and to cover the costs of solving a different issue as well"
+   (`budget.cross_problem_refund_share`; spec R5-24, log D-041).
 
 ## What changed in my description
 
@@ -337,6 +342,3 @@ answer is recorded once). Their labels in the figures:
 | Q7 | Whether the baseline is refined under the same rule |
 | Q8 | The safety net for missed direction changes (not in a figure: it limits new approaches before you have seen them) |
 | Q9 | When the revisit list is screened again |
-
-Q-PLAN-7 (whether a candidate may also be judged on a second problem it addresses) is also
-open; it is the dashed box in the figure under "When problems depend on each other".

@@ -608,3 +608,22 @@ the spec's pending-branch section is written. Whether a candidate may also be ju
 second problem it addresses is Q-PLAN-7. Nothing is built: these are Phase 2 and 3 items.
 *Reverse if:* the prompts to clear `waits_on` prove too frequent or too rare in Phase 3
 runs.
+
+**D-041. A candidate may be judged on a second problem it addresses, with a refund if
+accepted there (owner, 14 Dec 2026, Q-PLAN-7).** The owner: "If the student comes up with a
+solution that solves an issue in another problem, it can be benchmarked against the other
+problem's evaluator. If it succeeds then you should give the student 25% of the cost for
+the approach back as a reward and to cover the costs of solving a different issue as
+well." Spec revision R5-24: `nominate_candidate` takes an optional `problem`, allowed only
+for a problem the approach's intent answered `addresses` (D-040); that problem's evaluator,
+acceptance rule, current best, candidate numbering, full-evaluation count and pool apply,
+so its level sequence alpha·6/(π²i²) is not loosened. When that problem's acceptance rule
+accepts the candidate, the lab credits `budget.cross_problem_refund_share` = 0.25 of the
+node-hours and trials charged to the approach back to the student's allocation and the
+approach's own pool, once per other problem, as a lab-written `budget_allocation` decision.
+No budget moves from one problem's pool to another's, so Plan L285 still holds. The lead
+agent's readings of "succeeds" (accepted there) and "the cost for the approach" (charged
+up to the verdict) are recorded in `answered.md` for the owner to correct. Phase 3.
+*Reverse if:* students start answering `addresses` to collect refunds; the postdoc's
+agreement before a cross-problem nomination would then be the remedy (Q-PLAN-7 option (a)
+as first asked).

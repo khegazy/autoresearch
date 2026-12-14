@@ -208,3 +208,43 @@
     addresses is asked as Q-PLAN-7.
   - P2: recorded; the spec carries it with the pending-branch section, not yet written.
   - P3: `call_meeting` and spec Decisions row 3 changed.
+
+## Q-PLAN-7. May a candidate also be judged on a second problem it addresses?
+
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's answer to Q-PLAN-6 ("the
+  approach may change to address multiple issues"). Figure: `plans/research_flow.md`, "When
+  problems depend on each other" (dashed box).
+- **Explanation:** Before a new approach, its student now answers, for every other open
+  problem, whether the approach `addresses` it, `informs` it or is `unrelated` (spec R5-23).
+  An approach still belongs to one problem: that problem's pool pays for its trials, and its
+  candidates are judged on that problem's leaderboard. If the approach also solves a second
+  problem, nothing yet lets its candidate be judged there, because each problem has its own
+  evaluator, current best and pool.
+- **Options:**
+  - (a) **The student may also nominate the same commit on a problem its intent answered
+    `addresses`, once the postdoc agrees.** That problem's evaluator and acceptance rule
+    judge it against that problem's current best, and that problem's pool pays the hidden
+    run. No trials move between pools.
+  - (b) No cross nomination. A student on the second problem who answers "use it" to the
+    finding or summary takes the commit up as its own approach there, and nominates it.
+  - (c) An approach may belong to several problems, with its budget split between their
+    pools.
+- **Recommendation:** (a). It costs one hidden run on the second problem and no new agent
+  work. (b) is slower and spends a second student's budget re-running the same commit.
+  (c) moves budget between problems, which the plan reserves for you (Plan L285).
+- **Your answer:**
+- **Answered 2026-12-14:** "If the student comes up with a solution that solves an issue in
+  another problem, it can be benchmarked against the other problem's evaluator. If it
+  succeeds then you should give the student 25% of the cost for the approach back as a
+  reward and to cover the costs of solving a different issue as well." Close to option (a),
+  without the postdoc's agreement, and with a refund (spec R5-24, log D-041):
+  `nominate_candidate` takes an optional `problem`, which must be one the approach's intent
+  answered `addresses`; that problem's evaluator, acceptance rule, candidate numbering and
+  full-evaluation count apply. If that problem's acceptance rule accepts the candidate, the
+  lab credits `budget.cross_problem_refund_share` = 0.25 of the node-hours and trials
+  charged to the approach back to the student's allocation and the approach's own pool,
+  once per other problem. The lead agent's readings, to be corrected if wrong: "succeeds"
+  means accepted by that problem's acceptance rule; "the cost for the approach" is what
+  was charged to the approach up to the verdict; the refund comes from no other problem's
+  pool; the hidden run on the other problem is paid by that problem's pool, as I had
+  recommended.
