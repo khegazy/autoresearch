@@ -698,19 +698,19 @@ def test_a_usage_path_that_could_be_an_attack_is_no_reading(lab, two, kind):
 def test_a_reader_that_hangs_is_killed_and_nothing_is_read_while_it_is_stuck(
     lab, two, monkeypatch
 ):
-    monkeypatch.setattr(control_module, "READER_TIMEOUT_S", 0.5)
-    monkeypatch.setattr(control_module, "_READER", "import time; time.sleep(60)")
     homes = {S1: two.sessions.root / "agents" / S1 / "home"}
-    with pytest.raises(TimeoutError, match="too long"):
-        read_usage_files(homes)
-    stuck = control_module._stuck_reader
-    assert stuck is not None
-    # the killed child may take a moment to be reaped; until it has ended, the source is stalled
-    if stuck.poll() is None:
-        with pytest.raises(TimeoutError, match="still stuck"):
+    with monkeypatch.context() as patch:
+        patch.setattr(control_module, "READER_TIMEOUT_S", 0.5)
+        patch.setattr(control_module, "_READER", "import time; time.sleep(60)")
+        with pytest.raises(TimeoutError, match="too long"):
             read_usage_files(homes)
-    wait_for(lambda: stuck.poll() is not None, "the killed reader to end")
-    monkeypatch.undo()
+        stuck = control_module._stuck_reader
+        assert stuck is not None
+        # the killed child may take a moment to be reaped; until it has ended, the source is stalled
+        if stuck.poll() is None:
+            with pytest.raises(TimeoutError, match="still stuck"):
+                read_usage_files(homes)
+        wait_for(lambda: stuck.poll() is not None, "the killed reader to end")
     assert read_usage_files(homes) == {S1: None}  # a probe that works again
 
 
