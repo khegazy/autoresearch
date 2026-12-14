@@ -177,6 +177,25 @@ def test_a_message_a_tool_posts_is_counted_on_the_lent_counter(tmp_path):
     )
 
 
+def test_a_message_a_tool_posts_goes_through_the_lent_text_rules(tmp_path):
+    seen = []
+
+    def rules(agent, body):
+        seen.append((agent.lab_id, body["text"]))
+        raise ProxyRefusal("message_size", "too long")
+
+    lab = wired(tmp_path, rules=rules)
+    got = lab.call(
+        STUDENT, "POST", "/lab/v1/tools/write_approach_note", {**APPROACH, "body": "b"}
+    )[1]
+    assert (
+        got["code"] == "too_long"
+        and seen
+        and seen[0][0] == "student1-g1"
+        and lab.posts == []
+    )
+
+
 def test_the_tools_post_with_the_senders_identity_and_the_admin_login_of_the_server_client(
     tmp_path,
 ):

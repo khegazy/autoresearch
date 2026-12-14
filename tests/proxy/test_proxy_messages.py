@@ -604,3 +604,28 @@ class TestSizeAndRate:
         for t in threads:
             t.join()
         assert len(passed) == 30
+
+
+class TestTextRulesForTools:
+    """``Proxy.text_rules`` and ``check_humans`` are what ``Messenger`` calls for a message a lab tool posts."""
+
+    def test_the_rules_return_the_mentions_that_are_not_lab_agents_and_refuse_the_rest(
+        self, stack
+    ):
+        student, postdoc = stack.agents["student1-g1"], stack.agents["postdoc"]
+        text_rules = stack.proxy.text_rules
+        assert text_rules(student, {"text": "hi @keen_gecko and @Ann"}) == {"ann"}
+        assert (
+            text_rules(postdoc, {"text": "@wise_owl"}) == set()
+        )  # only a student may not mention the postdoc
+        for body, rule in [({"text": "@wise_owl"}, POSTDOC), ({"text": "x" * 201}, "message_size"), ({"text": ["a"], "tldr": 3}, "bad_json")]:  # fmt: skip
+            with pytest.raises(Refusal) as caught:
+                text_rules(student, body)
+            assert caught.value.rule == rule
+
+    def test_a_mention_of_a_human_by_name_is_refused_whatever_its_case(self):
+        proxy_module.check_humans({"bob"}, {"humans": [{"name": "Ann"}]})
+        proxy_module.check_humans({"bob"}, None)
+        with pytest.raises(Refusal) as caught:
+            proxy_module.check_humans({"ann"}, {"humans": [{"name": "Ann"}]})
+        assert caught.value.rule == HUMAN

@@ -7,14 +7,15 @@ whose "From" is 1. One class, :class:`FlowTools`, holds them, so the rules they 
   every such tool (``write_approach_note``, ``request_postdoc``, ``submit_report``) calls
   :meth:`FlowTools.open_request`: a ``request`` record and a private thread between the two, with the
   message posted as the student. Replies go through ``reply_request``, because the proxy refuses an agent
-  a lab-managed thread (``lab_threads``). Every message is cut by ``message_max_chars`` (``too_long``) and
-  counted on the proxy's one per-agent counter (``rate_limited``); both are checked before anything is written.
+  a lab-managed thread (``lab_threads``). Every message passes the proxy's text rules (``Proxy.text_rules``: ``message_max_chars`` gives ``too_long``;
+  a mentioned human, or the postdoc mentioned by a student, gives ``invalid``) and is counted on the proxy's one
+  per-agent counter (``rate_limited``); all are checked before anything is written.
 * **R-VIEW.** A peer's approach, request or report looks exactly like one that does not exist
   (``not_found``, one sentence). A placeholder that names a hidden run or anything the caller may not cite
   gets the same ``unresolved_placeholder`` sentence as one that names nothing.
 * **Results are never typed.** A report's table cells, and the postdoc's digest commentary, may hold a
   result only as a placeholder (``{{T-000123:rel_l2}}``, ``{{C-P-001-01:full}}``), which the lab fills in
-  when it writes the record. A number typed outside a placeholder is refused.
+  when it writes the record. Any digit outside a placeholder or a lab id is refused (:func:`typed_digits`).
 * **Budgets.** ``allocate_budget`` and ``extend_pool`` write the decision directly while the amount is within
   ``budget.approval.per_student`` or ``budget.problem.ceiling``, else file an approval request that
   :meth:`FlowTools.step` applies, once, after the professor approves it.
@@ -39,9 +40,10 @@ from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.lab_view import LabView
 from autoresearch.pings import emit
-from autoresearch.proxy import Agent
+from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import (
+    WIDTH,
     Alert,
     Amendment,
     Approach,
@@ -80,7 +82,11 @@ REQUEST_FIELDS = {
 }  # fmt: skip
 JUDGED = frozenset(REQUEST_FIELDS) - {"alert"}
 PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
-TYPED_NUMBER = re.compile(r"(?<![\w.-])[-+]?\d+(?:\.\d+)?%?(?![\w-])")
+# A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
+LAB_ID = re.compile(
+    rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
+    r"|C-P-[0-9]{3}-[0-9]{2}|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
+)
 UNRESOLVED = "the placeholder {{{{{id}:{metric}}}}} does not name a scored trial of this report or a released candidate of its approach"
 
 
@@ -204,33 +210,42 @@ class Messenger:
         The visible server with the admin login; a post carries ``X-Agent-Id`` of the sender, as the proxy would send it.
     api_id : callable
         ``api_id(lab id) -> the_lab.api id`` (``Sessions.read_record(...).lab_api_agent_id``).
+    rules : callable
+        ``Proxy.text_rules``: the proxy's size and mention rules, so a message a tool posts for an
+        agent obeys what a message the agent sends obeys (spec Sec. 6, "Message rules").
     charge : callable
         ``Proxy.charge_write``: the one per-agent counter of 30 message writes an hour.
-    max_chars : int
-        ``communication.message_max_chars``.
     """
 
     def __init__(
         self,
         client: httpx.Client,
         api_id: Callable[[str], str],
+        rules: Callable[[Agent, dict[str, Any]], set[str]],
         charge: Callable[[Agent], None],
-        max_chars: int,
     ) -> None:
-        self.client, self.api_id, self.charge, self.max_chars = (
+        self.client, self.api_id, self.rules, self.charge = (
             client,
             api_id,
+            rules,
             charge,
-            max_chars,
         )
 
-    def check(self, text: str) -> None:
-        """Refuse a message over ``message_max_chars`` (``too_long``)."""
-        if len(text) > self.max_chars:
-            raise Refusal(
-                "too_long",
-                f"a message is at most {self.max_chars} characters; this one has {len(text)}",
-            )
+    def check(self, sender: Agent, body: dict[str, Any]) -> None:
+        """Run the proxy's text rules on a message body that a tool will post as ``sender``.
+
+        Raises
+        ------
+        Refusal
+            ``too_long`` (over ``message_max_chars``), or ``invalid`` for any other rule the
+            proxy would refuse (a human mentioned, the postdoc mentioned by a student); the
+            reason names the proxy's rule.
+        """
+        try:
+            if unknown := self.rules(sender, body):
+                check_humans(unknown, self.client.get("/api/v1/humans").json())
+        except ProxyRefusal as refusal:
+            raise Refusal("too_long" if refusal.rule == "message_size" else "invalid", str(refusal)) from None  # fmt: skip
 
     def send(
         self,
@@ -246,9 +261,9 @@ class Messenger:
         Raises
         ------
         Refusal
-            ``too_long``, or ``rate_limited`` when the sender has written 30 messages in an hour.
+            What :meth:`check` raises, or ``rate_limited`` when the sender has written 30 messages in an hour.
         """
-        self.check(text)
+        self.check(sender, {"text": text, "title": title[:200]})
         try:
             self.charge(sender)
         except ProxyRefusal as refusal:
@@ -272,9 +287,18 @@ class Messenger:
         return reply.json()["thread"]["id"] if thread is None else thread
 
 
-def typed_numbers(text: str) -> list[str]:
-    """Return the numbers in ``text`` that stand outside a placeholder (``10``, ``0.25``, ``3%``); an id such as ``T-000123`` holds none."""
-    return TYPED_NUMBER.findall(PLACEHOLDER.sub("", text))
+def typed_digits(text: str) -> list[str]:
+    """Return every digit of ``text`` that stands outside a placeholder or a lab id.
+
+    A result may be written only as a placeholder (``{{T-000123:rel_l2}}``), which the lab fills in. Any
+    other digit is refused, so no spelling of a number gets through (``x0.93``, ``1e-3``, ``0,93``,
+    ``.93``): ``str.isnumeric`` also catches the digits of other scripts, fractions such as ``½`` and
+    Roman numerals. Words ("zero point nine") are not caught; that is a limit of the rule, not of its code.
+    """
+    rest = LAB_ID.sub(
+        " ", PLACEHOLDER.sub(" ", text)
+    )  # a space, so that the cut-out pieces do not join
+    return [char for char in rest if char.isnumeric()]
 
 
 def leaves(value: object) -> list[object]:
@@ -508,7 +532,7 @@ class FlowTools:
             raise Refusal("invalid", f"a change of {', '.join(a.touches)} needs the postdoc: call request_postdoc with reason problem_change")  # fmt: skip
         if approach.status == "abandoned":
             raise Refusal("invalid", f"{approach.id} is abandoned")
-        self.messenger.check(a.text)
+        self.messenger.check(agent, {"text": a.text})
         self.rewrite(
             approach.model_copy(
                 update={
@@ -693,12 +717,12 @@ class FlowTools:
                 "invalid", f"{missing[0]} is not a candidate of {approach.id}"
             )
         if any(
-            isinstance(x, (int, float)) or (isinstance(x, str) and typed_numbers(x))
+            isinstance(x, (int, float)) or (isinstance(x, str) and typed_digits(x))
             for x in leaves(a.tables)
         ):
             raise Refusal(
                 "invalid",
-                "a table cell is a placeholder such as {{T-000123:rel_l2}}, never a typed number",
+                "a table cell is a placeholder such as {{T-000123:rel_l2}} or an id, with no other digit",
             )
         self.resolve(a, approach)
         decisions = read_decisions(sub.decisions.path)
@@ -1001,10 +1025,10 @@ class FlowTools:
     ) -> dict[str, Any]:
         """Add the postdoc's commentary to a digest; results are placeholders only (a typed number is ``invalid``)."""
         digest, _ = self.sub.find(Digest, a.digest)
-        if numbers := typed_numbers(a.text):
+        if digits := typed_digits(a.text):
             raise Refusal(
                 "invalid",
-                f"write results as placeholders such as {{{{T-000123:rel_l2}}}}, not the number {numbers[0]}",
+                f"write results as placeholders such as {{{{T-000123:rel_l2}}}}; the text may hold no digit outside a placeholder or an id, and {digits[0]!r} is one",
             )
         path = self.sub.notebook / "digests" / f"{digest.id}.commentary.md"
         write_durable(

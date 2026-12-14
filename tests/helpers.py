@@ -380,6 +380,9 @@ class FakeLabApi:
         self.ideas: list[dict] = []
         self.resources: dict[str, dict] = {}
         self.cancelled: list[str] = []
+        self.humans: list[
+            dict
+        ] = []  # the humans of the server, as ``GET /api/v1/humans`` lists them
         self.posts: list[
             tuple[str, str, dict]
         ] = []  # messages and threads the lab tools posted: (path, X-Agent-Id, body)
@@ -415,6 +418,8 @@ class FakeLabApi:
                     "count": len(self.experiments),
                 },
             )
+        if method == "GET" and path == "/api/v1/humans":
+            return httpx.Response(200, json={"humans": self.humans})
         if method == "POST" and path in ("/api/v1/threads", "/api/v1/messages"):
             self.posts.append((path, request.headers["X-Agent-Id"], body))
             thread = 100 + sum(p == "/api/v1/threads" for p, *_ in self.posts)
@@ -554,6 +559,7 @@ def make_phase1(tmp_path: Path, **kwargs):
     from autoresearch.flow_tools import FlowTools, Messenger
     from autoresearch.lab_tools import make_handler
     from autoresearch.lab_view import LabView
+    from autoresearch.proxy import Proxy
     from autoresearch.proxy import Refusal as ProxyRefusal
     from autoresearch.records import Report, write_record
     from autoresearch.trial_tools import TrialTools
@@ -584,11 +590,15 @@ def make_phase1(tmp_path: Path, **kwargs):
             raise ProxyRefusal("rate_limit", "at most 30 message writes per hour")
         lab.writes[agent.lab_id] = lab.writes.get(agent.lab_id, 0) + 1
 
+    proxy = Proxy(  # only its text rules run here; it never connects
+        [*PROXY_AGENTS.values(), make_agent("student2-g1")],
+        upstream_socket=tmp_path / "no.sock",
+        admin_login=("admin", "x"),
+        request_log=tmp_path / "requests.jsonl",
+        message_max_chars=lab.sub.lab.communication.message_max_chars,
+    )
     messenger = Messenger(
-        lab.api.client,
-        lambda member: "api-" + member,
-        charge,
-        lab.sub.lab.communication.message_max_chars,
+        lab.api.client, lambda member: "api-" + member, proxy.text_rules, charge
     )
     lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger)
     tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]

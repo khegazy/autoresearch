@@ -826,7 +826,10 @@ def test_trial_ids_must_belong_to_the_approach_and_a_hidden_id_looks_unknown(tmp
     assert not (lab.notebook / "problems" / "P-001" / "reports").exists()
 
 
-@pytest.mark.parametrize("cell", ["0.25", "25%", "-3", " 12 ", 3, 0.25, ["1", "2.5"]])
+TYPED = ["0.25", "25%", "-3", " 12 ", "x0.93", "0.93x", "1e-3", "0,93", ".93", "~0.9", "0.9(1)", "T-000001=0.9", "\uff10.\uff19\uff13", "\u0660.\u0669\u0663", "\u00bd", "\u2167", "\u00b2", "\u4e09", "{{T-000001:rel_l2}}0", "T-0{{T-000001:rel_l2}}00001", "T-93", "C-P-1-1"]  # fmt: skip
+
+
+@pytest.mark.parametrize("cell", [*TYPED, 3, 0.25, ["1", "2.5"]])
 def test_a_table_cell_that_is_a_typed_number_is_refused(tmp_path, cell):
     lab = lab_with(tmp_path)
     args = report_args(lab, tables={"main": {"rel_l2": cell}})
@@ -834,7 +837,14 @@ def test_a_table_cell_that_is_a_typed_number_is_refused(tmp_path, cell):
 
 
 @pytest.mark.parametrize(
-    "cell", ["T-000001 is the run", "see {{T-000001:rel_l2}}", "good", "fig 2b"]
+    "cell",
+    [
+        "T-000001 is the run",
+        "see {{T-000001:rel_l2}}",
+        "good",
+        "fig b",
+        "C-P-001-01 and A-001, D-2026-12-14",
+    ],
 )
 def test_text_cells_and_placeholders_are_allowed(tmp_path, cell):
     lab = lab_with(tmp_path)
@@ -1110,6 +1120,51 @@ def test_open_approval_requests_count_with_open_questions_toward_the_cap(tmp_pat
             trials=1,
         )
     refused(lab, POSTDOC, "ask_professor", "too_many_open", text="q")
+
+
+HUMAN = {"name": "Prof-Name"}
+FIELDS = {"reason": "blocked", "problem": "P-001", "fields": BLOCKED}
+
+
+@pytest.mark.parametrize(
+    ("caller", "tool", "arguments", "rule"),
+    [
+        ("agent", "request_postdoc", {**FIELDS, "text": "@postdoc look"}, "postdoc_unreachable"),
+        ("agent", "request_postdoc", {**FIELDS, "text": "see `@Postdoc`"}, "postdoc_unreachable"),
+        ("agent", "request_postdoc", {**FIELDS, "text": "ask @prof-name"}, "no_humans"),
+        ("agent", "amend_approach", {"approach": "A-001", "text": "cc @Prof-Name", "reason": "r"}, "no_humans"),
+        ("postdoc", "ask_professor", {"text": "@Prof-Name, a question"}, "no_humans"),
+    ],
+)  # fmt: skip
+def test_a_message_a_tool_posts_obeys_the_proxys_mention_rules(
+    tmp_path, caller, tool, arguments, rule
+):
+    """Security review, finding 1: a tool's message passed no message rule, so text could mention a human or (from a student) the postdoc."""
+    lab = lab_with(tmp_path)
+    lab.api.humans.append(HUMAN)
+    reason = refused(
+        lab, POSTDOC if caller == "postdoc" else lab.agent, tool, "invalid", **arguments
+    )
+    assert rule in reason
+    assert lab.posts == [] and lab.writes == {}  # nothing posted, nothing counted
+    assert (
+        not (lab.notebook / "questions").exists()
+        and not (lab.notebook / "requests").exists()
+    )
+
+
+def test_a_tool_message_may_mention_a_peer_or_a_student_may_be_mentioned_by_the_postdoc(
+    tmp_path,
+):
+    lab = lab_with(tmp_path)
+    lab.api.humans.append(HUMAN)
+    assert lab.call(
+        lab.agent, "request_postdoc", **FIELDS, text="my peer @student2-g1 saw it too"
+    )["ok"]
+    assert lab.call(
+        POSTDOC, "reply_request", request="R-0001", text="@postdoc noted, @student1-g1"
+    )["ok"]
+    assert len(lab.posts) == 2
 
 
 def test_ask_professor_unknown_follow_up_close_without_a_question_length_and_counter(
@@ -1579,14 +1634,16 @@ def test_commentary_with_placeholders_is_written_beside_the_digest(tmp_path):
         POSTDOC,
         "write_digest_commentary",
         digest="D-2026-12-14",
-        text="A1 scored {{T-000123:rel_l2}} (see T-000123 and A-001) \x1b[31m",
+        text="Approach one scored {{T-000123:rel_l2}} (see T-000123 and A-001) \x1b[m",
     )
     assert got == {"ok": True, "digest": "D-2026-12-14"}
     text = (lab.notebook / "digests" / "D-2026-12-14.commentary.md").read_text()
     assert "{{T-000123:rel_l2}}" in text and "\x1b" not in text
 
 
-@pytest.mark.parametrize("text", ["it scored 0.25", "up 3%", "10 seeds", "-2 points"])
+@pytest.mark.parametrize(
+    "text", [*TYPED, "it scored 0.25", "up 3%", "10 seeds", "-2 points"]
+)
 def test_commentary_with_a_typed_number_is_refused(tmp_path, text):
     lab = lab_with(tmp_path)
     digest(lab)
