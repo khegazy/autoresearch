@@ -33,7 +33,7 @@ opened: 2026-12-14
 
 | Unit | What it is | Who chooses it |
 | --- | --- | --- |
-| Direction | A research goal with a success test | You, with the postdoc |
+| Direction | A research goal with a success test, lasting weeks. It holds one or more problems, each with its own research question and budget pool. Directions arrive in Phase 3; until then a problem has none | You, with the postdoc |
 | Problem | One research question inside a direction, with everything needed to judge answers to it (listed below) | You and the postdoc; a student may propose one |
 | Approach | One student's way of attacking a problem: a claim that can be shown false, on its own git branch | The student, agreed with the postdoc |
 | Trial | One run: one configuration, one seed | The student, freely, inside its allocation |
