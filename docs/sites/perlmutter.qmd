@@ -61,7 +61,8 @@ env -i HOME=/tmp PATH=/usr/bin:/bin SCRATCH="$AUTORESEARCH_SCRATCH/podman" \
 | `--network pasta:--map-guest-addr,none` | With podman's default network, the address `169.254.1.2` (`host.containers.internal`) leads to the login node's own network address, so a container reaches **any host service bound to that address or to `0.0.0.0`**. This option removes the mapping. The container still reaches the internet, which agents need for Anthropic. The default gateway does not lead to the host either way. |
 | Only explicit `-v` mounts | Without them the container sees none of `/global` (home, CFS) or `/pscratch`. |
 | (defaults) | Each container has its own process list (it sees 1 process), its own empty `/tmp` and its own empty `/dev/shm`. The host's tmux socket in `/tmp` is therefore out of reach. |
-| A Unix socket in a mounted folder | Works across the container wall. This is the only door from an agent to the lab: the proxy's socket. |
+| A Unix socket in a folder mounted read-only (`-v <folder>:/sock:ro`) | Works across the container wall: `connect()` succeeds through a read-only mount, and writing into the folder fails (`EROFS`). This is the only door from an agent to the lab: the proxy's socket. Mount it read-only, so an agent cannot fill the folder; on `/tmp` that would use the login node's memory. |
+| A TCP listener inside the container | Private to that container, with the flags above. the_lab.api's agent-side tools speak TCP only, so each agent container runs a small forwarder from `127.0.0.1:<port>` to the proxy's socket. Measured: a listener inside one agent container, on loopback or on `0.0.0.0`, answers inside it but not from the host (neither loopback nor the node's address) nor from a second agent container. Each container has its own network namespace, and pasta forwards no port into it unless asked (`-p`). Test: `test_forwarder_in_one_container_is_private_to_it`. |
 | IPv4 preference inside the image | `api.anthropic.com` has an IPv6 address, and IPv6 connections from the container time out, while IPv4 works. The agent image must prefer IPv4 (for example through `/etc/gai.conf`). |
 
 ## 4. Lab services: Unix sockets only
@@ -93,3 +94,54 @@ Trials run agent-written code, so they get no network at all:
 - NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
+
+## 6. Building images with podman-hpc and making them visible
+
+The agent image is built on a login node (`docs/design/agent_image.qmd`); the code is
+`autoresearch.agent.build_image`. What was measured (13 December 2026; test
+`tests/site/test_agent_image.py`):
+
+1. **Build.** `podman-hpc build` works rootless, with the lab's cleaned environment
+   (section 2), multi-stage files, `COPY --from=<stage>`, `apt-get` and downloads inside
+   `RUN` (the build has network access), and `--build-context name=<folder>` to add a second
+   source folder. About 70 s for the agent image (733 MB), minutes for larger ones.
+2. **Visible to other nodes.** `build` leaves the image in node-local storage only
+   (`podman-hpc images` shows `R/O false`). `podman-hpc migrate <image>` then writes the
+   read-only squashed copy to the shared folder (`<scratch>/podman`; `R/O true`), in seconds.
+   `podman-hpc pull` does both in one step. Run `migrate` after every build, with the same
+   cleaned environment.
+3. **One image store per user.** Images built by other tools or agents of the same user
+   appear in the same list (`podman-hpc images`); do not prune or remove images you did not
+   build.
+4. **User identity inside.** With rootless podman, the container's default user namespace maps
+   a non-root image user to a subordinate uid. Such a user is refused by a Unix socket the
+   host user created with mode 0600 (`PermissionError`), even through a read-only mount.
+   `--userns=keep-id:uid=<n>,gid=<n>` maps the host user to the image's uid `<n>` instead
+   (works; the container's root, `--user 0`, also works but keeps capabilities). Combine it with
+   `--cap-drop=all --security-opt=no-new-privileges`; read-only mounts then stay read-only
+   (no write, rename, delete, `chmod` or remount succeeds). Files the container creates in a
+   mounted folder belong to the host user.
+5. **Other flags accepted:** `--init`, `--interactive --tty` (also with no terminal attached),
+   `--env-file`. A secret passed with `--env-file` is in the container's environment and in no
+   command line on the host or in the container; one passed with `-e` is visible in `ps`.
+6. **Debian's `python3-minimal` is not enough** for NERSC's guard hook (no `shlex`); install
+   `python3`.
+7. **podman-hpc's own defaults that weaken a container** (found by the WP3b-1 review,
+   `docs/notes/research/2026-12-13_review_wp3b1.md`; tests in `tests/site/test_agent_image.py`):
+   - It adds `--security-opt seccomp=unconfined` to every `run`, so a container has no
+     system-call filter (`Seccomp: 0`). `--security-opt=seccomp=/etc/containers/seccomp.json`
+     restores podman's default filter (`Seccomp: 2`).
+   - Its prestart hook (`hook_tool`) reads the *container's* environment, not only podman's:
+     `-e MOUNT_HOME=1`, or the same line in an `--env-file`, bind-mounts a host folder.
+     `--annotation=podman_hpc.hook_tool=false` turns the hook off.
+   - The image's writable layer is on the login node's local image disk
+     (`/images/<uid>_hpc`), shared by every user's containers. `--read-only` with
+     `--read-only-tmpfs=false` and explicit size-limited `--tmpfs` mounts for `/tmp` and
+     `/dev/shm` keeps a container from filling it.
+   - `--memory` and `--pids-limit` work rootless here (cgroup v2 with the memory and pids
+     controllers delegated) and are enforced; without them both are unlimited.
+8. **A transient start failure.** Starting a container with the agent network occasionally
+   failed with `Error: pasta failed with exit code 1: netlink: Unexpected sequence number`
+   (once in about thirty starts, while other containers started on the node). A retry
+   succeeded. The lab manager must retry a failed agent start; the site tests retry this one
+   error up to three times.

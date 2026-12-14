@@ -1,0 +1,419 @@
+"""Build the agent image and start one AI research agent in a podman-hpc container (WP3b-1).
+
+Research-grade code on a security boundary. An agent is a Claude Code session inside a
+rootless podman-hpc container that sees only its own clone and home (read-write) and a few
+read-only folders, and reaches the lab through one Unix socket (the proxy's). The design
+and the measurements behind every flag are in ``docs/design/agent_image.qmd`` and
+``docs/sites/perlmutter.qmd``; the rules are in the interface specification, Sections 1.3
+and 1.4 (revision 2). Nothing here starts a container: :func:`agent_run_command` returns
+the argument list, and the lab manager runs it with :func:`podman_env` as its environment.
+"""
+
+import io
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import tarfile
+import tempfile
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+CONTAINERFILE_DIR = Path(__file__).resolve().parents[1] / "containers" / "agent"
+IMAGE_NAME = "localhost/autoresearch-agent"
+
+# Paths inside the container (interface specification, Sections 1.3 and 1.4).
+AGENT_HOME = "/home/agent"
+WORK_DIR = "/work"
+SOCKET_DIR = "/run/lab/sock"
+PROXY_SOCKET = f"{SOCKET_DIR}/proxy.sock"
+MANAGED_DIR = "/etc/claude-code"
+ROLE_FILE = "/opt/lab/role.md"
+# The_lab.api's bridge and CLI speak TCP only (audit section 4), so a forwarder inside
+# the container listens here and relays to the proxy's socket. The bridge needs no
+# ``/api/v1`` suffix (``lab_api_mcp.py`` strips it); the CLI adds it.
+FORWARDER_PORT = 8000
+API_URL = f"http://127.0.0.1:{FORWARDER_PORT}"
+# The agent's user in the image (uid 1000, see the Containerfile). ``keep-id`` maps it to
+# the host user, whose 0600 socket and 0700 folders it must open (measured, see the docs).
+AGENT_UID = 1000
+# The site's guard hook runs through the image's ``lab-guard``, which blocks the tool call
+# on any failure; Claude Code alone would let it through (``containers/agent/lab-guard``).
+# ``GUARD_SECONDS`` is how long the hook may take; Claude Code's own limit is longer, so
+# the wrapper answers first, and ``onFailure: block`` covers the wrapper itself failing.
+GUARD_WRAPPER = "/usr/local/bin/lab-guard"
+GUARD_SECONDS = 10
+# Limits and walls added by the WP3b-1 review (docs/notes/research/2026-12-13_review_wp3b1.md),
+# each measured on a login node: podman-hpc turns seccomp off by default, so podman's own
+# profile is named; the image is read-only, so an agent cannot fill the node-local image
+# disk that every user's containers share, and writes only /tmp and /dev/shm (bounded tmpfs) besides
+# its two mounts; memory and process limits keep one agent from exhausting the login node
+# or the owner's process count, which the lab manager shares; podman-hpc's prestart hook,
+# which mounts host folders when the *container's* environment names them (MOUNT_HOME, ...),
+# is switched off. Memory and process numbers are provisional, until S5 measures sessions.
+CONTAINER_LIMITS = (
+    "--security-opt=seccomp=/etc/containers/seccomp.json",
+    "--annotation=podman_hpc.hook_tool=false",
+    "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
+    "--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=64m",
+    "--memory=4g", "--pids-limit=512",
+)  # fmt: skip
+# The only names an env file may hold (interface specification, Section 1.3). The host's
+# podman-hpc hook reads the container's environment, so no other name may get in.
+SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "THE_LAB_PASSWORD")
+
+# Starts the forwarder, checks it survived its own start (a port in use would make it exit
+# at once), then replaces the shell with the real command, "$@".
+FORWARD_THEN_EXEC = (
+    f"socat TCP-LISTEN:{FORWARDER_PORT},bind=127.0.0.1,fork,reuseaddr "
+    f"UNIX-CONNECT:{PROXY_SOCKET} & "
+    'pid=$!; sleep 0.2; kill -0 "$pid" || exit 1; exec "$@"'
+)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def podman_env(scratch: Path) -> dict[str, str]:
+    """Return the cleaned environment every podman-hpc call must run with.
+
+    podman-hpc turns on host mounts from environment variables (``MOUNT_HOME``,
+    ``ENABLE_GPU``, ...) and writes ``$SCRATCH/storage``; a short, explicit environment
+    closes both (measured, ``docs/sites/perlmutter.qmd`` section 3). Pass the result as
+    ``env=`` to ``subprocess``; never extend it.
+
+    Parameters
+    ----------
+    scratch : Path
+        The lab's podman folder (``<scratch>/podman``). Used for ``HOME`` and ``SCRATCH``.
+
+    Returns
+    -------
+    dict[str, str]
+        ``PATH``, ``HOME`` and ``SCRATCH`` only.
+    """
+    return {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
+
+
+def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
+    """Build the agent image with podman-hpc and make it visible to every node.
+
+    The build context is ``containers/agent/``; the patched the_lab.api pin is added as the
+    named context ``the_lab_src`` through ``git archive`` (tracked files only, so a stray
+    file in the pin cannot reach the image). ``podman-hpc build`` leaves the image in
+    node-local storage; ``podman-hpc migrate`` then copies a read-only squashed image to
+    the shared folder under ``scratch`` (measured: both steps are needed).
+
+    Parameters
+    ----------
+    scratch : Path
+        The lab's podman folder, as for :func:`podman_env`. Must exist.
+    the_lab_pin : Path
+        Git clone of the patched the_lab.api (``scripts/install_the_lab_api.sh``).
+    tag : str
+        Image tag.
+
+    Returns
+    -------
+    str
+        The image reference, ``localhost/autoresearch-agent:<tag>``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``scratch`` or ``the_lab_pin`` does not exist.
+    subprocess.CalledProcessError
+        If ``git``, ``podman-hpc build`` or ``podman-hpc migrate`` fails.
+    """
+    for folder in (scratch, the_lab_pin / ".git"):
+        if not folder.is_dir():
+            raise FileNotFoundError(f"{folder} does not exist")
+    if not _NAME.fullmatch(tag):
+        raise ValueError(f"bad image tag {tag!r}")
+    image, env = f"{IMAGE_NAME}:{tag}", podman_env(scratch)
+    with tempfile.TemporaryDirectory(dir=scratch) as context:
+        archive = subprocess.run(  # noqa: S603
+            ["git", "-C", str(the_lab_pin), "archive", "--format=tar", "HEAD",  # noqa: S607
+             "pyproject.toml", "uv.lock", "MANIFEST.in", "the_lab"],
+            check=True, capture_output=True, env={"PATH": "/usr/bin:/bin"},
+        )  # fmt: skip
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(context, filter="data")
+        for step in (
+            ["build", "--build-context", f"the_lab_src={context}", "-t", image,
+             "-f", str(CONTAINERFILE_DIR / "Containerfile"), str(CONTAINERFILE_DIR)],
+            ["migrate", image],
+        ):  # fmt: skip
+            subprocess.run(["podman-hpc", *step], check=True, env=env)  # noqa: S603, S607
+    return image
+
+
+def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
+    """Create a new mode-600 env file for ``podman-hpc run --env-file`` (secrets go here).
+
+    Secrets must never be ``-e NAME=value``: the podman-hpc command line is visible to
+    every user in ``ps``. The file is created exclusively with mode 600, so it is never
+    readable by others, not even briefly, and an existing file (or link) is refused.
+
+    Parameters
+    ----------
+    path : Path
+        New file, in a folder of yours that only you can open (checked).
+    variables : Mapping[str, str]
+        Names (from ``SECRET_NAMES``) and values. A value with a line break would add a
+        variable of its own, so it is refused.
+
+    Raises
+    ------
+    ValueError
+        If a name is not in ``SECRET_NAMES``, a value is empty or has a line break or NUL,
+        or the folder is not yours with mode 700.
+    FileExistsError
+        If ``path`` exists.
+    """
+    folder = path.parent.lstat()
+    if (
+        not stat.S_ISDIR(folder.st_mode)
+        or folder.st_uid != os.getuid()
+        or folder.st_mode & 0o077
+    ):
+        raise ValueError(f"{path.parent} must be a folder of yours with mode 700")
+    lines = []
+    for key, value in variables.items():
+        if key not in SECRET_NAMES or not value or re.search(r"[\r\n\0]", value):
+            raise ValueError(f"bad env-file entry {key!r}")
+        lines.append(f"{key}={value}\n")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write("".join(lines))
+
+
+def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
+    """Write Claude Code's managed settings and an empty drop-in folder into ``folder``.
+
+    ``folder`` is mounted read-only at ``/etc/claude-code`` in every agent container, so
+    the agent cannot change what it holds; the read-only mount, not file ownership,
+    protects it (Plan L602). Key names are those of the interface specification, Section
+    1.4 (Plan L602: ``allowManagedHooksOnly``, ``crossSessionInbound``, deny rules, hooks,
+    status line); SP-cli found each name in the 2.1.336 binary. The lab hooks are commands
+    under ``/opt/lab/hooks/`` (mounted by the launcher); their scripts are a later work
+    package. The shape of the NERSC entry is copied from NERSC's own
+    ``/etc/claude-code/managed-settings.json`` on Perlmutter (checked 2026-12-13).
+
+    Parameters
+    ----------
+    folder : Path
+        Folder to fill; created if missing. Rewritten at every start of the lab manager.
+    site_hook : Path or None
+        The site's guard script (Perlmutter: NERSC's filesystem guard), run for every
+        ``Bash`` call with the image's ``/usr/bin/python3 -I`` (isolated: nothing an agent
+        can write is imported) through ``lab-guard``, so that a
+        crash, timeout or oversized command blocks the call instead of letting it through.
+        It must be mounted at the same path (``read_only_mounts`` of
+        :func:`agent_run_command`). ``onFailure`` needs Claude Code 2.1.295 or later (docs,
+        "Hooks reference"; the name is in the 2.1.336 binary).
+
+    Raises
+    ------
+    ValueError
+        If ``site_hook`` is not a plain absolute path.
+    FileExistsError
+        If ``managed-settings.d`` holds anything; the drop-in folder must stay empty.
+    """
+    hooks_dir = "/opt/lab/hooks"
+    command = lambda name: {"type": "command", "command": f"{hooks_dir}/{name}"}  # noqa: E731
+    hooks: dict[str, list] = {
+        "PostToolUse": [{"hooks": [command("post_tool")]}],
+        "Stop": [{"hooks": [command("stop")]}],
+        "SessionStart": [{"matcher": "compact", "hooks": [command("session_start")]}],
+    }
+    if site_hook is not None:
+        if not site_hook.is_absolute() or not re.fullmatch(
+            r"[\w./+-]+", str(site_hook)
+        ):
+            raise ValueError(
+                f"site_hook must be a plain absolute path, got {site_hook}"
+            )
+        guard = shlex.join(
+            [
+                GUARD_WRAPPER,
+                str(GUARD_SECONDS),
+                "/usr/bin/python3",
+                "-I",
+                str(site_hook),
+            ]
+        )
+        hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [{
+            "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,
+            "onFailure": "block",
+        }]}]  # fmt: skip
+    # The agent writes its own ~/.claude/settings.json, which --setting-sources=user loads:
+    # only managed permission rules count, and bypass mode is off (both names are in the
+    # 2.1.336 binary; behaviour is SP-agent's to test).
+    settings = {
+        "allowManagedHooksOnly": True,
+        "allowManagedPermissionRulesOnly": True,
+        "crossSessionInbound": "refuse",
+        "permissions": {
+            "deny": ["SendMessage", "ListAgents"],
+            "disableBypassPermissionsMode": "disable",
+        },
+        "hooks": hooks,
+        "statusLine": command("status_line"),
+    }
+    dropin = folder / "managed-settings.d"
+    folder.mkdir(parents=True, exist_ok=True)
+    dropin.mkdir(exist_ok=True)
+    if any(dropin.iterdir()):
+        raise FileExistsError(f"{dropin} must stay empty")
+    temporary = folder / ".managed-settings.json.tmp"
+    temporary.write_text(json.dumps(settings, indent=2) + "\n")
+    temporary.replace(folder / "managed-settings.json")  # atomic: never half-written
+    for path in (folder, dropin, folder / "managed-settings.json"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def agent_run_command(
+    *,
+    image: str,
+    name: str,
+    agent_id: str,
+    model: str,
+    effort: str,
+    session_id: str,
+    resume: bool,
+    agent_flags: Sequence[str],
+    env_file: Path,
+    clone: Path,
+    home: Path,
+    socket_dir: Path,
+    managed_dir: Path,
+    role_file: Path,
+    read_only_mounts: Mapping[str, Path] | None = None,
+    command: Sequence[str] | None = None,
+) -> list[str]:
+    """Return the exact ``podman-hpc run`` argument list for one agent.
+
+    Run it with ``env=podman_env(scratch)``. Every choice closes a measured hole
+    (``docs/sites/perlmutter.qmd`` section 3, ``docs/design/agent_image.qmd``):
+
+    - ``--userns=keep-id:uid=1000,gid=1000``: the agent's non-root user is the host user.
+      The proxy's socket is mode 0600 in a 0700 folder, and with the default user
+      namespace the image's user maps to a subordinate uid and is refused (measured).
+    - ``--cap-drop=all`` and ``no-new-privileges``: no capability, and no setuid program
+      (``mount`` in the image) can regain one, so a read-only mount stays read-only.
+    - ``CONTAINER_LIMITS``: seccomp on, read-only image with a bounded ``/tmp``, memory
+      and process limits, podman-hpc's mount hook off (measured, see the constant).
+    - ``agent_flags``: the site file's ``containers.agent_flags``, which must set the agent
+      network (without it podman maps the node's own address into the container). They
+      come first, so a site flag cannot override a lab flag that podman takes the last of;
+      ``--privileged``, ``--cap-add`` and host namespaces are refused.
+    - Only the mounts below, all read-only except the clone and home.
+    - Secrets only through ``--env-file``, which must be a mode-600 file owned by you.
+
+    Parameters
+    ----------
+    image : str
+        Image reference (by digest in production).
+    name : str
+        Container name, unique per running agent.
+    agent_id : str
+        The agent's id (``THE_LAB_USER``).
+    model, effort : str
+        Full model id and effort level (``low`` to ``max``) for Claude Code.
+    session_id : str
+        UUID of the Claude session: created with ``--session-id`` on a first start,
+        continued with ``--resume`` and ``--system-prompt-snapshot=off`` when ``resume``
+        (otherwise a changed role file would not reach the resumed session, SP-cli).
+    resume : bool
+        Whether the session exists already.
+    agent_flags : Sequence[str]
+        Site flags such as ``["--network=pasta:--map-guest-addr,none"]``.
+    env_file : Path
+        Mode-600 file with the secrets (see :func:`write_env_file`).
+    clone, home : Path
+        The agent's own clone (``/work``) and home (``/home/agent``, holds ``.claude``), read-write.
+    socket_dir : Path
+        Folder holding only this agent's ``proxy.sock``; mounted read-only at ``/run/lab/sock``.
+    managed_dir : Path
+        Folder written by :func:`write_managed_settings`; read-only at ``/etc/claude-code``.
+    role_file : Path
+        The role prompt, read-only at ``/opt/lab/role.md``.
+    read_only_mounts : Mapping[str, Path] or None
+        Further read-only mounts, container path to host path (hooks at ``/opt/lab/hooks``,
+        notebook, library, mirror, the site hook at its own path, public data).
+    command : Sequence[str] or None
+        Replaces the Claude command (site tests use a harmless one).
+
+    Returns
+    -------
+    list[str]
+        ``["podman-hpc", "run", ...]``.
+
+    Raises
+    ------
+    ValueError
+        On a bad name, effort, session id, mount path, or env file (not a regular file of
+        yours with mode 600), or if ``agent_flags`` sets no network (in the ``--network=``
+        form) or a flag that weakens the wall.
+    FileNotFoundError
+        If a host path does not exist.
+    """
+    for label, value in (("name", name), ("agent_id", agent_id), ("model", model)):
+        if not _NAME.fullmatch(value):
+            raise ValueError(f"bad {label} {value!r}")
+    if effort not in EFFORTS:
+        raise ValueError(f"effort must be one of {EFFORTS}, got {effort!r}")
+    uuid.UUID(session_id)  # raises ValueError if it is not a UUID
+    if not any(flag.startswith("--network") for flag in agent_flags) or any(
+        re.match(r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
+                 r"annotation|volume|mount|env|device)|-v|-e)\b", flag)
+        for flag in agent_flags
+    ):  # fmt: skip
+        raise ValueError(f"agent_flags must set the agent network and nothing that "
+                         f"weakens the wall: {agent_flags}")  # fmt: skip
+    info = env_file.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError(f"{env_file} must be a regular file of yours with mode 600")
+
+    mounts = [(clone, WORK_DIR, "rw"), (home, AGENT_HOME, "rw")]
+    mounts += [(socket_dir, SOCKET_DIR, "ro"), (managed_dir, MANAGED_DIR, "ro")]
+    mounts += [(role_file, ROLE_FILE, "ro")]
+    mounts += [
+        (host, target, "ro") for target, host in (read_only_mounts or {}).items()
+    ]
+    volume_flags = []
+    for host, target, mode in mounts:
+        if re.search(r"[:,\s]", f"{host}{target}") or not Path(host).exists():
+            raise ValueError(f"bad or missing mount {host} -> {target}")
+        volume_flags += ["-v", f"{host}:{target}:{mode}"]
+
+    mcp = {"mcpServers": {"the_lab": {
+        "command": "/opt/the_lab/bin/python",
+        "args": ["/opt/the_lab/lib/python3.12/site-packages/the_lab/agent_skills/skills/lab_api_mcp.py"],
+        "env": {v: f"${{{v}}}" for v in ("THE_LAB_API_URL", "THE_LAB_USER", "THE_LAB_PASSWORD")},
+    }}}  # fmt: skip
+    claude = [
+        "claude", "--permission-mode=auto", f"--model={model}", f"--effort={effort}",
+        f"--append-system-prompt-file={ROLE_FILE}", f"--mcp-config={json.dumps(mcp)}",
+        "--strict-mcp-config", "--setting-sources=user",
+        *([f"--resume={session_id}", "--system-prompt-snapshot=off"] if resume
+          else [f"--session-id={session_id}"]),
+    ]  # fmt: skip
+    return [
+        "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--name", name,
+        *agent_flags,  # before the lab's own flags, which win where podman takes the last
+        f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}",
+        "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS,
+        "--env-file", str(env_file),
+        "-e", f"HOME={AGENT_HOME}", "-e", f"THE_LAB_API_URL={API_URL}",
+        "-e", f"THE_LAB_USER={agent_id}", "-e", "DISABLE_AUTOUPDATER=1",
+        *volume_flags, "-w", WORK_DIR, image,
+        "sh", "-c", FORWARD_THEN_EXEC, "agent", *(command or claude),
+    ]  # fmt: skip
