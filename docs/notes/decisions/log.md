@@ -662,3 +662,20 @@ candidate 5 rises from 5.23 to 8.18 standard deviations. The earlier C-14 table 
 computed with the pooled Student test; open.md carries the corrected Welch values. No
 change to the rule itself until the owner decides C-14. Scripts:
 `$AUTORESEARCH_SCRATCH/research/2026-12-14_acceptance_explainer/`.
+
+**D-044. The usage reading is revised from the owner's measured Frontier test T7 (14 Dec
+2026).** The Perlmutter site test took T7 from documentation; the owner's Frontier test
+measured it on his own account (a Team plan), and usage is per account, so it holds here. A
+status line receives `rate_limits.five_hour` and `.seven_day` (`used_percentage`, a whole
+number, and `resets_at`), only after the session's first reply, and the numbers change only
+when that session replies; the timer re-runs the script with old numbers. Consequences, in
+`plans/usage_reading.md`: the agents' `hooks/status_line` (still unwritten) dates its
+reading by the transcript's modification time, not the clock, or a stale reading would look
+fresh; the lab's own reading may need a small tool-less session of its own, nudged by a
+one-word message, if `claude -p /usage` (as built, unverified) returns nothing; the lab's
+own `resets_at` allows a restart without the owner when later readings fail (Q-SEC-1, step
+5); S13 now has four checks. New question Q-CTRL-6 (pause at 93% instead of 95%). The
+upstream retry loop seen in Frontier T8 is added to issue
+`slurm_limit_resubmits_without_backoff.md`. Nothing about Frontier itself is built (C-39).
+*Reverse if:* S13 shows `claude -p /usage` returns the usage with the owner's login; the
+probe session is then unnecessary.

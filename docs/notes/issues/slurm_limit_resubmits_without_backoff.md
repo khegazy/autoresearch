@@ -24,6 +24,12 @@ and the attempts grow without bound, and other batches' submissions share the ra
 freed) or a back-off time passes (for example doubling from one `query_interval`), recorded in
 the `trial.state` event so a restart keeps it.
 
+**Related evidence (owner's Frontier site test, T8, 13 Dec 2026).** Unpatched the_lab.api at the
+pinned commit, after one refused `sbatch`, retried the same submission itself 14 times in about
+40 seconds; each retry failed with `mkdir: ... File exists`, because the first attempt had already
+made the job folder. The queue had to be paused by hand. The lab's patched executor must not
+retry this way either; to be checked when the back-off is written.
+
 Delete this note when the hold has a back-off and a test.
 
 **Ruling of the lead agent (13 Dec 2026):** add a back-off (held batches are retried no more often

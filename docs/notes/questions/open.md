@@ -286,13 +286,19 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
      subscription for a few thousand tokens:
      - proof S12: one agent container with the token, one prompt, one tool call, then
        stop;
-     - proof S13: one usage reading with your login and one with the token, to see which
-       gets the report, and the real names of the two limits.
-  5. **I finish the automatic restart from what S13 shows.** The reading switches to your
-     login (a small change to `control.sdk_usage_reading`), and the limit names are fixed
-     from the real reading. I also propose a fallback, so a failed reading cannot leave the
+     - proof S13: the four checks of `plans/usage_reading.md`, Section 5: whether
+       `claude -p /usage` returns the usage (your login, then the token); whether an agent's
+       status line gets `rate_limits` with the token; whether the transcript's time marks
+       each reply; and one reading through a small session of the lab's own.
+  5. **I finish the automatic restart from what S13 shows.** Your Frontier test (T7, 13 Dec)
+     showed that usage can be read only through the status line of a running session, and
+     changes only when that session replies. So the lab's own reading will be either
+     `claude -p /usage` with your login, if S13 shows it works, or a small session of the
+     lab's own, with every tool disabled, that the lab sends a one-word message whenever it
+     needs a reading (`plans/usage_reading.md`, Section 3). The limit names are now known
+     from T7: `five_hour` and `seven_day`. I also propose a fallback, so a failed reading cannot leave the
      lab paused: each good reading the lab takes itself includes the time each limit
-     resets, so if later readings fail, the lab restarts the agents, one at a time, after
+     resets (T7 confirmed the field, `resets_at`), so if later readings fail, the lab restarts the agents, one at a time, after
      the last reset time it read, and tries the reading again. Only if no reading has
      worked for a whole day does it ping you. This fallback trusts only readings the lab
      took itself, never the agents' files.
@@ -547,4 +553,20 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   refuse only the `replace`, leave the new student stopped, and ping the owner.
 - **Recommendation:** (b). One student's socket should not end every other agent's work, and
   the owner can retry the `replace`.
+- **Your answer:**
+
+## Q-CTRL-6. Should the usage pause start at 93% instead of 95%?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your Frontier usage test (T7).
+- **Explanation:** The lab pauses every agent when any agent's reading reaches
+  `usage.pause_at` = 95% of either limit, to leave you the rest (Plan L911). T7 showed that a
+  reading is a whole number, and changes only when the session that holds it gets a reply:
+  an idle session kept showing 45% while the account rose to 46%, and its next reply jumped
+  to 47%. With several agents working, the freshest reading can be a point or two behind the
+  account, and the agents keep spending while the lab notices and pauses them.
+- **Options:** (a) 93%, as the Frontier test's agent suggested (its suggestion, not tested);
+  (b) keep 95% (the plan's number); (c) 95% with the lab's own reading taken as soon as any
+  agent reaches 90%, so the pause uses a fresh number.
+- **Recommendation:** (a). It costs you 2% of each window and needs no new code. (c) is more
+  exact but adds a reading at a busy moment.
 - **Your answer:**
