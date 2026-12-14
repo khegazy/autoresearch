@@ -648,6 +648,27 @@ def test_an_alert_holds_a_candidates_reserved_batches_too_and_clearing_it_lets_t
     assert lab.sub.state(t) == "approved" and len(lab.hidden_api.experiments) == 1
 
 
+def test_an_alert_with_one_reserved_batch_in_its_job_and_the_other_sent_back_to_pending_holds_the_second_without_a_crash(
+    tmp_path,
+):
+    # Security review: a batch of the reservation with no pending trial made ts[0] raise IndexError in promote.
+    clock = Clock()
+    lab = with_project(tmp_path, lab_changes=cap_config(jobs__total_max=None), clock=clock)  # fmt: skip
+    lab.commit()
+    lab.sub.reserve("C-P-001-01", jobs=2, walltime_s_=1800)
+    a, b = (lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[i], steps=100, commit=lab.main, branch="main", reservation="C-P-001-01")[0] for i in (0, 1))  # fmt: skip
+    lab.sub.step()
+    assert {lab.sub.state(a), lab.sub.state(b)} == {"approved"} and len(lab.hidden_api.experiments) == 2  # fmt: skip
+    alert(lab, {"paths": ["model.py"]})
+    lab.hidden_api.set(
+        "e2", "failed", error=LIMIT
+    )  # the second job goes back to pending
+    lab.sub.step()
+    clock.advance(seconds=30)  # past its back-off
+    lab.sub.step()
+    assert (lab.sub.state(a), lab.sub.state(b), waiting(lab, b)) == ("approved", "pending", ["alert"])  # fmt: skip
+
+
 # --- candidate slots (item 3, rule 6) -------------------------------------------------------
 
 

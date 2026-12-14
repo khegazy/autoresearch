@@ -1372,7 +1372,9 @@ class Submission:
                     and "qos_limit" not in waiting
                 ):
                     waiting.append("qos_limit")
-                if not waiting and any(alerted(ts[0]) for ts in made):
+                # One batch is one call's commit and template (:meth:`add_batch`), so its first pending trial speaks for it;
+                # a batch with none pending (its job runs) has nothing to hold.
+                if not waiting and any(alerted(ts[0]) for ts in made if ts):
                     waiting.append(
                         "alert"
                     )  # a candidate's jobs on a suspect commit wait too
