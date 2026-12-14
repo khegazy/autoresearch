@@ -1,0 +1,399 @@
+---
+title: "Backup, restore and the self-check"
+subtitle: "The nightly copy of the lab's state, the command that puts it back, and the setup checklist's step A5"
+---
+
+The lab keeps its working state in files that no git repository holds: the lab manager's
+`state/` folder and the `.the_lab/` folder of each of the two the_lab.api servers. If one of
+those files is damaged, nothing else can rebuild it. This page describes the code that
+protects them (`autoresearch/backup.py`, with its hooks in `autoresearch/lab_manager.py`) and
+the self-check command (`autoresearch/selfcheck.py`). The rules come from Sections 1.2, 7 and
+9 of the interface specification, from consistency-pass item C-20, and from Phase 1 of the
+build plan, whose fourth recovery case is "a damaged message file restored from backup".
+Wherever the page departs from the specification, Section 10 says so.
+
+**How C-20 was resolved.** The plan said the backup "is never used as a source", yet Phase 1
+restores from it. The consistency pass recommended: never read by the lab during normal
+running; used only by an explicit restore command, which records what it lost since the
+backup. The specification adopted that (Section 1.2, the `backups/` row; Section 7, the
+`restore <date>` sentence). This work builds exactly that, and nothing in `serve` ever reads a
+backup.
+
+## 1. What the owner sees
+
+| Command or setting | What it does |
+| --- | --- |
+| `backup.time`, `backup.timezone`, `backup.keep` in `lab.yaml` | When the nightly backup is due (default `03:00`, `America/Los_Angeles`) and how many complete backups are kept (default 14). **Proposed**: the specification has no backup keys. |
+| `serve` | Writes `private/<lab>/backups/<YYYY-MM-DD>/` once a night. If the lab manager was down at the due time, it backs up as soon as it runs again. |
+| `autoresearch restore <private repo> <date> [--only NAME ...]` | Puts the backup of `<date>` back. Refuses while a lab manager may run. Moves what it replaces to `backups/lost/<time>/` and writes `record.json` there, listing what was lost. |
+| `autoresearch self-check <private repo>` | Step A5 of the setup checklist (Section 8). Exits 0 only if every check passed. |
+
+To recover from a damaged message file, the owner stops the lab, then runs:
+
+1. `autoresearch restore <private repo> <date> --only visible/messages.json` for one file, or
+   without `--only` for everything. `visible` and `hidden` are the two servers'
+   `.the_lab/` folders; `state` is `state/`.
+2. `autoresearch start <private repo>`, which is the normal cold start.
+3. Reads `backups/lost/<time>/record.json` (Section 6) and, if jobs were submitted after the
+   backup, cancels them by hand (Section 6, "After a whole restore").
+
+## 2. What a backup holds
+
+```
+backups/2026-12-13/
+  MANIFEST.json        path, SHA-256, size and mode of every file below
+  state/               copy of <private>/state/
+  visible/             copy of <scratch>/project/.the_lab/
+  hidden/              copy of <scratch>/project-hidden/.the_lab/
+```
+
+The three trees are on two file systems: `state/` on home and `.the_lab/` on scratch
+(Section 9). The backup goes to home, because scratch is purged after weeks without access.
+
+Left out, each for a reason:
+
+- **`serve.lock` and `serve.lock.claim`.** A restored lock record would name a process that is
+  gone and would confuse the next `start`.
+- **Temporary files** (`<name>.tmp.<pid>` from the lab's durable write, `.<name>.<random>.tmp`
+  from the_lab.api's atomic write). They are the middle of a write that has not finished.
+- **`.the_lab/worktrees/`.** The_lab.api's per-experiment git checkouts (`runner.py:204` of the
+  pinned source); regenerable from git, and the largest thing in the folder.
+- **Links, FIFOs and sockets.** Never followed and never copied; each is listed under
+  `skipped` in the manifest and logged. A link could point at a file that is not the lab's.
+- **Empty folders.** A backup records files, so an empty folder is not restored. The_lab.api
+  makes the ones it needs when it starts (`store.py:125`, `:171`).
+
+Every copied file has mode `original & 0700`: group and other get nothing, because `state/`
+holds proxy tokens and `.the_lab/` can hold credentials (`local_credentials.py` keeps them in
+`.the_lab/env`). The owner's execute bit stays. Every folder of a backup is mode 0700.
+
+## 3. A consistent copy while both servers run
+
+**What the_lab.api stores.** It uses no SQLite. A search of the pinned source for `sqlite`
+finds only `codex_usage.py` and `codex_goal_loop.py`, which open the Codex tool's own databases read-only (neither is used by this lab). Its state is JSON
+files and JSON-lines files under `.the_lab/`. So SQLite's online backup interface, which
+exists to copy a database that others are writing and promises a consistent snapshot
+[@sqlite2026backup], does not apply. A file copy is the method.
+
+**Why a file copy is whole for each file.** The_lab.api writes its JSON files through one
+function, `jsonio.write_text_atomic`: write a temporary file in the same folder, then
+`os.replace` it onto the name (`jsonio.py`, module docstring and `write_text_atomic`). The lab
+writes its own files the same way (`write_durable`, spec Section 9). A reader that has opened
+a file therefore holds either the old version or the new one, never half of each. A backup that
+opens each file once and reads it to the end gets one whole version.
+
+**Append-only logs.** `events.jsonl` (the_lab.api's) and the lab's own JSONL logs are appended
+to, not replaced, so the last line can be half written at the moment of the copy. The copy
+keeps only the bytes through the last newline, as `JsonlLog` does at a start
+(`durable.py`, `_repair_tail`). The live file is not touched.
+
+**Two things the copy does not give, and what they cost.**
+
+1. *The three trees are read one after the other.* Two files can differ in age by the time the
+   backup takes (seconds, Section 7). A restore of everything therefore returns a state that
+   never existed at one instant. The lab's own records are mostly written once or appended to,
+   so the skew leaves a record present in one tree and not yet in another; the cold start
+   reconciles that way anyway (spec Section 9, step 7). This is reasoned, not tested.
+2. *`messages.json` lags the server's memory by up to one second.* The server holds messages
+   in memory and writes the file at most once per `THE_LAB_MESSAGES_WRITE_DELAY` seconds,
+   default 1.0 (`messages.py`, write-behind). Measured: three messages posted, `messages.json`
+   absent after 0.1 s and present after 1.5 s. A message posted in the second before the copy
+   is not in the backup. Setting the delay to 0 would make every message write through; that is
+   the_lab.api's server start, which package 9b is changing, so it is left alone and listed as
+   an open question.
+
+**Verification.** Every file of a backup is hashed (SHA-256, FIPS 180-4) into the manifest
+after it is written. `restore` and `self-check` read the manifest back and hash every file
+again; a changed, shortened, missing or replaced-by-a-link file refuses the restore before
+anything is changed.
+
+## 4. A backup interrupted halfway is never a backup
+
+The copy is made in `<date>.partial`. The steps, in order:
+
+1. Copy each file (fsynced), or hard-link it to the previous backup's (Section 5).
+2. Write `MANIFEST.json` with the lab's durable write (temporary file, `fsync`, rename,
+   `fsync` of the folder).
+3. `fsync` every folder, set every folder to mode 0700.
+4. Rename `<date>.partial` to `<date>`, then `fsync` `backups/`.
+
+The rename in step 4 is the commit. On one file system `rename(2)` replaces atomically and
+refuses a non-empty target [@linux2026rename]; no other process sees a state with both names.
+The write order (data, then the name, then the folder) is the update protocol that
+crash-consistent applications need because file systems differ in what they promise
+[@pillai2014alice]; that paper's general finding is what I rely on. I did not re-read its
+sections on rename and directory `fsync`.
+
+What each failure leaves:
+
+| Failure | What remains | What the code does |
+| --- | --- | --- |
+| An error while copying (a full disk, an exceeded quota) | Nothing: the partial folder is removed | The error reaches `serve`, which logs it and tries again in an hour |
+| The process is killed (`SIGKILL`, a node restart) | `<date>.partial` | Not listed by `list_backups`, refused by `restore`, removed by the next backup |
+| A `<date>` folder with no manifest (someone removed it, or a bad copy) | A folder that is not a backup | Not listed, not restorable; `read_backup` says "the backup is not whole" |
+| A backup file damaged later (disk fault, an edit) | A whole-looking folder | `restore` and `self-check` find the hash mismatch and refuse |
+| Pruning interrupted | `<date>.pruning` | Pruning renames first (out of every list at once), then deletes; the next backup removes the leftover |
+
+Tested: a real `SIGKILL` of a backing-up process, and the damage cases above. Not tested: a
+power loss, where the rename could reach the disk before the file data. The `fsync` of every
+file before the rename is what guards that case; the manifest check at restore is the second
+guard.
+
+## 5. Retention and space
+
+`backup.keep` (default 14) complete backups are kept; after a new one is finished, the oldest
+beyond `keep` are removed. `keep` is at least 1, so the newest complete backup is never
+removed. `backups/lost/` is never pruned: it holds what a restore moved aside, and only the
+owner decides when that goes.
+
+**Why 14 (reasoning, not measured).** A damaged file may not be noticed for days. Phase 6
+runs a real direction for a week, and 14 nights covers a week of work plus a week to notice.
+The owner can change it.
+
+**Why hard links.** Home has a quota of 40 GiB and 1 million files (`myquota`, 13 Dec 2026),
+and home was about 97% full of its space quota that day. A full copy a night would cost
+`keep` times the size of the folders and `keep` times their file count. A file whose bytes and
+mode equal the previous backup's is therefore a hard link to it: it costs a directory entry,
+no space and no new inode (measured on home, Section 7). A backup file is never changed after
+it is written, so a shared file is safe. The previous copy is hashed again before it is
+linked, and a copy that no longer matches (damaged, or replaced by a link) is not linked but
+copied afresh: otherwise one damaged file would be shared by every later night, and every
+backup would fail its check (review R1, `research/2026-12-13_review_wp12.md`). This reads the
+unchanged files once more on home (verifying 130 MB took 2.0 s, below). Pruning the older of two backups leaves the newer
+whole, because the data lives until the last link goes (tested).
+
+**Where the cost is.** Measured on a synthetic lab of 8301 files and 130 MB (2000
+experiments of four files, one 1 MB `messages.json`, 300 state files): night 1 took 19.4 s
+(scratch to home); night 2, with a 1 MB file, 20 state files and 8 new files changed, took
+9.7 s and added about 5 MB. Verifying night 2 took 2.0 s. The copy runs in a thread, so the
+event loop (the proxy, the agents' sessions) is not blocked.
+
+**What a backup on home does not protect against.** NERSC keeps seven days of snapshots of
+global home and says snapshots "are not architected to provide disaster protection"
+[@nersc2026backups]. A backup in the same home is protection against the lab's own damage and
+the owner's mistakes, not against losing home. `state/` and the backups are not in git, so no
+laptop clone holds them either. See open question 1 below.
+
+## 6. Restore
+
+`autoresearch restore <private repo> <date> [--only NAME ...]`. The refusals come first, then
+the work.
+
+**Refusals** (each tested; nothing is changed by any of them):
+
+| Situation | Why |
+| --- | --- |
+| A lock record names a live process of this host | A lab manager runs; it would write over the restored files |
+| A lock record names another host | The lab may run there; the owner removes the record after checking that node (spec Section 9) |
+| The lock record cannot be read | Nothing says whether a lab manager runs |
+| The record is stale (its process is gone) but a the_lab.api server still listens on the recorded sockets folder | An orphaned server would write into the files being replaced |
+| Another `start` or restore holds `state/serve.lock.claim` | Two writers |
+| No complete backup of that date (the message lists the complete ones), a date that is not `YYYY-MM-DD`, a damaged backup, a `--only` name that matches nothing | Nothing safe to restore |
+
+The command does not use `control.sock`: no `serve` runs (spec Section 7). A stale lock record
+does not block it, because a crash is the usual reason to restore.
+
+**While it runs**, the restore holds `flock` on `state/serve.lock.claim`, the file `claim_lock`
+also locks. A `start` begun meanwhile has its `serve` wait at step 2 for at most
+`CLAIM_WAIT_S` (10 s), then give up with "a restore or another start is running" (tested), so
+a lab never starts on half a restore. It does not wait longer: blocked in `flock`, `serve`
+ignores the SIGHUP that `start` sends when it gives up after 60 s, and would start without a
+tmux session once the restore ended (measured; review R4). `flock` between two processes was measured
+on home: the second one is refused.
+
+**Steps** (`backup.restore`):
+
+1. Verify the whole backup against its manifest.
+2. Compare the live files in scope with the backup's. A file whose bytes differ is
+   `changed`; one the backup lacks is `new_since_backup`; one the backup has and the live tree
+   lacks is `restored`. Anything in the way of a backup file, in scope or not, is also moved
+   aside: a link, FIFO or socket at a backup file's path or at one of its folders, and a file
+   where the backup has a folder. A restore never writes through a link (review R2).
+3. Write `backups/lost/<UTC time>/record.json` with `completed: false`, before any change.
+4. Move every `changed` and `new_since_backup` file into `lost/<time>/` (nothing is deleted;
+   a rename on one file system, otherwise a copy and a delete). Remove folders the move left
+   empty, because an empty experiment folder would look like an idea with no file.
+5. Copy the backup's files in with the durable write.
+6. Rewrite the record with `completed: true`.
+
+Files already equal to the backup are not touched. If the process dies in step 5, the record
+says `completed: false`; running the same command again finishes the job and writes a second
+record (tested).
+
+**The record** (`record.json`) holds: the backup date, the scope, and for every changed, new
+and restored file its path, size and (for live files) modification time; for
+`state/events.jsonl`, how many events were written since the backup and of which kind; the
+notebook's commits since the backup (Section 7); and the folder the moved files are in. This
+is what "records what was lost since the backup" means here.
+
+**Scope.** `--only` takes a root (`state`, `visible`, `hidden`), a folder or a file of the
+backup, for example `visible/messages.json`. Without it, everything is restored. The damaged
+message file is the case for `--only`: it replaces one file and loses only what that file
+held since the backup. A whole restore returns every file of the three trees to the backup's
+version and moves aside everything made since.
+
+**After a whole restore (reasoned, not tested).** The restored `.the_lab/` forgets the
+experiments made after the backup, but Slurm still runs their jobs, and their trial folders
+on scratch remain. The record lists the new experiment files. The owner should look at
+`squeue` for the lab's jobs and cancel any that the restored lab does not know. The cold
+start's reconciliation (spec Section 9, step 7) looks only for batches with a submit intent in
+the restored state; it does not look for jobs the restored state never heard of. Preferring
+`--only` for a single damaged file avoids the problem.
+
+## 7. The notebook is not in the backup
+
+The notebook (`<pa>/notebooks/<lab>/`) is its own git repository and has its own history, so a
+nightly copy of it would add nothing; `restore` never changes it (the notebook has one writer,
+`serve`, and none runs). What follows from that:
+
+- After a restore of `state/`, the notebook is newer than the state. A notebook record may
+  name an id (an approval `AR-`, a run `T-`) that the restored `state/` no longer has, and the
+  next id the lab allocates may reuse one. For that reason the record lists every notebook
+  commit made since the backup's `created_at`, with the files it touched
+  (`git log --since --name-only`, read-only). The owner reads that list. Whether to revert
+  those commits is his decision; `restore` does not make it.
+- If git cannot be read (no notebook path, not a repository), the record says so and the
+  restore goes on.
+- Only the commit time is compared with the backup's manifest time, so a commit made during the
+  few seconds of the backup is listed as "since" (a short list is better than a missed record).
+- Nothing is written to the decision log, because the decision log is in the notebook. A
+  cold start that notices a restore and emits an event is left to package 10's wiring (the
+  `HOOK` in `serve`).
+
+## 8. The self-check (checklist step A5)
+
+Step A5 of the setup checklist says: install the pinned version; run the lab's self-check, which
+"repeats the attack tests from Phase 0b ... each must be blocked"; then run the test problem
+once. The review of the build order (finding on Phase 1 items without a package) adds that the
+self-check and the wall proofs of package 9g are the same attacks, so one suite serves both.
+
+`autoresearch self-check <private repo>` runs five checks and prints one line each:
+
+1. `lab.yaml` and the site file load.
+2. Every file in `secrets/` and the Claude token is a regular file of the owner with mode 600
+   (the existing `check_private`).
+3. `paths.the_lab_python` imports the patched the_lab.api (the same assertion as the install
+   script's smoke test).
+4. The newest nightly backup verifies against its manifest and is at most 36 hours old, so
+   `restore` would work tonight.
+5. The attack tests: `pytest -m selfcheck`, with `AUTORESEARCH_PRIVATE` set to the lab. Package
+   9g marks its wall proofs `selfcheck`; the owner adds nothing.
+
+**It does not report what it did not check.** Today no test carries the marker, so check 5
+prints `MISSING` and the command exits 1. An attack test that is skipped or marked as an
+expected failure blocked nothing, so check 5 fails when the summary has any (pytest itself exits
+0 for them; review R5). It exits 0 only when all five pass. The end-to-end run
+on the test problem (the last sentence of A5) is package 11's and is not part of this command.
+The pinned version itself is verified by `scripts/install_the_lab_api.sh`, which refuses a clone
+that is not the pin plus exactly the patches; the self-check does not repeat it.
+
+## 9. Perlmutter
+
+Measured on a login node, 13 Dec 2026; the file-system facts are also in `sites/perlmutter.qmd`.
+
+- Home (`/global/u2`) is GPFS; scratch (`/pscratch`) is Lustre (`df -T`). A rename of a folder
+  within home worked; a copy from scratch to home is a real copy (different file systems).
+- Hard links work on home and share an inode (`st_nlink` 2). One thousand hard links took
+  0.09 s; one thousand 2 KB files written and fsynced took 0.9 s.
+- `flock` on a file in home refuses a second process that asks without waiting.
+- Home quota: 40 GiB and 1 million files, about 97% of the space in use that day.
+
+## 10. Departures from the specification
+
+Each is a place where this work does something the specification does not say, or something
+different, with the reason.
+
+1. **Three configuration keys** (`backup.time`, `backup.timezone`, `backup.keep`). Section 2.3
+   has none for the backup; a setting belongs in `lab.yaml`, once (the owner's rule). The default
+   timezone repeats `digest.timezone`'s default value; if the owner wants one lab-wide zone, the
+   two keys merge (open question 3 below).
+2. **A backup is laid out as `state/`, `visible/`, `hidden/` and a manifest.** Section 1.2 says
+   only "nightly dated copies". The manifest and the names are needed for verification and for
+   `--only`.
+3. **Hard links between nights.** Section 1.2 says "copies". Reason: home's quota, Section 5.
+4. **`worktrees/`, lock files, temporary files, links and special files are left out.**
+   Reasons: Section 2.
+5. **`restore` moves aside, never deletes**, and writes its record into `backups/lost/` rather
+   than the decision log. Reason: no `serve` runs, and the decision log is in the notebook,
+   which has one writer (spec Section 9). The spec says only "records what was lost".
+6. **`restore --only` and a whole restore both exist.** The specification names `restore
+   <date>`. `--only` is added because the Phase 1 case is one damaged file and a whole restore
+   loses a day of everything else.
+7. **`restore` also refuses for an unreadable lock record, for a stale record whose servers
+   still listen, and while another `start` or restore holds the claim lock.** The specification
+   says "refuses while a live lock record exists". These are the same rule applied to cases the
+   lock record's own rules (Section 9) leave open.
+8. **`serve` starts the backup after cold-start step 13.** The specification gives no step.
+   Reason: the servers must be up, and a backup must not delay agents resuming.
+9. **`autoresearch self-check` is a new command.** The Commands row does not list it; the
+   setup checklist calls for it. It is also stricter than a test run: it fails while the attack
+   tests are not built.
+10. **`serve` stops the backup loop first when it shuts down.** A backup under way finishes before
+    the lock is released, so no process reads the state after another may write it.
+
+## 11. Measured and reasoned
+
+| Claim | Status |
+| --- | --- |
+| the_lab.api has no SQLite state | Read in the pinned source (search for `sqlite`) |
+| `messages.json` is written up to 1 s after a message | Measured (real server, 13 Dec 2026) |
+| A damaged `messages.json` is read as an empty store and the next write replaces it | Read in the source (`messages.py`, `_read`); not run |
+| A copy made while a server is written to is whole, and restore brings the messages back | Tested with the real pinned server (two tests) |
+| Hard links, `flock` and folder rename on home | Measured |
+| Backup cost for 8301 files | Measured on synthetic files, not on a real lab |
+| A power loss cannot leave a whole-looking, damaged backup | Reasoned; the manifest check is the backstop |
+| Skew between the three trees is harmless | Reasoned |
+| Orphaned jobs after a whole restore | Reasoned |
+| `keep` = 14 | Reasoning, not measurement |
+
+## 12. Tests
+
+| File | What it covers |
+| --- | --- |
+| `tests/test_backup.py` | Naming and dates; the manifest; file modes; exclusions, links, FIFOs, vanished files, JSONL tails; hard links; retention; interrupted backups (a failure, a real `SIGKILL`, a missing manifest, seven kinds of damage); restore (the damaged message file, a whole restore, scope, unknown names and dates, a lost root, an interrupted restore, the notebook list); the schedule and the zone; every restore refusal; the command line; `serve` writing the backup |
+| `tests/test_backup_real_server.py` | The pinned the_lab.api: messages written, a backup while both servers run and one is written to, the store damaged, restored, the messages read back; and a whole restore after the folders were deleted |
+| `tests/test_selfcheck.py` | Each check passing and failing; the attack tests passing, failing, missing and unmarked; the exit code |
+
+## Open questions for the owner
+
+1. **An off-site copy of the backups.** `backups/` is on the same file system as `state/` and
+   is in no git repository. Options: (a) leave it; (b) copy the newest backup to the laptop
+   each night with `rsync` over SSH. Recommendation: (a) for the build, (b) before the first real
+   project.
+2. **Messages in the last second.** Setting `THE_LAB_MESSAGES_WRITE_DELAY=0` in the servers'
+   environment (package 9b's `start_server`) makes every message reach `messages.json` at once,
+   so a backup never misses one. Cost: one rewrite of the whole file per message. Recommendation:
+   leave the default; a restore already loses up to a day.
+3. **One lab-wide timezone.** `backup.timezone` and `digest.timezone` default to the same value.
+   Options: keep two keys, or one `lab.timezone`. Recommendation: one key, when the full
+   `lab.yaml` model is written.
+4. **Home space.** Home was about 97% full of its 40 GiB quota on 13 Dec 2026, and NERSC
+   approves quota increases only in "extremely unusual circumstances" (NERSC, *Global Homes*,
+   docs.nersc.gov/filesystems/global-home/, read 13 Dec 2026). Fourteen hard-linked copies
+   should cost little, but a real lab's `.the_lab/` is unmeasured. Options: (a) keep `backups/`
+   on home as the specification says; (b) move it to a project folder that is not purged.
+   Recommendation: (a), and measure the real size at the end of Phase 1.
+5. **A restore leaves no trace in the notebook.** Options: package 10's cold start (a) emits an
+   event and a decision-log entry when it finds a new `backups/lost/` record, or (b) nothing.
+   Recommendation: (a).
+
+## Confidence
+
+Confident: the backup is whole or absent (tested with a real kill); a damaged backup is
+refused before anything changes; the restore refusals; the messages come back with the real
+server; the file modes. Unsure: behaviour after a power loss; how large a real lab's
+`.the_lab/` becomes (the 8301-file measurement is synthetic); whether the skew between trees
+matters to the_lab.api (reasoned, not tested); the orphaned-job case after a whole restore.
+My own idea, not from a source: restoring by file with `--only`, the hard-link layout and the
+`MISSING` rule of the self-check.
+
+## Connections
+
+- The cold start (`sessions.qmd`, Section 5) is what runs after a restore; its reconciliation
+  of submissions is built for a crash, not for a state that went back in time.
+- The durable write (`records.qmd`, Section 1; `trial.py`) is the rule the backup's manifest and
+  the restored files follow.
+- Package 9g's wall proofs plug into the self-check by the `selfcheck` marker.
+- Package 10's wiring is where a restore should become an event and a decision-log entry.
+- The notebook's own git history is its backup; an off-site copy of `backups/` is the open
+  question below.

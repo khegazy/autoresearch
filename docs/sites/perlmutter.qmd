@@ -276,6 +276,31 @@ described in `docs/design/sessions.qmd`.
    polling the container's state and the pane's `pane_dead` flag; it uses no tmux hook and does not
    poll `podman-hpc ps`.
 
+## 10. Home and scratch for the lab's backups
+
+Measured on a login node on 13 December 2026 (`docs/design/backup.qmd`, Section 9):
+
+- **Home is GPFS, scratch is Lustre** (`df -T`: `/global/u2` is `gpfs`, `/pscratch` is
+  `lustre`). A backup of the_lab.api's `.the_lab/` (on scratch) into `backups/` (on home) is
+  always a real copy; a rename between the two is not possible. Renaming a folder inside home
+  works, so the backup is built in `<date>.partial` and renamed within `backups/`.
+- **Hard links work on home** and share an inode. One thousand hard links took 0.09 s, against
+  0.9 s for one thousand 2 KB files written and fsynced. The nightly backup links an unchanged
+  file to the previous night's copy.
+- **`flock` between two processes works on home**: a second process that asks without waiting
+  is refused. The lock record's claim file (`state/serve.lock.claim`) and the restore command
+  rely on it.
+- **Home has a quota of 40 GiB and 1 million files** (`myquota`), and it was about 97% full of
+  space that day. NERSC approves quota increases for Global Homes only in "extremely unusual
+  circumstances" (NERSC, *Global Homes*, <https://docs.nersc.gov/filesystems/global-home/>).
+  Anything the lab keeps on home must be small or hard-linked.
+- **Home snapshots**: seven days, browsable under `.snapshots`, and "not architected to provide
+  disaster protection" (NERSC, *Backups and snapshots*,
+  <https://docs.nersc.gov/filesystems/backups/>). A nightly backup in the same home does not
+  replace an off-site copy.
+- **The system `python3` is 3.6** (`/usr/bin/python3` on a login node). Shell snippets that
+  measure files must use the project's Python (`$AUTORESEARCH_SCRATCH/venvs/<name>/bin/python`).
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -285,4 +310,5 @@ described in `docs/design/sessions.qmd`.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
 - Agent sessions (Section 8): `tests/site/test_sessions_site.py`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.
+- Backup measurements of Section 10: `docs/design/backup.qmd`.
 - Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.

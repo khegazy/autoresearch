@@ -29,9 +29,10 @@ then show the already-merged commits again and may conflict.
 | [#7](https://github.com/khegazy/autoresearch/pull/7) | `build/02b-interface-spec` | Interface specification revisions 3 and 4: the WP2b sections (professor's interfaces, records, pings, Phase 1 tools) after two adversarial reviews; build-order package 14; build-effort record | **After #6, and after you review it** (with #2: "Decisions to review first", items 15 onward). |
 | [#8](https://github.com/khegazy/autoresearch/pull/8) | `build/05-trial-template` | The trial template (batch script, supervised steps, launcher, trial image), the S14 site test on GPU nodes, packed-vs-alone measurement, its adversarial review (seccomp, kill retry, Hydra values); D-027 | **After #7.** All checks pass. Open questions Q-ENV-5 and Q-ENV-6 do not block it. |
 | [#9](https://github.com/khegazy/autoresearch/pull/9) | `build/08-scorer` | The scorer (safe `.npy` reading in a hardened container, score records, re-scoring, lab-launched hidden runs), S15's score part, its adversarial review; D-028 | **After #8.** All checks pass. |
-| [#10](https://github.com/khegazy/autoresearch/pull/10) | `build/09a-sessions` | Agent sessions in tmux and containers (start, stop, resume, replace, memory admission, catch-up hook), the lab manager's lock, servers and cold start (`autoresearch start`, `serve`), site tests on a login node, its adversarial review; D-029 | **After #9**, once its checks pass. Q-SESS-1 does not block it. |
-| [#11](https://github.com/khegazy/autoresearch/pull/11) | `build/10-records` | Typed records with ownership and hashes, notebook commits, the one text renderer (R-SHOW), events, ping delivery and the daily digest as library modules (WP10, part 1); the proxy reports every refusal once under its own rule; its adversarial review; D-030 | **After #10**, once its checks pass. Console pages and the role pack come in part 2. |
-| #12 | `build/02c-spec-rev5` | Interface specification revision 5: the spec brought in line with what packages 3b-1, 5, 8, 9a and 10 built and the lead agent's rulings; its adversarial review; D-031; Q-PING-1; build-effort record | **After #11, and after you review it.** Read "Decisions to review first", items 27 to 34. Q-SESS-1 and Q-PING-1 do not block it. |
+| [#10](https://github.com/khegazy/autoresearch/pull/10) | `build/09a-sessions` | Agent sessions in tmux and containers (start, stop, resume, replace, memory admission, catch-up hook), the lab manager's lock, servers and cold start (`autoresearch start`, `serve`), site tests on a login node, its adversarial review; D-029 | **After #9.** All checks pass. Q-SESS-1 does not block it. |
+| [#11](https://github.com/khegazy/autoresearch/pull/11) | `build/10-records` | Typed records with ownership and hashes, notebook commits, the one text renderer (R-SHOW), events, ping delivery and the daily digest as library modules (WP10, part 1); the proxy reports every refusal once under its own rule; its adversarial review; D-030 | **After #10.** All checks pass. Console pages and the role pack come in part 2. |
+| [#12](https://github.com/khegazy/autoresearch/pull/12) | `build/02c-spec-rev5` | Interface specification revision 5: the spec brought in line with what packages 3b-1, 5, 8, 9a and 10 built and the lead agent's rulings; its adversarial review; D-031; Q-PING-1; build-effort record | **After #11, and after you review it.** All checks pass. Read "Decisions to review first", items 27 to 34. Q-SESS-1 and Q-PING-1 do not block it. |
+| #13 | `build/12-backup` | Nightly backup written by `serve`, `autoresearch restore` (whole or one file) and `autoresearch self-check`; Perlmutter file-system notes; its adversarial review; D-032 | **After #12**, once its checks pass. Q-BACKUP-1 and Q-ENV-7 do not block it. |
 
 ## Repository settings
 
@@ -53,6 +54,10 @@ need a change to the repository itself once you answer.
   cheapest to decide before more code is written.
 
 ## Outside the repository
+
+- **Home is 95% full (Q-ENV-7).** `myquota` showed 38.0 of 40.0 GiB on 13 Dec 2026, after the
+  build's stray virtual environments (about 0.9 GiB) were removed. Each lab keeps its private
+  repository and nightly backups on home, so please free a few GiB before the test lab runs.
 
 - **Q-SEC-1, Claude token.** Running an agent inside a container (work package 3b) needs a
   token from `claude setup-token`, saved at `projects/autoresearch/private/secrets/claude_token`

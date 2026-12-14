@@ -237,8 +237,8 @@ class Lab:
         )  # fmt: skip
         return Sessions(**(arguments | overrides))
 
-    def write_config(self, **lab_manager: object) -> None:
-        """Write ``lab.yaml``, the site file, the admin login (and the folders they name) for ``autoresearch start``."""
+    def write_config(self, backup: dict | None = None, **lab_manager: object) -> None:
+        """Write ``lab.yaml`` (with a ``backup`` section if given), the site file, the admin login (and the folders they name) for ``autoresearch start``."""
         site = self.root / "pa" / "private" / "sites" / "test.yaml"
         site.parent.mkdir(exist_ok=True)
         site.write_text(
@@ -259,13 +259,16 @@ class Lab:
             "agents": {"image": "localhost/autoresearch-agent:test", "profiles": {"testing": {
                 role: {"model": "claude-haiku-5-5", "effort": "low"} for role in ROLES}}},
             "lab_manager": {"stop_grace_minutes": 0.02, "admission_min_free_gib": 0, **lab_manager},
+            **({"backup": backup} if backup else {}),
         }))  # fmt: skip
         secrets = self.private / "secrets"
         secrets.mkdir(mode=0o700, exist_ok=True)
         (secrets / "thelab_admin").write_text(f"{ADMIN[0]}:{ADMIN[1]}\n")
         (secrets / "thelab_admin").chmod(0o600)
         for name in ("project", "project-hidden"):
-            (self.scratch / name).mkdir(exist_ok=True)
+            (self.scratch / name / ".the_lab").mkdir(
+                parents=True, exist_ok=True
+            )  # the servers make it
 
 
 def build_lab(tmp_path: Path, bin: Path) -> Lab:

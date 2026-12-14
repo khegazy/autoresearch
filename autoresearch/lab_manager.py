@@ -40,6 +40,7 @@ import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from autoresearch.agent import check_private, write_managed_settings
+from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.sessions import (
     MIRROR_MOUNT,
@@ -56,6 +57,8 @@ PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
 _LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
 START_TIMEOUT_S = 60.0  # `start` waits this long for serve to claim the lock
+# serve waits this long for `serve.lock.claim`: long enough for a racing claim, not a restore
+CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
 
 
@@ -101,6 +104,8 @@ class LabYaml(_Keys):
     communication: dict[str, Any] = Field(
         default_factory=lambda: {"message_max_chars": 4000}
     )
+    # PROPOSED keys (WP12, docs/design/backup.qmd): time, timezone, keep.
+    backup: BackupConfig = BackupConfig()
 
 
 class Containers(_Keys):
@@ -204,7 +209,8 @@ def claim_lock(
     is gone is replaced; one of another host only with ``force_takeover``, and the old
     record is kept inside the new one as ``took_over_from``. A live process of this host is
     never replaced. Racing starts on one host are serialized by ``flock`` on
-    ``serve.lock.claim``.
+    ``serve.lock.claim``, waited for at most :data:`CLAIM_WAIT_S` (``restore`` holds it
+    for as long as it runs, and then ``serve`` gives up).
 
     Returns
     -------
@@ -217,7 +223,19 @@ def claim_lock(
         "started_at": utc_now(), "sockets": str(sockets),
     }  # fmt: skip
     with (state / "serve.lock.claim").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        # Not a blocking flock: blocked in it, serve ignores the SIGHUP of `start` giving up
+        # (measured), and would start headless when a long restore ends.
+        deadline = time.monotonic() + CLAIM_WAIT_S
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() > deadline:
+                    raise LockHeld(
+                        f"{state / 'serve.lock.claim'} is held: a restore or another start is running"
+                    ) from error
+                time.sleep(0.1)
         status, old = lock_status(state)
         if status == "alive" and old is not None:
             raise LockHeld(
@@ -423,6 +441,7 @@ async def serve(
     proxy: Proxy | None = None
     proxy_task: asyncio.Task[None] | None = None
     sessions: Sessions | None = None
+    backups: asyncio.Task[None] | None = None
     try:
         # HOOK (WP10): a takeover is a decision-log entry (kind takeover) and the event
         # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
@@ -492,6 +511,11 @@ async def serve(
         after_step(12)
         # HOOK (WP10): step 13, emit lab_manager.restarted.
         after_step(13)
+        backups = asyncio.create_task(
+            run_backups(
+                backup_roots(private, root), private / "backups", lab.backup, stop
+            )
+        )  # WP12
         waiting = [asyncio.create_task(stop.wait())] + (
             [proxy_task] if proxy_task else []
         )
@@ -499,6 +523,9 @@ async def serve(
         if proxy_task and proxy_task.done():
             proxy_task.result()
     finally:
+        stop.set()  # ends the backup loop; a backup under way finishes before the lock is released
+        if backups is not None:
+            await backups
         if sessions is not None:
             sessions.stopping.set()
         if proxy_task is not None:
@@ -620,8 +647,57 @@ def start(
     raise LockHeld(f"serve did not claim the lock: {text[-500:]!r}")
 
 
+def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str, Any]:
+    """Restore the lab's state from the backup of ``date`` (``autoresearch restore``; spec Section 7, C-20).
+
+    Refuses unless no lab manager can be running, and keeps ``start`` and a second restore
+    out while it works: it holds ``flock`` on ``state/serve.lock.claim``, which ``claim_lock``
+    also takes, so a ``serve`` that starts meanwhile gives up after :data:`CLAIM_WAIT_S`.
+    It does not use ``control.sock`` (no ``serve`` runs). The work is
+    :func:`autoresearch.backup.restore`.
+
+    Raises
+    ------
+    LockHeld
+        If a lock record names a live process, or one of another host (the owner removes the
+        record after checking that node), or an old record's sockets folder still has a
+        the_lab.api server listening (a lab manager that was killed leaves none, but an
+        orphan would write into the files being replaced), or another start or restore runs.
+    autoresearch.backup.BackupError
+        If the backup is missing or damaged, or ``only`` names nothing in it.
+    """
+    lab, _ = load_config(private)
+    state = private / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    with (state / "serve.lock.claim").open("a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise LockHeld("a start or another restore is running") from error
+        status, record = lock_status(state)
+        if status in ("alive", "other_host") and record is not None:
+            raise LockHeld(
+                f"a lab manager may be running on {record['host']} (pid {record['pid']}); restore needs the lab stopped"
+            )
+        if record is not None:
+            # A stale record: its process is gone, but do its servers still listen?
+            for name in ("thelab", "thelab-hidden"):
+                with socket.socket(socket.AF_UNIX) as probe:
+                    if probe.connect_ex(f"{record['sockets']}/{name}.sock") == 0:
+                        raise LockHeld(
+                            f"a the_lab.api server still listens on {record['sockets']}/{name}.sock; stop it first"
+                        )
+        return restore(
+            backup_roots(private, lab.paths.scratch),
+            private / "backups",
+            date,
+            only=only,
+            notebook=lab.paths.notebook,
+        )
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Command line: ``autoresearch start <private repo> [--force-takeover]``; ``serve`` is internal."""
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>`` and ``self-check <private repo>``; ``serve`` is internal."""
     parser = argparse.ArgumentParser(prog="autoresearch")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "serve"):
@@ -639,12 +715,39 @@ def main(argv: list[str] | None = None) -> None:
     commands.choices["serve"].add_argument(
         "--sockets", type=Path, required=True, help="set by start"
     )
+    undo = commands.add_parser("restore", help="put the state and both .the_lab folders back from a nightly backup (the lab must be stopped)")  # fmt: skip
+    undo.add_argument(
+        "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
+    )
+    undo.add_argument(
+        "date", help="YYYY-MM-DD of a complete backup in <private>/backups/"
+    )
+    undo.add_argument("--only", action="append", default=[], metavar="NAME", help="restore only this root, folder or file, e.g. visible/messages.json (repeatable)")  # fmt: skip
+    check = commands.add_parser("self-check", help="the setup checklist's step A5: configuration, secrets, the_lab.api, the newest backup and the attack tests")  # fmt: skip
+    check.add_argument(
+        "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     private = args.private.resolve()
-    if args.command == "start":
+    if args.command == "restore":
+        record = restore_lab(private, args.date, args.only)
+        lost = record["lost"]
+        print(
+            f"restored {args.date}: {len(lost['changed'])} files replaced, {len(lost['restored'])} put back, {len(lost['new_since_backup'])} "
+            f"made since the backup moved aside; {record['events_lost']['count']} events written since the backup are gone from events.jsonl; "
+            f"notebook commits since the backup: {record['notebook_since_backup'].get('commits', 'unknown')} (the notebook was not changed)\n"
+            f"record and the moved files: {record['lost_folder']}\nnext: autoresearch start {private}"
+        )
+    elif args.command == "self-check":
+        from autoresearch.selfcheck import (
+            self_check,
+        )  # imports this module, so not at the top
+
+        sys.exit(0 if self_check(private) else 1)
+    elif args.command == "start":
         sockets = start(private, force_takeover=args.force_takeover)
         print(
             f"lab manager started; sockets {sockets}\nattach: tmux -S {sockets}/tmux.sock attach -t ={private.name}-serve"

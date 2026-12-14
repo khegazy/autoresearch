@@ -269,3 +269,31 @@ never collide.
   (revision 5); the build follows that until you answer. This is my reasoning; no webhook
   was tested.
 - **Your answer:**
+
+## Q-BACKUP-1. Should the nightly backups also be copied off Perlmutter?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP12, `docs/design/backup.qmd`).
+- **Explanation:** `serve` writes a dated backup of the lab's state and both the_lab.api stores
+  every night to `private/<lab>/backups/` on your Perlmutter home, and keeps 14. They are in
+  no git repository. A loss of home (or of the folder) loses the backups with the lab.
+- **Options:** (a) leave it during the build; (b) copy the newest backup to your laptop each
+  night with `rsync` over SSH, as the plan does for the private repository (Plan L1034).
+- **Recommendation:** (a) for the build, (b) before the first real project. The backups hold
+  credentials (proxy tokens, the servers' admin login), so the laptop copy must stay private.
+- **Your answer:**
+
+## Q-ENV-7. Home is 95% full: where should backups live?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP12).
+- **Explanation:** `myquota` on 13 Dec 2026 showed home at 38.0 of 40.0 GiB (95%), after I
+  removed about 0.9 GiB of stray virtual environments that build agents had left in the
+  worktrees. The rest is your own files. NERSC grants home quota increases only in "extremely
+  unusual circumstances" (NERSC documentation, Global Homes). The spec puts each lab's
+  private repository and its nightly backups on home, because home is never purged.
+  Fourteen hard-linked backups cost little when little changes, but a real lab's
+  `.the_lab/` size is not yet measured. If home fills, `serve`'s durable writes fail.
+- **Options:** (a) keep `backups/` on home and free space; (b) move `backups/` to a project
+  (CFS) folder, which is not purged; (c) keep it on home and measure at the end of Phase 1.
+- **Recommendation:** (c) for the build, and free a few GiB of home before Phase 1 runs
+  unattended. This is my reasoning; the real backup size is unmeasured.
+- **Your answer:**

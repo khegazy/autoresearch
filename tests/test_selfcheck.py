@@ -1,0 +1,217 @@
+"""Tests of ``autoresearch self-check`` (setup checklist step A5; WP12).
+
+It must never report success for something it did not check: with no attack tests built it
+exits 1 and says MISSING. The configuration, secrets, backup and attack-test checks each fail
+for their own reason. The real the_lab.api is checked in ``test_backup_real_server.py``'s
+environment (marker ``the_lab_api``) at the end.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from autoresearch.backup import MANIFEST, backup, backup_roots
+from autoresearch.lab_manager import main
+from autoresearch.selfcheck import self_check
+
+PYTHON = (
+    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
+    / "venvs"
+    / "the_lab"
+    / "bin"
+    / "python"
+)
+
+
+@pytest.fixture
+def ready(lab, tmp_path):
+    """A lab whose configuration, secrets, the_lab.api Python and backup are good; ``tests`` holds one passing attack test."""
+    lab.write_config()
+    python = tmp_path / "good_python"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    python.chmod(0o755)
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    config["paths"]["the_lab_python"] = str(python)
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    (lab.scratch / "project" / ".the_lab" / "messages.json").write_text("{}\n")
+    backup(
+        backup_roots(lab.private, lab.scratch),
+        lab.private / "backups",
+        "2026-12-13",
+        keep=3,
+    )
+    lab.attack_tests = tmp_path / "attacks"
+    lab.attack_tests.mkdir()
+    (lab.attack_tests / "test_attack.py").write_text(
+        "import pytest\n\n@pytest.mark.selfcheck\ndef test_blocked():\n    assert True\n"
+    )
+    return lab
+
+
+def lines(capsys) -> dict[str, str]:
+    """The printed report as ``{check name: status}``."""
+    out = capsys.readouterr().out.splitlines()
+    return {
+        line[8:].split(":")[0]: line[:7].strip()
+        for line in out
+        if line[:7].strip() in ("PASS", "FAIL", "MISSING")
+    }
+
+
+def test_everything_passes_when_everything_is_built_and_good(ready, capsys):
+    assert self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert set(report.values()) == {"PASS"} and len(report) == 5
+
+
+def test_without_attack_tests_the_self_check_says_missing_and_fails(ready, capsys):
+    (ready.attack_tests / "test_attack.py").unlink()
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert [n for n, s in report.items() if s == "MISSING"] == [
+        "attack tests (proofs S6, S11, S18, S19)"
+    ]
+    assert sum(s == "PASS" for s in report.values()) == 4
+
+
+def test_a_failing_attack_test_fails_the_self_check(ready, capsys):
+    (ready.attack_tests / "test_attack.py").write_text(
+        "import pytest\n\n@pytest.mark.selfcheck\ndef test_not_blocked():\n    assert False\n"
+    )
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "body", ["pytest.skip('not built')", "pytest.xfail('known hole')"]
+)
+def test_a_skipped_or_xfailed_attack_test_is_not_a_pass(ready, capsys, body):
+    """pytest exits 0 when every selected test is skipped; that checked nothing (review R5)."""
+    (ready.attack_tests / "test_attack.py").write_text(
+        f"import pytest\n\n@pytest.mark.selfcheck\ndef test_x():\n    {body}\n"
+    )
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
+
+
+def test_unmarked_tests_are_not_attack_tests(ready, capsys):
+    (ready.attack_tests / "test_attack.py").write_text(
+        "def test_other():\n    assert True\n"
+    )
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "MISSING"
+
+
+def test_the_lab_path_reaches_the_attack_tests(ready, capsys):
+    (ready.attack_tests / "test_attack.py").write_text(
+        "import os, pytest\n\n@pytest.mark.selfcheck\ndef test_path():\n    assert os.environ['AUTORESEARCH_PRIVATE'] == "
+        + repr(str(ready.private))
+        + "\n"
+    )
+    assert self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+
+
+@pytest.mark.parametrize("which", ["admin_login", "claude_token"])
+def test_a_secret_that_others_can_read_fails(ready, capsys, which):
+    path = (
+        ready.private / "secrets" / "thelab_admin"
+        if which == "admin_login"
+        else ready.token_file
+    )
+    path.chmod(0o644)
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["secret files are private"] == "FAIL"
+
+
+def test_a_missing_token_file_fails(ready, capsys):
+    ready.token_file.unlink()
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["secret files are private"] == "FAIL"
+
+
+def test_a_python_without_the_patched_the_lab_fails(ready, capsys):
+    Path(
+        yaml.safe_load((ready.private / "lab.yaml").read_text())["paths"][
+            "the_lab_python"
+        ]
+    ).write_text("#!/bin/sh\nexit 1\n")
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["the_lab.api is the patched copy"] == "FAIL"
+
+
+def test_no_backup_a_stale_backup_and_a_damaged_backup_each_fail(ready, capsys):
+    folder = ready.private / "backups" / "2026-12-13"
+    assert self_check(
+        ready.private, ready.attack_tests
+    )  # made now, so within the default limit
+    assert lines(capsys)["the newest backup is recent and verifies"] == "PASS"
+    manifest = json.loads((folder / MANIFEST).read_text())
+    manifest["created_at"] = "2020-01-01T00:00:00Z"
+    (folder / MANIFEST).write_text(json.dumps(manifest))
+    assert not self_check(ready.private, ready.attack_tests)
+    assert lines(capsys)["the newest backup is recent and verifies"] == "FAIL"
+    manifest["created_at"] = (
+        "2099-01-01T00:00:00Z"  # not stale, but a file will be damaged
+    )
+    (folder / MANIFEST).write_text(json.dumps(manifest))
+    victim = next(p for p in folder.rglob("*") if p.is_file() and p.name != MANIFEST)
+    victim.write_bytes(victim.read_bytes() + b"x")
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=-1e9)
+    assert lines(capsys)["the newest backup is recent and verifies"] == "FAIL"
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() or path.is_symlink() else path.rmdir()
+    folder.rmdir()
+    assert not self_check(ready.private, ready.attack_tests)
+    assert lines(capsys)["the newest backup is recent and verifies"] == "FAIL"
+
+
+def test_a_lab_that_does_not_load_fails_at_once_and_still_runs_the_attack_tests(
+    ready, capsys
+):
+    (ready.private / "lab.yaml").write_text("lab: {instance: other}\n")
+    assert not self_check(ready.private, ready.attack_tests)
+    report = lines(capsys)
+    assert (
+        report["configuration loads"] == "FAIL"
+        and "secret files are private" not in report
+    )
+
+
+@pytest.mark.parametrize(
+    ("attack_test", "code"), [("assert True", 0), ("assert False", 1)]
+)
+def test_the_command_exits_one_unless_everything_passed(
+    ready, capsys, monkeypatch, attack_test, code
+):
+    (ready.attack_tests / "test_attack.py").write_text(
+        f"import pytest\n\n@pytest.mark.selfcheck\ndef test_x():\n    {attack_test}\n"
+    )
+    real = self_check
+    monkeypatch.setattr(
+        "autoresearch.selfcheck.self_check",
+        lambda private: real(private, ready.attack_tests),
+    )  # not the whole suite
+    with pytest.raises(SystemExit) as stopped:
+        main(["self-check", str(ready.private)])
+    assert stopped.value.code == code
+    assert (
+        "self-check passed" if code == 0 else "self-check NOT passed"
+    ) in capsys.readouterr().out
+
+
+@pytest.mark.the_lab_api
+@pytest.mark.skipif(not PYTHON.exists(), reason="needs the patched the_lab.api")
+def test_the_real_patched_the_lab_passes_and_an_unpatched_python_fails(ready, capsys):
+    config = yaml.safe_load((ready.private / "lab.yaml").read_text())
+    config["paths"]["the_lab_python"] = str(PYTHON)
+    (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    capsys.readouterr()
+    config["paths"]["the_lab_python"] = str(
+        Path(os.sys.executable)
+    )  # the lab's own Python has no the_lab
+    (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["the_lab.api is the patched copy"] == "FAIL"

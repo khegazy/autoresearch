@@ -427,3 +427,29 @@ owner's `HOME`, and that overrides are parsed with Hydra's parser. Owner decisio
 "Decisions to review first" items 27 to 34. Issues filed: `agent_id_has_two_patterns.md`,
 `retry_of_accepts_only_trial_ids.md`. *Reverse if:* the owner rejects one of items 27 to 34,
 or answers Q-SESS-1 or Q-PING-1 against the recommendation.
+
+**D-032. Nightly backup, restore and the self-check (WP12).** `autoresearch/backup.py`:
+`serve` writes `private/<lab>/backups/<YYYY-MM-DD>/` (`state/`, `visible/` and `hidden/`
+the_lab.api stores, `MANIFEST.json` with SHA-256, size and mode per file), built in
+`<date>.partial` and renamed when whole; an unchanged file is a hard link to the previous
+night's copy only if that copy is still a regular file with the same hash; `backup.keep`
+(14) newest are kept. the_lab.api keeps no SQLite state (measured in the pinned source), so
+a file copy is the method. `autoresearch restore <date> [--only NAME]` verifies the whole
+backup first, refuses while a lab manager or start runs (it holds the claim lock; a `serve`
+started meanwhile gives up after `CLAIM_WAIT_S` = 10 s), moves every replaced or newer file,
+and anything at a restored path, into `backups/lost/<time>/` (nothing is deleted), and
+writes a record of what was lost. `autoresearch self-check` (setup checklist A5) reports
+MISSING, never PASS, for checks that do not exist yet (the attack tests of 9g) or that were
+skipped. New `lab.yaml` keys `backup.time`, `backup.timezone`, `backup.keep`. The
+adversarial review (`research/2026-12-13_review_wp12.md`) fixed a damaged copy that poisoned
+every later backup through hard links, restore writing through planted folder links, a
+self-check that passed skipped tests, a `serve` that started headless after a long restore,
+and a backup task that died for good on one error. Rulings of the lead agent: `start`
+refuses after an interrupted restore and the cold start reports a restore (9c and WP10 part
+2; `issues/start_after_an_interrupted_restore.md`); the configuration package checks that
+`backups/`, `state/` and `secrets/` are git-ignored
+(`issues/private_repo_ignores_not_checked.md`); one lab-wide timezone key when the full
+`lab.yaml` model is written; message writes keep the_lab.api's default delay (a restore
+already loses up to a day). Open for the owner: Q-BACKUP-1 (off-site copy) and Q-ENV-7 (home
+is 95% full). Measured on Perlmutter: home is GPFS (hard links and `flock` work), scratch is
+Lustre. *Reverse if:* the_lab.api gains a database, or backups outgrow home (Q-ENV-7).
