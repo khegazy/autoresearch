@@ -479,3 +479,33 @@ decision-value shapes stand. Open for the owner: Q-BUDGET-1 (a trial's share of 
 Not built (part 2): scoring glue, candidates' hidden runs, packing across calls, retries,
 Phase 2 kinds and gates, a real-Slurm site check. *Reverse if:* the owner answers Q-BUDGET-1
 with (b), or real Slurm accounting disagrees with the shared charge.
+
+**D-034. Control: owner commands, the usage pause and the watchdog (WP9c).**
+`autoresearch/control.py` serves the owner's `pause`, `stop`, `resume`, `replace`, `reload`
+and `status` over `<sockets>/control.sock` (mode 0600), applies the usage rule of spec
+Section 2.3 (pause at 95 percent on a fresh reading, unpause only on the lab's own reading or
+the owner's `resume`, staggered restarts, disputes), and runs a watchdog that restarts dead
+panes and stops an agent after three deaths in 6 hours (`crash_loop`). A lab-wide pause is
+recorded in `state/pause.json`; while it holds the queue (`--hold-queue`, or a usage pause),
+`Submission.promote` keeps new trials `pending` as `queue_hold`. A pause ends the container
+(Q-CTRL-3). Every tmux session and container is now `<lab>--<suffix>` through one function,
+`agent.lab_name`, with lab names `[a-z0-9]+(-[a-z0-9]+)*`; free memory is the smaller of
+`MemAvailable` and the tightest cgroup limit up the tree (measured on a login node: 23.8 GiB
+against 382.6 GiB available, from the user slice's 30 GiB limit). `start` refuses after an
+interrupted restore. `serve` opens one events log, shared by control and submission.
+The adversarial review (`research/2026-12-13_review_wp9c_control.md`) fixed: a lab pause
+undone by a `resume` still starting agents; the watchdog loop started before the cold start's
+resumes, so agents were started twice and counted as deaths; lab-wide commands that ended
+security and usage-dispute pauses, which only `resume <agent>` may end; a security pause
+undone by a queued restart (now `drain`, under the agent's lock, is the one place that
+decides whether a held pause may end); a usage pause that took over an owner's pause; a
+dispute that kept the lab paused after its agent was stopped; a missing-reading alert right
+after every resume; a `serve` shutdown that skipped the lock release after a failed task;
+and a `reload` that reported success for keys it never applied. Rulings of the lead agent:
+the spec's event table gains `agent.died` and `lab.memory_pressure` in revision 6; the
+wind-down uses a message and a nonce file until package 14's tools exist (Q-CTRL-1).
+Open for the owner: Q-CTRL-1 to Q-CTRL-5, and Q-SESS-1 (replacing the postdoc). Left open as
+issues: three races at cold start and shutdown, and a failed `replace` socket stopping
+`serve`. Not verified: the usage reading with a real Claude token (S13, needs Q-SEC-1), and
+the wind-down with a real agent. *Reverse if:* rootless `podman pause` proves to work and
+the owner prefers freezing (Q-CTRL-3), or the owner answers Q-CTRL-5 with (b).

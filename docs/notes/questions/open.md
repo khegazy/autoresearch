@@ -314,3 +314,69 @@ never collide.
 - **Recommendation:** (a). The reviewer agrees. This is a judgement about incentives, not a
   measurement.
 - **Your answer:**
+
+## Q-CTRL-1. How does the lab ask an agent to wind down before a `stop`?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** The spec says `stop` winds each agent down before ending it, but names no
+  channel. 9c sends a message from the `lab_manager` identity through the_lab.api asking the
+  agent to save its work and then `touch ~/.lab/wound_down.<nonce>`. The lab watches for that
+  file (without following links) for `stop_grace_minutes`, then ends the container. If the
+  message is refused, the agent is ended at once.
+- **Options:** (a) the message and nonce file, as built; (b) typing the request into the agent's
+  terminal, rejected because a typed Enter can answer a pending permission prompt; (c) a lab
+  tool `wound_down` that the agent calls, which needs package 14's tools.
+- **Recommendation:** (a) now, and move to (c) when package 14's lab tools exist, because a tool
+  call is logged and cannot be confused with an ordinary file.
+- **Your answer:**
+
+## Q-CTRL-2. What should the lab do when the login node runs low on memory?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** The watchdog measures free memory as the smaller of the kernel's
+  `MemAvailable` and the tightest cgroup limit above the lab manager. On the login node this was
+  23.8 GiB (the user slice's 30 GiB limit) while `MemAvailable` was 382.6 GiB. Below the
+  configured floor it emits the event `lab.memory_pressure` and does nothing else.
+- **Options:** (a) the event only, as built; (b) also pause the newest student; (c) stop it.
+- **Recommendation:** (a), then add (b) once the event has been seen in real use, so the
+  threshold is set from evidence rather than guessed.
+- **Your answer:**
+
+## Q-CTRL-3. Should a pause end the agent's container, or freeze it?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** 9c's pause ends the container (SIGTERM, then 10 s) and records the agent
+  `paused`. A resume starts it again, and Claude Code resumes its saved conversation. The
+  alternative, `podman pause`, freezes the processes in place, but it is unmeasured whether it
+  works rootless under podman-hpc, and a frozen container still holds its memory.
+- **Options:** (a) end the container, as built; (b) `podman pause` after measuring it on
+  Perlmutter.
+- **Recommendation:** (a). A pause that frees memory is more useful on a shared login node.
+- **Your answer:**
+
+## Q-CTRL-4. Should the owner's `resume` restart agents one by one?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** When the usage rule unpauses the lab, agents restart staggered, so they do
+  not all spend usage at once. The owner's `resume` restarts every paused agent at once, and also
+  clears a usage dispute.
+- **Options:** (a) all at once, as built; (b) the same stagger as the usage unpause.
+- **Related:** a lab-wide `resume` also restarts agents the watchdog stopped as `crash_loop`
+  (three deaths in 6 hours). The spec does not say whether it should; 9c restarts them, with a
+  fresh death count. The alternative is to restart them only by `resume <agent>`.
+- **Recommendation:** (a), because the owner chose the moment; and restart `crash_loop` agents
+  only when named, so a lab-wide resume does not bring back an agent that keeps crashing.
+- **Your answer:**
+
+## Q-CTRL-5. Should a failed `replace` stop the whole lab manager?
+
+- **Asked by:** WP9c reviewer, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** When the owner replaces a student, the proxy opens a socket for the new
+  student while the lab runs. If that socket cannot be opened (for example a full or broken
+  sockets folder), the proxy task fails and `serve` shuts the whole lab down, as a test now
+  asserts (issue `added_agent_socket_failure_stops_serve.md`).
+- **Options:** (a) stop the lab, as built: a proxy that cannot open sockets is unhealthy; (b)
+  refuse only the `replace`, leave the new student stopped, and ping the owner.
+- **Recommendation:** (b). One student's socket should not end every other agent's work, and
+  the owner can retry the `replace`.
+- **Your answer:**
