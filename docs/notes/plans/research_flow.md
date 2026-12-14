@@ -27,7 +27,7 @@ opened: 2026-12-14
   against what it can really do, ablated, and closed.
 - In the figures, solid boxes are decided (in the plan or by your answers). Dashed boxes
   are proposals still waiting for your answer; their labels Q1 to Q9 are the items of
-  Q-PLAN-2, written out with options and recommendations under "Open points" at the end.
+  Q-PLAN-2, in `docs/notes/questions/open.md`, copied with their options under "Open points" at the end.
 
 ## The units
 
@@ -327,11 +327,10 @@ What your answers add:
 
 ## Open points
 
-These are the points of Q-PLAN-2 still waiting for your answer. Each label Q1 to Q9 is the
-one used in the figures above. The recommended option is in bold, and the build
-follows it until you answer. Record your answers under Q-PLAN-2 in
-`docs/notes/questions/open.md` (or tell the lead agent); this file holds the questions and
-that one the answers, so each is written once.
+These are the points of Q-PLAN-2 still waiting for your answer, copied here so they sit next
+to the figures that label them Q1 to Q9. `docs/notes/questions/open.md` is the source of
+truth: if the two differ, it wins, and your answers are recorded there. The recommended
+option is in bold, and the build follows it until you answer.
 
 ### Q1. What is Stage 3 in a lab with no rounds?
 
