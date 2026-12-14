@@ -48,7 +48,7 @@ from autoresearch.agent import (
 )
 from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
 from autoresearch.durable import JsonlLog
-from autoresearch.git_fetch import fetch_commit
+from autoresearch.git_fetch import bundle_branch, fetch_commit
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.records import Approach
@@ -476,6 +476,10 @@ async def serve(
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
         raw = yaml.safe_load((private / "lab.yaml").read_text())
+        if "templates" not in raw:
+            logger.error(
+                "lab.yaml has no `templates`: this lab offers no trial tools and runs no trials"
+            )
         settings = Settings.model_validate(raw) if "templates" in raw else None
         site_settings = SiteSettings.model_validate(yaml.safe_load(lab.paths.site_file.read_text())) if settings else None  # fmt: skip
         if settings and site_settings:
@@ -497,20 +501,30 @@ async def serve(
             # Steps 7 and 8: the index of trials and the counters are rebuilt from run records and the event journal
             # (Submission.load); batches that were mid-submission are found again by their lab_batch_id and attempt at
             # the next step.
-            def fetch(agent: Agent, approach: Approach) -> str:
-                return fetch_commit(
-                    lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden",
+            def bundle(
+                agent: Agent, approach: Approach
+            ) -> Path:  # gate 3.2, outside the lab's lock
+                return bundle_branch(
                     fetch_root=root / "fetch", clone=root / "agents" / agent.lab_id / "clone", agent_id=agent.lab_id,
-                    branch=approach.branch, protected=settings.project.protected_files, main_branch=settings.project.main_branch,
-                    podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch), image=lab.agents.image,
-                    flags=site.containers.scorer_flags, container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=f"{private.name}-fetch-{agent.lab_id}",
+                    branch=approach.branch, podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch),
+                    image=lab.agents.image, flags=site.containers.scorer_flags,
+                    container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=f"{private.name}-fetch-{agent.lab_id}",
+                )  # fmt: skip
+
+            def fetch(
+                agent: Agent, approach: Approach, made: Path | None
+            ) -> str:  # gate 3.3 to 3.5, under the lock
+                return fetch_commit(
+                    lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden", fetch_root=root / "fetch",
+                    agent_id=agent.lab_id, branch=approach.branch, protected=settings.project.protected_files,
+                    main_branch=settings.project.main_branch, bundle=made,
                 )  # fmt: skip
 
             submission = Submission(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
                 events=JsonlLog(state / "events.jsonl"), decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
-                fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file),
+                fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file), bundle=bundle,
             )  # fmt: skip
             submission.configure_servers()
         after_step(7)
@@ -587,6 +601,7 @@ async def serve(
             submission_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await submission_task
+            submission.close()
         if backups is not None:
             await backups  # a backup under way finishes before the lock is released
         if sessions is not None:

@@ -370,3 +370,108 @@ def test_prepare_is_not_called_for_a_caller_the_transport_refuses():
         == "invalid"
         and called == []
     )
+
+
+# --- what prepare made is released, and one prepare runs per agent (security review of item 14) ---
+
+
+def tool_with_release(prepare, release, run=None):
+    return Tool(
+        "say",
+        frozenset({"student"}),
+        1,
+        Echo,
+        run or (lambda agent, arguments, prepared: {"said": "ok"}),
+        prepare,
+        *([release] if release else []),
+    )
+
+
+def test_what_prepare_made_is_released_when_run_refuses_or_fails():
+    released = []
+
+    def refuse(agent, arguments, prepared):
+        raise Refusal("paused", "no")
+
+    def explode(agent, arguments, prepared):
+        raise RuntimeError("boom")
+
+    for run in (refuse, explode, None):
+        handler = make_handler(
+            [tool_with_release(lambda agent, arguments: "made", released.append, run)],
+            phase=1,
+            lock=asyncio.Lock(),
+        )
+        call(handler, STUDENT, "POST", "/lab/v1/tools/say", {"text": "x"})
+    assert (
+        released == ["made"] * 3
+    )  # also after a success: release is safe after run took it over
+
+
+def test_a_second_prepare_of_one_agent_is_refused_until_the_first_thread_ends_and_another_agent_is_not():
+    release, started, order = threading.Event(), threading.Event(), []
+
+    def prepare(agent, arguments):
+        order.append(agent.lab_id)
+        started.set()
+        assert release.wait(20)
+        return agent.lab_id
+
+    handler = make_handler(
+        [tool_with_release(prepare, None)], phase=1, lock=asyncio.Lock()
+    )
+
+    async def scenario():
+        post = lambda agent: handler(agent, "POST", "/lab/v1/tools/say", {"text": "x"})  # noqa: E731
+        first = asyncio.create_task(post(STUDENT))
+        await asyncio.to_thread(started.wait, 20)
+        refused = await post(STUDENT)
+        other = asyncio.create_task(post(make_agent("student2-g1")))
+        await asyncio.sleep(0.2)
+        release.set()
+        results = await asyncio.gather(first, other)
+        return refused, results, await post(STUDENT)
+
+    refused, (first, other), later = asyncio.run(scenario())
+    assert (refused[1]["ok"], refused[1]["code"]) == (False, "rate_limited")
+    assert (
+        first[1]["ok"]
+        and other[1]["ok"]
+        and later[1]["ok"]
+        and order.count("student1-g1") == 2
+    )
+
+
+def test_a_caller_cancelled_while_prepare_runs_leaves_the_thread_running_and_its_result_is_released_when_it_ends():
+    release, started, released = threading.Event(), threading.Event(), []
+
+    def prepare(agent, arguments):
+        started.set()
+        assert release.wait(20)
+        return "late"
+
+    handler = make_handler(
+        [tool_with_release(prepare, released.append)], phase=1, lock=asyncio.Lock()
+    )
+
+    async def scenario():
+        task = asyncio.create_task(
+            handler(STUDENT, "POST", "/lab/v1/tools/say", {"text": "x"})
+        )
+        await asyncio.to_thread(started.wait, 20)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert released == []  # the thread has not ended: nothing to release yet
+        again = await handler(STUDENT, "POST", "/lab/v1/tools/say", {"text": "x"})
+        assert (
+            again[1]["code"] == "rate_limited"
+        )  # and its agent may not start a second one meanwhile
+        release.set()
+        for _ in range(200):
+            if released:
+                break
+            await asyncio.sleep(0.05)
+
+    asyncio.run(scenario())
+    assert released == ["late"]
