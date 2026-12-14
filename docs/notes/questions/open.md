@@ -251,3 +251,21 @@ never collide.
   many interfaces for a case nobody has asked for. The spec's wording would change to
   "students only" in revision 5. This is my reasoning, not a measurement.
 - **Your answer:**
+
+## Q-PING-1. Should Slack pings put agent text in code spans until a webhook test passes?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the review of specification revision 5,
+  finding R5-7).
+- **Explanation:** Pings to Slack carry text that agents wrote (R-SHOW renders it). The lab
+  sends it with `"parse": "none"` and link unfurling off, so that a bare URL or `@here` in
+  agent text stays plain text. The evidence gathered in revision 5 suggests Slack's incoming
+  webhooks may still turn bare URLs into links. The setting `pings.slack_code_spans` puts
+  agent text inside code spans, where Slack never makes links or mentions. Code spans are
+  slightly harder to read.
+- **Options:** (a) `true` by default until a test with a real webhook shows `parse: none`
+  is honoured, then `false`; (b) `false` by default, accepting that a link in agent text may
+  be clickable in Slack until that test.
+- **Recommendation:** (a), so the rule fails closed. The specification now says `true`
+  (revision 5); the build follows that until you answer. This is my reasoning; no webhook
+  was tested.
+- **Your answer:**

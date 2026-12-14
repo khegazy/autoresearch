@@ -407,3 +407,23 @@ the cap is built), `issues/record_id_allocation_race.md` (the wiring commit),
 `issues/fetch_attack_rule_name.md` (package 14). *Reverse if:* lab ids that look like
 `H-`/`L-` run ids appear in events (false positives), or `pause` can hang (then pauses move
 to `serve`'s own thread).
+
+**D-031. Interface specification revision 5 (as built and decided after packages 3b-1, 5, 8,
+9a and 10).** `docs/notes/plans/interface_spec.md` now describes the lab as built: every
+departure in D-026 to D-030 and in the design pages' departure sections is written where the
+fact lives, with its source, and listed in "Changelog: revision 5". It adopts the lead
+agent's rulings: `fetch_attack` as the monitor's rule name (agents still see
+`fetch_refused`); ping batches of at most 50 events; `on_refusal(agent, rule, detail)`
+without `count`; every lab-prefixed container and tmux name `<lab>--...`, with
+`lab.instance` matching `[a-z0-9]+(-[a-z0-9]+)*`; free memory from the tightest cgroup
+limit; the scorer image rule; R-VIEW on hidden runs' logs and outputs; `node_hours_milli` in
+hashed records; `state/lab_manager_api_id`; the `paths.*` keys and one admin login per lab;
+`replace` for students only (pending Q-SESS-1); `pings.slack_code_spans` `true` until a
+webhook test (pending Q-PING-1). The adversarial review
+(`research/2026-12-13_review_interface_spec_rev5.md`) found no weakened security boundary
+and fixed 16 claims the code contradicted, among them that refusals reach the monitor
+(`serve` does not wire `on_refusal` yet; WP10 part 2), that `srun --export` passes the
+owner's `HOME`, and that overrides are parsed with Hydra's parser. Owner decisions added:
+"Decisions to review first" items 27 to 34. Issues filed: `agent_id_has_two_patterns.md`,
+`retry_of_accepts_only_trial_ids.md`. *Reverse if:* the owner rejects one of items 27 to 34,
+or answers Q-SESS-1 or Q-PING-1 against the recommendation.

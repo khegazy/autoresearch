@@ -38,14 +38,24 @@ usage was not recorded and is not estimated here.
 | WP5 trial template | Sonnet, high | 329,633 | 4,022 |
 | Interface spec review (revision 3) | Opus, medium | 257,341 | 720 |
 | Interface spec, revision 4 | Opus, high | 340,116 | 413 |
+| WP5 review | Opus, medium | 200,191 | 1,656 |
+| WP8 scorer | Sonnet, high | 71,399 (low: the agent's context was likely compacted, so the count may be partial) | 2,346 |
+| WP9a sessions | Sonnet, high | 246,261 | 5,191 |
+| WP8 review | Opus, medium | 210,364 | 1,573 |
+| WP10 records (library part) | Sonnet, high | 146,991 | 2,798 |
+| WP10 review | Opus, medium | 217,062 | 1,551 |
+| WP9a review | Opus, medium | 261,736 | 2,219 |
+| Spec revision 5 (with follow-up) | Opus, high | 335,263 | 933 |
+| Spec revision 5 review | Opus, medium | 306,518 | 678 |
 
 ## What the numbers show so far
 
-- A coding package (WP4, WP6, WP7, WP3b-1, WP5) took 155k to 330k tokens and 41 to 84
-  minutes. Wall time is dominated by test runs and GPU measurements on
-  Perlmutter (WP6, WP5), not by token count.
-- Each adversarial review used about as many tokens as the package it reviewed
-  (199k to 262k), in 23 to 30 minutes.
+- A coding package (WP4, WP6, WP7, WP3b-1, WP5, WP9a, WP10 part 1) took 147k to 330k
+  tokens and 41 to 87 minutes. WP8's 71k is probably an undercount (see its row). Wall time
+  is dominated by test runs and GPU measurements on Perlmutter (WP6, WP5) and, for WP9a,
+  by the session tests (about 12 minutes per full-suite run), not by token count.
+- Each adversarial review of a package used 199k to 262k tokens, in 23 to 37 minutes,
+  whatever the size of the package.
 - Reading the interface specification costs a reviewer most of its tokens: the
   spec reviews used 180k to 258k tokens in 12 minutes or less each.
 
