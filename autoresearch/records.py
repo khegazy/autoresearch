@@ -32,6 +32,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     create_model,
     model_validator,
 )
@@ -106,9 +107,15 @@ class Budget(Strict):
 
 
 class Pool(Budget):
-    """A problem's pool: a budget and a number of days."""
+    """A problem's pool: a budget and a number of days; also the ``value`` of a ``pool_extension`` decision."""
 
     days: int = Field(ge=0)
+
+
+class BudgetAllocation(Budget):
+    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool."""
+
+    problem: ident("P")
 
 
 # ---------------------------------------------------------------------------------------
@@ -983,6 +990,7 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "rejected_by_professor": ({"professor", "stand_in"}, "reason"),
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
+_VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": Pool}
 _HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
     "digest_read": _HUMAN,
@@ -1058,6 +1066,11 @@ class Decision(Strict):
                 )
         elif self.kind == "alert_cleared" and not self.reason:
             problems.append("alert_cleared needs a reason")
+        elif self.kind in _VALUE_MODELS:
+            try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
+                _VALUE_MODELS[self.kind].model_validate(self.value)
+            except ValidationError as error:
+                problems.append(f"{self.kind} value: {error.errors()[0]['msg']} at {error.errors()[0]['loc']}")  # fmt: skip
         if self.kind in _BY and self.by not in _BY[self.kind]:
             problems.append(f"{self.kind} is not written by {self.by}")
         for name, kind in (("request_sha256", "approval"), ("record_sha256", "mark")):
