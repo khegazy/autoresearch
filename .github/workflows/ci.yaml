@@ -43,3 +43,21 @@ jobs:
         run: uv sync --locked --python ${{ matrix.python-version }}
       - name: Run tests
         run: uv run pytest -m "not site"
+
+  the-lab-api:
+    # The pinned, patched the_lab.api: clone it from GitHub, apply vendor/the_lab_api/patches
+    # and run the adapter tests with that install's own Python (see docs/design/the_lab_api.qmd).
+    name: Tests (patched the_lab.api)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # The runner context is not allowed in a job's own env (GitHub Docs, "Contexts",
+      # context availability table), so the variable is set from RUNNER_TEMP in a step.
+      - name: Point AUTORESEARCH_SCRATCH at the runner's temporary folder
+        run: echo "AUTORESEARCH_SCRATCH=$RUNNER_TEMP/autoresearch" >> "$GITHUB_ENV"
+      - name: Install the pinned the_lab.api
+        run: scripts/install_the_lab_api.sh --no-dashboard
+      - name: Run the adapter tests
+        run: $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest tests/the_lab_api

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:14:09 -0800
+Subject: [PATCH 13/13] Slurm: sacct elapsed time and node count are recorded
+ on the experiment; query_interval defaults to 180 s
+
+---
+ the_lab/executors/slurm.py | 12 +++++++++---
+ the_lab/runner.py          |  4 +++-
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 1ce6f1d..91b4168 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -26,7 +26,7 @@ executor_config keys
+   qos             : QOS name                      (optional)
+   constraint      : Slurm --constraint, e.g. "gpu" (optional)
+   account         : Slurm account                 (optional)
+-  query_interval  : seconds a shared squeue/sacct result is reused  (default: 60)
++  query_interval  : seconds a shared squeue/sacct result is reused  (default: 180)
+   python          : interpreter for the job script's own Python calls (checkout
+                     attestation, snapshot check, per-job venv) and for the same
+                     calls over SSH.  Default "python3", which on many clusters
+@@ -237,7 +237,7 @@ class SlurmExecutor:
+         self.constraint  = config.get("constraint")
+         self.account     = config.get("account")
+         self.python      = config.get("python", "python3")
+-        self.query_interval = float(config.get("query_interval", 60))
++        self.query_interval = float(config.get("query_interval", 180))
+         self.ntasks      = int(config.get("ntasks",  1))
+         from .cpu_profile import validate_cpu_profile
+         self.cpu_profile = validate_cpu_profile(config)
+@@ -1078,7 +1078,7 @@ exit $_EXIT
+                 out = result.stdout
+             else:
+                 command = (f"TZ=UTC SLURM_TIME_FORMAT=standard sacct --noheader --parsable2 "
+-                           f"--jobs={','.join(ids)} --format=JobIDRaw,State,ExitCode,Restarts,Start,End")
++                           f"--jobs={','.join(ids)} --format=JobIDRaw,State,ExitCode,Restarts,Start,End,ElapsedRaw,NNodes")
+                 result = self._ssh(command, check=False, timeout=30)
+                 out = result.stdout
+                 if result.returncode != 0 and "Restarts" in (result.stderr or ""):
+@@ -1131,6 +1131,10 @@ exit $_EXIT
+         squeue has a normal empty window between a preemption and its requeue;
+         sacct is consulted only to distinguish that window from a real terminal
+         job.  Prefer the root row over ``.batch``.
++
++        The dict also holds ``elapsed_s`` (``ElapsedRaw``, seconds) and ``nodes``
++        (``NNodes``) when sacct reports them; the runner records them on the
++        experiment, so a charge needs no query of its own.
+         """
+         if not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", str(job_id)):
+             return None
+@@ -1154,6 +1158,8 @@ exit $_EXIT
+                 item["started_at"] = start
+             if len(fields) > 5 and (end := self._utc_timestamp(fields[5])):
+                 item["finished_at"] = end
++            if len(fields) > 7 and fields[6].strip().isdigit() and fields[7].strip().isdigit():
++                item["elapsed_s"], item["nodes"] = int(fields[6]), int(fields[7])  # what a charge is made of
+             if raw == str(job_id):
+                 root = item
+             else:
+diff --git a/the_lab/runner.py b/the_lab/runner.py
+index a1cffa7..db5abf1 100644
+--- a/the_lab/runner.py
++++ b/the_lab/runner.py
+@@ -1616,7 +1616,9 @@ class ExperimentRunner:
+                     timing_meta = {**(current.get("meta") or {}),
+                         "slurm_started_at": evidence["started_at"],
+                         "slurm_first_started_at": (current.get("meta") or {}).get("slurm_first_started_at") or evidence["started_at"],
+-                        "slurm_finished_at": evidence.get("finished_at")}
++                        "slurm_finished_at": evidence.get("finished_at"),
++                        # sacct ElapsedRaw and NNodes of the root job: what a charge is made of
++                        "slurm_elapsed_s": evidence.get("elapsed_s"), "slurm_nodes": evidence.get("nodes")}
+                     self._store.update_experiment_if(exp_id, expected_status="running", expected_job_id=job_id,
+                         expected_generation=generation, meta=timing_meta)
+                 if evidence_state == "PREEMPTED":

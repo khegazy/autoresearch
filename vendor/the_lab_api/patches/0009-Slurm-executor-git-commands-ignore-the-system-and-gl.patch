@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:07:59 -0800
+Subject: [PATCH 09/13] Slurm executor: git commands ignore the system and
+ global git configuration (M2)
+
+A site's system gitconfig can enable git-lfs with required=true, so a committed
+.gitattributes would run git-lfs on the login node over files an agent chose.
+Every git command of the executor (local, over SSH, the push and the checkout
+attestation helper) now runs with GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=/dev/null.
+---
+ the_lab/executors/slurm.py                | 14 +++++++++++---
+ the_lab/executors/worktree_attestation.py |  1 +
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index cd2539e..473c2f6 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -127,6 +127,13 @@ _ASKED: dict[tuple[str, str | None], dict[str, float]] = {}  # (ssh_host, slurm_
+ _ASKED_WINDOW_S = 600  # a job stays in the shared sacct list this long after it last asked
+ 
+ 
++# M2: the system and global git configuration are not the lab's. A site can define
++# filter.lfs.* there with required=true, and a committed .gitattributes then runs
++# git-lfs over files an agent chose; hooks and credential helpers come from the
++# same files. Every git command this executor runs (locally or over SSH) ignores both.
++_GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
++
++
+ def _local_slurm_env() -> dict[str, str]:
+     return {key: value for key, value in os.environ.items()
+             if key in _LOCAL_SLURM_ENV or key.startswith(("LC_", "SBATCH_"))}
+@@ -294,12 +301,13 @@ class SlurmExecutor:
+         Timeout kills the immediate client, not necessarily its descendants.
+         Unknown completion retains any owned lifecycle lock.
+         """
++        full_cmd = "export " + " ".join(f"{k}={v}" for k, v in _GIT_ISOLATION.items()) + "; " + cmd
+         try:
+-            argv = (["bash", "-lc", cmd] if self._is_local else ["ssh",
++            argv = (["bash", "-lc", full_cmd] if self._is_local else ["ssh",
+                  # Detect lost transport; this does not prove descendants died.
+                  "-o", "ServerAliveInterval=10",
+                  "-o", "ServerAliveCountMax=3",
+-                 self.ssh_host, cmd])
++                 self.ssh_host, full_cmd])
+             result = subprocess.run(
+                 argv,
+                 capture_output=True, text=True,
+@@ -400,7 +408,7 @@ class SlurmExecutor:
+                 ["git", "-C", str(local_repo_dir),
+                  "push", "--force", "--quiet", remote_url,
+                  f"{branch}:{branch}"],
+-                capture_output=True, text=True,
++                capture_output=True, text=True, env={**os.environ, **_GIT_ISOLATION},
+             )
+ 
+         result = _do_push()
+diff --git a/the_lab/executors/worktree_attestation.py b/the_lab/executors/worktree_attestation.py
+index 4887e4e..01d0e8c 100644
+--- a/the_lab/executors/worktree_attestation.py
++++ b/the_lab/executors/worktree_attestation.py
+@@ -19,6 +19,7 @@ import time
+ 
+ def git(repo: Path, *args: str) -> bytes:
+     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
++    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)  # M2: no system/global git config
+     return subprocess.check_output(['git', '-C', str(repo), *args], env=env,
+                                    stderr=subprocess.DEVNULL)
+ 

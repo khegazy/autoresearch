@@ -38,6 +38,7 @@ addopts = ["-ra", "--strict-markers", "--strict-config"]
 markers = [
   "slow: long-running statistical calibration tests (deselect with -m 'not slow')",
   "site: needs a real HPC site (podman-hpc, Slurm); skipped in CI",
+  "the_lab_api: needs the pinned, patched the_lab.api (scripts/install_the_lab_api.sh); skipped without it",
 ]
 xfail_strict = true
 filterwarnings = ["error"]

@@ -36,6 +36,9 @@ shared input run in parallel. Revised after the adversarial review
 | WP | Delivers | Status |
 | --- | --- | --- |
 | 0 | Repository foundation: packaging, lint, CI, docs site, notes, license | PR #1 |
+| SP | uds, cli, fwd, gitfetch done (research notes, WP4, site tests) | PR #1 to #3 |
+| 2a | Interface specification, two adversarial reviews | PR #2 |
+| 4 | Pinned the_lab.api: 14 patches, install script, hardened bundle fetch, adapter tests; reviewed | PR #3 |
 | 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 
@@ -47,7 +50,7 @@ shared input run in parallel. Revised after the adversarial review
 | cli | The installed Claude Code has the flags and settings the runtime adapter needs (`--append-system-prompt-file`, the permission mode, `--effort`, `allowManagedHooksOnly`, `statusLine`, the cross-session messaging setting), and a managed settings file mounted read-only in a container is honoured | D-008's runtime adapter, the S4 stop gate, S19's messaging wall | `claude --help` and the docs, no token | No |
 | fwd | A TCP-to-socket forwarder inside one container cannot be reached from another container or from the host | WP3b-1, WP7 | Two containers, no token | No |
 | trial (S14) | A trial in podman-hpc on a GPU node, network off, three mounts, runs a GPU computation and cannot see the job folder | WP5, WP8 | 1 debug job; shares the job with WP6's timing | No |
-| gitfetch | `git fetch` from an agent's clone with a planted `core.fsmonitor`, hooks and `uploadpack.*` runs none of them under the lab's fetch flags | P14 (audit Sec. 3, unverified) | A unit test | No |
+| gitfetch | Fetching an agent's commits runs none of the agent's code: the commits arrive only as a git bundle (interface spec, gate 3), copied under R-READ and fetched with hardened git; a planted `core.fsmonitor`, hooks, filters or lfs config fire nothing | P14 (audit Sec. 3, unverified) | A unit test | No |
 | agent (S12, S13, S2 short, resume) | One supervised session: a reply and a tool call (S12); the status line writes `rate_limits` in a session the lab starts (S13); a 10-minute background wait spends no turns and a posted message wakes it (S2, short); a killed container resumes with `claude --resume` | The runtime adapter, the 95% pause, waiting, cold start | About 30 supervised minutes | Yes, Q-SEC-1 |
 
 ## Next

@@ -31,7 +31,11 @@ website:
       - text: "Overview"
         href: index.qmd
       - text: "Design"
-        href: design/index.qmd
+        menu:
+          - text: "Overview"
+            href: design/index.qmd
+          - text: "The pinned the_lab.api"
+            href: design/the_lab_api.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"

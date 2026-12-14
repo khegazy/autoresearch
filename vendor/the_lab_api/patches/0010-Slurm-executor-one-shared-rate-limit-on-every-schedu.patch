@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:08:32 -0800
+Subject: [PATCH 10/13] Slurm executor: one shared rate limit on every
+ scheduler command (H2)
+
+THE_LAB_SLURM_RATE_FILE and THE_LAB_SLURM_RATE ("10/300") name a file that holds the
+times of the last N scheduler commands, updated under flock, so separate API servers of
+one user stay within N commands in any window. The wait happens before the command's
+timeout starts. sacct now goes through the same function (_ssh) as sbatch, squeue and scancel.
+---
+ the_lab/executors/slurm.py | 81 ++++++++++++++++++++++++++++++++++----
+ 1 file changed, 73 insertions(+), 8 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 473c2f6..1ce6f1d 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -43,6 +43,12 @@ executor_config keys
+   git_repo_path   : path of bare repo on remote  (default: "~/.thelab/repo.git")
+   remote_base     : parent dir for job dirs       (default: "$HOME/.thelab/jobs")
+   slurm_conf      : path to slurm.conf on remote  (optional; SLURM_CONF is not set when unset)
++
++Environment of the API server (not executor_config; one setting for all servers of a user)
++------------------------------------------------------------------------------------------
++  THE_LAB_SLURM_RATE_FILE, THE_LAB_SLURM_RATE   shared rate limit on scheduler
++                    commands, e.g. "10/300" = at most 10 in any 300 s across all
++                    servers using the same file (see _take_slot).  Unset: no limit.
+   base_venv_path  : shared venv with heavy packages (vllm, torch, triton) that
+                     should NOT change between experiments.  When set, the wrapper
+                     creates a lightweight per-job venv with --system-site-packages
+@@ -53,6 +59,7 @@ executor_config keys
+ """
+ from __future__ import annotations
+ 
++import fcntl
+ import json
+ import hashlib
+ import inspect
+@@ -134,6 +141,59 @@ _ASKED_WINDOW_S = 600  # a job stays in the shared sacct list this long after it
+ _GIT_ISOLATION = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+ 
+ 
++# H2: a site can limit how often one user may call the scheduler (for example 10
++# commands in any 300 s). Several API servers of one user run as separate
++# processes, so the limit is a sliding-window log in a shared file, updated under
++# flock: the times of the last N scheduler commands. A command may start only
++# when fewer than N of them are younger than the window, so the limit holds in
++# EVERY window of that length (a token bucket with capacity C and refill r allows
++# C + r*T commands in a window T). Settings, read at each call, from the
++# environment of the API server:
++#   THE_LAB_SLURM_RATE_FILE   path of the shared file (it must be on a file system
++#                             where flock works between the servers' hosts)
++#   THE_LAB_SLURM_RATE        "<commands>/<seconds>", for example "10/300"
++# Neither set: no limit (the upstream behaviour). Only one set: an error.
++_RATE = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
++
++
++def _take_slot() -> None:
++    """Block until the shared rate limit allows one more scheduler command, then count it.
++
++    Sleeps with the file unlocked, so a waiting server never blocks another from
++    reading the log. Wall-clock time (``time.time``) is used because the servers
++    may run on different hosts; their clocks must agree to within about a second.
++
++    Raises
++    ------
++    RuntimeError
++        If only one of the two settings is set, the rate is malformed, or the file
++        holds something other than times.
++    """
++    path, rate = os.environ.get("THE_LAB_SLURM_RATE_FILE"), os.environ.get("THE_LAB_SLURM_RATE")
++    if not path and not rate:
++        return
++    match = _RATE.fullmatch(rate or "")
++    if not path or not match:
++        raise RuntimeError("THE_LAB_SLURM_RATE_FILE and THE_LAB_SLURM_RATE ('<commands>/<seconds>', "
++                           f"for example 10/300) must be set together; got {path!r} and {rate!r}")
++    limit, window = int(match[1]), int(match[2])
++    while True:
++        with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as log:
++            fcntl.flock(log, fcntl.LOCK_EX)
++            now = time.time()
++            try:
++                recent = [t for t in map(float, log.read().split()) if now - t < window]
++            except ValueError as e:
++                raise RuntimeError(f"rate file {path} does not hold times: {e}") from e
++            if len(recent) < limit:
++                log.seek(0)
++                log.truncate()
++                log.write("".join(f"{t:.3f}\n" for t in [*recent, now]))
++                return
++            wait = min(recent) + window - now
++        time.sleep(max(wait, 0.01))
++
++
+ def _local_slurm_env() -> dict[str, str]:
+     return {key: value for key, value in os.environ.items()
+             if key in _LOCAL_SLURM_ENV or key.startswith(("LC_", "SBATCH_"))}
+@@ -265,7 +325,14 @@ class SlurmExecutor:
+     # ------------------------------------------------------------------
+ 
+     def _ssh(self, cmd: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess:
+-        """Run cmd on the remote host via SSH, with SLURM_CONF prefixed."""
++        """Run cmd on the remote host via SSH, with SLURM_CONF prefixed.
++
++        Every scheduler command (sbatch, squeue, sacct, scancel, scontrol) goes through
++        here. It first waits for a slot under the shared rate limit (H2); that wait is
++        before ``subprocess.run`` starts its timeout, so a long wait is never mistaken
++        for a command that timed out.
++        """
++        _take_slot()
+         # shlex.quote the config-derived value: ssh runs this string through
+         # the remote user's shell, so an unquoted "…conf; <anything>" would
+         # execute <anything> there. Validated at ingress too
+@@ -1010,18 +1077,16 @@ exit $_EXIT
+                                    check=False, timeout=30)
+                 out = result.stdout
+             else:
+-                conf = f"SLURM_CONF={shlex.quote(self.slurm_conf)} " if self.slurm_conf else ""
+-                command = (f"TZ=UTC SLURM_TIME_FORMAT=standard {conf}"
+-                           f"sacct --noheader --parsable2 --jobs={','.join(ids)} "
+-                           "--format=JobIDRaw,State,ExitCode,Restarts,Start,End")
+-                result = self._ssh_plain(command, check=False, timeout=30)
++                command = (f"TZ=UTC SLURM_TIME_FORMAT=standard sacct --noheader --parsable2 "
++                           f"--jobs={','.join(ids)} --format=JobIDRaw,State,ExitCode,Restarts,Start,End")
++                result = self._ssh(command, check=False, timeout=30)
+                 out = result.stdout
+                 if result.returncode != 0 and "Restarts" in (result.stderr or ""):
+                     # sacct before Slurm 24.05 has no Restarts field. Ask without it and
+                     # leave the restart count empty (the monitor then relies on the
+                     # wrapper's generation marker, and stays cautious after requeue).
+-                    result = self._ssh_plain(command.replace("ExitCode,Restarts,", "ExitCode,"),
+-                                             check=False, timeout=30)
++                    result = self._ssh(command.replace("ExitCode,Restarts,", "ExitCode,"),
++                                       check=False, timeout=30)
+                     out = "\n".join("|".join([*f[:3], "", *f[3:]]) if len(f) >= 3 else "|".join(f)
+                                     for f in (ln.split("|") for ln in result.stdout.splitlines()))
+             if result.returncode != 0:

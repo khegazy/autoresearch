@@ -1,0 +1,550 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 08:27:51 -0800
+Subject: [PATCH 04/13] Slurm submit: a failed submission is marked failed and
+ cleaned up (P3)
+
+Before: when sbatch (or any step before it) raised, _start_slurm returned
+{"status": "error"} and left the experiment queued. The scheduler runs every 2 s,
+so it retried at once, and each retry failed on `mkdir` of the job folder the
+first attempt had left behind. The checkout stayed locked in the shared bare
+repository.
+
+Now, for a failure known to have happened without a submission:
+- runner._start_slurm records status "failed" with the error in both failure
+  returns (submit exception, snapshot not valid JSON), as its other early
+  returns already do. A failed experiment is not dispatched again.
+- SlurmExecutor.submit runs everything after the job-folder `mkdir` in a try
+  block. On an ordinary failure (sbatch exited non-zero, or an earlier step
+  failed) abandon_submission unlocks and removes the checkout, then removes the
+  job folder. If the checkout cannot be removed the folder is kept.
+- With ssh_host "local", a failed `git push` has exited when subprocess.run
+  returns, so push_branch raises a plain RuntimeError instead of
+  UncertainCommandCompletion; the lifecycle lock is released and the folder and
+  checkout are cleaned up. Over SSH the conservative behaviour is unchanged.
+- The sbatch output check ("unexpected output") stays outside the try: sbatch
+  exited 0 there, so a job may exist and its checkout must not be removed.
+
+For a failure whose outcome is unknown (sbatch timed out, was killed, or the SSH
+link dropped), the job MAY exist, so nothing is deleted and the experiment is not
+failed:
+- _ssh now turns a timeout into UncertainCommandCompletion, as _ssh_plain already
+  did. submit wraps an unanswered sbatch in the new SubmissionUnconfirmed (a
+  subclass) and re-raises it before the generic handler, keeping the job folder
+  and checkout. sbatch writes no Git state, so _git_lifecycle releases the lock
+  for this subclass only; every other uncertain error still keeps it.
+- runner._start_slurm records status "running" with meta.slurm_submit_unknown,
+  keeps the token and the reserved units, and starts _settle_unknown_submit. That
+  task asks squeue, then sacct, for the job named thelab-<label> (find_job), and
+  asks once more after one query_interval. Found: the job is recorded and
+  monitored as usual. Absent both times: the experiment is failed, the checkout
+  and folder are removed (if that cleanup fails, for example on a retained lock,
+  the experiment is still failed and the folder is kept), and the units are
+  released. A query that errors is retried. The task is also started again after
+  a server restart.
+
+A brief scheduler error (for example a slurmctld timeout) now fails the trial for
+good; resubmission is the caller's decision.
+
+Audit: docs/notes/research/2026-12-13_the_lab_api_audit.md, Sec. 2 (P3).
+---
+ the_lab/executors/slurm.py | 263 +++++++++++++++++++++++--------------
+ the_lab/runner.py          | 121 +++++++++++++----
+ 2 files changed, 261 insertions(+), 123 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 12ee71f..3004ffe 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -80,6 +80,14 @@ class UncertainCommandCompletion(RuntimeError):
+     """The caller cannot prove that a child/remote writer has stopped."""
+ 
+ 
++class SubmissionUnconfirmed(UncertainCommandCompletion):
++    """sbatch gave no answer (timeout, signal, lost SSH link): a job may exist.
++
++    sbatch writes no Git state, so unlike its parent this error does not keep the
++    lifecycle lock; the job folder and checkout are kept for the job.
++    """
++
++
+ _HELD_LIFECYCLES: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+     "slurm_git_lifecycles", default=frozenset())
+ 
+@@ -230,8 +238,9 @@ class SlurmExecutor:
+         finally:
+             _HELD_LIFECYCLES.reset(context_token)
+             primary = sys.exc_info()[1]
+-            if isinstance(primary, (UncertainCommandCompletion, subprocess.TimeoutExpired,
+-                                    KeyboardInterrupt, SystemExit)):
++            if (isinstance(primary, (UncertainCommandCompletion, subprocess.TimeoutExpired,
++                                     KeyboardInterrupt, SystemExit))
++                    and not isinstance(primary, SubmissionUnconfirmed)):
+                 # A killed shell/SSH client need not kill its descendants.
+                 # Preserve ownership until an operator proves quiescence.
+                 logger.error("Git lifecycle completion uncertain; ownership lock retained")
+@@ -259,12 +268,17 @@ class SlurmExecutor:
+         # by an older version, or loaded straight off disk, is still safe.
+         full_cmd = f"SLURM_CONF={shlex.quote(self.slurm_conf)} {cmd}"
+         argv = ["bash", "-lc", full_cmd] if self._is_local else ["ssh", self.ssh_host, full_cmd]
+-        result = subprocess.run(
+-            argv,
+-            capture_output=True, text=True,
+-            timeout=timeout,
+-            env=_local_slurm_env() if self._is_local else None,
+-        )
++        try:
++            result = subprocess.run(
++                argv,
++                capture_output=True, text=True,
++                timeout=timeout,
++                env=_local_slurm_env() if self._is_local else None,
++            )
++        except subprocess.TimeoutExpired as e:
++            # A timed-out sbatch may have submitted its job: completion is unknown.
++            raise UncertainCommandCompletion(
++                "shell/SSH timeout: descendant completion unknown") from e
+         if result.returncode < 0 or (not self._is_local and result.returncode == 255):
+             raise UncertainCommandCompletion("shell signal/SSH disconnect: child completion unknown")
+         if check and result.returncode != 0:
+@@ -393,8 +407,12 @@ class SlurmExecutor:
+ 
+         result = _do_push()
+         if result.returncode != 0:
+-            # A failed local push cannot prove that the remote receive process
+-            # has stopped. Preserve the lifecycle lock conservatively.
++            # A failed push over SSH cannot prove that the remote receive process
++            # has stopped. Preserve the lifecycle lock conservatively. A local
++            # push has exited by the time subprocess.run returns, so the lock can
++            # be released and the submission cleaned up.
++            if self._is_local:
++                raise RuntimeError(f"git push failed: {result.stderr.strip()}")
+             raise UncertainCommandCompletion("git push failed; remote writer completion unproved")
+ 
+     @_serialized_git_lifecycle
+@@ -866,99 +884,114 @@ exit $_EXIT
+         # Never overwrite an existing allocation's metadata or failure receipts.
+         self._ssh_plain(f"mkdir -p -- {shlex.quote(resolved_base)} && mkdir -- {shlex.quote(remote_job_dir)}")
+ 
+-        # The preamble reads this job-root file before model startup.  Lab
+-        # dispatches must pass an explicit frozen record; the fallback exists
+-        # only for direct backwards-compatible executor callers.
+-        if experiment_record is None:
+-            fallback = Path(local_exp_dir) / "experiment.json"
+-            try:
+-                experiment_record = json.loads(fallback.read_text(encoding="utf-8"))
+-            except (OSError, json.JSONDecodeError) as exc:
+-                raise RuntimeError("experiment snapshot is required for Slurm submission") from exc
+-        if not isinstance(experiment_record, dict):
+-            raise RuntimeError("experiment snapshot must be a JSON object")
+-        if git_commit:
+-            metadata = experiment_record.get('meta') or {}
+-            for key in ('git_commit', 'EXPECTED_COMMIT'):
+-                if metadata.get(key) not in (None, git_commit):
+-                    raise RuntimeError(f"{key} conflicts with checkout commit")
+-        self._stage_experiment_snapshot(remote_job_dir, experiment_record)
+-
+-        # 2. Git: push branch and create per-job worktree
+         abs_bare_path = None
+-        requires_preamble = False
+-        source_guard = ""
+-        if local_repo_dir and git_branch and git_commit:
+-            abs_bare_path = self.ensure_bare_repo()
+-            self.push_branch(local_repo_dir, git_branch)
+-            self.create_worktree(abs_bare_path, worktree_dir, git_commit)
+-            # Copy the script into the worktree's experiment path so it exists
+-            # alongside the repo code (mirroring the local runner's layout).
+-            local_script_path = Path(local_script_path)
+-            rel_script = local_script_path.relative_to(
+-                local_repo_dir
+-            ) if local_script_path.is_relative_to(
+-                local_repo_dir
+-            ) else local_script_path
+-            remote_script_in_wt = f"{worktree_dir}/{rel_script}"
+-            self._ssh_plain(f"mkdir -p $(dirname {remote_script_in_wt})")
+-            self._scp_to_remote(local_script_path, remote_script_in_wt)
+-            requires_preamble = self._stage_runtime_assets(
+-                Path(local_repo_dir), worktree_dir, local_script_path
+-            )
+-            helper_source = Path(__file__).with_name('worktree_attestation.py')
+-            helper_path = remote_job_dir + '/worktree_attestation.py'
+-            self._scp_to_remote(helper_source, helper_path)
+-            self._attest_remote(abs_bare_path, worktree_dir, git_commit,
+-                                remote_job_dir + '/source-attestation-submit.json')
+-            helper_sha = hashlib.sha256(helper_source.read_bytes()).hexdigest()
+-            # The allocation's generation supplies a distinct receipt name on
+-            # native requeue. Failure stops before model/venv/preamble startup.
+-            source_guard = (
+-                f"echo {shlex.quote(helper_sha + '  ' + helper_path)} | sha256sum -c - >/dev/null || exit 125\n"
+-                f"{self.python} {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
+-                f"{shlex.quote(worktree_dir)} {shlex.quote(git_commit)} "
+-                f"{shlex.quote(remote_job_dir)}/source-attestation-prestartup-${{SLURM_RESTART_COUNT:-0}}.json || exit 125")
+-            # Also copy script to job dir root for the wrapper to reference
+-            self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
+-        else:
+-            # No git context — copy script directly (simple self-contained mode)
+-            requires_preamble, _ = self._script_runtime_requirements(Path(local_script_path))
+-            if requires_preamble:
+-                raise RuntimeError("experiment requires .the_lab/preamble.sh (or _sandboxed), but Slurm runtime staging requires git worktree context")
+-            self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
+-            worktree_dir = remote_job_dir  # fall back to job dir as cwd
+-
+-        # 3. Build and upload wrapper.
+-        # Merge resource-level env_vars (e.g. HF_HOME) with per-experiment
+-        # env_extra; experiment values take precedence.
+-        merged_env = {**self.env_vars, **(env_extra or {})}
+-        if self.model_server:
+-            launcher = Path(__file__).parent.parent / "artifacts" / "model_inference" / "launch_qwen38_flash_sglang.sh"
+-            if not launcher.is_file():
+-                raise RuntimeError(f"bundled model launcher is missing: {launcher}")
+-            self._scp_to_remote(launcher, f"{remote_job_dir}/model_server.sh")
+-        wrapper_content = self._build_wrapper(
+-            label, remote_job_dir, worktree_dir, unit_kind=unit_kind,
+-            env_vars=merged_env, requires_preamble=requires_preamble,
+-            requires_experiment_json=True, source_guard=source_guard,
+-        )
+-        with tempfile.NamedTemporaryFile(
+-            mode="w", suffix=".sh", prefix="thelab_wrapper_", delete=False,
+-        ) as tmp:
+-            tmp.write(wrapper_content)
+-            tmp_path = tmp.name
+         try:
+-            self._scp_to_remote(tmp_path, f"{remote_job_dir}/wrapper.sh")
+-        finally:
+-            Path(tmp_path).unlink(missing_ok=True)
++            # The preamble reads this job-root file before model startup.  Lab
++            # dispatches must pass an explicit frozen record; the fallback exists
++            # only for direct backwards-compatible executor callers.
++            if experiment_record is None:
++                fallback = Path(local_exp_dir) / "experiment.json"
++                try:
++                    experiment_record = json.loads(fallback.read_text(encoding="utf-8"))
++                except (OSError, json.JSONDecodeError) as exc:
++                    raise RuntimeError("experiment snapshot is required for Slurm submission") from exc
++            if not isinstance(experiment_record, dict):
++                raise RuntimeError("experiment snapshot must be a JSON object")
++            if git_commit:
++                metadata = experiment_record.get('meta') or {}
++                for key in ('git_commit', 'EXPECTED_COMMIT'):
++                    if metadata.get(key) not in (None, git_commit):
++                        raise RuntimeError(f"{key} conflicts with checkout commit")
++            self._stage_experiment_snapshot(remote_job_dir, experiment_record)
++
++            # 2. Git: push branch and create per-job worktree
++            requires_preamble = False
++            source_guard = ""
++            if local_repo_dir and git_branch and git_commit:
++                abs_bare_path = self.ensure_bare_repo()
++                self.push_branch(local_repo_dir, git_branch)
++                self.create_worktree(abs_bare_path, worktree_dir, git_commit)
++                # Copy the script into the worktree's experiment path so it exists
++                # alongside the repo code (mirroring the local runner's layout).
++                local_script_path = Path(local_script_path)
++                rel_script = local_script_path.relative_to(
++                    local_repo_dir
++                ) if local_script_path.is_relative_to(
++                    local_repo_dir
++                ) else local_script_path
++                remote_script_in_wt = f"{worktree_dir}/{rel_script}"
++                self._ssh_plain(f"mkdir -p $(dirname {remote_script_in_wt})")
++                self._scp_to_remote(local_script_path, remote_script_in_wt)
++                requires_preamble = self._stage_runtime_assets(
++                    Path(local_repo_dir), worktree_dir, local_script_path
++                )
++                helper_source = Path(__file__).with_name('worktree_attestation.py')
++                helper_path = remote_job_dir + '/worktree_attestation.py'
++                self._scp_to_remote(helper_source, helper_path)
++                self._attest_remote(abs_bare_path, worktree_dir, git_commit,
++                                    remote_job_dir + '/source-attestation-submit.json')
++                helper_sha = hashlib.sha256(helper_source.read_bytes()).hexdigest()
++                # The allocation's generation supplies a distinct receipt name on
++                # native requeue. Failure stops before model/venv/preamble startup.
++                source_guard = (
++                    f"echo {shlex.quote(helper_sha + '  ' + helper_path)} | sha256sum -c - >/dev/null || exit 125\n"
++                    f"{self.python} {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
++                    f"{shlex.quote(worktree_dir)} {shlex.quote(git_commit)} "
++                    f"{shlex.quote(remote_job_dir)}/source-attestation-prestartup-${{SLURM_RESTART_COUNT:-0}}.json || exit 125")
++                # Also copy script to job dir root for the wrapper to reference
++                self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
++            else:
++                # No git context — copy script directly (simple self-contained mode)
++                requires_preamble, _ = self._script_runtime_requirements(Path(local_script_path))
++                if requires_preamble:
++                    raise RuntimeError("experiment requires .the_lab/preamble.sh (or _sandboxed), but Slurm runtime staging requires git worktree context")
++                self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
++                worktree_dir = remote_job_dir  # fall back to job dir as cwd
++
++            # 3. Build and upload wrapper.
++            # Merge resource-level env_vars (e.g. HF_HOME) with per-experiment
++            # env_extra; experiment values take precedence.
++            merged_env = {**self.env_vars, **(env_extra or {})}
++            if self.model_server:
++                launcher = Path(__file__).parent.parent / "artifacts" / "model_inference" / "launch_qwen38_flash_sglang.sh"
++                if not launcher.is_file():
++                    raise RuntimeError(f"bundled model launcher is missing: {launcher}")
++                self._scp_to_remote(launcher, f"{remote_job_dir}/model_server.sh")
++            wrapper_content = self._build_wrapper(
++                label, remote_job_dir, worktree_dir, unit_kind=unit_kind,
++                env_vars=merged_env, requires_preamble=requires_preamble,
++                requires_experiment_json=True, source_guard=source_guard,
++            )
++            with tempfile.NamedTemporaryFile(
++                mode="w", suffix=".sh", prefix="thelab_wrapper_", delete=False,
++            ) as tmp:
++                tmp.write(wrapper_content)
++                tmp_path = tmp.name
++            try:
++                self._scp_to_remote(tmp_path, f"{remote_job_dir}/wrapper.sh")
++            finally:
++                Path(tmp_path).unlink(missing_ok=True)
+ 
+-        self._ssh_plain(
+-            f"chmod +x {remote_job_dir}/script.sh {remote_job_dir}/wrapper.sh"
+-        )
++            self._ssh_plain(
++                f"chmod +x {remote_job_dir}/script.sh {remote_job_dir}/wrapper.sh"
++            )
+ 
+-        # 4. Submit
+-        result = self._ssh(f"sbatch --parsable {remote_job_dir}/wrapper.sh")
++            # 4. Submit
++            try:
++                result = self._ssh(f"sbatch --parsable {remote_job_dir}/wrapper.sh")
++            except UncertainCommandCompletion as e:
++                raise SubmissionUnconfirmed(str(e)) from e
++        except UncertainCommandCompletion:
++            raise  # a job or a writer may exist: keep the folder and the checkout
++        except Exception:
++            # P3: sbatch exited non-zero (or an earlier step failed), so no job
++            # exists and nothing needs the checkout or the job folder. The
++            # caller records the error on the experiment.
++            try:
++                self.abandon_submission(label)
++            except Exception:
++                logger.exception("cleanup of failed submission %s incomplete", label)
++            raise
+         raw = result.stdout.strip().split(";")[0].strip()
+         if not raw.isdigit():
+             raise RuntimeError(f"sbatch returned unexpected output: {result.stdout!r}")
+@@ -967,6 +1000,38 @@ exit $_EXIT
+             _QUERIES.pop((self.ssh_host, self.slurm_conf, "squeue"), None)
+         return raw
+ 
++    @_serialized_git_lifecycle
++    def abandon_submission(self, label: str) -> None:
++        """Remove the checkout and job folder of a submission that made no job (P3).
++
++        The checkout is locked in the shared bare repository, so it is unlocked
++        first. If it cannot be removed the job folder is kept, so no registration
++        is left pointing at a deleted folder. Call only when no job can exist.
++        """
++        job_dir = f"{self._resolve_remote_base()}/{label}"
++        qwt, qbare = shlex.quote(job_dir + "/worktree"), shlex.quote(self._resolve_git_repo_path())
++        self._ssh_plain(
++            f"{{ [ ! -e {qwt} ] || {{ git -C {qbare} worktree unlock {qwt}; "
++            f"git -C {qbare} worktree remove --force {qwt}; }}; }} && rm -rf -- {shlex.quote(job_dir)}",
++            check=False)
++
++    def find_job(self, label: str) -> str | None:
++        """Job id of the job this executor named ``thelab-<label>``, or None.
++
++        Asks squeue, then sacct (for a job that already ended). Used to settle a
++        submission whose sbatch timed out: None from both means no job exists.
++        A failed query raises, because it proves nothing.
++        """
++        name = shlex.quote(f"thelab-{label}")
++        for command in (f"squeue --noheader --me --name={name} -o %i",
++                        f"sacct --noheader --parsable2 -X --starttime=now-2days --name={name} --format=JobIDRaw"):
++            result = self._ssh(command, check=False, timeout=30)
++            if result.returncode != 0:
++                raise RuntimeError(f"{command.split()[0]} failed (rc={result.returncode}): {result.stderr.strip()}")
++            if result.stdout.split():
++                return result.stdout.split()[-1]
++        return None
++
+     def cancel(self, job_id: str) -> None:
+         try:
+             # Normal scancel is terminal; disable requeue defensively so an
+diff --git a/the_lab/runner.py b/the_lab/runner.py
+index be3b5d4..ba300a4 100644
+--- a/the_lab/runner.py
++++ b/the_lab/runner.py
+@@ -223,7 +223,7 @@ class ExperimentRunner:
+         for exp in self._store.list_experiments_by_status("running"):
+             pid = exp.get("pid")
+             slurm_job_id = (exp.get("meta") or {}).get("slurm_job_id")
+-            if slurm_job_id:
++            if slurm_job_id or (exp.get("meta") or {}).get("slurm_submit_unknown"):
+                 # Slurm experiment — always reattach via _monitor_slurm_job,
+                 # never mark as failed based on local PID (there is none).
+                 self._reattach_running.append(exp)
+@@ -419,8 +419,9 @@ class ExperimentRunner:
+         for exp in self._reattach_running:
+             meta = exp.get("meta") or {}
+             slurm_job_id = meta.get("slurm_job_id")
+-            if slurm_job_id:
+-                # Re-attach Slurm job monitor
++            if slurm_job_id or meta.get("slurm_submit_unknown"):
++                # Re-attach Slurm job monitor (or, for an unconfirmed submission,
++                # the search for its job)
+                 from .executors.slurm import SlurmExecutor
+                 from .queue import load_config
+                 resources, _ = load_config(self._store.repo_dir)
+@@ -442,7 +443,8 @@ class ExperimentRunner:
+                     task = asyncio.create_task(
+                         self._monitor_slurm_job(
+                             exp["id"], executor, slurm_job_id, label, local_exp_dir
+-                        )
++                        ) if slurm_job_id else
++                        self._settle_unknown_submit(exp["id"], executor, label, local_exp_dir)
+                     )
+                     self._tasks[exp["id"]] = task
+                     continue
+@@ -1156,7 +1158,7 @@ class ExperimentRunner:
+         env_extra: dict[str, str],
+     ) -> dict:
+         """Submit an experiment to Slurm via SSH and start monitoring."""
+-        from .executors.slurm import SlurmExecutor
++        from .executors.slurm import SlurmExecutor, UncertainCommandCompletion
+ 
+         from .executors.allocation import slurm_executor_config, allocation_receipt
+         try:
+@@ -1282,10 +1284,32 @@ class ExperimentRunner:
+             experiment_snapshot = json.loads(json.dumps(exp, ensure_ascii=False, allow_nan=False))
+         except (TypeError, ValueError) as e:
+             token_registry.unregister(run_token)
+-            return {"status": "error", "reason": f"experiment snapshot is not valid JSON: {e}"}
++            msg = f"experiment snapshot is not valid JSON: {e}"
++            self._store.update_experiment(
++                label, status="failed", error=msg, status_msg=f"error: {msg}",
++                finished_at=datetime.now(timezone.utc).isoformat())
++            return {"status": "error", "reason": msg}
+         snapshot_meta = experiment_snapshot.get("meta")
+         if isinstance(snapshot_meta, dict):
+             snapshot_meta.pop("slurm_run_token", None)
++        meta = {
++            **(exp.get("meta") or {}),
++            "slurm_job_id": None,  # set once sbatch has answered
++            "slurm_native_requeue": True,
++            "slurm_allocation": allocation_receipt(executor_config),
++            "slurm_state": "PENDING",
++            "slurm_restart_count": 0,
++            "slurm_started_at": None,
++            "slurm_first_started_at": None,
++            "slurm_finished_at": None,
++            "slurm_run_token": run_token,  # stored so monitor can unregister on completion
++            "assigned_resource": resource.name,
++            "assigned_units": assigned,
++            # Persist the resolved git context so the dashboard + PROMPT.md
++            # can show which branch/commit the job ran on.
++            **({"git_branch": git_branch} if git_branch else {}),
++            **({"git_commit": git_commit} if git_commit else {}),
++        }
+         try:
+             # Run all SSH/git operations in a thread so the asyncio event loop
+             # (and therefore the HTTP server) stays responsive during submission.
+@@ -1303,30 +1327,32 @@ class ExperimentRunner:
+                     experiment_record=experiment_snapshot,
+                 ),
+             )
++        except UncertainCommandCompletion as e:
++            # sbatch timed out or was killed, so a job MAY exist. Keep the job folder,
++            # the checkout, the token and the reserved units; record a non-terminal
++            # state; and let _settle_unknown_submit find the job by its name.
++            print(f"[the-lab] slurm submit for {label} unconfirmed: {e}")
++            self._store.update_experiment(
++                exp["id"], status="running", started_at=now,
++                meta={**meta, "slurm_submit_unknown": True}, pid=None, error=None,
++                finished_at=None, status_msg="Slurm submission unconfirmed; looking for the job")
++            self._tasks[exp["id"]] = asyncio.create_task(
++                self._settle_unknown_submit(exp["id"], executor, label, local_exp_dir))
++            return {"status": "running", "slurm_job_id": None}
+         except Exception as e:
+             token_registry.unregister(run_token)
+             print(f"[the-lab] slurm submit for {label} failed: {e}")
++            # A submission that failed stays failed. Left queued, the scheduler
++            # (every 2 s) would try it again at once, and the leftover job folder
++            # would make every retry fail.
++            self._store.update_experiment(
++                label, status="failed", error=f"slurm submit failed: {e}",
++                status_msg="error: slurm submit failed",
++                finished_at=datetime.now(timezone.utc).isoformat())
+             return {"status": "error", "reason": str(e)}
+ 
+-        meta = {
+-            **(exp.get("meta") or {}),
+-            "slurm_job_id": job_id,
+-            "slurm_native_requeue": True,
+-            "slurm_allocation": allocation_receipt(executor_config),
+-            "slurm_state": "PENDING",
+-            "slurm_restart_count": 0,
+-            "slurm_started_at": None,
+-            "slurm_first_started_at": None,
+-            "slurm_finished_at": None,
+-            "slurm_run_token": run_token,  # stored so monitor can unregister on completion
+-            "assigned_resource": resource.name,
+-            "assigned_units": assigned,
+-            # Persist the resolved git context so the dashboard + PROMPT.md
+-            # can show which branch/commit the job ran on.
+-            **({"git_branch": git_branch} if git_branch else {}),
+-            **({"git_commit": git_commit} if git_commit else {}),
+-        }
+         exp_id = exp["id"]
++        meta["slurm_job_id"] = job_id
+         self._store.update_experiment(
+             exp_id,
+             status="running",
+@@ -1344,6 +1370,53 @@ class ExperimentRunner:
+ 
+         return {"status": "running", "slurm_job_id": job_id}
+ 
++    async def _settle_unknown_submit(self, exp_id: int, executor, label: str,
++                                     local_exp_dir: Path) -> None:
++        """Decide what became of a submission whose sbatch did not answer.
++
++        Looks for the job by name (squeue, then sacct) now and once more after
++        one ``query_interval``. Found: record its id and monitor it as usual.
++        Absent twice: nothing was submitted, so fail the experiment, remove its
++        checkout and folder, and release its units. A query that errors proves
++        nothing, so it is retried instead of counted.
++        """
++        job_id, absent = None, 0
++        while absent < 2 and not job_id:
++            if absent:
++                await asyncio.sleep(executor.query_interval)
++            try:
++                job_id = await asyncio.get_running_loop().run_in_executor(
++                    None, lambda: executor.find_job(label))
++                absent += 0 if job_id else 1
++            except Exception as e:
++                print(f"[the-lab] looking for the job of {label} failed: {e}")
++                await asyncio.sleep(executor.query_interval)
++        exp = self._store.get_experiment(exp_id)
++        if not exp or exp.get("status") != "running":  # cancelled meanwhile
++            if job_id:
++                await asyncio.get_running_loop().run_in_executor(None, lambda: executor.cancel(job_id))
++            self._tasks.pop(exp_id, None)
++            return
++        meta = {k: v for k, v in (exp.get("meta") or {}).items() if k != "slurm_submit_unknown"}
++        if job_id:
++            self._store.update_experiment(exp_id, meta={**meta, "slurm_job_id": job_id}, status_msg=None)
++            self._tasks[exp_id] = asyncio.create_task(
++                self._monitor_slurm_job(exp_id, executor, job_id, label, local_exp_dir))
++            return
++        try:
++            await asyncio.get_running_loop().run_in_executor(None, lambda: executor.abandon_submission(label))
++        except Exception as e:  # for example a retained lifecycle lock: keep the folder, still fail
++            print(f"[the-lab] cleanup of {label} after the unconfirmed submission failed: {e}")
++        token_registry.unregister(meta.get("slurm_run_token", ""))
++        msg = "slurm submit failed: sbatch gave no answer and no job exists"
++        self._store.update_experiment(
++            exp_id, status="failed", error=msg, status_msg=f"error: {msg}", meta=meta,
++            finished_at=datetime.now(timezone.utc).isoformat())
++        self._allocator.release(label)
++        self.wake_scheduler()
++        self._tasks.pop(exp_id, None)
++        self._finished_queue.put_nowait(exp_id)
++
+     async def _monitor_slurm_job(
+         self,
+         exp_id: int,

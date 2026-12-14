@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:10:03 -0800
+Subject: [PATCH 12/13] Update the Slurm tests: sacct goes through the shared
+ command function
+
+---
+ tests/test_attempt_timing.py       |  2 +-
+ tests/test_slurm_native_requeue.py | 10 +++++-----
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/tests/test_attempt_timing.py b/tests/test_attempt_timing.py
+index 4fd298d..b3fc7e5 100644
+--- a/tests/test_attempt_timing.py
++++ b/tests/test_attempt_timing.py
+@@ -193,7 +193,7 @@ class ActualJobTimingTests(unittest.TestCase):
+         from subprocess import CompletedProcess
+         from the_lab.executors.slurm import SlurmExecutor
+         executor=SlurmExecutor('local',{'partition':'cpu','remote_base':'/tmp/jobs'})
+-        with patch.object(executor,'_ssh_plain',return_value=CompletedProcess([],0,'42|COMPLETED|0:0|0|2026-01-01T01:00:00|2026-01-01T01:10:00\n','')):
++        with patch.object(executor,'_ssh',return_value=CompletedProcess([],0,'42|COMPLETED|0:0|0|2026-01-01T01:00:00|2026-01-01T01:10:00\n','')):
+             result=executor.accounting_status('42')
+         self.assertEqual(result['started_at'],'2026-01-01T01:00:00+00:00')
+         self.assertEqual(result['finished_at'],'2026-01-01T01:10:00+00:00')
+diff --git a/tests/test_slurm_native_requeue.py b/tests/test_slurm_native_requeue.py
+index 21fdfb8..2738aa1 100644
+--- a/tests/test_slurm_native_requeue.py
++++ b/tests/test_slurm_native_requeue.py
+@@ -214,7 +214,7 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+     def test_accounting_uses_root_not_extern(self):
+         executor = self._executor()
+         output = "123|PREEMPTED|0:0\n123.batch|COMPLETED|0:0\n123.extern|COMPLETED|0:0\n"
+-        with patch.object(executor, "_ssh_plain", return_value=CompletedProcess([], 0, output, "")):
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, output, "")):
+             self.assertEqual(executor.accounting_status("123"), {
+                 "job_id": "123", "state": "PREEMPTED", "exit_code": 0, "signal": 0,
+             })
+@@ -222,7 +222,7 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+     def test_accounting_does_not_mask_failing_batch_with_completed_root(self):
+         executor = self._executor()
+         output = "123|COMPLETED|0:0|2\n123.batch|FAILED|9:0|2\n123.extern|COMPLETED|0:0|2\n"
+-        with patch.object(executor, "_ssh_plain", return_value=CompletedProcess([], 0, output, "")):
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, output, "")):
+             item = executor.accounting_status("123")
+         self.assertEqual(item["state"], "FAILED")
+         self.assertEqual(item["exit_code"], 9)
+@@ -231,19 +231,19 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+     def test_accounting_keeps_preempted_root_despite_batch_143(self):
+         executor = self._executor()
+         output = "123|PREEMPTED|0:0|1\n123.batch|FAILED|0:143|1\n"
+-        with patch.object(executor, "_ssh_plain", return_value=CompletedProcess([], 0, output, "")):
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, output, "")):
+             self.assertEqual(executor.accounting_status("123")["state"], "PREEMPTED")
+ 
+     def test_accounting_keeps_running_root_despite_old_failed_batch(self):
+         executor = self._executor()
+         output = "123|RUNNING|0:0|1\n123.batch|FAILED|9:0|0\n"
+-        with patch.object(executor, "_ssh_plain", return_value=CompletedProcess([], 0, output, "")):
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, output, "")):
+             self.assertEqual(executor.accounting_status("123")["state"], "RUNNING")
+ 
+     def test_accounting_ignores_stale_batch_from_prior_restart(self):
+         executor = self._executor()
+         output = "123|COMPLETED|0:0|1\n123.batch|FAILED|9:0|0\n"
+-        with patch.object(executor, "_ssh_plain", return_value=CompletedProcess([], 0, output, "")):
++        with patch.object(executor, "_ssh", return_value=CompletedProcess([], 0, output, "")):
+             item = executor.accounting_status("123")
+         self.assertEqual(item["state"], "COMPLETED")
+         self.assertEqual(item["exit_code"], 0)

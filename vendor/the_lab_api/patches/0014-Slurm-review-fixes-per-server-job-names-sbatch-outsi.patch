@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Sun, 13 Dec 2026 09:44:46 -0800
+Subject: [PATCH 14/14] Slurm: review fixes: per-server job names, sbatch
+ outside the Git lock, safer settle and rate log
+
+- The job name is thelab-<instance id>-<label>. Labels restart at 1.1 in every
+  server and one user runs a visible and a hidden server, so find_job could
+  adopt the other server's job. The instance id is validated, since it now
+  reaches an #SBATCH line.
+- find_job refuses an answer that is not exactly one numeric job id (it is
+  retried), instead of taking the last word of the output.
+- sbatch runs after the Git lifecycle lock is released (staging moves to
+  _stage_submission). Its wait for a rate-limit slot could exceed the 120 s
+  that another submission or clean-up waits for that lock.
+- An sbatch that answers without a job id, or fails with "timed out", is
+  SubmissionUnconfirmed (settled by name), not a failure that deletes the
+  folder of a job that may exist.
+- The rate log stores a time ahead of this host's clock as now, so another
+  host's clock skew (or a corrupt "inf") blocks for at most one window.
+---
+ the_lab/executors/slurm.py | 272 +++++++++++++++++++++----------------
+ 1 file changed, 156 insertions(+), 116 deletions(-)
+
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 91b4168..3deb46b 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -88,10 +88,10 @@ class UncertainCommandCompletion(RuntimeError):
+ 
+ 
+ class SubmissionUnconfirmed(UncertainCommandCompletion):
+-    """sbatch gave no answer (timeout, signal, lost SSH link): a job may exist.
++    """sbatch gave no job id (timeout, signal, lost SSH link, odd output): a job may exist.
+ 
+-    sbatch writes no Git state, so unlike its parent this error does not keep the
+-    lifecycle lock; the job folder and checkout are kept for the job.
++    Raised by submit after the lifecycle lock is released (sbatch writes no Git
++    state); the job folder and checkout are kept for the job.
+     """
+ 
+ 
+@@ -182,13 +182,16 @@ def _take_slot() -> None:
+             fcntl.flock(log, fcntl.LOCK_EX)
+             now = time.time()
+             try:
+-                recent = [t for t in map(float, log.read().split()) if now - t < window]
++                # A time ahead of this host's clock (another host's skew, or a corrupt
++                # "inf") is stored as now, so it blocks for at most one window.
++                recent = [min(t, now) for t in map(float, log.read().split()) if now - t < window]
+             except ValueError as e:
+                 raise RuntimeError(f"rate file {path} does not hold times: {e}") from e
+-            if len(recent) < limit:
+-                log.seek(0)
+-                log.truncate()
+-                log.write("".join(f"{t:.3f}\n" for t in [*recent, now]))
++            fits = len(recent) < limit
++            log.seek(0)
++            log.truncate()
++            log.write("".join(f"{t:.3f}\n" for t in [*recent, *([now] if fits else [])]))
++            if fits:
+                 return
+             wait = min(recent) + window - now
+         time.sleep(max(wait, 0.01))
+@@ -207,7 +210,7 @@ def _serialized_git_lifecycle(fn):
+     @wraps(fn)
+     def wrapped(self, *args, **kwargs):
+         bound = inspect.signature(fn).bind(self, *args, **kwargs).arguments
+-        if fn.__name__ == 'submit' and not all(bound.get(k) for k in ('local_repo_dir', 'git_branch', 'git_commit')):
++        if fn.__name__ == '_stage_submission' and not all(bound.get(k) for k in ('local_repo_dir', 'git_branch', 'git_commit')):
+             return fn(self, *args, **kwargs)
+         if fn.__name__ == 'cleanup_remote' and not bound.get('abs_bare_path'):
+             return fn(self, *args, **kwargs)
+@@ -233,6 +236,9 @@ class SlurmExecutor:
+         _shared = config.get("shared_fs")
+         self.shares_filesystem = bool(self._is_local if _shared is None else _shared)
+         self.instance_id = instance_id or ""
++        # The id names job folders and Slurm jobs (#SBATCH --job-name, find_job).
++        if not re.fullmatch(r"[A-Za-z0-9._-]*", self.instance_id):
++            raise ValueError(f"instance id must match [A-Za-z0-9._-]*: {self.instance_id!r}")
+         self.partition   = config.get("partition")
+         self.constraint  = config.get("constraint")
+         self.account     = config.get("account")
+@@ -303,9 +309,8 @@ class SlurmExecutor:
+         finally:
+             _HELD_LIFECYCLES.reset(context_token)
+             primary = sys.exc_info()[1]
+-            if (isinstance(primary, (UncertainCommandCompletion, subprocess.TimeoutExpired,
+-                                     KeyboardInterrupt, SystemExit))
+-                    and not isinstance(primary, SubmissionUnconfirmed)):
++            if isinstance(primary, (UncertainCommandCompletion, subprocess.TimeoutExpired,
++                                    KeyboardInterrupt, SystemExit)):
+                 # A killed shell/SSH client need not kill its descendants.
+                 # Preserve ownership until an operator proves quiescence.
+                 logger.error("Git lifecycle completion uncertain; ownership lock retained")
+@@ -746,7 +751,7 @@ fi
+         return f"""#!/bin/bash
+ {partition_line}
+ {constraint_line}
+-#SBATCH --job-name=thelab-{label}
++#SBATCH --job-name={self._job_name(label)}
+ #SBATCH --output={remote_job_dir}/script.log
+ #SBATCH --error={remote_job_dir}/script.log
+ #SBATCH --ntasks={self.ntasks}
+@@ -856,7 +861,6 @@ exit $_EXIT
+     # Public API
+     # ------------------------------------------------------------------
+ 
+-    @_serialized_git_lifecycle
+     def submit(
+         self,
+         label: str,
+@@ -879,111 +883,33 @@ exit $_EXIT
+         The job then runs with cwd=worktree so all repo-relative paths work.
+         Without git context the job runs from the bare job dir (useful for
+         simple self-contained scripts that don't need the full repo).
++
++        Staging (steps 1 to 3) holds the shared Git lifecycle lock; sbatch runs
++        after it is released. sbatch writes no Git state, and its wait for a
++        rate-limit slot (H2, _take_slot) can be longer than the 120 s another
++        submission or clean-up waits for that lock.
++
++        Raises SubmissionUnconfirmed when sbatch may have made a job without
++        reporting its id; the job folder and checkout are then kept.
+         """
+         resolved_base  = self._resolve_remote_base()
+         remote_job_dir = f"{resolved_base}/{label}"
+-        worktree_dir   = f"{remote_job_dir}/worktree"
+ 
+         # Never overwrite an existing allocation's metadata or failure receipts.
+         self._ssh_plain(f"mkdir -p -- {shlex.quote(resolved_base)} && mkdir -- {shlex.quote(remote_job_dir)}")
+ 
+-        abs_bare_path = None
+         try:
+-            # The preamble reads this job-root file before model startup.  Lab
+-            # dispatches must pass an explicit frozen record; the fallback exists
+-            # only for direct backwards-compatible executor callers.
+-            if experiment_record is None:
+-                fallback = Path(local_exp_dir) / "experiment.json"
+-                try:
+-                    experiment_record = json.loads(fallback.read_text(encoding="utf-8"))
+-                except (OSError, json.JSONDecodeError) as exc:
+-                    raise RuntimeError("experiment snapshot is required for Slurm submission") from exc
+-            if not isinstance(experiment_record, dict):
+-                raise RuntimeError("experiment snapshot must be a JSON object")
+-            if git_commit:
+-                metadata = experiment_record.get('meta') or {}
+-                for key in ('git_commit', 'EXPECTED_COMMIT'):
+-                    if metadata.get(key) not in (None, git_commit):
+-                        raise RuntimeError(f"{key} conflicts with checkout commit")
+-            self._stage_experiment_snapshot(remote_job_dir, experiment_record)
+-
+-            # 2. Git: push branch and create per-job worktree
+-            requires_preamble = False
+-            source_guard = ""
+-            if local_repo_dir and git_branch and git_commit:
+-                abs_bare_path = self.ensure_bare_repo()
+-                self.push_branch(local_repo_dir, git_branch)
+-                self.create_worktree(abs_bare_path, worktree_dir, git_commit)
+-                # Copy the script into the worktree's experiment path so it exists
+-                # alongside the repo code (mirroring the local runner's layout).
+-                local_script_path = Path(local_script_path)
+-                rel_script = local_script_path.relative_to(
+-                    local_repo_dir
+-                ) if local_script_path.is_relative_to(
+-                    local_repo_dir
+-                ) else local_script_path
+-                remote_script_in_wt = f"{worktree_dir}/{rel_script}"
+-                self._ssh_plain(f"mkdir -p $(dirname {remote_script_in_wt})")
+-                self._scp_to_remote(local_script_path, remote_script_in_wt)
+-                requires_preamble = self._stage_runtime_assets(
+-                    Path(local_repo_dir), worktree_dir, local_script_path
+-                )
+-                helper_source = Path(__file__).with_name('worktree_attestation.py')
+-                helper_path = remote_job_dir + '/worktree_attestation.py'
+-                self._scp_to_remote(helper_source, helper_path)
+-                self._attest_remote(abs_bare_path, worktree_dir, git_commit,
+-                                    remote_job_dir + '/source-attestation-submit.json')
+-                helper_sha = hashlib.sha256(helper_source.read_bytes()).hexdigest()
+-                # The allocation's generation supplies a distinct receipt name on
+-                # native requeue. Failure stops before model/venv/preamble startup.
+-                source_guard = (
+-                    f"echo {shlex.quote(helper_sha + '  ' + helper_path)} | sha256sum -c - >/dev/null || exit 125\n"
+-                    f"{self.python} {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
+-                    f"{shlex.quote(worktree_dir)} {shlex.quote(git_commit)} "
+-                    f"{shlex.quote(remote_job_dir)}/source-attestation-prestartup-${{SLURM_RESTART_COUNT:-0}}.json || exit 125")
+-                # Also copy script to job dir root for the wrapper to reference
+-                self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
+-            else:
+-                # No git context — copy script directly (simple self-contained mode)
+-                requires_preamble, _ = self._script_runtime_requirements(Path(local_script_path))
+-                if requires_preamble:
+-                    raise RuntimeError("experiment requires .the_lab/preamble.sh (or _sandboxed), but Slurm runtime staging requires git worktree context")
+-                self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
+-                worktree_dir = remote_job_dir  # fall back to job dir as cwd
+-
+-            # 3. Build and upload wrapper.
+-            # Merge resource-level env_vars (e.g. HF_HOME) with per-experiment
+-            # env_extra; experiment values take precedence.
+-            merged_env = {**self.env_vars, **(env_extra or {})}
+-            if self.model_server:
+-                launcher = Path(__file__).parent.parent / "artifacts" / "model_inference" / "launch_qwen38_flash_sglang.sh"
+-                if not launcher.is_file():
+-                    raise RuntimeError(f"bundled model launcher is missing: {launcher}")
+-                self._scp_to_remote(launcher, f"{remote_job_dir}/model_server.sh")
+-            wrapper_content = self._build_wrapper(
+-                label, remote_job_dir, worktree_dir, unit_kind=unit_kind,
+-                env_vars=merged_env, requires_preamble=requires_preamble,
+-                requires_experiment_json=True, source_guard=source_guard,
+-            )
+-            with tempfile.NamedTemporaryFile(
+-                mode="w", suffix=".sh", prefix="thelab_wrapper_", delete=False,
+-            ) as tmp:
+-                tmp.write(wrapper_content)
+-                tmp_path = tmp.name
+-            try:
+-                self._scp_to_remote(tmp_path, f"{remote_job_dir}/wrapper.sh")
+-            finally:
+-                Path(tmp_path).unlink(missing_ok=True)
+-
+-            self._ssh_plain(
+-                f"chmod +x {remote_job_dir}/script.sh {remote_job_dir}/wrapper.sh"
+-            )
+-
++            self._stage_submission(label, remote_job_dir, local_script_path, env_extra, local_exp_dir,
++                                   unit_kind, local_repo_dir, git_branch, git_commit, experiment_record)
+             # 4. Submit
+             try:
+-                result = self._ssh(f"sbatch --parsable {remote_job_dir}/wrapper.sh")
++                result = self._ssh(f"sbatch --parsable {remote_job_dir}/wrapper.sh", check=False)
+             except UncertainCommandCompletion as e:
+                 raise SubmissionUnconfirmed(str(e)) from e
++            # A "timed out" error from sbatch is not taken as proof that no job was
++            # made (a slow slurmctld may still have queued it); it is settled by name.
++            if result.returncode != 0 and "timed out" not in result.stderr.lower():
++                raise RuntimeError(f"sbatch failed (rc={result.returncode}): {result.stderr.strip()}")
+         except UncertainCommandCompletion:
+             raise  # a job or a writer may exist: keep the folder and the checkout
+         except Exception:
+@@ -996,13 +922,113 @@ exit $_EXIT
+                 logger.exception("cleanup of failed submission %s incomplete", label)
+             raise
+         raw = result.stdout.strip().split(";")[0].strip()
+-        if not raw.isdigit():
+-            raise RuntimeError(f"sbatch returned unexpected output: {result.stdout!r}")
++        if result.returncode != 0 or not raw.isdigit():
++            # sbatch may have made a job (it answered, but without a job id):
++            # never abandon its folder; the runner finds the job by name.
++            raise SubmissionUnconfirmed(f"sbatch gave no job id (rc={result.returncode}): "
++                                        f"{result.stdout.strip()!r} {result.stderr.strip()!r}")
+         # A shared squeue result taken before this job existed would list it as gone.
+         with _QUERY_LOCK:
+             _QUERIES.pop((self.ssh_host, self.slurm_conf, "squeue"), None)
+         return raw
+ 
++    @_serialized_git_lifecycle
++    def _stage_submission(self, label: str, remote_job_dir: str, local_script_path: str | Path,
++                          env_extra: dict, local_exp_dir: str | Path, unit_kind: str,
++                          local_repo_dir: Path | None, git_branch: str | None,
++                          git_commit: str | None, experiment_record: dict | None) -> None:
++        """Steps 1 to 3 of :meth:`submit`, under the shared Git lifecycle lock."""
++        worktree_dir   = f"{remote_job_dir}/worktree"
++        # The preamble reads this job-root file before model startup.  Lab
++        # dispatches must pass an explicit frozen record; the fallback exists
++        # only for direct backwards-compatible executor callers.
++        if experiment_record is None:
++            fallback = Path(local_exp_dir) / "experiment.json"
++            try:
++                experiment_record = json.loads(fallback.read_text(encoding="utf-8"))
++            except (OSError, json.JSONDecodeError) as exc:
++                raise RuntimeError("experiment snapshot is required for Slurm submission") from exc
++        if not isinstance(experiment_record, dict):
++            raise RuntimeError("experiment snapshot must be a JSON object")
++        if git_commit:
++            metadata = experiment_record.get('meta') or {}
++            for key in ('git_commit', 'EXPECTED_COMMIT'):
++                if metadata.get(key) not in (None, git_commit):
++                    raise RuntimeError(f"{key} conflicts with checkout commit")
++        self._stage_experiment_snapshot(remote_job_dir, experiment_record)
++
++        # 2. Git: push branch and create per-job worktree
++        requires_preamble = False
++        source_guard = ""
++        if local_repo_dir and git_branch and git_commit:
++            abs_bare_path = self.ensure_bare_repo()
++            self.push_branch(local_repo_dir, git_branch)
++            self.create_worktree(abs_bare_path, worktree_dir, git_commit)
++            # Copy the script into the worktree's experiment path so it exists
++            # alongside the repo code (mirroring the local runner's layout).
++            local_script_path = Path(local_script_path)
++            rel_script = local_script_path.relative_to(
++                local_repo_dir
++            ) if local_script_path.is_relative_to(
++                local_repo_dir
++            ) else local_script_path
++            remote_script_in_wt = f"{worktree_dir}/{rel_script}"
++            self._ssh_plain(f"mkdir -p $(dirname {remote_script_in_wt})")
++            self._scp_to_remote(local_script_path, remote_script_in_wt)
++            requires_preamble = self._stage_runtime_assets(
++                Path(local_repo_dir), worktree_dir, local_script_path
++            )
++            helper_source = Path(__file__).with_name('worktree_attestation.py')
++            helper_path = remote_job_dir + '/worktree_attestation.py'
++            self._scp_to_remote(helper_source, helper_path)
++            self._attest_remote(abs_bare_path, worktree_dir, git_commit,
++                                remote_job_dir + '/source-attestation-submit.json')
++            helper_sha = hashlib.sha256(helper_source.read_bytes()).hexdigest()
++            # The allocation's generation supplies a distinct receipt name on
++            # native requeue. Failure stops before model/venv/preamble startup.
++            source_guard = (
++                f"echo {shlex.quote(helper_sha + '  ' + helper_path)} | sha256sum -c - >/dev/null || exit 125\n"
++                f"{self.python} {shlex.quote(helper_path)} {shlex.quote(abs_bare_path)} "
++                f"{shlex.quote(worktree_dir)} {shlex.quote(git_commit)} "
++                f"{shlex.quote(remote_job_dir)}/source-attestation-prestartup-${{SLURM_RESTART_COUNT:-0}}.json || exit 125")
++            # Also copy script to job dir root for the wrapper to reference
++            self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
++        else:
++            # No git context — copy script directly (simple self-contained mode)
++            requires_preamble, _ = self._script_runtime_requirements(Path(local_script_path))
++            if requires_preamble:
++                raise RuntimeError("experiment requires .the_lab/preamble.sh (or _sandboxed), but Slurm runtime staging requires git worktree context")
++            self._scp_to_remote(local_script_path, f"{remote_job_dir}/script.sh")
++            worktree_dir = remote_job_dir  # fall back to job dir as cwd
++
++        # 3. Build and upload wrapper.
++        # Merge resource-level env_vars (e.g. HF_HOME) with per-experiment
++        # env_extra; experiment values take precedence.
++        merged_env = {**self.env_vars, **(env_extra or {})}
++        if self.model_server:
++            launcher = Path(__file__).parent.parent / "artifacts" / "model_inference" / "launch_qwen38_flash_sglang.sh"
++            if not launcher.is_file():
++                raise RuntimeError(f"bundled model launcher is missing: {launcher}")
++            self._scp_to_remote(launcher, f"{remote_job_dir}/model_server.sh")
++        wrapper_content = self._build_wrapper(
++            label, remote_job_dir, worktree_dir, unit_kind=unit_kind,
++            env_vars=merged_env, requires_preamble=requires_preamble,
++            requires_experiment_json=True, source_guard=source_guard,
++        )
++        with tempfile.NamedTemporaryFile(
++            mode="w", suffix=".sh", prefix="thelab_wrapper_", delete=False,
++        ) as tmp:
++            tmp.write(wrapper_content)
++            tmp_path = tmp.name
++        try:
++            self._scp_to_remote(tmp_path, f"{remote_job_dir}/wrapper.sh")
++        finally:
++            Path(tmp_path).unlink(missing_ok=True)
++
++        self._ssh_plain(
++            f"chmod +x {remote_job_dir}/script.sh {remote_job_dir}/wrapper.sh"
++        )
++
+     @_serialized_git_lifecycle
+     def abandon_submission(self, label: str) -> None:
+         """Remove the checkout and job folder of a submission that made no job (P3).
+@@ -1018,21 +1044,35 @@ exit $_EXIT
+             f"git -C {qbare} worktree remove --force {qwt}; }}; }} && rm -rf -- {shlex.quote(job_dir)}",
+             check=False)
+ 
++    def _job_name(self, label: str) -> str:
++        """Slurm job name of ``label``: ``thelab-<instance id>-<label>``.
++
++        Labels restart at 1.1 in every server, and one user runs several servers
++        (the lab's visible and hidden ones), so the label alone would let
++        find_job adopt another server's job.
++        """
++        return f"thelab-{self.instance_id}-{label}" if self.instance_id else f"thelab-{label}"
++
+     def find_job(self, label: str) -> str | None:
+-        """Job id of the job this executor named ``thelab-<label>``, or None.
++        """Job id of the job this executor named ``_job_name(label)``, or None.
+ 
+         Asks squeue, then sacct (for a job that already ended). Used to settle a
+         submission whose sbatch timed out: None from both means no job exists.
+-        A failed query raises, because it proves nothing.
++        A failed query raises, because it proves nothing; so does an answer that
++        is not exactly one numeric job id, because adopting the wrong job is
++        worse than waiting.
+         """
+-        name = shlex.quote(f"thelab-{label}")
++        name = shlex.quote(self._job_name(label))
+         for command in (f"squeue --noheader --me --name={name} -o %i",
+                         f"sacct --noheader --parsable2 -X --starttime=now-2days --name={name} --format=JobIDRaw"):
+             result = self._ssh(command, check=False, timeout=30)
+             if result.returncode != 0:
+                 raise RuntimeError(f"{command.split()[0]} failed (rc={result.returncode}): {result.stderr.strip()}")
+-            if result.stdout.split():
+-                return result.stdout.split()[-1]
++            ids = set(result.stdout.split())
++            if len(ids) > 1 or not all(re.fullmatch(r"[0-9]+", job) for job in ids):
++                raise RuntimeError(f"{command.split()[0]} lists {sorted(ids)} for {name}: not one job")
++            if ids:
++                return ids.pop()
+         return None
+ 
+     def cancel(self, job_id: str) -> None:
+@@ -1051,8 +1091,8 @@ exit $_EXIT
+ 
+         ``squeue`` lists every live job of the user. ``sacct`` lists every job that
+         asked either tool within the last ten minutes, so the monitors' squeue polls
+-        put their jobs in the one sacct query; a job missing from the last sacct
+-        result triggers a new query. A failed query raises and is not kept, so the
++        put their jobs in the one sacct query; a job that was not in the last
++        query's job list triggers a new query. A failed query raises and is not kept, so the
+         next caller retries; the runner treats an exception as "state unknown",
+         never as "job gone".
+         """
