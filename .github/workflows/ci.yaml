@@ -68,3 +68,8 @@ jobs:
         run: scripts/install_the_lab_api.sh --no-dashboard
       - name: Run the adapter tests
         run: $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest tests/the_lab_api
+      - name: Run the proxy tests against the patched server
+        # The proxy's own environment; its tests start the server with the Python made above.
+        run: |
+          uv sync --locked
+          uv run pytest tests/proxy/test_proxy_real_server.py

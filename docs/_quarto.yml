@@ -38,6 +38,8 @@ website:
             href: design/the_lab_api.qmd
           - text: "Test problem"
             href: design/test_problem.qmd
+          - text: "The proxy"
+            href: design/proxy.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"

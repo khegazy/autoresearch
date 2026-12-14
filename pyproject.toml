@@ -15,6 +15,10 @@ dependencies = [
   "scipy>=1.13",
   "pydantic>=2.7,<3",
   "pyyaml>=6.0",
+  "starlette>=0.46,<1",  # the proxy's request and WebSocket classes (versions as the_lab.api pins)
+  "httpx>=0.28",
+  "uvicorn>=0.42",
+  "websockets>=14,<17",
 ]
 
 [project.optional-dependencies]

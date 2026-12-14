@@ -1,0 +1,439 @@
+"""Construction, serving, the lab-tools hook and the refusal events of the proxy."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import socket
+import stat
+
+import httpx
+import pytest
+from autoresearch.proxy import Agent, Proxy, Refusal, serve_proxy
+
+from .conftest import (
+    ADMIN,
+    Harness,
+    make_agents,
+    socket_folder,
+)
+from .test_proxy_requests import refused
+
+TOKEN = "ab" * 32
+
+
+# --------------------------------------------------------------------------- agents
+class TestAgentAndProxyConstruction:
+    @pytest.mark.parametrize(
+        ("lab_id", "role", "token", "api_id"),
+        [
+            ("a", "professor", TOKEN, "x"),  # no such role
+            (
+                "a",
+                "standin",
+                TOKEN,
+                "x",
+            ),  # the stand-in has no proxy route (spec Section 7)
+            ("a", "student", "short", "x"),
+            ("a", "student", "G" * 64, "x"),
+            ("a", "student", TOKEN.upper(), "x"),
+            ("a/b", "student", TOKEN, "x"),
+            ("a b", "student", TOKEN, "x"),
+            ("", "student", TOKEN, "x"),
+            ("a", "student", TOKEN, "../x"),
+            ("a", "student", TOKEN, "x" * 65),
+        ],
+    )
+    def test_an_agent_must_be_well_formed(self, lab_id, role, token, api_id):
+        with pytest.raises(ValueError):
+            Agent(lab_id, role, token, api_id)
+
+    def test_the_token_is_not_in_the_repr(self):
+        assert TOKEN not in repr(Agent("a", "student", TOKEN, "x"))
+
+    def _proxy(self, tmp_path, agents, **options):
+        return Proxy(
+            agents,
+            upstream_socket=tmp_path / "up.sock",
+            admin_login=ADMIN,
+            request_log=tmp_path / "log.jsonl",
+            message_max_chars=options.pop("message_max_chars", 100),
+            **options,
+        )
+
+    def test_ids_belong_to_one_agent_only(self, tmp_path):
+        a = Agent("a", "student", TOKEN, "x")
+        for other in (
+            Agent("a", "student", TOKEN, "y"),  # same lab id
+            Agent("b", "student", TOKEN, "x"),  # same the_lab.api id
+            Agent(
+                "x", "student", TOKEN, "z"
+            ),  # a lab id that is the other's the_lab.api id
+        ):
+            with pytest.raises(ValueError, match="belongs to two agents"):
+                self._proxy(tmp_path, [a, other])
+
+    def test_needs_an_agent_and_a_positive_limit(self, tmp_path):
+        with pytest.raises(ValueError, match="at least one agent"):
+            self._proxy(tmp_path, [])
+        with pytest.raises(ValueError, match="positive"):
+            self._proxy(
+                tmp_path, [Agent("a", "student", TOKEN, "x")], message_max_chars=0
+            )
+
+    def test_the_admin_login_is_not_in_the_repr_or_the_log(self, tmp_path):
+        proxy = self._proxy(tmp_path, [Agent("a", "student", TOKEN, "x")])
+        assert ADMIN[1] not in repr(proxy)
+        proxy._log.close()
+        assert ADMIN[1] not in (tmp_path / "log.jsonl").read_text()
+
+    def test_an_app_is_only_made_for_an_agent_of_the_proxy(self, tmp_path):
+        proxy = self._proxy(tmp_path, [Agent("a", "student", TOKEN, "x")])
+        with pytest.raises(ValueError, match="not an agent"):
+            proxy.app(
+                Agent("a", "student", TOKEN, "x")
+            )  # equal, but not the one registered
+
+
+# --------------------------------------------------------------------------- serving
+class TestServing:
+    def test_sockets_and_folders_are_private_and_removed_at_the_end(self, stack):
+        agents_folder = stack.folder / "agents"
+        assert stat.S_IMODE(agents_folder.stat().st_mode) == 0o700
+        for agent in stack.agents.values():
+            sock = stack.path(agent)
+            assert stat.S_ISSOCK(sock.stat().st_mode)
+            assert stat.S_IMODE(sock.stat().st_mode) == 0o600
+            assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o700
+        folder = socket_folder()
+        try:
+            harness = Harness(stack.fake.path, folder, make_agents())
+            socks = [harness.path(a) for a in harness.agents.values()]
+            assert all(s.exists() for s in socks)
+            harness.close()
+            assert not any(s.exists() for s in socks)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_each_socket_serves_only_its_own_agent(self, stack, fake):
+        for lab_id, agent in stack.agents.items():
+            with stack.client(agent) as client:
+                client.get("/api/v1/experiments")
+            assert fake.forwarded()[-1]["headers"]["x-agent-id"] == agent.api_id
+            assert stack.log()[-1]["agent"] == lab_id
+
+    def _serve_once(self, stack, folder, agents=None):
+        proxy = Proxy(
+            (agents or make_agents()).values(),
+            upstream_socket=stack.fake.path,
+            admin_login=ADMIN,
+            request_log=folder / "log.jsonl",
+            message_max_chars=10,
+        )
+
+        async def run():
+            task = asyncio.create_task(serve_proxy(proxy, folder))
+            try:
+                await asyncio.wait_for(task, timeout=3)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await proxy.close()
+
+        return asyncio.run(run())
+
+    def test_an_agent_folder_with_the_wrong_mode_or_a_link_stops_the_start(
+        self, stack, tmp_path
+    ):
+        folder = socket_folder()
+        try:
+            (folder / "agents").mkdir(mode=0o700)
+            (folder / "agents" / "postdoc").mkdir(mode=0o755)
+            (folder / "agents" / "postdoc").chmod(0o755)
+            with pytest.raises(PermissionError, match="0700"):
+                self._serve_once(stack, folder)
+            (folder / "agents" / "postdoc").rmdir()
+            (folder / "elsewhere").mkdir(mode=0o700)
+            (folder / "agents" / "postdoc").symlink_to(folder / "elsewhere")
+            with pytest.raises(PermissionError):
+                self._serve_once(stack, folder)
+            assert not list(
+                (folder / "elsewhere").iterdir()
+            )  # nothing was bound through the link
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_a_socket_path_that_is_too_long_stops_the_start(self, stack):
+        folder = socket_folder()
+        long = folder / ("d" * 60)
+        long.mkdir(mode=0o700)
+        try:
+            with pytest.raises(ValueError, match="longer than 107"):
+                self._serve_once(stack, long, make_agents())
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_a_stale_socket_is_replaced_but_a_file_is_not_touched(self, stack):
+        folder = socket_folder()
+        try:
+            stale = folder / "agents" / "postdoc" / "proxy.sock"
+            stale.parent.mkdir(parents=True, mode=0o700)
+            (folder / "agents").chmod(0o700)
+            with socket.socket(socket.AF_UNIX) as s:
+                s.bind(str(stale))  # left behind by a killed proxy
+            harness = Harness(stack.fake.path, folder, make_agents())
+            with harness.client("postdoc") as client:
+                assert client.get("/api/v1/ideas").status_code == 200
+            harness.close()
+            stale.write_text("not a socket")
+            with pytest.raises(OSError):
+                self._serve_once(stack, folder)
+            assert stale.read_text() == "not a socket"
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_a_server_that_is_not_up_stops_the_start_not_the_first_request(
+        self, tmp_path
+    ):
+        folder = socket_folder()
+        try:
+            proxy = Proxy(
+                make_agents().values(),
+                upstream_socket=folder / "nothing.sock",
+                admin_login=ADMIN,
+                request_log=folder / "log.jsonl",
+                message_max_chars=10,
+            )
+
+            async def run():
+                try:
+                    await serve_proxy(proxy, folder)
+                finally:
+                    await proxy.close()
+
+            with pytest.raises(httpx.ConnectError):
+                asyncio.run(run())
+            assert not (folder / "agents").exists()
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_uvicorn_leaves_the_process_signal_handlers_alone(self, stack):
+        import signal
+
+        before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        folder = socket_folder()
+        try:
+            harness = Harness(stack.fake.path, folder, make_agents())
+            harness.close()
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        assert {s: signal.getsignal(s) for s in before} == before
+
+    def test_a_restart_continues_the_log_sequence(self, stack):
+        folder = socket_folder()
+        try:
+            first = Harness(stack.fake.path, folder, make_agents())
+            with first.client("postdoc") as client:
+                client.get("/api/v1/ideas")
+            first.close()
+            seq = first.log()[-1]["seq"]
+            second = Harness(stack.fake.path, folder, make_agents())
+            with second.client("postdoc") as client:
+                client.get("/api/v1/ideas")
+            second.close()
+            assert [r["seq"] for r in second.log()][-1] == seq + 1
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- /lab/v1
+class TestLabToolsHook:
+    @pytest.fixture
+    def lab(self, stack):
+        folder = socket_folder()
+        seen = []
+
+        async def tools(agent, method, path, body):
+            seen.append((agent.lab_id, method, path, body))
+            return 200, {"ok": True, "tools": []}
+
+        harness = Harness(stack.fake.path, folder, make_agents(), lab_tools=tools)
+        harness.seen = seen
+        yield harness
+        harness.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def test_tool_calls_reach_the_handler_with_the_agent_and_the_parsed_body(
+        self, lab, stack, fake
+    ):
+        with lab.client("student1-g1") as client:
+            response = client.post(
+                "/lab/v1/tools/submit_trial", json={"template": "t", "seeds": [1]}
+            )
+            tools = client.get("/lab/v1/tools")
+        assert response.json() == {"ok": True, "tools": []} and tools.status_code == 200
+        assert lab.seen == [
+            (
+                "student1-g1",
+                "POST",
+                "/lab/v1/tools/submit_trial",
+                {"template": "t", "seeds": [1]},
+            ),
+            ("student1-g1", "GET", "/lab/v1/tools", None),
+        ]
+        assert fake.forwarded() == []  # served by the proxy, never forwarded
+        assert [r["path"] for r in lab.log()] == [
+            "/lab/v1/tools/submit_trial",
+            "/lab/v1/tools",
+        ]
+
+    def test_the_lab_paths_need_the_credential_and_a_clean_path_and_body(
+        self, lab, fake
+    ):
+        with lab.client("student1-g1", token="0" * 64) as client:
+            assert refused(client.post("/lab/v1/tools/x", json={}), "auth")
+        with lab.client("student1-g1") as client:
+            assert refused(
+                client.post(
+                    "/lab/v1/tools/x",
+                    content=b"[1]",
+                    headers={"Content-Type": "application/json"},
+                ),
+                "bad_json",
+            )
+        for target in ("/lab/v1/../api/v1/queue", "/lab/v1//tools", "/lab/v1/%2e%2e/x"):
+            reply = lab.raw(
+                "student1-g1",
+                f"GET {target} HTTP/1.1\r\nHost: x\r\nAuthorization: {lab.client('student1-g1').headers['Authorization']}\r\n\r\n".encode(),
+            )
+            assert b" 403 " in reply.split(b"\r\n")[0] or reply == b""
+        assert lab.seen == []
+
+    def test_without_a_handler_the_lab_paths_answer_404(self, stack, fake):
+        with stack.client("student1-g1") as client:
+            response = client.get("/lab/v1/tools")
+        assert response.status_code == 404 and response.json()["detail"].startswith(
+            "lab_tools"
+        )
+        assert fake.forwarded() == []
+
+
+# --------------------------------------------------------------------------- refusal events
+class TestRefusalEvents:
+    def _proxy(self, tmp_path, events, interval):
+        return Proxy(
+            make_agents().values(),
+            upstream_socket=tmp_path / "up.sock",
+            admin_login=ADMIN,
+            request_log=tmp_path / "log.jsonl",
+            message_max_chars=10,
+            on_refusal=lambda *event: events.append(event),
+            ping_interval_s=interval,
+        )
+
+    def test_first_at_once_then_one_per_window_with_a_count(self, tmp_path):
+        events: list = []
+        proxy = self._proxy(tmp_path, events, 0.3)
+
+        async def run():
+            proxy._ping("student1-g1", Refusal("route", "first"))
+            assert events == [("student1-g1", "route", "first", 1)]  # at once
+            proxy._ping("student1-g1", Refusal("route", "second"))
+            proxy._ping("student1-g1", Refusal("auth", "third"))
+            assert len(events) == 1  # held back
+            proxy._ping("student2-g1", Refusal("route", "other agent"))
+            assert events[-1] == (
+                "student2-g1",
+                "route",
+                "other agent",
+                1,
+            )  # own window
+            await asyncio.sleep(0.5)
+            assert events[-1] == (
+                "student1-g1",
+                "auth",
+                "third",
+                2,
+            )  # one event, with the count
+            await asyncio.sleep(0.4)
+            proxy._ping("student1-g1", Refusal("route", "quiet then new"))
+            assert events[-1] == ("student1-g1", "route", "quiet then new", 1)
+            await proxy.close()
+
+        asyncio.run(run())
+        assert len(events) == 4
+
+    def test_counts_still_waiting_are_reported_when_the_proxy_closes(self, tmp_path):
+        events: list = []
+        proxy = self._proxy(tmp_path, events, 600)
+
+        async def run():
+            for _ in range(5):
+                proxy._ping("postdoc", Refusal("route", "x"))
+            await proxy.close()
+
+        asyncio.run(run())
+        assert [e[3] for e in events] == [1, 4]
+
+    def test_a_failing_handler_does_not_break_the_request(self, tmp_path):
+        proxy = Proxy(
+            make_agents().values(),
+            upstream_socket=tmp_path / "up.sock",
+            admin_login=ADMIN,
+            request_log=tmp_path / "log.jsonl",
+            message_max_chars=10,
+            on_refusal=lambda *e: 1 / 0,
+        )
+
+        async def run():
+            proxy._ping("postdoc", Refusal("route", "x"))
+            await proxy.close()
+
+        asyncio.run(run())
+
+    @pytest.mark.parametrize(
+        ("request_kind", "rule"),
+        [
+            ("route", "route"),
+            ("auth", "auth"),
+            ("path", "bad_path"),
+            ("json", "bad_json"),
+            ("message", "no_humans"),
+            ("framing", "framing"),
+        ],
+    )
+    def test_every_kind_of_refusal_raises_the_event(
+        self, stack, fake, request_kind, rule
+    ):
+        from autoresearch.proxy import _Counters
+
+        stack.proxy._counters = {lab_id: _Counters() for lab_id in stack.agents}
+        with stack.client(
+            "student1-g1", token="0" * 64 if request_kind == "auth" else None
+        ) as client:
+            if request_kind in ("route", "auth"):
+                client.post("/api/v1/queue/pause")
+            elif request_kind == "json":
+                client.post(
+                    "/api/v1/messages",
+                    content=b"x",
+                    headers={"Content-Type": "application/json"},
+                )
+            elif request_kind == "message":
+                client.post("/api/v1/messages", json={"to": "user"})
+        if request_kind == "path":
+            stack.raw(
+                "student1-g1",
+                f"GET /api/v1/%2e%2e/queue HTTP/1.1\r\nHost: x\r\nAuthorization: {stack.client('student1-g1').headers['Authorization']}\r\n\r\n".encode(),
+            )
+        if request_kind == "framing":
+            stack.raw(
+                "student1-g1",
+                f"GET /api/v1/ideas HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nAuthorization: {stack.client('student1-g1').headers['Authorization']}\r\n\r\n0\r\n\r\n".encode(),
+            )
+        assert [e[1] for e in stack.refusals] == [rule]
+        assert (
+            json.loads(stack.log_path.read_text().splitlines()[-1])["refused_rule"]
+            == rule
+        )

@@ -1,0 +1,128 @@
+"""Durable appends to a JSONL log (interface spec Section 9, "Write rules").
+
+Only the JSONL rule lives here, because the proxy's request log is the first user of it. The
+other write rules of Section 9 (atomic JSON and markdown records, notebook commits) belong
+to the lab's one write function, which does not exist yet; it should sit next to
+:class:`JsonlLog`, not in a second module.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Longest line the tail repair looks for; a request-log line is under 2 KiB.
+_TAIL_BYTES = 64 * 1024
+
+
+class JsonlLog:
+    """An append-only JSONL file written with ``O_APPEND``, one fsynced line per record.
+
+    Section 9: "Opened with ``O_APPEND``; one complete line (with ``seq``) per ``write``,
+    then ``fsync``. On start, a last line without a newline is cut off and logged."
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The log file. Its folder is made with mode 0700 and the file with mode 0600 if absent.
+
+    Attributes
+    ----------
+    seq : int
+        Sequence number of the last record written (0 for an empty log), continued across
+        restarts from the last complete line of the file.
+    """
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path = path
+        self.seq = 0
+        self._broken: OSError | None = (
+            None  # the first failed append; set, it refuses every later one
+        )
+        self._lock = threading.Lock()
+        self._fd = os.open(
+            path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600
+        )
+        try:
+            self._repair_tail()
+        except BaseException:
+            os.close(self._fd)
+            raise
+
+    def _repair_tail(self) -> None:
+        """Cut off a last line that has no newline (a write the crash interrupted); read ``seq``."""
+        size = os.fstat(self._fd).st_size
+        start = max(0, size - _TAIL_BYTES)
+        tail = os.pread(self._fd, size - start, start)
+        if tail and not tail.endswith(b"\n"):
+            keep = tail.rfind(b"\n") + 1
+            if keep == 0 and start > 0:
+                raise ValueError(
+                    f"{self.path}: no line end in the last {_TAIL_BYTES} bytes"
+                )
+            logger.error(
+                "%s: cut off %d bytes of an incomplete last line",
+                self.path,
+                len(tail) - keep,
+            )
+            os.ftruncate(self._fd, start + keep)
+            os.fsync(self._fd)
+            tail = tail[:keep]
+        lines = tail.splitlines()
+        if lines:
+            try:
+                self.seq = int(json.loads(lines[-1])["seq"])
+            except (ValueError, KeyError, TypeError) as error:
+                raise ValueError(f"{self.path}: last line has no valid seq") from error
+
+    def append(self, record: dict[str, Any]) -> int:
+        """Write ``{"seq": n, **record}`` as one line, fsync it, and return ``n``.
+
+        Parameters
+        ----------
+        record : dict
+            JSON-serializable fields; a ``seq`` key is refused.
+
+        Returns
+        -------
+        int
+            The record's sequence number.
+
+        Raises
+        ------
+        ValueError
+            If ``record`` has a ``seq`` key.
+        OSError
+            If the write or the fsync fails or is partial, and for every append after that:
+            a partial line or a line whose fsync failed may be on disk, so a later line would
+            follow a torn one or repeat its ``seq``. A restart repairs the tail.
+        """
+        if "seq" in record:
+            raise ValueError("the log assigns seq itself")
+        with self._lock:
+            if self._broken is not None:
+                raise OSError(f"{self.path}: an earlier append failed: {self._broken}")
+            line = json.dumps(
+                {"seq": self.seq + 1, **record}, separators=(",", ":")
+            ).encode()
+            line += b"\n"
+            try:
+                if os.write(self._fd, line) != len(line):
+                    raise OSError(f"{self.path}: partial write")
+                os.fsync(self._fd)
+            except OSError as error:
+                self._broken = error
+                raise
+            self.seq += 1
+            return self.seq
+
+    def close(self) -> None:
+        """Close the file."""
+        os.close(self._fd)

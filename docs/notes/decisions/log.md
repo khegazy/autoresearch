@@ -237,3 +237,31 @@ no overflow), enforced deterministic algorithms (bit-identical CUDA repeats chec
 seed 0) and added `out/train_log.jsonl`. Open items, including the baseline whose error is
 dominated by unenforced boundary values, are in `issues/test_problem_followups.md`.
 *Reverse if:* the stand-in professor changes the baseline (issue item 8).
+
+**D-025. The proxy (WP7).** `autoresearch/proxy.py`: a raw ASGI app per agent, served on a
+socket the lab binds itself with mode 0600 in a 0700 folder (uvicorn's `--uds` would make
+it 0666); identity is the socket and its token (HTTP Basic, compared in constant time),
+never a header. It forwards to the visible the_lab.api server with the admin login, sets
+`X-Agent-Id` itself and strips every client identity field. The allowlist is two tables
+(`ROUTE_SETS`, `ROLE_SETS`); everything else is refused, including routes a later
+the_lab.api adds, and tests are generated from a snapshot of the pinned server's 168
+routes. Stricter than the specification, for safety: any `Transfer-Encoding` refused; JSON
+re-serialised, depth-limited and free of duplicate keys and NaN; a path character
+whitelist; recipients limited to the lab's agents and lab ids rewritten to the_lab.api ids;
+on writes only the query parameters the server reads (`_WRITE_QUERY`, else `bad_query`) and
+`announce` only as a JSON boolean, which the server would read laxly (both after the push
+security review);
+students barred from every operation on threads the postdoc is in, including mentions
+hidden in code spans (the server strips code before reading mentions; found by the
+adversarial review and confirmed on the real server); the messages WebSocket one-way
+(the pinned server ignores client frames, `private_app.py:1462-1468`); at most 8 requests
+in flight and 32 connections per agent; a 502 refusal when a rule cannot be checked. The
+skeptic has read-only message access. `/humans`, `/notifications`, `/instructions` and
+`/leaderboard*` are denied (not in the specification), so agents lose the_lab.api's
+leaderboard tools: the lab's own leaderboard tool (spec Section 5) must exist before agents
+run. Accepted for Phase 1: `GET /agents` shows every agent's worktree path (needed to learn
+peers' ids; R-VIEW is not broken); the log line is written after the server acts, so a
+failed log write can leave one action without a line; `@<lab id>` mentions notify no one,
+so the role pack (WP10) tells agents to mention the_lab.api ids. Review:
+`research/2026-12-13_review_wp7.md`. *Reverse if:* the_lab.api gains per-agent
+credentials, or a later version reads client WebSocket frames or new mention fields.

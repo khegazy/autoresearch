@@ -1,0 +1,108 @@
+"""JsonlLog follows the JSONL rule of interface spec Section 9."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import threading
+
+import pytest
+from autoresearch.durable import JsonlLog
+
+
+def test_records_are_one_fsynced_line_each_with_a_rising_seq(tmp_path, monkeypatch):
+    synced = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd) or real_fsync(fd))
+    log = JsonlLog(tmp_path / "state" / "proxy" / "requests.jsonl")
+    assert [log.append({"a": i}) for i in range(3)] == [1, 2, 3]
+    log.close()
+    lines = (tmp_path / "state" / "proxy" / "requests.jsonl").read_text().splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"seq": i + 1, "a": i} for i in range(3)
+    ]
+    assert len(synced) == 3
+
+
+def test_file_and_folder_are_private(tmp_path):
+    log = JsonlLog(tmp_path / "a" / "log.jsonl")
+    log.close()
+    assert stat.S_IMODE((tmp_path / "a").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "a" / "log.jsonl").stat().st_mode) == 0o600
+
+
+def test_the_file_is_opened_for_append(tmp_path):
+    log = JsonlLog(tmp_path / "log.jsonl")
+    import fcntl
+
+    assert fcntl.fcntl(log._fd, fcntl.F_GETFL) & os.O_APPEND
+    log.close()
+
+
+def test_seq_continues_after_a_restart(tmp_path):
+    path = tmp_path / "log.jsonl"
+    first = JsonlLog(path)
+    first.append({"x": 1})
+    first.append({"x": 2})
+    first.close()
+    second = JsonlLog(path)
+    assert second.seq == 2 and second.append({"x": 3}) == 3
+    second.close()
+
+
+def test_an_incomplete_last_line_is_cut_off_and_logged(tmp_path, caplog):
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b'{"seq":1,"a":1}\n{"seq":2,"a":2}\n{"seq":3,"a":')
+    with caplog.at_level("ERROR"):
+        log = JsonlLog(path)
+    assert "cut off 13 bytes" in caplog.text
+    assert path.read_bytes() == b'{"seq":1,"a":1}\n{"seq":2,"a":2}\n'
+    assert log.append({"a": 3}) == 3
+    log.close()
+    assert [json.loads(x)["seq"] for x in path.read_text().splitlines()] == [1, 2, 3]
+
+
+def test_a_file_that_is_all_one_incomplete_line_is_emptied(tmp_path):
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b'{"seq":1')
+    log = JsonlLog(path)
+    assert log.seq == 0 and path.read_bytes() == b""
+    log.close()
+
+
+def test_a_corrupt_last_line_stops_the_start(tmp_path):
+    path = tmp_path / "log.jsonl"
+    path.write_bytes(b'{"seq":1}\nnot json\n')
+    with pytest.raises(ValueError, match="no valid seq"):
+        JsonlLog(path)
+    path.write_bytes(b'{"seq":1}\n{"other":1}\n')
+    with pytest.raises(ValueError, match="no valid seq"):
+        JsonlLog(path)
+
+
+def test_a_seq_key_is_refused(tmp_path):
+    log = JsonlLog(tmp_path / "log.jsonl")
+    with pytest.raises(ValueError, match="seq"):
+        log.append({"seq": 9})
+    log.close()
+
+
+def test_lines_from_many_threads_do_not_interleave(tmp_path):
+    path = tmp_path / "log.jsonl"
+    log = JsonlLog(path)
+    threads = [
+        threading.Thread(
+            target=lambda n=n: [
+                log.append({"n": n, "pad": "x" * 500}) for _ in range(20)
+            ]
+        )
+        for n in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    log.close()
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    assert sorted(r["seq"] for r in records) == list(range(1, 161))
