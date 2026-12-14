@@ -27,7 +27,8 @@
 - **Your answer:**
 - **Answered 2026-12-14:** "Name everything autoresearch, other people will be using this."
   The package stays `autoresearch`; the default display name `lab.name` becomes
-  `autoresearch` instead of `HegazyLab` (spec revision 6). Log D-035.
+  `autoresearch` instead of `HegazyLab`, and the local folder `hegazy_lab/` became
+  `autoresearch/` (asked and confirmed 14 Dec). Logs D-035 and D-036.
 
 ## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
 

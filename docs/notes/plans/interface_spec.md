@@ -125,7 +125,7 @@ where cited.
 
 | Path | Filesystem | Holds | Written by | Read by |
 | --- | --- | --- | --- | --- |
-| `<pa>/hegazy_lab/` | home | Public repository: code, role pack, record templates, managed-settings template, lab hook scripts, the trial launcher, the trusted preamble | Developers | `serve` at start; some files are mounted read-only into containers (Section 1.3) |
+| `<pa>/autoresearch/` | home | Public repository: code, role pack, record templates, managed-settings template, lab hook scripts, the trial launcher, the trusted preamble | Developers | `serve` at start; some files are mounted read-only into containers (Section 1.3) |
 | `<pa>/private/<lab>/` | home | Private git repository (D-013): `lab.yaml`, `acceptance/` (the acceptance rule's text, never run by the lab; the ranking is a `lab.yaml` setting, Section 2.3), `evaluator/` (full-evaluation scoring code), `hidden/` (selection and locked cases with references, hidden parameter ranges, or hash manifests of large files, Plan L1033), `methods/` (private known-answer and planted methods, D-019). For the test lab this is `private/test-lab/` | Owner (stand-in for the test lab) | `serve` only. No container mounts any path in it; `serve` copies the minimum a run needs into that run's folder (Section 1.3) |
 | `<pa>/private/<lab>/secrets/` | home | `console_password.scrypt`, `console_key`, `thelab_admin` (the admin login of both the_lab.api servers: one line `user:password`), `slack_webhook`, `github_token` (Phase 2); in test labs also `standin_console_password.scrypt` (Section 7). Git-ignored, mode `0700` (C-41) | Owner | `serve` only |
 | `<pa>/private/secrets/claude_token` | home | The Claude token made with `claude setup-token`, mode 600, shared by the owner's lab instances (provisional, Q-SEC-1) | Owner | `serve` only |
@@ -209,9 +209,9 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | | `agents/<id>/home` → `/home/agent` | rw | |
 | | `<sockets>/agents/<id>/` → `/run/lab/sock/` | ro | Measured on Perlmutter on 2026-12-13 (site test, updated): `connect()` works through a read-only mount and writes fail with `EROFS`, so an agent cannot fill the node's memory-backed `/tmp` |
 | | `<sa>/labs/<lab>/claude-code/` → `/etc/claude-code/` (the whole folder: `managed-settings.json` and the empty `managed-settings.d/`) | ro | Plan L602; SP-cli found both names under `/etc/claude-code` in Claude Code 2.1.336 |
-| | `paths.hooks_dir` (default `<pa>/hegazy_lab/hooks`) → `/opt/lab/hooks/` | ro | Lab hooks and the status-line script |
-| | `<paths.role_dir>/<role>.md` (default folder `<pa>/hegazy_lab/roles`) → `/opt/lab/role.md` | ro | `--append-system-prompt-file` (SP-cli) |
-| | ~~`<pa>/hegazy_lab/<mcp file>` → `/opt/lab/mcp.json`~~ | | Not mounted (WP3b-1): the MCP configuration is inline in the Claude command (Section 1.4) |
+| | `paths.hooks_dir` (default `<pa>/autoresearch/hooks`) → `/opt/lab/hooks/` | ro | Lab hooks and the status-line script |
+| | `<paths.role_dir>/<role>.md` (default folder `<pa>/autoresearch/roles`) → `/opt/lab/role.md` | ro | `--append-system-prompt-file` (SP-cli) |
+| | ~~`<pa>/autoresearch/<mcp file>` → `/opt/lab/mcp.json`~~ | | Not mounted (WP3b-1): the MCP configuration is inline in the Claude command (Section 1.4) |
 | | NERSC guard hook script → its original absolute path | ro | Perlmutter only (C-21) |
 | | `<pa>/notebooks/<lab>` → `/lab/notebook` | ro | **Proposed** |
 | | `<pa>/library` → `/lab/library` | ro | **Proposed** |
@@ -223,7 +223,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | Stand-in professor (test labs) | `<pa>/notebooks/<lab>` → `/lab/notebook`; `<sockets>/standin/` → `/run/lab/standin/` (console socket, postdoc relay socket); `<sa>/labs/<lab>/standin/inbox` → `/lab/inbox`; `<sa>/labs/<lab>/standin/home` → `/home/agent` (rw) | ro, except the home | provisional (Q-PLAN-3). `connect()` works through the read-only socket mount (as for agents, M7). Env file holds `CLAUDE_CODE_OAUTH_TOKEN` and `STANDIN_CONSOLE_PASSWORD` (Section 7). No proxy socket, no clone and no MCP configuration: the stand-in reaches the lab only as the professor would (Plan L1290). Its launch is built by WP13, as its own function or a role flag in `autoresearch/agent.py`, which also extends `SECRET_NAMES` (`agent.py:71`) with its password (review R3-13) |
 | Trial (any kind) | `jobs/.../<label>/worktree` → `/work` | ro | `HOME=/tmp`, `CUDA_VISIBLE_DEVICES`; `--network=none`; GPU flag from the site file; working folder `/work/<workdir>` (`inputs.json`); command `<entry[0]> /opt/lab/run_trial.py` (Section 4.1). After the site's flags, `TRIAL_LIMITS` (`autoresearch/trial.py`): podman's seccomp profile, `--cap-drop=all`, `no-new-privileges`, a read-only image with an 8 GiB `/tmp`, 4096 processes (both sizes provisional). Site trial flags must hold `--network=none` and pass `trial.WEAKENING_FLAG`, shared with the agent launcher. podman-hpc's hook stays on, because `--gpu` needs it (measured), so the trial image is built by the lab from `containers/trial/Containerfile` and sets no `MOUNT_*`, `ENABLE_*`, `PODMANHPC_MODULES_DIR` or `LOG_PLUGIN` (D-027). Container name `<trial id>-<pid>` |
 | | `trials/<id>/inputs.json` → `/run/lab/inputs.json` | ro | Written by `serve` (gate 2); no agent string reaches a shell script |
-| | `<pa>/hegazy_lab/<launcher>` → `/opt/lab/run_trial.py` | ro | |
+| | `<pa>/autoresearch/<launcher>` → `/opt/lab/run_trial.py` | ro | |
 | | `trials/<id>/out` → `/out` | rw | The only writable path |
 | | public data → `/data` | ro | When the template names data |
 | | `trials/<H-id>/cases/` → `/cases` | ro | Kinds `full_eval` and `locked_test` only: copies of the hidden case **inputs** the run needs, never references |
@@ -232,7 +232,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | | `trials/<id>/score/eval/` → `/eval` | ro | Copy of the working evaluator at its pinned commit (`git archive` from the lab clone), or of `private/<lab>/evaluator` for hidden kinds |
 | | `trials/<id>/score/refs/` → `/refs` | ro | Hidden kinds only: copies of the references of the cases that run used |
 | | `trials/<id>/score/result/` → `/result` | rw | The scorer writes one file; `serve` validates it and writes the score record (Section 3.4) |
-| | `<pa>/hegazy_lab/autoresearch/scorer.py` → `/opt/lab/scorer.py` | ro | The scoring program (standard library and NumPy only), as built (`docs/design/scorer.qmd` Section 3) |
+| | `<pa>/autoresearch/autoresearch/scorer.py` → `/opt/lab/scorer.py` | ro | The scoring program (standard library and NumPy only), as built (`docs/design/scorer.qmd` Section 3) |
 | Fetch (gate 3) | `agents/<id>/clone` → `/src` | ro | Agent image (no git-lfs installed), `--network=none`, `env -i` plus `HOME=/tmp`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`. Runs only `git bundle create` (Section 5.3, gate 3) |
 | | `fetch/<agent id>/` (empty) → `/out` | rw | The only writable path; receives one bundle file |
 
@@ -385,7 +385,7 @@ default shown. A blank "From phase" means Phase 1.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `schema_version` | int | 1 | |
-| `lab.name` | str | `HegazyLab` | Display name (D-002, provisional Q-NAME-1) |
+| `lab.name` | str | `autoresearch` | Display name (D-002; Q-NAME-1 answered, D-035) |
 | `lab.instance` | str `[a-z0-9]+(-[a-z0-9]+)*`: lowercase letters and digits in words joined by single hyphens, so no leading, trailing or double `-` (review R5, question 3; ruling of the lead agent) | — | Instance id used in paths, container names and the_lab.api `instance.id` (Section 1.5). `--` is forbidden so that `<lab>--<agent id>` names cannot collide between labs (Section 1.1; ruling of the lead agent, 13 Dec 2026; built by package 9c) |
 | `lab.site` | str | — | Must match a site file |
 | `lab.professor` | `professor` or `stand_in` | `professor` | `stand_in` enables the test-only routes (provisional Q-PLAN-3) |
@@ -395,8 +395,8 @@ default shown. A blank "From phase" means Phase 1.
 | `paths.notebook` | absolute path | — | |
 | `paths.library` | absolute path | — | |
 | `paths.the_lab_python` | absolute path | — (required) | The Python of the pinned the_lab.api, which runs both servers (Section 1.1). Proposed by package 9a (`docs/design/sessions.qmd` Section 9; D-029) |
-| `paths.hooks_dir` | absolute path | `<pa>/hegazy_lab/hooks` | Folder mounted at `/opt/lab/hooks` (Section 1.3); same source |
-| `paths.role_dir` | absolute path | `<pa>/hegazy_lab/roles` | Role pack: one `<role>.md` per role, mounted at `/opt/lab/role.md` (Section 1.3); same source |
+| `paths.hooks_dir` | absolute path | `<pa>/autoresearch/hooks` | Folder mounted at `/opt/lab/hooks` (Section 1.3); same source |
+| `paths.role_dir` | absolute path | `<pa>/autoresearch/roles` | Role pack: one `<role>.md` per role, mounted at `/opt/lab/role.md` (Section 1.3); same source |
 
 The sockets folder is not a setting; it is chosen at start (Section 1.2).
 
@@ -575,15 +575,15 @@ sections from `wandb` on, may be left out while `lab.phase` is 1 (Section 2.1):
 
 ```yaml
 schema_version: 1
-lab: {name: HegazyLab, instance: test-lab, site: perlmutter, professor: stand_in, phase: 1}
+lab: {name: autoresearch, instance: test-lab, site: perlmutter, professor: stand_in, phase: 1}
 paths:
   site_file: <pa>/private/sites/perlmutter.yaml
   scratch: <sa>/labs/test-lab
   notebook: <pa>/notebooks/test-lab
   library: <pa>/library
   the_lab_python: <sa>/venvs/the_lab/bin/python
-  hooks_dir: <pa>/hegazy_lab/hooks          # the default
-  role_dir: <pa>/hegazy_lab/roles           # the default
+  hooks_dir: <pa>/autoresearch/hooks          # the default
+  role_dir: <pa>/autoresearch/roles           # the default
 project:
   repo: <test-problem repository from WP6>
   main_branch: main
@@ -2579,6 +2579,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-9 to R5-18 | Smaller corrections: the script's first line, gate 9's sort key, the scorer's Python, the users of `write_durable`, the marks' extra field, e-mail line splitting, the cold-start hooks, item 30's cross-reference, summary choice 6, `agent.py:71` | 0 (summary), 1.3, 3.2, 3.4, 4.1, 7, 9, Decisions |
 | R5-7 (ruling) | `pings.slack_code_spans` defaults to `true` until a real webhook test passes, so bare URLs and mentions in agent text stay text (pending Q-PING-1) | 2.3, 2.4 |
 | R5-19 (ruling) | The test lab's `overridable` keys are the built test problem's (`model.*`, `train.lr`, `train.lr_decay`, `train.lr_decay_every`, `train.n_residual`; `examples/poisson1d/conf/config.yaml`) | 2.4 |
+| R5-20 (owner, 14 Dec) | The repository's folder is `<pa>/autoresearch/`, not `<pa>/hegazy_lab/`, in every default path; `lab.name` defaults to `autoresearch` (Q-NAME-1, D-035, D-036) | 1.1, 1.3, 2.3, 2.4 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**
