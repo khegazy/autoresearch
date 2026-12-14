@@ -211,6 +211,67 @@ sequenceDiagram
   is number 2 and is tested at a stricter level than A's (alpha-spending, Plan L256).
 - A refinement comparison is not a candidate and takes no number (proposal, Q4).
 
+## When problems depend on each other
+
+Problems in one project overlap: a result on one can change another, and one can be stalled
+by an issue that another problem covers. The plan's channels already run across the whole
+project, not inside one problem; what it lacks is a record that one problem waits on
+another, and a rule for when a fix from one problem changes another's comparisons (Q-PLAN-6,
+labelled P1 to P3 below).
+
+```mermaid
+flowchart LR
+  subgraph PA["Problem 1"]
+    A["Student 1"]
+  end
+  subgraph PB["Problem 2"]
+    B["Student 2"]
+  end
+  KF["Key finding:<br/>pushed to every student<br/>and the postdoc"]
+  SUM["Completion summary:<br/>must be acknowledged by every<br/>student whose tags match"]
+  PF["Pre-flight search:<br/>intents, findings, reports,<br/>idea log of the whole project"]
+  PEND["Pending branch:<br/>shared code from any problem,<br/>usable before you merge"]
+  PD["Postdoc: Blocked or overlap<br/>request, meeting across problems"]
+  DEP["Problem 2 waits on Problem 1:<br/>recorded and shown to you (P1)"]
+  REF["Problem 2's current best re-run<br/>with Problem 1's fix (P2)"]
+  A --> KF --> B
+  A --> SUM --> B
+  A --> PEND --> B
+  B --> PF
+  B --> PD
+  PD -.-> DEP
+  PEND -.-> REF
+  classDef open stroke-dasharray: 6 4
+  class DEP,REF open
+```
+
+What the plan already provides (solid):
+
+- **Key findings** go to every student on the project and to the postdoc when they are
+  found, and each student must answer ("use it", "stop or change course", "does not affect
+  me", ...) before its next trial (Plan L325-360).
+- **Completion summaries** carry tags for problems, components and method families; every
+  agent whose tags match must mark it "affects me" or "does not affect me" before its next
+  new approach (Plan L403; spec `report.tags`).
+- **The pre-flight search** before each new approach covers the whole project (Plan L439).
+- **Shared code** from any problem reaches every student through the pending branch before
+  you merge it; a bug fix is announced as a finding (Plan L955-974).
+- **The postdoc** hears a student that is *Blocked* or has an *overlap* it could not settle
+  (Plan L408-420), and only the postdoc can call a meeting across problems: a student may
+  invite only students on its own problem (spec Decisions row 3).
+- **A result that affects others** goes to you in a live meeting (Plan L516).
+- **Budget** cannot move between problems without you (Plan L285).
+
+What is missing (dashed, Q-PLAN-6):
+
+- **P1.** No record that one problem waits on another, so neither the lab nor you can see
+  it, prioritise the blocking problem, or stop the waiting problem's calendar-day clock.
+- **P2.** When a shared fix from Problem 1 changes results, a challenger on Problem 2 that
+  uses it is compared with a current best that does not; the gain from the fix is credited
+  to the challenger's idea.
+- **P3.** A student cannot invite the student on another problem whose work it depends on;
+  only the postdoc can.
+
 ## What changed in my description
 
 - Earlier I described Stage 3 with ScientistTwo's rounds (Nam et al., 2026,
