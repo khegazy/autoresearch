@@ -1,0 +1,872 @@
+"""Agent sessions of the lab manager (WP9a): start, stop and resume agents in containers.
+
+Research-grade code on a security boundary. One :class:`Sessions` object holds what the lab
+manager needs to run the agents of one lab instance. Every agent has
+
+* a **resume record** ``state/agents/<id>/resume.json`` (:class:`ResumeRecord`, interface
+  specification Section 3.4), written durably at every state change and read with
+  validation, so that a crash at any moment leaves enough to resume;
+* a **proxy token** ``state/agents/<id>/proxy_token`` (Section 6, "Credential");
+* its own **clone** and **home** under ``<labs>/agents/<id>/`` (Section 1.2);
+* a **tmux session and a container**, both named ``<lab>-<id>`` (Section 1.1): the
+  container is the command of the tmux session on the lab's tmux server, so the owner can
+  attach to it and the lab can ask who is attached (Section 3.2).
+
+The states of a record and the moves between them (:data:`TRANSITIONS`)::
+
+    (create) -> stopped("created") -> running <-> stopped, paused      any state but
+                                      running  -> replaced             "replaced" -> replaced
+
+Every method that changes a record writes the new state *before* it acts, so a crash in the
+middle leaves a record that says what was meant: a record that says ``running`` with no
+session is resumed by the next cold start; a record that says ``stopped`` with a session
+still alive has that session ended by the next cold start. The container is started by
+:func:`autoresearch.agent.agent_run_command` (one place for every flag); this module only
+adds the lifecycle around it. The design and the measurements behind each step are in
+``docs/design/sessions.qmd`` and ``docs/sites/perlmutter.qmd``.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from autoresearch.agent import (
+    agent_run_command,
+    check_private,
+    podman_env,
+    write_env_file,
+)
+from autoresearch.git_fetch import lab_git
+from autoresearch.proxy import _IDENT, Agent
+from autoresearch.trial import _IMAGE, utc_now, write_durable
+
+logger = logging.getLogger(__name__)
+
+MIRROR_MOUNT = "/lab/mirror.git"  # where agents see the mirror (spec Section 1.3)
+# Spec Section 9, step 12 (Plan L787): postdoc, reviewers, skeptics and investigators, students.
+ADMISSION_RANK = {
+    "postdoc": 0,
+    "reviewer": 1,
+    "skeptic": 2,
+    "investigator": 2,
+    "student": 3,
+}
+# Spec Section 0, "Agent ids". The stand-in professor is not an agent of this kind: it has no
+# proxy socket and other mounts (Section 1.3), and is started by the test-lab code.
+_AGENT_ID = re.compile(
+    r"postdoc|student[1-8]-g[0-9]+|(?:skeptic|reviewer|investigator)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
+)
+_MAX_ID = 64  # the proxy's identifier limit; Section 1.2 budgets the socket path for it
+# Moves a record may make (None: no record yet). ``replaced`` is final.
+TRANSITIONS: dict[str | None, set[str]] = {
+    None: {"stopped"},
+    "stopped": {"running", "replaced"},
+    "paused": {"running", "stopped", "replaced"},
+    "running": {"running", "stopped", "paused", "replaced"},
+    "replaced": set(),
+}
+TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
+# Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
+# container that is neither up nor dead is waited for.
+START_ATTEMPTS, START_TIMEOUT_S = 3, 120.0
+START_POLL_S = 0.5
+ADMISSION_POLL_S = 30.0  # how often a delayed start looks at free memory again
+_RECORD_MAX_BYTES = 64 * 1024  # a record is a few hundred bytes
+_TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
+# A transient failure of podman's network helper at a container start (measured, once in about
+# thirty starts, docs/sites/perlmutter.qmd section 7 item 8); the only error that is retried.
+_TRANSIENT = "pasta failed"
+
+WindDown = Callable[[str, float], bool]
+
+
+class ResumeRecordError(RuntimeError):
+    """A resume record is missing, unreadable, or fails validation: the agent is not resumed."""
+
+
+class AdmissionDelayed(RuntimeError):  # noqa: N818
+    """Free memory is below ``admission_min_free_gib``: the session may start later."""
+
+
+class SessionStartError(RuntimeError):
+    """The container did not start (after the retries of :data:`START_ATTEMPTS`)."""
+
+
+class LabManagerConfig(BaseModel):
+    """The ``lab_manager`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults.
+
+    Attributes
+    ----------
+    watchdog_minutes : int
+        Interval of the scheduled check (used by WP9c, not here).
+    no_progress_hours : int
+        Hours without progress before a ping (used by WP9c, not here).
+    stop_grace_minutes : float
+        Minutes an agent gets to wind down before its session is ended.
+    admission_min_free_gib : float
+        GiB of free memory below which no session starts.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    watchdog_minutes: int = 30
+    no_progress_hours: int = 6
+    stop_grace_minutes: float = Field(10, gt=0)
+    admission_min_free_gib: float = Field(4, ge=0)
+
+
+class ModelEffort(BaseModel):
+    """A model id and an effort level (``lab.yaml``: ``agents.profiles.<name>.<role>``)."""
+
+    model_config = ConfigDict(extra="forbid")
+    model: str
+    effort: str
+
+
+class AgentsConfig(BaseModel):
+    """The ``agents`` keys of ``lab.yaml`` that sessions use (spec Section 2.3).
+
+    Other keys of the section are ignored here; the full ``lab.yaml`` model replaces this
+    one.
+
+    Attributes
+    ----------
+    image : str
+        Agent image reference (by digest in production).
+    profile : str
+        The active profile.
+    profiles : dict
+        ``{profile: {role: ModelEffort}}``.
+    overrides : dict
+        ``{role or agent id: ModelEffort}``; an agent id wins over a role.
+    supported_models : list[str]
+        Full model ids accepted for auto mode; any other is refused.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+    image: str
+    profile: str = "testing"
+    profiles: dict[str, dict[str, ModelEffort]]
+    overrides: dict[str, ModelEffort] = {}
+    supported_models: list[str] = [
+        "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
+    ]  # fmt: skip
+
+    def model_for(self, agent_id: str) -> ModelEffort:
+        """Return the model and effort of an agent: its override, its role's override, or its profile's."""
+        role = role_of(agent_id)
+        entry = (
+            self.overrides.get(agent_id)
+            or self.overrides.get(role)
+            or self.profiles[self.profile][
+                role
+            ]  # KeyError names the missing profile or role
+        )
+        if entry.model not in self.supported_models:
+            raise ValueError(
+                f"{agent_id}: model {entry.model!r} is not in supported_models"
+            )
+        return entry
+
+
+class ResumeRecord(BaseModel):
+    """What cannot be derived about an agent (spec Section 3.4, "Resume record").
+
+    Validated with ``strict=True`` and ``extra="forbid"`` (the model's configuration): a missing, extra or wrongly typed
+    field, a session id that is not a canonical UUID, a state outside the four, or a value
+    that could not be a name or a time refuses the record. The agent id and role are the
+    folder name; container name, clone and home follow from it (Section 3.4, "Derived").
+
+    Attributes
+    ----------
+    lab_api_agent_id : str
+        The id the visible the_lab.api server gave the agent; kept nowhere else.
+    session_id : str
+        Claude session UUID, drawn by ``uuid.uuid4()`` here, never read from the agent's home.
+    image, model, effort, profile : str
+        What the session was last started with (a later ``reload`` may change them).
+    state : str
+        ``running``, ``paused``, ``stopped`` (``stop_reason`` ``created``: never started) or
+        ``replaced``. ``stopped_at``, ``stop_reason`` and ``stopped_mid_turn`` describe the
+        last recorded stop and are kept while the agent runs (the catch-up message uses them).
+    stopped_mid_turn : bool
+        ``True`` unless the agent confirmed that it had finished its step before the stop.
+    stop_reason : str or None
+        A short code (lower-case letters, digits, ``_``), never free text.
+    last_event_seq : int
+        Last ``state/events.jsonl`` entry the agent was told about (catch-up message, WP10).
+    restarts : int
+        Number of times the session was resumed.
+    started_at, stopped_at : str or None
+        UTC times, ``2026-12-13T05:00:00Z``.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    lab_api_agent_id: str = Field(pattern=f"^(?:{_IDENT.pattern})$")
+    session_id: str
+    image: str = Field(pattern=f"^(?:{_IMAGE.pattern})$")
+    model: str
+    effort: str
+    profile: str
+    state: Literal["running", "paused", "stopped", "replaced"]
+    stopped_mid_turn: bool
+    stop_reason: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    last_event_seq: int = Field(ge=0)
+    restarts: int = Field(ge=0)
+    started_at: str | None = Field(pattern=_TIME)
+    stopped_at: str | None = Field(pattern=_TIME)
+
+    @field_validator("session_id")
+    @classmethod
+    def _canonical_uuid(cls, value: str) -> str:
+        # UUID() also accepts braces, urn: and upper case.
+        if str(uuid.UUID(value)) != value:
+            raise ValueError("session_id must be a lower-case canonical UUID")
+        return value
+
+
+def run_tmux(
+    sockets: Path, *args: str, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run ``tmux -S <sockets>/tmux.sock`` with ``args`` (spec Section 1.1); output is captured.
+
+    Targets passed in ``args`` start with ``=`` (exact match: ``lab-student1-g1`` must not
+    reach ``lab-student1-g10``) and end with ``:`` where a window or pane is meant.
+    """
+    tmux = shutil.which("tmux")
+    if tmux is None:
+        raise FileNotFoundError("tmux not found on PATH")
+    return subprocess.run(  # noqa: S603
+        [tmux, "-S", str(sockets / "tmux.sock"), *args],
+        capture_output=True, text=True, check=check, timeout=60,
+    )  # fmt: skip
+
+
+def pane_dead(sockets: Path, name: str) -> bool | None:
+    """Return whether the command of tmux session ``name`` has ended, or ``None`` if there is no such session.
+
+    A session made with ``remain-on-exit on`` keeps its dead pane, so its text can be read
+    and the session must still be killed. The format is the ruled one,
+    ``#{pane_dead} #{pane_dead_status}`` (``docs/sites/perlmutter.qmd`` Section 8).
+    """
+    done = run_tmux(sockets, "list-panes", "-t", f"={name}:", "-F", "#{pane_dead} #{pane_dead_status}", check=False)  # fmt: skip
+    return None if done.returncode != 0 else done.stdout.split(" ")[0] != "0"
+
+
+def role_of(agent_id: str) -> str:
+    """Return an agent's role, or raise ``ValueError`` if the id is not one of Section 0's forms.
+
+    ``postdoc``, ``student<slot 1-8>-g<generation>``, and ``skeptic-``, ``reviewer-`` or
+    ``investigator-`` followed by letters, digits and single hyphens; at most 64 characters.
+    A tmux target, a container name, a path and a URL are all built from this string, so
+    nothing else (no ``.``, ``:``, ``/``, space or line break) is accepted.
+    """
+    if len(agent_id) > _MAX_ID or not _AGENT_ID.fullmatch(agent_id):
+        raise ValueError(f"bad agent id {agent_id!r}")
+    return re.match(r"[a-z]+", agent_id)[0]  # type: ignore[index]
+
+
+def admission_order(agent_ids: Iterable[str]) -> list[str]:
+    """Return ``agent_ids`` in admission order: postdoc, reviewers, skeptics and investigators, students.
+
+    Ties go by id. Ref: interface specification Section 9, step 12; Plan L787.
+    """
+    return sorted(agent_ids, key=lambda i: (ADMISSION_RANK[role_of(i)], i))
+
+
+def free_memory_gib(
+    meminfo: Path = Path("/proc/meminfo"),
+    cgroup: Path | None = None,
+) -> float:
+    """Return the memory the owner's sessions can still use, in GiB.
+
+    The smaller of two numbers: ``MemAvailable`` of ``/proc/meminfo`` ("an estimate of how
+    much memory is available for starting new applications, without swapping", Linux
+    ``Documentation/filesystems/proc.rst``), and the headroom of the owner's login-node
+    memory limit, ``memory.max - (memory.current - inactive_file)`` of the user's cgroup
+    (Linux ``Documentation/admin-guide/cgroup-v2.rst``; subtracting inactive file cache is
+    the working-set convention of Kubernetes' kubelet). On Perlmutter's login nodes the
+    second is the binding one: ``MemAvailable`` counts the whole node (about 500 GiB), while
+    all of one user's processes share 30 GiB (measured 2026-12-13; Plan "Login-node memory").
+
+    Parameters
+    ----------
+    meminfo : pathlib.Path
+        The ``meminfo`` file.
+    cgroup : pathlib.Path or None
+        The user's cgroup folder; default ``/sys/fs/cgroup/user.slice/user-<uid>.slice``. If
+        it has no finite ``memory.max`` (or does not exist) only ``MemAvailable`` counts.
+
+    Raises
+    ------
+    RuntimeError
+        If ``MemAvailable`` cannot be read: a session must not start on a guess.
+    """
+    match = re.search(r"^MemAvailable:\s+(\d+) kB$", meminfo.read_text(), re.M)
+    if match is None:
+        raise RuntimeError(f"{meminfo} has no MemAvailable line")
+    free = int(match[1]) / 2**20  # the kernel's "kB" are KiB
+    cgroup = cgroup or Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
+    try:
+        limit = (cgroup / "memory.max").read_text().strip()
+    except FileNotFoundError:  # no cgroup v2 limit here (cgroup v1, other layout)
+        return free
+    if limit != "max":  # a limit whose usage cannot be read fails loudly, not ignored
+        used = int((cgroup / "memory.current").read_text())
+        stat = (cgroup / "memory.stat").read_text()
+        inactive = re.search(r"^inactive_file (\d+)$", stat, re.M)
+        free = min(
+            free, (int(limit) - used + int(inactive[1] if inactive else 0)) / 2**30
+        )
+    return free
+
+
+@dataclass
+class Sessions:
+    """The agents of one lab instance: create, start, stop, replace, and read their records.
+
+    Parameters
+    ----------
+    lab : str
+        ``lab.instance``; names every tmux session and container (``<lab>-<agent id>``).
+    state : pathlib.Path
+        ``<pa>/private/<lab>/state``; holds ``agents/<id>/{resume.json,proxy_token}``.
+    root : pathlib.Path
+        ``paths.scratch`` (``<sa>/labs/<lab>``): ``agents/<id>/{clone,home}`` and ``claude-code/``.
+    sockets : pathlib.Path
+        The sockets folder: ``tmux.sock``, ``env/`` and ``agents/<id>/`` (spec Section 1.2).
+    podman_scratch : pathlib.Path
+        ``containers.podman_scratch``; see :func:`autoresearch.agent.podman_env`.
+    agents : AgentsConfig
+    config : LabManagerConfig
+    agent_flags : Sequence[str]
+        The site file's ``containers.agent_flags``.
+    claude_token : pathlib.Path
+        The mode-600 file holding the Claude token (``<pa>/private/secrets/claude_token``).
+    role_dir : pathlib.Path
+        Holds ``<role>.md``, the role prompt of each role.
+    mounts : Mapping[str, pathlib.Path]
+        Read-only mounts, container path to host path (hooks, notebook, library, the site
+        hook). Must contain :data:`MIRROR_MOUNT`: its host path is also where clones come from.
+    api : httpx.Client
+        Client of the visible the_lab.api server with the admin login (``base_url`` and
+        authentication set; Unix-socket transport in production).
+    command : Sequence[str] or None
+        Replaces the Claude command in the container (site tests); ``None`` runs Claude.
+    stopping : threading.Event
+        Set by the lab manager at shutdown; ends the waits of :meth:`start_in_order`.
+    """
+
+    lab: str
+    state: Path
+    root: Path
+    sockets: Path
+    podman_scratch: Path
+    agents: AgentsConfig
+    config: LabManagerConfig
+    agent_flags: Sequence[str]
+    claude_token: Path
+    role_dir: Path
+    mounts: Mapping[str, Path]
+    api: httpx.Client
+    command: Sequence[str] | None = None
+    stopping: threading.Event = field(default_factory=threading.Event)
+    # HOOK (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
+    # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
+    catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
+    podman: str = field(init=False)
+    _locks: dict[str, threading.RLock] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[a-z0-9-]+", self.lab):
+            raise ValueError(f"bad lab instance {self.lab!r}")
+        if MIRROR_MOUNT not in self.mounts:
+            raise ValueError(f"mounts must contain {MIRROR_MOUNT}")
+        # An absolute path: tmux runs it under ``env -i``.
+        podman = shutil.which("podman-hpc")
+        if podman is None:
+            raise FileNotFoundError("podman-hpc must be on PATH")
+        self.podman = podman
+
+    # ------------------------------------------------------------------ records and paths
+
+    def session_name(self, agent_id: str) -> str:
+        """Return the tmux session and container name of an agent (spec Section 1.1)."""
+        role_of(agent_id)
+        return f"{self.lab}-{agent_id}"
+
+    def read_record(self, agent_id: str) -> ResumeRecord:
+        """Read and validate an agent's resume record.
+
+        Raises
+        ------
+        ResumeRecordError
+            If the file is missing, over 64 KiB, not valid JSON, or fails :class:`ResumeRecord`.
+        ValueError
+            If ``agent_id`` is not an agent id.
+        """
+        role_of(agent_id)
+        path = self.state / "agents" / agent_id / "resume.json"
+        try:
+            with path.open("rb") as handle:
+                data = handle.read(_RECORD_MAX_BYTES + 1)
+            if len(data) > _RECORD_MAX_BYTES:
+                raise ValueError("record is too large")
+            return ResumeRecord.model_validate_json(data)
+        except (OSError, ValueError) as error:
+            raise ResumeRecordError(f"{path}: {error}") from error
+
+    def _write(
+        self, agent_id: str, record: ResumeRecord, **changes: object
+    ) -> ResumeRecord:
+        """Write ``record`` with ``changes`` applied (validated again) and return it.
+
+        A change of ``state`` must be one of :data:`TRANSITIONS`.
+        """
+        new = ResumeRecord.model_validate(
+            record.model_copy(update=changes).model_dump()
+        )
+        if "state" in changes and new.state not in TRANSITIONS[record.state]:
+            raise ValueError(
+                f"{agent_id}: {record.state} -> {new.state} is not allowed"
+            )
+        write_durable(
+            self.state / "agents" / agent_id / "resume.json",
+            new.model_dump_json(indent=2) + "\n",
+        )
+        return new
+
+    def proxy_agent(self, agent_id: str) -> Agent:
+        """Return the proxy's view of an agent: id, role, proxy token and the_lab.api id."""
+        role = role_of(agent_id)  # first: the id becomes part of a path
+        token = (self.state / "agents" / agent_id / "proxy_token").read_text().strip()
+        return Agent(agent_id, role, token, self.read_record(agent_id).lab_api_agent_id)
+
+    def _lock(self, agent_id: str) -> threading.RLock:
+        return self._locks.setdefault(agent_id, threading.RLock())
+
+    # ------------------------------------------------------------------------- lifecycle
+
+    def create(self, agent_id: str) -> ResumeRecord:
+        """Make a new agent: folders, proxy token, clone of the mirror, registration, record.
+
+        The record is written last, in state ``stopped`` with ``stop_reason`` ``created``
+        (never started). A crash before it leaves folders that a repeated call reuses; at
+        worst one the_lab.api registration is left unused (the server allows 64).
+
+        Raises
+        ------
+        FileExistsError
+            If the agent has a record already.
+        """
+        model = self.agents.model_for(agent_id)
+        folder, work = self.state / "agents" / agent_id, self.root / "agents" / agent_id
+        if (folder / "resume.json").exists():
+            raise FileExistsError(f"{agent_id} exists")
+        for path in (
+            folder.parent,
+            work.parent,
+            folder,
+            work,
+            self.sockets / "agents" / agent_id,
+        ):
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.chmod(0o700)  # an earlier folder may have been made with another mode
+        if not (folder / "proxy_token").exists():
+            write_durable(folder / "proxy_token", secrets.token_hex(32), 0o600)
+        # Clone beside, then rename: a crash leaves no half clone.
+        if not (work / "clone").exists():
+            partial = work / "clone.partial"
+            if partial.exists():
+                shutil.rmtree(partial)
+            # --no-hardlinks: a hard link would let the agent, who owns its clone, change an
+            # object file of the mirror. origin then names the mirror as the agent sees it.
+            lab_git(work, "clone", "--no-hardlinks", "--no-tags", str(self.mounts[MIRROR_MOUNT]), partial.name)  # fmt: skip
+            lab_git(partial, "remote", "set-url", "origin", MIRROR_MOUNT)
+            partial.chmod(0o700)  # git clone follows the umask
+            partial.rename(work / "clone")
+        (work / "home").mkdir(mode=0o700, exist_ok=True)
+        record = ResumeRecord(
+            lab_api_agent_id=self._register(role_of(agent_id)), session_id=str(uuid.uuid4()),
+            image=self.agents.image, model=model.model, effort=model.effort,
+            profile=self.agents.profile, state="stopped", stopped_mid_turn=False,
+            stop_reason="created", last_event_seq=0, restarts=0, started_at=None, stopped_at=None,
+        )  # fmt: skip
+        write_durable(folder / "resume.json", record.model_dump_json(indent=2) + "\n")
+        return record
+
+    def _register(self, role: str, known: str | None = None) -> str:
+        """Return a the_lab.api id for ``role``: ``known`` if the server has it, else a registration.
+
+        Spec Section 6, "Registration": role given, ``pid`` and ``host`` left null, so
+        start-up pruning never retires the entry. An id the server lost is re-registered
+        with ``resume_agent_id``; if the server does not know it at all, with a new id.
+        """
+        if known and self.api.get(f"/api/v1/agents/{known}").status_code == 200:
+            return known
+        reply = None
+        if known:
+            reply = self.api.post(
+                "/api/v1/agents/register", json={"role": role, "resume_agent_id": known}
+            )
+        if reply is None or reply.status_code == 404:
+            reply = self.api.post("/api/v1/agents/register", json={"role": role})
+        reply.raise_for_status()
+        return reply.json()["agent_id"]
+
+    def ensure_registered(self, agent_id: str) -> ResumeRecord:
+        """Make sure the visible server knows the agent (cold-start step 9); update its record if the id changed."""
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            api_id = self._register(role_of(agent_id), record.lab_api_agent_id)
+            return (
+                record
+                if api_id == record.lab_api_agent_id
+                else self._write(agent_id, record, lab_api_agent_id=api_id)
+            )
+
+    def lab_manager_api_id(self) -> str:
+        """Register the ``lab_manager`` identity on the visible server once; return its id.
+
+        The identity posts the lab's own messages (spec Section 6; WP10). Its id is kept in
+        ``state/lab_manager_api_id``; at a cold start a missing id is registered again
+        (Section 9, step 9), like an agent's.
+        """
+        path = self.state / "lab_manager_api_id"
+        known = path.read_text().strip() if path.exists() else None
+        if known is not None and not _IDENT.fullmatch(known):  # it goes into a URL
+            raise ValueError(f"{path} does not hold a the_lab.api id")
+        api_id = self._register("lab_manager", known)
+        if api_id != known:
+            write_durable(path, api_id + "\n", 0o600)
+        return api_id
+
+    def catch_up_text(self, agent_id: str) -> str:
+        """Return the catch-up message of a resumed agent: at most 8 KiB, plain text.
+
+        Built from the resume record (when and why the session was last stopped, whether
+        mid-turn, how often it was resumed) and, through the ``catch_up_events`` hook, the
+        events after ``last_event_seq``. Served by ``GET /lab/v1/hooks/session_start`` to the
+        ``SessionStart`` hook of source ``resume`` (spec Section 5.4; review R3-13).
+        """
+        record = self.read_record(agent_id)
+        lines = [
+            f"[lab] Your session was resumed by the lab manager (resume number {record.restarts})."
+        ]
+        if record.stopped_at:
+            lines.append(
+                f"The last recorded stop was at {record.stopped_at} (reason: {record.stop_reason}); "
+                + (
+                    "you may have been in the middle of a step."
+                    if record.stopped_mid_turn
+                    else "you had finished your step."
+                )
+            )
+        lines += self.catch_up_events(agent_id, record.last_event_seq)
+        lines.append("Call lab_state to see where things stand.")
+        return "\n".join(lines).encode()[:8192].decode(errors="ignore")
+
+    def is_running(self, agent_id: str) -> bool:
+        """Return whether the agent's tmux session exists and its command is still running."""
+        return pane_dead(self.sockets, self.session_name(agent_id)) is False
+
+    def start(self, agent_id: str) -> ResumeRecord:
+        """Start the agent's session: new (``--session-id``) or resumed (``--resume``).
+
+        Steps, each before the next: (1) admission: free memory must be at least
+        ``admission_min_free_gib``; (2) decide new or resumed from whether Claude's transcript
+        ``home/.claude/projects/*/<session id>.jsonl`` exists (a yes or no only; nothing in
+        the home is read), because ``--session-id`` on an existing session and ``--resume`` on
+        a missing one are both errors; (3) write the mode-600 env file and build the command
+        with :func:`autoresearch.agent.agent_run_command`, which refuses a tampered record's
+        values before anything changes; (4) write the record (``running``); (5) end any
+        session or container of this name that a crashed lab manager left; (6) start the tmux
+        session with the container as its command, retrying podman's transient
+        network-helper failure, and delete the env file once the container runs (or the
+        start failed).
+
+        The model, effort and image are the current configuration's, and are written to the
+        record. A failed start leaves the record ``stopped`` with ``stop_reason``
+        ``start_failed``.
+
+        Raises
+        ------
+        AdmissionDelayed
+            If free memory is below the limit; nothing was changed.
+        ValueError
+            If the record's state cannot start (``replaced``), or an argument is refused by
+            ``agent_run_command`` (a tampered record); nothing was started.
+        SessionStartError
+            If the container did not come up in :data:`START_ATTEMPTS` tries.
+        ResumeRecordError
+            If the record is missing or invalid.
+        """
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            if "running" not in TRANSITIONS[record.state]:
+                raise ValueError(f"{agent_id} is {record.state} and cannot start")
+            free = free_memory_gib()
+            if free < self.config.admission_min_free_gib:
+                raise AdmissionDelayed(
+                    f"{free:.2f} GiB free, {self.config.admission_min_free_gib} needed"
+                )
+            model, name = self.agents.model_for(agent_id), self.session_name(agent_id)
+            work = self.root / "agents" / agent_id
+            resume = any(
+                (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
+            )
+            env_file = self.sockets / "env" / f"{agent_id}.env"
+            token = check_private(self.claude_token).read_text().strip()
+            env_file.parent.mkdir(mode=0o700, exist_ok=True)
+            env_file.unlink(missing_ok=True)
+            try:
+                write_env_file(env_file, {
+                    "CLAUDE_CODE_OAUTH_TOKEN": token,
+                    "THE_LAB_PASSWORD": self.proxy_agent(agent_id).token,
+                })  # fmt: skip
+                argv = agent_run_command(
+                    image=self.agents.image, name=name, agent_id=agent_id, model=model.model,
+                    effort=model.effort, session_id=record.session_id, resume=resume,
+                    agent_flags=self.agent_flags, env_file=env_file, clone=work / "clone",
+                    home=work / "home", socket_dir=self.sockets / "agents" / agent_id,
+                    managed_dir=self.root / "claude-code",
+                    role_file=self.role_dir / f"{role_of(agent_id)}.md",
+                    read_only_mounts=self.mounts, command=self.command,
+                )  # fmt: skip
+                # A record that says ``running`` is a session the lab manager lost (a crash):
+                # that is the last stop, mid-turn, and the catch-up message must say so.
+                # Otherwise "created" is no longer true after the first start.
+                stop = (
+                    {"stop_reason": "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": True}
+                    if record.state == "running"
+                    else {"stop_reason": record.stop_reason if record.started_at else None}
+                )  # fmt: skip
+                record = self._write(
+                    agent_id, record, state="running", image=self.agents.image, model=model.model,
+                    effort=model.effort, profile=self.agents.profile,
+                    started_at=record.started_at or utc_now(), restarts=record.restarts + resume,
+                    **stop,
+                )  # fmt: skip
+                # End a session or container left by a crashed lab manager, then launch. On
+                # failure the record must not claim a session that is not there.
+                try:
+                    self.end(agent_id)
+                    self._launch(name, argv)
+                except Exception:
+                    self._write(agent_id, record, state="stopped", stop_reason="start_failed", stopped_at=utc_now())  # fmt: skip
+                    raise
+            finally:
+                env_file.unlink(missing_ok=True)
+            return record
+
+    def _launch(self, name: str, argv: list[str]) -> None:
+        """Run the container as the command of a new tmux session; return when the container runs.
+
+        The command is ``env -i <cleaned environment> podman-hpc run ...``: tmux would
+        otherwise hand the container tool its own environment (podman-hpc mounts host
+        folders from ``MOUNT_*`` variables; ``docs/sites/perlmutter.qmd`` section 3).
+        ``remain-on-exit`` keeps a dead pane, so its text (the podman error) can be read
+        before the session is removed. A failure whose text contains :data:`_TRANSIENT` is
+        tried again, up to :data:`START_ATTEMPTS` times in all.
+        """
+        env = [
+            f"{key}={value}" for key, value in podman_env(self.podman_scratch).items()
+        ]
+        command = ["/usr/bin/env", "-i", *env, self.podman, *argv[1:]]
+        for attempt in range(1, START_ATTEMPTS + 1):
+            run_tmux(
+                self.sockets, "new-session", "-d", "-s", name, "--", *command,
+                ";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "on",
+            )  # fmt: skip
+            deadline = time.monotonic() + START_TIMEOUT_S
+            text = "the container did not appear in time"
+            while time.monotonic() < deadline:
+                # "running", not merely existing: a start that fails in the network helper
+                # creates the container first ("created", then removed by --rm; measured).
+                status = self._podman("container", "inspect", "--format", "{{.State.Status}}", name, check=False)  # fmt: skip
+                if status.stdout.strip() == "running":
+                    return
+                if pane_dead(self.sockets, name) is not False:  # the command has ended
+                    text = run_tmux(self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False).stdout.strip()  # fmt: skip
+                    break
+                time.sleep(START_POLL_S)
+            run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
+            if _TRANSIENT not in text or attempt == START_ATTEMPTS:
+                raise SessionStartError(
+                    f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
+                )
+            logger.warning(
+                "%s: transient start failure, trying again: %s", name, text[-200:]
+            )
+
+    def end(self, agent_id: str) -> None:
+        """End the agent's container (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`) and its tmux session; both may be absent."""
+        name = self.session_name(agent_id)
+        self._podman("rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name)
+        run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
+
+    def stop(
+        self,
+        agent_id: str,
+        *,
+        reason: str,
+        state: str = "stopped",
+        wind_down: WindDown | None = None,
+    ) -> ResumeRecord:
+        """End the agent's session and record ``state`` (``stopped``, ``paused`` or ``replaced``).
+
+        The record is written first (``stopped_mid_turn`` true), then, if ``wind_down`` is
+        given and the session is running, ``wind_down(agent_id, seconds)`` is called with
+        ``stop_grace_minutes`` in seconds: it asks the agent to finish its step and returns
+        ``True`` once the agent has, or ``False`` at the deadline. Then the container is
+        ended (SIGTERM, SIGKILL after :data:`TERM_SECONDS`), and ``stopped_mid_turn`` is
+        written ``False`` if the agent had finished. Asking the agent is the job of the
+        control package (WP9c): typing into Claude's terminal could answer a permission
+        prompt, so this module does not.
+
+        Raises
+        ------
+        ValueError
+            If the move is not one of :data:`TRANSITIONS` (stopping a stopped agent, ...).
+        """
+        if state not in ("stopped", "paused", "replaced"):
+            raise ValueError(f"stop records stopped, paused or replaced, not {state!r}")
+        with self._lock(agent_id):
+            record = self._write(
+                agent_id, self.read_record(agent_id), state=state, stop_reason=reason,
+                stopped_at=utc_now(), stopped_mid_turn=True,
+            )  # fmt: skip
+            finished = False
+            try:
+                if wind_down is not None and self.is_running(agent_id):
+                    finished = wind_down(agent_id, self.config.stop_grace_minutes * 60)
+            finally:  # a failing hook must not leave the session running under a ``stopped`` record
+                self.end(agent_id)
+            return (
+                self._write(agent_id, record, stopped_mid_turn=not finished)
+                if finished
+                else record
+            )
+
+    def replace(self, agent_id: str, *, wind_down: WindDown | None = None) -> str:
+        """Stop a student for good, deregister it, and create its successor; return the new id.
+
+        The successor is the next generation on the same slot (spec Section 7, Plan L757):
+        ``student1-g1`` gives ``student1-g2``. It is created, not started, and the running
+        proxy does not know it yet (the proxy's agents are fixed when it is built; see
+        ``docs/design/sessions.qmd``). Only students can be replaced: the other roles'
+        ids would collide with their old records.
+
+        Every step may be repeated, so a call that a crash interrupted (record already
+        ``replaced``, successor not yet made) is finished by calling it again.
+
+        Raises
+        ------
+        ValueError
+            If the agent is not a student, or its successor exists already.
+        """
+        match = re.fullmatch(r"(student[1-8])-g([0-9]+)", agent_id)
+        if match is None:
+            raise ValueError(f"only students can be replaced, not {agent_id!r}")
+        new_id = f"{match[1]}-g{int(match[2]) + 1}"
+        if (self.state / "agents" / new_id / "resume.json").exists():
+            raise ValueError(f"{agent_id} was already replaced by {new_id}")
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            if record.state != "replaced":
+                record = self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
+            reply = self.api.delete(f"/api/v1/agents/{record.lab_api_agent_id}")
+            if reply.status_code != 404:  # already gone is fine
+                reply.raise_for_status()
+        self.create(new_id)
+        return new_id
+
+    def start_in_order(self, agent_ids: Iterable[str]) -> dict[str, Exception]:
+        """Start agents in admission order, waiting while free memory is short.
+
+        Each agent waits until :meth:`start` admits it, so a later agent never starts before
+        an earlier one: the postdoc first, then the order of :func:`admission_order` (spec
+        Section 9, step 12). A failure of one agent is returned, not raised, so the others
+        still start. The waits end early when ``stopping`` is set.
+
+        Returns
+        -------
+        dict[str, Exception]
+            The agents that did not start, with the error of each.
+        """
+        failures: dict[str, Exception] = {}
+        for agent_id in admission_order(agent_ids):
+            while True:
+                try:
+                    self.start(agent_id)
+                    break
+                except AdmissionDelayed as delay:
+                    logger.warning("%s waits: %s", agent_id, delay)
+                    if self.stopping.wait(ADMISSION_POLL_S):
+                        return failures
+                except (
+                    Exception
+                ) as error:  # one agent's failure must not keep the others down
+                    logger.error("%s did not start: %s", agent_id, error)
+                    failures[agent_id] = error
+                    break
+        return failures
+
+    def load(self) -> tuple[dict[str, ResumeRecord], dict[str, ResumeRecordError]]:
+        """Read every agent's record; return the valid ones and the errors of the others.
+
+        Every folder under ``state/agents/`` is an agent; one whose name is not an agent id is
+        logged and skipped. An agent whose record is missing, truncated or tampered is not
+        resumed (spec Section 3.4); the caller tells the owner (WP10's ping).
+        """
+        records, errors = {}, {}
+        for folder in sorted((self.state / "agents").glob("*")):
+            try:
+                records[folder.name] = self.read_record(folder.name)
+            except ResumeRecordError as error:
+                errors[folder.name] = error
+            except ValueError:  # from role_of, before any path is used
+                logger.warning("%s is not an agent id; skipped", folder)
+        return records, errors
+
+    def resume_all(self, records: Mapping[str, ResumeRecord]) -> dict[str, Exception]:
+        """Cold-start step 12: bring back the agents that should run; end leftovers of the others.
+
+        Should run: state ``running`` (the lab went down with it running), never started
+        (``stopped`` with ``stop_reason`` ``created``), or meant to run but its container did
+        not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
+        tmux session, if one survived a crash of the lab manager, is ended. The agents
+        start in admission order (:meth:`start_in_order`).
+        """
+        wanted = [
+            a for a, r in records.items()
+            if r.state == "running" or (r.state == "stopped" and r.stop_reason in ("created", "start_failed"))
+        ]  # fmt: skip
+        for agent_id in records.keys() - set(wanted):
+            self.end(agent_id)
+        return self.start_in_order(wanted)
+
+    # ---------------------------------------------------------------------------- tools
+
+    def _podman(
+        self, *args: str, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        """Run ``podman-hpc`` with the cleaned environment (never extended)."""
+        return subprocess.run(  # noqa: S603
+            [self.podman, *args],  # type: ignore[attr-defined]
+            env=podman_env(self.podman_scratch), capture_output=True, text=True, check=check, timeout=300,
+        )  # fmt: skip

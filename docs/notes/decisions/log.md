@@ -330,7 +330,8 @@ failure the trial can cause is `invalid`, never `scorer_error`* (unreadable or v
 outputs, non-finite scores, value types or overrides the evaluator cannot take); only
 faults of the lab or the evaluator are `failed`, because `failed` is not charged, is retried
 and pages the owner. `step_command` mounts hidden cases only into `H-` runs and the private
-evaluator only into `L-` runs, never through a link; `agent_view` shows only visible kinds.
+planted methods only into `L-` runs (corrected 13 Dec 2026: the evaluator is never
+mounted into a run), never through a link; `agent_view` shows only visible kinds.
 Measured: S15's score part gave `rel_l2 = 8.967360431618667` for the baseline, bit-identical
 to scoring the folder directly. Accepted conditions: the scorer loads the trial image's
 `site-packages`, which is safe only while images come from the lab's templates (a scorer
@@ -340,3 +341,43 @@ outputs applies R-VIEW to `H-` and `L-` runs. Open: reading the result in `serve
 process and an unbounded `podman-hpc rm` can block `serve` (`issues/scoring_can_block_serve.md`;
 the fix is R-READ step 6 when `serve` is built). *Reverse if:* a problem needs a format other
 than `.npy` in Phase 1, or a podman-hpc update changes `rm --time` or `--replace`.
+
+**D-029. Agent sessions and the cold start (WP9a).** `autoresearch/sessions.py` starts,
+stops, resumes and replaces agents; `autoresearch/lab_manager.py` holds the lock record, the
+sockets folder, the two the_lab.api servers, `serve` (the cold start of spec Section 9, with
+marked places for the steps later packages own) and the `autoresearch start` command. Each
+agent runs as the command of its own tmux session with `remain-on-exit on`; every tmux
+target is exact (`=name`, measured: the target `test-lab-student1-g1` also reached
+`test-lab-student1-g10`), and a dead pane is found with `list-panes`. A start retries only
+podman's pasta netlink failure, up to three times, and counts a container as started only
+when `container inspect` reads `running` (measured: a failed start first leaves a `created`
+container). New or resumed is decided by the session transcript in the agent's home
+(measured with Claude Code 2.1.336 in print mode: `--session-id` of an existing session and
+`--resume` of a missing one both fail). The catch-up message comes from the SessionStart
+`resume` hook through `GET /lab/v1/hooks/session_start`; every lab hook has a 15 s timeout.
+Memory admission uses the smaller of `MemAvailable` and the user's cgroup headroom (measured
+on a login node: about 375 GiB against a 30 GiB limit). Every secret file the lab reads
+(Claude token, admin login) must be a regular file of the owner, not a link, with no group
+or other permission bits (`agent.check_private`). `serve` refuses to start if the admin
+login fails the check; the Claude token is checked at each agent start, and an agent whose
+token fails is not started while `serve` goes on (corrected after review R5-3; package 9c
+moves the token check before the lock, ruling of the lead agent). The `lab_manager`
+identity's the_lab.api id is kept in `state/lab_manager_api_id`, not in a resume record (it
+is not an agent). The adversarial review (`research/2026-12-13_review_wp9a.md`) fixed a lab
+that could not restart after `serve` was killed (its dead tmux pane blocked every later
+`start`), the `created`-container start, unchecked admin-login files, a catch-up message
+after a crash that reported an older stop, and agents never retried after `start_failed`.
+Rulings of the lead agent, for package 9c: container and tmux names become `<lab>--<agent
+id>`, with `--` forbidden in lab names
+(`issues/container_names_can_collide_between_labs.md`), and free memory takes the tightest
+limit up the user's cgroup tree from `/proc/self/cgroup`. Left as the builder chose: after a
+`serve` crash the cold start ends and resumes the sessions rather than adopting them. Open:
+a replaced student has no proxy socket until the proxy learns `add_agent`
+(`issues/replaced_student_has_no_proxy_socket.md`, package 9c), and whether the postdoc can
+be replaced (Q-SESS-1). The three proposed path settings (`paths.the_lab_python`,
+`paths.hooks_dir`, `paths.role_dir`) and the `secrets/thelab_admin` file go into spec
+revision 5. *Reverse if:* Claude Code's interactive mode accepts `--resume` for a missing
+session (then the transcript check can go), or the watchdog needs `serve` to adopt live
+sessions. Tests import shared test code from `tests/helpers.py`, never from a `conftest.py`:
+with two of them in the tree (`tests/` and `tests/scorer/`) pytest loads both as module
+`conftest`, and `from conftest import` reached the wrong one in the full run.

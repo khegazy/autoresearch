@@ -1,0 +1,50 @@
+#!/usr/bin/python3 -I
+"""SessionStart hook of the lab, run inside the agent container (spec Section 5.4).
+
+Claude Code runs it at a session start with a JSON object on standard input (``source``:
+``startup``, ``resume``, ``compact``, ...); whatever the script prints to standard output
+reaches the agent as context. For the source ``resume`` it asks the lab for the catch-up
+message (``GET /lab/v1/hooks/session_start``, answered by the lab manager from the agent's
+resume record, WP9a); WP14 adds the ``compact`` source. Standard library only; the call goes
+through the container's forwarder to the agent's own proxy socket, with the agent's
+credential. If the lab cannot be reached in time the script prints nothing and exits 0, so
+the session starts without the message (spec Section 5.4, "serve unreachable").
+"""
+
+import base64
+import http.client
+import json
+import os
+import sys
+
+TIMEOUT_S = 10  # under the 15 s the managed settings allow every hook
+# The lab caps the text at 8 KiB; as JSON a control character takes 6 bytes ("\u0001").
+REPLY_MAX_BYTES = 6 * 8192 + 1024
+
+
+def main() -> None:
+    """Print the catch-up message for a resumed session, or nothing."""
+    try:
+        if json.load(sys.stdin).get("source") != "resume":
+            return
+        login = f"{os.environ['THE_LAB_USER']}:{os.environ['THE_LAB_PASSWORD']}"
+        host, _, port = (
+            os.environ["THE_LAB_API_URL"].removeprefix("http://").partition(":")
+        )
+        connection = http.client.HTTPConnection(host, int(port), timeout=TIMEOUT_S)
+        connection.request(
+            "GET",
+            "/lab/v1/hooks/session_start",
+            headers={
+                "Authorization": "Basic " + base64.b64encode(login.encode()).decode()
+            },
+        )
+        reply = connection.getresponse()
+        if reply.status != 200:
+            raise RuntimeError(f"the lab answered {reply.status}")
+        sys.stdout.write(json.loads(reply.read(REPLY_MAX_BYTES))["text"])
+    except Exception as error:
+        print(f"session_start hook: {error}", file=sys.stderr)
+
+
+main()

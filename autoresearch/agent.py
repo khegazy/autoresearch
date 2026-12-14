@@ -48,6 +48,9 @@ AGENT_UID = 1000
 # the wrapper answers first, and ``onFailure: block`` covers the wrapper itself failing.
 GUARD_WRAPPER = "/usr/local/bin/lab-guard"
 GUARD_SECONDS = 10
+# Every lab hook gets this timeout: Claude Code's default is 600 s, so a hung hook script
+# would hold the agent for ten minutes (review R3-13). It exceeds ``GUARD_SECONDS``.
+HOOK_SECONDS = 15
 # Limits and walls added by the WP3b-1 review (docs/notes/research/2026-12-13_review_wp3b1.md),
 # each measured on a login node: podman-hpc turns seccomp off by default, so podman's own
 # profile is named; the image is read-only, so an agent cannot fill the node-local image
@@ -152,6 +155,30 @@ def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
     return image
 
 
+def check_private(path: Path, folder: bool = False) -> Path:
+    """Return ``path`` if it is a regular file (or, with ``folder``, a folder) of yours that only you can open.
+
+    Checked with ``lstat``, so a link is refused rather than followed. Used for every secret
+    file the lab reads or writes (the Claude token, the admin login, env files) and the
+    folder an env file is made in.
+
+    Raises
+    ------
+    ValueError
+        If the path is a link or of another kind, belongs to another user, or has any group
+        or other permission bit (mode 600 for a file, 700 for a folder).
+    FileNotFoundError
+        If it does not exist.
+    """
+    info = path.lstat()
+    kind, mode = (stat.S_ISDIR, "700") if folder else (stat.S_ISREG, "600")
+    if not kind(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(
+            f"{path} must be a {'folder' if folder else 'regular file'} of yours with mode {mode}"
+        )
+    return path
+
+
 def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
     """Create a new mode-600 env file for ``podman-hpc run --env-file`` (secrets go here).
 
@@ -175,13 +202,7 @@ def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
     FileExistsError
         If ``path`` exists.
     """
-    folder = path.parent.lstat()
-    if (
-        not stat.S_ISDIR(folder.st_mode)
-        or folder.st_uid != os.getuid()
-        or folder.st_mode & 0o077
-    ):
-        raise ValueError(f"{path.parent} must be a folder of yours with mode 700")
+    check_private(path.parent, folder=True)
     lines = []
     for key, value in variables.items():
         if key not in SECRET_NAMES or not value or re.search(r"[\r\n\0]", value):
@@ -226,10 +247,16 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     """
     hooks_dir = "/opt/lab/hooks"
     command = lambda name: {"type": "command", "command": f"{hooks_dir}/{name}"}  # noqa: E731
+    hook = lambda name: command(name) | {"timeout": HOOK_SECONDS}  # noqa: E731
     hooks: dict[str, list] = {
-        "PostToolUse": [{"hooks": [command("post_tool")]}],
-        "Stop": [{"hooks": [command("stop")]}],
-        "SessionStart": [{"matcher": "compact", "hooks": [command("session_start")]}],
+        "PostToolUse": [{"hooks": [hook("post_tool")]}],
+        "Stop": [{"hooks": [hook("stop")]}],
+        # One script for both sources; it asks the lab for text only for the sources the lab
+        # has a route for (spec Section 5.4; ``resume``: WP9a, ``compact``: WP14).
+        "SessionStart": [
+            {"matcher": source, "hooks": [hook("session_start")]}
+            for source in ("compact", "resume")
+        ],
     }
     if site_hook is not None:
         if not site_hook.is_absolute() or not re.fullmatch(
@@ -248,7 +275,7 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
             ]
         )
         hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [{
-            "type": "command", "command": guard, "timeout": GUARD_SECONDS + 5,
+            "type": "command", "command": guard, "timeout": HOOK_SECONDS,
             "onFailure": "block",
         }]}]  # fmt: skip
     # The agent writes its own ~/.claude/settings.json, which --setting-sources=user loads:
@@ -374,13 +401,7 @@ def agent_run_command(
     ):  # fmt: skip
         raise ValueError(f"agent_flags must set the agent network and nothing that "
                          f"weakens the wall: {agent_flags}")  # fmt: skip
-    info = env_file.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
-    ):
-        raise ValueError(f"{env_file} must be a regular file of yours with mode 600")
+    check_private(env_file)
 
     mounts = [(clone, WORK_DIR, "rw"), (home, AGENT_HOME, "rw")]
     mounts += [(socket_dir, SOCKET_DIR, "ro"), (managed_dir, MANAGED_DIR, "ro")]

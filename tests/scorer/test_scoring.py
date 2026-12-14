@@ -325,10 +325,12 @@ def test_a_crash_while_writing_leaves_the_old_record_whole(lab, monkeypatch):
     def die(self, target):
         raise OSError("power cut")
 
-    monkeypatch.setattr(Path, "replace", die)
-    with pytest.raises(OSError, match="power cut"):
-        score(lab)
-    monkeypatch.undo()
+    with (
+        monkeypatch.context() as patch
+    ):  # scoped: undo() would also undo the fixture's patches
+        patch.setattr(Path, "replace", die)
+        with pytest.raises(OSError, match="power cut"):
+            score(lab)
     assert (lab.state / "runs" / "T-000001" / "scores" / "v1.json").read_bytes() == old
 
 

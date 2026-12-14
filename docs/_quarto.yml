@@ -46,6 +46,8 @@ website:
             href: design/trials.qmd
           - text: "The scorer"
             href: design/scorer.qmd
+          - text: "Sessions"
+            href: design/sessions.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"

@@ -1,9 +1,9 @@
 """Durable appends to a JSONL log (interface spec Section 9, "Write rules").
 
-Only the JSONL rule lives here, because the proxy's request log is the first user of it. The
-other write rules of Section 9 (atomic JSON and markdown records, notebook commits) belong
-to the lab's one write function, which does not exist yet; it should sit next to
-:class:`JsonlLog`, not in a second module.
+Only the JSONL rule lives here. The rule for whole files (temporary file, ``fsync``, rename,
+``fsync`` of the folder) is :func:`autoresearch.trial.write_durable`: ``trial.py`` runs on
+compute nodes as a single standard-library file and needs it there, so it cannot import it
+from this package, and a second copy here would be two sources of truth.
 """
 
 from __future__ import annotations

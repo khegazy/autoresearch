@@ -1,0 +1,1342 @@
+"""Unit tests of agent sessions (WP9a) with fake tmux, podman-hpc, claude and the_lab.api.
+
+The fakes (``tests/fakes/``) are real programs on ``PATH``, so the lab manager runs its real
+``subprocess`` calls. What they cannot show (real tmux target matching, real podman, real
+processes surviving a crash) is checked in ``tests/site/test_sessions_site.py``.
+"""
+
+import json
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import autoresearch.sessions as sessions_module
+import pytest
+from autoresearch.proxy import ROLE_SETS
+from autoresearch.sessions import (
+    ADMISSION_RANK,
+    MIRROR_MOUNT,
+    TRANSITIONS,
+    AdmissionDelayed,
+    ModelEffort,
+    ResumeRecordError,
+    Sessions,
+    SessionStartError,
+    admission_order,
+    free_memory_gib,
+    role_of,
+    run_tmux,
+)
+
+from helpers import DUMMY_TOKEN
+
+STUDENT = "student1-g1"
+GOOD_IDS = [
+    "postdoc", "student1-g1", "student8-g12", "skeptic-T-000001", "reviewer-RV-001",
+    "investigator-IV-001", "skeptic-C-3-17",
+]  # fmt: skip
+BAD_IDS = [
+    "", "postdoc\n", "postdoc ", " postdoc", "Postdoc", "student", "student0-g1", "student9-g1",
+    "student1", "student1-g", "student1-g1.", "student1-g1\n", "student1_g1", "skeptic", "skeptic-",
+    "skeptic--x", "skeptic-x-", "reviewer-RV 001", "investigator-IV-001;ls", "../postdoc",
+    "postdoc/../x", "a:b", "a.b", "standin", "lab_manager", "x" * 65, "reviewer-" + "A" * 60,
+    "postdoc\x00", "pøstdoc", "student1-g1\r",
+]  # fmt: skip
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def record_file(lab, agent_id: str = STUDENT) -> Path:
+    return lab.state / "agents" / agent_id / "resume.json"
+
+
+def tamper(lab, agent_id: str = STUDENT, **fields: object) -> None:
+    """Change fields of a record on disk behind the lab manager's back."""
+    path = record_file(lab, agent_id)
+    path.write_text(json.dumps(read_json(path) | fields))
+
+
+def claude_args(lab, agent_id: str = STUDENT) -> list[str]:
+    """The Claude command the (fake) container is running."""
+    return lab.container(f"test-lab-{agent_id}")["command"]
+
+
+def start(lab, sessions, agent_id=STUDENT):
+    """``sessions.start`` and wait until the (fake) Claude has written its session file.
+
+    Claude writes its transcript a moment after the container exists; a restart that comes
+    sooner would, correctly, start the session new.
+    """
+    marker = lab.scratch / "agents" / agent_id / "home" / "claude_run.json"
+    marker.unlink(missing_ok=True)
+    record = sessions.start(agent_id)
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert marker.exists()
+    return record
+
+
+@pytest.fixture
+def spy(monkeypatch):
+    """Every argument list the lab manager passes to ``subprocess.run`` (and so to tmux and podman-hpc)."""
+    calls: list[list[str]] = []
+    real = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        calls.append(list(argv))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(sessions_module.subprocess, "run", run)
+    return calls
+
+
+# ------------------------------------------------------------------ ids, order, memory
+
+
+@pytest.mark.parametrize("agent_id", GOOD_IDS)
+def test_role_of_accepts_the_spec_forms(agent_id):
+    assert role_of(agent_id) == re.match(r"[a-z]+", agent_id)[0]
+
+
+@pytest.mark.parametrize("agent_id", BAD_IDS)
+def test_role_of_refuses_everything_else(agent_id):
+    with pytest.raises(ValueError, match="bad agent id"):
+        role_of(agent_id)
+
+
+def test_the_admission_ranks_cover_exactly_the_proxys_roles():
+    assert set(ADMISSION_RANK) == set(ROLE_SETS)
+
+
+def test_admission_order_is_postdoc_reviewers_skeptics_and_investigators_then_students():
+    ids = [
+        "student2-g1",
+        "investigator-IV-001",
+        "student1-g1",
+        "skeptic-T-000001",
+        "reviewer-RV-001",
+        "postdoc",
+    ]
+    assert admission_order(ids) == [
+        "postdoc", "reviewer-RV-001", "investigator-IV-001", "skeptic-T-000001", "student1-g1", "student2-g1",
+    ]  # fmt: skip
+    assert admission_order(reversed(ids)) == admission_order(ids)  # deterministic
+
+
+def meminfo(tmp_path, available_kib, *, text=None):
+    path = tmp_path / "meminfo"
+    path.write_text(
+        text
+        if text is not None
+        else f"MemTotal: 999 kB\nMemAvailable:   {available_kib} kB\nSwapTotal: 0 kB\n"
+    )
+    return path
+
+
+def cgroup(tmp_path, *, limit, current, inactive=0):
+    folder = tmp_path / "cg"
+    folder.mkdir(exist_ok=True)
+    (folder / "memory.max").write_text(f"{limit}\n")
+    (folder / "memory.current").write_text(f"{current}\n")
+    (folder / "memory.stat").write_text(
+        f"anon 1\ninactive_file {inactive}\nactive_file 5\n"
+    )
+    return folder
+
+
+def test_free_memory_reads_memavailable_in_gib(tmp_path):
+    assert free_memory_gib(
+        meminfo(tmp_path, 8 * 2**20), tmp_path / "no-cgroup"
+    ) == pytest.approx(8.0)
+
+
+def test_free_memory_is_limited_by_the_users_cgroup_headroom(tmp_path):
+    # Node: 400 GiB available. User limit 30 GiB, 10 GiB used of which 2 GiB is inactive cache.
+    gib = 2**30
+    group = cgroup(tmp_path, limit=30 * gib, current=10 * gib, inactive=2 * gib)
+    assert free_memory_gib(meminfo(tmp_path, 400 * 2**20), group) == pytest.approx(22.0)
+    # The node is the tighter limit when little memory is available there.
+    assert free_memory_gib(meminfo(tmp_path, 3 * 2**20), group) == pytest.approx(3.0)
+
+
+def test_free_memory_ignores_an_unlimited_cgroup(tmp_path):
+    group = cgroup(tmp_path, limit="max", current=1)
+    assert free_memory_gib(meminfo(tmp_path, 5 * 2**20), group) == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize(
+    "text", ["", "MemTotal: 1 kB\n", "MemAvailable: lots kB\n", "MemAvailable: 5\n"]
+)
+def test_free_memory_fails_loudly_when_memavailable_is_unreadable(tmp_path, text):
+    with pytest.raises(RuntimeError, match="MemAvailable"):
+        free_memory_gib(meminfo(tmp_path, 0, text=text), tmp_path / "none")
+
+
+@pytest.mark.parametrize("missing", ["memory.current", "memory.stat"])
+def test_a_cgroup_limit_whose_usage_cannot_be_read_fails_loudly(tmp_path, missing):
+    """A finite limit must never be silently dropped because a usage file is unreadable."""
+    group = cgroup(tmp_path, limit=2**30, current=2**29)
+    (group / missing).unlink()
+    with pytest.raises(FileNotFoundError):
+        free_memory_gib(meminfo(tmp_path, 400 * 2**20), group)
+
+
+def test_a_full_cgroup_gives_negative_headroom_and_delays_the_start(tmp_path):
+    gib = 2**30
+    group = cgroup(tmp_path, limit=30 * gib, current=31 * gib)
+    assert free_memory_gib(meminfo(tmp_path, 400 * 2**20), group) == pytest.approx(-1.0)
+
+
+def test_this_nodes_free_memory_is_a_positive_number():
+    assert free_memory_gib() > 0
+
+
+# -------------------------------------------------------------------- create and records
+
+
+def test_create_makes_folders_token_clone_registration_and_record(lab):
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    work, agent_state = lab.scratch / "agents" / STUDENT, lab.state / "agents" / STUDENT
+    assert (record.state, record.stop_reason, record.started_at, record.restarts) == (
+        "stopped",
+        "created",
+        None,
+        0,
+    )
+    assert uuid.UUID(record.session_id).version == 4
+    assert lab.registry[record.lab_api_agent_id] == {
+        "role": "student",
+        "pid": None,
+        "host": None,
+    }
+    for folder in (
+        work,
+        work / "clone",
+        work / "home",
+        agent_state,
+        lab.sockets / "agents" / STUDENT,
+    ):
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+    token = (agent_state / "proxy_token").read_text()
+    assert (
+        re.fullmatch(r"[0-9a-f]{64}", token)
+        and stat.S_IMODE((agent_state / "proxy_token").stat().st_mode) == 0o600
+    )
+    assert sessions.proxy_agent(STUDENT).token == token
+
+    def git(*a):
+        return subprocess.run(
+            ["git", "-C", work / "clone", *a],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    assert (
+        git("remote", "get-url", "origin") == MIRROR_MOUNT
+    )  # as the agent sees the mirror
+    assert (
+        git("rev-parse", "HEAD")
+        == subprocess.run(
+            ["git", "-C", lab.scratch / "mirror.git", "rev-parse", "main"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    )
+
+
+def test_the_clone_shares_no_file_with_the_mirror(lab):
+    """A hard link would let the agent, who owns its clone, change an object file of the mirror."""
+    lab.sessions().create(STUDENT)
+    objects = [
+        p
+        for p in (
+            lab.scratch / "agents" / STUDENT / "clone" / ".git" / "objects"
+        ).rglob("*")
+        if p.is_file()
+    ]
+    assert objects and all(p.stat().st_nlink == 1 for p in objects)
+
+
+def test_create_twice_is_refused_and_changes_nothing(lab):
+    sessions = lab.sessions()
+    first = sessions.create(STUDENT)
+    with pytest.raises(FileExistsError):
+        sessions.create(STUDENT)
+    assert sessions.read_record(STUDENT) == first and len(lab.registry) == 1
+
+
+def test_create_after_a_crash_before_the_record_reuses_what_exists(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    token = (lab.state / "agents" / STUDENT / "proxy_token").read_text()
+    record_file(lab).unlink()  # the crash: everything but the record was made
+    (lab.scratch / "agents" / STUDENT / "clone").rename(
+        lab.scratch / "agents" / STUDENT / "clone.partial"
+    )
+    (lab.scratch / "agents" / STUDENT / "clone.partial" / "junk").write_text(
+        "x"
+    )  # a half-made clone
+    shutil.rmtree(lab.scratch / "agents" / STUDENT / "clone.partial" / ".git")
+    record = sessions.create(STUDENT)
+    assert (
+        lab.state / "agents" / STUDENT / "proxy_token"
+    ).read_text() == token  # never rotated by accident
+    assert (lab.scratch / "agents" / STUDENT / "clone" / ".git").is_dir()
+    assert not (lab.scratch / "agents" / STUDENT / "clone.partial").exists()
+    assert sessions.read_record(STUDENT) == record
+
+
+@pytest.mark.parametrize("agent_id", BAD_IDS)
+def test_no_method_touches_the_disk_for_a_bad_id(lab, agent_id):
+    sessions = lab.sessions()
+    before = sorted(p for p in lab.root.rglob("*") if "fake_" not in str(p))
+    for call in (
+        lambda: sessions.create(agent_id),
+        lambda: sessions.read_record(agent_id),
+        lambda: sessions.start(agent_id),
+        lambda: sessions.stop(agent_id, reason="x"),
+        lambda: sessions.is_running(agent_id),
+        lambda: sessions.session_name(agent_id),
+        lambda: sessions.proxy_agent(agent_id),
+        lambda: sessions.ensure_registered(agent_id),
+        lambda: sessions.replace(agent_id),
+        lambda: sessions.catch_up_text(agent_id),
+    ):
+        with pytest.raises(ValueError):
+            call()
+    assert sorted(p for p in lab.root.rglob("*") if "fake_" not in str(p)) == before
+    assert not lab.requests and not lab.tmux_sessions() and not lab.containers()
+
+
+def test_load_skips_folders_that_are_not_agents(lab, caplog):
+    sessions = lab.sessions()
+    sessions.create("postdoc")
+    (lab.state / "agents" / "stray folder").mkdir()
+    (lab.state / "agents" / "..evil").mkdir()
+    (lab.state / "agents" / "lab_manager").mkdir()
+    records, errors = sessions.load()
+    assert list(records) == ["postdoc"] and not errors
+    assert "not an agent id" in caplog.text
+
+
+def test_a_missing_record_is_refused(lab):
+    with pytest.raises(ResumeRecordError, match=r"resume\.json"):
+        lab.sessions().read_record(STUDENT)
+
+
+GOOD = {
+    "lab_api_agent_id": "agent-1", "session_id": "6f1c2a9e-0d4b-4c51-9a7e-3b2f8d1e5c40",
+    "image": "localhost/autoresearch-agent:test", "model": "claude-haiku-5-5", "effort": "low",
+    "profile": "testing", "state": "running", "stopped_mid_turn": False, "stop_reason": None,
+    "last_event_seq": 4211, "restarts": 0, "started_at": "2026-12-13T05:00:00Z", "stopped_at": None,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("change", [
+    {"session_id": "not-a-uuid"},
+    {"session_id": "6F1C2A9E-0D4B-4C51-9A7E-3B2F8D1E5C40"},  # a UUID, but not the canonical lower case
+    {"session_id": "{6f1c2a9e-0d4b-4c51-9a7e-3b2f8d1e5c40}"},
+    {"session_id": "urn:uuid:6f1c2a9e-0d4b-4c51-9a7e-3b2f8d1e5c40"},
+    {"session_id": "6f1c2a9e0d4b4c519a7e3b2f8d1e5c40"},
+    {"session_id": None}, {"session_id": 5},
+    {"state": "starting"}, {"state": "RUNNING"}, {"state": None},
+    {"stopped_mid_turn": "yes"}, {"stopped_mid_turn": 0}, {"stopped_mid_turn": None},
+    {"restarts": "0"}, {"restarts": -1}, {"restarts": 1.5}, {"restarts": True},
+    {"last_event_seq": -1}, {"last_event_seq": "4211"},
+    {"stop_reason": "owner stop"}, {"stop_reason": "x\ny"}, {"stop_reason": "A" * 5}, {"stop_reason": "a" * 41},
+    {"started_at": "yesterday"}, {"started_at": "2026-12-13T05:00:00+00:00"}, {"stopped_at": "2026-12-13T05:00:00Z\n"},
+    {"lab_api_agent_id": "../agents/x"}, {"lab_api_agent_id": ""}, {"lab_api_agent_id": "a" * 65},
+    {"lab_api_agent_id": "agent-1\n"},
+    {"image": "-v/etc:/etc"}, {"image": ""}, {"image": "img name"},
+    {"extra_field": 1},
+])  # fmt: skip
+def test_a_tampered_record_is_refused(lab, change):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    record_file(lab).write_text(json.dumps(GOOD | change))
+    with pytest.raises(ResumeRecordError):
+        sessions.read_record(STUDENT)
+
+
+@pytest.mark.parametrize("missing", list(GOOD))
+def test_a_record_with_a_missing_field_is_refused(lab, missing):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    record_file(lab).write_text(
+        json.dumps({k: v for k, v in GOOD.items() if k != missing})
+    )
+    with pytest.raises(ResumeRecordError):
+        sessions.read_record(STUDENT)
+
+
+def test_the_unmodified_good_record_reads(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    record_file(lab).write_text(json.dumps(GOOD))
+    assert sessions.read_record(STUDENT).restarts == 0
+
+
+@pytest.mark.parametrize("fraction", [0, 0.1, 0.5, 0.9, 0.99])
+def test_a_truncated_record_is_refused(lab, fraction):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    text = json.dumps(GOOD)
+    record_file(lab).write_text(text[: int(len(text) * fraction)])
+    with pytest.raises(ResumeRecordError):
+        sessions.read_record(STUDENT)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"[]",
+        b"null",
+        b'{"a": 1',
+        b"\xff\xfe\x00",
+        b"x" * 100_000,
+        b'{"state": "running"}',
+    ],
+)
+def test_garbage_in_place_of_a_record_is_refused(lab, content):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    record_file(lab).write_bytes(content)
+    with pytest.raises(ResumeRecordError):
+        sessions.read_record(STUDENT)
+
+
+def test_a_tampered_record_does_not_start_anything(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    tamper(
+        lab, model="claude-haiku-5-5 --dangerously-skip-permissions", state="running"
+    )  # model is current config's, not the record's
+    # The record's own model is ignored at start (the configuration's is used), so the
+    # values that reach the command line are the configuration's, never the file's.
+    start(lab, sessions, STUDENT)
+    assert "--dangerously-skip-permissions" not in " ".join(claude_args(lab))
+    assert "--model=claude-haiku-5-5" in claude_args(lab)
+
+
+def test_a_record_with_a_bad_session_id_is_not_resumed(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    tamper(lab, session_id="../../etc/passwd")
+    with pytest.raises(ResumeRecordError):
+        start(lab, sessions, STUDENT)
+    assert (
+        not lab.containers()
+        and not lab.tmux_sessions()
+        and not list((lab.sockets / "env").glob("*"))
+    )
+
+
+# ----------------------------------------------------------------- state transitions
+
+REACH = {
+    "stopped": lambda s: (s.start(STUDENT), s.stop(STUDENT, reason="test")),
+    "paused": lambda s: (
+        s.start(STUDENT),
+        s.stop(STUDENT, reason="test", state="paused"),
+    ),
+    "running": lambda s: s.start(STUDENT),
+    "replaced": lambda s: (
+        s.start(STUDENT),
+        s.stop(STUDENT, reason="test", state="replaced"),
+    ),
+}
+# The moves the spec's four states allow (Section 3.4), written out here independently of the code.
+LEGAL = {
+    "stopped": {"running", "replaced"},
+    "paused": {"running", "stopped", "replaced"},
+    "running": {"running", "stopped", "paused", "replaced"},
+    "replaced": set(),
+}
+
+
+def test_the_transition_table_is_the_one_written_out_here():
+    assert {
+        k: v for k, v in TRANSITIONS.items() if k is not None
+    } == LEGAL and TRANSITIONS[None] == {"stopped"}
+
+
+@pytest.mark.parametrize("old", list(LEGAL))
+@pytest.mark.parametrize("new", ["running", "stopped", "paused", "replaced"])
+def test_every_state_transition(lab, old, new):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    REACH[old](sessions)
+    before = sessions.read_record(STUDENT)
+    assert before.state == old
+    pid_before = (
+        lab.container(f"test-lab-{STUDENT}")["pid"] if lab.containers() else None
+    )
+    attempt = (
+        (lambda: sessions.start(STUDENT))
+        if new == "running"
+        else (lambda: sessions.stop(STUDENT, reason="test", state=new))
+    )
+    if new in LEGAL[old]:
+        after = attempt()
+        assert after.state == new == sessions.read_record(STUDENT).state
+        assert (
+            bool(lab.containers()) == (new == "running") == sessions.is_running(STUDENT)
+        )
+        assert (lab.tmux_sessions() == [f"test-lab-{STUDENT}"]) == (new == "running")
+        if (
+            old == new == "running"
+        ):  # a restart: a new container, the session resumed once more
+            assert (
+                lab.container(f"test-lab-{STUDENT}")["pid"] != pid_before
+                and after.restarts == before.restarts + 1
+            )
+    else:
+        with pytest.raises(ValueError, match=r"not allowed|cannot start"):
+            attempt()
+        assert sessions.read_record(STUDENT) == before
+        assert bool(lab.containers()) == (old == "running")
+
+
+def test_stop_refuses_a_state_that_is_not_a_stop(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    with pytest.raises(ValueError, match="stop records"):
+        sessions.stop(STUDENT, reason="x", state="running")
+
+
+def test_the_whole_life_of_an_agent(lab):
+    sessions = lab.sessions()
+    created = sessions.create(STUDENT)
+    first = start(lab, sessions, STUDENT)
+    new_args = claude_args(lab)
+    assert (
+        f"--session-id={created.session_id}" in new_args
+        and "--system-prompt-snapshot=off" not in new_args
+    )
+    assert (
+        (first.state, first.restarts) == ("running", 0)
+        and first.started_at
+        and first.stop_reason is None
+    )
+    stopped = sessions.stop(STUDENT, reason="owner_stop")
+    assert (stopped.state, stopped.stop_reason, stopped.stopped_mid_turn) == (
+        "stopped",
+        "owner_stop",
+        True,
+    )
+    assert stopped.stopped_at and not lab.containers() and not lab.tmux_sessions()
+    resumed = start(lab, sessions, STUDENT)
+    args = claude_args(lab)
+    assert (
+        f"--resume={created.session_id}" in args
+        and "--system-prompt-snapshot=off" in args
+    )
+    assert not any(a.startswith("--session-id") for a in args)
+    assert (resumed.restarts, resumed.session_id, resumed.started_at) == (
+        1,
+        created.session_id,
+        first.started_at,
+    )
+    paused = sessions.stop(STUDENT, reason="usage_pause", state="paused")
+    assert paused.state == "paused" and not lab.containers()
+    assert start(lab, sessions, STUDENT).restarts == 2
+    new_id = sessions.replace(STUDENT)
+    assert new_id == "student1-g2" and sessions.read_record(STUDENT).state == "replaced"
+    assert (
+        sessions.read_record(new_id).stop_reason == "created" and not lab.containers()
+    )
+    assert created.lab_api_agent_id not in lab.registry  # deregistered
+    with pytest.raises(ValueError, match="replaced and cannot start"):
+        start(lab, sessions, STUDENT)
+
+
+def test_a_crash_before_the_container_leaves_a_record_that_is_started_new_not_resumed(
+    lab,
+):
+    """``--resume`` of a session Claude never wrote would fail; so would ``--session-id`` of one it wrote."""
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    tamper(
+        lab, state="running", started_at="2026-12-13T05:00:00Z"
+    )  # what start left before the crash
+    start(lab, sessions, STUDENT)
+    assert f"--session-id={record.session_id}" in claude_args(lab)
+    sessions.end(STUDENT)
+    start(lab, sessions, STUDENT)  # now Claude has written the session
+    assert f"--resume={record.session_id}" in claude_args(lab)
+
+
+def test_a_crash_after_the_container_but_before_stop_is_recorded_resumes_the_session(
+    lab,
+):
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)  # the container runs and Claude wrote its session ...
+    leftover = lab.container(f"test-lab-{STUDENT}")["pid"]
+    again = (
+        lab.sessions()
+    )  # ... then the lab manager died; a new one starts the agent again
+    start(lab, again, STUDENT)
+    assert (
+        lab.container(f"test-lab-{STUDENT}")["pid"] != leftover
+    )  # the leftover was ended
+    assert lab.containers() == [f"test-lab-{STUDENT}"] and lab.tmux_sessions() == [
+        f"test-lab-{STUDENT}"
+    ]
+    assert f"--resume={record.session_id}" in claude_args(lab)
+    assert again.read_record(STUDENT).restarts == 1
+
+
+def test_a_session_written_only_by_the_agent_cannot_change_the_session_id(lab):
+    """The id comes from the record; the home is only asked whether a file of that id exists."""
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    other = lab.scratch / "agents" / STUDENT / "home" / ".claude" / "projects" / "-work"
+    other.mkdir(parents=True)
+    (other / f"{uuid.uuid4()}.jsonl").write_text("{}\n")  # a session of another id
+    start(lab, sessions, STUDENT)
+    assert f"--session-id={record.session_id}" in claude_args(lab)
+
+
+# ------------------------------------------------------------------------- stop details
+
+
+def test_stop_calls_wind_down_with_the_grace_period_after_writing_the_record(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    seen = {}
+
+    def wind_down(agent_id, seconds):
+        seen.update(
+            agent=agent_id,
+            seconds=seconds,
+            state=sessions.read_record(STUDENT).state,
+            up=bool(lab.containers()),
+        )
+        return True
+
+    record = sessions.stop(STUDENT, reason="owner_stop", wind_down=wind_down)
+    assert seen == {
+        "agent": STUDENT,
+        "seconds": pytest.approx(0.02 * 60),
+        "state": "stopped",
+        "up": True,
+    }
+    assert (
+        record.stopped_mid_turn is False
+        and sessions.read_record(STUDENT).stopped_mid_turn is False
+    )
+    assert not lab.containers()
+
+
+def test_stop_ends_the_session_and_keeps_mid_turn_when_the_agent_did_not_finish(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    record = sessions.stop(
+        STUDENT, reason="owner_stop", wind_down=lambda agent, seconds: False
+    )
+    assert (
+        record.stopped_mid_turn is True
+        and not lab.containers()
+        and not lab.tmux_sessions()
+    )
+
+
+def test_stop_does_not_ask_an_agent_that_is_not_running(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    lab.container(f"test-lab-{STUDENT}")  # exists
+    sessions.end(STUDENT)
+    asked = []
+    sessions.stop(
+        STUDENT, reason="owner_stop", wind_down=lambda a, s: asked.append(a) or True
+    )
+    assert asked == []
+
+
+def test_a_failing_wind_down_still_ends_the_session_and_the_record_says_stopped(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+
+    def broken(agent_id, seconds):
+        raise RuntimeError("hook failed")
+
+    with pytest.raises(RuntimeError, match="hook failed"):
+        sessions.stop(STUDENT, reason="owner_stop", wind_down=broken)
+    assert not lab.containers() and sessions.read_record(STUDENT).state == "stopped"
+
+
+def test_a_stop_that_crashes_after_the_record_leaves_a_session_the_cold_start_ends(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    tamper(
+        lab,
+        state="stopped",
+        stop_reason="owner_stop",
+        stopped_at="2026-12-13T05:00:00Z",
+    )  # record written, session left
+    assert lab.containers()
+    records, errors = lab.sessions().load()
+    assert not errors and lab.sessions().resume_all(records) == {}
+    assert not lab.containers() and not lab.tmux_sessions()
+
+
+def test_a_session_whose_container_died_is_not_running_and_can_be_started_again(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    subprocess.run(
+        [
+            lab.bin / "podman-hpc",
+            "rm",
+            "--force",
+            "--time",
+            "1",
+            "--ignore",
+            f"test-lab-{STUDENT}",
+        ],
+        env={"SCRATCH": str(lab.podman)},
+        check=True,
+    )
+    deadline = time.monotonic() + 5
+    while sessions.is_running(STUDENT) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not sessions.is_running(STUDENT)
+    assert lab.tmux_sessions() == [
+        f"test-lab-{STUDENT}"
+    ]  # the dead pane stays (remain-on-exit) for its text
+    pane = run_tmux(
+        lab.sockets,
+        "list-panes",
+        "-t",
+        f"=test-lab-{STUDENT}:",
+        "-F",
+        "#{pane_dead} #{pane_dead_status}",
+    ).stdout.split()
+    assert pane[0] == "1" and pane[1].isdigit()
+    start(lab, sessions, STUDENT)
+    assert sessions.is_running(STUDENT)
+
+
+def test_tmux_targets_are_exact_matches(lab):
+    sessions = lab.sessions()
+    sessions.create("student1-g1")
+    start(lab, sessions, "student1-g1")
+    assert sessions.is_running("student1-g1") and not sessions.is_running(
+        "student1-g10"
+    )
+    assert sessions.session_name("postdoc") == "test-lab-postdoc"
+    ten = lab.sessions()
+    ten.create("student1-g10")
+    start(lab, ten, "student1-g10")
+    ten.stop("student1-g10", reason="x")  # must not end student1-g1
+    assert sessions.is_running("student1-g1")
+
+
+# ------------------------------------------------------------------- start and failures
+
+
+def test_start_runs_the_container_in_a_tmux_session_with_a_cleaned_environment(
+    lab, spy
+):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    runs = [c for c in lab.podman_calls() if c["argv"][0] == "run"]
+    assert len(runs) == 1 and set(runs[0]["env"]) <= {
+        "PATH",
+        "HOME",
+        "SCRATCH",
+        "LC_CTYPE",
+        "LANG",
+    }
+    assert {"PATH", "HOME", "SCRATCH"} <= set(runs[0]["env"])
+    assert all(
+        set(c["env"]) <= {"PATH", "HOME", "SCRATCH", "LC_CTYPE", "LANG"}
+        for c in lab.podman_calls()
+    )
+    tmux_new = next(c for c in spy if "new-session" in c)
+    assert tmux_new[tmux_new.index("--") + 1 :][:2] == [
+        "/usr/bin/env",
+        "-i",
+    ]  # tmux never hands over its own environment
+    assert (
+        tmux_new[tmux_new.index("-s") + 1] == f"test-lab-{STUDENT}" and "-d" in tmux_new
+    )
+    assert (
+        ";" in tmux_new and "remain-on-exit" in tmux_new
+    )  # the dead pane is kept for its text
+    container = lab.container(f"test-lab-{STUDENT}")
+    assert container["env_file_mode"] == "0o600"
+    assert container["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == DUMMY_TOKEN
+    assert (
+        container["env"]["THE_LAB_PASSWORD"]
+        == (lab.state / "agents" / STUDENT / "proxy_token").read_text()
+    )
+    assert container["env"]["THE_LAB_USER"] == STUDENT
+    assert not list(
+        (lab.sockets / "env").glob("*")
+    )  # deleted once the container exists
+
+
+def test_start_gives_every_agent_its_own_clone_home_and_socket_folder(lab):
+    sessions = lab.sessions()
+    for agent_id in ("postdoc", STUDENT):
+        sessions.create(agent_id)
+        start(lab, sessions, agent_id)
+    mounts = {
+        a: lab.container(f"test-lab-{a}")["volumes"] for a in ("postdoc", STUDENT)
+    }
+    for agent_id, volumes in mounts.items():
+        assert volumes["/work"].endswith(f"agents/{agent_id}/clone") and volumes[
+            "/home/agent"
+        ].endswith(f"agents/{agent_id}/home")
+        assert volumes["/run/lab/sock"] == str(lab.sockets / "agents" / agent_id)
+    assert mounts["postdoc"]["/work"] != mounts[STUDENT]["/work"]
+
+
+def test_nothing_secret_is_on_any_command_line(lab, spy):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    sessions.stop(STUDENT, reason="x")
+    start(lab, sessions, STUDENT)
+    proxy_token = (lab.state / "agents" / STUDENT / "proxy_token").read_text()
+    every = [
+        a for call in [*spy, *(c["argv"] for c in lab.podman_calls())] for a in call
+    ]
+    assert not any(DUMMY_TOKEN in a or proxy_token in a for a in every)
+    assert not any(
+        a.startswith(("CLAUDE_CODE_OAUTH_TOKEN", "THE_LAB_PASSWORD")) for a in every
+    )
+    # and not in the pane's text, which the owner may read
+    assert (
+        DUMMY_TOKEN
+        not in run_tmux(
+            lab.sockets, "capture-pane", "-p", "-t", f"=test-lab-{STUDENT}:"
+        ).stdout
+    )
+
+
+def test_the_command_replaces_claude_and_nothing_else(lab):
+    sessions = lab.sessions(command=["claude", "--version"])
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    assert claude_args(lab) == ["claude", "--version"]
+
+
+def test_a_container_that_fails_to_start_once_is_started_again(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("fail_next", "1")
+    record = start(lab, sessions, STUDENT)
+    runs = [c for c in lab.podman_calls() if c["argv"][0] == "run"]
+    assert record.state == "running" and len(runs) == 2 and sessions.is_running(STUDENT)
+    assert not list((lab.sockets / "env").glob("*"))
+
+
+def test_two_transient_failures_are_survived_and_three_are_not(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("fail_next", "2")
+    assert start(lab, sessions, STUDENT).state == "running"
+    sessions.stop(STUDENT, reason="x")
+    lab.control("fail_next", "3")
+    with pytest.raises(SessionStartError, match=r"attempt 3 of 3.*pasta failed"):
+        start(lab, sessions, STUDENT)
+    assert (
+        sessions.read_record(STUDENT).state == "stopped"
+        and sessions.read_record(STUDENT).stop_reason == "start_failed"
+    )
+    assert (
+        not lab.containers()
+        and not lab.tmux_sessions()
+        and not list((lab.sockets / "env").glob("*"))
+    )
+
+
+def test_a_container_that_always_fails_is_given_up_without_retrying_other_errors(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("fail_always", "Error: image not known")
+    with pytest.raises(SessionStartError, match="image not known"):
+        start(lab, sessions, STUDENT)
+    assert (
+        len([c for c in lab.podman_calls() if c["argv"][0] == "run"]) == 1
+    )  # only pasta's error is retried
+    record = sessions.read_record(STUDENT)
+    assert (record.state, record.stop_reason) == ("stopped", "start_failed")
+    assert not lab.containers() and not lab.tmux_sessions()
+    (
+        lab.podman / "fake_podman" / "fail_always"
+    ).unlink()  # and the agent can be started once the cause is fixed
+    assert start(lab, sessions, STUDENT).state == "running"
+
+
+def test_a_container_that_never_appears_times_out(lab, monkeypatch):
+    monkeypatch.setattr(sessions_module, "START_TIMEOUT_S", 0.3)
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("delay", "30")  # the fake podman-hpc takes 30 s to create the container
+    with pytest.raises(SessionStartError, match="did not appear in time"):
+        start(lab, sessions, STUDENT)
+    assert (
+        sessions.read_record(STUDENT).stop_reason == "start_failed"
+        and not lab.tmux_sessions()
+    )
+
+
+def test_a_token_file_that_others_can_read_is_refused_before_anything_starts(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.token_file.chmod(0o644)
+    with pytest.raises(ValueError, match="mode 600"):
+        start(lab, sessions, STUDENT)
+    assert (
+        not lab.containers()
+        and not lab.podman_calls()
+        and sessions.read_record(STUDENT).state == "stopped"
+    )
+
+
+def test_a_token_file_that_is_a_link_is_refused(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    real = lab.token_file.with_name("real")
+    real.write_text(DUMMY_TOKEN)
+    real.chmod(0o600)
+    lab.token_file.unlink()
+    lab.token_file.symlink_to(real)
+    with pytest.raises(ValueError, match="regular file"):
+        start(lab, sessions, STUDENT)
+
+
+def test_an_empty_token_is_refused(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.token_file.write_text("\n")
+    with pytest.raises(ValueError, match="bad env-file entry"):
+        start(lab, sessions, STUDENT)
+    assert not list((lab.sockets / "env").glob("*"))
+
+
+def test_a_missing_role_file_fails_before_anything_changes(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    (lab.root / "roles" / "student.md").unlink()
+    with pytest.raises(ValueError, match="bad or missing mount"):
+        start(lab, sessions, STUDENT)
+    assert sessions.read_record(STUDENT).state == "stopped" and not lab.tmux_sessions()
+
+
+def test_a_leftover_env_file_from_a_crash_is_replaced(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    (lab.sockets / "env").mkdir(mode=0o700)
+    (lab.sockets / "env" / f"{STUDENT}.env").write_text("old")
+    assert start(lab, sessions, STUDENT).state == "running"
+
+
+def test_an_unsupported_model_is_refused(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    bad = sessions.agents.model_copy(
+        update={"overrides": {"student": ModelEffort(model="gpt-9", effort="low")}}
+    )
+    with pytest.raises(ValueError, match="supported_models"):
+        lab.sessions(agents=bad).start(STUDENT)
+
+
+def test_overrides_win_in_the_order_agent_then_role_then_profile(lab):
+    sessions = lab.sessions()
+    agents = sessions.agents.model_copy(
+        update={
+            "overrides": {
+                "student": ModelEffort(model="claude-sonnet-5-5", effort="high"),
+                STUDENT: ModelEffort(model="claude-opus-5-5", effort="max"),
+            }
+        }
+    )
+    assert agents.model_for(STUDENT).model == "claude-opus-5-5"
+    assert agents.model_for("student2-g1").effort == "high"
+    assert agents.model_for("postdoc").model == "claude-haiku-5-5"
+
+
+# -------------------------------------------------------------------------- admission
+
+
+def test_low_memory_delays_a_start_and_changes_nothing(lab, monkeypatch, spy):
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(admission_min_free_gib=4)
+    )
+    sessions.create(STUDENT)
+    spy.clear()
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: 3.99)
+    before = sessions.read_record(STUDENT)
+    with pytest.raises(AdmissionDelayed, match=r"3\.99 GiB free, 4\.0 needed"):
+        start(lab, sessions, STUDENT)
+    assert (
+        sessions.read_record(STUDENT) == before and not spy and not lab.podman_calls()
+    )
+    assert not (lab.sockets / "env").exists() or not list(
+        (lab.sockets / "env").glob("*")
+    )
+
+
+def test_exactly_the_minimum_is_enough(lab, monkeypatch):
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(admission_min_free_gib=4)
+    )
+    sessions.create(STUDENT)
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: 4.0)
+    assert start(lab, sessions, STUDENT).state == "running"
+
+
+def test_waiting_agents_start_in_admission_order_and_none_jumps_ahead(lab, monkeypatch):
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(admission_min_free_gib=4)
+    )
+    ids = [
+        "student1-g1",
+        "student2-g1",
+        "skeptic-T-000001",
+        "postdoc",
+        "reviewer-RV-001",
+    ]
+    for agent_id in ids:
+        sessions.create(agent_id)
+    free = iter(
+        [1.0, 1.0, 9.0, 1.0, 9.0, 1.0, 9.0, 9.0, 1.0, 9.0, 1.0, 9.0]
+    )  # memory frees and fills again
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: next(free))
+    started = []
+    real = Sessions.start
+
+    def start(self, agent_id):
+        record = real(self, agent_id)
+        started.append(agent_id)
+        return record
+
+    monkeypatch.setattr(Sessions, "start", start)
+    assert sessions.start_in_order(ids) == {}
+    assert started == [
+        "postdoc",
+        "reviewer-RV-001",
+        "skeptic-T-000001",
+        "student1-g1",
+        "student2-g1",
+    ]
+
+
+def test_the_wait_for_memory_ends_when_the_lab_manager_stops(lab, monkeypatch):
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(admission_min_free_gib=4)
+    )
+    sessions.create(STUDENT)
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: 0.5)
+    monkeypatch.setattr(sessions_module, "ADMISSION_POLL_S", 30.0)
+    threading.Timer(0.2, sessions.stopping.set).start()
+    began = time.monotonic()
+    assert sessions.start_in_order([STUDENT]) == {}
+    assert time.monotonic() - began < 5 and not lab.containers()
+
+
+def test_one_agent_that_cannot_start_does_not_keep_the_others_down(lab):
+    sessions = lab.sessions()
+    for agent_id in ("postdoc", STUDENT):
+        sessions.create(agent_id)
+    (lab.root / "roles" / "postdoc.md").unlink()
+    failures = sessions.start_in_order(["postdoc", STUDENT])
+    assert list(failures) == ["postdoc"] and isinstance(failures["postdoc"], ValueError)
+    assert lab.containers() == [f"test-lab-{STUDENT}"]
+
+
+# --------------------------------------------------------------- registration, catch-up
+
+
+def test_ensure_registered_keeps_an_id_the_server_knows(lab):
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    lab.requests.clear()
+    assert sessions.ensure_registered(STUDENT) == record
+    assert [m for m, *_ in lab.requests] == ["GET"]
+
+
+def test_an_id_the_server_lost_is_registered_again_and_the_record_follows(lab):
+    sessions = lab.sessions()
+    record = sessions.create(STUDENT)
+    lab.registry.clear()  # the server lost every registration
+    lab.requests.clear()
+    new = sessions.ensure_registered(STUDENT)
+    assert (
+        new.lab_api_agent_id != record.lab_api_agent_id
+        and new.lab_api_agent_id in lab.registry
+    )
+    assert sessions.read_record(STUDENT).lab_api_agent_id == new.lab_api_agent_id
+    assert [m for m, *_ in lab.requests] == [
+        "GET",
+        "POST",
+        "POST",
+    ]  # known? no; resume it? unknown; a new one
+    assert lab.requests[1][2]["resume_agent_id"] == record.lab_api_agent_id
+    assert (
+        lab.registry[new.lab_api_agent_id]["pid"] is None
+    )  # start-up pruning never retires it
+
+
+def test_the_lab_manager_identity_is_registered_once_and_again_when_lost(lab):
+    sessions = lab.sessions()
+    first = sessions.lab_manager_api_id()
+    assert (
+        sessions.lab_manager_api_id() == first
+        and lab.registry[first]["role"] == "lab_manager"
+    )
+    assert (lab.state / "lab_manager_api_id").read_text().strip() == first
+    assert len([r for r in lab.requests if r[0] == "POST"]) == 1
+    lab.registry.clear()
+    second = sessions.lab_manager_api_id()
+    assert (
+        second != first
+        and (lab.state / "lab_manager_api_id").read_text().strip() == second
+    )
+
+
+def test_an_unreachable_server_is_an_error_not_a_new_agent(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    original = sessions.api
+    import httpx
+
+    sessions.api = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(500, json={})),
+        base_url="http://x",
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        sessions.ensure_registered(STUDENT)
+    sessions.api = original
+
+
+def test_replace_refuses_everything_but_students_and_a_second_replace(lab):
+    sessions = lab.sessions()
+    sessions.create("postdoc")
+    with pytest.raises(ValueError, match="only students"):
+        sessions.replace("postdoc")
+    sessions.create(STUDENT)
+    assert sessions.replace(STUDENT) == "student1-g2"
+    with pytest.raises(ValueError, match="already replaced by student1-g2"):
+        sessions.replace(STUDENT)
+    assert sessions.replace("student1-g2") == "student1-g3"
+
+
+def test_a_replace_that_a_crash_interrupted_is_finished_by_calling_it_again(
+    lab, monkeypatch
+):
+    """Crash after the old record says ``replaced`` but before the successor exists."""
+    sessions = lab.sessions()
+    old = sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    # A scoped patch: ``monkeypatch.undo()`` would also undo the fixture's PATH, after which
+    # ``podman-hpc`` is the real one on Perlmutter and missing in CI.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Sessions,
+            "create",
+            lambda self, agent_id: (_ for _ in ()).throw(KeyboardInterrupt),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            sessions.replace(STUDENT)
+    assert sessions.read_record(STUDENT).state == "replaced" and not lab.containers()
+    assert not (lab.state / "agents" / "student1-g2").exists()
+    again = lab.sessions()
+    assert again.replace(STUDENT) == "student1-g2"
+    assert again.read_record("student1-g2").state == "stopped"
+    assert again.read_record(STUDENT).stop_reason == "replaced"
+    assert old.lab_api_agent_id not in lab.registry
+
+
+def test_replace_stops_a_running_student_through_the_wind_down(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    asked = []
+    sessions.replace(STUDENT, wind_down=lambda a, s: asked.append(a) or True)
+    assert asked == [STUDENT] and not lab.containers()
+    assert sessions.read_record(STUDENT).stop_reason == "replaced"
+
+
+def test_the_catch_up_text_comes_from_the_record_and_is_capped(lab):
+    sessions = lab.sessions(catch_up_events=lambda agent, seq: [f"event after {seq}"])
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    sessions.stop(STUDENT, reason="usage_pause", state="paused")
+    start(lab, sessions, STUDENT)
+    text = sessions.catch_up_text(STUDENT)
+    assert (
+        "resume number 1" in text
+        and "usage_pause" in text
+        and "middle of a step" in text
+    )
+    assert "event after 0" in text and "lab_state" in text
+    big = lab.sessions(catch_up_events=lambda agent, seq: ["é" * 10_000])
+    capped = big.catch_up_text(STUDENT)
+    assert len(capped.encode()) <= 8192 and capped.startswith("[lab]")
+
+
+def test_the_catch_up_after_a_crash_says_the_agent_was_stopped_mid_turn_now(lab):
+    """A session the lab manager lost is a stop; an older, finished stop must not be reported."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    sessions.stop(STUDENT, reason="owner_stop", wind_down=lambda a, s: True)
+    start(lab, sessions, STUDENT)  # running again; then the lab manager dies
+    again = lab.sessions()
+    start(lab, again, STUDENT)
+    record = again.read_record(STUDENT)
+    assert record.stop_reason == "lab_restart" and record.stopped_mid_turn
+    text = again.catch_up_text(STUDENT)
+    assert (
+        "lab_restart" in text
+        and "middle of a step" in text
+        and "owner_stop" not in text
+    )
+    assert record.restarts == 2
+
+
+def test_the_catch_up_says_the_step_was_finished_when_the_agent_confirmed_it(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    sessions.stop(STUDENT, reason="owner_stop", wind_down=lambda a, s: True)
+    assert "you had finished your step" in sessions.catch_up_text(STUDENT)
+
+
+# ------------------------------------------------------------------ load and resume_all
+
+
+def test_load_separates_valid_records_from_refused_ones(lab):
+    sessions = lab.sessions()
+    for agent_id in ("postdoc", STUDENT, "student2-g1"):
+        sessions.create(agent_id)
+    record_file(lab, "student2-g1").write_text("{")  # truncated
+    record_file(lab, STUDENT).unlink()  # missing
+    records, errors = sessions.load()
+    assert list(records) == ["postdoc"] and sorted(errors) == [STUDENT, "student2-g1"]
+    assert all(isinstance(e, ResumeRecordError) for e in errors.values())
+
+
+def test_resume_all_starts_running_and_never_started_agents_only(lab):
+    sessions = lab.sessions()
+    ids = ["postdoc", "student1-g1", "student2-g1", "student3-g1", "student4-g1"]
+    for agent_id in ids:
+        sessions.create(agent_id)
+    start(lab, sessions, "postdoc")  # running when the lab manager dies
+    start(
+        lab, sessions, "student2-g1"
+    )  # its record then says stopped, but the container is left
+    tamper(
+        lab,
+        "student2-g1",
+        state="stopped",
+        stop_reason="owner_stop",
+        stopped_at="2026-12-13T05:00:00Z",
+    )
+    start(lab, sessions, "student3-g1")
+    sessions.stop("student3-g1", reason="usage_pause", state="paused")
+    start(lab, sessions, "student4-g1")
+    sessions.stop("student4-g1", reason="replaced", state="replaced")
+    # student1-g1 was created and never started.
+    assert "test-lab-student2-g1" in lab.containers()
+    again = lab.sessions()
+    records, errors = again.load()
+    assert not errors and again.resume_all(records) == {}
+    assert sorted(lab.containers()) == ["test-lab-postdoc", "test-lab-student1-g1"]
+    assert again.read_record("postdoc").restarts == 1  # resumed
+    assert again.read_record("student1-g1").restarts == 0  # started new
+    assert f"--session-id={again.read_record('student1-g1').session_id}" in claude_args(
+        lab, "student1-g1"
+    )
+
+
+def test_resume_all_retries_an_agent_whose_container_did_not_start(lab):
+    """A transient failure at one cold start must not keep the agent down at every later one."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    lab.control("fail_always", "Error: image not known")
+    with pytest.raises(SessionStartError):
+        sessions.start(STUDENT)
+    assert sessions.read_record(STUDENT).stop_reason == "start_failed"
+    (lab.podman / "fake_podman" / "fail_always").unlink()
+    records, _ = sessions.load()
+    assert sessions.resume_all(records) == {}
+    assert lab.containers() == [f"test-lab-{STUDENT}"]
+    assert sessions.read_record(STUDENT).state == "running"
+
+
+def test_the_lab_manager_id_file_is_validated_before_it_reaches_a_url(lab):
+    sessions = lab.sessions()
+    (lab.state / "lab_manager_api_id").write_text("../agents/x?y\n")
+    with pytest.raises(ValueError, match=r"the_lab\.api id"):
+        sessions.lab_manager_api_id()
+    assert not lab.requests
+
+
+def test_resume_all_ends_the_container_of_an_agent_that_should_not_run(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    tamper(
+        lab,
+        state="paused",
+        stop_reason="usage_pause",
+        stopped_at="2026-12-13T05:00:00Z",
+    )
+    records, _ = sessions.load()
+    sessions.resume_all(records)
+    assert not lab.containers() and not lab.tmux_sessions()
+
+
+# ---------------------------------------------------------------------- the real tmux CLI
+
+
+def test_run_tmux_uses_the_sockets_folder_and_checks(lab):
+    with pytest.raises(subprocess.CalledProcessError):
+        run_tmux(lab.sockets, "kill-session", "-t", "=nothing")
+    assert (
+        run_tmux(lab.sockets, "kill-session", "-t", "=nothing", check=False).returncode
+        == 1
+    )
+
+
+def test_two_threads_starting_the_same_agent_do_not_race(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    results = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(start(lab, sessions, STUDENT).state)
+        )
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == ["running"] * 4 and lab.containers() == [f"test-lab-{STUDENT}"]
+    assert (
+        sessions.read_record(STUDENT).restarts == 3
+    )  # started once, resumed three times

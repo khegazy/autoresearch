@@ -231,13 +231,23 @@ def test_managed_settings(tmp_path):
         "Stop",
         "SessionStart",
     }
-    assert settings["hooks"]["SessionStart"][0]["matcher"] == "compact"
+    # One script, two sources: compact (WP14) and resume (WP9a, the catch-up message).
+    assert [e["matcher"] for e in settings["hooks"]["SessionStart"]] == [
+        "compact",
+        "resume",
+    ]
     guard = settings["hooks"]["PreToolUse"][0]
     assert guard["hooks"][0]["command"] == (
         f"/usr/local/bin/lab-guard 10 /usr/bin/python3 -I {tmp_path}/guard.py"
     )
     assert guard["hooks"][0]["onFailure"] == "block"  # fail closed, as lab-guard does
     assert guard["hooks"][0]["timeout"] > 10  # longer than the wrapper's own limit
+    # Claude Code's default hook timeout is 600 s: every lab hook must carry its own, 15 s.
+    entries = [
+        h for hooks in settings["hooks"].values() for e in hooks for h in e["hooks"]
+    ]
+    assert len(entries) == 5 and all(h["timeout"] == 15 for h in entries)
+    assert "timeout" not in settings["statusLine"]  # the status line is not a hook
     commands = [
         h["command"]
         for hooks in settings["hooks"].values()

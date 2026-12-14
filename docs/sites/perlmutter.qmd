@@ -236,6 +236,46 @@ Measured on a login node with the trial image, for `docs/design/scorer.qmd`
    (NumPy only) is a small part.
 7. **Not measured.** Frontier (Apptainer) has not been tried.
 
+## 9. Agent sessions in tmux, and memory on a login node
+
+Measured on 13 December 2026 (tmux 3.3a), by `tests/site/test_sessions_site.py`; the code is
+described in `docs/design/sessions.qmd`.
+
+1. **The container runs as the command of a tmux session.** The lab manager starts
+   `tmux -S <sockets>/tmux.sock new-session -d -s <lab>-<agent> -- /usr/bin/env -i PATH=...
+   HOME=... SCRATCH=... podman-hpc run ...`. tmux gives a session's command its own
+   environment, and podman-hpc turns on host mounts from `MOUNT_*` variables (Section 3), so
+   the command is wrapped in `env -i` with the same short environment as every other
+   podman-hpc call. The container's name equals the session's name.
+2. **tmux matches targets by name prefix.** `has-session -t test-lab-student1-g1` succeeds when
+   only `test-lab-student1-g10` exists. Write every session target as `=<name>`, and a window or
+   pane target as `=<name>:` (without the colon, `list-panes` reports an error). The
+   `=` prefix is exact matching (tmux manual, "COMMANDS", target-session).
+3. **Keep a finished pane.** `set-option -w -t =<name>: remain-on-exit on` keeps the pane
+   after its command ends, so `tmux list-panes -t =<name>: -F '#{pane_dead} #{pane_dead_status}'`
+   reads `1 <exit code>` and `capture-pane -p` shows podman's error text. A container that exited
+   with 7 gave `1 7`; one removed with `podman-hpc rm --force` gave `1 143` (SIGTERM). Without this
+   option the session vanishes with the container and the error is lost. The same holds for
+   `<lab>-serve`: a killed `serve` leaves its dead pane, and a new `new-session -s <lab>-serve`
+   fails with "duplicate session" until that session is killed (measured in the review of WP9a).
+4. **Two cheap podman-hpc calls.** `podman-hpc container exists <name>` takes about 0.6 s and
+   exits 1 if there is no such container. `podman-hpc rm --force --time <seconds> --ignore <name>`
+   stops a running container (SIGTERM, then SIGKILL after the time) and removes it in about
+   0.6 s, and exits 0 if the container does not exist; use it before every start, so a container
+   left by a crashed lab manager is never started twice.
+5. **Free memory on a login node is not `MemAvailable`.** `/proc/meminfo` `MemAvailable` was
+   about 375 GiB, but each user's processes share the cgroup `user.slice/user-<uid>.slice`, whose
+   `memory.max` was 30 GiB. The limit that kills processes is the cgroup's. The headroom is
+   `memory.max - memory.current + inactive_file` (`memory.stat`; page cache the kernel can drop).
+6. **A failed start creates the container first.** A `podman-hpc run` whose pasta network
+   helper fails leaves a container in state `created` (seen without `--rm`; with `--rm` it is
+   removed a moment later), so "the container exists" does not mean "it started". The lab
+   manager waits for `podman-hpc container inspect --format '{{.State.Status}}'` to read
+   `running` (measured in the review of WP9a, with a pasta option that does not exist).
+7. **Dead sessions need no hook.** The lab manager finds that a session has started or ended by
+   polling the container's state and the pane's `pane_dead` flag; it uses no tmux hook and does not
+   poll `podman-hpc ps`.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -243,5 +283,6 @@ Measured on a login node with the trial image, for `docs/design/scorer.qmd`
 - NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
+- Agent sessions (Section 8): `tests/site/test_sessions_site.py`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.
 - Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.

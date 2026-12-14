@@ -1,0 +1,141 @@
+"""A fake ``tmux`` for the session tests: just the commands the lab manager uses.
+
+State lives next to the socket path given with ``-S``: ``<socket folder>/fake_tmux/<session>.json``
+(pid of the pane's wrapper, ``dead``, ``status``, ``remain``), ``<session>.out`` (the pane's
+text) and ``<session>.clients`` (one line per attached client; tests write it). Like the real
+tmux server, the panes outlive the process that created them: each pane is a detached wrapper
+that runs the command, writes its output and exit status, and (without ``remain-on-exit``)
+removes the session. ``new-session`` of an existing name fails as the real one does.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """Hold the fake server's one lock: ``new-session``, the panes and ``kill-session`` all
+    read, change and write the same files, and on a busy machine they interleave."""
+    with (folder / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def save(path, info):
+    """Write a session's state whole (rename), so a concurrent reader never sees half of it."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(info))
+    os.replace(temporary, path)
+
+
+def pane(folder, name, command):
+    """The detached wrapper: run ``command``, record how it ended."""
+    state = folder / f"{name}.json"
+    out = (folder / f"{name}.out").open("ab")
+    child = subprocess.Popen(command, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+    with locked(folder):
+        info = json.loads(state.read_text())
+        info["child"] = child.pid
+        save(state, info)
+    signal.signal(signal.SIGHUP, lambda *a: child.terminate())
+    status = child.wait()
+    with locked(folder):
+        try:
+            info = json.loads(state.read_text())
+        except FileNotFoundError:  # kill-session removed the session
+            return
+        if info["remain"]:
+            info.update(dead=True, status=status)
+            save(state, info)
+        else:
+            state.unlink(missing_ok=True)
+
+
+def main(argv):
+    if argv[0] == "--pane":
+        pane(Path(argv[1]), argv[2], argv[3:])
+        return 0
+    assert argv[0] == "-S", argv
+    folder = Path(argv[1]).parent / "fake_tmux"
+    folder.mkdir(exist_ok=True)
+    command, args = argv[2], argv[3:]
+
+    def session_of(target):
+        assert target.startswith("=") and target.endswith(
+            (":", "")
+        )  # exact match, as the lab uses
+        return target[1:].rstrip(":")
+
+    def load(name):
+        try:
+            return json.loads((folder / f"{name}.json").read_text())
+        except FileNotFoundError:
+            return None
+
+    if command == "new-session":
+        name = args[args.index("-s") + 1]
+        rest = args[args.index("--") + 1 :]
+        end = rest.index(";") if ";" in rest else len(rest)
+        remain = "remain-on-exit" in rest[end:]
+        with locked(folder):  # the pane cannot touch the state until it holds the pid
+            if load(name) is not None:
+                print(f"duplicate session: {name}", file=sys.stderr)
+                return 1
+            wrapper = subprocess.Popen(
+                [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
+                start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+            save(folder / f"{name}.json", {"dead": False, "status": None, "remain": remain, "child": None, "pid": wrapper.pid})  # fmt: skip
+        return 0
+    if command in {"list-panes", "capture-pane", "kill-session", "list-clients"}:
+        name = session_of(args[args.index("-t") + 1])
+        info = load(name)
+        if info is None:
+            print(f"can't find session: {name}", file=sys.stderr)
+            return 1
+        if command == "list-panes":
+            dead = info["dead"] or not alive(info["pid"])
+            fmt = args[args.index("-F") + 1]
+            status = "" if info["status"] is None else str(info["status"])
+            print(
+                fmt.replace("#{pane_dead_status}", status).replace(
+                    "#{pane_dead}", "1" if dead else "0"
+                )
+            )
+        elif command == "capture-pane":
+            print((folder / f"{name}.out").read_text(errors="replace"))
+        elif command == "list-clients":
+            clients = folder / f"{name}.clients"
+            print(clients.read_text() if clients.exists() else "", end="")
+        else:
+            try:
+                os.killpg(info["pid"], signal.SIGHUP)
+            except ProcessLookupError:
+                pass
+            time.sleep(0.2)
+            with locked(folder):
+                for suffix in ("json", "out", "clients"):
+                    (folder / f"{name}.{suffix}").unlink(missing_ok=True)
+        return 0
+    print(f"fake tmux: unsupported command {command}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -165,7 +165,7 @@ call and a normal allow.
 "disable"` (added by the review: the agent writes its own user settings, which are loaded,
 so permission rules there must not count; both names are in the 2.1.336 binary),
 `crossSessionInbound: "refuse"`, `permissions.deny: ["SendMessage", "ListAgents"]`, hooks
-(`PreToolUse` guard, `PostToolUse`, `Stop`, and `SessionStart` with matcher `compact`, each a
+(`PreToolUse` guard, `PostToolUse`, `Stop`, and `SessionStart` with matchers `compact` and `resume`, each a
 command under `/opt/lab/hooks/`), and `statusLine`. The shape of the NERSC entry is copied
 from NERSC's own managed settings on Perlmutter. The scripts under `/opt/lab/hooks/` are a
 later work package; until they exist, only the guard entry is meaningful. The function refuses
