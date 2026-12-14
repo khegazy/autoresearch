@@ -35,22 +35,20 @@ class Sessions:
 
 
 def handler(lab, phase=1):
-    return _lab_tools(Sessions(), lab.sub, asyncio.Lock(), phase)
+    return _lab_tools(Sessions(), lab.sub, asyncio.Lock(), phase).handler
 
 
-def test_the_handler_offers_a_student_both_tools_a_postdoc_none_and_keeps_the_resume_hook(
+def test_the_handler_offers_a_student_the_submission_tools_a_postdoc_not_and_keeps_the_resume_hook(
     tmp_path,
 ):
     lab = make_submission(tmp_path)
     call = handler(lab)
     _, body = asyncio.run(call(STUDENT, "GET", "/lab/v1/tools", None))
-    assert [t["name"] for t in body["tools"]] == ["submit_trial", "cancel_trial"]
-    assert (
-        asyncio.run(
-            call(make_agent("postdoc", "postdoc"), "GET", "/lab/v1/tools", None)
-        )[1]["tools"]
-        == []
-    )
+    assert {"submit_trial", "cancel_trial"} <= {t["name"] for t in body["tools"]}
+    postdoc = asyncio.run(
+        call(make_agent("postdoc", "postdoc"), "GET", "/lab/v1/tools", None)
+    )[1]["tools"]
+    assert not {"submit_trial", "cancel_trial"} & {t["name"] for t in postdoc}
     assert asyncio.run(call(STUDENT, "GET", "/lab/v1/hooks/session_start", None)) == (
         200,
         {"text": "hello student1-g1"},
@@ -115,7 +113,7 @@ def test_a_student_submits_and_cancels_through_the_handler_and_a_refusal_is_a_re
 
 
 def test_a_lab_without_templates_offers_no_submission_tools():
-    call = _lab_tools(Sessions(), None, asyncio.Lock(), 1)
+    call = _lab_tools(Sessions(), None, asyncio.Lock(), 1).handler
     assert asyncio.run(call(STUDENT, "GET", "/lab/v1/tools", None))[1]["tools"] == []
 
 
@@ -139,7 +137,7 @@ def test_the_step_loop_runs_until_told_to_stop_and_survives_a_failing_step(
 
     async def run():
         stop, lock = asyncio.Event(), asyncio.Lock()
-        task = asyncio.create_task(run_steps(lab.sub, lock, stop))
+        task = asyncio.create_task(run_steps(lab.sub.step, lock, stop))
         deadline = time.monotonic() + 30
         while not lab.api.experiments and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
@@ -244,10 +242,9 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
     ) as client:
         reply = client.get("/lab/v1/tools")
         assert reply.status_code == 200
-        assert [t["name"] for t in reply.json()["tools"]] == [
-            "submit_trial",
-            "cancel_trial",
-        ]
+        assert {"submit_trial", "cancel_trial", "lab_state", "write_approach_note"} <= {
+            t["name"] for t in reply.json()["tools"]
+        }
     for folder in ("project", "project-hidden"):
         assert (
             lab.scratch / folder / ".the_lab" / "instance.id"

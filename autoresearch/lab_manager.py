@@ -33,7 +33,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 import httpx
 import yaml
@@ -48,8 +48,11 @@ from autoresearch.agent import (
 )
 from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
 from autoresearch.durable import JsonlLog
+from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import fetch_commit
 from autoresearch.lab_tools import make_handler, run_locked
+from autoresearch.lab_view import LabView
+from autoresearch.pings import PingConfig, RefusalMonitor
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.records import Approach
 from autoresearch.sessions import (
@@ -68,6 +71,7 @@ from autoresearch.submission import (
     write_lab_files,
 )
 from autoresearch.trial import utc_now, write_durable
+from autoresearch.trial_tools import TrialTools
 
 logger = logging.getLogger(__name__)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
@@ -459,6 +463,9 @@ async def serve(
     for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(name, stop.set)
     after_step(1)
+    events = JsonlLog(
+        state / "events.jsonl"
+    )  # the one writer object of the journal: a second would repeat sequence numbers
     record = claim_lock(state, sockets, force_takeover)  # step 2 (the lock record)
     servers: list[subprocess.Popen[bytes]] = []
     proxy: Proxy | None = None
@@ -508,7 +515,7 @@ async def serve(
 
             submission = Submission(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
-                events=JsonlLog(state / "events.jsonl"), decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
+                events=events, decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
                 fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file),
             )  # fmt: skip
@@ -543,12 +550,17 @@ async def serve(
         ]
         # A Proxy needs an agent; later agents need a proxy that can grow
         # (docs/notes/issues/replaced_student_has_no_proxy_socket.md).
+        monitor = _refusal_monitor(raw, events, sessions)
+        parts = _lab_tools(
+            sessions, submission, lock, settings.lab.phase if settings else 1,
+            on_refusal=monitor, charge=lambda agent: proxy.charge_write(agent),
+        )  # fmt: skip
         if live:
             proxy = Proxy(
                 live, upstream_socket=sockets / "thelab.sock", admin_login=admin,
                 request_log=state / "proxy" / "requests.jsonl",
                 message_max_chars=lab.communication["message_max_chars"],
-                lab_tools=_lab_tools(sessions, submission, lock, settings.lab.phase if settings else 1),
+                lab_tools=parts.handler, lab_threads=parts.lab_threads, on_refusal=monitor,
             )  # fmt: skip
             proxy_task = asyncio.create_task(serve_proxy(proxy, sockets))
             while not all(
@@ -573,7 +585,7 @@ async def serve(
             )
         )  # WP12
         if submission is not None:
-            submission_task = asyncio.create_task(run_steps(submission, lock, stop))
+            submission_task = asyncio.create_task(run_steps(parts.step, lock, stop))
         waiting = [asyncio.create_task(stop.wait())] + [
             t for t in (proxy_task, submission_task) if t
         ]
@@ -609,16 +621,16 @@ async def serve(
 
 
 async def run_steps(
-    submission: Submission, lock: asyncio.Lock, stop: asyncio.Event
+    step: Callable[[], None], lock: asyncio.Lock, stop: asyncio.Event
 ) -> None:
-    """Run :meth:`Submission.step` every :data:`STEP_PERIOD_S` seconds under the lab's lock until told to stop.
+    """Run ``step`` every :data:`STEP_PERIOD_S` seconds under the lab's lock until told to stop (``Submission.step``, or all the lab's steps, :attr:`LabParts.step`).
 
     A step that fails is logged and tried again at the next period: the experiments and files it
     reads are the truth, so a failed pass loses nothing.
     """
     while not stop.is_set():
         try:
-            await run_locked(lock, submission.step)
+            await run_locked(lock, step)
         except Exception:
             logger.exception(
                 "a submission step failed; trying again in %s s", STEP_PERIOD_S
@@ -627,24 +639,79 @@ async def run_steps(
             await asyncio.wait_for(stop.wait(), STEP_PERIOD_S)
 
 
-def _lab_tools(
-    sessions: Sessions, submission: Submission | None, lock: asyncio.Lock, phase: int
-) -> LabTools:
-    """Return the proxy's ``/lab/v1/*`` handler: the submission tools and ``GET /lab/v1/hooks/session_start``.
+class LabParts(NamedTuple):
+    """What ``serve`` takes from :func:`_lab_tools`: the proxy's handler, the thread ids the proxy keeps agents out of, and one pass of every step."""
 
-    The hook answers the ``SessionStart`` hook of source ``resume`` with the catch-up message
-    (``Sessions.catch_up_text``). HOOK (WP14): the other hooks and tools are added here, on the
-    same pattern (:func:`autoresearch.lab_tools.make_handler`). The refusal counters of Section 6
-    are package 14's (``on_refusal``).
+    handler: LabTools
+    lab_threads: Callable[[], set[int]]
+    step: Callable[[], None]
+
+
+def _refusal_monitor(
+    raw: dict[str, Any], events: JsonlLog, sessions: Sessions
+) -> RefusalMonitor | None:
+    """Return the refusal monitor of spec Sec. 6 (``security.refused``, ``agent.paused``, ``agent.policy_refusals``), or ``None`` if ``lab.yaml`` has no ``pings`` section.
+
+    An attack-class refusal from one agent, ``pings.attack_refusals_pause`` times in an hour, pauses it
+    (a session that is not running is left as it is).
+    """
+    if "pings" not in raw:
+        logger.warning(
+            "lab.yaml has no pings section: refusals are not counted and no agent is paused for attacks"
+        )
+        return None
+
+    def pause(agent: str) -> None:
+        if sessions.read_record(agent).state == "running":
+            sessions.stop(agent, reason="security", state="paused")
+
+    return RefusalMonitor(PingConfig.model_validate(raw["pings"]), events, pause)
+
+
+def _lab_tools(
+    sessions: Sessions, submission: Submission | None, lock: asyncio.Lock, phase: int, *,
+    on_refusal: Callable[[str, str, str], None] | None = None, charge: Callable[[Agent], None] = lambda agent: None,
+) -> LabParts:  # fmt: skip
+    """Build the proxy's ``/lab/v1/*`` handler: the submission, trial, state and flow tools and the hooks of spec Sec. 5.4.
+
+    ``GET /lab/v1/hooks/session_start`` answers the ``resume`` source with the catch-up message
+    (``Sessions.catch_up_text``, whose event lines :meth:`LabView.catch_up` supplies). With no
+    submission (a ``lab.yaml`` without ``templates``) only that hook is served. ``charge`` is the
+    proxy's per-agent message counter, lent to the tools that post messages.
     """
 
     async def session_start(agent: Agent) -> Json:
         return {"text": await asyncio.to_thread(sessions.catch_up_text, agent.lab_id)}
 
-    return make_handler(
-        submission.tools() if submission else [], phase=phase, lock=lock,
-        hooks={"/lab/v1/hooks/session_start": session_start},
-    )  # fmt: skip
+    hooks, posts, tools, steps, threads = (
+        {"/lab/v1/hooks/session_start": session_start},
+        {},
+        [],
+        [],
+        lambda: set(),
+    )
+    if submission is not None:
+        trials = TrialTools(submission)
+        view = LabView(submission, trials, sessions)
+        messenger = Messenger(
+            submission.clients["visible"], lambda agent_id: sessions.read_record(agent_id).lab_api_agent_id, charge,
+            submission.lab.communication.message_max_chars,
+        )  # fmt: skip
+        flow = FlowTools(submission, trials, view, messenger)
+        gets, posts = view.routes(lock)
+        hooks |= gets
+        tools = [*submission.tools(), *trials.tools(), *view.tools(), *flow.tools()]
+        steps, threads = [submission.step, trials.step, flow.step], flow.lab_threads
+        sessions.catch_up_events = view.catch_up
+
+    def step() -> None:
+        for one in steps:
+            one()
+
+    handler = make_handler(
+        tools, phase=phase, lock=lock, on_refusal=on_refusal, hooks=hooks, posts=posts
+    )
+    return LabParts(handler, threads, step)
 
 
 # ------------------------------------------------------------------------------- start

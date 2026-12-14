@@ -1,0 +1,1039 @@
+"""The approach, request, report and budget tools of Phase 1 (work package 14).
+
+Interface specification Section 5.2, "Board, findings and ideas" and "Postdoc, professor, ...", the rows
+whose "From" is 1. One class, :class:`FlowTools`, holds them, so the rules they share are written once:
+
+* **One way to ask the postdoc.** A student reaches the postdoc only through a lab tool (proxy rule 2), and
+  every such tool (``write_approach_note``, ``request_postdoc``, ``submit_report``) calls
+  :meth:`FlowTools.open_request`: a ``request`` record and a private thread between the two, with the
+  message posted as the student. Replies go through ``reply_request``, because the proxy refuses an agent
+  a lab-managed thread (``lab_threads``). Every message is cut by ``message_max_chars`` (``too_long``) and
+  counted on the proxy's one per-agent counter (``rate_limited``); both are checked before anything is written.
+* **R-VIEW.** A peer's approach, request or report looks exactly like one that does not exist
+  (``not_found``, one sentence). A placeholder that names a hidden run or anything the caller may not cite
+  gets the same ``unresolved_placeholder`` sentence as one that names nothing.
+* **Results are never typed.** A report's table cells, and the postdoc's digest commentary, may hold a
+  result only as a placeholder (``{{T-000123:rel_l2}}``, ``{{C-P-001-01:full}}``), which the lab fills in
+  when it writes the record. A number typed outside a placeholder is refused.
+* **Budgets.** ``allocate_budget`` and ``extend_pool`` write the decision directly while the amount is within
+  ``budget.approval.per_student`` or ``budget.problem.ceiling``, else file an approval request that
+  :meth:`FlowTools.step` applies, once, after the professor approves it.
+
+:meth:`FlowTools.step` also ends the objection window of an approach (``communication.objection_turns``
+postdoc turns, counted by :class:`~autoresearch.lab_view.LabView`).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
+
+import httpx
+from pydantic import Field, ValidationError
+
+from autoresearch.durable import read_jsonl
+from autoresearch.git_fetch import lab_git, tree_entries
+from autoresearch.lab_tools import Refusal, Tool
+from autoresearch.lab_view import LabView
+from autoresearch.pings import emit
+from autoresearch.proxy import Agent
+from autoresearch.proxy import Refusal as ProxyRefusal
+from autoresearch.records import (
+    Alert,
+    Amendment,
+    Approach,
+    Digest,
+    Objection,
+    Problem,
+    Question,
+    Report,
+    Request,
+    Scope,
+    Strict,
+    Subject,
+    Verdict,
+    append_decision,
+    current_mark,
+    ident,
+    list_records,
+    next_id,
+    notebook_commit,
+    read_decisions,
+    record_sha256,
+    tool_input,
+    write_record,
+)
+from autoresearch.show import show
+from autoresearch.submission import Submission, milli
+from autoresearch.trial import utc_now, write_durable
+from autoresearch.trial_tools import TrialTools
+
+BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
+# Spec Sec. 3.3 and Plan L410-420: what a student supplies for each reason it may give (judged ones count against the allowance from phase 3).
+REQUEST_FIELDS = {
+    "blocked": ("attempts", "searched"), "problem_change": ("change", "evidence"), "more_budget": ("used", "would_buy"),
+    "early_kill": ("trials",), "early_success": ("trials",), "overlap": ("own_position", "other_position"),
+    "alert": ("wrong", "affects"),
+}  # fmt: skip
+JUDGED = frozenset(REQUEST_FIELDS) - {"alert"}
+PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
+TYPED_NUMBER = re.compile(r"(?<![\w.-])[-+]?\d+(?:\.\d+)?%?(?![\w-])")
+UNRESOLVED = "the placeholder {{{{{id}:{metric}}}}} does not name a scored trial of this report or a released candidate of its approach"
+
+
+class WriteApproachNote(tool_input(Approach, "A")):  # type: ignore[misc]
+    """The A fields of an approach and its plan."""
+
+    body: str = Field(max_length=BODY_MAX_CHARS)
+
+
+class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
+    """The A fields of a request and the message to the postdoc."""
+
+    text: str
+
+
+class ReplyRequest(Strict):
+    """A reply in a request's thread; ``mark``, ``close`` and ``extend_reason`` are the postdoc's."""
+
+    request: ident("R")
+    text: str
+    mark: Literal["warranted", "unwarranted"] | None = None
+    close: bool = False
+    extend_reason: str | None = None
+
+
+class AgreeApproach(Strict):
+    """The postdoc's answer to an approach note."""
+
+    approach: ident("A")
+    decision: Literal["agreed", "object"]
+    reason: str | None = None
+
+
+class AmendApproach(Strict):
+    """An amendment; ``touches`` names what it would change that needs the postdoc."""
+
+    approach: ident("A")
+    text: str
+    reason: str
+    touches: list[Literal["success_test", "evaluation", "pool"]] = Field(
+        default_factory=list
+    )
+
+
+class SubmitReport(tool_input(Report, "A")):  # type: ignore[misc]
+    """The A fields of a report and its body."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+
+
+class RecordVerdict(Strict):
+    """The postdoc's judgement of a report."""
+
+    report: ident("RP")
+    accept: bool
+    verdict: Verdict | None = None
+    reason: str | None = None
+
+
+class AskProfessor(Strict):
+    """A question for the professor, or a follow-up on one (``question``)."""
+
+    text: str
+    links: list[str] = Field(default_factory=list)
+    question: ident("Q") | None = None
+    close: bool = False
+
+
+class RaiseAlert(Strict):
+    """A lab-wide alert: what it holds and why."""
+
+    scope: Scope
+    reason: str
+
+
+class ClearAlert(Strict):
+    """Close an open alert."""
+
+    alert: ident("AL")
+    reason: str
+
+
+class AllocateBudget(Strict):
+    """Give a student a share of a problem's pool."""
+
+    problem: ident("P")
+    student: str = Field(pattern=r"^student[1-8]-g[0-9]+$")
+    node_hours: float = Field(ge=0)
+    trials: int = Field(ge=0)
+
+
+class ExtendPool(Strict):
+    """Set a problem's pool to larger values."""
+
+    problem: ident("P")
+    node_hours: float = Field(ge=0)
+    trials: int = Field(ge=0)
+    days: int = Field(ge=0)
+    reason: str
+
+
+class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
+    """The A fields of a problem and its body."""
+
+    body: str = Field("", max_length=BODY_MAX_CHARS)
+
+
+class WriteDigestCommentary(Strict):
+    """The postdoc's commentary on a digest."""
+
+    digest: str = Field(pattern=r"^D-[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    text: str = Field(max_length=BODY_MAX_CHARS)
+
+
+class Messenger:
+    """Posts to the_lab.api as an agent, for the lab tools (spec Sec. 6, "Messages the lab writes").
+
+    Parameters
+    ----------
+    client : httpx.Client
+        The visible server with the admin login; a post carries ``X-Agent-Id`` of the sender, as the proxy would send it.
+    api_id : callable
+        ``api_id(lab id) -> the_lab.api id`` (``Sessions.read_record(...).lab_api_agent_id``).
+    charge : callable
+        ``Proxy.charge_write``: the one per-agent counter of 30 message writes an hour.
+    max_chars : int
+        ``communication.message_max_chars``.
+    """
+
+    def __init__(
+        self,
+        client: httpx.Client,
+        api_id: Callable[[str], str],
+        charge: Callable[[Agent], None],
+        max_chars: int,
+    ) -> None:
+        self.client, self.api_id, self.charge, self.max_chars = (
+            client,
+            api_id,
+            charge,
+            max_chars,
+        )
+
+    def check(self, text: str) -> None:
+        """Refuse a message over ``message_max_chars`` (``too_long``)."""
+        if len(text) > self.max_chars:
+            raise Refusal(
+                "too_long",
+                f"a message is at most {self.max_chars} characters; this one has {len(text)}",
+            )
+
+    def send(
+        self,
+        sender: Agent,
+        text: str,
+        *,
+        thread: int | None = None,
+        members: Sequence[str] = (),
+        title: str = "",
+    ) -> int:
+        """Post ``text`` as ``sender``, in ``thread`` or in a new private thread with ``members``; return the thread id.
+
+        Raises
+        ------
+        Refusal
+            ``too_long``, or ``rate_limited`` when the sender has written 30 messages in an hour.
+        """
+        self.check(text)
+        try:
+            self.charge(sender)
+        except ProxyRefusal as refusal:
+            raise Refusal("rate_limited", refusal.detail) from None
+        headers = {"X-Agent-Id": sender.api_id}
+        if thread is None:
+            body = {
+                "title": title[:200],
+                "text": text,
+                "visibility": "private",
+                "members": [self.api_id(m) for m in members],
+            }
+            reply = self.client.post("/api/v1/threads", json=body, headers=headers)
+        else:
+            reply = self.client.post(
+                "/api/v1/messages",
+                json={"thread_id": thread, "text": text},
+                headers=headers,
+            )
+        reply.raise_for_status()
+        return reply.json()["thread"]["id"] if thread is None else thread
+
+
+def typed_numbers(text: str) -> list[str]:
+    """Return the numbers in ``text`` that stand outside a placeholder (``10``, ``0.25``, ``3%``); an id such as ``T-000123`` holds none."""
+    return TYPED_NUMBER.findall(PLACEHOLDER.sub("", text))
+
+
+def leaves(value: object) -> list[object]:
+    """Return the leaf values of nested lists and dicts."""
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in leaves(v)]
+    return [x for v in value for x in leaves(v)] if isinstance(value, list) else [value]
+
+
+class FlowTools:
+    """The Phase 1 tools that write records and move requests, reports and budgets.
+
+    Parameters
+    ----------
+    sub : Submission
+        Settings, notebook, journal, decision log, budgets.
+    trials : TrialTools
+        For the scores and candidates a report may cite.
+    view : LabView
+        For the postdoc turns that end an objection window.
+    messenger : Messenger
+        Posts the messages of the tools.
+    """
+
+    def __init__(
+        self, sub: Submission, trials: TrialTools, view: LabView, messenger: Messenger
+    ) -> None:
+        self.sub, self.trials, self.view, self.messenger = sub, trials, view, messenger
+        self._threads: set[int] | None = None  # the lab-managed threads, for the proxy
+
+    def tools(self) -> list[Tool]:
+        """Return the tools of this class for :func:`autoresearch.lab_tools.make_handler`."""
+        s, p = frozenset({"student"}), frozenset({"postdoc"})
+        return [
+            Tool("write_approach_note", s, 1, WriteApproachNote, self.write_approach_note),
+            Tool("agree_approach", p, 1, AgreeApproach, self.agree_approach),
+            Tool("amend_approach", s, 1, AmendApproach, self.amend_approach),
+            Tool("request_postdoc", s, 1, RequestPostdoc, self.request_postdoc),
+            Tool("reply_request", s | p, 1, ReplyRequest, self.reply_request),
+            Tool("submit_report", s, 1, SubmitReport, self.submit_report),
+            Tool("record_verdict", p, 1, RecordVerdict, self.record_verdict),
+            Tool("ask_professor", p, 1, AskProfessor, self.ask_professor),
+            Tool("raise_alert", p, 1, RaiseAlert, self.raise_alert),
+            Tool("clear_alert", p, 1, ClearAlert, self.clear_alert),
+            Tool("allocate_budget", p, 1, AllocateBudget, self.allocate_budget),
+            Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
+            Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
+            Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
+        ]  # fmt: skip
+
+    def lab_threads(self) -> set[int]:
+        """Return the ids of the lab-managed threads (those of requests and questions), which the proxy keeps agents out of (``Proxy(lab_threads=...)``)."""
+        if self._threads is None:
+            records = [
+                *list_records(self.sub.notebook, Request),
+                *list_records(self.sub.notebook, Question),
+            ]
+            self._threads = {int(r.thread_id) for r in records if r.thread_id}
+        return set(self._threads)
+
+    # ------------------------------------------------------------------------- shared
+
+    def mine[R: Approach | Request | Report](
+        self, agent: Agent, kind: type[R], ident_: str
+    ) -> R:
+        """Return a record the caller wrote; one of a peer's, or none, is the same ``not_found`` (R-VIEW)."""
+        record, _ = self.sub.find(kind, ident_)
+        owner = record.student if kind is not Report else record.originator
+        if agent.role == "student" and owner != agent.lab_id:
+            raise Refusal("not_found", f"no {kind.KIND} {ident_}")
+        return record
+
+    def open_request(
+        self,
+        agent: Agent,
+        reason: str,
+        problem: str,
+        fields: dict[str, Any],
+        links: list[str],
+        text: str,
+        body: str = "",
+    ) -> Request:
+        """Write a ``request`` to the postdoc and its thread, with ``text`` posted as the caller; return the record.
+
+        Raises
+        ------
+        Refusal
+            ``not_found`` for a link that is not the caller's own request, ``too_long``, ``rate_limited``.
+        """
+        own = {
+            r.id
+            for r in list_records(self.sub.notebook, Request)
+            if r.student == agent.lab_id
+        }
+        for link in links:
+            if link not in own:
+                raise Refusal("not_found", f"no request {link}")
+        number = next_id(self.sub.notebook, Request)
+        thread = self.messenger.send(
+            agent, text, members=["postdoc"], title=f"{reason} {number}"
+        )
+        record = self.make(
+            Request, id=number, originator=agent.lab_id, created_at=utc_now(), reason=reason, problem=problem, fields=fields,
+            links=links, student=agent.lab_id, judged=reason in JUDGED, round_cap=0, thread_id=str(thread),
+        )  # fmt: skip
+        write_record(
+            self.sub.notebook,
+            record,
+            show(body or text, "notebook", heading=f"Request from {agent.lab_id}"),
+        )
+        self._threads = None if self._threads is None else self._threads | {thread}
+        return record
+
+    def rewrite(self, record: Approach | Request | Question | Report) -> None:
+        """Write a record again with its changed fields, keeping its body (the lab's own fields are the lab's to change)."""
+        _, body = self.sub.find(type(record), record.id)
+        write_record(self.sub.notebook, record, body)
+
+    @staticmethod
+    def make[R: Approach | Request | Question | Report | Alert | Problem](
+        cls: type[R], **fields: object
+    ) -> R:
+        """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
+        try:
+            return cls(**fields)
+        except ValidationError as error:
+            first = error.errors()[0]
+            raise Refusal(
+                "invalid",
+                f"{cls.KIND} {'.'.join(str(p) for p in first['loc']) or 'record'}: {first['msg']}",
+            ) from None
+
+    def close_request(
+        self, student: str, reason: str, key: str, value: str, status: str = "closed"
+    ) -> None:
+        """Set the status of the request of ``reason`` whose ``fields[key]`` is ``value`` (the approach note or report it was filed for)."""
+        for request in list_records(self.sub.notebook, Request):
+            if (
+                request.student == student
+                and request.reason == reason
+                and request.fields.get(key) == value
+                and request.status != "closed"
+            ):
+                self.rewrite(request.model_copy(update={"status": status}))
+
+    def main_commit(self) -> str:
+        """Return the commit of ``main`` in the lab's project repository."""
+        return lab_git(
+            self.sub.root / "project",
+            "rev-parse",
+            "--verify",
+            self.sub.lab.project.main_branch,
+        )
+
+    # ------------------------------------------------------------------------ approaches
+
+    def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
+        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged)."""
+        sub = self.sub
+        problem, _ = sub.find(Problem, a.problem)
+        template = sub.lab.templates.get(a.template)
+        if template is None or a.trial_steps > template.max_steps:
+            raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
+        if sub.lab.lab.phase >= 2 and a.intent is None:
+            raise Refusal(
+                "invalid", "from phase 2 an approach names the intent it follows"
+            )
+        number = next_id(sub.notebook, Approach)
+        fields = {
+            n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
+        }
+        record = self.make(
+            Approach, id=number, originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id,
+            branch=f"idea/{int(number.split('-')[1])}", **fields,
+        )  # fmt: skip
+        request = self.open_request(
+            agent,
+            "approach_note",
+            problem.id,
+            {"approach": number},
+            [],
+            f"New approach on {problem.id}: {a.claim}",
+        )
+        write_record(sub.notebook, record, show(a.body, "notebook", heading="Plan"))
+        emit(
+            sub.events,
+            "approach.proposed",
+            number,
+            f"{agent.lab_id} proposed {number}",
+            data={"agent": agent.lab_id},
+        )
+        return {"approach": number, "request": request.id, "status": record.status}
+
+    def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
+        """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""
+        approach, _ = self.sub.find(Approach, a.approach)
+        if a.decision == "object" and not a.reason:
+            raise Refusal("invalid", "an objection needs its reason")
+        if approach.status not in ("proposed", "student_choice_stands") or (
+            a.decision == "object" and approach.status != "proposed"
+        ):
+            raise Refusal("invalid", f"{approach.id} is {approach.status}")
+        if a.decision == "agreed":
+            self.rewrite(approach.model_copy(update={"status": "agreed"}))
+            self.close_request(
+                approach.student, "approach_note", "approach", approach.id
+            )
+        else:
+            self.rewrite(
+                approach.model_copy(
+                    update={
+                        "objections": [
+                            *approach.objections,
+                            Objection(at=utc_now(), reason=a.reason or ""),
+                        ]
+                    }
+                )
+            )
+            self.close_request(
+                approach.student, "approach_note", "approach", approach.id, "answered"
+            )
+        return {
+            "approach": approach.id,
+            "status": "agreed" if a.decision == "agreed" else "proposed",
+        }
+
+    def amend_approach(self, agent: Agent, a: AmendApproach) -> dict[str, Any]:
+        """Append an amendment to an own approach; one that touches the success test, the evaluation or the pool is refused: it needs the postdoc."""
+        approach = self.mine(agent, Approach, a.approach)
+        if a.touches:
+            raise Refusal("invalid", f"a change of {', '.join(a.touches)} needs the postdoc: call request_postdoc with reason problem_change")  # fmt: skip
+        if approach.status == "abandoned":
+            raise Refusal("invalid", f"{approach.id} is abandoned")
+        self.messenger.check(a.text)
+        self.rewrite(
+            approach.model_copy(
+                update={
+                    "amendments": [
+                        *approach.amendments,
+                        Amendment(at=utc_now(), text=a.text, reason=a.reason),
+                    ]
+                }
+            )
+        )
+        return {"approach": approach.id, "amendments": len(approach.amendments) + 1}
+
+    def expire_windows(self) -> None:
+        """End the objection window of every approach that is still ``proposed`` after ``objection_turns`` postdoc turns: ``student_choice_stands``, and with objections a ``method_disagreement`` decision and event (spec Sec. 5.2)."""
+        proposed = [
+            a
+            for a in list_records(self.sub.notebook, Approach)
+            if a.status == "proposed"
+        ]
+        if not proposed:
+            return
+        since = {
+            e["subject"]: e["seq"]
+            for e in read_jsonl(self.sub.events.path)
+            if e["event"] == "approach.proposed"
+        }
+        for approach in proposed:
+            if (
+                approach.id in since
+                and self.view.postdoc_turns(since[approach.id])
+                >= self.sub.lab.communication.objection_turns
+            ):
+                self.rewrite(
+                    approach.model_copy(update={"status": "student_choice_stands"})
+                )
+                self.close_request(
+                    approach.student, "approach_note", "approach", approach.id
+                )
+                if approach.objections:
+                    append_decision(self.sub.decisions, kind="method_disagreement", by="lab_manager", target=approach.id, value={"objections": len(approach.objections)})  # fmt: skip
+                    emit(self.sub.events, "method.disagreement", approach.id, f"{approach.student} proceeds with {approach.id} against the postdoc's objection")  # fmt: skip
+
+    # --------------------------------------------------------------------------- requests
+
+    def request_postdoc(self, agent: Agent, a: RequestPostdoc) -> dict[str, Any]:
+        """Ask the postdoc for one of the reasons a student may give; the fields each needs are checked (Plan L410-420)."""
+        if a.reason not in REQUEST_FIELDS:
+            raise Refusal("invalid", f"the reason {a.reason!r} is not one a student gives here (write_approach_note and submit_report ask for the approach and the verdict)")  # fmt: skip
+        wanted = REQUEST_FIELDS[a.reason]
+        if set(a.fields) != set(wanted):
+            raise Refusal(
+                "invalid",
+                f"reason {a.reason} needs the fields {', '.join(wanted)} and no others",
+            )
+        sub = self.sub
+        sub.find(Problem, a.problem)
+        values = [a.fields[k] for k in wanted]
+        if a.reason == "blocked" and not (
+            isinstance(values[0], list)
+            and len([x for x in values[0] if isinstance(x, str) and x.strip()]) >= 2
+        ):
+            raise Refusal(
+                "invalid",
+                "blocked needs attempts: a list of at least two things you tried",
+            )
+        if a.reason in ("early_kill", "early_success"):
+            mine = {
+                t
+                for t, r in sub.runs.items()
+                if r.student == agent.lab_id and r.kind == "agent"
+            }
+            if not (
+                isinstance(values[0], list)
+                and values[0]
+                and all(t in mine for t in values[0])
+            ):
+                raise Refusal("invalid", "trials is a list of your own trial ids")
+        elif not all(
+            isinstance(v, str) and v.strip()
+            for v in (values if a.reason != "blocked" else values[1:])
+        ):
+            raise Refusal(
+                "invalid", f"every field of {a.reason} is a non-empty sentence"
+            )
+        record = self.open_request(
+            agent, a.reason, a.problem, a.fields, a.links, a.text
+        )
+        return {"request": record.id, "status": record.status, "allowance_left": None}
+
+    def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
+        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it and close it."""
+        request = self.mine(agent, Request, a.request)
+        if request.status == "closed":
+            raise Refusal("invalid", f"{request.id} is closed")
+        if agent.role != "postdoc" and (a.mark or a.close or a.extend_reason):
+            raise Refusal("role", "only the postdoc marks, extends or closes a request")
+        if a.extend_reason:
+            raise Refusal(
+                "not_offered",
+                "extending the rounds of a request is a phase 3 tool; phase 1 has no round cap",
+            )
+        if a.mark and not request.judged:
+            raise Refusal(
+                "invalid", f"{request.id} is not a judged request, so it takes no mark"
+            )
+        self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
+        status = (
+            "closed" if a.close else ("answered" if agent.role == "postdoc" else "open")
+        )
+        self.rewrite(
+            request.model_copy(
+                update={"status": status, "mark": a.mark or request.mark}
+            )
+        )
+        return {"request": request.id, "status": status, "rounds_left": None}
+
+    # ----------------------------------------------------------------------------- reports
+
+    def resolve(self, report: SubmitReport, approach: Approach) -> None:
+        """Refuse (``unresolved_placeholder``) any placeholder of the report that is not a scored trial of the report or a released candidate of the approach."""
+        released = {
+            d.target
+            for d in read_decisions(self.sub.decisions.path)
+            if d.kind == "acceptance"
+        }
+        theirs = {
+            c.id
+            for c in self.trials.candidates(approach.problem)
+            if c.approach == approach.id
+        }
+        text = json.dumps(report.tables) + report.claim + report.summary + report.body
+        for what, metric in PLACEHOLDER.findall(text):
+            if what.startswith("T-"):
+                score = self.trials.score(what) if what in report.trial_ids else None
+                ok = (
+                    score is not None
+                    and score["status"] == "ok"
+                    and any(metric in c for c in score["cases"].values())
+                )
+            else:
+                ok = (
+                    what in report.candidates
+                    and what in theirs
+                    and what in released
+                    and metric == "full"
+                )
+            if not ok:
+                raise Refusal(
+                    "unresolved_placeholder", UNRESOLVED.format(id=what, metric=metric)
+                )
+
+    def submit_report(self, agent: Agent, a: SubmitReport) -> dict[str, Any]:
+        """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
+
+        Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; the
+        candidates are the approach's; every placeholder resolves; no table cell is a typed number;
+        ``revises`` names a report of the caller's on this approach that was returned or sent back.
+        """
+        sub = self.sub
+        approach = self.mine(agent, Approach, a.approach)
+        if approach.status not in ("agreed", "student_choice_stands"):
+            raise Refusal(
+                "approach_not_agreed",
+                f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
+            )
+        if a.problem != approach.problem:
+            raise Refusal(
+                "invalid",
+                f"{approach.id} belongs to {approach.problem}, not {a.problem}",
+            )
+        for trial in a.trial_ids:
+            run = sub.runs.get(trial)
+            if run is None or run.kind != "agent" or run.approach != approach.id:
+                raise Refusal("invalid", f"{trial} is not a trial of {approach.id}")
+        theirs = {
+            c.id
+            for c in self.trials.candidates(approach.problem)
+            if c.approach == approach.id
+        }
+        if missing := [c for c in a.candidates if c not in theirs]:
+            raise Refusal(
+                "invalid", f"{missing[0]} is not a candidate of {approach.id}"
+            )
+        if any(
+            isinstance(x, (int, float)) or (isinstance(x, str) and typed_numbers(x))
+            for x in leaves(a.tables)
+        ):
+            raise Refusal(
+                "invalid",
+                "a table cell is a placeholder such as {{T-000123:rel_l2}}, never a typed number",
+            )
+        self.resolve(a, approach)
+        decisions = read_decisions(sub.decisions.path)
+        returned = ("returned_by_postdoc", "sent_back_by_professor")
+        own = [
+            r
+            for r in list_records(sub.notebook, Report)
+            if r.originator == agent.lab_id and r.approach == approach.id
+        ]
+        if a.revises:
+            mark = current_mark(decisions, a.revises)
+            if (
+                not any(r.id == a.revises for r in own)
+                or mark is None
+                or mark.value not in returned
+            ):
+                raise Refusal(
+                    "invalid",
+                    f"revises must name a report of {approach.id} that was returned or sent back",
+                )
+        elif any(
+            r.stage == a.stage
+            and (
+                (m := current_mark(decisions, r.id)) is None or m.value not in returned
+            )
+            for r in own
+        ):
+            raise Refusal(
+                "duplicate_open",
+                f"a {a.stage} report of {approach.id} is already waiting or was accepted",
+            )
+        number = next_id(sub.notebook, Report)
+        fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
+        record = self.make(
+            Report, id=number, originator=agent.lab_id, created_at=utc_now(), **fields
+        )
+        request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
+        write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
+        return {"report": number, "request": request.id}
+
+    def record_verdict(self, agent: Agent, a: RecordVerdict) -> dict[str, Any]:
+        """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor."""
+        sub = self.sub
+        report, body = sub.find(Report, a.report)
+        if a.accept and a.verdict is None:
+            raise Refusal(
+                "invalid",
+                "accepting a report needs a verdict (good, bad, engineer or refine)",
+            )
+        if not a.accept and not a.reason:
+            raise Refusal("invalid", "returning a report needs the reason")
+        if current := current_mark(read_decisions(sub.decisions.path), report.id):
+            raise Refusal(
+                "invalid", f"{report.id} already has the mark {current.value}"
+            )
+        extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
+        mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
+        append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip
+        if a.accept:
+            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict})", data={"stage": report.stage, "problem": report.problem})  # fmt: skip
+        emit(
+            sub.events,
+            "report.marked",
+            report.id,
+            f"{report.id} was marked {mark}",
+            data={"agent": report.originator},
+        )
+        self.close_request(report.originator, "report_verdict", "report", report.id)
+        return {"report": report.id, "mark": mark}
+
+    # ---------------------------------------------------------------------------- questions
+
+    def ask_professor(self, agent: Agent, a: AskProfessor) -> dict[str, Any]:
+        """Ask the professor a question in a new thread, or follow one up; at most ``max_open_requests`` of the postdoc's questions and approval requests are open (``too_many_open``)."""
+        sub = self.sub
+        if a.question:
+            question, _ = sub.find(Question, a.question)
+            thread = self.messenger.send(
+                agent, a.text, thread=int(question.thread_id or 0)
+            )
+            self.rewrite(
+                question.model_copy(update={"status": "closed" if a.close else "open"})
+            )
+            return {"question": question.id, "thread_id": thread}
+        if a.close:
+            raise Refusal("invalid", "close names the question to close")
+        open_now = sum(q.status == "open" for q in list_records(sub.notebook, Question)) + sum(r.requested_by == agent.lab_id and d is None for r, d in sub.approvals())  # fmt: skip
+        if open_now >= sub.lab.communication.max_open_requests:
+            raise Refusal(
+                "too_many_open",
+                f"{open_now} of your questions and approval requests are still open",
+            )
+        number = next_id(sub.notebook, Question)
+        thread = self.messenger.send(agent, a.text, title=f"question {number}")
+        write_record(sub.notebook, self.make(Question, id=number, originator=agent.lab_id, created_at=utc_now(), text=a.text, links=a.links, thread_id=str(thread)), show(a.text, "notebook", heading="Question"))  # fmt: skip
+        self._threads = None if self._threads is None else self._threads | {thread}
+        emit(
+            sub.events,
+            "question.for_professor",
+            number,
+            f"the postdoc asks the professor {number}",
+        )
+        return {"question": number, "thread_id": thread}
+
+    # ------------------------------------------------------------------------------ alerts
+
+    def raise_alert(self, agent: Agent, a: RaiseAlert) -> dict[str, Any]:
+        """Raise an alert; each glob must match a file of ``main`` and each data path must be one a template reads (spec Sec. 3.2)."""
+        sub = self.sub
+        main = self.main_commit()
+        files = [
+            p
+            for p, (mode, _) in tree_entries(sub.root / "project", main).items()
+            if mode != "040000"
+        ]
+        for glob in a.scope.paths:
+            if not any(fnmatch.fnmatchcase(p, glob) for p in files):
+                raise Refusal(
+                    "invalid",
+                    f"the pattern {glob!r} matches no file of {sub.lab.project.main_branch}",
+                )
+        known = {str(d) for t in sub.lab.templates.values() for d in t.data}
+        if unknown := [d for d in a.scope.data if d not in known]:
+            raise Refusal("invalid", f"{unknown[0]!r} is not data of any template")
+        if not a.scope.paths and not a.scope.data:
+            raise Refusal("invalid", "an alert holds something: give paths or data")
+        number = next_id(sub.notebook, Alert)
+        write_record(sub.notebook, self.make(Alert, id=number, originator=agent.lab_id, created_at=utc_now(), scope=a.scope, reason=a.reason, main_commit=main), show(a.reason, "notebook", heading="Reason"))  # fmt: skip
+        emit(sub.events, "alert.raised", number, f"alert {number} raised: {a.reason}")
+        return {"alert": number}
+
+    def clear_alert(self, agent: Agent, a: ClearAlert) -> dict[str, Any]:
+        """Clear an open alert (an ``alert_cleared`` decision)."""
+        sub = self.sub
+        alert, _ = sub.find(Alert, a.alert)
+        if any(
+            d.kind == "alert_cleared" and d.target == alert.id
+            for d in read_decisions(sub.decisions.path)
+        ):
+            raise Refusal("invalid", f"{alert.id} is already cleared")
+        append_decision(
+            sub.decisions,
+            kind="alert_cleared",
+            by="postdoc",
+            target=alert.id,
+            reason=a.reason,
+        )
+        emit(
+            sub.events,
+            "alert.cleared",
+            alert.id,
+            f"alert {alert.id} cleared: {a.reason}",
+        )
+        return {"alert": alert.id}
+
+    # ------------------------------------------------------------------------------ budgets
+
+    def allocate_budget(self, agent: Agent, a: AllocateBudget) -> dict[str, Any]:
+        """Give a student a share of a problem's pool: a decision if the shares still fit the pool and are within ``per_student``, else an approval request (``AR`` id)."""
+        sub = self.sub
+        problem, body = sub.find(Problem, a.problem)
+        try:
+            node_milli = milli(a.node_hours)
+        except ValueError as error:
+            raise Refusal("invalid", str(error)) from None
+        pool, others = (
+            sub.pool(problem),
+            {s: v for s, v in sub.allocations(problem.id).items() if s != a.student},
+        )
+        if node_milli + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or a.trials + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
+            raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
+        change = {
+            "problem": problem.id,
+            "node_hours_milli": node_milli,
+            "trials": a.trials,
+        }
+        if node_milli <= sub.lab.budget.approval.per_student:
+            append_decision(
+                sub.decisions,
+                kind="budget_allocation",
+                by="postdoc",
+                target=a.student,
+                value=change,
+            )
+            return {"allocation": {**change, "node_hours": a.node_hours}}
+        return self.ask_approval(
+            agent,
+            Subject(
+                type="large_compute",
+                target=a.student,
+                base=record_sha256(problem, body),
+                change=change,
+            ),
+        )
+
+    def extend_pool(self, agent: Agent, a: ExtendPool) -> dict[str, Any]:
+        """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request."""
+        sub = self.sub
+        problem, body = sub.find(Problem, a.problem)
+        try:
+            change = {
+                "node_hours_milli": milli(a.node_hours),
+                "trials": a.trials,
+                "days": a.days,
+            }
+        except ValueError as error:
+            raise Refusal("invalid", str(error)) from None
+        now, ceiling = sub.pool(problem), sub.lab.budget.problem.ceiling
+        if (
+            change["node_hours_milli"] < now.node_hours
+            or a.trials < now.trials
+            or a.days < now.days
+        ):
+            raise Refusal("invalid", f"an extension does not lower the pool ({now.node_hours / 1000:g} node-hours, {now.trials} trials, {now.days} days)")  # fmt: skip
+        if (
+            change["node_hours_milli"] <= ceiling.node_hours
+            and a.trials <= ceiling.trials
+            and a.days <= ceiling.days
+        ):
+            append_decision(
+                sub.decisions,
+                kind="pool_extension",
+                by="postdoc",
+                target=problem.id,
+                value=change,
+                reason=a.reason,
+            )
+            return {"pool": change}
+        return self.ask_approval(
+            agent,
+            Subject(
+                type="beyond_ceiling",
+                target=problem.id,
+                base=record_sha256(problem, body),
+                change=change,
+            ),
+            a.reason,
+        )
+
+    def ask_approval(
+        self, agent: Agent, subject: Subject, note: str = ""
+    ) -> dict[str, Any]:
+        """File an approval request for the postdoc: one open per (requester, type, target) (``duplicate_open``), at most ``max_open_requests`` open (``too_many_open``)."""
+        sub = self.sub
+        mine = [
+            r
+            for r, d in sub.approvals()
+            if r.requested_by == agent.lab_id and d is None
+        ]
+        if any(
+            r.subject.type == subject.type and r.subject.target == subject.target
+            for r in mine
+        ):
+            raise Refusal(
+                "duplicate_open",
+                f"you already have an open {subject.type} request for {subject.target}",
+            )
+        if (
+            len(mine)
+            + sum(q.status == "open" for q in list_records(sub.notebook, Question))
+            >= sub.lab.communication.max_open_requests
+        ):
+            raise Refusal(
+                "too_many_open",
+                "too many of your questions and approval requests are open; wait for an answer",
+            )
+        return {"approval": sub.file_approval(agent.lab_id, subject, note)}
+
+    def write_problem_statement(
+        self, agent: Agent, a: WriteProblemStatement
+    ) -> dict[str, Any]:
+        """Write a new problem statement; a pool above ``budget.problem.ceiling`` is ``invalid`` (``extend_pool`` goes beyond it, with approval)."""
+        sub = self.sub
+        ceiling = sub.lab.budget.problem.ceiling
+        if a.direction is not None:
+            raise Refusal(
+                "invalid", "directions are a phase 3 record; leave direction empty"
+            )
+        if a.site != sub.site.site:
+            raise Refusal(
+                "invalid", f"this lab runs at {sub.site.site}, not {a.site!r}"
+            )
+        if a.pool and (
+            a.pool.node_hours_milli > ceiling.node_hours
+            or a.pool.trials > ceiling.trials
+            or a.pool.days > ceiling.days
+        ):
+            raise Refusal(
+                "invalid", "the pool is above the ceiling; use extend_pool for more"
+            )
+        number = next_id(sub.notebook, Problem)
+        fields = {
+            n: getattr(a, n) for n in WriteProblemStatement.model_fields if n != "body"
+        }
+        write_record(sub.notebook, self.make(Problem, id=number, originator=agent.lab_id, created_at=utc_now(), baseline_commit=self.main_commit(), **fields), show(a.body, "notebook", heading="Statement"))  # fmt: skip
+        return {"problem": number}
+
+    def write_digest_commentary(
+        self, agent: Agent, a: WriteDigestCommentary
+    ) -> dict[str, Any]:
+        """Add the postdoc's commentary to a digest; results are placeholders only (a typed number is ``invalid``)."""
+        digest, _ = self.sub.find(Digest, a.digest)
+        if numbers := typed_numbers(a.text):
+            raise Refusal(
+                "invalid",
+                f"write results as placeholders such as {{{{T-000123:rel_l2}}}}, not the number {numbers[0]}",
+            )
+        path = self.sub.notebook / "digests" / f"{digest.id}.commentary.md"
+        write_durable(
+            path, show(a.text, "notebook", heading="Commentary from the postdoc")
+        )
+        notebook_commit(self.sub.notebook, [path], f"commentary on {digest.id}")
+        return {"digest": digest.id}
+
+    # ---------------------------------------------------------------------------------- step
+
+    def apply_approved(self) -> None:
+        """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``), when the request and the professor's decision agree and the problem is as it was (else the request is ``stale``)."""
+        sub = self.sub
+        decisions = read_decisions(sub.decisions.path)
+        done = {d.value["approval"] for d in decisions if d.kind in ("budget_allocation", "pool_extension") and isinstance(d.value, dict) and "approval" in d.value}  # fmt: skip
+        for request, decision in sub.approvals():
+            subject = request.subject
+            if decision is None or decision.value != "approve" or request.id in done or subject.type not in ("beyond_ceiling", "large_compute") or subject.target.startswith("A-"):  # fmt: skip
+                continue
+            if decision.request_sha256 != request.sha256:
+                continue
+            kind, problem_id = ("pool_extension", subject.target) if subject.type == "beyond_ceiling" else ("budget_allocation", subject.change["problem"])  # fmt: skip
+            problem, body = sub.find(Problem, problem_id)
+            if record_sha256(problem, body) != subject.base:
+                append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason="the problem changed before the approval was applied", request_sha256=request.sha256)  # fmt: skip
+                continue
+            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
+
+    def step(self) -> None:
+        """One pass of what moves by itself: objection windows, then approved budgets (call under the lab's lock)."""
+        self.expire_windows()
+        self.apply_approved()

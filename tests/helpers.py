@@ -373,6 +373,9 @@ class FakeLabApi:
         self.ideas: list[dict] = []
         self.resources: dict[str, dict] = {}
         self.cancelled: list[str] = []
+        self.posts: list[
+            tuple[str, str, dict]
+        ] = []  # messages and threads the lab tools posted: (path, X-Agent-Id, body)
         self.fail_next: int | None = None
         self.client = httpx.Client(
             transport=httpx.MockTransport(self._route), base_url="http://thelab"
@@ -404,6 +407,15 @@ class FakeLabApi:
                     "experiments": list(self.experiments.values()),
                     "count": len(self.experiments),
                 },
+            )
+        if method == "POST" and path in ("/api/v1/threads", "/api/v1/messages"):
+            self.posts.append((path, request.headers["X-Agent-Id"], body))
+            thread = 100 + sum(p == "/api/v1/threads" for p, *_ in self.posts)
+            return httpx.Response(
+                200,
+                json={"thread": {"id": thread}}
+                if path.endswith("threads")
+                else {"id": len(self.posts)},
             )
         if method == "POST" and path == "/api/v1/ideas/new":
             self.ideas.append(body)
@@ -532,8 +544,10 @@ def make_phase1(tmp_path: Path, **kwargs):
     import asyncio
     from types import SimpleNamespace
 
+    from autoresearch.flow_tools import FlowTools, Messenger
     from autoresearch.lab_tools import make_handler
     from autoresearch.lab_view import LabView
+    from autoresearch.proxy import Refusal as ProxyRefusal
     from autoresearch.records import Report, write_record
     from autoresearch.trial_tools import TrialTools
 
@@ -552,7 +566,25 @@ def make_phase1(tmp_path: Path, **kwargs):
     )
     lab.tools, lab.refusals = TrialTools(lab.sub), []
     lab.view = LabView(lab.sub, lab.tools, lab.sessions)
-    tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools()]
+    lab.posts, lab.writes, lab.write_limit = (
+        lab.api.posts,
+        {},
+        30,
+    )  # what the tools posted; the write counter and its limit
+
+    def charge(agent):  # Proxy.charge_write
+        if lab.writes.get(agent.lab_id, 0) >= lab.write_limit:
+            raise ProxyRefusal("rate_limit", "at most 30 message writes per hour")
+        lab.writes[agent.lab_id] = lab.writes.get(agent.lab_id, 0) + 1
+
+    messenger = Messenger(
+        lab.api.client,
+        lambda member: "api-" + member,
+        charge,
+        lab.sub.lab.communication.message_max_chars,
+    )
+    lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger)
+    tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
     by_name = {t.name: t for t in tools}
     lock = asyncio.Lock()
     hooks, posts = lab.view.routes(lock)
@@ -585,3 +617,25 @@ def make_phase1(tmp_path: Path, **kwargs):
         "stage": "screen", "proposed_verdict": "good", "claim": "c", "summary": "s", **fields,
     }))  # fmt: skip
     return lab
+
+
+def init_project(lab, files: dict[str, str]) -> str:
+    """Make ``<scratch>/project`` a git repository whose ``main`` holds ``files``; return its commit (what ``raise_alert`` and ``write_problem_statement`` read)."""
+    repo = lab.root / "project"
+    env = {**os.environ, **GIT_IDENTITY}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "base"],
+    ):
+        subprocess.run(["git", "-C", repo, *args], check=True, env=env)
+    return subprocess.run(
+        ["git", "-C", repo, "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()

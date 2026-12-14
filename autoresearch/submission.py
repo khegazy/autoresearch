@@ -956,6 +956,11 @@ class Submission:
                     or f"cap:{self.runs[trial].student}:{self.runs[trial].approach}"
                 ].append(trial)
         for request, decision in self.approvals():
+            if (
+                request.subject.type != "large_compute"
+                or not request.subject.target.startswith("A-")
+            ):
+                continue  # a budget or pool request holds no trials; FlowTools.apply_approved acts on it
             trials = sorted(
                 t
                 for t in held.get(request.id, [])
