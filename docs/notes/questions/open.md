@@ -15,100 +15,6 @@ never collide.
 
 ---
 
-## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
-
-- **Asked by:** lead coding agent, 2026-12-13; explained in more detail 2026-12-14.
-- **What the rule is for.** Before the lab calls a challenger the new best on a problem, it
-  asks whether the improvement could be noise from training seeds. The plan's rule (Section 6,
-  steps 1 to 6) runs the challenger and the current best with k seeds each in one batch, scores
-  both on the same C evaluation cases, and computes the mean log-ratio of Eq. (1) of the plan,
-
-  $$\Delta = \frac{1}{C}\sum_{c=1}^{C}\left[\frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{new}}_{c,s} - \frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{best}}_{c,s}\right], \tag{1}$$
-
-  where $S$ is a score (lower is better). A negative $\Delta$ means the challenger is better;
-  $\Delta = -0.05$ means about 5% lower error. The challenger is accepted only if a one-sided
-  upper confidence bound $U$ on $\Delta$ lies below $-\delta$, where $\delta$ is the smallest
-  improvement you care about.
-- **What "level" means.** Take a challenger that is better by exactly $\delta$, the borderline
-  case. The level is the chance that the rule accepts it as a real improvement. Candidate $i$
-  on a problem gets the level
-  $$\ell_i = \alpha \cdot \frac{6}{\pi^2 i^2}, \tag{2}$$
-  and because $\sum_{i\ge 1} 6/(\pi^2 i^2) = 1$, the levels add up to $\alpha$. That sum is
-  the plan's guarantee: over every candidate a problem ever sees, the chance of any false
-  acceptance stays below $\alpha$. It holds only if each test really accepts at its own
-  level $\ell_i$ or less.
-- **What I found.** In simulation, the plan's bootstrap (step 4: resample seeds and cases,
-  read off the bound) accepts the borderline challenger more often than its level. Welch's
-  test, which the plan already uses below about 8 seeds (step 6), does not. With
-  $\alpha = 0.05$ and $\delta = 0.05$:
-
-  | Candidate | Level | Seeds per arm | Cases | Bootstrap accepts | Welch accepts |
-  | --- | --- | --- | --- | --- | --- |
-  | 1 | 0.0304 | 10 | 8 | 0.0425 (1.4 x) | 0.0283 |
-  | 1 | 0.0304 | 20 | 8 | 0.0395 (1.3 x) | 0.0313 |
-  | 1 | 0.0304 | 10 | 30 | 0.0543 (1.8 x) | 0.0281 |
-  | 6 | 0.00084 | 10 | 8 | 0.00325 (3.8 x) | 0.00085 |
-
-  The candidate-1 rows are from 4,000 bootstrap runs each (standard error 0.0027, so the
-  excess is 3 to 9 standard errors); the candidate-6 row is the adversarial review's, from
-  20,000 runs. The simulated scores share a case effect between the two arms, as real
-  evaluation cases do. Full set-up: `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`.
-- **Why it happens (my derivation; it matches the measurements roughly).** In this setting
-  the case effects cancel in Eq. (1), so the seeds carry the noise, and the question is how
-  wide the bound is compared with the true spread of $\hat\Delta$. Two things make the
-  bootstrap bound too narrow.
-  1. *The spread is underestimated.* A resample draws k values with replacement from the k
-     observed ones, so its variance uses divisor k, not k - 1. The bootstrap standard error
-     of a mean is therefore
-     $$\mathrm{SE}_{\mathrm{boot}} = \sqrt{\tfrac{k-1}{k}}\;\frac{s}{\sqrt{k}}, \tag{3}$$
-     where $s$ is the usual sample standard deviation: 5% too small at $k = 10$.
-  2. *The tails are too thin.* The percentile bound behaves like the estimate plus a normal
-     quantile $z_{\ell}$ times $\mathrm{SE}_{\mathrm{boot}}$. With the spread itself
-     estimated from few seeds, the right multiplier is a Student-t quantile, which is larger:
-     at level 0.0304 and 18 degrees of freedom it is 2.00, against $z = 1.88$; at level
-     0.00084 it is 3.69 against 3.14. The gap grows as the level shrinks, which is why later
-     candidates are hit harder.
-
-  Together, the rate at the borderline is about
-  $$P\left(T_{2k-2} > z_{\ell}\sqrt{\tfrac{k-1}{k}}\right), \tag{4}$$
-  where $T_{2k-2}$ is a Student-t variable with $2k - 2$ degrees of freedom. Eq. (4) gives
-  0.046 for candidate 1 with 10 seeds (measured 0.043 and 0.054), 0.038 with 20 seeds
-  (measured 0.040), and 0.0040 for candidate 6 with 10 seeds (measured 0.0033). It does not
-  explain why 30 cases accept more often than 8; I have not traced that part.
-- **Why it matters.** At candidate 1 the excess is modest: a nominal 3% becomes 4 to 5%. But
-  the guarantee of Eq. (2) is a sum over all candidates, and the excess grows as $\ell_i$
-  shrinks: 3.8 times at candidate 6, measured, and about 14 times at candidate 20 by the
-  review's estimate (not measured). Summed over 200 candidates, the review estimates a total
-  false-acceptance chance near 0.16 instead of 0.05. The more candidates a problem sees, the
-  more the promise "false wins stay below alpha" fails.
-- **Options.**
-  - **(a) Welch's t-test at every seed count** (Welch, 1947, Biometrika 34, 28-35). Average
-    each seed's log scores over the cases, then compare the two sets of k per-seed values
-    with a t-test that allows unequal spreads. It uses the t quantile and the unbiased
-    spread, so it avoids both causes above, and it held its level in every row measured
-    (slightly below it, which is the safe side). It treats the evaluation cases as fixed:
-    it asks whether the challenger is better *on these cases*. Whether that carries over to
-    new cases is checked separately, by the hidden full evaluation. Code change: small; the
-    rule already has this path.
-  - **(b) A studentized bootstrap (bootstrap-t)** (Efron and Tibshirani, 1993, *An
-    Introduction to the Bootstrap*, Chapman & Hall). Each resample's estimate is divided by
-    its own standard error, which corrects the tails. It keeps resampling cases, so it also
-    reflects case-to-case variation. More code, more computation at small levels (the plan
-    already draws $20/\ell_i$ resamples), and its accuracy at levels near $10^{-4}$ is not
-    established for 10 to 20 seeds.
-  - **(c) Keep the bootstrap with a stricter level**, for example dividing $\ell_i$ by a
-    factor measured in simulation. Simple, but the factor depends on the seed count, the
-    noise and the candidate number, so it would have to be re-measured for each project.
-- **Recommendation:** (a). It is the simplest correct option, the code already has it, and it
-  holds its level. Until you answer, the code keeps the plan's rule, and two tests marked as
-  expected failures record the problem so it cannot be forgotten.
-- **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
-  false win in 10 candidates" assumes independent comparisons; against one shared best a
-  simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
-  candidate 20 needs t > 14). And the graduation boundary test of 400 comparisons is too
-  small to check "within one point": about 1,900 are needed for 95% confidence.
-- **Your answer:**
-
 ## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay?
 
 - **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
@@ -219,7 +125,7 @@ never collide.
     the baseline against a copy whose scores are better by exactly delta and checks the
     acceptance rate is "within about one point" of the stated level, over 400 comparisons.
     400 comparisons fail a perfectly calibrated rule a quarter to a third of the time, and catch a
-    rule that accepts 1.4 times its level (as the bootstrap does, Q-STAT-1) only 26% of the
+    rule that accepts 1.4 times its level (as the plan's bootstrap did, Q-STAT-1) only 26% of the
     time. The "copy" must be an independent re-run with scores multiplied by e^(-delta), not
     the same runs shifted (that is a wording fix). Fresh runs cost about 75 node-hours.
     *Options:* (a) run about 200 baseline seeds once (about 2 node-hours) and draw thousands

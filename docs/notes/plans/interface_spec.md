@@ -465,9 +465,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `acceptance.delta` | float, log units | null until measured (Plan L1372) | Smallest improvement that counts; also the rounding step of scores shown to agents (C-11) | |
 | `acceptance.alpha` | float | 0.05 | Per-problem false-acceptance rate | |
 | `acceptance.seeds` | int, k | 10 | Seeds per arm for a candidate batch | |
-| `acceptance.test` | `welch` or `bootstrap` | `welch` | provisional (Q-STAT-1 (a)); needs a `test` argument added to `autoresearch/acceptance.py` | |
 | `ranking.keys` | list of `full_rounded`\|`working_mean`\|`nominated_at` | `[full_rounded, working_mean]` | Phase 1 ranking (Plan L234; review R3-3): candidates are ordered by these keys in turn, lower first (earlier first for `nominated_at`); candidates whose `full_rounded` share a delta bin tie on it (C-11). Computed by `serve` from candidate records, never by running a file; versioned by the private repository's commit, which each leaderboard answer records. Never returned to agents (Plan L1024). Ranking code, if ever needed, is a later decision and runs only in the scorer container | |
-| `acceptance.min_bootstrap_seeds` | int | 8 | Used only when `test: bootstrap` (`acceptance.py:59`) | |
 | `acceptance.key_finding_se_multiple` | float | 2 | Automatic key-finding margin = max(delta, this × standard error of the difference of two k-seed means, log units) (C-48) | 2 |
 | `evaluation.selection_max_uses` | int | 20 | Full evaluations before selection cases are replaced (C-9) | |
 | `evaluation.locked_uses_per_idea` | int | 1 | Plan L1042 | |
@@ -639,8 +637,6 @@ acceptance:
   delta: null                     # stand-in sets from the measured spread
   alpha: 0.05
   seeds: 10
-  test: welch                     # provisional, Q-STAT-1
-  min_bootstrap_seeds: 8
   key_finding_se_multiple: 2      # from phase 2
 evaluation:
   selection_max_uses: 20
@@ -879,7 +875,7 @@ from the plan's wording (**Proposed**, review F18).
 | --- | --- | --- |
 | `state/runs/<id>/result.json` | `serve`, rewritten as facts arrive | Facts only, no state: `server: visible\|hidden`, `experiment_label`, `slurm_job_id`, `started_at`, `finished_at`, `exit_code`, `charge_node_hours`, `charge_source: reserved\|sacct`, `config_reported_sha256` (hash of the trial's `out/.hydra/config.yaml`, read under R-READ with a 1 MiB cap; the copy is kept as `state/runs/<id>/config_reported.yaml` for the config check, Plan L552), `outputs: [{path, sha256, bytes}]` (computed under R-READ) |
 | `state/runs/<id>/scores/<evaluator version>.json` | `serve`, from the scorer's file after validating it under R-READ | `trial`, `evaluator_version`, `case_set`, `status: ok\|invalid\|failed`, `invalid_reason`, `failure` and `detail` (for `failed`: why, and the last 400 bytes of the scorer's own output as printable ASCII; for a hidden kind `detail` is hidden material, owner only), `cases: {case: {measure: value}}`, `checks: {measure: value}` (Plan L935), `outputs` (SHA-256 of every file read, so a re-score can show it read the same bytes), `scored_at`. A `failed` record never replaces an `ok` or `invalid` one (D-028; `docs/design/scorer.qmd` Sections 2 and 8) |
-| `state/candidates/<P>/C-<P>-<i>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `test`, `rule_commit`, `rounded_full_score` |
+| `state/candidates/<P>/C-<P>-<i>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `rule_commit`, `rounded_full_score` |
 | `state/approvals/AR-<n>.json` | `serve`, once | `id`, `requested_by` (an agent id or `lab_manager`), `created_at`, `subject` (below), `sha256` of `subject`'s canonical encoding (checked again on every read), `note` (the requester's reason, agent text, not hashed, shown under R-SHOW). The type (`large_compute\|beyond_ceiling\|direction_change\|evaluation_change\|criteria_change\|ranking_change`; decisions on reports are marks, Section 3.2) and the target (the record or agent the request is about) are `subject.type` and `subject.target`, stored once (`records.ApprovalRequest`; D-030). Its outcome is the `approval` decision that closes it (Section 7) |
 | `state/sealed/<M-id or F-id>.json` | `serve` | `target`, `round`, `expected: [agent ids]`, `deadline`, `entries: {agent: {text, at}}`, `unsealed_at: null\|time` |
 | `state/agents/<agent id>/resume.json` | `serve` | See below |
@@ -1232,7 +1228,7 @@ record it touches so Phase 1 results stay recognizable later.
 | --- | --- | --- | --- |
 | Code review | Not run. An automatic pass: trials go from `scored` to `reviewed` at once, and `nominate_candidate`'s review check passes (review F8) | `review: placeholder` in the trial state event and in the candidate record | Phase 2 |
 | Skeptic audit | Not run. The postdoc decides verdicts alone | `audit: placeholder` in the report | Phase 2 |
-| Acceptance | `autoresearch/acceptance.py` (`acceptance_test`) with the `lab.yaml` settings and the provisional Welch test, and the failed-seed rule of Section 4. This departs from C-33's fixed k = 3 comparison, because the tool now exists (WP1) | `test` and `level` in the candidate record | Phase 1 |
+| Acceptance | `autoresearch/acceptance.py` (`acceptance_test`) with the `lab.yaml` settings and Welch's test at every seed count (owner, Q-STAT-1; D-038), and the failed-seed rule of Section 4. This departs from C-33's fixed k = 3 comparison, because the tool now exists (WP1) | `level` in the candidate record | Phase 1 |
 | Citation, config and number checks | Off; placeholders in reports are still filled through R-VIEW | `checks: placeholder` | Phase 2 |
 | Intents, pre-flight, idea log, key-finding push and gate, summary gate | Off; gates 5 and the summary part of 6 skip | — | Phase 2 |
 | Checkpoint gate | Off | — | Phase 2 |
@@ -2148,10 +2144,10 @@ Items 27 to 34 are new in revision 5.
     tools (package 14).
 25. **Questions to the professor are records** (`Q-` ids, Section 3.3), with follow-ups in
     the same thread outside the cap (review R3-2).
-26. **Provisional choices from open questions:** Welch's test (Q-STAT-1), the unseen-refinement
-    count (Q-PLAN-2), the stand-in's routes (Q-PLAN-3), the package name (Q-NAME-1), the
-    shared token path (Q-SEC-1); and the numbers proposed here for the test lab (approval
-    thresholds, pool defaults and ceilings, `full_evals` 10, `selection_max_uses` 20,
+26. **Provisional choices from open questions:** the unseen-refinement count (Q-PLAN-2) and
+    the shared token path (Q-SEC-1) (Welch's test, the stand-in's routes and the package name
+    are now the owner's answers: Q-STAT-1, Q-PLAN-3, Q-NAME-1); and the numbers proposed
+    here for the test lab (approval thresholds, pool defaults and ceilings, `full_evals` 10, `selection_max_uses` 20,
     `lab_checks` 2, `verdict_release_hours` 1, the communication limits), with two still
     missing (`budget.project.perlmutter`, C-40; `acceptance.delta`, measured).
 27. **Container and tmux names `<lab>--<agent id>` (and `<lab>--serve`, `<lab>--scorer-<id>`,
@@ -2580,6 +2576,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-7 (ruling) | `pings.slack_code_spans` defaults to `true` until a real webhook test passes, so bare URLs and mentions in agent text stay text (pending Q-PING-1) | 2.3, 2.4 |
 | R5-19 (ruling) | The test lab's `overridable` keys are the built test problem's (`model.*`, `train.lr`, `train.lr_decay`, `train.lr_decay_every`, `train.n_residual`; `examples/poisson1d/conf/config.yaml`) | 2.4 |
 | R5-20 (owner, 14 Dec) | The repository's folder is `<pa>/autoresearch/`, not `<pa>/hegazy_lab/`, in every default path; `lab.name` defaults to `autoresearch` (Q-NAME-1, D-035, D-036) | 1.1, 1.3, 2.3, 2.4 |
+| R5-21 (owner, 14 Dec) | Welch's test at every seed count; the settings `acceptance.test` and `acceptance.min_bootstrap_seeds` and the candidate record's `test` field removed (Q-STAT-1 (a), D-038) | 2.3, 2.4, 3.4, 4.3, Decisions |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

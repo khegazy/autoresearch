@@ -546,3 +546,22 @@ NERSC (Plan L63-64, L730). Agents start with `--permission-mode=auto` (`autorese
 and `agents.permission_mode` refuses other values. Unattended runs (proofs S2, S5, S9) still
 need his go-ahead (Q-PLAN-5 item 1). *Reverse if:* NERSC answers that this set-up is not
 allowed.
+
+**D-038. The acceptance rule uses Welch's test at every seed count (owner, 14 Dec 2026,
+Q-STAT-1 (a)).** The plan's crossed case-and-seed percentile bootstrap (Sec. 6, step 4)
+accepted a challenger better by exactly delta 1.3 to 1.8 times its level with 10 to 20
+seeds, and 3.8 times at candidate 6 (D-006, D-015). The owner chose option (a).
+`autoresearch/acceptance.py` keeps one path: per-seed log scores averaged over cases,
+compared with `scipy.stats.ttest_ind(equal_var=False, alternative="less")` at the
+candidate's level (Welch 1947, Biometrika 34, 28-35). Removed: the bootstrap, the arguments
+`min_bootstrap_seeds` and `rng`, the `Verdict` fields `method` and `resamples`, the spec
+settings `acceptance.test` and `acceptance.min_bootstrap_seeds` and the candidate record's
+`test` field (row R5-21), and the issue `bootstrap_acceptance_is_anti_conservative.md`. The
+two strict expected failures became tests that Welch holds its level in the same settings.
+Measured with 6,000 runs each at candidate 1 (level 0.0304): 0.021 (3 seeds, 5 cases),
+0.0305 (10, 8), 0.030 (10, 30), 0.028 (20, 8). No other code called the rule's removed
+arguments (checked on every unmerged branch). Branches cut before this one (09b part 2,
+14) still carry the old module and take this one when rebased. Welch treats the cases as
+fixed; generalisation to new cases is judged by the hidden full evaluation. *Reverse if:*
+a project needs the bound to cover case-to-case variation, which would need a studentized
+bootstrap shown to hold its level near 1e-4 (Q-STAT-1 option (b)).

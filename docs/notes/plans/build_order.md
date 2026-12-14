@@ -51,7 +51,7 @@ shared input run in parallel. Revised after the adversarial review
 | 12 | Nightly backup, restore, self-check; reviewed | PR #13 |
 | 9b (part 1) | Lab tools transport, `submit_trial` gates, budgets, caps, approvals, `cancel_trial`, following and charging; reviewed. Part 2 in `plans/wp9b_part2.md` | PR #14 |
 | 9c | Owner commands, usage pause, watchdog, lab-wide names, cgroup free memory, queue hold; reviewed | PR #15 |
-| 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
+| 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed. Welch's test at every seed count since the owner's answer to Q-STAT-1 (D-038; PR #17) |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 
 ## Spikes (first, because each is cheap and can invalidate later work)
