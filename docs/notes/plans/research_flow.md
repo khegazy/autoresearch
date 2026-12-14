@@ -92,7 +92,7 @@ flowchart TB
   the lab manager ends that session and starts a **fresh agent** in the slot for the next
   problem (Plan L757, your decision of 13 Dec 2026). Only written material carries over:
   reports, findings, idea notes, code, the library and a handoff note; the conversation
-  does not (Plan L770).
+  does not (Plan L769).
 - **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
   context for each report, capability or study.
 - How the students are spread over the open problems is agreed in the planning discussion
