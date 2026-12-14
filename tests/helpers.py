@@ -32,6 +32,13 @@ from autoresearch.sessions import (
 )
 
 HERE = Path(__file__).parent
+THE_LAB_PYTHON = (
+    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
+    / "venvs"
+    / "the_lab"
+    / "bin"
+    / "python"
+)  # the pinned, patched the_lab.api's interpreter
 
 
 def wait_for(condition, what, timeout=30.0):

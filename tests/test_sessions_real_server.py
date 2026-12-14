@@ -6,55 +6,18 @@ started the way the lab manager starts it (``start_server``), on a Unix socket. 
 test environment, not in the server's: only the server's Python is used. Skipped without it.
 """
 
-import os
-import shutil
-import subprocess
-import tempfile
-from pathlib import Path
-
-import httpx
 import pytest
-from autoresearch.lab_manager import start_server
 
-from helpers import ADMIN, GIT_IDENTITY
+from helpers import THE_LAB_PYTHON
 
 STUDENT = "student1-g1"
-PYTHON = (
-    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
-    / "venvs"
-    / "the_lab"
-    / "bin"
-    / "python"
-)
 pytestmark = [
     pytest.mark.the_lab_api,
     pytest.mark.skipif(
-        not PYTHON.exists(),
+        not THE_LAB_PYTHON.exists(),
         reason="needs the patched the_lab.api (scripts/install_the_lab_api.sh)",
     ),
 ]
-
-
-@pytest.fixture
-def api(lab):
-    """The real server on ``<sockets>/thelab.sock`` for a fresh repository, and a client of it."""
-    repo = lab.root / "server_repo"
-    repo.mkdir()
-    for args in (
-        ["init", "-q", "-b", "main"],
-        ["commit", "-q", "--allow-empty", "-m", "initial"],
-    ):
-        subprocess.run(
-            ["git", "-C", repo, *args], check=True, env={**os.environ, **GIT_IDENTITY}
-        )
-    home = Path(tempfile.mkdtemp(prefix="ar-h"))
-    server = start_server("thelab", PYTHON, repo, lab.sockets, home, ADMIN, "10/300")
-    client = httpx.Client(transport=httpx.HTTPTransport(uds=str(lab.sockets / "thelab.sock")), base_url="http://thelab", auth=ADMIN, timeout=60)  # fmt: skip
-    yield client
-    client.close()
-    server.terminate()
-    server.wait(30)
-    shutil.rmtree(home, ignore_errors=True)
 
 
 def test_create_registers_the_agent_with_its_role_and_no_process(lab, api):
