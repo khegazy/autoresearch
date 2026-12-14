@@ -457,6 +457,9 @@ class Submission:
         self.score_stalls: dict[
             str, int
         ] = {}  # trial -> scoring children that ended without a record (same)
+        self.retry_refused: set[str] = (
+            set()
+        )  # first trial of each retry the budgets held back (logged once)
         self.scorer: tuple[str, rread.Child] | None = (
             None  # the trial being scored, and its child process
         )
@@ -854,23 +857,25 @@ class Submission:
         # so it is charged the growth of that job's reserved size, not a whole job.
         problem, _ = self.find(Problem, approach.problem)
         seconds = walltime_s(template, approach.trial_steps)
-        lanes = self.lanes(
-            ("agent", agent.lab_id, commit, arguments.template, approach.trial_steps),
-            seeds,
-            pack=True,
-        )
-        per_trial = [reserved_milli(seconds, before + len(new), self.node_share(before + len(new))) for _, before, new in lanes]  # fmt: skip
-        total = sum(max(self.job_milli(seconds, before + len(new)) - self.job_milli(seconds, before), 0) for _, before, new in lanes)  # fmt: skip
+        limits = self.lab.budget.approval
+        for pack in (
+            True,
+            False,
+        ):  # one decision: pack unless the packed call is large; then size the unpacked one
+            lanes = self.lanes(("agent", agent.lab_id, commit, arguments.template, approach.trial_steps), seeds, pack=pack)  # fmt: skip
+            per_trial = [reserved_milli(seconds, before + len(new), self.node_share(before + len(new))) for _, before, new in lanes]  # fmt: skip
+            total = sum(max(self.job_milli(seconds, before + len(new)) - self.job_milli(seconds, before), 0) for _, before, new in lanes)  # fmt: skip
+            large = max(per_trial) > limits.per_trial or total > limits.per_batch
+            if not large:
+                break
         self.check_budgets("agent", problem, agent.lab_id, total, len(seeds))
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the call: a request, the trials wait.
-        limits = self.lab.budget.approval
-        large = max(per_trial) > limits.per_trial or total > limits.per_batch
         if large and any(r.requested_by == agent.lab_id and r.subject.type == "large_compute" and r.subject.target == approach.id and d is None for r, d in self.approvals()):  # fmt: skip
             raise Refusal(
                 "duplicate_open",
                 f"{approach.id} already has an open approval request for a large batch",
             )
-        trials = self.add_batch("agent", template=arguments.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=approach.branch, problem=problem.id, approach=approach.id, student=agent.lab_id, pack=not large)  # fmt: skip
+        trials = self.add_batch("agent", template=arguments.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=approach.branch, problem=problem.id, approach=approach.id, student=agent.lab_id, pack=pack)  # fmt: skip
         if large:
             self.request_approval(agent.lab_id, approach.id, trials)
         # Gate 10: the job slot and the holds are evaluated now, so the answer shows what waits.
@@ -1334,6 +1339,13 @@ class Submission:
             return any(now < datetime.fromisoformat(self.last[t]["retry_after"]) for t in trials if self.last[t].get("retry_after"))  # fmt: skip
 
         alerts, trees, done = None, {}, set()
+
+        def alerted(trial: str) -> bool:
+            """Whether an open alert holds this trial: the one check of both paths below (read once per pass)."""
+            nonlocal alerts
+            alerts = self.open_alerts() if alerts is None else alerts
+            return self.alert_holds(trial, alerts, trees)
+
         for batch, all_trials in sorted(batches.items()):
             trials = [t for t in all_trials if self.state(t) == "pending"]
             owner = self.reserved_batch.get(batch)
@@ -1360,6 +1372,10 @@ class Submission:
                     and "qos_limit" not in waiting
                 ):
                     waiting.append("qos_limit")
+                if not waiting and any(alerted(ts[0]) for ts in made):
+                    waiting.append(
+                        "alert"
+                    )  # a candidate's jobs on a suspect commit wait too
                 for ts in made:
                     self.move(
                         ts, "pending" if waiting else "approved", waiting_for=waiting
@@ -1378,10 +1394,8 @@ class Submission:
                     holds.append("qos_limit")
                 if self.joinable(batch, all_trials) and len(trials) < self.site.gpus_per_node and now < min(datetime.fromisoformat(self.runs[t].submitted_at) for t in all_trials) + timedelta(minutes=self.lab.packing.wait_minutes):  # fmt: skip
                     holds.append("pack")
-                if not holds:
-                    alerts = self.open_alerts() if alerts is None else alerts
-                    if self.alert_holds(trials[0], alerts, trees):
-                        holds.append("alert")
+                if not holds and alerted(trials[0]):
+                    holds.append("alert")
                 if not holds:
                     slots.append((run.student, qos))
             self.move(trials, "pending" if holds else "approved", waiting_for=holds)
@@ -1761,29 +1775,35 @@ class Submission:
         """Make a new trial for each failed trial of a lab fault that has none (spec Sec. 4, rule 2).
 
         A retry is a new run of the same inputs (``retry_of`` names the failed one) through
-        :meth:`add_batch`: no gates, no budget check, the same caps. The failed trial is left out
-        of its student's counter (:data:`LAB_FAULTS`) and the retry is charged like any trial of
-        the student, so the student pays once for one result; both are charged to the pool and
-        the site. A retry that fails again is not retried: the student resubmits (my reading of
-        "retries", which the spec does not bound). Trials of one batch with the same inputs retry
-        as one batch. Hidden kinds are left to the candidate's own rerun rule (EXTENSION).
+        :meth:`add_batch`. It passes the gates the student's own call would meet again, so a
+        failure never buys compute the caps do not allow: a paused student (gate 4) gets no retry until resumed,
+        and a retry the budgets of gate 7 would refuse (:meth:`check_budgets`: the problem pool, which counts
+        the failed original too, the student's allocation and the site's budget) waits, and is made
+        at a later pass if the budget allows. The approval of gate 9 is not asked again: the call was
+        approved with the original. The failed trial is left out of its student's counter
+        (:data:`LAB_FAULTS`) and the retry is charged like any trial of the student, so the student pays
+        once for one result; both are charged to the pool and the site. Each trial is retried once:
+        a retry that fails again is not retried and the student resubmits (my reading of "retries", which
+        the spec does not bound). Trials of one batch with the same inputs retry as one batch. Hidden kinds
+        are left to the candidate's own rerun rule (EXTENSION).
         """
         done = {r.retry_of for r in self.runs.values() if r.retry_of}
         groups: dict[tuple, list[str]] = defaultdict(list)
         for trial, run in sorted(self.runs.items()):
             if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX:  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student)].append(trial)  # fmt: skip
-        for (
-            kind,
-            template,
-            overrides,
-            steps,
-            commit,
-            branch,
-            problem,
-            approach,
-            student,
-        ), trials in groups.items():
+        for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
+            if self.agent_state(student) == "paused":
+                continue  # gate 4
+            seconds, size = self.walltime(trials[0]), self.site.gpus_per_node
+            need = sum(self.job_milli(seconds, len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
+            try:
+                self.check_budgets(kind, self.find(Problem, problem)[0], student, need, len(trials))  # fmt: skip
+            except Refusal as refusal:
+                if trials[0] not in self.retry_refused:
+                    self.retry_refused.add(trials[0])
+                    logger.warning("no retry of %s yet: %s", trials[0], refusal)
+                continue
             self.add_batch(kind, template=template, overrides=dict(parse_override(o) for o in overrides), seeds=[self.runs[t].seed for t in trials], steps=steps, commit=commit, branch=branch, problem=problem, approach=approach, student=student, retry_of=trials)  # fmt: skip
 
     # ------------------------------------------------------------------------------ scoring

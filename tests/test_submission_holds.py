@@ -293,6 +293,22 @@ def test_a_call_that_needs_approval_is_held_for_that_and_not_packed_even_after_i
     assert lab.sub.state(a) == "approved"  # no wait for company either
 
 
+def test_a_call_is_sized_and_built_with_one_packing_decision(tmp_path):
+    # Security review: the budget check used the packed lanes, the batch was built unpacked when the call was "large".
+    # Here packing would leave one seed alone in a second batch (a whole node for one trial: large), while the unpacked
+    # batch of three shares one node (not large): the call is built unpacked, needs no approval and is charged as built.
+    limits = {"per_trial": 0.07, "per_batch": 2, "per_student": 8}
+    lab = make_submission(tmp_path, lab_changes={**PACK, "budget": {**cap_config()["budget"], "approval": limits}})  # fmt: skip
+    first = [x["id"] for x in submit(lab, seeds=[0, 1])["trials"]]
+    answer = submit(lab, seeds=[2, 3, 4])
+    second = [x["id"] for x in answer["trials"]]
+    seconds = lab.sub.walltime(first[0])
+    assert {batch_of(lab, t) for t in second}.isdisjoint({batch_of(lab, t) for t in first})  # fmt: skip
+    assert all("approval" not in waiting(lab, t) for t in second) and lab.sub.approvals() == []  # fmt: skip
+    assert answer["reserved_node_hours"] == lab.sub.job_milli(seconds, 3) / 1000
+    assert lab.sub.spent(student="student1-g1", problem="P-001")[0] <= 5000
+
+
 def test_a_batch_that_was_approved_is_not_joined_by_a_later_call(tmp_path):
     clock = Clock()
     lab = make_submission(tmp_path, lab_changes=PACK, clock=clock)
@@ -613,6 +629,23 @@ def test_an_alert_holds_a_lab_launched_run_too_and_waits_for_nothing_else(tmp_pa
     )
     lab.sub.step()
     assert waiting(lab, t) == ["alert"]
+
+
+def test_an_alert_holds_a_candidates_reserved_batches_too_and_clearing_it_lets_them_go(
+    tmp_path,
+):
+    # Security review: the reserved-slot path of promote built its holds without the alert hold.
+    lab = with_project(tmp_path, lab_changes=cap_config(jobs__total_max=None))
+    lab.commit()
+    alert(lab, {"paths": ["model.py"]})
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=1800)
+    [t] = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit=lab.main, branch="main", reservation="C-P-001-01")  # fmt: skip
+    lab.sub.step()
+    assert (lab.sub.state(t), waiting(lab, t)) == ("pending", ["alert"])
+    assert lab.hidden_api.experiments == {} and events(lab, "trial.reservation_filled") == []  # fmt: skip
+    append_decision(lab.decisions, kind="alert_cleared", by="postdoc", target="AL-0001", reason="fixed")  # fmt: skip
+    lab.sub.step()
+    assert lab.sub.state(t) == "approved" and len(lab.hidden_api.experiments) == 1
 
 
 # --- candidate slots (item 3, rule 6) -------------------------------------------------------

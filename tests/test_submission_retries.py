@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from autoresearch.lab_tools import Refusal
+from autoresearch.records import append_decision
 from autoresearch.submission import LAB_FAULTS
 
 from helpers import (
@@ -180,21 +180,6 @@ def test_a_hidden_kind_is_left_to_the_candidates_own_rule(tmp_path):
     assert lab.sub.last[h]["failure"] == "node_fault" and len(lab.sub.runs) == 1
 
 
-def test_a_retry_does_not_need_the_budget_and_gates_the_original_already_passed(
-    tmp_path,
-):
-    one_trial = {"budget": {**cap_config()["budget"], "problem": {"default": {"node_hours": 10, "trials": 1, "days": 7}, "ceiling": {"node_hours": 20, "trials": 4000, "days": 14}}}}  # fmt: skip
-    lab = make_submission(tmp_path, lab_changes=one_trial)
-    ids, label = running_job(lab, seeds=[0])
-    with pytest.raises(Refusal, match="budget_problem"):
-        submit(lab, seeds=[1])  # the pool's one trial is used
-    fail_job(lab, label, "NODE_FAIL")
-    lab.sub.step()
-    assert (
-        len(retries_of(lab, ids[0])) == 1
-    )  # no gate runs for a retry: the lab's fault is not the student's loss
-
-
 def test_a_retry_cut_off_by_a_crash_before_its_first_event_is_announced_and_not_made_twice(
     tmp_path, monkeypatch
 ):
@@ -267,3 +252,35 @@ def test_the_failed_original_stays_failed_and_a_retry_event_is_in_the_journal(tm
         == "pending"
     )
     assert lab.sub.runs[retry].retry_of == ids[0]
+
+
+def test_a_paused_student_gets_no_retry_until_resumed(tmp_path):
+    # Security review: a retry went through add_batch without gate 4.
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.agent_states["student1-g1"] = "paused"
+    for _ in range(3):
+        lab.sub.step()
+    assert retries_of(lab, ids[0]) == []
+    lab.agent_states["student1-g1"] = "running"
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1
+
+
+def test_a_retry_the_problem_pool_cannot_fund_waits_and_is_made_when_the_pool_grows(
+    tmp_path, caplog
+):
+    # Security review: a retry skipped gate 7. The failed original still counts for the pool, so a pool
+    # of one trial has no room for its retry.
+    lab = make_submission(tmp_path, lab_changes=cap_config(budget__problem={"default": {"node_hours": 10, "trials": 1, "days": 7}, "ceiling": {"node_hours": 20, "trials": 5, "days": 14}}))  # fmt: skip
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    with caplog.at_level("WARNING"):
+        for _ in range(4):
+            lab.sub.step()
+    assert retries_of(lab, ids[0]) == [] and len(lab.sub.runs) == 1
+    assert [r.getMessage() for r in caplog.records].count(f"no retry of {ids[0]} yet: budget_problem: the pool of P-001 has 9.983 node-hours and 0 trials left, and is open for 7 days; this call needs 0.121 node-hours and 1 trials") == 1  # fmt: skip
+    append_decision(lab.decisions, kind="pool_extension", by="postdoc", target="P-001", value={"node_hours_milli": 10000, "trials": 2, "days": 7})  # fmt: skip
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1

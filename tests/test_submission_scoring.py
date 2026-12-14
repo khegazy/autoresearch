@@ -129,6 +129,27 @@ def test_an_invalid_output_is_recorded_as_invalid_and_a_failed_scorer_as_a_lab_f
     assert lab.sub.state(retry) in ("pending", "approved")
 
 
+def test_a_trial_whose_scoring_fails_is_retried_once_and_its_retry_failing_the_same_way_is_not_retried(
+    tmp_path,
+):
+    # Security review: a failure of the scorer buys at most one new run per trial, never a loop.
+    lab = make_submission(tmp_path)
+    [first] = finish(lab, mode="failed")
+    wait_for(lambda: (lab.sub.step(), lab.sub.state(first) == "failed")[1], "the failure")  # fmt: skip
+    lab.sub.step()
+    [retry] = [i for i, r in lab.sub.runs.items() if r.retry_of == first]
+    lab.api.set("e2", "running", slurm_job_id="43", slurm_state="RUNNING")
+    lab.sub.step()
+    write_file(lab, retry, "started")
+    write_file(lab, retry, "exit", exit_code=0)
+    (lab.root / "trials" / retry / "fake_score").write_text("failed")
+    lab.api.set("e2", "running")
+    wait_for(lambda: (lab.sub.step(), lab.sub.state(retry) == "failed")[1], "the second failure")  # fmt: skip
+    for _ in range(4):
+        lab.sub.step()
+    assert set(lab.sub.runs) == {first, retry} and lab.sub.last[retry]["failure"] == "scorer_error"  # fmt: skip
+
+
 def test_one_trial_is_scored_at_a_time_and_a_step_does_not_wait_for_the_scorer(
     tmp_path,
 ):
