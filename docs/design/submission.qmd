@@ -55,7 +55,7 @@ into the handler the proxy already calls for `/lab/v1/*`.
 | 2 | Every override is parsed (`trial.parse_override`) and checked (`trial.check_overrides`): no `+`, `++` or `~` prefix, no `hydra` or `_target_` part, not the seed or step key, one of the template's globs, scalar values only, no `${`, at most 64 overrides and 256 characters per value, no key twice | `invalid` |
 | 3 | `git_fetch.fetch_commit` (Section 7 below) | `fetch_refused` |
 | 4 | The caller's resume record says `paused` | `paused` |
-| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint or unseen-refinement gate yet | none |
+| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint, refinement or unseen-new-approach gate yet | none |
 | 7 | Budgets (Section 4 below) | `budget_problem`, `budget_student`, `budget_site` |
 | 9 | A trial above `budget.approval.per_trial` or a call above `per_batch` files an approval request (Section 5 below) | `duplicate_open` |
 | 10 | Holds (Section 6 below); a trial the gates passed starts `pending` and moves to `approved` when nothing holds it | none (the trial waits, with `waiting_for`) |

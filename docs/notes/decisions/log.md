@@ -543,8 +543,8 @@ operate unsupervised and recommend Claude Code's Manual permission mode
 owner decided on 13 Dec 2026 to supervise the agents himself, through the console and a
 terminal, and to run them in auto mode inside containers without waiting for an answer from
 NERSC (Plan L63-64, L730). Agents start with `--permission-mode=auto` (`autoresearch/agent.py`),
-and `agents.permission_mode` refuses other values. Unattended runs (proofs S2, S5, S9) still
-need his go-ahead (Q-PLAN-5 item 1). *Reverse if:* NERSC answers that this set-up is not
+fixed in code, not a setting (`agents.permission_mode` was removed as unused, D-039).
+Unattended runs (proofs S2, S5, S9) still need his go-ahead (Q-PLAN-5 item 1). *Reverse if:* NERSC answers that this set-up is not
 allowed.
 
 **D-038. The acceptance rule uses Welch's test at every seed count (owner, 14 Dec 2026,
@@ -566,16 +566,24 @@ fixed; generalisation to new cases is judged by the hidden full evaluation. *Rev
 a project needs the bound to cover case-to-case variation, which would need a studentized
 bootstrap shown to hold its level near 1e-4 (Q-STAT-1 option (b)).
 
-**D-039. "Refinement" means work on an accepted idea (owner's direction on Q-PLAN-2, 14 Dec
-2026; provisional).** The owner wrote that refinement refines an idea that has been
-accepted, starts after the acceptance criteria are first satisfied, and keeps the 20% cap
-from then on. This matches ScientistTwo's refinement of the selected best idea (Nam et al.,
-2026, arXiv:2609.19644, Sections 3.4 and 3.6, Appendix A.2), not its evolver (Section 3.3),
-which the plan's Stage 3 copies. Spec gate 8 now counts, against the 20% share, only unseen
-trials of approaches that are or descend from an accepted candidate's approach (idea graph
-and `builds_on`, or git ancestry of the candidate's commit); before a problem's first
-acceptance it counts nothing (row R5-22). Nothing is built yet: gate 8 is Phase 3. Two
-points wait for the owner (Q-PLAN-2): whether the cap after the first acceptance counts
-only refinements or all unseen work, and that "accepted" is the acceptance rule's verdict.
-The Stage 3 rename and the removal of the `refinement.*` round settings are proposed there.
-*Reverse if:* the owner picks the other reading of the cap.
+**D-039. "Refinement" means tuning an accepted approach, with its own limits; a separate
+cap on unseen new approaches is the safety net (owner, 14 Dec 2026, Q-PLAN-2; provisional
+in part).** The owner defined refinement as refining an approach the acceptance rule has
+accepted, "so that it's real capability can be compared against new approaches", stopping
+after 3 rounds or when its budget (the 20%) runs out, whichever comes first. This matches
+ScientistTwo's refinement of the selected best idea (Nam et al., 2026, arXiv:2609.19644,
+Sections 3.4 and 3.6, Appendix A.2), not its Idea Evolver (Section 3.3), which the plan's
+Stage 3 copies; Stage 3 is proposed to be renamed "Evolution". Spec gate 8 is split (row
+R5-22): 8a, refinement, with `refinement.max_rounds` 3 and `refinement.budget_share` 0.2;
+8b, the lead agent's proposed safety net, a cap on unseen new approaches
+(`budget.unseen_new_share` 0.2, `away.unseen_new_share` 0.1), because narrowing the old cap
+to refinements removed the plan's protection against a missed direction change (Plan
+L288). Proposed and recorded in Q-PLAN-2 for the owner: what a round is, the budget per
+accepted candidate, adopting a refined version as the reference without an acceptance test
+(a stronger reference only makes the lab more conservative), and one full evaluation per
+refinement. At the owner's request every setting was checked for a reader; five had none.
+`refinement.max_rounds` now carries the owner's limit; the other four were removed:
+`refinement.candidates_per_round`, `.stop_after_successes`,
+`agents.permission_mode` (the mode is fixed in `agent.py`) and `agents.claude_code_version`
+(the Containerfile sets the version). Nothing is built yet: gate 8 is Phase 3. *Reverse
+if:* the owner picks another safety net or rejects one of the proposals.

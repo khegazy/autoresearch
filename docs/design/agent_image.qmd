@@ -47,7 +47,7 @@ the cleaned environment of section 3:
    about 4 s and adds the `R/O true` entry.
 
 The result is referred to by digest in `lab.yaml` (`agents.image`). The Containerfile holds
-the Claude Code version and its checksum; `agents.claude_code_version` must equal it. The site
+the Claude Code version and its checksum, the only place it is set. The site
 test reads the version from the Containerfile and compares it with `claude --version` run in
 the container.
 

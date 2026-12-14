@@ -249,7 +249,7 @@ proven by SP-agent and S12.
 | Item | Value |
 | --- | --- |
 | Base | `python:3.12-slim` (used in the container-wall test, D-009), pinned by digest in `lab.yaml` `agents.image` |
-| Contents | `git`, `socat` (the forwarder; SP-fwd checks that another container cannot reach it), Claude Code at `agents.claude_code_version` (SP-cli checked 2.1.336; pin it, because a version that does not know a managed key ignores it silently, SP-cli), Python 3.10 or later with the_lab.api at `3641d23` (the bridge needs 3.9 or later and `the-lab wait` needs the full package, audit §7), the lab's tool client `autoresearch-tools` (not in the image built by WP3b-1, because it does not exist yet; package 14 adds it, `docs/design/agent_image.qmd` Section 7), `/usr/bin/python3` (the full Debian `python3`; `python3-minimal` lacks `shlex`) for the NERSC hook, run isolated, and `lab-guard`, a read-only wrapper that makes that hook fail closed (WP3b-1, `docs/design/agent_image.qmd`). No token, key or lab path is baked in. The same image serves the fetch container |
+| Contents | `git`, `socat` (the forwarder; SP-fwd checks that another container cannot reach it), Claude Code at the version pinned, with its checksum, in `containers/agent/Containerfile` (`ARG CLAUDE_VERSION`; SP-cli checked 2.1.336; pin it, because a version that does not know a managed key ignores it silently, SP-cli), Python 3.10 or later with the_lab.api at `3641d23` (the bridge needs 3.9 or later and `the-lab wait` needs the full package, audit §7), the lab's tool client `autoresearch-tools` (not in the image built by WP3b-1, because it does not exist yet; package 14 adds it, `docs/design/agent_image.qmd` Section 7), `/usr/bin/python3` (the full Debian `python3`; `python3-minimal` lacks `shlex`) for the NERSC hook, run isolated, and `lab-guard`, a read-only wrapper that makes that hook fail closed (WP3b-1, `docs/design/agent_image.qmd`). No token, key or lab path is baked in. The same image serves the fetch container |
 | Per-agent Claude folder | `~/.claude` lives in the mounted agent home, so `claude --resume` finds the session after the container is recreated (SP-agent tests this) |
 | Mounted, not baked | Managed settings, lab hooks, role file, MCP file, NERSC guard hook (Section 1.3), so one image serves every role and site |
 | IPv4 | `/etc/gai.conf` prefers IPv4 (D-009) |
@@ -427,9 +427,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `students.count` | int 1..8 | 2 | Plan L56; owner default 2 (D-011). The console shows it and does not set it (C-59) |
 | `students.max_jobs` | int | 2 | Jobs a student launched itself, queued or running. Lab-launched jobs have no lab-side count (D-014). Replaces the plan's `sites.<site>.max_jobs` |
 | `jobs.total_max` | int or null | 4 during the build, null afterwards | Every Slurm job of the instance, queued or running, lab-launched included (D-020). Trials past the cap stay `pending` in the pending list (D-014). Students' own jobs and lab jobs share it first come, first served, except that a nominated candidate's two jobs hold a reservation (Section 4, rule 6; **Proposed**) |
-| `agents.permission_mode` | `auto` | `auto` | Plan L64; passed as `--permission-mode=auto`. Other values are refused until reviewed |
 | `agents.image` | str | — | Agent image by digest |
-| `agents.claude_code_version` | str | — | Pinned Claude Code version (Section 1.4) |
 | `agents.profile` | str | `testing` | Active profile (Plan L819) |
 | `agents.profiles.<name>.<role>` | {model: full id, effort: `low`\|`medium`\|`high`\|`xhigh`\|`max`} | — | Roles: `postdoc`, `student`, `skeptic`, `reviewer`, `investigator`, `stand_in` (C-56). Full model ids only (Plan L821); a profile missing a role is refused |
 | `agents.overrides` | map from role or agent id to {model, effort} | `{}` | Plan L820 |
@@ -448,7 +446,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `budget.project.<site>` | node-hours | the test's ceiling from the owner (C-40; start refused while null) | New trials at the site pause, owner pinged | |
 | `budget.lab_checks` | node-hours per problem | 2 | Planted and known-answer runs (kind `planted`) wait; owner pinged. Never shown to agents (review F6) | |
 | `budget.review` | node-hours per problem | 2 | Code-review tests and skeptic re-runs charge here (Plan L788) | 2 |
-| `budget.unseen_refinement_share` | share of the problem's node-hours | 0.2 | Section 5.3, gate 8; provisional (Q-PLAN-2) | 3 |
+| `budget.unseen_new_share` | share of the problem's node-hours | 0.2 | Section 5.3, gate 8b, the safety net; provisional (Q-PLAN-2) | 3 |
 | `budget.checkpoint_share` | share of the student's allocation | 0.25 | Checkpoint due (C-19) | 2 |
 | `budget.professor_share_cut` | share | 0.25 | Cutting a professor-originated idea's share by more than this is a direction change (Plan L292); enforced by `allocate_budget` (Section 5.2) | 3 |
 
@@ -475,7 +473,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `evaluation.verdict_release_hours` | int | 1 | Candidate verdicts are released to agents only at fixed times, every this many hours from `digest.time`, so how long a hidden run took is not visible (Section 3.4) | |
 | `screen.seeds` | int | 3 | Plan L225 | |
 | `screen.engineer_rounds` | int | 2 | Plan L227 | |
-| `refinement.candidates_per_round`, `.max_rounds`, `.stop_after_successes` | int | 2, 4, 4 | Plan L296 | |
+| `refinement.max_rounds`, `refinement.budget_share` | int; share of the problem's node-hours | 3, 0.2 | The owner, 14 Dec (Q-PLAN-2): a refinement of an accepted candidate ends after this many rounds or when it has spent this share of the pool, whichever comes first; Section 5.3, gate 8a | 3 |
 
 **Usage rule** (**Proposed**, review F13; fail safe, Plan L849-851). Agents can write the
 usage files, so a reading from them may pause the lab but never unpause it.
@@ -527,7 +525,7 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `lab_manager.stop_grace_minutes` | 10 | Wind-down time before a session is ended (Plan L751). A float, so tests can use fractions of a minute (`docs/design/sessions.qmd` Section 9) | |
 | `lab_manager.admission_min_free_gib` | 4 | Free memory below this delays session starts, postdoc first (Plan L787; GiB per C-70). A float. **Free memory** is the smaller of `/proc/meminfo` `MemAvailable` and the tightest cgroup limit up the user's tree, found from `/proc/self/cgroup` (each level's `memory.max` minus `memory.current` plus `inactive_file`, Linux `Documentation/admin-guide/cgroup-v2.rst`). Measured on a login node: `MemAvailable` about 375 GiB, the user slice's `memory.max` 30 GiB, so `MemAvailable` alone would admit agents until the owner's processes were killed (ruling of the lead agent, 13 Dec 2026; D-029). Package 9a reads the fixed folder `/sys/fs/cgroup/user.slice/user-<uid>.slice`; package 9c walks the tree | |
 | `digest.time`, `digest.timezone` | `07:00`, `America/Los_Angeles` | Plan L1095. The daily digest is Phase 1 (Plan L1274), minimal (Section 8) | |
-| `away.max_students`, `away.pause_order`, `away.unseen_refinement_share` | 1, `newest_first`, 0.1 | C-64 | 3 |
+| `away.max_students`, `away.pause_order`, `away.unseen_new_share` | 1, `newest_first`, 0.1 | C-64 | 3 |
 | `pings.slack` | bool | `true` if `secrets/slack_webhook` (Section 1.2) holds the webhook. The stand-in's inbox needs no setting: it is `<paths.scratch>/standin/inbox` (Section 1.2) | |
 | `pings.audiences` | {professor: {normal: [channels], urgent: [channels]}, owner: {…}}, channels from `slack`, `email`, `inbox` | Where each audience's normal and urgent events go (Section 8). Email goes only to the site file's `mail.owner`. In a stand-in lab the professor audience must be `[inbox]` for both, or the start is refused (Plan L1291). The owner audience may never list `inbox`, because hidden events go to the owner (`Pinger` refuses it; D-030) | |
 | `pings.routes` | map event → {audience: `professor`\|`owner`, urgent: bool} | Overrides of Section 8's defaults; empty means the defaults. Naming an unknown event is refused | |
@@ -603,9 +601,7 @@ templates:
 students: {count: 2, max_jobs: 2}
 jobs: {total_max: 4}             # the build's limit (D-020); null after the build
 agents:
-  permission_mode: auto
   image: <agent image>@sha256:<digest>
-  claude_code_version: <pinned version>
   profile: testing
   profiles:
     testing:
@@ -628,7 +624,7 @@ budget:
   professor_share_cut: 0.25       # from phase 3
   review: 2                       # from phase 2
   checkpoint_share: 0.25          # from phase 2
-  unseen_refinement_share: 0.2    # from phase 3
+  unseen_new_share: 0.2           # from phase 3
 packing: {wait_minutes: 5}
 usage: {pause_at: 95, max_reading_age_minutes: 30, resume_stagger_minutes: 5, lab_reading: sdk_usage}
 ranking: {keys: [full_rounded, working_mean]}   # the stand-in may change it (Section 7)
@@ -646,7 +642,7 @@ evaluation:
   verdict_release_hours: 1
   overfit_gap: null               # from phase 2; stand-in sets before graduation
 screen: {seeds: 3, engineer_rounds: 2}
-refinement: {candidates_per_round: 2, max_rounds: 4, stop_after_successes: 4}
+refinement: {max_rounds: 3, budget_share: 0.2}   # from phase 3
 communication:
   message_max_chars: 4000
   objection_turns: 2
@@ -673,7 +669,7 @@ wandb: null                       # from phase 2
 github: null                      # from phase 2
 allowances: {unwarranted_requests: 3, unwarranted_key_findings: 3, questions_per_finding: 2, meetings_per_student: 2}
 rounds: {per_request: 4, max_extensions: 2, meeting_max: 3}
-away: {max_students: 1, pause_order: newest_first, unseen_refinement_share: 0.1}   # from phase 3
+away: {max_students: 1, pause_order: newest_first, unseen_new_share: 0.1}   # from phase 3
 ```
 
 ### 2.5 Budget units and charging
@@ -1232,7 +1228,7 @@ record it touches so Phase 1 results stay recognizable later.
 | Citation, config and number checks | Off; placeholders in reports are still filled through R-VIEW | `checks: placeholder` | Phase 2 |
 | Intents, pre-flight, idea log, key-finding push and gate, summary gate | Off; gates 5 and the summary part of 6 skip | — | Phase 2 |
 | Checkpoint gate | Off | — | Phase 2 |
-| Request quota, rounds, meetings, unseen-refinement cap (gate 8) | Off; the temporary postdoc answers without allowance accounting | — | Phase 3 |
+| Request quota, rounds, meetings, refinement limits and unseen-new-approach cap (gate 8) | Off; the temporary postdoc answers without allowance accounting | — | Phase 3 |
 | Console | The "Needs you", agents, leaderboard and digest pages (C-44; Section 7); approvals and marks work as Section 7. the_lab.api's dashboard serves as the trial view only if WP10 shows it builds; otherwise the agents page carries the trial view (review W33) | — | Phase 4 adds the rest |
 | Budgets, large-compute gate, job caps, hidden runs launched by the lab, run record, alerts, the minimal daily digest, pause (whole lab or one agent) and 95% rule, cold start | Real | — | Phase 1 (Plan L1274) |
 
@@ -1453,13 +1449,20 @@ relative to that stored value is not applied; it files a `direction_change` requ
 7. **Budgets.** Problem pool (node-hours, trials, days since the problem opened), the
    student's allocation, `budget.project.<site>`, and `budget.review` for review kinds, each
    against the reserved size.
-8. **Unseen refinements.** Provisional (the owner's direction of 14 Dec on Q-PLAN-2, with two
-   points to confirm): a refinement is an approach on the problem that is the approach of a
-   candidate the acceptance rule accepted, or descends from one (Decisions row 2), or whose
-   branch contains an accepted candidate's commit. Its trials started after the last digest
-   the professor marked read count, in node-hours, against `unseen_refinement_share` of the
-   pool. Before the problem's first accepted candidate nothing counts. At the cap the trial
-   waits (`pending`, `waiting_for: digest_read`); other work never waits for this gate.
+8. **Refinement and unseen new approaches.** Provisional (Q-PLAN-2: 8a is the owner's
+   direction of 14 Dec, with details to confirm; 8b is the lead agent's proposal).
+   a. *Refinement.* A refinement is an approach on the problem that is the approach of a
+      candidate the acceptance rule accepted, or descends from one (Decisions row 2), or
+      whose branch contains an accepted candidate's commit. Each accepted candidate opens one
+      refinement. It ends after `refinement.max_rounds` rounds or when its trials have spent
+      `refinement.budget_share` of the pool, whichever comes first; a later trial of it is
+      refused. Before the problem's first accepted candidate there are no refinements.
+   b. *Unseen new approaches (the safety net).* Trials of approaches other than refinements
+      and the baseline, agreed or amended after the last digest the professor marked read,
+      count in node-hours against `budget.unseen_new_share` of the pool
+      (`away.unseen_new_share` when the professor is away). At the cap such a trial waits
+      (`pending`, `waiting_for: digest_read`). Work on approaches the professor has seen
+      never waits for this gate.
 9. **Large compute.** Reserved size above `per_trial`, the batch above `per_batch`, or the
    student's allocation above `per_student` creates an `AR` and the trial stays `pending`.
 10. **Job slot and holds.** More than `students.max_jobs` own jobs, the instance at
@@ -1472,7 +1475,7 @@ relative to that stored value is not applied; it files a `direction_change` requ
 
 | Item | Specification (**Proposed**) |
 | --- | --- |
-| `lab_state` | A lab tool, Phase 1. The role prompt tells each agent to call it at the start of a session and whenever unsure of its situation; there is no custom command (review W30). For a student it returns: a short role summary, the problem's question and success test, its approach note and status, budget used and left (pool, allocation, unseen-refinement cap), trials in flight, gates that would block its next trial and why, open requests with rounds and allowances left, unanswered questions on its own findings, marks on its reports, open alerts, the current best (rounded), pause state. For the postdoc: batched requests, approaches awaiting agreement, key findings awaiting cross-check, open meetings, open questions to the professor and their answers, items waiting for the professor, digest due time, a per-student status table. For the skeptic, reviewer and investigator: their assignment. It returns only the items of the current `lab.phase`; in Phase 1 there are no allowances, unseen-refinement cap or finding questions (review R3-10) |
+| `lab_state` | A lab tool, Phase 1. The role prompt tells each agent to call it at the start of a session and whenever unsure of its situation; there is no custom command (review W30). For a student it returns: a short role summary, the problem's question and success test, its approach note and status, budget used and left (pool, allocation, refinement limits, unseen-new-approach cap), trials in flight, gates that would block its next trial and why, open requests with rounds and allowances left, unanswered questions on its own findings, marks on its reports, open alerts, the current best (rounded), pause state. For the postdoc: batched requests, approaches awaiting agreement, key findings awaiting cross-check, open meetings, open questions to the professor and their answers, items waiting for the professor, digest due time, a per-student status table. For the skeptic, reviewer and investigator: their assignment. It returns only the items of the current `lab.phase`; in Phase 1 there are no allowances, refinement limits, unseen-new-approach cap or finding questions (review R3-10) |
 | Transport | Every hook script calls `serve` through the agent's own proxy socket at `/lab/v1/hooks/<name>` (through the container's forwarder), with the agent's credential, so the hook is attributed like any request. The script's own timeout is 10 s, inside the managed settings' `"timeout": 15` (Section 1.4) |
 | `PostToolUse` hook | `GET /lab/v1/hooks/post_tool` returns undelivered items (key findings, retractions, alerts, mark changes, answers from the professor) and a `delivery_id`. The script prints them as JSON, `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": <text>}}` (plain standard output is not added to the context for this event; Claude Code hooks reference, per review R3-26), labelled as data from a named agent or from the lab (Plan L352, L386), then calls `POST /lab/v1/hooks/post_tool/ack` with the `delivery_id`. Only the ack marks them delivered, so a crash between the two delivers them again (at least once). The text is capped at 8 KiB per call, oldest first, with a line saying how many items remain; Claude Code's own cap is 10,000 characters (hooks reference, per review R3-26), and whether agents handle 8 KiB well is to be measured (Plan L1381) |
 | `Stop` hook | `GET /lab/v1/hooks/stop` answers `allow` or `block` with a reason, by the rule table below (C-19; review R3-9). On `block` the script prints `{"decision": "block", "reason": <reason>}`, which makes Claude Code continue with the reason as its next instruction. After 8 blocks in a row the lab manager records it, raises `agent.stop_gate_exhausted`, and resumes the session with a message (C-19). A postdoc turn (`agree_approach`) is one `Stop` call that `serve` answers `allow`; since the postdoc's calls are always allowed, a continued stop (`stop_hook_active: true`) cannot count twice |
@@ -1966,7 +1969,7 @@ console and control socket, the owner's ping for an agent not resumed), and its 
 | 1 | What "redefines" an idea | Any edit to the `claim`, `success_test`, `kill_criterion` or `expected_effect` field of a card or problem, or to the `goal` of a direction, whose originator counts as the professor's (C-15; review W23). The lab tool does not apply it and files a `direction_change` approval request instead (one rule, Section 3.2) |
 | 2 | Which approaches a direction change "touches" | Descendants of the item in the_lab.api's idea graph, plus every approach whose `builds_on` names the item or one of those descendants, transitively (C-15). Only these wait (Plan L293) |
 | 3 | Meeting invitations and count | The postdoc may invite anyone; a student may invite the students on its problem, the postdoc is always invited, and the skeptic joins for the critique. A student may call `meetings_per_student` = 2 per problem (C-63) |
-| 4 | Away mode numbers (Phase 3) | `away.max_students` 1, students paused newest first, `away.unseen_refinement_share` 0.1 (C-64). Problem-finishing reports and live-meeting results wait, with their students paused (Plan L1101) |
+| 4 | Away mode numbers (Phase 3) | `away.max_students` 1, students paused newest first, `away.unseen_new_share` 0.1 (C-64). Problem-finishing reports and live-meeting results wait, with their students paused (Plan L1101) |
 | 5 | Limit on full evaluations per problem | `budget.problem.full_evals` = 10. Reason (my reasoning): at alpha = 0.05 the tenth candidate is tested at level 3.0 × 10⁻⁴ (C-14), so later candidates have little power. Selection cases are replaced after `evaluation.selection_max_uses` = 20 uses; every score records its case-set version and ranks compare within one version (C-9). The stand-in sets the test lab's values from the measured noise |
 | 6 | Which tool runs the citation check | One lab-side function in the library tool, calling the arXiv API and the Crossref REST API, caching results in the library repository; it runs at `submit_report` and at each commit fetch (C-65, Plan L550) |
 | 7 | How lab files are flushed | Section 9 |
@@ -2147,7 +2150,7 @@ Items 27 to 34 are new in revision 5.
     tools (package 14).
 25. **Questions to the professor are records** (`Q-` ids, Section 3.3), with follow-ups in
     the same thread outside the cap (review R3-2).
-26. **Provisional choices from open questions:** the unseen-refinement count (Q-PLAN-2) and
+26. **Provisional choices from open questions:** the refinement rule and the unseen-new-approach cap (Q-PLAN-2) and
     the shared token path (Q-SEC-1) (Welch's test, the stand-in's routes and the package name
     are now the owner's answers: Q-STAT-1, Q-PLAN-3, Q-NAME-1); and the numbers proposed
     here for the test lab (approval thresholds, pool defaults and ceilings, `full_evals` 10, `selection_max_uses` 20,
@@ -2580,7 +2583,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-19 (ruling) | The test lab's `overridable` keys are the built test problem's (`model.*`, `train.lr`, `train.lr_decay`, `train.lr_decay_every`, `train.n_residual`; `examples/poisson1d/conf/config.yaml`) | 2.4 |
 | R5-20 (owner, 14 Dec) | The repository's folder is `<pa>/autoresearch/`, not `<pa>/hegazy_lab/`, in every default path; `lab.name` defaults to `autoresearch` (Q-NAME-1, D-035, D-036) | 1.1, 1.3, 2.3, 2.4 |
 | R5-21 (owner, 14 Dec) | Welch's test at every seed count; the settings `acceptance.test` and `acceptance.min_bootstrap_seeds` and the candidate record's `test` field removed (Q-STAT-1 (a), D-038) | 2.3, 2.4, 3.4, 4.3, Decisions |
-| R5-22 (owner, 14 Dec; provisional) | Gate 8 counts only refinements of accepted candidates, from the problem's first acceptance on (Q-PLAN-2, two points to confirm) | 5.3 |
+| R5-22 (owner, 14 Dec; provisional) | Gate 8 split: 8a, refinement of an accepted candidate, at most `refinement.max_rounds` 3 rounds and `refinement.budget_share` 0.2 of the pool; 8b, a cap on unseen new approaches as the safety net (`budget.unseen_new_share`, `away.unseen_new_share`). Removed as unused: `refinement.candidates_per_round`, `.stop_after_successes`, `agents.permission_mode` (the mode is fixed in code) and `agents.claude_code_version` (set once, in the Containerfile) (Q-PLAN-2, D-039) | 1.4, 2.3, 2.4, 4.3, 5.3, Decisions |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

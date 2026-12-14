@@ -15,7 +15,7 @@ never collide.
 
 ---
 
-## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay? (your direction given; two points to confirm)
+## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay? (your direction given; details and the safety net to confirm)
 
 - **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
   2026-12-13; redefined by a research agent, 2026-12-14
@@ -36,77 +36,100 @@ never collide.
 - **Options of 14 Dec (superseded by your direction below):** (a) rename the cap to
   "unseen new approaches"; (b) count only evolved approaches; (c) remove the cap; (d) count
   every trial. Details in `research/2026-12-14_refinement_definition.md`.
-- **Your direction, 14 Dec 2026 (verbatim):** "Refinement here has not been thought out
-  thoroughly or integrated correctly. The idea is to refine an idea that has been accepted.
-  In this lab plan, refinement will start after the acceptance criteria has been satisfied.
-  It will still have the 20% cap, but that will only start being used after the acceptance
-  criteria was satisfied the first time. Let me know if you think this is a good solution
-  that is more faithful to what scientistTwo is trying to do."
-- **Assessment (lead coding agent).** Yes, with two points to confirm below.
-  - *Faithful to ScientistTwo.* The paper uses "refinement" for revising the selected
-    best idea after it has passed: once after the ablations (Section 3.4) and once after
-    the meta-review (Section 3.6), each kept only if it beats the previous version
-    (Appendix A.2). Your definition is that, and the lab's acceptance rule already does the
-    "kept only if it beats the previous version" part: a refined candidate is accepted only
-    if it beats the current best. The plan's Stage 4 already has this step (Plan L302,
-    verdict *Refine*).
-  - *What it is not.* The plan's Stage 3, also called "Refinement", copies ScientistTwo's
-    evolver (Section 3.3), which proposes evolved ideas after every round, before anything
-    has passed. Under your definition that is ordinary work, so Stage 3 needs another name.
-    I propose "Evolution", the paper's own word.
-  - *It fixes the original problem.* Tuning, fixing and new approaches before the first
-    acceptance are no longer capped, so the cap can no longer stop most of the lab.
-  - *What it gives up.* The plan's reason for the cap was a safety net in case the
-    direction-change test misses something (Plan L288). Before the first acceptance, and
-    for new approaches that do not build on an accepted idea, that net is gone. Only the
-    direction-change test, the problem's pool, the student's allocation and the
-    large-compute approval bound that work. The worst case is that a missed direction
-    change spends the problem's pool before you read a digest. This is the cost of option
-    (c), limited to work that is not a refinement.
-  - *Difference from ScientistTwo that remains.* The paper allows one refinement per
-    stage. The lab bounds refinement by budget (your 20%) instead, so an accepted idea can be
-    refined several times while you are busy. That is your choice, and I think it is right
-    for a lab that runs for weeks.
-- **The rule as I would write it** (my proposal; spec gate 8 now follows it provisionally):
-  1. *Accepted candidate.* A candidate on problem P whose acceptance test (Plan Sec. 6,
-     `autoresearch/acceptance.py`) returned `accepted`. The first one is the first
-     candidate on P to beat the baseline by more than delta.
-  2. *Refinement.* An approach on P is a refinement if it is the approach of an accepted
-     candidate on P, or descends from one. "Descends" uses the rule the spec already has for
-     the work a direction change touches (Decisions row 2, C-15): descendants in the idea
-     graph, plus `builds_on`, transitively. In addition, the lab counts an approach whose
-     branch contains an accepted candidate's commit (a `git merge-base --is-ancestor` check),
-     because `builds_on` is written by the agent and an agent could leave it out.
-  3. *The cap.* Refinement trials on P that started after the last digest you marked read
-     count, in node-hours, against `budget.unseen_refinement_share` (0.2) of P's pool;
-     `away.unseen_refinement_share` (0.1) when you are away. At the cap, a refinement trial
-     waits for your next digest read (`waiting_for: digest_read`). Other work on P never
-     waits for it.
-  4. *Before the first acceptance on P,* there are no refinements, so the cap counts
-     nothing.
-- **What else changes** (proposal):
-  - Stage 3 becomes "Evolution". The digest's refinement memo lists refinements, as
-    defined above, and the other new work under way.
-  - Reversal (Plan L294) stays as written but applies to everything that proceeded without
-    waiting, not only to refinements; that was its purpose.
-  - The unused settings `refinement.candidates_per_round`, `max_rounds` and
-    `stop_after_successes` are ScientistTwo's evolver limits, so they belong to Evolution,
-    not to refinement. Nothing reads them, and the pools already bound Evolution, so I
-    recommend removing them.
-  - *A connection to Q-PLAN-4, item C-14.* Refinements come after the first acceptance, so
-    they are later candidates with smaller levels (8.4e-4 at candidate 6), and they usually
-    aim at small gains. Few will be accepted unless the candidate numbering or `delta` is
-    revisited. The effect on refinement is my reasoning, not measured.
-- **To confirm:**
-  1. You wrote: "that will only start being used after the acceptance criteria was
-     satisfied the first time." I read this as: the cap counts only refinements (work
-     building on an accepted idea), and so counts nothing before the first acceptance. The
-     other reading is that, after the first acceptance on a problem, the cap counts *all*
-     unseen new work on that problem, refinement or not. Which do you mean?
-  2. "Accepted" means the acceptance rule's verdict on a candidate (Plan Sec. 6), not the
-     postdoc's acceptance of a report. Is that right?
-- **Recommendation:** the first reading, the rule above, Stage 3 renamed, and the round
-  settings removed.
+- **Your direction, 14 Dec 2026 (verbatim), first answer:** "Refinement here has not been
+  thought out thoroughly or integrated correctly. The idea is to refine an idea that has
+  been accepted. In this lab plan, refinement will start after the acceptance criteria has
+  been satisfied. It will still have the 20% cap, but that will only start being used after
+  the acceptance criteria was satisfied the first time. Let me know if you think this is a
+  good solution that is more faithful to what scientistTwo is trying to do."
+- **Your second answer (verbatim):** "The idea here is to refine an approach that was
+  accepted so that it's real capability can be compared against new approaches. A new
+  approach may be judged better because the old one was not properly tuned." "To avoid
+  spending too much time on refinement, there should be at most 3 rounds of refinement. The
+  refinement will stop when its budget has run out or after 3 refinement experiments, which
+  comes first." "Remove any unused settings." "'acceptance' means the acceptance rule's
+  verdict on a candidate."
+- **Why this matches ScientistTwo** (Nam et al., 2026, arXiv:2609.19644). The paper revises
+  the selected best idea after it has passed, once after the ablations (Section 3.4) and
+  once after the review (Section 3.6), and keeps the revision only if it beats the previous
+  version (Appendix A.2). The plan's Stage 4 already has this step (Plan L302, verdict
+  *Refine*).
+- **Stage 3 becomes "Evolution"** (proposal). The plan's Stage 3 copies ScientistTwo's Idea
+  Evolver (Section 3.3): after each evaluation round, the evolver reads every earlier
+  result, Good and Bad, with its code and the critic's feedback, and proposes new
+  ("evolved") ideas, plus one untried idea from the original list to avoid getting stuck
+  near one solution. These run through the same evaluation as any idea; the loop stops at 4
+  Good ideas or 4 rounds, with 2 candidates per round (Appendix A.2). It runs before
+  anything has passed, so under your definition it is ordinary work, not refinement. The
+  paper calls it an "evolutionary loop" producing "evolved ideas", and the plan's own
+  connections call it tournament selection from evolutionary computing (Plan L1522). Naming
+  Stage 3 "Evolution" keeps "refinement" for one meaning only. (The paper's own heading for
+  Section 3.3 is "Refining Ideas", so it uses the word for both.)
+- **The rule** (spec gate 8a, provisional):
+  1. *Start.* A candidate on problem P that the acceptance rule accepts opens one refinement
+     of its approach. Before P's first acceptance there are no refinements.
+  2. *What counts as refinement work.* The accepted approach and every approach that
+     descends from it (idea graph and `builds_on`, as for direction changes, spec Decisions
+     row 2), or whose branch contains the accepted candidate's commit.
+  3. *Stop.* After `refinement.max_rounds` (3) rounds or when its trials have spent
+     `refinement.budget_share` (0.2) of P's pool, whichever comes first. Later trials of it
+     are refused.
+- **Proposals for the parts you left open (lead agent; I proceed on these):**
+  1. *A round, or "refinement experiment".* Screening trials of variants on the selection
+     cases (for example a learning-rate sweep), then one comparison batch: the chosen
+     version against the current version, `acceptance.seeds` seeds each, run together.
+     Three rounds are three such comparisons. Without the screening part, a round would be
+     a single configuration, which is very little tuning.
+  2. *The budget.* 20% of the pool for each refinement (each accepted candidate), spent
+     whether or not you have read a digest. It is a budget, not the old "unseen" cap, so a
+     digest read does not renew it.
+  3. *Adopting a refined version.* It replaces the current version, as the version new
+     approaches are compared against, if its mean log score (Eq. (1)) is lower in the
+     comparison batch. It does not go through the acceptance test and takes no candidate
+     number. Reason (my reasoning): a stronger reference can only make the lab reject more,
+     never accept a false improvement, and the reference is re-run in every acceptance test
+     (plan Sec. 6, step 1), so a lucky comparison does not carry over. This also removes the
+     concern I raised earlier: refinements no longer use up the later, stricter candidate
+     levels. The acceptance claim ("beat the previous best by delta") stays with the
+     original candidate.
+  4. *Full evaluation.* Rounds compare on the selection cases; the final version gets one
+     hidden full evaluation, counted against `budget.problem.full_evals`, which becomes the
+     reference record. This spends one full evaluation per refinement instead of three.
+- **The safety net** (spec gate 8b, provisional; your choice). The old cap also limited the
+  damage if the direction-change test misses a change (Plan L288): two of that test's rows
+  rest on the postdoc judging its own work. Narrowing the cap to refinements removed that.
+  A net should (i) not depend on an agent classifying its own work, (ii) not stop work you
+  have already seen, (iii) not renew while you are away (Plan L1476), and (iv) need little
+  code.
+  - **(a) Cap on unseen new approaches.** Trials of approaches agreed or amended since the
+    last digest you marked read, other than refinements and the baseline, may spend at most
+    `budget.unseen_new_share` (0.2) of the pool (`away.unseen_new_share`, 0.1, when you are
+    away); then those trials wait for your next digest read. Work on approaches you have
+    seen never waits. Meets (i) to (iv); one counter. Cost: when you are busy for days, new
+    approaches pause after 20% while everything else continues.
+  - **(b) First look per approach.** A new approach may run only its declared first decisive
+    test until it has appeared in a digest you marked read. Bounds each approach but not
+    their total, and the agent sets the size of its own first test, so it fails (i).
+  - **(c) An independent classifier.** The skeptic, with a fresh context, checks each new
+    approach against the direction-change table before its first trial; disagreement makes
+    it wait. Catches misses before any compute is spent, but is still an agent's judgement,
+    which the plan warns drifts (Plan L107), and costs skeptic time on every approach. It
+    meets (ii) and (iv) only.
+  - **Recommendation:** (a), which is what the spec now provisionally builds. (c) can be
+    added later if misses turn out to be common.
+- **Settings.** Removed as unused: `refinement.candidates_per_round` and
+  `refinement.stop_after_successes` (the evolver's limits, which nothing read),
+  `agents.permission_mode` (one allowed value; the code fixes `--permission-mode=auto`), and
+  `agents.claude_code_version` (a second copy of the version set in
+  `containers/agent/Containerfile`). Renamed: `budget.unseen_refinement_share` and
+  `away.unseen_refinement_share` to `budget.unseen_new_share` and `away.unseen_new_share`.
+  New: `refinement.max_rounds` 3 and `refinement.budget_share` 0.2. Every other setting has
+  a reader in the code or in a spec rule for Phase 2 or 3 (checked 14 Dec, spec rows against
+  the spec text and the code of every unmerged branch). Spec row R5-22, log D-039.
+- **Later, in spec revision 6** (no change now): the memo's record fields
+  `refinements_underway` and `refinements_spent` (built in `records.py`) keep their names
+  but list refinements in the new sense; other new work goes in the digest's work list.
+- **To confirm:** proposals 1 to 4 above, and the safety net (a), (b) or (c).
 - **Your answer:**
 
 ## Q-PLAN-4. The consistency-pass items that still need you (13 of 72)
