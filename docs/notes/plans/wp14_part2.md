@@ -23,8 +23,8 @@ the order I would build it, each with where it hooks in.
    that the PostToolUse hook can tell the agent. Only `report.marked` is emitted today.
 4. **Stop gate: resume with a message.** After the stop gate is exhausted (`agent.stop_gate_exhausted`),
    package 9c's session code should resume the agent with a message. The hook side is done.
-5. **Digest scheduler and `digest_due`.** Digests are written by an earlier package; nothing yet creates
-   on a timer for `write_digest_commentary` to comment on.
+5. **Digest scheduler and `digest_due`.** Nothing yet creates digests on a timer for
+   `write_digest_commentary` to comment on.
 6. **Candidate slot reservation (rule 6)** is item 3 of `wp9b_part2.md`; `nominate_candidate` already calls
    `add_batch`.
 7. **Rule parts that belong to Phase 2 and 3:** request allowances and word limits, held requests, the
