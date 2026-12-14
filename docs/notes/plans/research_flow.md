@@ -61,6 +61,44 @@ record, Section 3.3, has the fields `question`, `success_test`, `baseline`, `poo
 How a student answers the question is free: which approach, how to implement it, what
 trials to run, and when to give up and try another (Plan L183-188).
 
+## Who works on a problem
+
+Opening a problem does not start a new lab or a new postdoc. One lab instance runs per
+project and per site (Plan L45), with a fixed cast of agents shared by all its problems
+(Plan L114-125):
+
+```mermaid
+flowchart TB
+  subgraph Lab["One lab instance (one project, one site)"]
+    direction TB
+    PD["Postdoc: one agent, one conversation,<br/>for every direction and problem"]
+    subgraph P1["Problem 1"]
+      S1["Student 1"]
+      S2["Student 2"]
+    end
+    subgraph P2["Problem 2"]
+      S3["Student 3"]
+    end
+    SK["Skeptic, code reviewer, investigator:<br/>a fresh session for each task"]
+  end
+  PD --- P1 & P2
+```
+
+- **Postdoc.** One agent with one conversation for the whole lab. It plans and agrees
+  approaches with the students on every problem, rules on verdicts and writes the digest.
+- **Students.** A fixed number of slots, `students.count` (1 to 8). Each student session
+  works on one problem, for all its approaches to that problem, which can take days to
+  weeks; several students may share a problem. When a student has finished its problem,
+  the lab manager ends that session and starts a **fresh agent** in the slot for the next
+  problem (Plan L757, your decision of 13 Dec 2026). Only written material carries over:
+  reports, findings, idea notes, code, the library and a handoff note; the conversation
+  does not (Plan L770).
+- **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
+  context for each report, capability or study.
+- How the students are spread over the open problems is agreed in the planning discussion
+  with the postdoc (Plan L190-198); nothing is assigned. The plan sets no fixed number of
+  students per problem.
+
 ## Figure 1. The lab at a glance
 
 ```mermaid
