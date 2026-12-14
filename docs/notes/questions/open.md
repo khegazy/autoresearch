@@ -52,95 +52,11 @@ never collide.
 - **Decided by your answers:** only an approach the acceptance rule has accepted is
   refined; refinement stops after 3 rounds or when its budget runs out, whichever comes
   first; unused settings are removed (done: spec row R5-22, D-039).
-- **How the lab's research flows,** with figures: `docs/notes/plans/research_flow.md`. The
-  items below are labelled Q1 to Q9 in its figures. Each has a recommendation; the build
-  follows it until you answer.
+- **How the lab's research flows,** with figures: `docs/notes/plans/research_flow.md`.
+  Each of Q1 to Q9 has a recommendation; the build follows it until you answer.
 
-**Q1. What is Stage 3 in a lab with no rounds?** The plan's Stage 3 (Plan L265-275) copies
-ScientistTwo's evolver (Nam et al., 2026, arXiv:2609.19644, Section 3.3): one pipeline
-runs ideas in rounds, and after each round an agent reads all Good results and Bad failure
-logs and proposes the next ideas. The lab has no rounds: students work in parallel and
-each approach ends at its own time.
-- (a) **Keep it as a checkpoint of one student, renamed "Next approach":** when a
-  student's approach ends (Bad, rejected, or closed), the student and the postdoc read the
-  Good results and Bad logs of everyone on the problem and choose its next approach, which
-  may build on others' results, be a seeded idea, or come from the revisit list.
-- (b) Drop Stage 3 as a stage and keep only the plan's "Changing course" rule (Plan L196).
-- *Recommendation:* (a). It keeps what the evolver adds (reading everyone's results before
-  choosing) without rounds.
-
-**Q2. What is one refinement round?**
-- (a) **Screening trials of variants on the selection cases (for example a learning-rate
-  sweep), then one comparison batch: the chosen version against the current version,
-  `acceptance.seeds` seeds each, run together.** Three rounds are three comparisons. The
-  approach's own student runs it; Stage 4's one "Refine" after ablation (Plan L302) counts
-  as one of the three if any are left.
-- (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
-- *Recommendation:* (a).
-
-**Q3. Whose budget does refinement use, and does it renew?**
-- (a) **20% of the problem's pool for each accepted candidate, spent whether or not you
-  have read a digest; a digest read does not renew it.**
-- (b) 20% of the pool in total for all refinements on the problem.
-- *Recommendation:* (a). Each new current best deserves a fair tuning; the pool and the
-  limit of 10 full evaluations per problem bound the total.
-
-**Q4. How does a refined version become the reference?**
-- (a) **If its mean log score (Eq. (1)) is lower than the current version's in the
-  comparison batch, it replaces it, with no acceptance test and no candidate number.**
-  Reason (my reasoning): a stronger reference can only make the lab reject more, never
-  accept a false improvement; the reference is re-run in every acceptance test (plan
-  Sec. 6, step 1), so a lucky comparison does not carry over; and refinements do not use
-  up the stricter levels of later candidates. The claim "beat the previous best by delta"
-  stays with the original candidate.
-- (b) It must pass the acceptance rule like any candidate. Small tuning gains below delta
-  would then be lost, and each refinement takes a candidate number.
-- *Recommendation:* (a).
-
-**Q5. Which cases is refinement judged on?**
-- (a) **Rounds compare on the selection cases; the final version gets one hidden full
-  evaluation, counted against `budget.problem.full_evals`, which becomes its reference
-  record.**
-- (b) Every round on the hidden cases: up to 3 of the problem's 10 full evaluations per
-  refinement.
-- *Recommendation:* (a).
-
-**Q6. Do other students' candidates wait while an approach is refined?**
-- (a) **No. A candidate sent during a refinement is tested against the current best's
-  version at that moment; the leaderboard records which version it was compared with.**
-- (b) Yes, candidates on the problem wait until the refinement ends. Fairer comparisons,
-  but students stall, against the lab's asynchronous design.
-- *Recommendation:* (a).
-
-**Q7. Is the baseline refined under the same rule?** The plan tunes the baseline with the
-same trial budget as a new approach and tunes it again the first time an approach beats
-it (Plan L223; the spec makes the tuned baseline the first current best, item C-08).
-- (a) **Treat the baseline as the first accepted approach: it is refined at the start,
-  under the same limits (3 rounds, 20%), and the "tune again when first beaten" rule is
-  dropped.** One rule for every current best.
-- (b) Keep the plan's two baseline rules beside refinement.
-- *Recommendation:* (a).
-
-**Q8. The safety net for a missed direction change.** The old cap also limited the damage
-if the direction-change test misses a change (Plan L288); two of that test's rows rest on
-the postdoc judging its own work. Limiting the cap to refinement removed that.
-- (a) **A cap on unseen new approaches:** approaches agreed since the last digest you
-  marked read, other than refinements and the baseline, may spend at most 20% of the pool
-  (10% when you are away); then only they wait for your next digest read. Work you have
-  seen never waits. One counter (spec gate 8b, provisional).
-- (b) A first look per approach: a new approach runs only its first decisive test until
-  you have seen it. The agent sizes that test itself, and nothing bounds the total.
-- (c) A fresh-context skeptic checks every new approach against the direction-change test
-  before its first trial. Still an agent's judgement, which the plan warns drifts
-  (Plan L107), and it costs skeptic time on every approach.
-- *Recommendation:* (a).
-
-**Q9. When is the revisit list screened again?** The plan screens the best Bad approaches
-again "at a longer budget each round" (Plan L226), but there are no rounds.
-- (a) **A student may choose a revisit item as its next approach (Q1), screened at a
-  longer budget than before.**
-- (b) Every revisit item is screened again at each daily digest.
-- *Recommendation:* (a).
+**Q1 to Q9** are written out, with options and recommendations, under "Open points"
+in `docs/notes/plans/research_flow.md`, next to the figures that label them.
 
 - **Your answer:**
 
