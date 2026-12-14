@@ -555,6 +555,13 @@ class Sessions:
             write_durable(path, api_id + "\n", 0o600)
         return api_id
 
+    def advance_events(self, agent_id: str, seq: int) -> None:
+        """Record that the agent has been told of the journal up to ``seq`` (``last_event_seq``); never moves it back."""
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            if seq > record.last_event_seq:
+                self._write(agent_id, record, last_event_seq=seq)
+
     def catch_up_text(self, agent_id: str) -> str:
         """Return the catch-up message of a resumed agent: at most 8 KiB, plain text.
 

@@ -55,6 +55,12 @@ def gone(pid: int) -> bool:
     return process_start(pid) is None
 
 
+def run_hook(url, stdin, name="session_start", user="postdoc", timeout=30, **env):
+    """Run the lab's hook script ``name`` (one of the links in ``hooks/``) with ``stdin`` against the lab at ``url``; return the finished process (text output)."""
+    environment = {"THE_LAB_API_URL": url, "THE_LAB_USER": user, "THE_LAB_PASSWORD": "pw", "PATH": "/usr/bin:/bin", **env}  # fmt: skip
+    return subprocess.run([sys.executable, "-I", str(HERE.parent / "hooks" / name)], input=stdin, capture_output=True, text=True, env=environment, timeout=timeout)  # fmt: skip
+
+
 def make_lab(lab, *agent_ids):
     """Create agents (never started) in a lab whose configuration is on disk, as the owner's tools would."""
     lab.write_config()
@@ -524,8 +530,10 @@ def make_phase1(tmp_path: Path, **kwargs):
     ``write_report`` writes a report record.
     """
     import asyncio
+    from types import SimpleNamespace
 
     from autoresearch.lab_tools import make_handler
+    from autoresearch.lab_view import LabView
     from autoresearch.records import Report, write_record
     from autoresearch.trial_tools import TrialTools
 
@@ -533,14 +541,31 @@ def make_phase1(tmp_path: Path, **kwargs):
     lab.cases = lab.private / "hidden" / "sel-v1"
     (lab.cases / "case1").mkdir(parents=True)
     (lab.cases / "case1" / "input.txt").write_text("x\n")
+    lab.cursors = {}  # the event cursor of each agent, as ``Sessions`` keeps it in the resume record
+    lab.sessions = SimpleNamespace(
+        read_record=lambda agent: SimpleNamespace(
+            last_event_seq=lab.cursors.get(agent, 0)
+        ),
+        advance_events=lambda agent, seq: lab.cursors.__setitem__(
+            agent, max(seq, lab.cursors.get(agent, 0))
+        ),
+    )
     lab.tools, lab.refusals = TrialTools(lab.sub), []
-    tools = [*lab.sub.tools(), *lab.tools.tools()]
+    lab.view = LabView(lab.sub, lab.tools, lab.sessions)
+    tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools()]
     by_name = {t.name: t for t in tools}
+    lock = asyncio.Lock()
+    hooks, posts = lab.view.routes(lock)
     handler = make_handler(
         tools,
         phase=lab.sub.lab.lab.phase,
-        lock=asyncio.Lock(),
+        lock=lock,
         on_refusal=lambda *r: lab.refusals.append(r),
+        hooks=hooks,
+        posts=posts,
+    )
+    lab.route = lambda agent, method, path, body=None: asyncio.run(
+        handler(agent, method, path, body)
     )
 
     def call(agent, tool, **arguments):

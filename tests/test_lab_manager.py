@@ -42,6 +42,7 @@ from helpers import (
     gone,
     make_lab,
     records,
+    run_hook,
     run_serve,
     running_ok,
     serve_pid,
@@ -50,7 +51,6 @@ from helpers import (
 )
 
 HERE = Path(__file__).parent
-HOOK = HERE.parent / "hooks" / "session_start"
 STEPS = range(1, 14)
 
 
@@ -732,16 +732,6 @@ def loopback():
     server.server_close()
 
 
-def run_hook(url, stdin, user="postdoc"):
-    env = {
-        "THE_LAB_API_URL": url,
-        "THE_LAB_USER": user,
-        "THE_LAB_PASSWORD": "pw",
-        "PATH": "/usr/bin:/bin",
-    }
-    return subprocess.run([sys.executable, "-I", str(HOOK)], input=stdin, capture_output=True, text=True, env=env, timeout=30)  # fmt: skip
-
-
 def test_the_hook_prints_the_catch_up_for_a_resume(loopback):
     done = run_hook(loopback, json.dumps({"source": "resume", "session_id": "x"}))
     assert (done.returncode, done.stdout, done.stderr) == (
@@ -767,11 +757,21 @@ def test_the_hook_prints_a_full_size_catch_up_whatever_json_makes_of_it(loopback
     assert (done.returncode, done.stdout, done.stderr) == (0, _Lab.text, "")
 
 
-@pytest.mark.parametrize("source", ["compact", "startup", "clear", ""])
+@pytest.mark.parametrize("source", ["startup", "clear", ""])
 def test_the_hook_is_silent_and_makes_no_request_for_other_sources(loopback, source):
     done = run_hook(loopback, json.dumps({"source": source}))
     assert (done.returncode, done.stdout) == (0, "")
     assert _Lab.seen == []
+
+
+def test_the_hook_asks_for_the_compact_text_after_a_compaction(loopback):
+    done = run_hook(loopback, json.dumps({"source": "compact"}))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0,
+        "catch up: call lab_state",
+        "",
+    )
+    assert [path for path, _ in _Lab.seen] == ["/lab/v1/hooks/session_start_compact"]
 
 
 @pytest.mark.parametrize("stdin", ["", "not json", "[]", "null", "42"])
