@@ -16,6 +16,8 @@ import pytest
 from autoresearch import scorer, scoring, trial
 from scorer_helpers import EVALUATOR, forged_npy, make_trial, npy_bytes, score
 
+from helpers import run_record
+
 EXAMPLES = Path(__file__).parents[2] / "examples"
 
 
@@ -174,7 +176,7 @@ def test_the_largest_finite_float_and_an_ordinary_int_are_still_accepted(tmp_pat
     assert cases == {"c": {"m": sys.float_info.max, "n": 3.0}}
 
 
-# --- F5: launch_hidden_run must never delete a folder it did not make ------------------------
+# --- F5: create_run must never delete a folder it did not make ------------------------
 
 
 def test_a_hidden_run_whose_trial_folder_exists_leaves_that_folder_alone(lab):
@@ -185,8 +187,12 @@ def test_a_hidden_run_whose_trial_folder_exists_leaves_that_folder_alone(lab):
     )  # e.g. a leftover whose state record was lost
     (squatter / "out" / "keep.npy").write_bytes(b"data")
     with pytest.raises(FileExistsError):
-        scoring.launch_hidden_run(
-            lab.state, lab.trials, "full_eval", commit="c", **hidden_inputs(lab)
+        scoring.create_run(
+            lab.state,
+            lab.trials,
+            "full_eval",
+            record=run_record(),
+            **hidden_inputs(lab),
         )
     assert (squatter / "out" / "keep.npy").read_bytes() == b"data"
     assert not (lab.state / "runs" / "H-000001").exists()

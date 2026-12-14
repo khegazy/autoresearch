@@ -64,6 +64,7 @@ WEAKENING_FLAG = re.compile(
 )
 # Hidden kinds (spec Sec. 3.4): id prefix of each. ``H-`` and ``L-`` have their own sequences.
 RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
+MAX_OVERRIDES, MAX_VALUE_CHARS = 64, 256  # gate 2 limits (spec Sec. 5.3)
 CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
 
@@ -121,6 +122,20 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
         os.close(fd)
 
 
+def check_wall_flags(flags: list[str], what: str) -> None:
+    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches.
+
+    Raises
+    ------
+    ValueError
+        Naming ``what`` and the flags.
+    """
+    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
+        raise ValueError(
+            f"{what} flags must hold --network=none and nothing that weakens the wall: {flags}"
+        )
+
+
 def override_arg(key: str, value: bool | int | float | str) -> str:
     """Render one Hydra override ``key=value`` from a scalar, or refuse it.
 
@@ -159,6 +174,69 @@ def override_arg(key: str, value: bool | int | float | str) -> str:
                 f"value of override {key!r} reads as null, nan or inf: {text!r}"
             )
     return f"{key}={text}"
+
+
+def parse_override(text: str) -> tuple[str, bool | int | float | str]:
+    """Split one Hydra override ``key=value`` into a key and a typed scalar (the inverse of :func:`override_arg`).
+
+    ``true`` and ``false`` become booleans, a decimal integer an ``int``, any other number a
+    ``float`` and everything else a ``str``. Nothing is validated here: :func:`override_arg`
+    and :func:`check_overrides` refuse what is not allowed.
+
+    Raises
+    ------
+    ValueError
+        If ``text`` is not a string of the form ``key=value``.
+    """
+    key, equals, value = text.partition("=") if isinstance(text, str) else ("", "", "")
+    if not (key and equals):
+        raise ValueError(f"an override looks like key=value, got {text!r}")
+    if value in ("true", "false"):
+        return key, value == "true"
+    if re.fullmatch(r"[+-]?[0-9]+", value):
+        return key, int(value)
+    if re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
+        return key, float(value)
+    return key, value
+
+
+def check_overrides(
+    overrides: dict[str, bool | int | float | str],
+    reserved: set[str],
+    overridable: list[str] | None = None,
+) -> None:
+    """Refuse overrides that are not allowed (interface specification Sec. 5.3, gate 2).
+
+    Every key and value must render through :func:`override_arg`, and no key may be one the
+    lab sets (``reserved`` and ``hydra.run.dir``). For an agent's trial (``overridable`` is
+    a list of globs) also: no leading ``+``, no ``hydra`` group or ``_target_`` part, at
+    most :data:`MAX_OVERRIDES` overrides, a value of at most :data:`MAX_VALUE_CHARS`
+    characters, and each key must match one of the globs.
+
+    Raises
+    ------
+    ValueError
+        With the first reason found.
+    """
+    if overridable is not None and len(overrides) > MAX_OVERRIDES:
+        raise ValueError(f"at most {MAX_OVERRIDES} overrides, got {len(overrides)}")
+    for key in overrides:
+        name = key.removeprefix("+")
+        override_arg(key, overrides[key])
+        if name in reserved | {"hydra.run.dir"}:
+            raise ValueError(f"override {key!r} is set by the lab")
+        if overridable is not None:
+            parts = name.split(".")
+            if key[0] in "+~" or "_target_" in parts or parts[0] == "hydra":
+                raise ValueError(
+                    f"override {key!r} is never allowed in an agent's trial"
+                )
+            if not any(fnmatch.fnmatchcase(name, glob) for glob in overridable):
+                raise ValueError(f"override {key!r} matches none of {overridable}")
+            if len(str(overrides[key])) > MAX_VALUE_CHARS:
+                raise ValueError(
+                    f"value of {key!r} has more than {MAX_VALUE_CHARS} characters"
+                )
 
 
 def write_inputs(
@@ -245,20 +323,7 @@ def write_inputs(
     _check(re.compile(r"[A-Za-z0-9._/-]+"), workdir, "workdir")
     if workdir.startswith("/") or ".." in workdir.split("/"):
         raise ValueError(f"workdir must stay below /work, got {workdir!r}")
-    reserved = {seed_key, steps_key, "hydra.run.dir"}
-    for key in overrides:
-        name = key.removeprefix("+")
-        override_arg(key, overrides[key])
-        if name in reserved:
-            raise ValueError(f"override {key!r} is set by the lab")
-        if overridable is not None:
-            parts = name.split(".")
-            if "_target_" in parts or parts[0] == "hydra":
-                raise ValueError(
-                    f"override {key!r} is never allowed in an agent's trial"
-                )
-            if not any(fnmatch.fnmatchcase(name, glob) for glob in overridable):
-                raise ValueError(f"override {key!r} matches none of {overridable}")
+    check_overrides(overrides, {seed_key, steps_key}, overridable)
 
     trial_dir = trials_dir / trial_id
     trial_dir.mkdir(mode=0o700)
@@ -321,10 +386,7 @@ def build_script(
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
     _check(_ID, batch_id, "batch id")
-    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
-        raise ValueError(
-            f"trial flags must hold --network=none and nothing that weakens the wall: {flags}"
-        )
+    check_wall_flags(flags, "trial")
     for path in (trials_dir, job_python, podman_scratch):
         _check(_ABS_PATH, str(path), "path")
     launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])

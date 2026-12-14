@@ -301,6 +301,20 @@ Measured on a login node on 13 December 2026 (`docs/design/backup.qmd`, Section 
 - **The system `python3` is 3.6** (`/usr/bin/python3` on a login node). Shell snippets that
   measure files must use the project's Python (`$AUTORESEARCH_SCRATCH/venvs/<name>/bin/python`).
 
+## 11. The fetch container (gate 3)
+
+Measured on a login node with the agent image of the sessions site test
+(`tests/site/test_fetch_site.py`, `docs/design/submission.qmd` Section 7).
+
+1. **The default user mapping cannot enter the clone.** `git -C /src` in a container started
+   with `-v <clone>:/src:ro` fails with `fatal: cannot change to '/src': Permission denied`: the
+   image's user is not the host user, and the clone's folders are mode 0700.
+2. **`--userns=keep-id:uid=1000,gid=1000` fixes it.** It is the flag the agent container already
+   uses. With it `git bundle create` works under `--network=none`, `--cap-drop=all`, the container
+   limits and `HOME=/tmp`, and git needs no `safe.directory` setting.
+3. **Cost.** The two site tests (each a bundle of a small branch, import, tree check and two pushes) took 4.7 s together.
+4. **Not measured.** A branch with a large history or large files; the 1 GiB bundle cap.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -311,4 +325,5 @@ Measured on a login node on 13 December 2026 (`docs/design/backup.qmd`, Section 
 - Agent sessions (Section 8): `tests/site/test_sessions_site.py`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.
 - Backup measurements of Section 10: `docs/design/backup.qmd`.
+- Fetch container of Section 11: `tests/site/test_fetch_site.py`.
 - Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.

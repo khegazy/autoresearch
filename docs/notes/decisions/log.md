@@ -453,3 +453,29 @@ refuses after an interrupted restore and the cold start reports a restore (9c an
 already loses up to a day). Open for the owner: Q-BACKUP-1 (off-site copy) and Q-ENV-7 (home
 is 95% full). Measured on Perlmutter: home is GPFS (hard links and `flock` work), scratch is
 Lustre. *Reverse if:* the_lab.api gains a database, or backups outgrow home (Q-ENV-7).
+
+**D-033. Submission: tool transport, `submit_trial`, `cancel_trial`, budgets, caps and
+approvals (WP9b, part 1).** `autoresearch/lab_tools.py` serves `GET /lab/v1/tools` and `POST
+/lab/v1/tools/<name>` behind the proxy, filtered by role and `lab.phase`, every call under
+the lab's one lock (held until its worker thread returns, `run_locked`).
+`autoresearch/submission.py` runs the Phase 1 gates of spec Section 5.3 in order, budgets in
+integer milli-node-hours rounded against the student, the student's 2-job cap and
+`jobs.total_max` (default 4), approvals bound to the hash of the request, `cancel_trial` in
+every cancellable state, one submission path for agent and lab-launched trials through the
+patched the_lab.api, and following jobs to a final state with charges shared among the
+trials in the job. `git_fetch.fetch_commit` (gate 3) bundles the agent's branch in a
+container with no network (`--userns=keep-id:uid=1000,gid=1000`, measured). Run records have
+one writer (`scoring.create_run` through `records.RunRecord`); `retry_of` takes an id of the
+run's own letter; `+`, `++` and `~` overrides are refused for agents in one place
+(`trial.check_overrides`). The adversarial review (`research/2026-12-13_review_wp9b.md`)
+found the caps sound under a randomized test (never more than 4 jobs, or 2 for a student)
+and fixed: a job that ran while `serve` was down was charged to no one; cancelling siblings
+shrank a job's reservation; a `lab.yaml` without `jobs` had no total cap; a cancelled call
+released the lock while its thread wrote; site flags could give the fetch container a
+network; a started trial could be cancelled uncharged. Rulings of the lead agent on the
+review's questions are in `plans/wp9b_part2.md` items 13 to 19 and the three issues it
+filed; the builder's choices on holding short-QOS batches, `project.case_set` and
+decision-value shapes stand. Open for the owner: Q-BUDGET-1 (a trial's share of the job).
+Not built (part 2): scoring glue, candidates' hidden runs, packing across calls, retries,
+Phase 2 kinds and gates, a real-Slurm site check. *Reverse if:* the owner answers Q-BUDGET-1
+with (b), or real Slurm accounting disagrees with the shared charge.

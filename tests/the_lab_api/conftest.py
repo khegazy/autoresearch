@@ -15,6 +15,7 @@ real user's profile would change it. Each fake appends its command line to
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -22,58 +23,11 @@ from pathlib import Path
 
 import pytest
 
-_SBATCH = """#!/bin/bash
-echo "sbatch $*" >> @DIR@/calls.log
-grep '^#SBATCH' "${@: -1}" >> @DIR@/sbatch_directives.log
-echo "SLURM_CONF=${SLURM_CONF:-unset}" >> @DIR@/slurm_conf.log
-case "$(cat @DIR@/sbatch.mode)" in
-  ok) echo 4242 ;;
-  fail) echo "sbatch: error: Batch job submission failed" >&2; exit 1 ;;
-  timed_out) echo "sbatch: error: Batch job submission failed: Socket timed out on send/recv operation" >&2; exit 1 ;;
-  no_id) echo "sbatch: unexpected banner" ;;
-  hang) exec sleep 60 ;;
-  submit_then_hang) echo submitted >> @DIR@/submitted; exec sleep 60 ;;
-esac
-"""
-# squeue and sacct answer from <tool>.out (or <tool>.byname for --name queries)
-# after <tool>.delay seconds.
-_QUERY = """#!/bin/bash
-echo "@TOOL@ $*" >> @DIR@/calls.log
-sleep "$(cat @DIR@/@TOOL@.delay 2>/dev/null || echo 0)"
-case "$*" in *--name*) cat @DIR@/@TOOL@.byname 2>/dev/null ;; *) cat @DIR@/@TOOL@.out 2>/dev/null ;; esac
-exit "$(cat @DIR@/@TOOL@.rc 2>/dev/null || echo 0)"
-"""
-_LOG_ONLY = """#!/bin/bash
-echo "@TOOL@ $*" >> @DIR@/calls.log
-"""
-
-
-class Scheduler:
-    """The fake scheduler's folder: set its answers, read the calls it received."""
-
-    def __init__(self, folder: Path) -> None:
-        self.dir = folder
-
-    def set(self, **files: str) -> None:
-        """Write answer files, e.g. ``set(**{"sbatch.mode": "fail", "squeue.out": "..."})``."""
-        for name, text in files.items():
-            (self.dir / name).write_text(text)
-
-    def calls(self, tool: str) -> list[str]:
-        """Command lines received by ``tool``, in order."""
-        log = self.dir / "calls.log"
-        lines = log.read_text().splitlines() if log.exists() else []
-        return [line for line in lines if line.split()[0] == tool]
-
-    def slurm_conf_seen(self) -> list[str]:
-        """The SLURM_CONF value (or ``unset``) that each sbatch call ran with."""
-        log = self.dir / "slurm_conf.log"
-        return log.read_text().splitlines() if log.exists() else []
-
-    def directives(self) -> list[str]:
-        """The ``#SBATCH`` lines of every script given to sbatch."""
-        log = self.dir / "sbatch_directives.log"
-        return log.read_text().splitlines() if log.exists() else []
+_SPEC = importlib.util.spec_from_file_location(
+    "fake_slurm", Path(__file__).parents[1] / "fakes" / "fake_slurm.py"
+)
+fake_slurm = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(fake_slurm)
 
 
 @pytest.fixture(autouse=True)
@@ -85,34 +39,18 @@ def fresh_query_cache():
 
 
 @pytest.fixture
-def scheduler(tmp_path, monkeypatch) -> Scheduler:
+def scheduler(tmp_path, monkeypatch) -> fake_slurm.Scheduler:
     """Fake Slurm commands that the executor's ``bash -lc`` finds first."""
-    folder = tmp_path / "fake_slurm"
-    folder.mkdir()
-    for tool, template in (
-        ("sbatch", _SBATCH),
-        ("squeue", _QUERY),
-        ("sacct", _QUERY),
-        ("scancel", _LOG_ONLY),
-        ("scontrol", _LOG_ONLY),
-    ):
-        script = folder / tool
-        script.write_text(
-            template.replace("@DIR@", str(folder)).replace("@TOOL@", tool)
-        )
-        script.chmod(0o755)
-    (folder / "sbatch.mode").write_text("ok")
     home = tmp_path / "home"
-    home.mkdir()
-    (home / ".bash_profile").write_text(f'export PATH="{folder}:$PATH"\n')
+    scheduler = fake_slurm.install(tmp_path / "fake_slurm", home)
     monkeypatch.setenv("HOME", str(home))
     found = subprocess.run(
         ["bash", "-lc", "command -v sbatch"], capture_output=True, text=True, check=True
     )
-    assert found.stdout.strip() == str(folder / "sbatch"), (
+    assert found.stdout.strip() == str(scheduler.dir / "sbatch"), (
         "fake sbatch is not first on PATH"
     )
-    return Scheduler(folder)
+    return scheduler
 
 
 @pytest.fixture

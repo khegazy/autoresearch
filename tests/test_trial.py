@@ -229,7 +229,7 @@ def test_write_inputs_refuses_bad_fields_and_leaves_nothing(lab, change):
 
 
 @pytest.mark.parametrize(
-    "key", ["model._target_", "_target_", "+optim._target_", "hydra.run.dir", "hydra.job.chdir", "hydra",
+    "key", ["model._target_", "_target_", "+optim._target_", "+model.sigma", "++model.sigma", "~model.sigma", "hydra.run.dir", "hydra.job.chdir", "hydra",
             "trainer.steps_extra", "other", "seed", "trainer.steps"],
 )  # fmt: skip
 def test_an_agents_overrides_are_limited_to_the_templates_globs(lab, key):
@@ -245,7 +245,7 @@ def test_an_agents_allowed_overrides_pass_and_the_lab_may_set_a_target(lab):
     make_trial(
         lab,
         "T-000001",
-        overrides={"model": "big", "+model.sigma": 5},
+        overrides={"model": "big", "model.sigma": 5},
         overridable=["model", "model.*"],
     )
     make_trial(

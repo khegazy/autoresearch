@@ -50,6 +50,8 @@ website:
             href: design/sessions.qmd
           - text: "Records and pings"
             href: design/records.qmd
+          - text: "Submitting trials"
+            href: design/submission.qmd
           - text: "Backup and restore"
             href: design/backup.qmd
       - text: "API"

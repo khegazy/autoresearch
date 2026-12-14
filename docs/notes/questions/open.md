@@ -297,3 +297,20 @@ never collide.
 - **Recommendation:** (c) for the build, and free a few GiB of home before Phase 1 runs
   unattended. This is my reasoning; the real backup size is unmeasured.
 - **Your answer:**
+
+## Q-BUDGET-1. What does a trial's budget check compare: its share of the job, or the whole job?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP9b and its review).
+- **Explanation:** Several trials (seeds) share one GPU node's job. Before a job's accounting
+  arrives, the lab reserves its whole size (nodes × walltime) against the student's budget. WP9b
+  divides that among the job's trials: each trial's reserved size is its share, rounded up, and
+  `budget.per_trial` is compared with that share, while `budget.per_batch` is compared with the
+  whole job. Since the review, cancelling some trials before they start no longer shrinks what
+  the job reserves. One consequence: submitting four seeds and cancelling three leaves one trial
+  holding a whole node, without a `per_trial` approval; `per_batch` still bounds the money.
+- **Options:** (a) the share, as built, with the spec stating that `per_batch` bounds the money;
+  (b) the whole job per trial, more conservative, which charges a one-seed and a four-seed call
+  the same per trial and makes `per_trial` approvals more frequent.
+- **Recommendation:** (a). The reviewer agrees. This is a judgement about incentives, not a
+  measurement.
+- **Your answer:**

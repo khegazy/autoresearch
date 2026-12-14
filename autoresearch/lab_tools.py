@@ -1,0 +1,213 @@
+"""The lab tools' transport: ``GET /lab/v1/tools`` and ``POST /lab/v1/tools/<name>`` (spec Section 5.1).
+
+The proxy hands every ``/lab/v1/*`` request to one :data:`~autoresearch.proxy.LabTools`
+handler, which :func:`make_handler` builds from a list of :class:`Tool` objects. A tool is
+a name, the roles that may call it, the phase it belongs to, a pydantic input model (which
+refuses unknown fields) and a function. The handler does what Section 5.1 says every tool
+shares, so no tool repeats it:
+
+1. **List.** ``GET /lab/v1/tools`` returns the tools of the caller's role that the lab's phase
+   offers, with their JSON schemas, which is how the agent-side client builds its tools.
+2. **Call.** ``POST /lab/v1/tools/<name>``: the caller's role must be one of the tool's
+   (else ``role``), the tool's phase must not be later than ``lab.phase`` (else
+   ``not_offered``), the body must fit the input model (else ``invalid``).
+3. **Result.** ``{"ok": true, ...}`` or ``{"ok": false, "code", "reason", "retry_after"}``.
+   A refusal is an ordinary result (HTTP 200); it is reported to ``on_refusal`` under its code
+   (a refusal of an attack, ``fetch_attack``), which is how the digest counts policy refusals
+   and how ``security.refused`` is raised (Section 6).
+4. **Serialization.** Every call runs under one lock, in a worker thread (:func:`run_locked`),
+   so that ``serve`` is the only writer of lab files (Section 9) and the event loop is never
+   blocked by git, podman or the file system. The tool functions are therefore plain blocking
+   functions.
+
+Hooks (``GET /lab/v1/hooks/<name>``) are plain routes given to the same handler.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from autoresearch.proxy import Agent, Json, LabTools
+
+logger = logging.getLogger(__name__)
+
+# Spec Section 5.1, "Codes".
+CODES = frozenset({
+    "role", "invalid", "not_found", "gate_key_finding", "gate_summary_ack", "gate_checkpoint",
+    "gate_preflight", "approach_not_agreed", "budget_problem", "budget_student",
+    "budget_refinement", "budget_site", "budget_review", "full_evals_exhausted", "paused",
+    "not_offered", "round_cap", "too_long", "unverified_reference", "unresolved_placeholder",
+    "duplicate_open", "too_many_open", "rate_limited", "fetch_refused",
+})  # fmt: skip
+TOOLS_PATH = "/lab/v1/tools"
+
+
+class Refusal(Exception):  # noqa: N818
+    """A tool's refusal by policy: the call is understood and not allowed (spec Section 5.1).
+
+    Parameters
+    ----------
+    code : str
+        One of :data:`CODES`.
+    reason : str
+        One sentence for the agent.
+    retry_after : str or None
+        A time (spec Section 0) after which the same call may succeed.
+    attack : bool
+        The refusal is one a confused agent cannot cause (a ``.the_lab`` entry in a fetched
+        tree, a bundle R-READ refused), reported as ``fetch_attack`` (spec Section 6).
+    """
+
+    def __init__(
+        self,
+        code: str,
+        reason: str,
+        retry_after: str | None = None,
+        attack: bool = False,
+    ) -> None:
+        if code not in CODES:
+            raise ValueError(f"{code!r} is not a code of spec Section 5.1")
+        super().__init__(f"{code}: {reason}")
+        self.code, self.reason, self.retry_after, self.attack = (
+            code,
+            reason,
+            retry_after,
+            attack,
+        )
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One lab tool.
+
+    Parameters
+    ----------
+    name : str
+        The tool's name in the URL.
+    roles : frozenset of str
+        Roles that may call it (``student``, ``postdoc``, ``skeptic``, ``reviewer``,
+        ``investigator``).
+    phase : int
+        The first ``lab.phase`` that offers it.
+    model : type of pydantic.BaseModel
+        Input model with ``extra="forbid"``.
+    run : callable
+        ``run(agent, arguments) -> dict``: the fields of an ``ok`` result, or raises
+        :class:`Refusal`. A blocking function.
+    """
+
+    name: str
+    roles: frozenset[str]
+    phase: int
+    model: type[BaseModel]
+    run: Callable[[Agent, Any], dict[str, Any]]
+
+
+async def run_locked[*Args, Result](
+    lock: asyncio.Lock, function: Callable[[*Args], Result], *args: *Args
+) -> Result:
+    """Run a blocking function in a worker thread under ``lock``, for every writer of ``serve`` (spec Sec. 9).
+
+    A cancelled caller (a request dropped at shutdown) cannot stop a thread, so the lock is held
+    until the thread has returned and only then is the cancellation passed on; otherwise a second
+    writer would run beside the first.
+    """
+    async with lock:
+        work = asyncio.ensure_future(asyncio.to_thread(function, *args))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            while not work.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([work])
+            raise
+
+
+def make_handler(
+    tools: Sequence[Tool],
+    *,
+    phase: int,
+    lock: asyncio.Lock,
+    on_refusal: Callable[[str, str, str], None] | None = None,
+    hooks: Mapping[str, Callable[[Agent], Awaitable[Json]]] | None = None,
+) -> LabTools:
+    """Return the proxy's ``/lab/v1/*`` handler for these tools and hooks.
+
+    Parameters
+    ----------
+    tools : sequence of Tool
+        Every tool of the lab; the handler offers each caller its role's and the phase's.
+    phase : int
+        ``lab.phase``.
+    lock : asyncio.Lock
+        Held for the whole call; ``serve``'s other writers take the same lock.
+    on_refusal : callable, optional
+        ``on_refusal(agent id, rule, reason)``, called once per refusal.
+    hooks : mapping, optional
+        ``GET`` routes by path (for example ``/lab/v1/hooks/session_start``); each returns
+        the JSON answer.
+
+    Raises
+    ------
+    ValueError
+        If two tools share a name.
+    """
+    by_name = {tool.name: tool for tool in tools}
+    if len(by_name) != len(tools):
+        raise ValueError("two lab tools have the same name")
+    hooks = hooks or {}
+
+    async def handler(
+        agent: Agent, method: str, path: str, body: Json
+    ) -> tuple[int, Json]:
+        if path in hooks:
+            if method != "GET":
+                return 405, {"detail": "lab_tools: GET only"}
+            return 200, await hooks[path](agent)
+        if path == TOOLS_PATH and method == "GET":
+            return 200, {"ok": True, "tools": [
+                {"name": t.name, "input_schema": t.model.model_json_schema(), "description": (t.run.__doc__ or "").strip().split("\n")[0]}
+                for t in tools if agent.role in t.roles and t.phase <= phase
+            ]}  # fmt: skip
+        name = path.removeprefix(f"{TOOLS_PATH}/")
+        if not path.startswith(f"{TOOLS_PATH}/") or name not in by_name:
+            return 404, {"detail": "lab_tools: no such route"}
+        if method != "POST":
+            return 405, {"detail": "lab_tools: POST only"}
+        tool = by_name[name]
+        try:
+            if agent.role not in tool.roles:
+                raise Refusal("role", f"{name} is not a tool of the role {agent.role}")
+            if tool.phase > phase:
+                raise Refusal("not_offered", f"{name} belongs to phase {tool.phase}; the lab is in phase {phase}")  # fmt: skip
+            try:
+                arguments = tool.model.model_validate({} if body is None else body)
+            except ValidationError as error:
+                first = error.errors()[0]
+                where = ".".join(str(p) for p in first["loc"]) or "body"
+                raise Refusal("invalid", f"{where}: {first['msg']}") from error
+            result = await run_locked(lock, tool.run, agent, arguments)
+            return 200, {"ok": True, **result}
+        except Refusal as refusal:
+            if on_refusal is not None:
+                try:
+                    on_refusal(
+                        agent.lab_id,
+                        "fetch_attack" if refusal.attack else refusal.code,
+                        refusal.reason,
+                    )
+                except Exception:
+                    logger.exception("on_refusal failed")
+            return 200, {"ok": False, "code": refusal.code, "reason": refusal.reason, "retry_after": refusal.retry_after}  # fmt: skip
+        except Exception:
+            logger.exception("lab tool %s failed for %s", name, agent.lab_id)
+            return 500, {"detail": f"lab_tools: {name} failed; the owner can read the lab manager's log"}  # fmt: skip
+
+    return handler

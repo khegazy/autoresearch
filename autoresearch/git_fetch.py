@@ -57,6 +57,7 @@ Tested by tests/test_git_fetch.py (spike SP-gitfetch).
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
@@ -65,6 +66,7 @@ import tempfile
 from pathlib import Path
 
 from autoresearch.scorer import open_regular
+from autoresearch.trial import check_wall_flags
 
 # Applied to every git command the lab runs against a repository an agent can influence.
 HARDENED_CONFIG: tuple[str, ...] = (
@@ -222,3 +224,168 @@ def fetch_agent_branch(
         lab_git(lab_repo, "update-ref", "-d", dest_ref)
         raise ValueError(f"{branch!r} names a {kind}, not a commit")
     return lab_git(lab_repo, "rev-parse", "--verify", dest_ref)
+
+
+class FetchRefused(ValueError):  # noqa: N818
+    """Gate 3 refuses a commit; ``attack`` is true for the refusals a confused agent cannot cause (spec Sec. 5.1)."""
+
+    def __init__(self, reason: str, attack: bool = False) -> None:
+        super().__init__(reason)
+        self.attack = attack
+
+
+# Names no fetched tree may hold at any depth (spec Sec. 5.3 gate 3.4; Sec. 1.4; review M2).
+FORBIDDEN_NAMES = frozenset({
+    ".the_lab", ".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", ".gitattributes", ".lfsconfig", ".gitmodules",
+})  # fmt: skip
+
+
+def tree_entries(repo: Path, rev: str) -> dict[str, tuple[str, str]]:
+    """Return ``{path: (mode, sha)}`` for every entry of a commit's tree, folders and links included (``ls-tree -r -t -z``)."""
+    listing = lab_git(repo, "ls-tree", "-r", "-t", "-z", rev)
+    return {
+        path: (head.split()[0], head.split()[2])
+        for head, _, path in (
+            entry.partition("\t") for entry in listing.split("\0") if entry
+        )
+    }
+
+
+def fetch_commit(
+    *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, clone: Path, agent_id: str, branch: str,
+    protected: list[str], main_branch: str, podman: str, podman_env: dict[str, str], image: str,
+    flags: list[str], container_args: tuple[str, ...], name: str, timeout_s: int = 300,
+) -> str:  # fmt: skip
+    """Gate 3 of ``submit_trial`` (spec Sec. 5.3): bring an agent's branch into the lab's repositories, or refuse.
+
+    1. **Bundle in a throwaway container.** Only the agent's clone (read-only at ``/src``) and an empty
+       ``fetch/<agent id>/`` (read-write at ``/out``) are mounted; the container has no network and
+       runs only ``git bundle create`` with hooks, fsmonitor and every user and system git
+       configuration off.
+    2. **Import on the host** with :func:`fetch_agent_branch` (R-READ, ``bundle verify``, hardened
+       ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>``.
+    3. **Tree check** of the whole fetched tree: every file of ``protected`` (globs) is identical
+       to ``main_branch``'s, and nothing is named as in :data:`FORBIDDEN_NAMES`. A refusal deletes the
+       incoming ref, so nothing reaches the mirror.
+    4. **Publish exact refs:** ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
+       ``+refs/lab/incoming/<agent>`` to ``hidden``, so the_lab.api's own branches never reach the mirror.
+
+    Parameters
+    ----------
+    lab_repo, mirror, hidden : pathlib.Path
+        ``project/``, ``mirror.git`` and ``project-hidden/``.
+    fetch_root, clone : pathlib.Path
+        ``fetch/`` (one folder per agent) and the agent's clone.
+    agent_id, branch : str
+        The caller and the branch of its approach (the lab derives it, the agent does not name it).
+    protected : list of str
+        ``project.protected_files``.
+    main_branch : str
+        ``project.main_branch``.
+    podman, podman_env, image, flags, container_args, name : str, dict, str, list, tuple, str
+        The container tool, its cleaned environment (:func:`autoresearch.agent.podman_env`), the
+        agent image, ``containers.scorer_flags`` and ``agent.CONTAINER_LIMITS``, the container's name.
+    timeout_s : int
+        Seconds the bundle step may take; the container is then removed by name.
+
+    Returns
+    -------
+    str
+        The commit hash.
+
+    Raises
+    ------
+    FetchRefused
+        With ``attack`` true for a ``.the_lab`` entry in the tree or a bundle that R-READ refuses.
+    ValueError
+        If ``flags`` lack ``--network=none`` or weaken the container (:func:`autoresearch.trial.check_wall_flags`).
+    """
+    check_wall_flags(flags, "fetch")
+    out = fetch_root / agent_id
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(mode=0o700, parents=True)
+    ref = f"refs/lab/incoming/{agent_id}"
+    try:
+        command = [
+            podman, "run", "--rm", "--replace", "--name", name, *flags, "--cap-drop=all",
+            "--security-opt=no-new-privileges", *container_args, "-e", "HOME=/tmp", "-e", "GIT_CONFIG_NOSYSTEM=1",
+            "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-v", f"{clone}:/src:ro", "-v", f"{out}:/out", image,
+            "git", "-C", "/src", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "bundle", "create", "/out/branch.bundle", f"refs/heads/{branch}",
+        ]  # fmt: skip
+        try:
+            done = subprocess.run(  # noqa: S603  (validated values, no shell)
+                command,
+                env=podman_env,
+                capture_output=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            subprocess.run(  # noqa: S603
+                [podman, "rm", "--force", "--time=0", name],
+                env=podman_env,
+                capture_output=True,
+                check=False,
+            )
+            raise FetchRefused(
+                f"bundling {branch} took longer than {timeout_s} s"
+            ) from error
+        if done.returncode != 0:
+            tail = re.sub(r"[^\x20-\x7e]", "?", done.stderr.decode("ascii", "replace"))[
+                -200:
+            ]
+            raise FetchRefused(f"git could not bundle branch {branch}: {tail}")
+        try:
+            commit = fetch_agent_branch(
+                lab_repo, out / "branch.bundle", branch, agent_id, fetch_root
+            )
+        except (
+            ValueError
+        ) as error:  # R-READ or a malformed name: not something a confused agent causes
+            raise FetchRefused(
+                f"the bundle of {branch} was refused: {error}", attack=True
+            ) from error
+        except (
+            RuntimeError,
+            OSError,
+        ) as error:  # git's refusal, or no bundle was written
+            raise FetchRefused(
+                f"git refused the bundle of {branch}: {error}"
+            ) from error
+        entries, main = (
+            tree_entries(lab_repo, commit),
+            tree_entries(lab_repo, f"refs/heads/{main_branch}"),
+        )
+        for path in entries:
+            if FORBIDDEN_NAMES & set(path.split("/")):
+                raise FetchRefused(
+                    f"the tree holds {path}, which no branch may have",
+                    attack=".the_lab" in path.split("/"),
+                )
+        for path in sorted(set(entries) | set(main)):
+            if any(
+                fnmatch.fnmatchcase(path, glob) for glob in protected
+            ) and entries.get(path) != main.get(path):
+                raise FetchRefused(
+                    f"{path} is protected: it must be the same as on {main_branch}"
+                )
+        lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
+        lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")
+        return commit
+    except FetchRefused:
+        subprocess.run(  # noqa: S603
+            [
+                shutil.which("git") or "git",
+                "-C",
+                str(lab_repo),
+                "update-ref",
+                "-d",
+                ref,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        raise
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
