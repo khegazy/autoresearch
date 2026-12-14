@@ -79,7 +79,7 @@ def site(tmp_path):
     for name in [
         n
         for n in podman("ps", "--all", "--format", "{{.Names}}").stdout.split()
-        if n.startswith("test-lab-")
+        if n.startswith("test-lab--")
     ]:
         podman("rm", "--force", "--time", "2", "--ignore", name)
     for tmux_socket in built.holder.glob("**/tmux.sock"):
@@ -258,7 +258,7 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     cold.sessions(command=["sleep", "600"]).create("postdoc")
     first = run_serve(cold, 12, "sleep", "600")
     assert first.wait(180) == -signal.SIGKILL, (cold.root / "driver.err").read_text()
-    name = "test-lab-postdoc"
+    name = "test-lab--postdoc"
     old = podman("inspect", "--format", "{{.Id}}", name).stdout.strip()
     if not old:
         pytest.fail((cold.root / "driver.err").read_text()[-1500:])
@@ -275,7 +275,7 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
 
 
 def test_start_again_after_the_real_serve_was_killed_in_its_tmux_session(cold):
-    """Real tmux keeps the dead ``<lab>-serve`` pane (remain-on-exit); the next ``start`` must replace it."""
+    """Real tmux keeps the dead ``<lab>--serve`` pane (remain-on-exit); the next ``start`` must replace it."""
     cold.sockets = start(cold.private, base=cold.holder)
     pid = serve_pid(cold)
     os.kill(pid, signal.SIGKILL)
@@ -283,7 +283,7 @@ def test_start_again_after_the_real_serve_was_killed_in_its_tmux_session(cold):
         lambda: gone(pid) and not servers(cold), "serve and its servers to die", 30
     )
     dead = run_tmux(
-        cold.sockets, "list-panes", "-t", "=test-lab-serve:", "-F", "#{pane_dead}"
+        cold.sockets, "list-panes", "-t", "=test-lab--serve:", "-F", "#{pane_dead}"
     )
     assert dead.stdout.strip() == "1"  # the session outlived its command
     assert start(cold.private, base=cold.holder) == cold.sockets
