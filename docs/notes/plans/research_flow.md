@@ -9,8 +9,9 @@ opened: 2026-12-14
 
 ## Summary
 
-- The lab works on **problems**. Each problem has a question, a frozen evaluator, a
-  baseline to beat and a budget pool shared by its students (Plan L161-180).
+- The lab works on **problems**. Each problem has a research question, a success test, a
+  frozen evaluator, a baseline to beat and a budget pool shared by its students (all
+  defined under "The units" below; Plan L161-181).
 - **Several students work on one problem at the same time, each on its own approach**, for
   example one on a new loss function and another on a new optimizer. They do not wait for
   each other. There are no lab-wide rounds and no tournament: every approach moves through
@@ -25,24 +26,46 @@ opened: 2026-12-14
 - An accepted approach is then **refined** (tuned) so that later approaches are compared
   against what it can really do, ablated, and closed.
 - In the figures, solid boxes are decided (in the plan or by your answers). Dashed boxes
-  are proposals that wait on Q-PLAN-2 in `docs/notes/questions/open.md`; their labels
-  (Q1 to Q9) are its item numbers.
+  are proposals still waiting for your answer; their labels Q1 to Q9 are the item numbers
+  of Q-PLAN-2 in `docs/notes/questions/open.md` (listed under "Open points" at the end).
 
 ## The units
 
 | Unit | What it is | Who chooses it |
 | --- | --- | --- |
 | Direction | A research goal with a success test | You, with the postdoc |
-| Problem | A question in a direction: success test, frozen evaluator, baseline, budget pool | You and the postdoc |
+| Problem | One research question inside a direction, with everything needed to judge answers to it (listed below) | You and the postdoc; a student may propose one |
 | Approach | One student's way of attacking a problem: a claim that can be shown false, on its own git branch | The student, agreed with the postdoc |
 | Trial | One run: one configuration, one seed | The student, freely, inside its allocation |
 | Candidate | A commit the student sends for the hidden full evaluation; numbered 1, 2, 3 ... per problem | The student |
+
+**What a problem fixes.** You and the postdoc write these in the problem statement when
+the problem opens; students cannot change them (Plan L175-181; the spec's `problem`
+record, Section 3.3, has the fields `question`, `success_test`, `baseline`, `pool` and
+`references`).
+
+1. **Research question.** One sentence saying what the problem asks. An illustrative
+   example, not a real problem statement: "Can a change to how the PINN is trained lower
+   its error on the 1D Poisson test problem at the same training cost?"
+2. **Success test.** What result would answer the question, for example "a candidate
+   accepted against the tuned baseline". It says when the question is answered; the
+   acceptance rule, by contrast, decides which candidate is the current best.
+3. **Metric and frozen evaluator.** The score (lower is better) and the code and cases that
+   compute it. Nobody in the lab can edit them.
+4. **Baseline.** The existing method to beat; tuned before any candidate, it is the first
+   current best.
+5. **Budget pool.** Node-hours, number of trials and calendar days, shared by the
+   problem's students.
+6. **Protected files** and **references to read first**.
+
+How a student answers the question is free: which approach, how to implement it, what
+trials to run, and when to give up and try another (Plan L183-188).
 
 ## Figure 1. The lab at a glance
 
 ```mermaid
 flowchart LR
-  seed["You and the postdoc<br/>open a problem:<br/>question, frozen evaluator,<br/>baseline, budget pool"]
+  seed["You and the postdoc<br/>open a problem:<br/>research question, success test,<br/>frozen evaluator, baseline,<br/>budget pool"]
   subgraph P["One problem: students work in parallel, without waiting for each other"]
     direction TB
     A["Student A<br/>approach: new loss function"]
@@ -163,8 +186,9 @@ sequenceDiagram
 
 ## Open points
 
-The questions themselves are in `docs/notes/questions/open.md`, Q-PLAN-2 (one place, so
-answers are recorded once). Their labels in the figures:
+These are the points still waiting for your answer. Each is written out, with options and
+a recommendation, in Q-PLAN-2 of `docs/notes/questions/open.md` (kept in one place so each
+answer is recorded once). Their labels in the figures:
 
 | Label | Short title |
 | --- | --- |
