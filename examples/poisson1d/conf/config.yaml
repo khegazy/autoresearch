@@ -1,0 +1,23 @@
+# Baseline run of the 1D Poisson test problem. Override anything on the command line, e.g.
+#   python -m poisson1d.train problem=paper seed=3 train.steps=1000
+#   python -m poisson1d.train -m problem=paper,visible_b,visible_c seed=0,1,2
+# Other models plug in with a `_target_` on PYTHONPATH:
+#   python -m poisson1d.train model._target_=my_pkg.MyNet +model.my_arg=1
+defaults:
+  - problem: paper
+  - model: mlp
+  - _self_
+
+seed: 0
+device: auto # "auto" (cuda if available), "cpu" or "cuda"
+
+# Ref: Wang, Wang & Perdikaris 2021, CMAME 384:113938, arXiv:2012.10047, Sec. 2 (after
+# Eq. (2.8)): N_r = 128 residual points drawn uniformly at every iteration; Sec. 4.1: 40,000
+# iterations; Sec. 4 (opening): Adam with default settings (learning rate 1e-3) and
+# exponential decay "with a decay-rate of 0.9 every 1,000 training iterations".
+train:
+  steps: 40000
+  n_residual: 128
+  lr: 1.0e-3
+  lr_decay: 0.9
+  lr_decay_every: 1000

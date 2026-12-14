@@ -41,8 +41,15 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Install
         run: uv sync --locked --python ${{ matrix.python-version }}
+      # The example problem's tests need torch and hydra. CPU torch keeps the download
+      # small; without them the example's tests skip. The lock file pins the CUDA build
+      # that HPC users get from `uv sync --extra examples`.
+      - name: Install CPU torch and hydra for the example problem
+        run: |
+          uv pip install --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install hydra-core
       - name: Run tests
-        run: uv run pytest -m "not site"
+        run: uv run --no-sync pytest -m "not site"
 
   the-lab-api:
     # The pinned, patched the_lab.api: clone it from GitHub, apply vendor/the_lab_api/patches

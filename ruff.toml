@@ -2,7 +2,7 @@
 # The same settings run in pre-commit (every commit) and in CI (every pull request).
 
 line-length = 88
-src = ["autoresearch", "tests"]
+src = ["autoresearch", "tests", "examples"]
 target-version = "py312"
 
 [lint]

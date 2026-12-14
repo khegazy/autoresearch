@@ -1,0 +1,103 @@
+---
+title: "The test problem"
+subtitle: "A 1D Poisson physics-informed network, on which the lab is built and proven"
+---
+
+The lab is first built and proven on a research problem whose answer is known and quick to
+find (Build Plan v0.1, Section 14). The problem follows the first example of
+@wang2021eigenvector (Sec. 4.1): train a neural network to solve a one-dimensional Poisson
+equation whose solution has a slow and a fast sine wave. This page explains the problem, what
+is public and what is private, how to run it, and what we measured. The measurements are
+recorded with their commands in
+`docs/notes/research/2026-12-13_poisson1d_measurements.md`.
+
+## 1. The problem
+
+The equation is $u''(x) = f(x)$ on $x \in (0, 1)$ with $u(0) = u(1) = 0$ (Eq. 2.6 of the paper).
+A member of the family has the true solution
+
+$$
+u(x) = a_\text{slow} \sin(2\pi k_\text{slow} x) + a_\text{fast} \sin(2\pi k_\text{fast} x),
+\qquad 1 \le k_\text{slow} < k_\text{fast},
+$$ {#eq-solution}
+
+where the wave numbers $k$ are integers (so that the boundary values vanish) and the
+amplitudes $a$ are non-zero. The forcing $f = u''$ and the boundary values are computed from
+@eq-solution, so a score against the true solution is exact. The paper's case is
+$k = (1, 25)$ and $a = (1, 0.1)$. Frequencies and amplitudes are inputs, not constants.
+
+The network $u_\theta$ is trained by minimising the physics-informed loss of Eqs. (2.7)-(2.8)
+of the paper,
+
+$$
+L(\theta) = \frac{1}{N_b}\sum_{i=1}^{N_b} |u_\theta(x_b^i) - u(x_b^i)|^2
+          + \frac{1}{N_r}\sum_{i=1}^{N_r} |u_\theta''(x_r^i) - f(x_r^i)|^2,
+$$ {#eq-loss}
+
+where the $x_b$ are the two boundary points and the $N_r = 128$ residual points $x_r$ are drawn
+uniformly on $(0, 1)$ at every iteration. Training runs 40,000 Adam iterations
+(Sec. 4 and 4.1 of the paper). A plain fully connected network is the baseline. The known
+improvement is to pass $x$ through sines and cosines at several scales at once, "multi-scale
+Fourier features" [@wang2021eigenvector, Eqs. 3.24-3.27; @tancik2020fourier, Eq. 5 and Sec. 6].
+
+## 2. What is public and what is private
+
+Decision D-019 splits the problem. The reason is that agents of the test lab may read public
+material, and the test is only meaningful if they cannot read the answer key.
+
+| Where | What | Why |
+| --- | --- | --- |
+| `examples/poisson1d/` (public) | The problem family, the baseline network, the Hydra entry point `train.py`, and the working evaluation `score.py` on three visible problems | Agents need these to run trials; the working evaluation is public by design |
+| `private/test-lab/` (a local repository, never pushed) | The full evaluation over hidden cases, the hidden frequency and amplitude ranges, the known answer and the planted methods | Agents must not see what they are scored against or the planted checks |
+
+The entry point loads the model with `hydra.utils.instantiate(cfg.model)`, so any model plugs in
+through a `_target_` on `PYTHONPATH`; this is how the private Fourier-feature network is used.
+The entry point never computes a score against the true solution. The hidden ranges are not set
+yet: the stand-in professor sets them after the baseline is measured, and the private scorer
+reads them from a config file.
+
+## 3. How to run it
+
+Install the optional dependencies (`uv sync --extra examples`), then, from the repository root:
+
+```bash
+# train the baseline on the paper's case (outputs go to Hydra's run folder)
+PYTHONPATH=examples python -m poisson1d.train problem=paper seed=0 hydra.run.dir=<run folder>
+# the three visible problems and several seeds at once
+PYTHONPATH=examples python -m poisson1d.train -m problem=paper,visible_b,visible_c seed=0,1,2
+# score finished runs against the exact solution (the working evaluation)
+PYTHONPATH=examples python -m poisson1d.score <run folder> [<run folder> ...]
+```
+
+A run folder holds `prediction.npz` (the prediction on a fixed grid of 1001 points),
+`config.yaml`, `train_log.jsonl` (step, mean loss over each 100 iterations, learning rate),
+and `result.json` (device, steps, final training loss as the mean over the last
+100 iterations, training time, time per iteration and wall time). The tests
+(`tests/test_poisson1d.py`) run on CPU in seconds and skip when `torch` or `hydra` is not
+installed.
+
+## 4. Measured results
+
+All numbers are from `docs/notes/research/2026-12-13_poisson1d_measurements.md`, which has the
+commands and per-seed values. Errors are relative L2 errors on the paper's case.
+
+| Model | seeds | mean error | std | Paper (Sec. 4.1) |
+| --- | --- | --- | --- | --- |
+| plain network | 20 | 13.4 | 5.1 | "10% to above 100%" |
+| single-scale features, $\sigma = 1$ | 10 | 0.352 | 0.24 | same range |
+| single-scale features, $\sigma = 50$ | 10 | 0.994 | 0.0045 | same range |
+| multi-scale features, $\sigma = (1, 10)$ | 10 | 0.0131 | 0.0100 | 1.36e-3 (one run) |
+| multi-scale features, $\sigma = (1, 5)$ | 10 | 0.00854 | 0.00763 | not given |
+
+Our multi-scale error is about ten times the paper's single reported run; where they differ, ours
+define the test. Timing on one A100 (alone): 123 s of wall time for a plain baseline trial,
+2.98 ms per iteration; a Fourier-feature trial takes about 200 s. The baseline's spread over 20
+seeds, on the log scale used by the acceptance rule, has a standard deviation of 0.30
+(`paper`), 0.37 (`visible_b`) and 0.63 (`visible_c`).
+
+## 5. Where this page is unsure
+
+- The paper does not state the number of Fourier features, the form of its learning-rate decay,
+  or the bias initialisation; the choices (100 features, smooth decay, zero biases) are ours.
+- "2-layer" in the paper is read here as two hidden layers.
+- The feature scales were chosen by a small sweep (3 seeds, one number of features).

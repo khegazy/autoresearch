@@ -39,6 +39,7 @@ shared input run in parallel. Revised after the adversarial review
 | SP | uds, cli, fwd, gitfetch done (research notes, WP4, site tests) | PR #1 to #3 |
 | 2a | Interface specification, two adversarial reviews | PR #2 |
 | 4 | Pinned the_lab.api: 14 patches, install script, hardened bundle fetch, adapter tests; reviewed | PR #3 |
+| 6 | Test problem (public baseline, entry point, working evaluation; private Fourier features and full evaluation) and the plan's measurements; reviewed | PR #4 |
 | 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 

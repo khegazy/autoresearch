@@ -1,0 +1,5 @@
+# A visible problem (working evaluation): lower fast frequency, larger fast amplitude.
+k_slow: 1
+k_fast: 15
+a_slow: 1.0
+a_fast: 0.3
