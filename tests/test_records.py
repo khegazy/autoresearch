@@ -1136,3 +1136,78 @@ def test_a_float_in_a_free_form_author_field_is_refused_when_the_record_is_made(
         return
     with pytest.raises(ValidationError, match="floats"):
         make(kind, **{field: value})
+
+
+# --- package 14: finding records of any kind, the candidate record --------------------------
+
+
+def test_find_and_list_records_by_kind_and_a_glob_in_an_id_finds_nothing(tmp_path):
+    from autoresearch.records import (
+        Alert,
+        Approach,
+        find_record,
+        list_records,
+        recover_notebook,
+        write_record,
+    )
+
+    recover_notebook(tmp_path)
+    base = {"originator": "postdoc", "created_at": "2026-12-14T10:00:00Z"}
+    for n in (1, 2):
+        write_record(
+            tmp_path,
+            Alert(
+                id=f"AL-000{n}",
+                scope={"paths": ["a.py"]},
+                reason="r",
+                main_commit="a" * 40,
+                **base,
+            ),
+        )
+    found, _ = find_record(tmp_path, Alert, "AL-0002")
+    assert found.id == "AL-0002" and [a.id for a in list_records(tmp_path, Alert)] == [
+        "AL-0001",
+        "AL-0002",
+    ]
+    assert list_records(tmp_path, Approach) == []
+    for bad in (
+        "AL-000*",
+        "AL-00*",
+        "*",
+        "../x",
+        "AL-0001/../AL-0002",
+        "",
+        "AL-0003",
+        "A-0001",
+    ):
+        with pytest.raises(FileNotFoundError):
+            find_record(tmp_path, Alert, bad)
+
+
+def test_a_state_record_is_rewritten_only_when_asked(tmp_path):
+    from autoresearch.records import ApprovalRequest, Candidate, write_state_json
+
+    candidate = Candidate(
+        id="C-P-001-01", problem="P-001", number=1, nominated_at="2026-12-14T10:00:00Z", level=0.01, commit="a" * 40,
+        approach="A-001", trials=[], best_trials=[], review="placeholder", challenger_runs=["H-000001"], best_runs=[],
+    )  # fmt: skip
+    path = tmp_path / "C.json"
+    write_state_json(path, candidate)
+    with pytest.raises(FileExistsError):
+        write_state_json(path, candidate)
+    candidate.verdict = "not_judged"
+    write_state_json(path, candidate, overwrite=True)
+    assert Candidate.model_validate_json(path.read_bytes()).verdict == "not_judged"
+    assert ApprovalRequest  # the other write-once model keeps its behaviour
+
+
+@pytest.mark.parametrize("change", [{"id": "C-001"}, {"level": 1.5}, {"challenger_runs": ["T-000001"]}, {"verdict": "maybe"}, {"extra": 1}, {"commit": "xyz"}])  # fmt: skip
+def test_a_malformed_candidate_is_refused(change):
+    from autoresearch.records import Candidate
+
+    fields = dict(
+        id="C-P-001-01", problem="P-001", number=1, nominated_at="2026-12-14T10:00:00Z", level=0.01, commit="a" * 40,
+        approach="A-001", trials=[], best_trials=[], review="placeholder", challenger_runs=["H-000001"], best_runs=[],
+    )  # fmt: skip
+    with pytest.raises(ValueError):
+        Candidate(**{**fields, **change})

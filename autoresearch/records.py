@@ -772,11 +772,46 @@ def next_id(root: Path, cls: type[Record]) -> str:
     """
     if cls.ID_RE is not None:
         raise ValueError(f"{cls.KIND} ids are not counters")
-    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
-    pattern = pattern.replace("{id}", f"{cls.PREFIX}-*")
     return next_state_id(
-        cls.PREFIX, (path.relative_to(root).as_posix() for path in root.glob(pattern))
+        cls.PREFIX,
+        (path.relative_to(root).as_posix() for path in glob_records(root, cls)),
     )
+
+
+def glob_records(
+    root: Path, cls: type[Record], ident_: str | None = None
+) -> list[Path]:
+    """Return the files of a kind in the notebook (all of them, or the one whose id is ``ident_``), sorted.
+
+    The one place that turns a kind's ``PATH`` template into a glob, for :func:`next_id`,
+    :func:`find_record` and :func:`list_records`.
+    """
+    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
+    return sorted(root.glob(pattern.replace("{id}", ident_ or f"{cls.PREFIX}-*")))
+
+
+def find_record[R: Record](root: Path, cls: type[R], ident_: str) -> tuple[R, str]:
+    """Read the record of kind ``cls`` with this id from the notebook, as :func:`read_record` does.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is none. ``ident_`` is matched as a glob after a check that it is a plain id,
+        so ``*`` or ``/`` in an agent's argument finds nothing.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", ident_):
+        raise FileNotFoundError(ident_)
+    for path in glob_records(root, cls, ident_):
+        return read_record(root, path.relative_to(root).as_posix())  # type: ignore[return-value]
+    raise FileNotFoundError(f"no {cls.KIND} {ident_}")
+
+
+def list_records[R: Record](root: Path, cls: type[R]) -> list[R]:
+    """Read every record of a kind, in path order (a read of the whole notebook folder; the lab holds hundreds, not millions)."""
+    return [
+        read_record(root, p.relative_to(root).as_posix())[0]
+        for p in glob_records(root, cls)
+    ]  # type: ignore[misc]
 
 
 def next_state_id(prefix: str, names: Iterable[str]) -> str:
@@ -1201,6 +1236,43 @@ class RunResult(Strict):
     outputs: list[Output] = []
 
 
+class SeedRerun(Strict):
+    """A failed hidden seed and the run that repeats it (Sec. 4, "Failed seeds in a candidate")."""
+
+    failed: Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]
+    retry: Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]
+
+
+class Candidate(Strict):
+    """``state/candidates/<P>/C-<P>-<i>.json``: a nominated candidate (spec Sec. 3.4). Lab-only; agents see it through R-VIEW only.
+
+    ``challenger_runs`` and ``best_runs`` (the ``H-`` ids of the two arms) are this package's
+    addition: the specification lists ``seed_reruns`` but no field that names the runs. The
+    outcome fields stay ``None`` until the acceptance test has run.
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
+    problem: ident("P")
+    number: int = Field(ge=1)
+    nominated_at: Time
+    level: float = Field(gt=0, lt=1)
+    commit: Commit
+    approach: ident("A")
+    trials: list[ident("T")]
+    best_trials: list[ident("T")]
+    review: Literal["passed", "placeholder"]
+    challenger_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
+    best_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
+    seed_reruns: list[SeedRerun] = []
+    verdict: Literal["accepted", "rejected", "not_judged"] | None = None
+    not_judged_reason: str | None = None
+    statistic: float | None = None
+    bound: float | None = None
+    test: str | None = None
+    rule_commit: Commit | None = None
+    rounded_full_score: float | None = None
+
+
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of
 # target. A gate-9 batch is built by `batch_change`, the one place that sorts it.
 _TRIAL_KEYS = {
@@ -1317,15 +1389,15 @@ class ApprovalRequest(Strict):
         return self
 
 
-def write_state_json(path: Path, model: Strict) -> None:
-    """Write a JSON state record once, durably (spec Sec. 9, write rules).
+def write_state_json(path: Path, model: Strict, *, overwrite: bool = False) -> None:
+    """Write a JSON state record durably (spec Sec. 9, write rules): once, unless ``overwrite`` (a candidate record is rewritten as its runs end).
 
     Raises
     ------
     FileExistsError
-        If the file exists: these records are written once.
+        If the file exists and ``overwrite`` is false.
     """
-    if path.exists():
+    if path.exists() and not overwrite:
         raise FileExistsError(f"{path} is written once")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_durable(path, model.model_dump_json(indent=2) + "\n")

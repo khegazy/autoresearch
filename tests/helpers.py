@@ -331,6 +331,7 @@ SUBMISSION_LAB = {
         "project": {"test": 100}, "lab_checks": 2, "review": 2,
     },
     "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3},
+    "acceptance": {"primary_score": {"name": "rel_l2"}, "delta": 0.05, "alpha": 0.05, "seeds": 4},
     "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
@@ -429,12 +430,13 @@ def make_submission(
     site_changes=None,
     approach=None,
     pool=None,
+    problem=None,
     clients=None,
 ):
     """Build a ``Submission`` over an in-memory the_lab.api and a notebook with problem ``P-001`` and approach ``A-001`` (agreed, by ``student1-g1``).
 
     Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
-    ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``. ``student1-g1`` is allocated 5
+    ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``. ``problem`` adds fields to ``P-001``. ``student1-g1`` is allocated 5
     node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given. ``clients`` (``{visible, hidden}`` httpx clients) replace the fakes, for the real server.
     """
     from types import SimpleNamespace
@@ -464,7 +466,7 @@ def make_submission(
         folder.mkdir(parents=True, exist_ok=True)
     recover_notebook(notebook)
     base = {"originator": "professor", "created_at": utc_now()}
-    write_record(notebook, Problem(id="P-001", question="q", success_test="s", baseline="b", site="test", pool=pool, **base))  # fmt: skip
+    write_record(notebook, Problem(**{"id": "P-001", "question": "q", "success_test": "s", "baseline": "b", "site": "test", "pool": pool, **base, **(problem or {})}))  # fmt: skip
     write_record(notebook, Approach(**{
         "id": "A-001", "originator": "student1-g1", "created_at": utc_now(), "problem": "P-001", "claim": "c",
         "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
@@ -494,3 +496,67 @@ def make_submission(
             decisions=decisions, clients=sub.clients, agent_state=sub.agent_state, fetch=sub.fetch, provenance=PROVENANCE,
         ),
     )  # fmt: skip
+
+
+# --- the Phase 1 tools (package 14) ----------------------------------------------------------
+
+BIG_BUDGET = {
+    "approval": {"per_trial": 5, "per_batch": 50, "per_student": 80},
+    "problem": {"default": {"node_hours": 100, "trials": 2000, "days": 7}, "ceiling": {"node_hours": 200, "trials": 4000, "days": 14}, "full_evals": 10},
+    "project": {"test": 1000}, "lab_checks": 2, "review": 2,
+}  # fmt: skip
+PROXY_AGENTS = {
+    "student": make_agent("student1-g1"),
+    "postdoc": make_agent("postdoc", "postdoc"),
+    "skeptic": make_agent("skeptic-RP-001", "skeptic"),
+    "reviewer": make_agent("reviewer-RV-001", "reviewer"),
+    "investigator": make_agent("investigator-IV-001", "investigator"),
+}
+
+
+def make_phase1(tmp_path: Path, **kwargs):
+    """A ``make_submission`` lab with the trial tools behind the real handler.
+
+    Adds ``tools`` (:class:`autoresearch.trial_tools.TrialTools`), ``cases`` (the hidden case folder of
+    the case set, with one case), ``refusals`` (what the handler told ``on_refusal``), and
+    ``call(agent, tool, **arguments)`` / ``list(agent)``, which go through ``lab_tools.make_handler``
+    exactly as the proxy does, returning the JSON body. ``parse`` builds a tool's input model and
+    ``write_report`` writes a report record.
+    """
+    import asyncio
+
+    from autoresearch.lab_tools import make_handler
+    from autoresearch.records import Report, write_record
+    from autoresearch.trial_tools import TrialTools
+
+    lab = make_submission(tmp_path, **kwargs)
+    lab.cases = lab.private / "hidden" / "sel-v1"
+    (lab.cases / "case1").mkdir(parents=True)
+    (lab.cases / "case1" / "input.txt").write_text("x\n")
+    lab.tools, lab.refusals = TrialTools(lab.sub), []
+    tools = [*lab.sub.tools(), *lab.tools.tools()]
+    by_name = {t.name: t for t in tools}
+    handler = make_handler(
+        tools,
+        phase=lab.sub.lab.lab.phase,
+        lock=asyncio.Lock(),
+        on_refusal=lambda *r: lab.refusals.append(r),
+    )
+
+    def call(agent, tool, **arguments):
+        status, body = asyncio.run(
+            handler(agent, "POST", f"/lab/v1/tools/{tool}", arguments)
+        )
+        assert status == 200, body
+        return body
+
+    lab.call = call
+    lab.list = lambda agent: asyncio.run(handler(agent, "GET", "/lab/v1/tools", None))[
+        1
+    ]["tools"]
+    lab.parse = lambda tool, **arguments: by_name[tool].model.model_validate(arguments)
+    lab.write_report = lambda id, **fields: write_record(lab.notebook, Report(**{
+        "id": id, "originator": "student1-g1", "created_at": "2026-12-14T10:00:00Z", "problem": "P-001", "approach": "A-001",
+        "stage": "screen", "proposed_verdict": "good", "claim": "c", "summary": "s", **fields,
+    }))  # fmt: skip
+    return lab

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
+    RunResult,
     append_decision,
     read_decisions,
     read_state_json,
@@ -1691,3 +1692,93 @@ def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_res
     for t in ids[1:]:
         cancel(lab, t)
     assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 1)
+
+
+# --- package 14: pricing, the agent's view of the pool, filing a request ------------------------
+
+
+def test_quote_prices_a_call_the_way_submit_trial_reserves_it(tmp_path):
+    lab = make_submission(tmp_path)
+    from autoresearch.records import Approach
+
+    template, (approach, _) = (
+        lab.sub.lab.templates["poisson"],
+        lab.sub.find(Approach, "A-001"),
+    )
+    per_trial, total = lab.sub.quote(template, approach.trial_steps, 4)
+    assert list(per_trial) == [4] and total == 4 * per_trial[4]
+    got = lab.sub.submit_trial(
+        lab.agent, SubmitTrial(template="poisson", seeds=[0, 1, 2, 3], approach="A-001")
+    )  # fmt: skip
+    assert round(got["reserved_node_hours"] * 1000) == total
+
+
+def test_quote_of_more_seeds_than_a_node_holds_prices_each_batch_by_its_own_size(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    template = lab.sub.lab.templates["poisson"]
+    gpus = lab.sub.site.gpus_per_node
+    per_trial, total = lab.sub.quote(template, template.max_steps, gpus + 1)
+    assert (
+        set(per_trial) == {gpus, 1} and total == per_trial[gpus] * gpus + per_trial[1]
+    )
+
+
+def test_the_agents_view_of_a_pool_charges_a_hidden_run_at_its_reserved_size(tmp_path):
+    lab = make_submission(tmp_path)
+    [hidden] = lab.sub.add_batch(
+        "full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40,
+        branch="main", problem="P-001", src=lab.private,
+    )  # fmt: skip
+    lab.sub.results[hidden] = RunResult(
+        server="hidden", started_at="2026-12-14T10:00:00Z", charge_node_hours=0.001, charge_source="sacct"
+    )  # fmt: skip
+    reserved = round(lab.sub.runs[hidden].reserved_node_hours * 1000)
+    assert lab.sub.spent(kinds={"full_eval"}, problem="P-001") == (1, 1)
+    assert lab.sub.spent(kinds={"full_eval"}, problem="P-001", agent_view=True) == (
+        reserved,
+        1,
+    )
+
+
+def test_allocations_are_the_latest_per_student_on_the_asked_problem(tmp_path):
+    lab = make_submission(tmp_path)
+    for target, problem, amount in (("student1-g1", "P-001", 100), ("student1-g1", "P-001", 200), ("student2-g1", "P-001", 50), ("student1-g1", "P-002", 7)):  # fmt: skip
+        append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target=target, value={"problem": problem, "node_hours_milli": amount, "trials": 1})  # fmt: skip
+    got = lab.sub.allocations("P-001")
+    assert {s: v["node_hours_milli"] for s, v in got.items()} == {
+        "student1-g1": 200,
+        "student2-g1": 50,
+    }
+
+
+def test_filing_an_approval_writes_one_request_and_raises_one_event(tmp_path):
+    from autoresearch.records import (
+        ApprovalRequest,
+        Problem,
+        Subject,
+        find_record,
+        read_state_json,
+        record_sha256,
+    )
+
+    lab = make_submission(tmp_path)
+    base = record_sha256(*find_record(lab.notebook, Problem, "P-001"))
+    subject = Subject(type="beyond_ceiling", target="P-001", base=base, change={"node_hours_milli": 9000, "trials": 5, "days": 3})  # fmt: skip
+    number = lab.sub.file_approval("postdoc", subject, note="more please")
+    again = lab.sub.file_approval("postdoc", subject)
+    assert (number, again) == ("AR-0001", "AR-0002")
+    request = read_state_json(
+        lab.private / "state" / "approvals" / f"{number}.json", ApprovalRequest
+    )
+    assert (
+        request.requested_by == "postdoc"
+        and request.note == "more please"
+        and request.subject == subject
+    )
+    [event] = [e for e in events(lab, "approval.needed") if e["subject"] == number]
+    assert (
+        event["data"] == {"agent": "postdoc"}
+        and "beyond_ceiling request AR-0001 from postdoc" in event["summary"]
+    )

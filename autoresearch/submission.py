@@ -63,6 +63,7 @@ from autoresearch.records import (
     Approach,
     ApprovalRequest,
     Problem,
+    Record,
     RunRecord,
     RunResult,
     Strict,
@@ -70,10 +71,10 @@ from autoresearch.records import (
     append_decision,
     batch_change,
     canonical_sha256,
+    find_record,
     ident,
     next_state_id,
     read_decisions,
-    read_record,
     read_state_json,
     record_sha256,
     write_state_json,
@@ -164,6 +165,7 @@ class ProblemPools(Keys):
 
     default: PoolSize
     ceiling: PoolSize
+    full_evals: int = Field(10, ge=1)  # candidates a problem may nominate (Sec. 2.3)
 
 
 class Budgets(Keys):
@@ -202,17 +204,50 @@ class ProjectKeys(Keys):
 
 
 class Limits(Keys):
-    """``students.max_jobs``, ``jobs.total_max`` and ``communication.max_open_requests`` (Sec. 2.3)."""
+    """``students.max_jobs`` and ``jobs.total_max`` (Sec. 2.3)."""
 
     max_jobs: int = Field(2, ge=1)
     total_max: int | None = Field(
         4, ge=1
     )  # spec Sec. 2.3: 4 during the build; null lifts it only when written
+
+
+class Communication(Keys):
+    """``communication`` (Sec. 2.3): the limits on what agents say."""
+
     max_open_requests: int = Field(3, ge=1)
+    message_max_chars: int = Field(4000, ge=1)
+    objection_turns: int = Field(2, ge=1)
+
+
+class PrimaryScore(Keys):
+    """``acceptance.primary_score``: the score of Eq. (1), positive and lower is better (C-10)."""
+
+    name: str
+    lower_is_better: Literal[True] = True
+    positive: Literal[True] = True
+
+
+class Acceptance(Keys):
+    """``acceptance`` (Sec. 2.3). ``delta`` is null until the baseline's spread is measured; it is also the rounding step of the scores agents see."""
+
+    primary_score: PrimaryScore
+    delta: float | None = Field(None, gt=0)
+    alpha: float = Field(0.05, gt=0, lt=1)
+    seeds: int = Field(10, ge=2)
+
+
+class Ranking(Keys):
+    """``ranking.keys`` (Sec. 2.3): candidates are ordered by these in turn. Never shown to agents."""
+
+    keys: list[Literal["full_rounded", "working_mean", "nominated_at"]] = [
+        "full_rounded",
+        "working_mean",
+    ]
 
 
 class Settings(Keys):
-    """The keys of ``lab.yaml`` that submission reads (Sec. 2.3); node-hours become integer milli-node-hours."""
+    """The keys of ``lab.yaml`` that submission and the lab tools read (Sec. 2.3); node-hours become integer milli-node-hours."""
 
     lab: LabIds
     templates: dict[str, Template]
@@ -220,7 +255,9 @@ class Settings(Keys):
     students: Limits = Limits()
     jobs: Limits = Limits()
     project: ProjectKeys
-    communication: Limits = Limits()
+    communication: Communication = Communication()
+    acceptance: Acceptance
+    ranking: Ranking = Ranking()
 
 
 class ShortQos(Keys):
@@ -534,7 +571,12 @@ class Submission:
         return cost | {t: -(-job // len(waiting)) for t in waiting}
 
     def spent(
-        self, *, kinds: set[str] | None = None, student: str | None = None, **where: str
+        self,
+        *,
+        kinds: set[str] | None = None,
+        student: str | None = None,
+        agent_view: bool = False,
+        **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
 
@@ -544,6 +586,10 @@ class Submission:
             Run kinds to count (default: every kind).
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
+        agent_view : bool
+            Charge each started hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved
+            size, not its measured one, so no number an agent sees depends on how long a hidden run took
+            (spec Sec. 3.4, R-VIEW). The pool of a problem is counted this way.
         **where
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
@@ -560,6 +606,8 @@ class Submission:
                     or self.last[trial].get("failure") in LAB_FAULTS
                 ):
                     continue
+                if agent_view and run.kind in RUN_PREFIX and milli_hours > 0:
+                    milli_hours = round(run.reserved_node_hours * 1000)
                 total, count = total + milli_hours, count + (milli_hours > 0)
         return total, count
 
@@ -575,6 +623,14 @@ class Submission:
         if problem.pool is not None:
             return PoolSize.model_construct(node_hours=problem.pool.node_hours_milli, trials=problem.pool.trials, days=problem.pool.days)  # fmt: skip
         return self.lab.budget.problem.default
+
+    def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
+        """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""
+        return {
+            d.target: d.value
+            for d in read_decisions(self.decisions.path)
+            if d.kind == "budget_allocation" and d.value["problem"] == problem
+        }
 
     def check_budgets(
         self,
@@ -596,7 +652,7 @@ class Submission:
         """
         pool = self.pool(problem)
         if kind in POOLED:
-            used, count = self.spent(kinds=POOLED, problem=problem.id)
+            used, count = self.spent(kinds=POOLED, problem=problem.id, agent_view=True)
             if (
                 used + need_milli > pool.node_hours
                 or count + need_trials > pool.trials
@@ -605,9 +661,8 @@ class Submission:
             ):
                 raise Refusal("budget_problem", f"the pool of {problem.id} has {max(pool.node_hours - used, 0) / 1000:g} node-hours and {max(pool.trials - count, 0)} trials left, and is open for {pool.days} days; this call needs {need_milli / 1000:g} node-hours and {need_trials} trials")  # fmt: skip
         if student is not None:
-            allowance = [d.value for d in read_decisions(self.decisions.path) if d.kind == "budget_allocation" and d.target == student and d.value["problem"] == problem.id]  # fmt: skip
             used, count = self.spent(student=student, problem=problem.id)
-            share = allowance[-1] if allowance else {"node_hours_milli": 0, "trials": 0}
+            share = self.allocations(problem.id).get(student, {"node_hours_milli": 0, "trials": 0})  # fmt: skip
             if (
                 used + need_milli > share["node_hours_milli"]
                 or count + need_trials > share["trials"]
@@ -630,20 +685,12 @@ class Submission:
             Tool("cancel_trial", students, 1, CancelTrial, self.cancel_trial),
         ]  # fmt: skip
 
-    def find(
-        self, kind: type[Approach] | type[Problem], ident_: str
-    ) -> tuple[Any, str]:
-        """Read an approach or a problem record from the notebook by id; raises ``Refusal`` ``not_found`` if absent."""
-        pattern = (
-            "problems/*/approaches/{}.md"
-            if kind is Approach
-            else "problems/{}/problem.md"
-        )
-        for path in self.notebook.glob(pattern.format(ident_)):
-            return read_record(
-                self.notebook, path.relative_to(self.notebook).as_posix()
-            )
-        raise Refusal("not_found", f"no {kind.KIND} {ident_}")
+    def find[R: Record](self, kind: type[R], ident_: str) -> tuple[R, str]:
+        """Read a record of any kind from the notebook by id; ``Refusal`` ``not_found`` if there is none (one text for a missing and a malformed id)."""
+        try:
+            return find_record(self.notebook, kind, ident_)
+        except FileNotFoundError:
+            raise Refusal("not_found", f"no {kind.KIND} {ident_}") from None
 
     def submit_trial(self, agent: Agent, arguments: SubmitTrial) -> dict[str, Any]:
         """Submit one trial per seed of an approach, after the ten gates of spec Section 5.3, in order.
@@ -718,12 +765,7 @@ class Submission:
         # Gates 5 and 6 (key-finding, summary, checkpoint) and gate 8 (unseen refinements): EXTENSION, phases 2 and 3.
         # Gate 7: budgets.
         problem, _ = self.find(Problem, approach.problem)
-        seconds = walltime_s(template, approach.trial_steps)
-        per_trial = {
-            len(chunk): reserved_milli(seconds, len(chunk))
-            for chunk in self.chunks(seeds)
-        }
-        total = sum(per_trial[len(chunk)] * len(chunk) for chunk in self.chunks(seeds))
+        per_trial, total = self.quote(template, approach.trial_steps, len(seeds))
         self.check_budgets("agent", problem, agent.lab_id, total, len(seeds))
         # Gate 9: large compute. Above per_trial for a trial, per_batch for the call: a request, the trials wait.
         limits = self.lab.budget.approval
@@ -742,6 +784,18 @@ class Submission:
             "trials": [{"id": t, "state": self.state(t), "waiting_for": self.last[t]["waiting_for"]} for t in trials],
             "reserved_node_hours": total / 1000,
         }  # fmt: skip
+
+    def quote(
+        self, template: Template, steps: int, n_seeds: int
+    ) -> tuple[dict[int, int], int]:
+        """Return the reserved sizes of a call of ``n_seeds`` seeds: ``({trials in a batch: one trial's size}, total)``, in milli-node-hours.
+
+        The same arithmetic prices a student's ``submit_trial`` and a candidate's hidden runs.
+        """
+        seconds = walltime_s(template, steps)
+        sizes = [len(c) for c in self.chunks(list(range(n_seeds)))]
+        per_trial = {n: reserved_milli(seconds, n) for n in sizes}
+        return per_trial, sum(per_trial[n] * n for n in sizes)
 
     def chunks(self, seeds: list[int]) -> list[list[int]]:
         """Split seeds into batches of at most ``gpus_per_node``: one batch is one job on one node (Sec. 4.1)."""
@@ -860,22 +914,26 @@ class Submission:
         if opened >= self.lab.communication.max_open_requests:
             self.move(trials, "pending", waiting_for=["approval_cap"])
             return
+        number = self.file_approval(student, self.subject(approach_id, trials))
+        self.move(trials, "pending", waiting_for=["approval"], approval=number)
+
+    def file_approval(self, requested_by: str, subject: Subject, note: str = "") -> str:
+        """Write an approval request for a subject and raise ``approval.needed``; return its ``AR`` id (the one writer of ``state/approvals/``)."""
         number = next_state_id(
             "AR", (p.name for p in (self.state_dir / "approvals").glob("AR-*.json"))
         )
         request = ApprovalRequest.issue(
-            id=number, requested_by=student, created_at=utc_now(), note="",
-            subject=self.subject(approach_id, trials),
+            id=number, requested_by=requested_by, created_at=utc_now(), note=note, subject=subject
         )  # fmt: skip
         write_state_json(self.state_dir / "approvals" / f"{number}.json", request)
         emit(
             self.events,
             "approval.needed",
             number,
-            f"large_compute request {number} from {student}",
-            data={"agent": student},
+            f"{subject.type} request {number} from {requested_by}",
+            data={"agent": requested_by},
         )
-        self.move(trials, "pending", waiting_for=["approval"], approval=number)
+        return number
 
     def apply_approvals(self) -> None:
         """Act on the professor's decisions (Sec. 7), each at most once, and file requests the cap deferred.

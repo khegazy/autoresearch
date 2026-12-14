@@ -36,6 +36,7 @@ import re
 import secrets
 import socket
 import stat
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -528,6 +529,7 @@ class Proxy:
         self._lab_threads, self._lab_tools = lab_threads, lab_tools
         self._on_refusal = on_refusal
         self._counters = {lab_id: _Counters() for lab_id in self.agents}
+        self._write_lock = threading.Lock()
         self._openapi: dict[str, tuple[bytes, str]] = {}
 
     def __repr__(self) -> str:
@@ -555,6 +557,30 @@ class Proxy:
         response.raise_for_status()
         spec = response.json()
         self._openapi = {role: _filtered_openapi(spec, role) for role in ROLE_ROUTES}
+
+    def charge_write(self, agent: Agent) -> None:
+        """Count one the_lab.api message write of ``agent`` against its limit of :data:`MESSAGE_WRITES_PER_HOUR` an hour.
+
+        The one counter of spec Sec. 6 ("Rate and size"): the proxy calls it for a message the
+        agent sends, and ``serve`` lends it to the lab tools, which call it for a message they
+        post for the agent (``request_postdoc`` and so on). Thread-safe, because the lab tools
+        run in worker threads.
+
+        Raises
+        ------
+        Refusal
+            ``rate_limit``, if the agent has made that many writes in the last hour (nothing counted).
+        """
+        with self._write_lock:
+            window, now = self._counters[agent.lab_id].writes, time.monotonic()
+            while window and now - window[0] > 3600:
+                window.popleft()
+            if len(window) >= MESSAGE_WRITES_PER_HOUR:
+                raise Refusal(
+                    "rate_limit",
+                    f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
+                )
+            window.append(now)
 
     async def close(self) -> None:
         """Close the upstream client and the log."""
@@ -831,15 +857,7 @@ class Proxy:
             and line not in INBOX_ACKS
         ):
             await self._message_rules(agent, line, match, body or {})
-            window, now = self._counters[agent.lab_id].writes, time.monotonic()
-            while window and now - window[0] > 3600:
-                window.popleft()
-            if len(window) >= MESSAGE_WRITES_PER_HOUR:
-                raise Refusal(
-                    "rate_limit",
-                    f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
-                )
-            window.append(now)
+            self.charge_write(agent)
         # The path is rebuilt from what was checked: the caller's own record by its the_lab.api
         # id, a message reference in its canonical form (5 or msg/3/5).
         path, groups = request.scope["raw_path"].decode("ascii"), match.groupdict()
