@@ -14,9 +14,17 @@ updated 2026-12-13.
 ## Pull requests
 
 Pull requests are stacked: each branch starts from the previous one, so merge them in the
-order listed. Use **"Create a merge commit"** or **"Rebase and merge"**, not "Squash and
-merge". Squashing gives the commits new ids, and the next pull request in the stack would
-then show the already-merged commits again and may conflict.
+order listed. Every branch contains the whole branch before it, so no merge conflicts.
+
+1. **Check that the pull request merges into `main`.** Only #1 does at first; each later one
+   points at the branch before it, and merged as it is it would land in that branch, not in
+   `main`. After you merge one, click **"Delete branch"**: GitHub then retargets the next
+   pull request to `main`. If it does not, click "Edit" next to the next one's title and set
+   its base to `main`. Each should say "wants to merge ... into `main`" before you merge it.
+2. **Use "Create a merge commit".** "Rebase and merge" and "Squash and merge" give the commits
+   new ids, so the next pull request would show the merged commits again (no conflict, but a
+   confusing review).
+3. **Merging #2, #7 and #12 is your approval of the interface specification** (Q-SPEC-1).
 
 | PR | Branch | What it holds | Ready to merge? |
 | --- | --- | --- | --- |
@@ -34,7 +42,7 @@ then show the already-merged commits again and may conflict.
 | [#12](https://github.com/khegazy/autoresearch/pull/12) | `build/02c-spec-rev5` | Interface specification revision 5: the spec brought in line with what packages 3b-1, 5, 8, 9a and 10 built and the lead agent's rulings; its adversarial review; D-031; Q-PING-1; build-effort record | **After #11, and after you review it.** All checks pass. Read "Decisions to review first", items 27 to 34. Q-SESS-1 and Q-PING-1 do not block it. |
 | [#13](https://github.com/khegazy/autoresearch/pull/13) | `build/12-backup` | Nightly backup written by `serve`, `autoresearch restore` (whole or one file) and `autoresearch self-check`; Perlmutter file-system notes; its adversarial review; D-032 | **After #12.** All checks pass. Q-BACKUP-1 and Q-ENV-7 do not block it. |
 | [#14](https://github.com/khegazy/autoresearch/pull/14) | `build/09b-submission` | Lab tools behind the proxy; `submit_trial` with every Phase 1 gate, budgets, job caps and hash-bound approvals; `cancel_trial`; following and charging jobs; the gate-3 fetch container; its adversarial review; D-033 | **After #13.** All checks pass. Q-BUDGET-1 does not block it. |
-| [#15](https://github.com/khegazy/autoresearch/pull/15) | `build/09c-control` | Owner commands (`pause`, `stop`, `resume`, `replace`, `reload`, `status`), the usage pause, the watchdog, `<lab>--<suffix>` names, cgroup-aware free memory, the queue hold in submission; its adversarial review; D-034 | **After #14**, once its checks pass. Q-CTRL-1 to Q-CTRL-5 do not block it. |
+| [#15](https://github.com/khegazy/autoresearch/pull/15) | `build/09c-control` | Owner commands (`pause`, `stop`, `resume`, `replace`, `reload`, `status`), the usage pause, the watchdog, `<lab>--<suffix>` names, cgroup-aware free memory, the queue hold in submission; its adversarial review; D-034 | **After #14, once its checks pass.** Its first CI run failed: a parallel `stop` made two threads write the same file through one temporary name; fixed, and CI runs again. Q-CTRL-1 to Q-CTRL-5 do not block it. |
 
 ## Repository settings
 

@@ -48,8 +48,8 @@ MANIFEST = "MANIFEST.json"
 # (`runner.py:204`, regenerable from git and large).
 _EXCLUDED_TOP = {"serve.lock", "serve.lock.claim", "worktrees"}
 _TEMPORARY = re.compile(
-    r"\.tmp(\.\d+)?$"
-)  # `<name>.tmp.<pid>` (write_durable), `.<name>.<random>.tmp` (jsonio)
+    r"\.tmp(\.\d+)*$"
+)  # `<name>.tmp.<pid>.<thread id>` (write_durable), `.<name>.<random>.tmp` (jsonio)
 _TAIL_BYTES = 64 * 1024  # as in autoresearch.durable
 RETRY_S = 3600  # after a failed backup
 POLL_S = 3600  # the loop looks at the clock at least this often (clock changes, daylight saving)

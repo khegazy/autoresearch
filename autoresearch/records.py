@@ -933,7 +933,7 @@ def recover_notebook(root: Path) -> list[str]:
 
     1. Make the repository if there is none.
     2. Remove a ``.git/index.lock`` if no ``git`` process runs in the notebook.
-    3. Remove temporary files a crash left (``<name>.tmp.<pid>``).
+    3. Remove temporary files a crash left (``<name>.tmp.<pid>.<thread id>``).
     4. Cut a torn last line off ``decisions.jsonl`` (opening it does that).
     5. Commit every record written but not committed, as "cold-start recovery". This departs
        from Plan L800 ("a half-made commit is discarded"): a record on disk may already have

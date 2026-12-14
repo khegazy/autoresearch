@@ -54,7 +54,7 @@ Left out, each for a reason:
 
 - **`serve.lock` and `serve.lock.claim`.** A restored lock record would name a process that is
   gone and would confuse the next `start`.
-- **Temporary files** (`<name>.tmp.<pid>` from the lab's durable write, `.<name>.<random>.tmp`
+- **Temporary files** (`<name>.tmp.<pid>.<thread id>` from the lab's durable write, `.<name>.<random>.tmp`
   from the_lab.api's atomic write). They are the middle of a write that has not finished.
 - **`.the_lab/worktrees/`.** The_lab.api's per-experiment git checkouts (`runner.py:204` of the
   pinned source); regenerable from git, and the largest thing in the folder.
