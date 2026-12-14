@@ -507,9 +507,9 @@ async def serve(
         events = JsonlLog(state / "events.jsonl")
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
-        raw = yaml.safe_load((private / "lab.yaml").read_text())
+        raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip
         settings = Settings.model_validate(raw) if "templates" in raw else None
-        site_settings = SiteSettings.model_validate(yaml.safe_load(lab.paths.site_file.read_text())) if settings else None  # fmt: skip
+        site_settings = SiteSettings.model_validate(site_raw) if settings else None
         if settings and site_settings:
             write_lab_files(root, settings.lab.instance, site_settings.job_preamble)
         # HOOK (WP9b, remaining): the lifecycle lock folder
@@ -534,7 +534,7 @@ async def serve(
                     lab_repo=root / "project", mirror=root / "mirror.git", hidden=root / "project-hidden",
                     fetch_root=root / "fetch", clone=root / "agents" / agent.lab_id / "clone", agent_id=agent.lab_id,
                     branch=approach.branch, protected=settings.project.protected_files, main_branch=settings.project.main_branch,
-                    podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch), image=lab.agents.image,
+                    podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch), image=sessions.agents.image,
                     flags=site.containers.scorer_flags, container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=lab_name(private.name, f"fetch-{agent.lab_id}"),
                 )  # fmt: skip
 
@@ -590,7 +590,6 @@ async def serve(
                     proxy_task.result()  # raises the proxy's error
                 await asyncio.sleep(0.1)
         # HOOK (WP10): step 11 also starts the console.
-        loop = asyncio.get_running_loop()
 
         def add_agent(agent: Agent) -> None:  # called from a command's thread
             if proxy is None:
@@ -598,11 +597,10 @@ async def serve(
             asyncio.run_coroutine_threadsafe(proxy.add_agent(agent), loop).result(60)
 
         control = Control(
-            sessions, events, lab.usage, add_agent, lambda: reload_config(private, lab, site, sessions, control),
+            sessions, events, lab.usage, add_agent, lambda: reload_config(private, raw, site_raw, sessions, control),
             partial(progress_times, lab.paths.notebook, state), sockets,
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
-        control_loop = asyncio.create_task(control.run(stop))
         while not (sockets / "control.sock").is_socket():
             if control_socket.done():
                 control_socket.result()  # raises its error
@@ -616,6 +614,9 @@ async def serve(
         after_step(12)
         # HOOK (WP10): step 13, emit lab_manager.restarted.
         after_step(13)
+        # The usage rule and the watchdog start only now: during step 12 the watchdog would take
+        # an agent that resume_all is about to start for a dead one and start it twice.
+        control_loop = asyncio.create_task(control.run(stop))
         backups = asyncio.create_task(
             run_backups(
                 backup_roots(private, root), private / "backups", lab.backup, stop
@@ -636,14 +637,16 @@ async def serve(
             if task is not None:
                 task.cancel()
         for task in (control_socket, control_loop, submission_task):
-            if task is not None:
-                with contextlib.suppress(asyncio.CancelledError):
+            if (
+                task is not None
+            ):  # an error of the task was raised above; the clean-up goes on
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         if backups is not None:
             await backups
         if proxy_task is not None:
             proxy_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await proxy_task
         if proxy is not None:
             await proxy.close()
@@ -661,26 +664,32 @@ async def serve(
 
 
 def reload_config(
-    private: Path, lab: LabYaml, site: SiteYaml, sessions: Sessions, control: Control
+    private: Path,
+    raw: dict[str, Any],
+    site_raw: dict[str, Any],
+    sessions: Sessions,
+    control: Control,
 ) -> str:
     """Re-read ``lab.yaml`` for the ``reload`` command and apply the keys that may change while the lab runs.
 
     Only ``agents`` (image, profiles, overrides, supported models), ``lab_manager`` and ``usage``
     can change; running agents keep their model until they are restarted. A change of any other
     key, or of the site file, is refused (a restart picks it up), as is an ``agents`` section
-    that leaves an existing agent without a model.
+    that leaves an existing agent without a model. The files are compared as ``serve`` read
+    them at start (``raw``, ``site_raw``), not through :class:`LabYaml`, which ignores the keys
+    other parts of ``serve`` read (``budget``, ``templates``, the site's ``account``, ...).
 
     Raises
     ------
     ValueError
         If the file is invalid, or another key changed, or an agent would have no valid model.
     """
-    new, new_site = load_config(private)
+    new, _ = load_config(private)
     reloadable = {"agents", "lab_manager", "usage"}
-    if (
-        new.model_dump(exclude=reloadable) != lab.model_dump(exclude=reloadable)
-        or new_site != site
-    ):
+    new_raw = yaml.safe_load((private / "lab.yaml").read_text())
+    if {k: v for k, v in new_raw.items() if k not in reloadable} != {
+        k: v for k, v in raw.items() if k not in reloadable
+    } or yaml.safe_load(new.paths.site_file.read_text()) != site_raw:
         raise ValueError("only agents, lab_manager and usage can change while the lab runs; stop and start the lab for other changes")  # fmt: skip
     for agent_id in sessions.load()[0]:
         new.agents.model_for(

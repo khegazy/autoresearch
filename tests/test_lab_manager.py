@@ -27,6 +27,7 @@ import pytest
 import yaml
 from autoresearch.agent import lab_name
 from autoresearch.backup import BackupError, interrupted_restore
+from autoresearch.control import Control
 from autoresearch.lab_manager import (
     LockHeld,
     choose_sockets,
@@ -38,7 +39,7 @@ from autoresearch.lab_manager import (
     start,
     start_server,
 )
-from autoresearch.sessions import ResumeRecord
+from autoresearch.sessions import ResumeRecord, Sessions
 
 from helpers import (
     ADMIN,
@@ -1057,13 +1058,14 @@ def test_the_command_line_start_prints_the_refusal_and_exits_nonzero(lab):
 def reloading(lab):
     """A ``Sessions`` and a ``Control`` for ``reload_config``, built from the lab's own configuration."""
     lab.write_config()
-    config, site = load_config(lab.private)
+    config, _ = load_config(lab.private)
+    before = tuple(yaml.safe_load(f.read_text()) for f in (lab.private / "lab.yaml", config.paths.site_file))  # fmt: skip
     rig = make_control(lab, "postdoc", "student1-g1", start=False)
-    return config, site, rig
+    return config, before, rig
 
 
 def test_reload_applies_agents_lab_manager_and_usage(lab, reloading):
-    config, site, rig = reloading
+    _, before, rig = reloading
     _edit(
         lab,
         lambda d: (
@@ -1071,9 +1073,7 @@ def test_reload_applies_agents_lab_manager_and_usage(lab, reloading):
             d.setdefault("usage", {}).update(pause_at=90),
         ),
     )
-    reply = lab_manager.reload_config(
-        lab.private, config, site, rig.sessions, rig.control
-    )
+    reply = lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert "reloaded" in reply
     assert (
         rig.sessions.config.watchdog_minutes == 7 and rig.control.usage.pause_at == 90
@@ -1091,34 +1091,34 @@ def test_reload_applies_agents_lab_manager_and_usage(lab, reloading):
 def test_reload_refuses_a_change_of_anything_else_and_keeps_the_old_settings(
     lab, reloading, change
 ):
-    config, site, rig = reloading
-    before = (rig.sessions.config, rig.control.usage)
+    _, before, rig = reloading
+    settings = (rig.sessions.config, rig.control.usage)
     _edit(lab, lambda d: (change(d), d["lab_manager"].update(watchdog_minutes=7)))
     with pytest.raises(ValueError):
-        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+        lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert (
         rig.sessions.config,
         rig.control.usage,
-    ) == before  # nothing was half-applied
+    ) == settings  # nothing was half-applied
 
 
 def test_reload_refuses_an_invalid_file(lab, reloading):
-    config, site, rig = reloading
+    config, before, rig = reloading
     (lab.private / "lab.yaml").write_text("lab: [unclosed")
     with pytest.raises(Exception):  # noqa: B017  (yaml's own error type; the point is that nothing is applied)
-        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+        lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert rig.sessions.config.watchdog_minutes == config.lab_manager.watchdog_minutes
 
 
 def test_reload_refuses_an_agents_section_that_leaves_a_running_agent_without_a_model(
     lab, reloading
 ):
-    config, site, rig = reloading
+    config, before, rig = reloading
     _edit(
         lab, lambda d: d["agents"].update(supported_models=["claude-opus-5-5"])
     )  # the configured haiku is no longer supported
     with pytest.raises((ValueError, KeyError)):
-        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+        lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert rig.sessions.agents == config.agents
 
 
@@ -1204,3 +1204,63 @@ def test_a_stop_ends_every_agent_and_start_does_not_bring_back_a_stopped_one(lab
     ]
     running_ok(lab, "postdoc", "student1-g1")
     stop_serve(lab)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d, s: d.update(budget={"approval": {"per_trial": 0.5}}),
+        lambda d, s: d.update(templates={"train": {"command": "x"}}),
+        lambda d, s: s.update(account="other"),
+    ],
+    ids=["budget", "templates", "site-account"],
+)
+def test_reload_refuses_a_change_of_a_key_the_lab_manager_model_does_not_name(
+    lab, reloading, change
+):
+    """``LabYaml`` and ``SiteYaml`` ignore keys they do not name (budget, templates, account...), which other parts of ``serve`` read at start."""
+    _, before, rig = reloading
+    site_file = lab.root / "pa" / "private" / "sites" / "test.yaml"
+    site = yaml.safe_load(site_file.read_text())
+    _edit(lab, lambda d: change(d, site))
+    site_file.write_text(yaml.safe_dump(site))
+    with pytest.raises(ValueError, match="only agents, lab_manager and usage"):
+        lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
+
+
+def test_a_control_socket_that_cannot_be_served_still_releases_the_lock(lab):
+    """A task that failed is raised once; the clean-up after it must still run to the end."""
+    make_lab(lab, "postdoc")
+    (lab.sockets / "control.sock").mkdir()  # bind fails: the name is taken
+    first = run_serve(lab)
+    assert first.wait(60) == 1, (lab.root / "driver.err").read_text()
+    assert "Address already in use" in (lab.root / "driver.err").read_text()
+    assert not (lab.state / "serve.lock").exists()
+
+
+def test_the_watchdog_and_the_usage_rule_start_only_after_the_agents_are_resumed(
+    lab, monkeypatch
+):
+    """Step 12 starts the agents whose record says running; a watchdog running meanwhile would take them for dead and start them twice."""
+    make_lab(lab)
+    order = []
+
+    def resume_all(self, records):
+        deadline = time.monotonic() + 3
+        while "cycle" not in order and time.monotonic() < deadline:
+            time.sleep(
+                0.05
+            )  # gives a control loop that started too early the time to show itself
+        order.append("resume_all")
+        return {}
+
+    def after_step(step):
+        if step == 12:
+            raise RuntimeError("stopped after step 12")
+
+    monkeypatch.setattr(Sessions, "resume_all", resume_all)
+    monkeypatch.setattr(Control, "cycle", lambda self: order.append("cycle"))
+    with pytest.raises(RuntimeError, match="after step 12"):
+        asyncio.run(lab_manager.serve(lab.private, lab.sockets, after_step=after_step))
+    assert order == ["resume_all"]
+    assert not (lab.state / "serve.lock").exists()
