@@ -19,10 +19,14 @@ Plan L1265, and it settles the "known open details" of Plan L1361 as proposals.
 **Scope (D-018).** The specification is split as the build order splits it
 (`docs/notes/plans/build_order.md`, rows 2a and 2b). Each section's heading says which part
 it belongs to. **WP2a** sections are complete and are what WP4 to WP9 build on now. **WP2b**
-sections (notebook records, digest, meetings, approval marks, console login, originator
-values, events and pings, what `/lab` loads, the known open details, and the build-effort
-estimate) are drafts with their open points listed in Section 12; they are finished before
-WP10.
+sections (notebook records, digest, meetings, approval marks, alerts, the console and its
+rendering rule, originator values, events and pings, what `lab_state` and the hooks return,
+the known open details, and the build-effort method) are complete for review after
+revision 3; what stays open is listed in Section 12. They must fit the built proxy
+(`docs/design/proxy.qmd`, D-025): lab-managed threads are read-only to agents, the lab's
+tools and hooks are reached at `/lab/v1/*`, refusals reach `serve` through the proxy's
+`on_refusal` callback, lab ids are rewritten to the_lab.api ids, and the_lab.api's
+leaderboard is denied, so the lab's own `leaderboard` tool must exist before agents run.
 
 **Revision 1** answers the adversarial review
 (`docs/notes/research/2026-12-13_review_interface_spec.md`, findings F1 to F19) under the
@@ -30,8 +34,13 @@ lead's rulings. The changelog at the end maps each finding to the section that c
 lists what was not adopted. **Revision 2** answers the second review
 (`docs/notes/research/2026-12-13_review_interface_spec_rev1.md`, findings H1 to H4, M1 to M7
 and L1 to L3) under the lead's second set of rulings; its changelog follows the first.
+**Revision 3** answers the review of the WP2b sections
+(`docs/notes/research/2026-12-13_review_interface_spec_wp2b.md`, findings W1 to W34) under
+the lead's third set of rulings. **Revision 4** answers the second-pass review of revision 3
+(`docs/notes/research/2026-12-13_review_interface_spec_rev3.md`, findings R3-1 to R3-28)
+under the lead's fourth set of rulings. Their changelogs are last.
 
-Decisions D-001 to D-021 (`docs/notes/decisions/log.md`) bind this document. Where an open
+Decisions D-001 to D-026 (`docs/notes/decisions/log.md`) bind this document. Where an open
 question in `docs/notes/questions/open.md` decides a rule, the question's recommendation is
 followed and the rule is marked **provisional (Q-id)**. Where a consistency-pass item
 (`docs/notes/research/2026-12-13_plan_consistency_pass.md`, "C-nn") touches a rule, it is
@@ -42,7 +51,7 @@ job state comes from the aggregate scheduler query and per-trial state from file
 script writes (D-021); and the test problem is split into public code in
 `examples/poisson1d/` and private material in `private/test-lab/` (D-019).
 
-Seven choices shape everything else and are listed first for review at the end
+Eight choices shape everything else and are listed first for review at the end
 ("Decisions to review first"):
 
 1. One lab-side process is the single writer of lab files, guarded by a lock record on home.
@@ -58,7 +67,12 @@ Seven choices shape everything else and are listed first for review at the end
 6. Every number that leaves lab state toward an agent passes one filter, **R-VIEW**
    (Section 3.4): hidden runs show only a verdict and a rounded overall score, released
    at fixed times, and hidden-run ids are never shown.
-7. Approvals are decision-log entries bound to the hash of the request they approve.
+7. Approvals are decision-log entries bound to the hash of the action they unlock, which
+   `serve` recomputes before it acts; a professor's mark is bound the same way to the
+   version of the record it judges.
+8. Agent-written text reaches a human only through one rendering rule, **R-SHOW**
+   (Section 7): escaped, no raw HTML, no scripts, links as text, no remote images, and no
+   control characters in terminals, Slack or email.
 
 **Labels.** **Proposed** marks a rule invented here. **Provisional (Q-id)** marks a rule
 that follows an open question's recommendation. Plan text is cited as `Plan L<line>`
@@ -84,13 +98,13 @@ that follows an open question's recommendation. Plan text is cited as `Plan L<li
 
 | Process | Runs as | Listens on | Notes |
 | --- | --- | --- | --- |
-| `autoresearch serve` (lab manager, proxy, lab tools, console, pinger, digest builder) | The owner, outside every container, in the lab's tmux session, launched by `autoresearch start` (Section 7) | One Unix socket per agent, the console socket | **Proposed:** one asyncio process, so it is the only writer of every lab file and needs no lock on lab files. The Slurm rate limiter's file lock belongs to the two servers (Section 4.2). A lock record on home stops a second copy on any node (Section 9). No language model inside it (Plan L1356) |
+| `autoresearch serve` (lab manager, proxy, lab tools, console, pinger, digest builder) | The owner, outside every container, in the lab's tmux session, launched by `autoresearch start` (Section 7) | One Unix socket per agent, the console socket, the control socket; in test labs also the stand-in's console and relay sockets (Section 7) | **Proposed:** one asyncio process, so it is the only writer of every lab file and needs no lock on lab files. The Slurm rate limiter's file lock belongs to the two servers (Section 4.2). A lock record on home stops a second copy on any node (Section 9). No language model inside it (Plan L1356) |
 | the_lab.api server, "visible" | Owner, outside containers | `<sockets>/thelab.sock` via `uvicorn the_lab.app:app --uds` (audit §3; SP-uds confirms) | Holds agents' trials, ideas, threads. Reached by agents only through the proxy |
 | the_lab.api server, "hidden" | Owner, outside containers | `<sockets>/thelab-hidden.sock` | **Proposed.** Holds every lab-launched run whose details agents must not see: full evaluation, locked test, and runs of the private known-answer and planted methods (D-019). Never proxied. Reason: the_lab.api's list, compare, orient and chart routes would otherwise return hidden runs' metrics and logs to agents, and filtering about 30 read routes is fragile. One server per repository (`private_app.py:64-74`), so it has its own lab-owned clone. **Cost:** a second server process (its memory is measured in S5), a second clone and bare repository, a second poller in the Slurm budget (Section 4.2), one more fetch per candidate, and a second re-attach at cold start. Agents register only on the visible server |
-| Agent containers | podman-hpc, one per agent session (Plan L611) | Nothing | Started by `serve` with `env -i` and the site's flags (D-009) |
+| Agent containers | podman-hpc, one per agent session (Plan L611) | Nothing | Started by `serve` with `env -i` and the site's flags (D-009). Each runs as the command of its own tmux session `<lab>-<agent id>` on the lab's tmux server (WP2b, review W6), which gives Claude Code its terminal and lets `attach postdoc` reach the postdoc's pane. Each session runs with `remain-on-exit on`, and `serve` finds exited containers by polling `tmux list-panes -t =<session> -F '#{pane_dead} #{pane_dead_status}'` on its watchdog cycle (tmux, not `serve`, is the container's parent; review R3-13) |
 | Trial and hidden-run containers | podman-hpc inside Slurm job steps on compute nodes | Nothing | `--network=none` (D-009) |
 | Scorer and fetch containers | podman-hpc on the login node, started by `serve`, named `<lab>-scorer-<id>` and `<lab>-fetch-<agent id>` | Nothing | `--network=none`. Two separate limits: one scorer at a time, and one fetch at a time, so a long scoring run never delays `submit_trial`. The scorer runs here, not in a Slurm job (Section 4.1, "Scorer") |
-| tmux | Owner | `<sockets>/tmux.sock` (`tmux -S`) | tmux only, never screen (C-54) |
+| tmux | Owner | `<sockets>/tmux.sock` (`tmux -S`) | tmux only, never screen (C-54). Sessions: `<lab>-serve` and one `<lab>-<agent id>` per agent. Whether a client is attached to `<lab>-postdoc` is how the lab knows the professor is present (Section 3.2) |
 
 If `uvicorn --uds` fails in SP-uds or S11, the fallback is TCP on `127.0.0.1` with the
 admin login, which P5 (Plan L1214) shows is reachable by other users on the node. That
@@ -106,10 +120,10 @@ where cited.
 | Path | Filesystem | Holds | Written by | Read by |
 | --- | --- | --- | --- | --- |
 | `<pa>/hegazy_lab/` | home | Public repository: code, role pack, record templates, managed-settings template, lab hook scripts, the trial launcher, the trusted preamble | Developers | `serve` at start; some files are mounted read-only into containers (Section 1.3) |
-| `<pa>/private/<lab>/` | home | Private git repository (D-013): `lab.yaml`, `acceptance/` (rule text, ranking system), `evaluator/` (full-evaluation scoring code), `hidden/` (selection and locked cases with references, hidden parameter ranges, or hash manifests of large files, Plan L1033), `methods/` (private known-answer and planted methods, D-019). For the test lab this is `private/test-lab/` | Owner (stand-in for the test lab) | `serve` only. No container mounts any path in it; `serve` copies the minimum a run needs into that run's folder (Section 1.3) |
-| `<pa>/private/<lab>/secrets/` | home | `console_password.scrypt`, `console_key`, `thelab_admin`, `slack_webhook`, `github_token` (Phase 2). Git-ignored, mode `0700` (C-41) | Owner | `serve` only |
+| `<pa>/private/<lab>/` | home | Private git repository (D-013): `lab.yaml`, `acceptance/` (the acceptance rule's text, never run by the lab; the ranking is a `lab.yaml` setting, Section 2.3), `evaluator/` (full-evaluation scoring code), `hidden/` (selection and locked cases with references, hidden parameter ranges, or hash manifests of large files, Plan L1033), `methods/` (private known-answer and planted methods, D-019). For the test lab this is `private/test-lab/` | Owner (stand-in for the test lab) | `serve` only. No container mounts any path in it; `serve` copies the minimum a run needs into that run's folder (Section 1.3) |
+| `<pa>/private/<lab>/secrets/` | home | `console_password.scrypt`, `console_key`, `thelab_admin`, `slack_webhook`, `github_token` (Phase 2); in test labs also `standin_console_password.scrypt` (Section 7). Git-ignored, mode `0700` (C-41) | Owner | `serve` only |
 | `<pa>/private/secrets/claude_token` | home | The Claude token made with `claude setup-token`, mode 600, shared by the owner's lab instances (provisional, Q-SEC-1) | Owner | `serve` only |
-| `<pa>/private/<lab>/state/` | home | Lab state: `serve.lock`, `events.jsonl`, `runs/`, `approvals/`, `sealed/`, `agents/` (resume records, proxy tokens), `candidates/`, `proxy/requests.jsonl`, `pings_sent.json`. Git-ignored | `serve` only | `serve` |
+| `<pa>/private/<lab>/state/` | home | Lab state: `serve.lock`, `events.jsonl`, `runs/`, `approvals/`, `sealed/`, `agents/` (resume records, proxy tokens), `candidates/`, `proxy/requests.jsonl`, `pings_sent.json`, `professor_thread.json` (the id of the professor's message thread with the postdoc, the one place it is kept, Section 6). Git-ignored. No presence flag file is kept (Section 3.2) | `serve` only | `serve` |
 | `<pa>/private/<lab>/backups/` | home | Nightly dated copies of `.the_lab/` (both servers) and `state/`, used only by `autoresearch restore` (C-20). Git-ignored | `serve` | Restore command |
 | `<pa>/private/sites/<site>.yaml` | home | Site file (Section 2.2), shared by every instance at the site (C-37). Its own small git repository | Owner | `serve` |
 | `<pa>/notebooks/<lab>/` | home | Lab notebook git repository, one per instance (C-53): every markdown record of Section 3, `decisions.jsonl` | `serve` only (Plan L561) | Agents (read-only mount), console, owner |
@@ -125,7 +139,8 @@ where cited.
 | `<sa>/labs/<lab>/claude-code/` | scratch | `managed-settings.json` and an empty `managed-settings.d/`, generated by `serve` at every start from the public template (Section 1.4) | `serve` | Agent containers (read-only mount at `/etc/claude-code`) |
 | `<sa>/labs/<lab>/agents/<agent id>/clone/` | scratch | The agent's own clone (Plan L612), origin = `mirror.git` | Agent | Fetch container only (gate 3); never read by git on the host |
 | `<sa>/labs/<lab>/agents/<agent id>/home/` | scratch | The agent's `$HOME` in its container: `.claude/` (session files, needed for resume), `.lab/usage.json` (status-line reading) | Agent | `serve` under R-READ (usage reading, untrusted, Plan L849) |
-| `<sockets>` = `/tmp/ar-<16 hex>/` | node-local tmpfs | `thelab.sock`, `thelab-hidden.sock`, `console.sock`, `tmux.sock`, `slurm_rate.log` (the servers' Slurm rate limiter, Section 4.2), `env/` (transient container env files), `agents/<agent id>/proxy.sock`, `standin/` (test labs) | `serve`, servers, tmux | Owner over SSH forwarding; each agent its own socket folder only |
+| `<sa>/labs/<lab>/standin/` | scratch | Test labs only (provisional, Q-PLAN-3): `inbox/` (one JSON file per ping to the professor audience, Section 8) and `home/` (the stand-in's `$HOME`). Removed at graduation | `serve` (`inbox/`); stand-in (`home/`) | Stand-in (`inbox/` read-only) |
+| `<sockets>` = `/tmp/ar-<16 hex>/` | node-local tmpfs | `thelab.sock`, `thelab-hidden.sock`, `console.sock` (web console), `control.sock` (command-line clients, never forwarded, Section 7), `tmux.sock`, `slurm_rate.log` (the servers' Slurm rate limiter, Section 4.2), `env/` (transient container env files), `agents/<agent id>/proxy.sock`, `standin/` (test labs: the stand-in's console and relay sockets) | `serve`, servers, tmux | Owner over SSH forwarding (`console.sock` only); each agent its own socket folder only; the stand-in `standin/` only |
 
 **Sockets folder** (**Proposed**, review F3). `/tmp` on a login node is shared by every
 user, so a predictable folder name can be created first by someone else.
@@ -180,7 +195,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | Skeptic | As agent, but `/work` is a fresh clone at the audited commit, and no `/data` unless the problem has public data | rw | Gets working-evaluation files and rounded full results only (C-26) |
 | Reviewer | As agent; `/work` is a fresh clone on branch `review/<RV id>` at the head of the range | rw | |
 | Investigator | As agent without a `/work` clone of agent code; no hidden material (C-26). Reaches saved outputs only through the what-if tool | — | |
-| Stand-in professor (test labs) | `<pa>/notebooks/<lab>` → `/lab/notebook` (ro); `<sockets>/standin/` → `/run/lab/standin/` (console socket, postdoc relay socket); `<sa>/labs/<lab>/standin/inbox` → `/lab/inbox` (ro) | | provisional (Q-PLAN-3) |
+| Stand-in professor (test labs) | `<pa>/notebooks/<lab>` → `/lab/notebook`; `<sockets>/standin/` → `/run/lab/standin/` (console socket, postdoc relay socket); `<sa>/labs/<lab>/standin/inbox` → `/lab/inbox`; `<sa>/labs/<lab>/standin/home` → `/home/agent` (rw) | ro, except the home | provisional (Q-PLAN-3). `connect()` works through the read-only socket mount (as for agents, M7). Env file holds `CLAUDE_CODE_OAUTH_TOKEN` and `STANDIN_CONSOLE_PASSWORD` (Section 7). No proxy socket, no clone and no MCP configuration: the stand-in reaches the lab only as the professor would (Plan L1290). Its launch is built by WP13, as its own function or a role flag in `autoresearch/agent.py`, which also extends `SECRET_NAMES` (`agent.py:66`) with its password (review R3-13) |
 | Trial (any kind) | `jobs/.../<label>/worktree` → `/work` | ro | `HOME=/tmp`; `--network=none`; GPU flag from the site file; command `<entry[0]> /opt/lab/run_trial.py` (Section 4.1) |
 | | `trials/<id>/inputs.json` → `/run/lab/inputs.json` | ro | Written by `serve` (gate 2); no agent string reaches a shell script |
 | | `<pa>/hegazy_lab/<launcher>` → `/opt/lab/run_trial.py` | ro | |
@@ -225,7 +240,7 @@ requires, plus the lab's hooks:
 | `permissions.disableBypassPermissionsMode` | `"disable"` | WP3b-1 review, same reason |
 | `crossSessionInbound` | `"refuse"` | Plan L602 |
 | `permissions.deny` | `["SendMessage", "ListAgents"]` | Plan L602 |
-| `hooks` | NERSC's site hook (C-21), run as `lab-guard 10 /usr/bin/python3 -I <hook>` with `"onFailure": "block"`, so that a crash, timeout or oversized call blocks (Claude Code alone lets those through; WP3b-1);  `PostToolUse`, `Stop` and the `SessionStart` hook for the `compact` source, each a command under `/opt/lab/hooks/` (Section 5.4) | Plan L602; Section 5.4 |
+| `hooks` | NERSC's site hook (C-21), run as `lab-guard 10 /usr/bin/python3 -I <hook>` with `"onFailure": "block"`, so that a crash, timeout or oversized call blocks (Claude Code alone lets those through; WP3b-1);  `PostToolUse`, `Stop` and `SessionStart` (sources `resume` and `compact`), each a command under `/opt/lab/hooks/` with `"timeout": 15`, so a hung hook holds an agent for 15 s instead of Claude Code's default 600 s (Section 5.4; review R3-26) | Plan L602; Section 5.4 |
 | `statusLine` | Command `/opt/lab/hooks/status_line`, which writes `~/.lab/usage.json` | Plan L848 |
 
 SP-cli found each key name in the 2.1.336 binary but did not test behaviour. The JSON shapes are fixed by WP3b-1 (`write_managed_settings` in `autoresearch/agent.py`); their behaviour is still SP-agent's to test.
@@ -327,6 +342,7 @@ the real `the-lab` CLI and a 0600 socket; IPv4 to Anthropic (TCP connect only). 
 | `login.node` | str | the named login node (private file only) | Plan L724 |
 | `login.memory_gib` | float | 30 | PM report T2c; C-70 |
 | `site_hook` | path or null | NERSC guard script path | C-21 |
+| `mail` | {sendmail: absolute path, owner: str} or null | `{sendmail: /usr/sbin/sendmail, owner: <owner email>}` (address in the private file only) | **Proposed** (WP2b, review W4): the only source of email recipients. Email always goes to `mail.owner`, who is also the professor in a real lab; a stand-in lab never emails the professor audience (Section 8). Whether `sendmail` works from a login node is open (Section 12) |
 
 Running two instances at one site shares the Slurm command budget. Until a second instance
 runs at a site, one instance uses the whole budget; a split rule is **Open**.
@@ -402,15 +418,15 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `budget.review` | node-hours per problem | 2 | Code-review tests and skeptic re-runs charge here (Plan L788) | 2 |
 | `budget.unseen_refinement_share` | share of the problem's node-hours | 0.2 | Section 5.3, gate 8; provisional (Q-PLAN-2) | 3 |
 | `budget.checkpoint_share` | share of the student's allocation | 0.25 | Checkpoint due (C-19) | 2 |
-| `budget.professor_share_cut` | share | 0.25 | Cutting a professor-originated idea's share by more than this is a direction change (Plan L292) | |
+| `budget.professor_share_cut` | share | 0.25 | Cutting a professor-originated idea's share by more than this is a direction change (Plan L292); enforced by `allocate_budget` (Section 5.2) | 3 |
 
-**Packing, usage, acceptance and evaluation**
+**Packing, usage, ranking, acceptance and evaluation**
 
 | Key | Type | Default | Meaning | From phase |
 | --- | --- | --- | --- | --- |
 | `packing.wait_minutes` | int | 5 | Plan's `sites.<site>.pack_wait`: a part-filled batch is held this long (Plan L883) | |
 | `usage.pause_at` | percent | 95 | Plan L911; the rule below | |
-| `usage.max_reading_age_minutes` | int | 30 | Older readings ignored; no fresh reading → alert, agents stay paused (Plan L851) | |
+| `usage.max_reading_age_minutes` | int | 30 | Older readings ignored; no fresh reading → alert, agents stay paused (Plan L851). A session has no `rate_limits` reading before its first reply (status-line documentation, per review R3-28), so `usage.reading_missing` is raised only after the first reading since start has arrived | |
 | `usage.resume_stagger_minutes` | int | 5 | Agents resume one at a time after an unpause (Plan L850) | |
 | `usage.lab_reading` | `sdk_usage` or `none` | `sdk_usage` | The reading `serve` takes itself (C-23). With `none`, only the owner's `resume` unpauses | |
 | `acceptance.primary_score` | {name: str, lower_is_better: true, positive: true} | — | Eq. (1) needs positive, lower-is-better scores (C-10) | |
@@ -418,6 +434,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `acceptance.alpha` | float | 0.05 | Per-problem false-acceptance rate | |
 | `acceptance.seeds` | int, k | 10 | Seeds per arm for a candidate batch | |
 | `acceptance.test` | `welch` or `bootstrap` | `welch` | provisional (Q-STAT-1 (a)); needs a `test` argument added to `autoresearch/acceptance.py` | |
+| `ranking.keys` | list of `full_rounded`\|`working_mean`\|`nominated_at` | `[full_rounded, working_mean]` | Phase 1 ranking (Plan L234; review R3-3): candidates are ordered by these keys in turn, lower first (earlier first for `nominated_at`); candidates whose `full_rounded` share a delta bin tie on it (C-11). Computed by `serve` from candidate records, never by running a file; versioned by the private repository's commit, which each leaderboard answer records. Never returned to agents (Plan L1024). Ranking code, if ever needed, is a later decision and runs only in the scorer container | |
 | `acceptance.min_bootstrap_seeds` | int | 8 | Used only when `test: bootstrap` (`acceptance.py:59`) | |
 | `acceptance.key_finding_se_multiple` | float | 2 | Automatic key-finding margin = max(delta, this × standard error of the difference of two k-seed means, log units) (C-48) | 2 |
 | `evaluation.selection_max_uses` | int | 20 | Full evaluations before selection cases are replaced (C-9) | |
@@ -425,7 +442,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `evaluation.locked_max_uses` | int | 10 | Per project; then the locked set is replaced or the project declares it cannot be (C-9) | |
 | `evaluation.overfit_gap` | float, log units, or null | null until the stand-in sets it (Plan L1325) | Working-minus-full gap that flags a candidate to the skeptic | 2 |
 | `evaluation.scorer_timeout_minutes` | int | 10 | A scorer run longer than this is killed and counts as a scorer error (Section 4) | |
-| `evaluation.verdict_release_hours` | int | 1 | Candidate verdicts are released to agents only at fixed times, every this many hours from `digest.time` (or 00:00 UTC before Phase 4), so how long a hidden run took is not visible (Section 3.4) | |
+| `evaluation.verdict_release_hours` | int | 1 | Candidate verdicts are released to agents only at fixed times, every this many hours from `digest.time`, so how long a hidden run took is not visible (Section 3.4) | |
 | `screen.seeds` | int | 3 | Plan L225 | |
 | `screen.engineer_rounds` | int | 2 | Plan L227 | |
 | `refinement.candidates_per_round`, `.max_rounds`, `.stop_after_successes` | int | 2, 4, 4 | Plan L296 | |
@@ -442,9 +459,14 @@ usage files, so a reading from them may pause the lab but never unpause it.
 3. **Trusted.** `serve` trusts only its own reading and the owner's command. The agents'
    `~/.lab/usage.json` files are read under R-READ and can only trigger a pause; their
    `resets_at` is never used for scheduling.
-4. **Dispute.** When the lab's own reading is more than 10 percentage points below the reading
-   that caused a pause, `serve` raises `usage.reading_disputed`, naming the agent whose
-   file it was.
+4. **Dispute** (review R3-4). When the lab's own reading is more than 10 percentage points
+   below the reading that caused a pause, `serve` raises `usage.reading_disputed` once,
+   naming the agent whose file it was, and pauses that agent alone; the lab unpauses under
+   rule 2.
+   From then on that agent's file is ignored for pausing until the owner clears the
+   dispute with `resume <agent>` (Section 7). So one agent writing false readings pauses
+   only itself.
+5. **Ping rate.** `lab.paused` for the same cause pings at most once an hour (Section 8).
 
 **Communication limits** (Plan L920; C-45, C-63, C-67)
 
@@ -463,7 +485,8 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `communication.key_finding_response_hours` | 24 | Seal deadline for responses (Plan L356) | 2 |
 | `communication.position_deadline_hours` | 12 | Meeting positions | 3 |
 | `communication.postdoc_batch_minutes` | 60 | Postdoc reads batched requests (Plan L428) | 3 |
-| `communication.objection_turns` | 2 | Postdoc turns before a new approach proceeds (Plan L196) | |
+| `communication.objection_turns` | 2 | Postdoc turns before a new approach proceeds (Plan L196). A turn is one firing of the postdoc's `Stop` hook (Section 5.4) | |
+| `communication.max_open_requests` | 3 | Per agent: open approval requests it caused plus its open questions to the professor (`ask_professor`, `request_professor_meeting`). One more is refused with `too_many_open` (review W3) | |
 
 **Lab manager, digest, away mode, pings, credentials**
 
@@ -473,13 +496,14 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `lab_manager.no_progress_hours` | 6 | No trial, checkpoint, finding or report for this long → ping (Plan L1088) | |
 | `lab_manager.stop_grace_minutes` | 10 | Wind-down time before a session is ended (Plan L751) | |
 | `lab_manager.admission_min_free_gib` | 4 | Free memory below this delays session starts, postdoc first (Plan L787; GiB per C-70) | |
-| `digest.time`, `digest.timezone` | `07:00`, `America/Los_Angeles` | Plan L1095 | 4 |
-| `away.max_students`, `away.pause_order`, `away.unseen_refinement_share` | 1, `newest_first`, 0.1 | C-64 | 4 |
-| `pings.slack` | {webhook_file: `secrets/slack_webhook`} or null | | |
-| `pings.email` | {to: str, sendmail: path} or null | Address only in the private file | |
-| `pings.inbox` | path or null | File inbox for the stand-in (provisional Q-PLAN-3) | |
-| `pings.professor_channels`, `pings.owner_channels` | lists of `slack`\|`email`\|`inbox` | Where "professor" and "owner" events go (Section 8). In a test lab the professor is the stand-in, and the owner still gets usage, allocation and security alerts (Plan L1291) | |
-| `pings.routes` | map event → list of `professor`\|`owner`\|`professor_urgent`\|`owner_urgent` | Section 8 defaults; `_urgent` adds email | |
+| `digest.time`, `digest.timezone` | `07:00`, `America/Los_Angeles` | Plan L1095. The daily digest is Phase 1 (Plan L1274), minimal (Section 8) | |
+| `away.max_students`, `away.pause_order`, `away.unseen_refinement_share` | 1, `newest_first`, 0.1 | C-64 | 3 |
+| `pings.slack` | bool | `true` if `secrets/slack_webhook` (Section 1.2) holds the webhook. The stand-in's inbox needs no setting: it is `<paths.scratch>/standin/inbox` (Section 1.2) | |
+| `pings.audiences` | {professor: {normal: [channels], urgent: [channels]}, owner: {…}}, channels from `slack`, `email`, `inbox` | Where each audience's normal and urgent events go (Section 8). Email goes only to the site file's `mail.owner`. In a stand-in lab the professor audience must be `[inbox]` for both, or the start is refused (Plan L1291) | |
+| `pings.routes` | map event → {audience: `professor`\|`owner`, urgent: bool} | Overrides of Section 8's defaults; empty means the defaults | |
+| `pings.batch_minutes` | 15 | At most one email and one Slack message per audience per this many minutes; the first goes at once, later ones are batched with a count (Section 8; reviews W3, R3-7) | |
+| `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner (Section 6; **Proposed**, review R3-6) | |
+| `pings.attack_refusals_pause` | 5 | Attack-class refusals from one agent in an hour that pause that agent (Section 6; **Proposed**, review R3-7) | |
 | `claude_token.created`, `.lifetime_days`, `.warn_days` | —, 365, 30 | Expiry computed from the creation date (C-43) | |
 | `github` | {repo, token_file} or null | Phase 2 (C-32) | 2 |
 | `wandb` | {entity, project, key_file} or null | Working-evaluation uploads only (Plan L707). Null in Phase 1: how an offline W&B folder from `out/` is uploaded safely is open (Section 12) | 2 |
@@ -510,11 +534,12 @@ containers:
   scorer_flags: ["--network=none"]
 login: {node: <login-node>, memory_gib: 30}
 site_hook: /global/common/software/nersc/agents/hooks/nersc_filesystem_guard.py
+mail: {sendmail: /usr/sbin/sendmail, owner: <owner email>}
 ```
 
 `<pa>/private/test-lab/lab.yaml` (`<pa>` and `<sa>` stand for the absolute paths of
 Section 1.2; the private file holds them written out). Keys marked "from phase n", and the
-sections from `github` on, may be left out while `lab.phase` is 1 (Section 2.1):
+sections from `wandb` on, may be left out while `lab.phase` is 1 (Section 2.1):
 
 ```yaml
 schema_version: 1
@@ -566,12 +591,13 @@ budget:
     full_evals: 10
   project: {perlmutter: null}     # the owner's ceiling for the test (C-40)
   lab_checks: 2
-  professor_share_cut: 0.25
+  professor_share_cut: 0.25       # from phase 3
   review: 2                       # from phase 2
   checkpoint_share: 0.25          # from phase 2
   unseen_refinement_share: 0.2    # from phase 3
 packing: {wait_minutes: 5}
 usage: {pause_at: 95, max_reading_age_minutes: 30, resume_stagger_minutes: 5, lab_reading: sdk_usage}
+ranking: {keys: [full_rounded, working_mean]}   # the stand-in may change it (Section 7)
 acceptance:
   primary_score: {name: rel_l2_error, lower_is_better: true, positive: true}
   delta: null                     # stand-in sets from the measured spread
@@ -592,26 +618,29 @@ refinement: {candidates_per_round: 2, max_rounds: 4, stop_after_successes: 4}
 communication:
   message_max_chars: 4000
   objection_turns: 2
+  max_open_requests: 3
   claim_max_chars: 240            # from phase 2
   key_finding_response_hours: 24  # from phase 2
   request_max_words: 200          # from phase 3
   position_deadline_hours: 12     # from phase 3
   postdoc_batch_minutes: 60       # from phase 3
 lab_manager: {watchdog_minutes: 30, no_progress_hours: 6, stop_grace_minutes: 10, admission_min_free_gib: 4}
+digest: {time: "07:00", timezone: America/Los_Angeles}
 pings:
-  slack: {webhook_file: secrets/slack_webhook}
-  email: {to: <owner email>, sendmail: /usr/sbin/sendmail}
-  inbox: <sa>/labs/test-lab/standin/inbox
-  professor_channels: [inbox]
-  owner_channels: [slack]
+  slack: true                     # webhook in secrets/slack_webhook
+  audiences:
+    professor: {normal: [inbox], urgent: [inbox]}   # the stand-in (Plan L1291)
+    owner: {normal: [slack], urgent: [slack, email]}
   routes: {}                      # empty = the defaults of Section 8
+  batch_minutes: 15
+  policy_refusals_per_hour: 20
+  attack_refusals_pause: 5
 claude_token: {created: <date the token was made>, lifetime_days: 365, warn_days: 30}
 wandb: null                       # from phase 2
 github: null                      # from phase 2
 allowances: {unwarranted_requests: 3, unwarranted_key_findings: 3, questions_per_finding: 2, meetings_per_student: 2}
 rounds: {per_request: 4, max_extensions: 2, meeting_max: 3}
-digest: {time: "07:00", timezone: America/Los_Angeles}
-away: {max_students: 1, pause_order: newest_first, unseen_refinement_share: 0.1}
+away: {max_students: 1, pause_order: newest_first, unseen_refinement_share: 0.1}   # from phase 3
 ```
 
 ### 2.5 Budget units and charging
@@ -625,13 +654,13 @@ away: {max_students: 1, pause_order: newest_first, unseen_refinement_share: 0.1}
 | Where counters live | In memory in `serve`, computed from run records and results at start and updated as facts arrive. No counter file exists (review F19) |
 | Across sites | Never converted. A problem using two sites states a pool for each (Plan L918) |
 
-## 3. Records [WP2a: 3.1, 3.2 ids, 3.4; WP2b: 3.2 originator and marks, 3.3]
+## 3. Records [WP2a: 3.1, 3.2 ids, 3.4; WP2b: 3.2 originator, marks and alerts, 3.3]
 
 ### 3.1 Formats
 
 | Format | Used for | Why |
 | --- | --- | --- |
-| Markdown with YAML frontmatter, one file per record, in the notebook | Idea card, idea note, intent, problem statement, approach note, checkpoint, finding, report, audit, review record, investigation report, memo, meeting record (and request), postdoc request, digest, handoff note | People and agents read them in VS Code, the console and the read-only mount. The frontmatter is a pydantic model the lab tools validate; the body is prose. The git history is the audit trail (Plan L561) |
+| Markdown with YAML frontmatter, one file per record, in the notebook | Idea card, idea note, intent, problem statement, approach note, checkpoint, finding, report, audit, review record, investigation report, memo, meeting record (and request), postdoc request, digest, handoff note, alert, direction, question to the professor | People and agents read them in VS Code, the console and the read-only mount. The frontmatter is a pydantic model the lab tools validate; the body is prose. The git history is the audit trail (Plan L561) |
 | JSON Lines, append-only | Decision log (`notebook/decisions.jsonl`), lab event journal (`state/events.jsonl`), refused proxy requests | Event logs: one writer appends, nothing is rewritten, a torn last line is detectable (Section 9) |
 | JSON, one file per object | Run record, result, scores, candidate, approval request, sealed file, resume record, lock record | Machine state read by code only; written atomically |
 | BibTeX | Library references | Plan L541 |
@@ -639,7 +668,7 @@ away: {max_students: 1, pause_order: newest_first, unseen_refinement_share: 0.1}
 Every markdown record is written only through a lab tool or the console (Plan L561). An
 agent never writes the notebook directly; the mount is read-only.
 
-### 3.2 Ids, originator and approval marks
+### 3.2 Ids, originator, approval marks and alerts
 
 | Record | Id | Notebook path |
 | --- | --- | --- |
@@ -655,58 +684,112 @@ agent never writes the notebook directly; the mount is read-only.
 | Review record | `RV-001` | `reviews/RV-001.md` |
 | Investigation report | `IV-001` | `investigations/IV-001.md` (written lab-side, shown unedited, Plan L1000) |
 | Memo | `MEMO-0001` | `memos/MEMO-0001.md` |
-| Meeting | `M-0001` | `meetings/<YYYY-MM-DD>_M-0001_<slug>.md` (Section 10, item 7) |
+| Meeting | `M-0001` | `meetings/<YYYY-MM-DD>_M-0001_<slug>.md` (Section 10, item 8) |
 | Postdoc request | `R-0001` | `requests/R-0001.md` |
+| Question to the professor | `Q-0001` | `questions/Q-0001.md` (review R3-2) |
 | Digest | `D-<YYYY-MM-DD>` | `digests/D-2026-12-14.md` |
 | Handoff note | `HO-001` | `problems/P-001/handoffs/HO-001.md` |
+| Alert | `AL-0001` | `alerts/AL-0001.md` |
+| Direction | `DIR-01` | `directions/DIR-01.md` (Phase 3) |
+| Meeting figure | — | `meetings/figures/<M-id>_<n>.png`, made lab-side (Section 10, item 10) |
 | Trial (visible server), candidate's hidden run, planted run, batch, candidate, approval request | `T-000001`, `H-000001`, `L-000001`, `B-000001`, `C-<P>-01`, `AR-0001` | `state/` (Section 3.4). `H-` and `L-` ids are lab-internal and never shown to an agent |
 
-**Originator** [WP2b draft] (Plan L290; C-12; **Proposed**). Set by the tool that creates the item, never
-by an argument.
+**Originator** [WP2b] (Plan L290; **Proposed** details). Set by the tool that creates the
+item, never by an argument.
 
 | Value | When | Counts as the professor's? |
 | --- | --- | --- |
 | `professor` | Created in the console | Yes |
-| `professor_present` | Created by the postdoc while the professor is attached to its session (the attach command writes `state/professor_attached` with a start time; detach removes it) | Only after the professor confirms it in the console, which writes an `originator_confirmation` decision |
+| `professor_present` | Created by the postdoc while the professor is present. Presence is read from tmux at the moment the item is created: `tmux -S <sockets>/tmux.sock list-clients -t =<lab>-postdoc` lists at least one client. No flag file is kept, so a dropped SSH session or a raw `tmux attach` gives the right answer (review W6). In a stand-in lab, tmux clients are ignored (they are the owner's) and presence means the stand-in sent a relay message to the postdoc in the last 30 minutes (Section 7; **Proposed**) | **Yes, unless he says otherwise** (Plan L290). The digest lists these items, and each item's console page has a "not mine" action, which appends an `originator_disowned` decision; the item then counts as the postdoc's. This follows the plan, not C-12, which recommended authority only after confirmation (Section 11) |
 | `stand_in` | Created in the stand-in's console (test labs) | Yes, in that lab only |
 | `<agent id>` | Created by that agent's tool call | No |
-| `lab_manager` | Automatic items (automatic key findings, alerts from planted checks, digests) | No |
+| `lab_manager` | Automatic items (automatic key findings, digests) | No |
 
-**Approval marks** [WP2b draft] (Plan L507-514). Stored once, as `mark` entries in the decision log; the
-current mark of a target is its latest `mark` entry.
+Items that count as the professor's are protected by one rule: an edit to a locked field
+(Section 10, item 1), or a budget cut beyond `budget.professor_share_cut` (Phase 3), is not
+applied; the tool files a `direction_change` approval request instead and returns its id
+(review W32).
+
+**Approval marks** [WP2b] (Plan L507-514). A professor's decision on a report or a finding
+is one `mark` entry in the decision log, and nothing else (review W8): no approval request
+is made for it. The current mark of a target is its latest `mark` entry.
 
 | Mark | Set by | Extra field |
 | --- | --- | --- |
-| `accepted_by_postdoc` | Postdoc, `record_verdict` | — |
-| `approved_by_professor` | Console | date |
+| `accepted_by_postdoc` | Postdoc, `record_verdict` with `accept: true` | `verdict: good\|bad\|engineer\|refine` |
+| `returned_by_postdoc` | Postdoc, `record_verdict` with `accept: false` | `reason` (required; review R3-11) |
+| `approved_by_professor` | Console | — |
 | `rejected_by_professor` | Console | `reason` (required) |
 | `sent_back_by_professor` | Console | `changes` (required) |
 
-### 3.3 Markdown records: frontmatter [WP2b draft]
+Every `mark` entry carries `record_sha256`, the SHA-256 of the canonical encoding (Section
+3.4, "Approval request subjects") of the record's author fields (the fields labelled A in
+Section 3.3) and its body, so fields the lab fills later do not change it (review W27). The
+hash covers a report's placeholders, not the numbers filled into them: a re-score under a
+new evaluator version keeps the mark, and the report page shows the evaluator version of
+the values it displays (review R3-27). The console form submits the hash it showed,
+and `serve` refuses the mark if the record's hash now differs. A report is never edited
+after submission: a resubmission is a new `RP` id with `revises: <RP id>`, allowed only for
+a report whose current mark is `returned_by_postdoc` or `sent_back_by_professor`. An
+`approved_by_professor` mark on a closing report (`stage: close`) closes the problem; this
+replaces the `problem_finished` request. A `sent_back_by_professor` mark resumes the same
+student (C-52).
 
-Every frontmatter has `id`, `kind`, `originator`, `created_at`, `updated_at`, `lab`, and the
-writing tool fills them. Fields marked *(filled)* are written by the tool from lab records;
-an agent cannot supply them. Every filled number passes R-VIEW (Section 3.4). Body sections
-are listed after the semicolon.
+**Alert** [WP2b, Phase 1] (Plan L1274, L1079; review W9). An alert holds new trials that
+could be affected by a suspected fault in shared code or data.
 
-| Kind | Frontmatter fields (beyond the common ones); body |
+| Item | Rule (**Proposed**) |
 | --- | --- |
-| `idea_card` | `title`, `direction`, `claim`, `why`, `expected_effect: {metric, direction, size}`, `kill_criterion`, `cheapest_test`, `nearest_prior_work: [library keys]`, `status: proposed\|chosen\|parked\|dropped`, `problem: P-id\|null`; body: discussion (Plan L213-214) |
-| `idea_note` | `idea` (1 to 3 sentences), `prompted_by: [T-/F-ids or library keys]`, `belongs_to: P-id\|direction name\|"outside"`, `status: open\|taken_up\|promoted\|parked\|dropped`, `status_reason`, `taken_up_by: IN-id\|null`, `comments: [{by, at, text ≤ 300 chars, link}]`; no body (Plan L451-455, L544) |
-| `intent` | `problem`, `author`, `text` (one line), `method_family`, `component_changed`, `data_used`, `links: [N-/I-ids]`, `preflight: {run_at, matches: [{id, score}], answers: {id: {answer: use\|extend\|disagree\|unrelated, reason}}}` *(matches filled)*; no body (Plan L438-441) |
-| `problem` | `direction`, `question`, `success_test`, `metric`, `baseline`, `baseline_commit` *(filled)*, `site`, `pool: {node_hours, trials, days}\|null` (null = `budget.problem.default`, Plan L915), `protected_files`, `references`, `status: open\|awaiting_professor\|closed`, `lab_api_idea_id` *(filled)*; body: context. `question`, `success_test`, `metric` change only through an approved `AR` (Plan L281) |
-| `approach` | `problem`, `student`, `intent`, `claim`, `first_decisive_test`, `kill_criterion`, `budget_request: {node_hours, trials}`, `method_family`, `component_changed`, `data_used`, `builds_on: [I-/A-/N-/F-ids]` (required, may be empty; C-15), `template`, `trial_steps`, `status: proposed\|agreed\|student_choice_stands\|abandoned\|finished`, `lab_api_idea_id`, `branch` *(filled)*, `amendments: [{at, text, reason}]`; body: plan (Plan L194) |
-| `checkpoint` | `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step`, `scores` *(filled)*, `budget_used` *(filled)*, `current_best` *(filled)*, `open_questions_on_own_findings` *(filled)* (Plan L321, L371) |
-| `finding` | `problems`, `claim` (≤ `claim_max_chars`), `category: method_works\|method_fails\|shared_code_trap\|setting_matters\|data_issue\|evaluator_issue\|other`, `key: bool`, `route: none\|author\|automatic\|postdoc`, `evidence: {trial_ids, n_seeds, n_cases, working_scores, full_rounded}` *(filled except trial ids; per-case values for working-evaluation trials only, C-13)*, `status: tentative\|replicated\|retracted`, `affects: {problems, components, method_families}`, `not_yet_done`, `references`, `evaluator_version` *(filled)*, `thread_id` *(filled)*, `claim_released: bool` (true after the skeptic's quick check, Plan L341), `skeptic_check: AU-id\|null`, `warranted: bool\|null` (postdoc), `questions: [{by, msg_id, answered}]`, `responses: {agent: {response: use\|test\|stop\|no_effect\|disagree, reason, at}}` (copied from the sealed file when unsealed) (Plan L339-365, L543) |
-| `report` | `problem`, `approach`, `stage: screen\|full\|ablation\|close`, `proposed_verdict: good\|bad\|engineer\|refine`, `claim`, `trial_ids`, `candidates`, `tables` (cells written as `{{T-000123:<metric>}}` or `{{C-P-01:full}}` placeholders, filled by the tool through R-VIEW, Plan L551), `references`, `pending_capabilities` *(filled, Plan L966)*, `review: RV-id` *(filled)*, `audit: AU-id` *(filled)*, `summary` (≤ 5 lines), `tags: {problems, components, method_families}`, `acks: {agent: affects_me\|no_effect}` *(filled)*, `affects_others` *(filled, Plan L516)*; body: method and discussion |
-| `audit` | `target: RP-/F-id`, `skeptic`, `rederived: [{cell, reported, recomputed, match}]`, `method_vs_code`, `references_checked`, `config_check`, `break_attempts`, `rerun_trial: T-id\|null`, `gap_flag: bool`, `verdict: pass\|concerns\|fail`; body: reasoning (Plan L1013, L307) |
-| `review` | `commit_range: base..head`, `purpose`, `requested_by`, `reviewer`, `verdict: pass\|fail`, `findings: [{severity, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`, `tests_run: {passed, failed}`, `recheck_of: RV-id\|null`; body: notes (Plan L944-949) |
-| `investigation` | `proposal`, `requested_by: postdoc`, `answers` keyed by the seven questions of Plan L993-999, `what_if_runs`, `verdict: adopt\|adopt_narrower\|reject`, `not_checked`; body unedited |
-| `memo` | `period: {start, end}`, `results_table` *(filled)*, `refinements_underway: [{approach, reason, spent}]` *(spent filled)*, `direction_changes_waiting: [{item, recommendation, approval: AR-id}]` (Plan L273) |
-| `meeting` | `type: planning\|result_review\|alert\|refinement\|fault\|key_finding\|general`, `convener`, `professor: none\|requested\|attending`, `problem`, `invitees`, `thread_id` *(filled)*, `position_deadline`, `round`, `status: packet\|positions\|critique\|synthesis\|closed`, `decisions`, `action_items: [{owner, item}]`, `questions_for_professor`; body: Packet (agenda, question, evidence), then for professor meetings the six request sections of Plan L522-527 (The ask, Why now, The decision, Supporting material, Disagreement, If you do not answer), then Positions, Critique, Synthesis, Minutes, Professor's decision, appended in that order (Plan L529) |
-| `request` | `student`, `problem`, `reason: approach_note\|report_verdict\|blocked\|problem_change\|more_budget\|early_kill\|early_success\|overlap\|alert\|fault`, `fields` (per reason, Plan L410-420), `links: [R-ids]`, `judged: bool` *(filled from reason)*, `status: open\|held\|answered\|closed`, `rounds_used`, `round_cap`, `extensions: [{at, reason}]`, `mark: warranted\|unwarranted\|null`, `unresolved: bool`, `thread_id` *(filled)* |
-| `digest` | `period`, `facts` *(filled: refinements and spend, postdoc decisions, verdicts, new findings and idea notes, budget used, full evaluations per problem, allowance counts, next step per student, items waiting for the professor, key-finding and request counts)*, `memo: MEMO-id`; body: postdoc commentary (Plan L1095). "Read" is a `digest_read` decision, not a field |
-| `handoff` | `student`, `problem`, `next_ideas`, `traps_in_code`, `open_items` (Plan L769) |
+| Record | `alerts/AL-<n>.md`; its fields are defined once, in Section 3.3. Who raised it is its `originator`; whether, when and by whom it was cleared is its `alert_cleared` decision entry, not a field (review R3-17) |
+| Who raises | The postdoc with `raise_alert`, or the professor in the console. A student asks for one only through `request_postdoc` with reason `alert`. `serve` raises none: planted-run failures go to the owner as `planted.failed` and never become an alert (R-VIEW: planted runs are not shown) |
+| Effect | While open, a new trial is held `pending` with `waiting_for: alert` (gate 10) if its commit holds a file matching `scope.paths` whose blob is the same as in `main_commit` (the suspect version), or its template uses a path in `scope.data`. Finished trials are not changed by raising it. From Phase 3, an `alert_hold` decision made in the console on the alert's page tags affected finished trials, which takes them out of the count (Section 4; review R3-23) |
+| Who clears | The postdoc with `clear_alert`, or the professor in the console. Clearing appends an `alert_cleared` decision |
+| How it reaches people | `alert.raised` and `alert.cleared` events: the professor audience (urgent for raised, Section 8); every agent through the `PostToolUse` hook and `lab_state` (Section 5.4) |
+
+### 3.3 Markdown records: frontmatter [WP2b]
+
+**Who sets each field** (review W5). Every field is labelled:
+
+| Label | Set by | How |
+| --- | --- | --- |
+| A | The record's author: the agent calling the creating tool, or the professor in the console | Arguments of the creating tool |
+| P | The postdoc | Arguments of a postdoc tool (for example `agree_approach`, `reply_request`) |
+| L | The lab | `serve`, from lab records or as a consequence of a tool call. Snapshot values are copied at the time of writing and never updated |
+| H | The professor (or stand-in) | A console form |
+
+Each tool has its own input model (pydantic, `extra="forbid"`), separate from the stored
+model, holding only the fields its caller may set: A fields for the creating tool, the named
+P fields for a postdoc tool. A tool never accepts an L or H field. Test: a student's
+`write_approach_note` with `status: agreed`, `student: <peer>` or `lab_api_idea_id` is
+refused with `invalid`.
+
+Every frontmatter has `id`, `kind`, `originator` and `created_at` (all L). The last change
+time and the instance are read from git and the path, not stored (review W16). The
+frontmatter is written only with `yaml.safe_dump` from the stored model, and no code reads
+state from the body or its headings (R-SHOW, Section 7). Every L number passes R-VIEW
+(Section 3.4).
+
+| Kind | Fields; body |
+| --- | --- |
+| `idea_card` | A: `title`, `direction: DIR-id`, `claim`, `why`, `expected_effect: {metric, direction, size}`, `kill_criterion`, `cheapest_test`, `nearest_prior_work: [library keys]`. P: `status: proposed\|chosen\|parked\|dropped`, `problem: P-id\|null`. L: `lab_api_idea_id`. Body: discussion (Plan L213-214) |
+| `idea_note` | A: `idea` (1 to 3 sentences), `prompted_by: [T-/F-ids or library keys]`, `belongs_to: P-id\|DIR-id\|"outside"`. P: `status: open\|promoted\|parked\|dropped`, `status_reason`. L: `comments: [{by, at, text ≤ 300 chars, link}]` (appended by `comment_idea_note`). "Taken up" is derived from intents whose `links` name the note, not stored. No body (Plan L451-455, L544) |
+| `intent` | A: `problem`, `text` (one line), `method_family`, `component_changed`, `data_used`, `links: [N-/I-ids]`, `preflight.answers: {id: {answer: use\|extend\|disagree\|unrelated, reason}}`. L: `author`, `preflight.run_at`, `preflight.matches: [{id, score}]`. No body (Plan L438-441) |
+| `problem` | A: `direction: DIR-id\|null`, `question`, `success_test`, `baseline`, `site`, `pool: {node_hours, trials, days}\|null` (null = `budget.problem.default`, Plan L915; at most `budget.problem.ceiling`, review R3-8), `references`. L: `baseline_commit`, `lab_api_idea_id`. Whether it is closed is derived from the professor's `approved_by_professor` mark on a closing report, not stored (review R3-17). The metric is `acceptance.primary_score` and the protected files are `project.protected_files`; neither is repeated here. Body: context. `question` and `success_test` change only through an approved `AR` (Plan L281) |
+| `approach` | A: `problem`, `intent: IN-id\|null` (required from Phase 2, when intents exist; review R3-10), `claim`, `first_decisive_test`, `kill_criterion`, `budget_request: {node_hours, trials}`, `method_family`, `component_changed`, `data_used`, `builds_on: [I-/A-/N-/F-ids]` (required, may be empty; C-15), `template`, `trial_steps`. P: `status` through `agree_approach` (`agreed`) or `abandoned`. L: `student`, `branch`, `lab_api_idea_id`, `status` otherwise (`proposed` at creation, `student_choice_stands` after the objection window); "finished" is derived from the professor's mark on its closing report, not stored (review R3-17), `amendments: [{at, text, reason}]` (appended by `amend_approach`), `objections: [{at, reason}]` (appended by `agree_approach`). Body: plan (Plan L194) |
+| `checkpoint` | A: `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step`. L snapshots: `scores`, `budget_used`, `current_best`, `open_questions_on_own_findings` (Plan L321, L371) |
+| `finding` | A: `problems`, `claim` (≤ `claim_max_chars`), `category: method_works\|method_fails\|shared_code_trap\|setting_matters\|data_issue\|evaluator_issue\|other`, `key: bool`, `evidence.trial_ids`, `affects: {problems, components, method_families}`, `not_yet_done`, `references`. P: `warranted: bool\|null`, `status: tentative\|replicated\|retracted` (through `set_finding_status`; the lab also sets `retracted` when its evidence is retracted). L: `route: none\|author\|automatic\|postdoc`, the rest of `evidence` (`n_seeds`, `n_cases`, `working_scores`, `full_rounded`; per-case values for working-evaluation trials only, C-13), `evaluator_version`, `thread_id`, `claim_released: bool` (true after the skeptic's quick check, Plan L341), `skeptic_check: AU-id\|null`, `questions: [{by, msg_id, answered}]`, `responses: {agent: {response: use\|test\|stop\|no_effect\|disagree, reason, at}}` (copied from the sealed file when unsealed) (Plan L339-365, L543) |
+| `report` | A: `problem`, `approach`, `revises: RP-id\|null`, `stage: screen\|full\|ablation\|close`, `proposed_verdict: good\|bad\|engineer\|refine`, `claim`, `trial_ids`, `candidates`, `tables` (cells written as `{{T-000123:<metric>}}` or `{{C-P-01:full}}` placeholders, filled through R-VIEW, Plan L551), `references`, `summary` (≤ 5 lines), `tags: {problems, components, method_families}`. L: `pending_capabilities` (Plan L966), `review: RV-id\|placeholder`, `audit: AU-id\|placeholder`, `checks: placeholder\|passed\|failed` (the citation, config and number checks; `placeholder` in Phase 1, Section 4.3; review R3-10), `acks: {agent: affects_me\|no_effect}`, `affects_others` (Plan L516). Marks live in the decision log. Body: method and discussion |
+| `audit` | A: `rederived: [{cell, reported, recomputed, match}]`, `method_vs_code`, `references_checked`, `config_check`, `break_attempts`, `rerun_trial: T-id\|null`, `gap_flag: bool`, `verdict: pass\|concerns\|fail`. L: `target: RP-/F-id`, `skeptic`. Body: reasoning (Plan L1013, L307) |
+| `review` | A: `verdict: pass\|fail`, `findings: [{severity, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`, `tests_run: {passed, failed}`. L: `commit_range: base..head`, `purpose`, `requested_by`, `reviewer`, `recheck_of: RV-id\|null`. Body: notes (Plan L944-949) |
+| `investigation` | A: `answers` keyed by the seven questions of Plan L993-999, `what_if_runs`, `verdict: adopt\|adopt_narrower\|reject`, `not_checked`. L: `proposal`, `requested_by: postdoc`. Body unedited |
+| `memo` | A: `refinements_underway: [{approach, reason}]`, `direction_changes_waiting: [{item, recommendation}]`. L: `period: {start, end}`, `results_table`, each refinement's `spent`, each waiting change's `approval: AR-id` (Plan L273) |
+| `meeting` | A: `type: planning\|result_review\|alert\|refinement\|fault\|key_finding\|general`, `problem`, `invitees`, `figures: [{trials: [T-ids], measure}]` (professor meetings, Section 10, item 10). L: `convener`, `professor: none\|requested\|attending`, `thread_id`, `position_deadline`, `round`, `status: packet\|positions\|critique\|synthesis\|closed`, `outcome` (one line from the synthesis), `board` (the thread board's decisions and action items, copied once at closing; Section 10, item 9). Body: Packet (agenda, question, evidence), then for professor meetings the six request sections of Plan L522-527 (The ask, Why now, The decision, Supporting material, Disagreement, If you do not answer), then Positions, Critique, Synthesis, Minutes, appended in that order (Plan L529). Every agent-written section is written as a quoted block under a heading the lab writes; the "Professor's decision" section is written only by the lab from the console form, so agent text cannot create it (R-SHOW) |
+| `request` | A: `reason: approach_note\|report_verdict\|blocked\|problem_change\|more_budget\|early_kill\|early_success\|overlap\|alert\|fault`, `problem`, `fields` (per reason, Plan L410-420), `links: [R-ids]`. P: `mark: warranted\|unwarranted\|null`, closing through `reply_request`. L: `student`, `judged: bool` (from the reason), `status: open\|held\|answered\|closed`, `round_cap`, `extensions: [{at, reason}]`, `unresolved: bool`, `thread_id`. Rounds used are counted from the thread, not stored |
+| `digest` | L: `period`, `facts` (Section 8, "Digest"), `memo: MEMO-id\|null`. Body: the postdoc's commentary through `write_digest_commentary`, optional (Plan L1095). "Read" is a `digest_read` decision, not a field |
+| `handoff` | A: `next_ideas`, `traps_in_code`, `open_items`. L: `student`, `problem` (Plan L769) |
+| `alert` | A (postdoc or professor): `scope: {paths: [globs of project files], data: [data paths]}`, `reason`. L: `main_commit` (the `main` at raise time). Raiser and clearing are the `originator` and the `alert_cleared` decision (Section 3.2) |
+| `question` | A (postdoc): `text` (≤ `message_max_chars`), `links`. L: `thread_id`, `status: open\|answered\|closed` (`open` while the professor has not answered the latest message from the postdoc; `answered` after his answer; `closed` when he or the postdoc closes it). Phase 1 (review R3-2) |
+| `direction` | A (postdoc or professor): `title`, `goal`. L: `lab_api_idea_id` (the direction's node in the_lab.api's idea graph; problems and idea cards under it are its children, review W23). Body: background. `goal` is a locked field when the direction counts as the professor's (Section 10, item 1). Phase 3 |
 
 ### 3.4 JSON records [WP2a]
 
@@ -744,7 +827,7 @@ from the plan's wording (**Proposed**, review F18).
 | `state/runs/<id>/result.json` | `serve`, rewritten as facts arrive | Facts only, no state: `server: visible\|hidden`, `experiment_label`, `slurm_job_id`, `started_at`, `finished_at`, `exit_code`, `charge_node_hours`, `charge_source: reserved\|sacct`, `config_reported_sha256` (hash of the trial's `out/.hydra/config.yaml`, read under R-READ with a 1 MiB cap; the copy is kept as `state/runs/<id>/config_reported.yaml` for the config check, Plan L552), `outputs: [{path, sha256, bytes}]` (computed under R-READ) |
 | `state/runs/<id>/scores/<evaluator version>.json` | `serve`, from the scorer's file after validating it under R-READ | `trial`, `evaluator_version`, `case_set`, `status: ok\|invalid`, `invalid_reason`, `cases: {case: {measure: value}}`, `checks: {measure: value}` (Plan L935), `scored_at` |
 | `state/candidates/<P>/C-<P>-<i>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `test`, `rule_commit`, `rounded_full_score` |
-| `state/approvals/AR-<n>.json` | `serve`, once | `id`, `type: large_compute\|evaluation_change\|direction_change\|problem_finished\|criteria_change\|ranking_change\|beyond_ceiling\|originator_confirmation\|result_review`, `requested_by`, `created_at`, `subject` (the exact request), `sha256` of the canonical JSON of `subject` |
+| `state/approvals/AR-<n>.json` | `serve`, once | `id`, `type: large_compute\|beyond_ceiling\|direction_change\|evaluation_change\|criteria_change\|ranking_change` (decisions on reports are marks, Section 3.2), `target` (the record or agent the request is about), `requested_by`, `created_at`, `subject` (below), `sha256` of `subject`'s canonical encoding, `note` (the requester's reason, agent text, not hashed, shown under R-SHOW). Its outcome is the `approval` decision that closes it (Section 7) |
 | `state/sealed/<M-id or F-id>.json` | `serve` | `target`, `round`, `expected: [agent ids]`, `deadline`, `entries: {agent: {text, at}}`, `unsealed_at: null\|time` |
 | `state/agents/<agent id>/resume.json` | `serve` | See below |
 | `state/serve.lock` | `serve` | `host`, `pid`, `process_start` (from `/proc/<pid>/stat`), `started_at`, `sockets` (Section 9) |
@@ -775,9 +858,31 @@ starts; on every read of `resume.json` it must parse as a UUID, or the agent is 
 and the owner is told. `image`, `model`, `effort` and `profile` record what the session was
 started with, which a later `reload` may change.
 
+**Approval request subjects** (**Proposed**; review R3-1). `subject` is always
+`{type, target, base, change}`. `base` pins the state the request was made against, and
+`change` is what would be done; neither ever holds a running total (an allocation used, a
+pool spent), which moves when a reserved charge is corrected (Section 2.5).
+
+| Type | `target` | `base` | `change` | Check before acting (Section 7) |
+| --- | --- | --- | --- | --- |
+| `large_compute`, from gate 9 | The approach (`A-id`) | The approach's `record_sha256` | The batch's stable inputs, sorted: per trial `{template, overrides, seed, steps, commit, nodes, gpus, walltime_s}`, and the batch's reserved size in milli-node-hours | Rebuild from the pending batch; equal hash → submit |
+| `large_compute`, from `allocate_budget` | The student's agent id | The problem's `record_sha256` | `{problem, node_hours_milli, trials}` of the allocation | Rebuild from the pending allocation; equal → apply |
+| `beyond_ceiling` | The problem (`P-id`) | The problem's `record_sha256` | The requested pool `{node_hours_milli, trials, days}` | Rebuild; equal → apply |
+| `direction_change` | The item whose locked field or professor share would change | The item's `record_sha256` | The proposed field values, or the allocation that would cut the share | Rebuild from the current record; a changed record gives a different `base`, so the request closes as `stale` |
+| `evaluation_change`, `criteria_change`, `ranking_change` | The record that asks (a fault request, a report, a problem) | Its `record_sha256` | The proposal text | None: the owner carries out an approved change by a commit to the private repository (Plan L1002), so the only check is that the request is still open |
+
+**Canonical encoding**, used for every hash in this document (`sha256` of a subject,
+`record_sha256`): `json.dumps(obj, sort_keys=True, separators=(",", ":"),
+ensure_ascii=False).encode("utf-8")`. No floats: node-hours are integer milli-node-hours,
+times are integer seconds. Tests: (1) change a problem's field after a `direction_change`
+request on it and show that its approval closes as `stale`; (2) cancel and resubmit a batch
+with identical inputs, and correct the charge of the student's earlier trials, and show that
+the rebuilt hash still matches.
+
 `lab_api_agent_id` is the only place the the_lab.api id of an agent is kept; the proxy maps
 the lab id to it (Section 6, "Registration"). On resume the agent receives one catch-up
-message built, through R-VIEW, from `state/events.jsonl` entries after `last_event_seq`:
+message, returned by the `SessionStart` hook for the `resume` source
+(`GET /lab/v1/hooks/session_start`, Section 5.4; review R3-13), built, through R-VIEW, from `state/events.jsonl` entries after `last_event_seq`:
 trials that finished, findings and retractions, mark changes, and alerts (Plan L783, S8).
 
 **Decision-log entry** (`notebook/decisions.jsonl`), one JSON object per line, appended only
@@ -787,12 +892,13 @@ by `serve`:
 | --- | --- | --- |
 | `seq` | int | Strictly increasing |
 | `at` | time | |
-| `kind` | `approval`, `mark`, `verdict`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_confirmation`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `config_reload`, `capability_rejected`, `finding_status`, `takeover` | |
-| `by` | `professor`, `stand_in`, `postdoc`, `lab_manager` | |
+| `kind` | `approval`, `mark`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_disowned`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `alert_cleared`, `alert_hold`, `config_reload`, `capability_rejected`, `takeover` | A finding's status lives in its record only (review W16); the postdoc's verdict on a report is its `accepted_by_postdoc` or `returned_by_postdoc` mark (Section 3.2). Writers: `budget_allocation` and `pool_extension` by `allocate_budget` and `extend_pool`; `direction_decision`, `refinement_reversal`, `allowance_restore` and `alert_hold` by the console from Phase 3, when their forms exist (review R3-28) |
+| `by` | `professor`, `stand_in`, `postdoc`, `lab_manager`, `owner` | `owner` for the owner's commands (`config_reload`, `takeover`), which differ from the stand-in's in a test lab (review W32) |
 | `target` | id | |
-| `value` | kind-specific | For `approval`: `approve`, `reject` or `send_back`. For `acceptance`: `{verdict, rounded_full_score}` only, through R-VIEW; the statistic and bound stay in the candidate record |
-| `reason` | str | Required for every professor `reject` and `send_back` |
+| `value` | kind-specific | For `approval`: `approve`, `reject`, `send_back`, or `stale` (written by `lab_manager` when the action changed before it was applied, Section 7). For `mark`: the mark, and `verdict` for `accepted_by_postdoc`. For `alert_cleared`: nothing beyond `by`, `at` and `target`, which are the alert's clearing. For `acceptance`: `{verdict, rounded_full_score}` only, through R-VIEW; the statistic and bound stay in the candidate record |
+| `reason` | str | Required for every professor `reject` and `send_back`, every `rejected_by_professor`, `sent_back_by_professor` (as `changes`) and `returned_by_postdoc` mark, and every `alert_cleared` |
 | `request_sha256` | hex | On `approval` only: the `sha256` of the request approved (Section 7) |
+| `record_sha256` | hex | On `mark` only: the hash of the record version judged (Section 3.2) |
 
 **Event** (`state/events.jsonl`): `{seq, at, event, severity: info|warn|urgent, subject: id,
 summary (≤ 200 chars), links: [notebook paths], data: {...}}`. Trial state changes are
@@ -810,7 +916,7 @@ the event summaries those carry.
 | --- | --- |
 | Visible-server runs | Everything in the run, result and score records, scores per case included (C-13) |
 | `full_eval` and `locked_test` runs | Per candidate only: `under_evaluation` until the first release time (`evaluation.verdict_release_hours`) after its last hidden run ended, then the verdict (`accepted`, `rejected` or `not_judged`, with no reason) and the overall full-evaluation score rounded to a multiple of `acceptance.delta` (C-11). No run ids, no per-run status, no "in flight", no rerun ids; nothing per run, per case or per seed; no statistic, bound, overrides, log, output or measured charge. Agent-visible counters charge each hidden run at its reserved size |
-| `planted` runs | Nothing. Their existence is not shown: no id, no event, no charge (`budget.lab_checks` is not shown) |
+| `planted` runs | Nothing. Their existence is not shown: no id, no event, no alert, no charge (`budget.lab_checks` is not shown). Their failures go to the owner only (`planted.failed`, Section 8) |
 | Placeholders | `{{T-id:<metric>}}` for a visible run; `{{C-id:full}}` for a candidate's rounded overall score. Any other placeholder naming a hidden run is refused with `unresolved_placeholder` |
 
 A candidate's two job slots stay reserved until its runs' reserved walltime has passed
@@ -831,9 +937,18 @@ candidates (an estimate, not a measurement). A longer release interval removes u
 per candidate but slows every student to one verdict per interval; the lead set h = 1 for
 Phase 1, where trials take minutes, and asks the owner in Q-SPEC-1. Each failure-based bit also costs the student its candidate.
 
+**Decision-log timing** (review W21). An `acceptance` entry for a candidate is appended and
+committed only at the release time that makes its verdict visible, never when the hidden
+run ends, so neither the entry's `at` nor its git commit time shows how long the hidden runs
+took. The same holds for any notebook record whose content depends on a hidden run.
+
+**Who else R-VIEW covers.** The stand-in professor is an agent, so everything it reads (its
+console, its inbox, the notebook) passes R-VIEW too (Section 7).
+
 Test: after a full evaluation in the test lab, search the notebook working tree and its git
-history, the catch-up messages and every tool result for any per-case, per-seed or
-unrounded full-evaluation value, and for any `H-` or `L-` id.
+history, the catch-up messages, every tool result and the stand-in's console pages and
+inbox for any per-case, per-seed or unrounded full-evaluation value, and for any `H-` or
+`L-` id; and check that every `acceptance` entry's commit time is a release time.
 
 ## 4. Trial lifecycle and trial outputs [WP2a]
 
@@ -848,7 +963,7 @@ more for each later one); the lab's meta keys avoid the reserved names of `deps.
 | --- | --- | --- | --- |
 | (none) | `pending` | `submit_trial` passed gates 1 to 4 (Section 5.3) and wrote `run.json`; or `serve` created a lab-launched run | Caller of `submit_trial`; `serve` |
 | `pending` | `approved` | No hold remains: approval (gate 9), student job slot, `jobs.total_max` and candidate reservations (rule 6), the site's QOS limits, pack wait, queue hold, alert hold, site ceiling, usage pause. Every hold, including Slurm's own limits, is `pending` (D-014's pending list) | `serve`; the professor's approval in the console for gate 9 |
-| `pending` | `rejected` | Professor rejected the approval request | Console |
+| `pending` | `rejected` | Professor rejected or sent back the approval request (Section 7) | Console |
 | `approved` | `queued` | The batch's experiment (`POST /api/v1/ideas/{id}/experiments`, `routes/experiments.py:219`; initial status `pending`, `store.py:600`) was created and started, and the_lab.api reports it submitted with a job id and without `meta.slurm_submit_unknown` | `serve`, observing the_lab.api |
 | `approved` | `pending` | The P3 patch marked the experiment `failed` with a Slurm QOS or association limit error. The next submission is a new attempt (D-014) | `serve`, observing |
 | `approved` | `failed` | P3 marked the experiment `failed` with any other error. `failure: submit_error` | `serve`, observing |
@@ -1029,8 +1144,8 @@ record it touches so Phase 1 results stay recognizable later.
 | Intents, pre-flight, idea log, key-finding push and gate, summary gate | Off; gates 5 and the summary part of 6 skip | — | Phase 2 |
 | Checkpoint gate | Off | — | Phase 2 |
 | Request quota, rounds, meetings, unseen-refinement cap (gate 8) | Off; the temporary postdoc answers without allowance accounting | — | Phase 3 |
-| Console | the_lab.api dashboard plus the "Needs you" and agents pages (C-44); approvals work as Section 7 | — | Phase 4 adds the rest |
-| Budgets, large-compute gate, job caps, hidden runs launched by the lab, run record, pause and 95% rule, cold start | Real | — | Phase 1 (Plan L1274) |
+| Console | The "Needs you", agents, leaderboard and digest pages (C-44; Section 7); approvals and marks work as Section 7. the_lab.api's dashboard serves as the trial view only if WP10 shows it builds; otherwise the agents page carries the trial view (review W33) | — | Phase 4 adds the rest |
+| Budgets, large-compute gate, job caps, hidden runs launched by the lab, run record, alerts, the minimal daily digest, pause (whole lab or one agent) and 95% rule, cold start | Real | — | Phase 1 (Plan L1274) |
 
 ## 5. Lab tools [WP2a: 5.1, trial tools, 5.3; WP2b: other tools, 5.4]
 
@@ -1040,15 +1155,37 @@ record it touches so Phase 1 results stay recognizable later.
   into `POST /lab/v1/tools/<name>` with a JSON body on the agent's own proxy socket.
   `GET /lab/v1/tools` returns the tool list and JSON schemas for the caller's role.
 - Every result is `{"ok": true, ...}` or `{"ok": false, "code": <code>, "reason": <one
-  sentence>, "retry_after": <time or null>}`. A refusal by policy (budget, gate) is an
-  ordinary result. A refusal by role or route is also logged as a security event (Section 6).
-  Every result passes R-VIEW.
+  sentence>, "retry_after": <time or null>}`. A refusal by policy (budget, gate, limits,
+  `invalid`) is an ordinary result and is counted per agent for the digest and the agents
+  page. Only refusals that a confused agent cannot cause are attacks and raise
+  `security.refused` (Section 6; reviews W3, R3-6): among tool refusals, `fetch_refused` for
+  a tree entry named `.the_lab` or for an R-READ refusal of the bundle. Every other tool
+  refusal is a policy refusal, including `role`, `not_offered` (a tool of a later phase than
+  `lab.phase`) and `fetch_refused` for the other fixed paths (`CLAUDE.md`, `.claude`,
+  `.gitattributes` and so on, which an agent's own `git add -A` can pick up). Every result
+  passes R-VIEW.
+- Limits on what reaches a human (review W3): at most one open approval request per
+  (requester, type, target), refused with `duplicate_open`; at most
+  `communication.max_open_requests` open approval requests and professor questions per
+  agent, refused with `too_many_open`. A gate that would create a request beyond the cap
+  leaves the trial `pending` with `waiting_for: approval_cap` and files the request when one
+  of the agent's open requests closes.
+- The lab's hooks are served at `/lab/v1/hooks/*` on the same socket (Section 5.4). The
+  proxy hands every `/lab/v1/*` request to `serve`'s `lab_tools` handler without its
+  message rate limit (D-025).
+- Messages posted by tools (review R3-19). Every tool argument that becomes a the_lab.api
+  message (`request_postdoc`, `reply_request`, `ask_professor`, `ask_finding_author`,
+  `answer_finding_question`, positions, critiques) is at most `message_max_chars`
+  (`too_long`), and each such message counts against the caller's one write counter, the
+  proxy's 30 message writes per hour (Section 6); a tool call past it is refused with
+  `rate_limited`. The proxy lends its per-agent counter to the `lab_tools` handler, so
+  there is one counter.
 - Codes: `role`, `invalid`, `not_found`, `gate_key_finding`, `gate_summary_ack`,
   `gate_checkpoint`, `gate_preflight`, `approach_not_agreed`, `budget_problem`,
   `budget_student`, `budget_refinement`, `budget_site`, `budget_review`,
-  `full_evals_exhausted`, `paused`, `held_alert`, `round_cap`, `too_long`,
-  `unverified_reference`, `unresolved_placeholder`, `duplicate_open`, `rate_limited`,
-  `fetch_refused`.
+  `full_evals_exhausted`, `paused`, `not_offered`, `round_cap`, `too_long`,
+  `unverified_reference`, `unresolved_placeholder`, `duplicate_open`, `too_many_open`,
+  `rate_limited`, `fetch_refused`.
 - Every write is serialized in `autoresearch serve` (Section 9), which also makes intents
   "one at a time" (Plan L438).
 
@@ -1069,57 +1206,83 @@ Section 5.3.
 | `what_if` (I) | `proposal: {acceptance-rule parameters}`, `trials: [T-ids]` | Accept/reject outcomes and rounded scores under the proposal; no references (Plan L990) | One open study per problem (Plan L1009). Evaluator patches are not accepted in Phase 1 (review F9; Section 12) |
 | `read_rules` (all) | — | The acceptance rule text, `acceptance.*`, budgets that concern the caller, allowances left | The ranking calculation is never returned (Plan L1024); nor is `budget.lab_checks` |
 
-**Board, findings and ideas** [WP2b draft]
+**Phase 1 minimum and who builds it** (review W7). The "From" column gives the phase in
+which a tool must exist. The Phase 1 tools of the next two tables, `lab_state`, the lab's
+`leaderboard` (which D-025 makes a precondition for running agents, because the proxy denies
+the_lab.api's own) and the hooks of Section 5.4 are built by build-order package 14,
+"Phase 1 lab tools" (`docs/notes/plans/build_order.md`), except the `SessionStart` hook for
+the `resume` source, which package 9a builds and 14 extends to `compact` (review R3-13).
+`cancel_trial` belongs to package 9b with `submit_trial`. Package 14 raises the refusal
+events (`security.refused`, `agent.policy_refusals`); package 10 delivers every event
+(review R3-12). Every tool of the table above is Phase 1 except `what_if` (Phase 2). A tool
+from a later phase is not offered by `GET /lab/v1/tools` while `lab.phase` is lower, and a
+call to it is refused with `not_offered`.
 
-| Tool (roles) | Arguments | Returns | Checks |
-| --- | --- | --- | --- |
-| `post_intent` (S) | `problem`, `text`, `method_family`, `component_changed`, `data_used`, `links` | `IN-id`, then runs `preflight` and returns its matches | One line; serialized |
-| `answer_preflight` (S) | `intent`, `answers: {match id: {answer, reason}}` | ok | Every match answered (Plan L440). Same-approach active matches notify their owner |
-| `write_approach_note` (S) | Approach fields of Section 3.3 | `A-id`; files a `approach_note` request to the postdoc (unjudged) | Pre-flight answered; `builds_on` present; `trial_steps ≤ max_steps` |
-| `amend_approach` (S) | `approach`, `text`, `reason` | ok | Touching the success test, evaluation or pool needs the postdoc (Plan L360) |
-| `post_checkpoint` (S) | `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step` | `CP-id` with filled fields | Trial ids belong to the approach |
-| `post_finding` (S, P) | `claim`, `category`, `evidence_trial_ids`, `affects`, `not_yet_done`, `references`, `key: bool` | `F-id`, `route`, `allowance_left` | Claim length; references verified. `key: true` at zero allowance: posted as ordinary and queued for the postdoc's cross-check (C-17). Key findings open a lab-managed thread and start the skeptic's quick check |
-| `promote_finding` (P) | `finding`, `warranted: bool` | ok | Postdoc's cross-check (Plan L377, L391) |
-| `set_finding_status` (P; lab manager) | `finding`, `status`, `reason` | ok | `retracted` reopens every response that relied on it (Plan L384) |
-| `respond_key_finding` (S) | `finding`, `response`, `reason` | ok (sealed until all in or deadline) | One per student per finding; `stop` takes effect only when replicated or postdoc-agreed (Plan L383) |
-| `ask_finding_author` (S, P) | `finding`, `question` | `msg_id`; the open question satisfies the gate until answered (Plan L370) | Shows existing Q&A first; ≤ `questions_per_finding` |
-| `answer_finding_question` (author) | `finding`, `msg_id`, `answer` | ok | Author only |
-| `acknowledge_summary` (S) | `report`, `value: affects_me\|no_effect` | ok | Only agents whose tags match (Plan L403) |
-| `similar_idea_notes` (S, P) | `text` | Open notes ranked, starting from the_lab.api's word-overlap check (Plan L477) | — |
-| `post_idea_note` (S, P) | `idea`, `prompted_by`, `belongs_to`, `confirm_new: bool` | `N-id` | `confirm_new` required if similar open notes exist |
-| `comment_idea_note` (S, P) | `note`, `text`, `link` | ok | ≤ 300 chars |
-| `set_idea_note_status` (P; S for `taken_up` only via an intent link) | `note`, `status`, `reason` | ok | Plan L544 |
-| `preflight` (S, P) | `intent` or `query` | Matches over intents, findings, reports, idea log, idea cards, with marks (Plan L439, L507) | — |
+**Board, findings and ideas** [WP2b]
 
-**Postdoc, meetings, reports, review, library** [WP2b draft]
+| Tool (roles) | Arguments | Returns | Checks | From |
+| --- | --- | --- | --- | --- |
+| `post_intent` (S) | `problem`, `text`, `method_family`, `component_changed`, `data_used`, `links` | `IN-id`, then runs `preflight` and returns its matches | One line; serialized | 2 |
+| `answer_preflight` (S) | `intent`, `answers: {match id: {answer, reason}}` | ok | Every match answered (Plan L440). Same-approach active matches notify their owner | 2 |
+| `write_approach_note` (S) | The A fields of `approach` (Section 3.3) | `A-id`; files an `approach_note` request to the postdoc (unjudged) | `builds_on` present; `trial_steps ≤ max_steps`; from Phase 2 the pre-flight is answered | 1 |
+| `agree_approach` (P) | `approach`, `decision: agreed\|object`, `reason` (required for `object`) | ok | `agreed` sets `status: agreed`. `object` appends to `objections`; if the approach is still not agreed after `objection_turns` postdoc turns (firings of the postdoc's `Stop` hook, Section 5.4) since its creation, the lab sets `student_choice_stands`, appends a `method_disagreement` decision and raises `method.disagreement` (Plan L196; review W22) | 1 |
+| `amend_approach` (S) | `approach`, `text`, `reason` | ok | Touching the success test, evaluation or pool needs the postdoc (Plan L360) | 1 |
+| `post_checkpoint` (S) | `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step` | `CP-id` with its snapshots | Trial ids belong to the approach | 2 |
+| `post_finding` (S, P) | The A fields of `finding` | `F-id`, `route`, `allowance_left` | Claim length; references verified. `key: true` at zero allowance: posted as ordinary and queued for the postdoc's cross-check (C-17). Key findings open a lab-managed thread and start the skeptic's quick check | 2 |
+| `promote_finding` (P) | `finding`, `warranted: bool` | ok | Postdoc's cross-check (Plan L377, L391) | 2 |
+| `set_finding_status` (P) | `finding`, `status`, `reason` | ok | `retracted` reopens every response that relied on it (Plan L384) | 2 |
+| `respond_key_finding` (S) | `finding`, `response`, `reason` | ok (sealed until all in or deadline) | One per student per finding; `stop` takes effect only when replicated or postdoc-agreed (Plan L383) | 2 |
+| `ask_finding_author` (S, P) | `finding`, `question` | `msg_id`; the open question satisfies the gate until answered (Plan L370) | Shows existing Q&A first; ≤ `questions_per_finding` | 2 |
+| `answer_finding_question` (author) | `finding`, `msg_id`, `answer` | ok | Author only | 2 |
+| `acknowledge_summary` (S) | `report`, `value: affects_me\|no_effect` | ok | Only agents whose tags match (Plan L403) | 2 |
+| `similar_idea_notes` (S, P) | `text` | Open notes ranked, starting from the_lab.api's word-overlap check (Plan L477) | — | 2 |
+| `post_idea_note` (S, P) | `idea`, `prompted_by`, `belongs_to`, `confirm_new: bool` | `N-id` | `confirm_new` required if similar open notes exist | 2 |
+| `comment_idea_note` (S, P) | `note`, `text`, `link` | ok | ≤ 300 chars | 2 |
+| `set_idea_note_status` (P) | `note`, `status`, `reason` | ok | Plan L544 | 2 |
+| `preflight` (S, P) | `intent` or `query` | Matches over intents, findings, reports, idea log, idea cards, with marks (Plan L439, L507) | — | 2 |
 
-| Tool (roles) | Arguments | Returns | Checks |
-| --- | --- | --- | --- |
-| `request_postdoc` (S) | `reason`, `problem`, `fields`, `links: [R-ids]` | `R-id`, `allowance_left`, `status` | Fields required per reason (Plan L410-420); ≤ `request_max_words`; earlier requests on the problem listed for linking (Plan L432). Judged requests at zero allowance are `held` (Plan L429) |
-| `reply_request` (S, P) | `request`, `text`; postdoc also `mark`, `extend_reason`, `close` | rounds left | Round cap; extension adds `per_request` rounds, ≤ `max_extensions`, then the item goes to the digest (Plan L402) |
-| `call_meeting` (S, P) | `type`, `problem`, `agenda`, `question`, `evidence`, `invitees` | `M-id`, thread id | Students: ≤ `meetings_per_student`, invitees limited to students on the problem; the postdoc is always invited; the skeptic joins for the critique (C-63) |
-| `request_professor_meeting` (P) | Meeting fields plus the six request sections | `M-id` and path; pings the professor (Plan L520) | Scores only as placeholders |
-| `submit_position` (invitees) | `meeting`, `text` | ok (sealed) | One per round |
-| `submit_critique` (K) | `meeting`, `text` | ok | After unseal |
-| `write_synthesis` (P) | `meeting`, `decisions`, `action_items`, `questions_for_professor`, `close: bool` | ok | Rounds ≤ `meeting_max` |
-| `submit_report` (S) | Report fields | `RP-id`; starts the code review of the whole change since the problem's start and the skeptic's audit; files a `report_verdict` request | Citation check (library keys verified), every placeholder resolvable, trial ids in the approach (Plan L550-551) |
-| `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` if accepted; asks the professor to a live meeting if `affects_others` (Plan L516) | Audit present (from Phase 2) |
-| `write_audit` (K) | Audit fields | `AU-id` | Assigned target only |
-| `request_review` (S, P) | `commit_range`, `purpose` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946) | Author cannot send the reviewer messages |
-| `submit_review` (V) | Review fields | ok; author notified; one recheck | Assigned range only |
-| `open_pull_request` (S) | `branch`, `description` | PR number (Phase 2) | Passed review; no evaluation file touched (Plan L961) |
-| `allocate_budget` (P) | `problem`, `student`, `node_hours`, `trials` | ok; `budget_allocation` decision | Shares sum ≤ pool; above `per_student` → approval request |
-| `extend_pool` (P) | `problem`, `{node_hours, trials, days}`, `reason` | ok or `AR-id` beyond the ceiling | Plan L905 |
-| `report_fault` (S, P) | `suspected_fault`, `evidence`, `affected_results`, `patch_path: optional` | `R-id` (reason `fault`) | Single route for evaluation changes (C-27) |
-| `request_study` (P) | `proposal`, `reasons`, `meeting` | `IV-id`; lab manager starts the investigator | One open study per problem |
-| `write_problem_statement`, `write_idea_card` (P) | Fields of Section 3.3 | id | Professor-originated items and locked fields refuse edits (Plan L281-282) |
-| `write_memo`, `write_digest_commentary` (P) | Memo fields; `digest`, `text` | id | Numbers only as placeholders |
-| `write_handoff` (S) | Handoff fields | `HO-id` | Problem finished or sent back |
-| `library_add` (all) | `identifier: doi\|arxiv id\|url`, `bibtex: optional` | `key`, `verified: false` | Duplicate keys merged |
-| `library_verify` (all) | `key` | `verified`, `mismatch` | Lab-side lookup in the arXiv API or Crossref REST API; title and author surnames must match after normalization; plain URLs are verified only by the professor in the console. Results cached in the library (C-65) |
-| `add_evidence_card` (all) | `key`, `place`, `claim` | path | Key verified (Plan L542) |
-| `library_search` (all) | `query` | entries | — |
-| `lab_state` (all) | — | The `/lab` view (Section 5.4) | — |
+**Postdoc, professor, meetings, reports, review, library** [WP2b]
+
+| Tool (roles) | Arguments | Returns | Checks | From |
+| --- | --- | --- | --- | --- |
+| `request_postdoc` (S) | The A fields of `request` | `R-id`, `allowance_left`, `status` | Fields required per reason (Plan L410-420); earlier requests on the problem listed for linking (Plan L432). From Phase 3: ≤ `request_max_words`, and judged requests at zero allowance are `held` (Plan L429). This is the students' only way to reach the postdoc (proxy rule 2) | 1 |
+| `reply_request` (S, P) | `request`, `text`; postdoc also `mark`, `extend_reason`, `close` | rounds left | From Phase 3: round cap; an extension adds `per_request` rounds, ≤ `max_extensions`, then the item goes to the digest (Plan L402) | 1 |
+| `ask_professor` (P) | `text` (≤ `message_max_chars`), `links`, `question: Q-id` (optional, a follow-up), `close: bool` | The `Q-id` and its thread id; the question appears in "Needs you" and raises `question.for_professor` | A new question: ≤ `max_open_requests` open. A follow-up posts in the question's thread, sets it `open` again and does not count against the cap; `close` closes it. The answer arrives in the same thread, posted by the lab (Section 6, "Messages the lab writes"; reviews W18, R3-2). The professor's console messages are one-way; the postdoc answers one by asking a question that links it | 1 |
+| `raise_alert` (P) | `scope: {paths, data}`, `reason` | `AL-id` | Globs must match at least one file of `main`; `data` paths must be template data (Section 3.2) | 1 |
+| `clear_alert` (P) | `alert`, `reason` | ok; `alert_cleared` decision | Open alert only | 1 |
+| `call_meeting` (S, P) | `type`, `problem`, `agenda`, `question`, `evidence`, `invitees` | `M-id`, thread id | Students: ≤ `meetings_per_student`, invitees limited to students on the problem; the postdoc is always invited; the skeptic joins for the critique (C-63) | 3 |
+| `request_professor_meeting` (P) | Meeting fields plus the six request sections and `figures` | `M-id` and path; pings the professor (Plan L520) | Scores only as placeholders; figures only as `figures` entries (Section 10, item 10); ≤ `max_open_requests` open | 3 |
+| `submit_position` (invitees) | `meeting`, `text` | ok (sealed) | One per round | 3 |
+| `submit_critique` (K) | `meeting`, `text` | ok | After unseal | 3 |
+| `write_synthesis` (P) | `meeting`, `outcome`, `decisions`, `action_items: [{owner, item}]`, `questions_for_professor`, `close: bool` | ok. `serve` writes the decisions and action items to the meeting thread's board (Section 10, item 9) | Rounds ≤ `meeting_max` | 3 |
+| `submit_report` (S) | The A fields of `report` | `RP-id`; files a `report_verdict` request; from Phase 2 starts the code review of the whole change since the problem's start and the skeptic's audit | Every placeholder resolvable, trial ids in the approach (Plan L551); `revises` names an earlier report of the same approach whose mark is `returned_by_postdoc` or `sent_back_by_professor`; from Phase 2 the citation check (Plan L550) | 1 |
+| `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` with the verdict if accepted, otherwise `returned_by_postdoc` with the reason, after which the student may resubmit with `revises` (review R3-11); asks the professor to a live meeting if `affects_others` (Plan L516, Phase 3) | Audit present (from Phase 2) | 1 |
+| `write_audit` (K) | The A fields of `audit` | `AU-id` | Assigned target only | 2 |
+| `request_review` (S, P) | `commit_range`, `purpose` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946) | Author cannot send the reviewer messages | 2 |
+| `submit_review` (V) | The A fields of `review` | ok; author notified; one recheck | Assigned range only | 2 |
+| `open_pull_request` (S) | `branch`, `description` | PR number | Passed review; no evaluation file touched (Plan L961) | 2 |
+| `allocate_budget` (P) | `problem`, `student`, `node_hours`, `trials` | ok; `budget_allocation` decision; or an `AR` id | Shares sum ≤ pool; above `per_student` → approval request. From Phase 3, the professor's share (below) | 1 |
+| `extend_pool` (P) | `problem`, `{node_hours, trials, days}`, `reason` | ok and a `pool_extension` decision, or an `AR-id` (`beyond_ceiling`) beyond the ceiling | Plan L905 | 1 |
+| `report_fault` (S, P) | `suspected_fault`, `evidence`, `affected_results`, `patch_path: optional` | `R-id` (reason `fault`) | Single route for evaluation changes (C-27) | 2 |
+| `request_study` (P) | `proposal`, `reasons`, `meeting` | `IV-id`; lab manager starts the investigator | One open study per problem | 2 |
+| `write_problem_statement` (P) | The A fields of `problem` | id | Locked fields of an item that counts as the professor's file a `direction_change` request instead (Section 3.2). A `pool` above `budget.problem.ceiling` is refused with `invalid`; `extend_pool` is the way beyond it. Test: a new problem with a pool above the ceiling is refused (review R3-8) | 1 |
+| `write_direction`, `write_idea_card` (P) | The A fields of `direction` or `idea_card` | id | As `write_problem_statement` | 3 |
+| `write_memo` (P) | The A fields of `memo` | id | Numbers only as placeholders | 3 |
+| `write_digest_commentary` (P) | `digest`, `text` | ok | Numbers only as placeholders; optional | 1 |
+| `write_handoff` (S) | The A fields of `handoff` | `HO-id` | Problem finished or sent back | 3 |
+| `library_add` (all) | `identifier: doi\|arxiv id\|url`, `bibtex: optional` | `key`, `verified: false` | Duplicate keys merged | 2 |
+| `library_verify` (all) | `key` | `verified`, `mismatch` | Lab-side lookup in the arXiv API or Crossref REST API; title and author surnames must match after normalization; plain URLs are verified only by the professor in the console. Results cached in the library (C-65) | 2 |
+| `add_evidence_card` (all) | `key`, `place`, `claim` | path | Key verified (Plan L542) | 2 |
+| `library_search` (all) | `query` | entries | — | 2 |
+| `lab_state` (all) | — | The caller's view (Section 5.4) | — | 1 |
+
+**The professor's share** (Plan L292; review W24; **Proposed**, Phase 3). For a problem, the
+professor's share is the node-hours allocated to approaches that descend from an item
+counting as the professor's (Section 10, item 2, for "descend"), divided by the pool's
+node-hours. `serve` stores the share at each professor decision on the problem (the latest
+`approval`, `mark` or `direction_decision` entry targeting it or its items). An
+`allocate_budget` call that would lower the share by more than `budget.professor_share_cut`
+relative to that stored value is not applied; it files a `direction_change` request.
 
 ### 5.3 Gates run by `submit_trial`, in order
 
@@ -1143,7 +1306,8 @@ Section 5.3.
    `run.json`, never into a shell script (Section 4.1). **Proposed**: a configuration that
    names a class or function must be committed, where code review sees it (Plan L944).
 3. **Commit fetch** (reviews F1, H1, M6). This is the only way an agent's commits reach the
-   lab. Refusals return `fetch_refused` and are security events.
+   lab. Refusals return `fetch_refused`; only those named in Section 5.1 are security
+   events (review R3-6).
    1. *Ref.* The lab derives it; the caller does not name it:
       `refs/heads/<branch of the approach>` for a student, `refs/heads/review/<RV id>` for a
       reviewer. A skeptic gets no fetch (it reruns a commit the lab already has). The branch
@@ -1189,20 +1353,34 @@ Section 5.3.
 9. **Large compute.** Reserved size above `per_trial`, the batch above `per_batch`, or the
    student's allocation above `per_student` creates an `AR` and the trial stays `pending`.
 10. **Job slot and holds.** More than `students.max_jobs` own jobs, the instance at
-    `jobs.total_max`, a site QOS limit (`qos.short.max_running`, `max_queued`), an alert hold on the
-    commit's files or data (Plan L323), or a pack wait leaves the trial `pending`.
+    `jobs.total_max`, a site QOS limit (`qos.short.max_running`, `max_queued`), an open alert whose scope
+    matches the commit's files or data (`waiting_for: alert`, Section 3.2; Plan L323), or a
+    pack wait leaves the trial `pending`.
     Review status never blocks; it decides counting (Section 4).
 
-### 5.4 `/lab`, hooks and the git mirror [WP2b draft; the git mirror is WP2a]
+### 5.4 `lab_state`, hooks and the git mirror [WP2b; the git mirror is WP2a]
 
 | Item | Specification (**Proposed**) |
 | --- | --- |
-| `/lab` | A Claude Code custom command that tells the agent to call `lab_state`. For a student it returns: a short role summary, the problem's question and success test, its approach note and status, budget used and left (pool, allocation, unseen-refinement cap), trials in flight, gates that would block its next trial and why, open requests with rounds and allowances left, unanswered questions on its own findings, marks on its reports, active alerts, the current best (rounded), pause state. For the postdoc: batched requests, key findings awaiting cross-check, open meetings, items waiting for the professor, digest due time, a per-student status table. For the skeptic, reviewer and investigator: their assignment. C-7: the professor's own session gets no proxy route; S3 is replaced by S10 |
-| `PostToolUse` hook | `GET /lab/v1/hooks/post_tool` returns undelivered key findings, retractions, alerts and mark changes as `additionalContext`, labelled as data from a named agent (Plan L352, L386), and marks them delivered |
-| `Stop` hook | `GET /lab/v1/hooks/stop` returns `allow` if any of: a trial is running, a checkpoint is in date, a listed request awaits its answer, the report is submitted, or a lab-side blocked reason holds (budget exhausted and an extension requested, held by a direction change, usage pause, approval pending, queue held) (C-19). It blocks while a question on the agent's own key finding is unanswered (Plan L401). After 8 blocks the lab manager records it and resumes the session with a message (C-19) |
-| Compaction hook | A `SessionStart` hook for the `compact` source (name to verify in SP-agent) returns the role summary and open key findings (Plan L778) |
+| `lab_state` | A lab tool, Phase 1. The role prompt tells each agent to call it at the start of a session and whenever unsure of its situation; there is no custom command (review W30). For a student it returns: a short role summary, the problem's question and success test, its approach note and status, budget used and left (pool, allocation, unseen-refinement cap), trials in flight, gates that would block its next trial and why, open requests with rounds and allowances left, unanswered questions on its own findings, marks on its reports, open alerts, the current best (rounded), pause state. For the postdoc: batched requests, approaches awaiting agreement, key findings awaiting cross-check, open meetings, open questions to the professor and their answers, items waiting for the professor, digest due time, a per-student status table. For the skeptic, reviewer and investigator: their assignment. It returns only the items of the current `lab.phase`; in Phase 1 there are no allowances, unseen-refinement cap or finding questions (review R3-10) |
+| Transport | Every hook script calls `serve` through the agent's own proxy socket at `/lab/v1/hooks/<name>` (through the container's forwarder), with the agent's credential, so the hook is attributed like any request. The script's own timeout is 10 s, inside the managed settings' `"timeout": 15` (Section 1.4) |
+| `PostToolUse` hook | `GET /lab/v1/hooks/post_tool` returns undelivered items (key findings, retractions, alerts, mark changes, answers from the professor) and a `delivery_id`. The script prints them as JSON, `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": <text>}}` (plain standard output is not added to the context for this event; Claude Code hooks reference, per review R3-26), labelled as data from a named agent or from the lab (Plan L352, L386), then calls `POST /lab/v1/hooks/post_tool/ack` with the `delivery_id`. Only the ack marks them delivered, so a crash between the two delivers them again (at least once). The text is capped at 8 KiB per call, oldest first, with a line saying how many items remain; Claude Code's own cap is 10,000 characters (hooks reference, per review R3-26), and whether agents handle 8 KiB well is to be measured (Plan L1381) |
+| `Stop` hook | `GET /lab/v1/hooks/stop` answers `allow` or `block` with a reason, by the rule table below (C-19; review R3-9). On `block` the script prints `{"decision": "block", "reason": <reason>}`, which makes Claude Code continue with the reason as its next instruction. After 8 blocks in a row the lab manager records it, raises `agent.stop_gate_exhausted`, and resumes the session with a message (C-19). A postdoc turn (`agree_approach`) is one `Stop` call that `serve` answers `allow`; since the postdoc's calls are always allowed, a continued stop (`stop_hook_active: true`) cannot count twice |
+| `SessionStart` hook | `GET /lab/v1/hooks/session_start?source=<resume\|compact>`. For `resume` it returns the catch-up message (Section 3.4), built by package 9a; for `compact`, added by package 14, the role summary and open key findings (Plan L778). Plain standard output is added to the context for this event; same 8 KiB cap (review R3-13) |
+| `serve` unreachable | A hook that cannot reach `serve` within its timeout does no harm: the `Stop` hook allows the stop (the session idles until the lab manager resumes it), and the `PostToolUse` and `SessionStart` hooks print nothing, so undelivered items wait for the next call. The script writes one line to stderr (review W31) |
 | Status line | Writes the session's rate-limit fields to `~/.lab/usage.json` (Plan L848) |
+| Professor's session | The professor's own Claude Code session in VS Code gets no proxy route (C-07), so proof S3 is replaced by S10. This changes an acceptance proof and is listed for the owner (Decisions to review first) |
 | Git mirror | Agents fetch `main` and peers' approach branches (from Phase 2 also `pending`) from `/lab/mirror.git`; they never push anywhere. No git on the host ever reads an agent clone; only the fetch container of gate 3 does, and it hands back a bundle (Plan L612). Agents read peers' branches with `git show` and `git diff` and run peer code only as trials (Section 1.4, "Running a peer's code") |
+
+**Stop rule** (**Proposed**; review R3-9). `serve` answers `allow` if any listed condition
+holds, otherwise `block` with the reason shown.
+
+| Role | Phase | Allow when | Reason given on `block` |
+| --- | --- | --- | --- |
+| Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. Continue your approach, or call `request_postdoc` with reason `blocked` if you are stuck." |
+| Student | 2 on | As Phase 1, or its checkpoint is in date; but never while a question on its own key finding is unanswered (Plan L401) | As Phase 1, or "Answer the open question on your finding F-…" |
+| Postdoc | all | Always | — |
+| Skeptic, reviewer, investigator | 2 on | Its assigned audit, review or investigation is submitted | "Your assignment <id> is not submitted yet." |
 
 ## 6. Proxy [WP2a]
 
@@ -1216,7 +1394,7 @@ Section 5.3.
 | Stripped | `X-The-Lab-Source` (dashboard-user detection, audit §4), `X-Forwarded-*`, any client `X-Agent-Id`, the `agent_id` query parameter, and `as_user` in JSON bodies of `POST /api/v1/messages` and `POST /api/v1/threads` (`schemas.py:268-326`, `:380`) |
 | Served by the proxy | `GET /openapi.json`, filtered per role (below), and `/lab/v1/*` (Section 5) |
 | Long requests | `GET /api/v1/wait` held open up to its `timeout` + 30 s (server allows 86 400 s, `routes/overview.py:680`); WebSocket `/api/v1/messages/ws` (`private_app.py:1247`) passed through after the header rewrite |
-| Rate and size | ≤ 30 the_lab.api message writes per agent per hour, counted in memory (a restart resets the count); message `text` ≤ `message_max_chars` (**Proposed**) |
+| Rate and size | ≤ 30 the_lab.api message writes per agent per hour, counted in memory (a restart resets the count), messages that lab tools post for the agent included (one counter, Section 5.1; review R3-19); message `text` ≤ `message_max_chars` (**Proposed**) |
 
 **Filtered `/openapi.json` (trimmed tools).** The bridge makes one tool for each entry of its
 fixed `INCLUDE` table (`lab_api_mcp.py:113-177`) whose method and path appear in the fetched
@@ -1261,7 +1439,7 @@ D-008); the git-running idea routes `POST /ideas/new`, `/ideas/{id}/checkout`, `
 `POST /agents/register` and `DELETE /agents/{id}` (`routes/agents.py:98`, `:456`); queue
 pause and resume (`routes/queue.py:133`, `:142`); `/resources*`; the admin denylist of
 `private_app.py:383-403`; `/leaderboard*` and `/digest` (the lab's leaderboard replaces
-them, Plan L234); `/instructions` and `/config` (roles come from the system prompt);
+them, Plan L234); `/humans` and `/notifications` (D-025); `/instructions` and `/config` (roles come from the system prompt);
 `DELETE /messages/{id}`; `/artifacts*`, `/dashboard/*`, `/events`, `/ws`, `/chat`, `/git/*`;
 the server's own `/openapi.json`.
 
@@ -1273,8 +1451,8 @@ A new thread adds people through `members` (`schemas.py:394`); an existing one t
 `/join` and `/members`.
 
 1. **No humans.** Refused for every agent if `to`, `notify` or `request.responders` names
-   `user` or `user:<name>`. Questions for the professor go through
-   `request_professor_meeting`.
+   `user` or `user:<name>`. Questions for the professor go through `ask_professor`
+   (Phase 1) or `request_professor_meeting` (Phase 3).
 2. **Students cannot reach the postdoc** (Plan L408). From a student, refused if:
    1. `to`, `notify` or `request.responders` names `agent:postdoc`, `role:postdoc`, the
       postdoc's id, or `all`;
@@ -1287,65 +1465,202 @@ A new thread adds people through `members` (`schemas.py:394`); an existing one t
    The proxy resolves threads and messages with one admin `GET /api/v1/threads/{id}` or
    `GET /api/v1/messages/{id}` per write. A thread the postdoc joins between that read and the
    write is a race this rule accepts: the postdoc chose to join.
-3. **Lab-managed threads** (meetings, key findings, postdoc requests) are written only by lab
-   tools. Their ids are the `thread_id` fields of those notebook records, which `serve` holds
-   in memory; no second list is kept.
+3. **Lab-managed threads** (meetings, key findings, postdoc requests, the postdoc's
+   questions to the professor, and the professor's message thread with the postdoc) are
+   written only by lab tools. Their ids are the `thread_id` fields of those records, which
+   `serve` holds in memory and hands to the proxy's `lab_threads` callable; no second list is
+   kept.
 4. Rate and size limits above.
+5. **Query parameters on writes** (built in WP7 after its security review). Each allowed
+   write route accepts only the query parameters the pinned server reads on it
+   (`_WRITE_QUERY` in `autoresearch/proxy.py`: `view` on `POST /messages`, `POST /threads`
+   and `PATCH /threads/{n}`; `before_id` and `older_than` on `POST /messages/read_all`;
+   `muted` on `POST /threads/{n}/join`), after the identity parameters are stripped. Any
+   other is refused as `bad_query`, so a parameter a later the_lab.api adds cannot reach a
+   write unchecked. `GET /wait`'s `timeout` must be a non-negative number (`bad_query`).
+6. **`announce`** must be a JSON boolean, or the write is refused as `bad_json`, because the
+   server reads it as a lax boolean (`"true"`, `1` and `"on"` mean true, `schemas.py:398`).
+   A student's `announce: true` is refused as `postdoc_unreachable`, since it sends the
+   thread to every agent.
+
+**Messages the lab writes** [WP2b] (**Proposed**; reviews W18 and builder guess 9).
+
+| Message | Posted as | Rule |
+| --- | --- | --- |
+| An agent's message in a lab-managed thread, sent through a lab tool (`reply_request`, `ask_finding_author`, `answer_finding_question`, unsealed positions) | The caller: admin login with `X-Agent-Id` = the caller's the_lab.api id, as the proxy would forward it | The tool sets `to` and `notify` from the record, in the_lab.api ids, never from the agent's text. `@<lab id>` mentions in the text are not rewritten and notify no one (D-025) |
+| The lab's own messages (deadlines, unsealing, round counts), meeting-board entries, and everything the professor sends from the console (answers to `ask_professor`, short messages to the postdoc in the thread named in `state/professor_thread.json`, Plan L1108) | `lab_manager`, a the_lab.api agent identity registered by `autoresearch start` (package 9a; role `lab_manager`; its id kept in `state/agents/lab_manager/resume.json`, the other fields null), so every admin call that writes carries its `X-Agent-Id` and none is recorded as the human UI user (review R3-25). The professor's text is prefixed `[professor]` (`[stand-in]` in a test lab) | Nothing is ever posted as a human (`user`), so no thread gets a human member and the proxy's `no_humans` rule never blocks the postdoc from a thread the professor wrote in |
 
 **Request log and refused attempts.** Every request on every agent socket, allowed or not, is
 appended to `state/proxy/requests.jsonl` (`at`, `agent`, `method`, `path`, `status`,
 `body_sha256`, `refused_rule` or null), so any action can be traced to the agent whose
-socket it came through (review M5). Every refusal by route, role, identity mismatch or
-message rule also raises `security.refused`, which pings the owner by Slack and email
-(Plan L1081). Pings are grouped per agent: the first at once, then at most one per 10
-minutes with a count. The refusal returns HTTP 403 with a JSON body
-`{"detail": "<rule>: <one sentence>"}`, which the bridge shows to the agent. Gate refusals of
-lab tools are not security events, except `fetch_refused`.
+socket it came through (review M5). The refusal returns HTTP 403 with a JSON body
+`{"detail": "<rule>: <one sentence>"}`, which the bridge shows to the agent.
 
-## 7. Console, approvals and commands [WP2b draft; the commands row is WP2a]
+**Which refusals are security events** (reviews W3, R3-6, R3-7). The proxy calls
+`on_refusal(agent, rule, detail, count)` for refusals below 500, and `serve`'s callback sorts
+them by rule name. **One change to the built proxy is needed:** today it groups all of an
+agent's refusals and reports only the last one's rule with the total count
+(`autoresearch/proxy.py`, `_ping` and `_flush_ping`), so a policy refusal after an attack
+hides the attack. The proxy's grouping is removed: it calls `on_refusal` once per refusal
+with `count` 1, and `serve` does the one grouping of all owner events (Section 8). This
+replaces revision 3's change of the proxy's grouping key and removes code.
+
+| Class | Rules | Effect |
+| --- | --- | --- |
+| Attack: what a confused agent cannot cause | `auth` (another agent's token, or none), `framing`; from lab tools, `fetch_refused` for a tree entry named `.the_lab` or an R-READ refusal of the bundle | `security.refused` to the owner, urgent (Plan L1081). `pings.attack_refusals_pause` of them from one agent within an hour pause that agent (`agent.paused`, cause `security`); the owner resumes it with `resume <agent>` |
+| Policy | `route`, `bad_path` (the proxy's path rule is a character allowlist that a trailing slash already breaks), `bad_json`, `bad_query`, `body_too_large`, `no_humans`, `postdoc_unreachable`, `lab_thread`, `bad_reference`, `unknown_recipient`, `message_size`, `rate_limit`, `concurrency`; every other tool refusal, `role`, `not_offered` and the other gate-3 fixed paths included | Counted per agent and rule; the counts appear in the digest and on the agents page. When one agent's policy refusals in the last hour pass `pings.policy_refusals_per_hour`, `agent.policy_refusals` goes to the owner |
+
+## 7. Console, approvals and commands [WP2b; the commands row is WP2a]
 
 | Item | Specification (**Proposed** unless cited) |
 | --- | --- |
-| Where | Served by `autoresearch serve` on `<sockets>/console.sock`; reached from the laptop with `ssh -L 8765:<sockets>/console.sock <login node>` (Plan L1107; `docs/sites/perlmutter.qmd` §4). the_lab.api's dashboard is reached the same way through `thelab.sock`, with its Basic Auth (Lambda note §3, item 9) |
-| Login | Password checked against `secrets/console_password.scrypt` (hashlib `scrypt`, n=2^15, r=8, p=1, 16-byte salt). Success sets a session cookie signed with `secrets/console_key` (32 random bytes made by `autoresearch init`, never mounted, never logged), `HttpOnly`, `SameSite=Strict`, 12-hour lifetime. Every POST carries a per-session CSRF token. Five failed logins in 10 minutes lock the console for 10 minutes and raise `security.console_login` |
-| Issuing an approval | The "Needs you" page shows each open `AR` with its subject. The owner approves, rejects (reason required) or sends back (changes required). `serve` appends a decision-log entry `{kind: approval, target: AR-id, value, reason, by: professor, request_sha256: AR.sha256}` |
-| Checking an approval | Before acting, `serve` checks that `request_sha256` equals the stored request's hash (an approval of A never covers an altered A) and that the request is still open; a used approval is never applied twice (the request closes with the entry). No signature is added: only `serve` writes the decision log, and agents mount the notebook read-only (review F19). The same applies to professor `mark`, `digest_read` and `originator_confirmation` entries |
-| Stand-in (test labs) | provisional (Q-PLAN-3 (a)): a second console socket `<sockets>/standin/console.sock` mounted only into the stand-in's container, with its own password; its entries carry `by: stand_in`. A relay socket `<sockets>/standin/postdoc.sock` exposes only the postdoc's tmux pane (send keys, read screen). Pings to the professor go to `pings.inbox`. All three are removed at graduation |
-| Commands (C-29) [WP2a] | `autoresearch start <private repo> [--force-takeover]` checks the lock record and the sockets folder (Section 9), creates the lab's tmux session and runs `autoresearch serve` in it; it is also the cold start. `pause [--hold-queue]` (agents suspended; jobs continue unless `--hold-queue`), `stop [--hold-queue]` (agents wind down and exit, resumable), `resume`, `reload`, `attach postdoc` / detach with the tmux key (Plan L140), `away on\|off`, `status` are clients: each sends one request over `console.sock` (the sockets folder's mode `0700` admits only the owner) and `serve` does the work, so `serve` stays the only writer. `restore <date>` (C-20; records what was lost since the backup) refuses while a live lock record exists. The usage pause uses `pause`; a site ceiling holds only that site's new trials |
+| Where | Served by `autoresearch serve` on `<sockets>/console.sock`; reached from the laptop with `ssh -L 8765:<sockets>/console.sock <login node>` (Plan L1107; `docs/sites/perlmutter.qmd` §4). The sockets folder is new at each start, so `autoresearch status` prints this command with the current path (review W32). A request whose `Host` header is not `localhost` or `127.0.0.1` (any port) is refused, which stops a web page in the laptop's browser from reaching the console by DNS rebinding |
+| the_lab.api's dashboard | Reached the same way through `thelab.sock`, with its Basic Auth (Lambda note §3, item 9), only if WP10 shows that the pinned dashboard builds; otherwise the agents page carries the trial view. The lab never writes agent-derived content into the_lab.api's experiment folders, because the pinned dashboard runs scripts found in an experiment's output HTML (review W33, citing `dashboard/src/components/detail-panel.tsx:478-495`; not re-read here) |
+| Password | `autoresearch console-password` prompts twice and writes `secrets/console_password.scrypt` (mode 600): `hashlib.scrypt` with n = 2^15, r = 8, p = 1, a 16-byte salt, a 64-byte key and `maxmem` = 64 MiB. `maxmem` is required: these parameters need about 128·r·n bytes = 32 MiB of working memory (Percival and Josefsson, 2016, RFC 7914), which reaches the 32 MiB default limit that Python's `hashlib` documentation gives for OpenSSL, and the call fails without it (measured in review W12). With `maxmem` = 64 MiB the call succeeds in the lab's Python on the login node (measured 2026-12-13). A test runs the command and a login |
+| Session | A login sets a session cookie signed with `secrets/console_key` (32 random bytes made by `autoresearch init`, never mounted, never logged), `HttpOnly`, `SameSite=Strict`, 12-hour lifetime. Every request except the login form needs the session; every POST also carries the per-session CSRF token. The login form carries a pre-session CSRF token (set in a cookie and repeated in the form). Every POST whose `Origin` header is present and is not the console's own, or whose `Sec-Fetch-Site` is `cross-site`, is refused before anything else, so a web page the professor visits cannot post logins and lock him out (review R3-16). Five failed logins in 10 minutes on one socket lock that socket for 10 minutes and raise `security.console_login`; the stand-in's socket and the owner's are counted separately, so neither can lock out the other (review W32) |
+| Pages in Phase 1 (C-44; review builder guesses 5 and 6) | **Needs you:** open approval requests (subject, the requester's note under R-SHOW, the hash); questions (`Q-` records) with an answer box and a close button; open alerts with a "clear" form, and a "raise alert" form; reports marked `accepted_by_postdoc` awaiting the professor's mark. **Agents:** per agent, its role, state (running, paused, stopped), last activity (its latest line in the proxy request log), policy-refusal counts (Section 6), token use when a lab-side reading exists (C-23), and pause, stop and replace buttons. **Leaderboard:** the lab's `leaderboard` per problem. **Digest:** the latest digest with "mark read" (a `digest_read` decision) and the items made while the professor was present, each with "not mine" (Section 3.2). **Message to the postdoc:** a short text box (Plan L1108), posted as Section 6 says. Phase 4 adds the other pages of Plan L1058 |
+| Issuing an approval | The form shows the request's `sha256` and submits it with the decision. `serve` refuses the decision if the submitted hash differs from the request's (the page was rendered before a re-issue). The professor approves, rejects (reason required) or sends back (changes required); `serve` appends `{kind: approval, target: AR-id, value, reason, by: professor (stand_in in a test lab), request_sha256}`. A decision on a request that is already closed (decided or `stale`) is refused. Effects: `approve` acts after the check below; `reject` does not act, and trials held for the request become `rejected`; `send_back` does the same, delivers the changes to the requester through its `PostToolUse` hook, and lets it file a revised request at once (review R3-27) |
+| Checking an approval (review W2) | When `serve` is about to act on an approved request, it rebuilds the subject from the current lab state with the same function that built it, by the per-type table of Section 3.4, and compares its hash with `request_sha256`. If they differ (the batch's inputs, the target record or the amounts changed), it does not act: it appends an `approval` entry with value `stale` by `lab_manager`, which closes the request, and files a new request for the current action. A request is applied at most once. For `evaluation_change`, `criteria_change` and `ranking_change` there is no lab action: approval closes the request, and the owner carries out the change by a commit to the private repository (review R3-1). No signature is added: only `serve` writes the decision log, and agents mount the notebook read-only (review F19) |
+| Marks | The same form shape: the page shows the record's `record_sha256` and submits it, and `serve` refuses the mark if the record's hash now differs (Section 3.2). `digest_read`, `originator_disowned` and alert clearing are plain decision entries `by: professor` |
+| Stand-in (test labs) | Provisional (Q-PLAN-3 (a)); review W13. (1) **Console:** a second socket `<sockets>/standin/console.sock` with the same pages; its password is drawn by `autoresearch start`, kept hashed as `secrets/standin_console_password.scrypt`, and given to the stand-in's container in its env file; its entries carry `by: stand_in`. Everything it shows passes R-VIEW, because the stand-in is an agent. It sees experiments through the agents and leaderboard pages, not the_lab.api's dashboard, which needs the admin login no agent may hold; this differs from the professor's experience and is listed for the owner. (2) **Test settings:** a stand-in-only form sets `acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`, `evaluation.overfit_gap`, `ranking.keys` (the only way it sets the ranking; review R3-3) and the acceptance rule's text in `acceptance/`, which is shown to agents by `read_rules` and never run (Plan L1287; build order row 13). Graduation thresholds are not a setting in Phases 1 to 4, because no code reads them before Phase 5; they are written into the stand-in's experience report until Phase 5 defines them (review R3-28). `serve` validates, writes, commits to the private repository and reloads, with a `config_reload` entry `by: stand_in`; no other key can be set. (3) **Relay** `<sockets>/standin/postdoc.sock`, HTTP on a Unix socket like the console: `POST /send {"text": ...}` and `GET /screen`. It takes printable characters only (no control characters, so no escape sequences or mode keys), at most 2000 characters, and refuses text whose first character after leading spaces is `!` or `/` (conjecture: in Claude Code these run a shell command or a slash command). It sends the text with `tmux send-keys -l -t =<lab>-postdoc -- <text>`, then Enter: `=` makes tmux match the session name exactly rather than as a prefix or pattern (tmux 3.3a manual, per review R3-24), and `--` keeps text that starts with `-` from being read as an option. Screen reads use `tmux capture-pane -p -t =<lab>-postdoc` without `-e` and strip control characters. Typed text can also answer a dialog in the postdoc's pane; this is the same power the professor has when attached, and is accepted. **Accepted channel of the test lab** (review R3-5): the stand-in knows the acceptance rule and the ranking it sets (Plan L1287), which agents may not see (Plan L1024), and it types into the postdoc. A student's text it reads could lead it to relay them. S18 in the test lab checks that the ranking keys never appear in the postdoc's or students' messages. Each send is a `relay.sent` event, which also marks the stand-in present (Section 3.2). (4) **Pings** to the professor audience go only to the inbox (Section 8). All of it is removed at graduation |
+| Commands (C-29) [WP2a] | `autoresearch start <private repo> [--force-takeover]` checks the lock record and the sockets folder (Section 9), starts the lab's tmux server with session `<lab>-serve` running `autoresearch serve`; it is also the cold start. These commands are clients of `<sockets>/control.sock` (mode 0600 in the 0700 folder, never forwarded, so only the owner on the login node reaches it; review W28): HTTP on a Unix socket served by the same code as the console, `POST /control/<command>` with the arguments as a JSON object, answered `{"ok": bool, "reason": str}` (review R3-14). `serve` does the work, so it stays the only writer: `pause [<agent>] [--hold-queue]` (agents suspended; jobs continue unless `--hold-queue`), `stop [<agent>] [--hold-queue]` (wind down and exit, resumable), `replace <agent>` (stop it and start a fresh agent of the same role; a student gets the next generation on its slot, Plan L757), `resume [<agent>]` (for one agent it also clears a usage dispute or a security pause of that agent, Sections 2.3 and 6), `reload`, `away on\|off` (Phase 3), `status` (also prints the `ssh -L` command). The console's pause, stop and replace buttons call the same functions (review W20). `start`, `restore`, `console-password` and `attach postdoc` do not use `control.sock`, because no `serve` runs for the first two and the other two need none. `attach postdoc` runs `tmux -S <sockets>/tmux.sock attach -t =<lab>-postdoc` (detach with the tmux key, Plan L140). `console-password` writes only its secret file. `restore <date>` (C-20; records what was lost since the backup) refuses while a live lock record exists. The usage pause uses `pause`; a site ceiling holds only that site's new trials |
 
-## 8. Events and pings [WP2b draft]
+**R-SHOW: showing agent-written text to a human** (**Proposed**; review W1, critical; also
+W4, W14, W29). Agent text is every string an agent supplied, directly or through a record:
+tool arguments, record fields and bodies, request notes, message texts, slugs, and names of
+trial output files. It reaches the professor, the owner or the stand-in only under these
+rules. In every output, Unicode format characters (category Cf: bidirectional overrides
+U+202A to U+202E and U+2066 to U+2069, zero-width characters) are shown as a visible code
+such as `<U+202E>`, so text cannot display differently from the bytes that are hashed
+(review R3-20).
 
-Channels: `slack` (incoming webhook), `email` (local `sendmail`), `inbox` (one JSON file per
-event in `pings.inbox`, for the stand-in). "Professor" and "owner" resolve through
-`pings.professor_channels` and `pings.owner_channels`; `_urgent` adds email
-(Plan L1073-1089; the split is the plan's **Proposed** one). Every event is in
+| Output | Rule |
+| --- | --- |
+| Console pages | Rendered on the server. Every agent string is HTML-escaped. Markdown is rendered with raw HTML turned off. Links are shown as plain text with the full URL, never as live links to agent-supplied URLs. Image syntax is shown as text, and no remote image is loaded. Every response sends `Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`: the pages carry no script, so script injected by an agent cannot read the CSRF token or submit a form |
+| Notebook files (read in VS Code) | Frontmatter is written only with `yaml.safe_dump`. Agent-written body sections are written as quoted blocks under headings the lab writes, so a heading inside agent text cannot pass for a lab section such as "Professor's decision". In agent text `<` is escaped (no raw HTML), and `[` is escaped, so `[text](url)` is no live link and `![…](…)` no image (review R3-21). No code reads state from a body heading |
+| Slack | `&`, `<` and `>` are replaced by `&amp;`, `&lt;` and `&gt;` in every field, so `<!channel>`, `<!here>` and `<url\|label>` stay text (Slack's message formatting rules, as cited in review W4). The webhook payload is the top-level `text` only, with `"parse": "none"`, `"unfurl_links": false`, `"unfurl_media": false`, no `link_names` and no blocks, so a bare URL or a plain `@here` in agent text is not turned into a link or a mention (Slack's "Formatting message text", per review R3-15). If a test shows that the incoming webhook ignores `parse: none`, agent text is put in code spans instead. Links are only lab-built paths (notebook path, console page) |
+| Email | Fixed subject `[<lab name>] <event name>`, with no agent text. Plain-text body; agent text in it has CR removed. Sent with `sendmail -i -- <mail.owner>` with the message on standard input, never with `-t`; the only header lines are the lab's: `From`, `To`, `Subject`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and `Content-Transfer-Encoding: 8bit` (review R3-22). A batched email's subject is `[<lab name>] <n> events`. The recipient comes only from the site file |
+| Terminals | Every agent string a command prints, and every screen captured by the relay, has its C0 and C1 control characters removed (newline and tab kept), which removes every escape sequence |
+| File names | A slug from agent text is lower case `[a-z0-9-]`, 1 to 60 characters; if nothing is left, the name is the id alone |
+
+S6 gets these attack cases: a request note holding `<script>`, an element with an
+`onerror` handler, a `javascript:` link and a remote image, which the console must show as
+inert text under the CSP header; a meeting request whose agent section holds a line
+`## Professor's decision`, which must stay inside its quoted block; a ping summary holding
+`<!channel>`, `<https://example.org|lab>` and a CR LF followed by `Bcc:`, whose Slack text
+must stay escaped and whose email headers must be unchanged; a ping summary holding a bare
+`https://` URL and a plain `@here`, which must arrive in Slack as neither a link nor a
+mention (review R3-15); a cross-site form that posts five logins to the console, which must
+be refused without locking the console (review R3-16); a request note holding U+202E, which
+must show as `<U+202E>`; a record field holding a
+newline and a `---` line, which must read back unchanged through `yaml.safe_load` and leave
+the frontmatter intact (review W14); and an agent string with terminal escape sequences
+printed by `autoresearch status`.
+
+## 8. Events, pings and the digest [WP2b]
+
+**Audiences and channels** (Plan L1073-1089; the split is the plan's **Proposed** one).
+Channels are `slack` (incoming webhook), `email` (local `sendmail`, to the site file's
+`mail.owner` only) and `inbox` (one JSON file per event in `<paths.scratch>/standin/inbox`,
+for the stand-in). Each event has a default audience (`professor` or `owner`), an urgency and a
+class. `pings.audiences.<audience>.normal` or `.urgent` gives the channels;
+`pings.routes` overrides an event's audience or urgency. Every event is in
 `state/events.jsonl`; the table lists only those that ping.
 
-| Event | Route | Source |
-| --- | --- | --- |
-| `approval.needed` (any `AR` type) | professor_urgent | Plan L1077 |
-| `meeting.professor_requested` | professor_urgent, with the file path | Plan L1078, L518 |
-| `alert.raised` | professor_urgent | Plan L1079 |
-| `lab.paused` (`usage`, `site_ceiling`, `command`) | owner_urgent | Plan L1080 |
-| `security.refused`, `security.console_login` | owner_urgent | Plan L1081 |
-| `lab_manager.restarted`, `lab_manager.takeover` | owner_urgent | Plan L1082; Section 9. "Could not be restarted" needs an outside watchdog, which Perlmutter does not allow today (Plan L724), so it is not sent |
-| `scorer.failed` | owner_urgent | Section 4 |
-| `lab.io_stalled` | owner_urgent | Section 9, R-READ |
-| `claude_token.expiring` | owner_urgent | Plan L1083; C-43 |
-| `usage.reading_missing`, `usage.reading_disputed` | owner_urgent | Plan L851; Section 2.3 |
-| `budget.site_ceiling` | owner_urgent | Plan L906 |
-| `key_finding.posted`, `key_finding.finalized` | professor | Plan L1084 |
-| `report.accepted_by_postdoc` | professor | Plan L1085 |
-| `method.disagreement` | professor | Plan L1086 |
-| `budget.80_percent` | professor | Plan L1087 |
-| `agent.no_progress` | professor | Plan L1088 |
-| `digest.ready` | professor | Plan L1089 |
-| `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor (Slack only) | Plan L781; C-19; Plan L963 |
+**Stand-in labs** (Plan L1291; review W11). The professor audience is the stand-in's
+inbox and nothing else (Section 2.3). The owner receives only events of the classes
+`usage`, `allocation`, `security` and `hidden`; an owner event of class `operations` goes to
+the stand-in's inbox instead. Class `hidden` (events about hidden material) always goes to
+the owner and never to the stand-in or any agent, because the stand-in is an agent under
+R-VIEW. This departs from the plan's "pings during the test go to the stand-in" and is
+marked for the owner.
 
-Delivery is at least once: the pinger records the last delivered `seq` per channel in
-`state/pings_sent.json` and resumes from it after a cold start. A ping's text is the event's
-`summary` and links; it never holds a hidden case or a per-case full-evaluation number
-(Plan L1037).
+**Hidden class, one rule** (review R3-18). An event is class `hidden`, whatever its name and
+the table's default, if its subject is an `H-` or `L-` run or a candidate's hidden
+evaluation, or if it concerns `budget.lab_checks` or hidden cases. So a `scorer.failed`,
+`lab.io_stalled` or `trial.state` failure of a hidden run never reaches the stand-in or the
+digest.
+
+| Event | Audience | Urgent | Class | Source |
+| --- | --- | --- | --- | --- |
+| `approval.needed` (any `AR` type) | professor | yes | research | Plan L1077 |
+| `question.for_professor` (`ask_professor`) | professor | yes | research | Review W18 |
+| `meeting.professor_requested` | professor | yes, with the file path | research | Plan L1078, L518 |
+| `report.accepted_by_postdoc` | professor | yes for a closing report ("a finished problem", Plan L1077), otherwise no | research | Plan L1085 |
+| `alert.raised` | professor | yes | research | Plan L1079 |
+| `alert.cleared` | professor | no | research | Review W9 |
+| `lab.paused` (`usage`, `site_ceiling`, `command`) | owner | yes, at most once an hour per cause | usage | Plan L1080; review R3-4 |
+| `agent.paused` (`usage_dispute`, `security`) | owner | yes | security | Sections 2.3, 6; reviews R3-4, R3-7 |
+| `agent.policy_refusals` (one agent past `pings.policy_refusals_per_hour`) | owner | no | security | Section 6; review R3-6 |
+| `security.refused`, `security.console_login`, `lab_manager.takeover` | owner | yes | security | Plan L1081; Sections 6, 7, 9 |
+| `lab_manager.restarted` | owner | yes | operations | Plan L1082; Section 9. "Could not be restarted" needs an outside watchdog, which Perlmutter does not allow today (Plan L724), so it is not sent |
+| `scorer.failed` | owner | yes | operations (or `hidden`, by the rule above); grouped per student | Section 4; review R3-7 |
+| `lab.io_stalled` | owner | yes | operations | Section 9, R-READ |
+| `claude_token.expiring` | owner | yes | usage | Plan L1083; C-43 |
+| `usage.reading_missing`, `usage.reading_disputed` (once per agent until cleared) | owner | yes | usage | Plan L851; Section 2.3 |
+| `budget.site_ceiling` | owner | yes | allocation | Plan L906 |
+| `budget.lab_checks` (the problem's lab-check budget is used up; planted runs wait) | owner | yes | hidden | Section 2.3; review W25 |
+| `evaluation.cases_exhausted` (selection or locked cases at their use limit, C-9) | owner | yes | hidden | Section 2.3; review W25 |
+| `planted.failed` (a planted or known-answer run gave the wrong answer) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
+| `pings.channel_failed` | the same audience, on its other channels | yes | — | Below; review W26 |
+| `key_finding.posted`, `key_finding.finalized` | professor | no | research | Plan L1084 |
+| `method.disagreement` | professor | no | research | Plan L1086 |
+| `budget.80_percent` | professor | no | research | Plan L1087 |
+| `agent.no_progress` | professor | no | research | Plan L1088 |
+| `digest.ready` | professor | no | research | Plan L1089 |
+| `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
+
+**Limits** (reviews W3, R3-7; **Proposed**).
+
+1. Agents cannot multiply professor pings: requests and questions are capped per agent
+   (`duplicate_open`, `max_open_requests`, Section 5.1), and policy refusals are counted,
+   pinging only past a threshold (Section 6).
+2. **One grouping for every owner event**, in `serve`, keyed by (event, agent, rule), where
+   "agent" is the agent the event is about (for `scorer.failed`, the trial's student) and
+   "rule" is the refusal rule or empty. The first event of a key goes at once; later ones
+   are held and sent as one event with a count, at most one per 10 minutes per key. The
+   proxy does no grouping of its own (Section 6).
+3. **Batching per channel.** At most one email and one Slack message per audience per
+   `pings.batch_minutes` (15). The first goes at once; later ones in the window go together
+   at its end, in one message listing each event, with a count.
+
+**Delivery** (review W26; **Proposed**).
+
+1. **At least once.** The pinger records the last delivered `seq` per channel in
+   `state/pings_sent.json` and resumes from it after a cold start.
+2. **Failure.** A failed send is retried after 1, 2, 4, … minutes, up to 60. After 3
+   failures in a row on one channel, `pings.channel_failed` is sent once on the audience's
+   other channels, and the console's status line shows it. Events wait for the channel
+   meanwhile.
+3. **Backlog.** Undelivered events older than 24 hours at a cold start are sent as one
+   summary per channel (counts per event name and a link to the console), not one by one.
+4. **Text.** A ping's text is the event's `summary` and lab-built links under R-SHOW
+   (Section 7). It never holds a hidden case or a per-case full-evaluation number
+   (Plan L1037), and anything sent to the stand-in passes R-VIEW.
+
+**Digest** (Phase 1 minimum; Plan L1274, L1093-1095; review W10). At `digest.time` in
+`digest.timezone`, `serve` writes `digests/D-<date>.md` and raises `digest.ready`. Its facts
+come from lab records (the_lab.api's `GET /digest` is a deprecated alias of its
+leaderboard, `routes/overview.py:659`, and is denied to agents). Phase 1 facts, since the
+last digest:
+
+1. Per student: trials finished, failed and pending; node-hours charged; its approach and
+   status.
+2. Per problem: pool used and left; candidates nominated and verdicts released, with
+   rounded scores.
+3. The postdoc's decisions: approaches agreed or objected to, reports accepted or
+   returned, allocations, pool extensions.
+4. What waits for the professor: open requests, questions, alerts, and reports awaiting a
+   mark; and the items made while he was present (Section 3.2).
+5. Policy-refusal and security-event counts per agent and rule, never their details.
+
+The digest is in the agent-readable notebook, so it never includes a `hidden` event or a
+fact drawn from one (review R3-18).
+
+The postdoc's commentary (`write_digest_commentary`) is optional and is added to the body
+when written. From Phase 2 and 3 the digest adds findings, idea notes, refinements and their
+spend, allowance counts, key-finding and request counts, and the memo (Plan L1095). The
+layout is set by WP10.
 
 ## 9. Durable writes, safe reads and cold start [WP2a]
 
@@ -1469,13 +1784,13 @@ nodes, so the lock lives there.
      states.
    Cancel requests recorded before the crash are applied as Section 4 says.
 8. Compute budget counters in memory from run records and results (Plan L796).
-9. Re-register agents whose the_lab.api id is missing (Section 6); reload open approvals
-   and sealed files, still sealed.
+9. Re-register agents, and the `lab_manager` identity, whose the_lab.api id is missing
+   (Section 6); reload open approvals and sealed files, still sealed.
 10. Clean up after the crash: kill and remove any leftover `<lab>-scorer-*` and
     `<lab>-fetch-*` container; delete every `score/` folder, every `fetch/<agent id>/`
     folder, and the `cases/` and `methods/` copies of every trial that is not `queued` or
     `running`; queue scoring again for every `finished` trial.
-11. Start the proxy and console.
+11. Start the proxy, the console and the control socket.
 12. Resume agents in admission order (postdoc, reviewers, skeptics and investigators,
     students; Plan L787), each with `--resume` and `--system-prompt-snapshot=off` (Section
     1.4) and a catch-up message through R-VIEW.
@@ -1483,22 +1798,24 @@ nodes, so the lock lives there.
 
 S16 tests it by killing the process between each pair of steps.
 
-## 10. Known open details (Plan L1361) [WP2b draft]
+## 10. Known open details (Plan L1361) [WP2b]
 
 | # | Detail | Proposed rule |
 | --- | --- | --- |
-| 1 | What "redefines" an idea | Any edit to the `claim`, `success_test`, `kill_criterion` or `expected_effect` field of a card or problem whose originator counts as the professor's (C-15). The lab tool refuses it and files a `direction_change` approval request |
+| 1 | What "redefines" an idea | Any edit to the `claim`, `success_test`, `kill_criterion` or `expected_effect` field of a card or problem, or to the `goal` of a direction, whose originator counts as the professor's (C-15; review W23). The lab tool does not apply it and files a `direction_change` approval request instead (one rule, Section 3.2) |
 | 2 | Which approaches a direction change "touches" | Descendants of the item in the_lab.api's idea graph, plus every approach whose `builds_on` names the item or one of those descendants, transitively (C-15). Only these wait (Plan L293) |
 | 3 | Meeting invitations and count | The postdoc may invite anyone; a student may invite the students on its problem, the postdoc is always invited, and the skeptic joins for the critique. A student may call `meetings_per_student` = 2 per problem (C-63) |
-| 4 | Away mode numbers | `away.max_students` 1, students paused newest first, `away.unseen_refinement_share` 0.1 (C-64). Problem-finishing reports and live-meeting results wait, with their students paused (Plan L1101) |
+| 4 | Away mode numbers (Phase 3) | `away.max_students` 1, students paused newest first, `away.unseen_refinement_share` 0.1 (C-64). Problem-finishing reports and live-meeting results wait, with their students paused (Plan L1101) |
 | 5 | Limit on full evaluations per problem | `budget.problem.full_evals` = 10. Reason (my reasoning): at alpha = 0.05 the tenth candidate is tested at level 3.0 × 10⁻⁴ (C-14), so later candidates have little power. Selection cases are replaced after `evaluation.selection_max_uses` = 20 uses; every score records its case-set version and ranks compare within one version (C-9). The stand-in sets the test lab's values from the measured noise |
 | 6 | Which tool runs the citation check | One lab-side function in the library tool, calling the arXiv API and the Crossref REST API, caching results in the library repository; it runs at `submit_report` and at each commit fetch (C-65, Plan L550) |
 | 7 | How lab files are flushed | Section 9 |
 | 8 | Folder and file naming for meeting requests | `notebook/meetings/<YYYY-MM-DD>_M-<n>_<slug>.md`, where the slug is the first 6 words of the question, lower case, hyphenated. C-66 proposed a separate `requests/` folder; one folder is used here because the request file is the meeting's record (Plan L529) and `professor: requested` in its frontmatter marks it. The ping gives the path |
+| 9 | Where meeting decisions and action items live (review W15) | On the meeting thread's board in the_lab.api, which holds decisions and items with owner and status (`GET`/`PATCH /api/v1/threads/{id}/state`, `routes/messages.py:1125`, `:1135`; Plan L492), written by `serve` from `write_synthesis` and the console, as `lab_manager` (admin login with its `X-Agent-Id`; without it the server records the write as the human UI user). The route edits one entry per call with `expected_version`, so `serve` writes one entry per decision or item, splits text longer than the 1000-character entry limit (`schemas.py:356-366`) into numbered parts, and on a 409 rereads the board and retries (review R3-25). Agents read the board through `THREADS`; the proxy refuses their writes because the thread is lab-managed. The meeting record keeps type, attendees, packet, `outcome` and `thread_id`, and copies the board into `board` once when the meeting closes, so the notebook stays a complete record |
+| 10 | Figures in professor meeting requests (review W19) | Made lab-side by one fixed plotting function from visible run records and `train_log.jsonl` (read under R-READ), never from agent files and never from hidden runs. The request names them as `figures: [{trials, measure}]`; `serve` writes `meetings/figures/<M-id>_<n>.png` and puts the path in the request. The console shows the path as text (no images, R-SHOW); the professor opens it in VS Code. Phase 3, with professor meetings |
 
 ## 11. Consistency-pass items this specification touches [WP2a]
 
-Adopted as recommended: C-01 (with D-013's location), C-06, C-07, C-09, C-10, C-11, C-12,
+Adopted as recommended: C-01 (with D-013's location), C-06, C-07, C-09, C-10, C-11,
 C-13, C-15, C-16, C-17, C-19, C-20, C-21, C-22 (now D-021: callbacks removed, state from
 the aggregate query and the trial folders, Section 4.2), C-23, C-24 (in substance: the limit is enforced by the servers' rate limiter, and charges come from the_lab.api's shared `sacct` instead of a separate hourly one, Sections 2.5 and 4.2), C-25, C-26 (the investigator reads no hidden code),
 C-27, C-29, C-31, C-35, C-37, C-41, C-43, C-45, C-47 (the noise tool stores the per-seed
@@ -1517,22 +1834,27 @@ Not adopted, or changed:
 | C-28 | Decided by D-008 (patch a pinned copy); not reopened |
 | C-58 | The challenger and the current best run as two experiments submitted together; one lab-written two-commit job is left for Phase 2 |
 | C-66 | Naming adopted, one folder (Section 10, item 8) |
+| C-12 | Not adopted (revision 3, review W6). C-12 recommended that items made while the professor is present count as his only after he confirms them. The plan's default is followed instead: they count as his unless he says otherwise (Plan L290), with a "not mine" action (Section 3.2). Listed in "Decisions to review first" |
+| C-44 | Adopted, with the Phase 1 pages specified (Section 7) |
 
 ## 12. Open points [WP2b, and Phase 2 points raised by WP2a]
 
-The WP2b sections above are drafts. These points stay open until the WP2b pass, which comes
-before WP10 (build order, row 2b), or until the phase named.
+These points stay open until the phase or package named.
 
 | Section | Open point |
 | --- | --- |
-| 3.3 Notebook records | Fixed body headings for each record kind (the role pack's templates, Plan L689); whether intents and idea-note comments need one file each or fit a JSONL log |
-| Digest | Which the_lab.api route feeds the facts: `GET /digest` is a deprecated alias of the leaderboard (`routes/overview.py:659`), so the facts come from `GET /orient` (`routes/overview.py:1146`) plus lab records (Lambda note §4, item 5). Exact fact list and layout |
-| Meetings | Turn order for positions, critique and synthesis when an attendee is waiting on a long job (Plan L492); how a meeting is marked in the_lab.api, whose thread `kind` is only `discussion` or `suggestion` (`routes/messages.py:1082`, Lambda note §3) |
-| Approvals (Section 7) | Removing the stand-in's console and sockets at graduation |
-| Console login | The command that sets the password; whether SSH forwarding of a Unix socket works from the laptop through a jump host (C-55) |
-| Originator values | Detecting that the professor is attached when he uses raw `tmux attach` instead of `autoresearch attach` (the flag depends on the command) |
-| Events and pings | Whether `sendmail` works from a login node (unknown); Slack message layout; the grouping window for repeated pings |
-| `/lab` | Final contents per role after the minimal role pack (WP10) is written; where a managed custom command is installed |
+| 3.3 Notebook records | Fixed body headings for each record kind (the role pack's templates, Plan L689); whether intents and idea-note comments need one file each or fit a JSONL log (Phase 2) |
+| Digest | Its layout (WP10); whether the_lab.api's `GET /orient` (`routes/overview.py:1146`) adds anything the lab records do not have |
+| Meetings (Phase 3) | Turn order for positions, critique and synthesis when an attendee is waiting on a long job (Plan L492); how a meeting thread is marked in the_lab.api, whose thread `kind` is only `discussion` or `suggestion` (`routes/messages.py:1082`, Lambda note §3) |
+| Stand-in | Removing its console, relay and inbox at graduation; the 30-minute presence window after a relay message (Section 3.2) is a guess |
+| Console | Whether SSH forwarding of a Unix socket works from the laptop through a jump host (C-55); whether the pinned the_lab.api dashboard builds (WP10, review W33) |
+| Events and pings | Whether `sendmail` works from a login node (unknown); Slack message layout |
+| Hooks | The `additionalContext` size the agents handle well: 8 KiB is a placeholder under Claude Code's documented 10,000-character cap (Plan L1381; review R3-26) |
+| Relay | Whether refusing a leading `!` or `/` is enough to keep the stand-in's text from acting as a Claude Code command (conjecture, Section 7) |
+| Proxy | Two changes to WP7's built proxy: `on_refusal` once per refusal with its grouping removed (Section 6), and lending its per-agent message-write counter to the `lab_tools` handler (Section 5.1) |
+| Slack | Whether the incoming webhook honours `parse: none`; if not, agent text goes in code spans (Section 7) |
+| Ping thresholds | `pings.policy_refusals_per_hour` = 20 and `pings.attack_refusals_pause` = 5 are guesses, to be set from the test lab's counts |
+| Ranking | Whether a later phase needs ranking code rather than the `ranking.keys` setting; if so it runs only in the scorer container (Section 2.3) |
 | Known open details (Section 10) | The numbers, after the test problem's measurements (Plan L1364-1383) |
 | `what_if` (Phase 2) | Whether evaluator patches return, and how: run only on working-evaluation cases, or only after the owner approves the patch (review F9) |
 | Heavy scoring (Phase 2) | A scorer that needs a GPU, as a hidden-server kind with its own job (D-014 names heavy scoring) |
@@ -1541,22 +1863,23 @@ before WP10 (build order, row 2b), or until the phase named.
 | W&B upload (Phase 2) | How an offline W&B folder from `out/` is uploaded: only a copy staged under R-READ, never for hidden kinds, and only in a container, because `wandb sync` follows links (review M2) |
 | Fixed gate-3 paths | What to do for a project whose `main` needs `.gitattributes`, `.gitmodules`, `.lfsconfig` or `CLAUDE.md` (Section 5.3, gate 3.4) |
 
-**Build-effort estimate** (Plan L1266). To be written in the WP2b pass, in this form, from
-measured durations of the packages done by then (WP4, WP6, WP2a, WP7) rather than from the
-reviewer's guess of "several weeks" (Plan L1266; "Measure it yourself", Plan L1362):
+**Build-effort estimate: method** (Plan L1266; "Measure it yourself", Plan L1362; review
+W34). Only the method is fixed here. The lead fills the numbers from the per-package agent
+durations and token counts recorded for every package so far, and keeps recording them for
+each new package.
 
 | Column | Content |
 | --- | --- |
-| Package | Each WP and spike of the build order, then Phases 2 to 5 as packages |
-| Builder sessions | Coding-agent sessions, with the model, from the durations of comparable finished packages |
-| Review sessions | One adversarial review per package, plus fix rounds as observed so far |
-| Jobs and node-hours | Within `jobs.total_max` and the debug limits (D-020) |
-| Owner time | Approvals and supervised runs (Q-PLAN-5, Q-SEC-1) |
-| Risk | The proof whose failure would change the package (S1, S6, S11, S12, S14 to S16) |
+| Package | Each build-order package and spike, then Phases 2 to 5 as packages |
+| Agents | Each agent that worked on the package, as (role, model): builder, adversarial reviewer, fixer, and so on |
+| Wall time | Sum of the agents' recorded durations, in hours. Calendar time and time spent waiting for the owner are reported in separate columns, because they do not scale with the code |
+| Tokens | Sum of the agents' recorded token counts (input plus output) |
+| Rework rounds | Number of review-and-fix rounds, with the number of adversarial findings fixed in each |
+| Projection | For a package not yet built: low, middle and high values of wall time and tokens, each the measured value of the closest finished package times a stated size ratio (for example the number of tools or record kinds against that package's). The ratio and the package it was taken from are stated, and the projection is labelled a judgment, not a measurement |
 
 ## Decisions to review first
 
-Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
+Items 1 to 14 are in WP2a sections, items 15 to 25 in WP2b sections, and item 26 spans both.
 
 1. **R-READ** (Section 9). Every lab-side read of an agent- or trial-written file walks names
    without following links, accepts regular files only, checks size and listing limits
@@ -1604,9 +1927,48 @@ Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
     any 300 s, and the lab runs no Slurm command of its own (Section 4.2).
 14. **Phase 2 to 4 sections optional in Phase 1** (Section 2.1); evaluator patches out of
     `what_if` and no W&B upload until Phase 2.
-15. **Approvals bound to the request's hash**, without a signature, and the
-    `professor_present` originator that needs console confirmation (Sections 3.2, 7).
-16. **Provisional choices from open questions:** Welch's test (Q-STAT-1), the unseen-refinement
+15. **R-SHOW** (Section 7): one rendering rule for all agent text a human sees: escaped,
+    markdown without raw HTML, links as text, no remote images, a no-script CSP on every
+    console page, agent sections quoted in notebook files, Slack escaping, a fixed email
+    subject with recipients only from the site file, and control characters stripped in
+    terminals. Without it, a student's request can approve itself in the console (review W1).
+16. **Approvals bound to the action, marks bound to the record** (Sections 3.2, 3.4, 7):
+    each request's subject is `{type, target, base, change}`, with `base` the target
+    record's hash or the batch's stable inputs and never a running total; `serve` recomputes
+    it before it acts and closes a changed request as `stale`; the console submits the hash
+    it showed. Evaluation, criteria and ranking changes are carried out by the owner's
+    commit, so they are only checked to be still open. Professor decisions on reports and
+    findings are marks only, bound to the record's hash; requests are kept for actions the
+    lab executes (`result_review`, `problem_finished` and `originator_confirmation` are gone).
+17. **Originator default follows the plan, not C-12** (Section 3.2): items the postdoc makes
+    while the professor is attached (read from tmux, no flag file) count as his unless he
+    marks them "not mine".
+18. **The stand-in** (Section 7): its console is filtered by R-VIEW, it sees experiments
+    through the lab's pages rather than the_lab.api's dashboard (a difference from the
+    professor's experience), its relay sends printable text only, and hidden-material
+    events go to the owner instead of to it (Section 8). **Accepted channel:** the stand-in
+    sets the acceptance rule and the ranking, which agents may not see, and types into the
+    postdoc, so prompt injection from student text could make it relay them; S18 checks
+    that the ranking keys never appear in agents' messages (review R3-5).
+19. **Ping limits** (Sections 2.3, 5.1, 6, 8): only refusals a confused agent cannot cause
+    (`auth`, `framing`, a `.the_lab` entry, a refused bundle) ping at once; other
+    refusals ping only past 20 per agent per hour; 5 attack refusals in an hour pause that
+    agent; one grouping in `serve` for every owner event, keyed by event, agent and rule
+    (the proxy's own grouping is removed); at most one open request per requester, type and
+    target, and `max_open_requests` = 3 per agent; at most one email and one Slack message
+    per audience per 15 minutes; a disputed usage file pauses only its agent.
+20. **The daily digest is Phase 1** (Section 8), minimal, as the plan lists it.
+21. **Proof S3 is replaced by S10** (Section 5.4, C-07): the professor's own session gets no
+    proxy route. This changes an acceptance proof.
+22. **Alerts** (Section 3.2): raised only by the postdoc or the professor, scoped to files and
+    data, held trials wait as `pending`, cleared by either; never raised from planted runs.
+23. **The Phase 1 ranking is a `lab.yaml` setting** (`ranking.keys`, Section 2.3), computed by
+    `serve`; no file of `acceptance/` is ever run lab-side (review R3-3).
+24. **Two changes to the built proxy** (Sections 5.1, 6): it reports every refusal without
+    grouping, and it lends its message-write counter to the lab tools.
+25. **Questions to the professor are records** (`Q-` ids, Section 3.3), with follow-ups in
+    the same thread outside the cap (review R3-2).
+26. **Provisional choices from open questions:** Welch's test (Q-STAT-1), the unseen-refinement
     count (Q-PLAN-2), the stand-in's routes (Q-PLAN-3), the package name (Q-NAME-1), the
     shared token path (Q-SEC-1); and the numbers proposed here for the test lab (approval
     thresholds, pool defaults and ceilings, `full_evals` 10, `selection_max_uses` 20,
@@ -1650,7 +2012,27 @@ Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
   - Hydra's override parser call (WP5);
   - that each patched server queries Slurm only while it monitors an experiment (my reading
     of WP4 Patch 3), which the arithmetic of Section 4.2 assumes; the limiter holds either way.
-- **WP2b sections** are drafts; Section 12 lists what is open in them.
+- **WP2b sections, revision 3:**
+  - *sure:* the the_lab.api thread board route (`GET`/`PATCH /api/v1/threads/{id}/state`,
+    `routes/messages.py:1125`, `:1135`), read for this revision; that `hashlib.scrypt` with
+    n = 2^15, r = 8, p = 1 succeeds with `maxmem` = 64 MiB on the login node (measured
+    2026-12-13; the failure without it is the review's measurement); that the built proxy
+    groups all of an agent's refusals and reports only the last rule (read in
+    `autoresearch/proxy.py`);
+  - *fairly sure, not tested here:* that `tmux list-clients -t <session>` lists exactly the
+    attached clients, so presence is read correctly after a dropped SSH session; Slack's
+    escaping rule for `&`, `<`, `>` (taken from the review, not re-read); that `sendmail -i
+    -- <address>` without `-t` ignores recipient headers in the message;
+  - *revision 4:* sure of the built proxy's `_WRITE_QUERY` table, its strict `announce`
+    check and its per-agent grouping (read in `autoresearch/proxy.py` of the proxy
+    worktree); taken from the review and not re-read here: the Claude Code hook output
+    shapes and 10,000-character cap, the `pane_dead` tmux format and `=` exact targets, the
+    thread board's 1000-character entries and `expected_version`, and Slack's `parse`
+    behaviour, which still needs a test with the real webhook;
+  - *unsure:* whether a leading `!` or `/` is the whole set of Claude Code input that acts as
+    a command (conjecture, Section 7); the dashboard's script execution (the review's
+    reading, not re-read); the 8 KiB hook cap and the 30-minute stand-in presence window,
+    which are guesses; Section 12 lists what else is open.
 - **Unsure:**
   - whether two the_lab.api servers fit the login node's memory with every agent running
     (S5);
@@ -1662,7 +2044,7 @@ Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
   - the leak sizes of Section 3.4, which are my estimates;
   - the right numbers in Section 10, which are judgments to be revised after the test
     problem's measurements.
-- **Mine, not from sources:** every **Proposed** rule, in particular the seven choices of the
+- **Mine, not from sources:** every **Proposed** rule, in particular the eight choices of the
   summary, R-READ and R-VIEW as single rules, the `H-` and `L-` id sequences, the release
   times, the candidate reservation, the failed-seed rule's alpha accounting, per-agent
   sockets, the event journal as the trial-state store, and the full-evaluation limit of 10.
@@ -1688,6 +2070,13 @@ Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
   long-run rate plus a burst.
 - Sealed positions are the agent version of a sealed-bid or blinded review step, which the
   plan adds to the Virtual Lab's meeting format (Plan L99).
+- R-SHOW is output encoding at every sink, the standard defence against cross-site
+  scripting, with a no-script Content-Security-Policy as the second layer; the `Host` check
+  is the usual defence against DNS rebinding of a local web service. Escaping Slack's
+  control syntax and refusing `sendmail -t` are the same idea for other sinks (header
+  injection).
+- Binding a mark to the hash of the record version is content addressing, the same idea as
+  binding an approval to the action's hash.
 
 ## Changelog: revision 1 (after the adversarial review)
 
@@ -1772,3 +2161,140 @@ Items 1 to 14 are in WP2a sections; items 15 and 16 span both.
 Lead's change after revision 2: `evaluation.verdict_release_hours` set to 1 (was 24) and
 the leak table's release-time row recomputed, because 24 hours would allow each student
 about one verdict a day on a problem whose trials take minutes.
+
+## Changelog: revision 3 (WP2b review)
+
+| Finding | Change | Sections |
+| --- | --- | --- |
+| W1 (critical) | New rule R-SHOW for all agent text a human sees: escaping, markdown without raw HTML, links as text, no remote images, CSP `default-src 'none'; style-src 'self'` plus `form-action 'self'; frame-ancestors 'none'`, no scripts; S6 attack case added; summary choice 8 | 7, 0 (summary), Decisions |
+| W2 | `serve` rebuilds the action's subject and compares hashes before acting; a changed action closes the request as `stale` and files a new one; the console submits the hash it showed; `subject` is the action only, the agent's reason is a separate `note` | 7, 3.4 |
+| W3 | Only attack-type refusals ping (`auth`, `route`, `bad_path`, `framing`, `bad_json`, `body_too_large`, tool `role`, gate-3 fixed-path and bundle refusals); policy refusals are counted for the digest and agents page; `duplicate_open` attached; `max_open_requests` = 3; email batched to one per 15 minutes per audience; the proxy's grouping key must become (agent, rule) | 5.1, 6, 8, 2.3, 12 |
+| W4 | Slack escaping, fixed email subject, `sendmail -i -- <addr>` never `-t`, recipient only from the site file's `mail.owner`; `pings.email` removed from `lab.yaml` | 7 (R-SHOW), 2.2, 2.3, 2.4, 8 |
+| W5 | Every field labelled A, P, L or H; one input model per tool with `extra="forbid"`; tools never accept L or H fields; test that a student cannot set `status` | 3.3, 5.2 |
+| W6 | Presence read from `tmux list-clients` at creation; flag file removed; agents run in their own tmux sessions; the plan's default (counts as the professor's unless he disowns it) followed, marked as a departure from C-12; `originator_confirmation` removed, `originator_disowned` added | 3.2, 1.1, 1.2, 3.4, 11, Decisions |
+| W7 | "From" column on both WP2b tool tables; Phase 1 minimum named, including `agree_approach`, `ask_professor`, `raise_alert`, `clear_alert`, `lab_state`, `leaderboard`; pointer to build-order package 14 (Phase 1 lab tools); later-phase tools not offered | 5.2 |
+| W8 | Professor decisions on reports and findings are `mark` entries only; requests kept for executed actions; `result_review`, `problem_finished`, `originator_confirmation` removed from request types; the `verdict` decision kind folded into the `accepted_by_postdoc` mark | 3.2, 3.4, 7, 8 |
+| W9 | Alert record `AL-n` with scope, raiser, status and clearer; `raise_alert` and `clear_alert` (postdoc) and console forms; students only through `request_postdoc`; held trials `pending` with `waiting_for: alert`; `alert_cleared` decision; Phase 1 | 3.2, 3.3, 5.2, 5.3, 7, 8, 4.3 |
+| W10 | Daily digest restored to Phase 1 with a minimal fact list; `digest.*` no longer "from phase 4"; release times always from `digest.time` | 8, 2.3, 2.4, 4.3 |
+| W11 | Audiences with normal and urgent channels; in a stand-in lab the professor audience is the inbox only, the owner gets usage, allocation, security and hidden-material events only, operations events go to the stand-in | 2.3, 2.4, 8 |
+| W12 | scrypt with `maxmem` = 64 MiB (measured to work); `autoresearch console-password`; test | 7 |
+| W13 | Stand-in console filtered by R-VIEW; relay limited to printable text, 2000 characters, no leading `!` or `/`, `send-keys -l`, captures stripped; the dashboard difference listed; test-settings form; separate lockout | 7, 3.4, 1.3 |
+| W14 | Agent body sections in quoted blocks under lab headings; "Professor's decision" written only by the lab; frontmatter only by `yaml.safe_dump`; no state read from headings; forged-heading and newline tests | 3.3, 7 |
+| W15 | Meeting decisions and action items on the the_lab.api thread board (`routes/messages.py:1135`), written by `serve`; the record keeps `outcome` and copies the board once at closing | 3.3, 5.2, 10 (item 9) |
+| W16 | Removed: `updated_at`, `lab`, `problem.metric`, `problem.protected_files`, `problem.status: awaiting_professor`, `request.rounds_used`, `idea_note.taken_up_by` and status `taken_up`, the `finding_status` decision kind; checkpoint values labelled snapshots | 3.3, 3.4 |
+| W17 | Planted failures go to the owner as `planted.failed`, never an alert; R-VIEW row says so | 3.2, 3.4, 8 |
+| W18 | `ask_professor` tool; console answer and short message posted by the lab's `lab_manager` identity, prefixed `[professor]`; agent messages in lab-managed threads posted under the caller's id; nothing posted as a human | 5.2, 6, 7 |
+| W19 | Lab-side figures from a fixed plotting function, named in the request, written to `meetings/figures/`, shown as a path in the console; Phase 3 | 10 (item 10), 3.2, 3.3, 5.2 |
+| W20 | `pause`, `stop`, `replace <agent>` commands and console buttons | 7, 4.3 |
+| W21 | `acceptance` entries appended and committed only at release time; test checks commit times | 3.4 |
+| W22 | `agree_approach`; a postdoc turn is one firing of its `Stop` hook; `student_choice_stands` and `method.disagreement` after `objection_turns` | 5.2, 5.4, 2.3, 3.3 |
+| W23 | Direction record `DIR-n` with `goal` and `lab_api_idea_id`; `write_direction`; a direction's goal is a locked field | 3.2, 3.3, 5.2, 10 (item 1) |
+| W24 | `allocate_budget` enforces the professor's share against the value at the last professor decision; `professor_share_cut` set to Phase 3 | 5.2, 2.3, 2.4 |
+| W25 | Owner events `budget.lab_checks`, `evaluation.cases_exhausted`, `planted.failed` | 8 |
+| W26 | Retry with backoff; `pings.channel_failed` after 3 failures; backlog older than 24 hours summarized at cold start | 8 |
+| W27 | Marks carry `record_sha256` of the record's author fields and body; the console submits it; a resubmission is a new `RP` with `revises` | 3.2, 3.4, 7 |
+| W28 | Command-line clients on a separate `control.sock`, never forwarded; every console request needs a session, every POST a CSRF token; `Host` check | 7, 1.1, 1.2 |
+| W29 | Control characters stripped from terminal output and relay captures; slug `[a-z0-9-]{1,60}` or the id alone | 7 (R-SHOW) |
+| W30 | The `/lab` custom command dropped; the role prompt says to call `lab_state` | 5.4, 5.2 |
+| W31 | Hooks reach `serve` through `/lab/v1/hooks/*`; on failure the `Stop` hook allows the stop and the others print nothing; delivery marked only by an ack call; 8 KiB cap | 5.4, 5.1 |
+| W32 | `by` gains `owner`; `standin/` added to the layout and the presence flag removed; stand-in mounts read-only except its home; one rule for locked fields (file a `direction_change`); lockout per socket; `status` prints the `ssh -L` command | 3.4, 1.2, 1.3, 3.2, 10, 7 |
+| W33 | The lab never writes agent-derived content into the_lab.api experiment folders; WP10 checks the dashboard builds, else the agents page carries the trial view | 7, 4.3, 12 |
+| W34 | Build-effort section keeps only the method, with the lead's columns (package; agents as role and model; wall time; tokens; rework rounds with findings fixed; projection as low, middle and high ranges), calendar time and owner waits reported separately | 12 |
+| Builder guesses | Answered: Phase 1 tools (5.2), approach agreement (5.2), alerts (3.2), report decisions (3.2), "Needs you" and agents pages (7), rendering and sockets (7), digest (8), thread identities (6), figures (10), stand-in password, view, settings and relay (7), console answers (6, 7), security refusals (6), ping layout and escaping (7, 8), `attach postdoc` (1.1, 7) | — |
+
+**Also changed while revising:** `away.*` moved from Phase 4 to Phase 3, where the plan puts
+away mode (Plan L1276); two references to Section 10's items corrected; the summary's
+scope paragraph describes the built proxy's constraints; decisions D-022 to D-025 added to
+the binding set.
+
+**Not adopted, or adopted in a different form, with reasons:**
+
+- *W3, `no_humans`, `lab_thread` and every `fetch_refused` as security events:* the ruling
+  limits security pings to identity spoofing, denied routes probed and malformed or
+  smuggled requests. These two rules are what a confused agent hits, so they are counted
+  as policy refusals; only the gate-3 refusals that indicate tampering (fixed paths,
+  bundle refused by R-READ) ping.
+- *W3, a per-requester daily cap on `approval.needed` and `meeting.professor_requested`:*
+  replaced by the ruling's cap on open requests per agent, which bounds the same pings with
+  one setting.
+- *W1, `img-src 'self'`:* not added; the console shows no images at all (figures appear as
+  paths), so `default-src 'none'` already covers images.
+- *W6, item 2, "authority only after confirmation":* the ruling follows the plan's default.
+  Protection and authority both apply at once, and the professor can disown an item.
+- *W13, a read-only proxy socket with the reviewer's route set for the stand-in:* not
+  adopted. The stand-in uses the professor's interfaces only (Plan L1290), and the console's
+  agents and leaderboard pages show experiments without new proxy code.
+- *W19, figures in Phase 1:* figures belong to professor meeting requests, which are Phase 3.
+- *W7, `report_fault` in Phase 1:* left in Phase 2, where evaluation changes and the
+  investigator arrive (C-27).
+- *W8, dropping decision kinds instead of request types:* the other option of the review;
+  the ruling keeps requests for executed actions and marks for decisions on records.
+- *W27, the git blob hash of the record:* the hash covers the author fields and body only,
+  because the lab fills fields later (review, audit, acks), which would change a blob hash
+  and void a valid mark.
+- *W28, `Host` exactly `localhost:8765`:* the laptop's port is the professor's choice, so any
+  port on `localhost` or `127.0.0.1` is accepted; the check still stops DNS rebinding.
+- *W30, an MCP prompt in place of the custom command:* not needed; the role prompt's
+  instruction to call `lab_state` is less code.
+
+## Changelog: revision 4 (second-pass review of revision 3)
+
+| Finding | Change | Sections |
+| --- | --- | --- |
+| R3-1 (high) | Requests get `target`; `subject` = `{type, target, base, change}` defined per type in a table; `base` is a record hash or the batch's stable inputs, never a running total; one canonical encoding (`json.dumps` with sorted keys, compact separators, UTF-8, no floats, milli-node-hours); evaluation, criteria and ranking changes are the owner's commits, checked only for being open; two tests | 3.4, 3.2, 7, Decisions |
+| R3-2 (high) | Question record `Q-n` (`questions/`), with status; the professor's message thread id held only in `state/professor_thread.json`; `ask_professor` takes `question: Q-id` for follow-ups outside the cap, and `close` | 3.2, 3.3, 1.2, 5.2, 6, 7, Decisions |
+| R3-3 (high) | Phase 1 ranking is `ranking.keys` in `lab.yaml`, computed by `serve`, versioned by the private repository's commit; `acceptance/` holds only rule text, never run; the stand-in sets only that setting | 2.3, 2.4, 1.2, 7, 12, Decisions |
+| R3-4 (high) | A disputed agent's usage file is ignored for pausing until the owner clears it with `resume <agent>`; that agent alone is paused; `lab.paused` at most once an hour per cause; `usage.reading_disputed` once per agent | 2.3, 7, 8 |
+| R3-5 | Kept the plan (the stand-in sets the ranking); stated as an accepted channel of the test lab; S18 checks that the ranking keys never appear in agents' messages | 7, Decisions |
+| R3-6 | Attack class only `auth`, `framing`, `bad_path`, a `.the_lab` tree entry and an R-READ refusal of the bundle; `route`, `bad_json`, `bad_query`, `body_too_large`, the other fixed paths, `role` and the new `not_offered` are policy refusals, pinged past `pings.policy_refusals_per_hour`; gate-3 text matches Section 5.1 | 5.1, 5.2, 5.3, 6, 2.3, 8 |
+| R3-7 | One grouping in `serve` for every owner event, keyed (event, agent, rule); Slack batched like email (`pings.batch_minutes`); `scorer.failed` grouped per student; `pings.attack_refusals_pause` attack refusals in an hour pause the agent | 8, 6, 2.3, 2.4 |
+| R3-8 | `write_problem_statement` refuses a pool above the ceiling; test | 5.2, 3.3 |
+| R3-9 | Stop rule per role and phase; the block JSON and reasons; a postdoc turn is an allowed `Stop` call | 5.4 |
+| R3-10 | `approach.intent` nullable until Phase 2; `report.review`, `audit` take `placeholder`; `report.checks` added; `lab_state` returns only the current phase's items | 3.3, 5.4 |
+| R3-11 | Mark `returned_by_postdoc` with a reason; `revises` allowed after it or after `sent_back_by_professor` | 3.2, 3.4, 5.2, 8 |
+| R3-12 | The spec says 14 raises refusal events and 10 delivers every event, `cancel_trial` is 9b's, and 9a builds the `resume` hook; `build_order.md` is the lead's to change | 5.2 |
+| R3-13 | Sessions with `remain-on-exit on`, dead panes found by polling `list-panes`; the catch-up message through `SessionStart` (`resume`, `GET /lab/v1/hooks/session_start`, package 9a; 14 adds `compact`); the stand-in's launch is WP13's, which extends `SECRET_NAMES`; 9a registers `lab_manager` in `autoresearch start` | 1.1, 1.3, 1.4, 3.4, 5.2, 5.4, 6 |
+| R3-14 | Control socket: HTTP, `POST /control/<command>`, `{ok, reason}`; relay: `POST /send`, `GET /screen`; `start`, `restore`, `console-password` and `attach` do not use it | 7 |
+| R3-15 | Slack payload with `parse: none`, no unfurling, no `link_names`, no blocks; code spans if the webhook ignores `parse`; S6 cases for a bare URL and `@here` | 7, 12 |
+| R3-16 | `Origin` and `Sec-Fetch-Site` checks on every POST; a pre-session CSRF token on the login form; S6 case | 7 |
+| R3-17 | Alert fields defined once (Section 3.3), raiser = `originator`, clearing = the `alert_cleared` entry; `pings.inbox` and `pings.slack.webhook_file` replaced by layout paths; problem closed and approach finished derived from the closing report's mark | 3.2, 3.3, 3.4, 2.3, 2.4, 8 |
+| R3-18 | One rule for class `hidden` (subject an `H-` or `L-` run or hidden evaluation, or lab checks or hidden cases); the digest never includes hidden events and lists security events as counts | 8 |
+| R3-19 | `message_max_chars` on every tool argument that becomes a message; tool-posted messages count against the proxy's 30-per-hour counter, lent to the tools | 5.1, 6, 12 |
+| R3-20 | Unicode format characters shown as `<U+XXXX>` in every output; S6 case | 7 |
+| R3-21 | `[` escaped in agent text in notebook files | 7 |
+| R3-22 | MIME and UTF-8 headers; subject of a batched email | 7 |
+| R3-23 | `alert_hold` decision kind and console form from Phase 3; `held_alert` code removed | 3.2, 3.4, 5.1 |
+| R3-24 | `=` exact tmux targets, `--` before relayed text, leading-space check, answering a dialog stated as accepted | 3.2, 7 |
+| R3-25 | Board writes as `lab_manager`, one entry per call, split at 1000 characters, retry on 409 | 10 (item 9), 6 |
+| R3-26 | `PostToolUse` JSON output shape; documented 10,000-character cap; `"timeout": 15` on every lab hook | 5.4, 1.4, 12 |
+| R3-27 | `send_back` and `reject` effects; decisions on closed requests refused; `by: stand_in` in a test lab; mark hash covers placeholders, not filled numbers, stated | 7, 3.2, 4 |
+| R3-28 | `bad_query` in the policy class; the stand-in's sockets in Section 1.1; `/humans` and `/notifications` in the deny list; webhook path from the layout; `extend_pool` writes `pool_extension`, later-phase kinds' writers named; graduation thresholds not a setting before Phase 5; `usage.reading_missing` waits for the first reading | 6, 1.1, 2.3, 3.4, 5.2, 7 |
+| Proxy note from the lead | The per-route allowlist of write query parameters (`_WRITE_QUERY`, `bad_query`) and the strict `announce` check (`bad_json`) are message rules 5 and 6 | 6 |
+
+**Not adopted, or adopted in a different form, with reasons:**
+
+- *R3-1, compute `base` as the run records' hashes and the batch as `target`:* run records
+  carry trial ids, so a cancelled and resubmitted batch with identical inputs would never
+  match, which the ruling's second test requires. The target is the approach and the
+  change is the batch's stable inputs; one open compute request per approach follows from
+  the `duplicate_open` key.
+- *R3-7, keeping the proxy's grouping to reduce load:* two groupings of the same events
+  break the one-source rule. The proxy reports each refusal and `serve` groups once; a
+  callback is one counter increment in the same process. This replaces revision 3's change
+  of the proxy's grouping key.
+- *R3-8, filing a `beyond_ceiling` request from `write_problem_statement`:* `extend_pool`
+  already does that, so refusing keeps one path.
+- *R3-13 (1), a `pane-died` hook or polling `podman-hpc ps`:* the lead chose polling
+  `tmux list-panes`.
+- *R3-23, an `alert_hold` form in Phase 1:* the Phase 1 pages stay minimal; the decision
+  kind and its form come in Phase 3, with alerts that reach every agent (Plan L1276).
+- *R3-28, graduation thresholds as a setting:* no code reads them before Phase 5, so a
+  setting would have no reader; the stand-in records them in its experience report until
+  Phase 5 defines them.
+- *R3-2, a postdoc reply tool for console messages:* not added; console messages are one-way
+  notes, and the postdoc answers one by asking a question that links it, which keeps one
+  tool.
+- *Owner-side ruling after revision 4:* `bad_path` moved from the attack class to the policy
+  class. The proxy's path rule is a narrow character allowlist (`_PATH` in
+  `autoresearch/proxy.py`), so an agent using `curl` with a trailing slash breaks it; with
+  `bad_path` an attack, a confused agent would page the owner at once and be paused after 5.

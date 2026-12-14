@@ -26,6 +26,7 @@ then show the already-merged commits again and may conflict.
 | [#4](https://github.com/khegazy/autoresearch/pull/4) | `build/06-test-problem` | The Poisson test problem, its tests and the plan's measurements; adversarial review; D-024 | **After #3**, once its checks pass. |
 | [#5](https://github.com/khegazy/autoresearch/pull/5) | `build/07-proxy` | The proxy between agents and the_lab.api, its tests (fake and real server), its adversarial review; D-025 | **After #4**, once its checks pass. |
 | [#6](https://github.com/khegazy/autoresearch/pull/6) | `build/03b-agent-image` | The agent container image and its launch command, site tests on Perlmutter, its adversarial review (seccomp, read-only image, limits); D-026 | **After #5**, once its checks pass. |
+| [#7](https://github.com/khegazy/autoresearch/pull/7) | `build/02b-interface-spec` | Interface specification revisions 3 and 4: the WP2b sections (professor's interfaces, records, pings, Phase 1 tools) after two adversarial reviews; build-order package 14; build-effort record | **After #6, and after you review it** (with #2: "Decisions to review first", items 15 onward). |
 
 ## Repository settings
 
