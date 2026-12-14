@@ -214,6 +214,28 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
    succeeded. The lab manager must retry a failed agent start; the site tests retry this one
    error up to three times.
 
+## 8. The scorer container
+
+Measured on a login node with the trial image, for `docs/design/scorer.qmd`
+(`tests/site/test_scorer_site.py`).
+
+1. **Standard input works.** `podman-hpc run --interactive` passes the request through
+   standard input without a terminal, so the scorer needs no extra mount for its request.
+2. **A timeout kill must go through the container name.** Killing the `podman-hpc run`
+   client after a timeout leaves the container running. The lab names the container and runs
+   `podman-hpc rm --force --time=0 <name>`. Without `--time=0` the removal waits 10 s for the
+   process to stop (30.8 s in total for a 20 s limit); with it, 20.9 s.
+3. **Root in the container is the host user.** With `--cap-drop=all` it still reads the owner's
+   `0700` trial folder through a read-only mount and writes the `/result` mount.
+4. **The hardening is visible from inside.** `Seccomp: 2`, `CapEff: 0`, `NoNewPrivs: 1`,
+   `memory.max` of 4 GiB, `pids.max` of 512, one process, no Unix socket, and neither DNS nor
+   TCP to any of four test addresses (two public, one link-local, one loopback).
+5. **The safe-read calls work on the mounts.** `O_PATH | O_NOFOLLOW` with `fstat`, reopening
+   through `/proc/self/fd/N`, and the hard-link count (`st_nlink`) all behave as on the host.
+6. **Cost.** One scoring takes about 4 to 6 s, mostly importing PyTorch; the scorer itself
+   (NumPy only) is a small part.
+7. **Not measured.** Frontier (Apptainer) has not been tried.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -222,3 +244,4 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.
+- Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.

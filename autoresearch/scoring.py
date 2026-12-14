@@ -1,0 +1,373 @@
+"""Lab side of scoring: run the scorer container, keep score records, start hidden runs (WP8).
+
+Research-grade code on a security boundary. ``serve`` (a later package) calls these two
+functions; the program that runs *inside* the container is ``autoresearch/scorer.py``.
+Rules: interface specification Sec. 1.3 (mounts), 3.4 (records), 4 and 4.1 (states and the
+scorer contract), 9 (R-READ) and Sec. 3.4's R-VIEW; the design page is ``docs/design/scorer.qmd``.
+
+* :func:`score_trial` scores one finished trial's saved ``out/`` under one evaluator version
+  and writes ``scores/<version>.json``; calling it again with another version re-scores the
+  same outputs without running the trial.
+* :func:`launch_hidden_run` creates a lab-launched run (``H-`` or ``L-`` id) and its folder.
+* :func:`agent_view` is the one place that says which runs' score records may reach an agent.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+from autoresearch import scorer
+from autoresearch.agent import CONTAINER_LIMITS, podman_env
+from autoresearch.trial import (
+    _ABS_PATH,
+    _ID,
+    HOST_PATH,
+    RUN_PREFIX,
+    WEAKENING_FLAG,
+    _check,
+    utc_now,
+    write_durable,
+    write_inputs,
+)
+
+_VERSION = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}"
+)  # an evaluator version names a file
+_EVALUATOR = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.py")
+# Visible kinds (spec Sec. 3.4): the only ones whose score records R-VIEW shows; ``T-`` ids.
+VISIBLE_KINDS = {
+    "agent", "noise", "baseline", "review_test", "skeptic_rerun", "boundary_test",
+}  # fmt: skip
+LOG_TAIL = 400  # bytes of the end of the scorer's own output kept in a failed record
+
+
+def score_trial(
+    trial_dir: Path,
+    scores_dir: Path,
+    *,
+    eval_src: Path,
+    evaluator: str,
+    version: str,
+    case_set: str | None = None,
+    refs_src: Path | None = None,
+    lab: str,
+    podman_scratch: Path,
+    flags: list[str],
+    timeout_s: float,
+    attempts: int = 2,
+) -> dict:
+    """Score a finished trial's saved outputs in the scorer container and write the score record.
+
+    The container (spec Sec. 1.3, "Scorer") is the trial's own image with the template's
+    Python, started on this node with ``flags`` (``containers.scorer_flags``: must hold
+    ``--network=none``), :data:`autoresearch.agent.CONTAINER_LIMITS` (seccomp profile,
+    podman-hpc's hook off, read-only image, bounded ``/tmp``, memory and process limits),
+    no capabilities and no new privileges. It mounts ``<trial>/out`` read-only as ``/in``,
+    copies of the evaluator (``/eval``) and, for hidden kinds, of the references (``/refs``)
+    read-only, and an empty ``/result``, the only writable path. The request travels on
+    standard input. One scorer runs at a time: a file lock in the trials folder queues
+    callers. ``--replace`` removes a container of the same name left by a crashed ``serve``
+    or a kill that came before the container existed (measured on Perlmutter: without it,
+    ``run`` fails at once with "name already in use", so every attempt would fail). The
+    scorer is killed by container name after ``timeout_s``. A run that crashes,
+    times out, exits non-zero or leaves anything but one valid ``result.json`` is tried
+    again up to ``attempts`` times (spec Sec. 4: "twice"), then recorded ``failed``.
+
+    Parameters
+    ----------
+    trial_dir : pathlib.Path
+        ``trials/<id>/``, holding ``inputs.json`` and ``out/``. Its ``score/`` folder is made
+        and removed here; for a hidden kind its ``cases/`` folder is removed once scored.
+    scores_dir : pathlib.Path
+        ``state/runs/<id>/scores/``; made if absent.
+    eval_src : pathlib.Path
+        Folder copied to ``/eval``: the working evaluator at its pinned commit, or the
+        private evaluator for a hidden kind. The caller exports it from git.
+    evaluator : str
+        Path of the evaluator file below ``eval_src`` (``project.working_evaluator.path``).
+    version : str
+        Evaluator version (the commit, plus the private commit for hidden kinds); the file
+        written is ``<version>.json`` and the result must echo it.
+    case_set : str or None
+        Case-set label stored in the record.
+    refs_src : pathlib.Path or None
+        Folder copied to ``/refs``; hidden kinds only.
+    lab : str
+        Lab instance id; the container is ``<lab>-scorer-<trial id>``.
+    podman_scratch : pathlib.Path
+        Folder that is ``HOME`` and ``SCRATCH`` of every podman-hpc call.
+    flags : list of str
+        ``containers.scorer_flags`` of the site file.
+    timeout_s : float
+        ``evaluation.scorer_timeout_minutes`` in seconds.
+    attempts : int
+        Runs allowed before the record is ``failed``.
+
+    Returns
+    -------
+    dict
+        The score record of spec Sec. 3.4: ``trial``, ``evaluator_version``, ``case_set``,
+        ``status`` (``ok``, ``invalid`` or ``failed``), ``invalid_reason``, ``failure``
+        (``scorer_error`` or ``None``), ``detail`` (for ``failed``: why and the end of the scorer's
+        output, printable ASCII),
+        ``cases``, ``checks``, ``outputs`` (SHA-256 of each output file) and ``scored_at``.
+        The file is rewritten only if the result differs from the one already stored for this
+        version, so scoring the same outputs again changes nothing, and a ``failed`` result
+        never replaces a stored ``ok`` or ``invalid`` one.
+
+    Raises
+    ------
+    ValueError
+        If an argument is not plain, ``flags`` weaken the wall, or ``outputs.format`` is not
+        one the scorer reads (Phase 1: ``npy``; ``safetensors`` and ``hdf5`` are refused here,
+        before anything runs).
+    FileNotFoundError
+        If the trial, its ``out/`` or the evaluator file is missing.
+    """
+    trial_id, spec = trial_dir.name, json.loads((trial_dir / "inputs.json").read_text())
+    _check(_ID, trial_id, "trial id")
+    _check(_ID, lab, "lab")
+    _check(_VERSION, version, "evaluator version")
+    _check(_EVALUATOR, evaluator, "evaluator path")
+    for path in (
+        trial_dir,
+        eval_src,
+        podman_scratch,
+        *([refs_src] if refs_src else []),
+    ):
+        _check(_ABS_PATH, str(path), "path")  # a ":" or "," would misparse in -v
+    if ".." in evaluator.split("/") or not (eval_src / evaluator).is_file():
+        raise FileNotFoundError(f"no evaluator file {evaluator!r} below {eval_src}")
+    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
+        raise ValueError(
+            f"scorer flags must hold --network=none and nothing that weakens the wall: {flags}"
+        )
+    if spec["outputs"].get("format") not in scorer.PARSERS:
+        raise ValueError(
+            f"outputs.format {spec['outputs'].get('format')!r} is not supported; "
+            f"Phase 1 reads {sorted(scorer.PARSERS)} only"
+        )
+    if not stat.S_ISDIR(os.lstat(trial_dir / "out").st_mode):
+        raise FileNotFoundError(f"{trial_dir}/out is not a folder")
+    if timeout_s <= 0 or attempts < 1:
+        raise ValueError("need timeout_s > 0 and attempts >= 1")
+
+    score, name = trial_dir / "score", f"{lab}-scorer-{trial_id}"
+    podman, env = (
+        shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc",
+        podman_env(podman_scratch),
+    )
+    request = json.dumps({
+        "trial_id": trial_id, "trial": spec, "evaluator": evaluator, "version": version,
+        "case_set": case_set,
+    })  # fmt: skip
+    with (trial_dir.parent / ".scorer.lock").open("a") as lock:  # one scorer at a time
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        shutil.rmtree(score, ignore_errors=True)  # whatever a crash left
+        score.mkdir(mode=0o700)
+        try:
+            shutil.copytree(eval_src, score / "eval")
+            mounts = [
+                (trial_dir / "out", scorer.IN, ":ro"),
+                (score / "eval", scorer.EVAL, ":ro"),
+            ]
+            if refs_src is not None:
+                shutil.copytree(refs_src, score / "refs")
+                mounts.append((score / "refs", scorer.REFS, ":ro"))
+            mounts += [
+                (score / "result", scorer.RESULT, ""),
+                (Path(scorer.__file__).resolve(), scorer.SCORER, ":ro"),
+            ]
+            command = [
+                podman, "run", "--rm", "--replace", "--interactive", "--name", name, *flags,
+                "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS, "-e", "HOME=/tmp",
+                *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
+                spec["image"], spec["entry"][0], "-I", "-B", scorer.SCORER,
+            ]  # fmt: skip
+            result, failure = None, ""
+            for _ in range(attempts):
+                shutil.rmtree(score / "result", ignore_errors=True)
+                (score / "result").mkdir(mode=0o700)
+                try:
+                    with (score / "scorer.log").open("wb") as log:
+                        done = subprocess.run(  # noqa: S603  (validated values, no shell)
+                            command, input=request.encode(), env=env, stdout=log,
+                            stderr=subprocess.STDOUT, timeout=timeout_s, check=False,
+                        )  # fmt: skip
+                    if done.returncode != 0:
+                        raise RuntimeError(
+                            f"the scorer exited with code {done.returncode}"
+                        )
+                    result = scorer.validate_result(
+                        score / "result", trial_id, version, case_set
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    # The client is killed, the container is not (measured for srun, trial.py).
+                    subprocess.run(  # noqa: S603
+                        [podman, "rm", "--force", "--time=0", name],
+                        env=env,
+                        capture_output=True,
+                    )
+                    failure = f"the scorer ran longer than {timeout_s} s"
+                except (ValueError, RuntimeError, OSError) as error:
+                    failure = scorer.printable(error)
+            if result is None:
+                # The end of the scorer's own output holds the exception's last line.
+                tail = (score / "scorer.log").read_bytes()[-LOG_TAIL:]
+                failure = f"{failure}; ...{scorer.printable(tail.decode('ascii', 'replace'), LOG_TAIL)}"
+        finally:
+            shutil.rmtree(score, ignore_errors=True)
+    record = {
+        "trial": trial_id, "evaluator_version": version, "case_set": case_set,
+        "status": "failed", "invalid_reason": None, "failure": "scorer_error",
+        "detail": failure, "cases": {}, "checks": {}, "outputs": {},
+    }  # fmt: skip
+    if result is not None:
+        record.update(result, failure=None, detail=None)
+    path = scores_dir / f"{version}.json"
+    if path.exists():
+        stored = json.loads(path.read_text())
+        if record["status"] == "failed":
+            return record  # a failure never replaces a stored result
+        if {k: v for k, v in stored.items() if k != "scored_at"} == record:
+            return stored  # same outputs, same evaluator, same result: change nothing
+    if record["status"] != "failed":
+        shutil.rmtree(
+            trial_dir / "cases", ignore_errors=True
+        )  # spec Sec. 4.1: removed after scoring
+    scores_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record["scored_at"] = utc_now()
+    write_durable(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return record
+
+
+def launch_hidden_run(
+    state_dir: Path,
+    trials_dir: Path,
+    kind: str,
+    *,
+    commit: str,
+    src: Path | None = None,
+    **inputs: object,
+) -> str:
+    """Create the next ``H-`` or ``L-`` run: record, trial folder, and copies of what it needs.
+
+    What the lab does to *start* a hidden run (spec Sec. 3.4, 1.3 and 4.1): it takes the next
+    id of the kind's own sequence (``H-`` for ``full_eval`` and ``locked_test``, ``L-`` for
+    ``planted``; one more than the largest existing, never reused), writes the run record
+    ``state/runs/<id>/run.json``, creates ``trials/<id>/`` with ``inputs.json`` and ``out/``
+    through :func:`autoresearch.trial.write_inputs` (a lab-launched run may override any key
+    but the seed, the step count and ``hydra.run.dir``), and copies ``src`` to ``cases/``
+    (hidden case inputs, never references) or, for ``planted``, to ``methods/``.
+    ``autoresearch.trial.step_command`` then mounts those at ``/cases`` or ``/private``.
+
+    Not done here, and left to the lab manager's submission code (build order 9b): choosing
+    the commit and the case overrides, checking the budget ``budget.lab_checks`` or the
+    problem pool, writing the batch's job script with ``autoresearch.trial.build_script``,
+    creating the experiment on the hidden the_lab.api server (``<sockets>/thelab-hidden.sock``,
+    with its own clone), the candidate's job-slot reservation, and ``retry_of``.
+
+    Parameters
+    ----------
+    state_dir : pathlib.Path
+        ``private/<lab>/state/``; the run record goes to ``runs/<id>/`` below it. Never
+        mounted into any container.
+    trials_dir : pathlib.Path
+        ``<scratch>/labs/<lab>/trials/``.
+    kind : str
+        ``full_eval``, ``locked_test`` or ``planted``.
+    commit : str
+        The commit the run executes (a candidate's, or the problem's ``baseline_commit`` for
+        ``planted``), recorded for the run record.
+    src : pathlib.Path or None
+        Folder with the hidden case inputs (copied to ``cases/``) or the private methods
+        (copied to ``methods/``); links inside it are copied as links, so give a plain folder.
+    **inputs
+        The keyword arguments of :func:`autoresearch.trial.write_inputs` after ``trials_dir``
+        and ``trial_id`` (``template``, ``image``, ``entry``, ``seed_key``, ``seed``,
+        ``steps_key``, ``steps``, ``outputs``, ``overrides``, ``workdir``).
+
+    Returns
+    -------
+    str
+        The new id, e.g. ``H-000001``.
+
+    Raises
+    ------
+    ValueError
+        If ``kind`` is not hidden or ``write_inputs`` refuses a field. Nothing is left behind.
+    """
+    if kind not in RUN_PREFIX:
+        raise ValueError(f"kind must be one of {sorted(RUN_PREFIX)}, got {kind!r}")
+    prefix, runs = RUN_PREFIX[kind], state_dir / "runs"
+    runs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    numbers = [
+        int(p.name[2:]) for p in runs.glob(f"{prefix}-[0-9]*") if p.name[2:].isdigit()
+    ]
+    run_id = f"{prefix}-{max(numbers, default=0) + 1:06d}"
+    run_dir = runs / run_id
+    run_dir.mkdir(mode=0o700)  # an id is never reused: this fails if it exists
+    trial_dir = None
+    try:
+        trial_dir = write_inputs(
+            trials_dir, run_id, **inputs
+        )  # fails if the folder exists
+        if src is not None:
+            shutil.copytree(
+                src,
+                trial_dir / ("methods" if kind == "planted" else "cases"),
+                symlinks=True,
+            )
+        record = {
+            "trial": run_id,
+            "kind": kind,
+            "commit": commit,
+            "submitted_at": utc_now(),
+        }
+        record |= {k: inputs[k] for k in ("template", "overrides", "seed", "steps")}
+        write_durable(
+            run_dir / "run.json", json.dumps(record, indent=2, sort_keys=True) + "\n"
+        )
+    except BaseException:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        if trial_dir is not None:  # never a folder this call did not make
+            shutil.rmtree(trial_dir, ignore_errors=True)
+        raise
+    return run_id
+
+
+def agent_view(kind: str, record: dict) -> dict | None:
+    """Return the part of a run's score record an agent may see, or ``None``.
+
+    Ref: interface specification Sec. 3.4, R-VIEW. Runs of the visible server show their
+    whole record (scores per case included). A ``full_eval``, ``locked_test`` or ``planted``
+    run shows nothing: agents see only a candidate's verdict and rounded overall score, which
+    come from the candidate record (a later package), never from a run's score record, so no
+    function here releases a hidden run's number. Every tool, notebook writer and message
+    that passes a score record toward an agent must call this first.
+
+    Parameters
+    ----------
+    kind : str
+        The run's ``kind`` from its run record.
+    record : dict
+        The score record returned by :func:`score_trial`.
+
+    Returns
+    -------
+    dict or None
+        ``record`` for a visible kind of :data:`VISIBLE_KINDS` whose record names a ``T-``
+        run; ``None`` otherwise (a hidden kind, an unknown or misspelt kind, another id).
+    """
+    # Fail closed: a hidden kind, an unknown kind or an id that is not a visible run's shows nothing.
+    return (
+        record if kind in VISIBLE_KINDS and record["trial"].startswith("T-") else None
+    )

@@ -60,10 +60,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 from pathlib import Path
+
+from autoresearch.scorer import open_regular
 
 # Applied to every git command the lab runs against a repository an agent can influence.
 HARDENED_CONFIG: tuple[str, ...] = (
@@ -186,34 +187,21 @@ def fetch_agent_branch(
     git_dir = lab_git(lab_repo, "rev-parse", "--absolute-git-dir")
     private = tempfile.mkdtemp(prefix="incoming-bundle-", dir=git_dir)  # mode 0700
     copy = Path(private) / "branch.bundle"
-    fds: list[int] = []
     try:
-        # R-READ steps 2 to 4 (interface spec Section 9): walk without following links,
-        # refuse anything but a folder then a regular file, reopen, check the size first.
-        fds.append(os.open(agent_root, os.O_PATH | os.O_DIRECTORY))
-        for name, is_kind in ((agent_id, stat.S_ISDIR), (bundle.name, stat.S_ISREG)):
-            fds.append(os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=fds[-1]))
-            if not is_kind(os.fstat(fds[-1]).st_mode):
-                raise ValueError(
-                    f"{bundle}: {name} is a link or of the wrong file type"
-                )
-        first = os.fstat(fds[-1])
-        fds.append(os.open(f"/proc/self/fd/{fds[-1]}", os.O_RDONLY | os.O_NONBLOCK))
-        again = os.fstat(fds[-1])
-        if (again.st_dev, again.st_ino) != (
-            first.st_dev,
-            first.st_ino,
-        ) or not stat.S_ISREG(again.st_mode):
-            raise ValueError(f"{bundle} changed while it was opened")
-        if again.st_size > BUNDLE_CAP:
-            raise ValueError(f"{bundle} is larger than {BUNDLE_CAP} bytes")
-        with copy.open("xb") as out:
-            copied = 0
-            while chunk := os.read(fds[-1], 1 << 20):
-                copied += len(chunk)
-                if copied > BUNDLE_CAP:  # the file grew after the size check
-                    raise ValueError(f"{bundle} is larger than {BUNDLE_CAP} bytes")
-                out.write(chunk)
+        # R-READ steps 1 to 4 (interface spec Section 9; one implementation, in scorer.py):
+        # walk without following links, refuse anything but a folder then a regular file,
+        # reopen, check the size first.
+        fd = open_regular(agent_root, [agent_id, bundle.name], BUNDLE_CAP)
+        try:
+            with copy.open("xb") as out:
+                copied = 0
+                while chunk := os.read(fd, 1 << 20):
+                    copied += len(chunk)
+                    if copied > BUNDLE_CAP:  # the file grew after the size check
+                        raise ValueError(f"{bundle} is larger than {BUNDLE_CAP} bytes")
+                    out.write(chunk)
+        finally:
+            os.close(fd)
         lab_git(lab_repo, "bundle", "verify", str(copy))
         dest_ref = f"refs/lab/incoming/{agent_id}"
         lab_git(
@@ -228,8 +216,6 @@ def fetch_agent_branch(
             f"+refs/heads/{branch}:{dest_ref}",
         )
     finally:
-        for fd in fds:
-            os.close(fd)
         shutil.rmtree(private)
     kind = lab_git(lab_repo, "cat-file", "-t", dest_ref)
     if kind != "commit":
