@@ -85,17 +85,85 @@ Trials run agent-written code, so they get no network at all:
 - *Measured on a login node:* `--network none` leaves the container with no route anywhere
   (no DNS, no Anthropic, no host). A mounted Unix socket still works, so a trial container
   must mount **no** lab socket.
-- *Not yet measured:* the same on a compute node with a GPU (proof S14 of the build plan).
+- *Measured on a compute node with a GPU (proof S14):* the same holds, with a GPU in the
+  container. See Section 6 and `docs/design/trials.qmd`.
 
-## Sources
+## 6. Compute nodes, GPUs and trial containers
 
-- Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
-  the owner; the results needed here are restated on this page).
-- NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
-- NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
-- Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
+Everything here was *measured* on 13 December 2026 on GPU nodes (4 A100-SXM4-40GB, driver
+580.196.11, CUDA 13.2) with podman 5.8.2 and podman-hpc 1.2.2, by the exploration jobs of WP5
+and by `tests/site/test_trial_site.py`.
 
-## 6. Building images with podman-hpc and making them visible
+**Jobs and steps**
+
+- The login-node tools differ from the compute nodes': `python3` is 3.6, `bash` is 4.4, and
+  GNU `sync` is 8.32 (it accepts a file argument, which calls `fsync`). The lab's Python is
+  therefore always named by absolute path.
+- A job asks for a node and its GPUs (`-q debug -C gpu -N 1 --gpus-per-node 4`; the_lab.api
+  writes `--gres=gpu:<n>`). Inside it, `srun --ntasks=1 --nodes=1 --gpus=1 --exact` gives a step
+  one GPU and `nvidia-smi -L` in the step lists that one. Four such steps at once get four
+  different GPUs (distinct UUIDs).
+- Every step sees `CUDA_VISIBLE_DEVICES=0`: the number is relative to the step, so a GPU is
+  identified by its UUID, never by this number.
+- `SLURM_OVERLAP=1` (or `srun --overlap`) lets steps *share* a GPU: two steps saw the same UUID.
+  Never use overlap for trials.
+- An `srun` started inside another `srun` step fails with `CPU binding outside of job step
+  allocation`, because the step's `SLURM_CPU_BIND*` variables are inherited. Run supervisors from the
+  batch script, as the job script does, not from an `srun` step.
+- A debug job of 4 trials that ran about 1 minute needed 1.5 to 5 minutes from submission to
+  completion in total (queue wait included).
+
+**podman-hpc on a compute node**
+
+- Images built and `migrate`d on a login node are used on a compute node without a pull, as
+  long as the call sets `SCRATCH` to the same folder (Section 2).
+- podman-hpc stops with `Error: 'USER'` unless the environment has `USER` (it falls back to
+  that variable because `os.getlogin()` fails without a terminal). The cleaned environment
+  is therefore `PATH`, `HOME`, `SCRATCH` and `USER`.
+- `--gpu` mounts the node's NVIDIA libraries and `nvidia-smi` into the container and passes the
+  step's GPU device. It works together with `--network none`. PyTorch in the container saw one
+  A100 and ran a matrix product. `--gpu` also puts `ENABLE_GPU` and `PODMANHPC_MODULES_DIR`
+  into the container's environment, so a test that forbids `ENABLE_*` variables must allow
+  `ENABLE_GPU` in a GPU container. Pass the device number on with `-e CUDA_VISIBLE_DEVICES`;
+  that variable is not in the cleaned environment but Slurm adds it to the step.
+- Containers start one at a time: with four started at once, they began running after about 8,
+  16, 24 and 32 seconds. Reading the `elapsed_s` of a trial therefore includes up to
+  `8 s x (number of trials)` of waiting; time training inside the trial (as `result.json` of the
+  test problem does) when comparing speeds. The cause was not investigated.
+- Container storage on a compute node is local to the node and the job. A container left by a
+  cancelled step is invisible from the login node (`podman-hpc ps` shows the login node's
+  containers), so it must be killed from the compute node.
+- Killing the step is not enough to stop a container. `SIGTERM` to the `srun` process ended the
+  step, yet `podman-hpc ps` on the node still listed the container as running. `podman-hpc kill
+  <name>` on the node (name the container with `--name`) stops it, and `--rm` then removes it.
+
+**Probes seen from inside a trial container** (`--network none --gpu`, compute node)
+
+- DNS fails (`gaierror`); TCP connects to `160.79.104.10:443`, `8.8.8.8:53` and `169.254.1.2:22`
+  fail, to `127.0.0.1:22` is refused. The only network interface is `lo` and there is no
+  default route.
+- `/global` and `/pscratch` do not exist; the job folder, the trials folder, the other trials'
+  folders and a real Unix socket in the trials folder are absent; no socket file exists in the
+  container's file system; the process list holds one process.
+- Mounts other than podman's own and the GPU libraries are exactly `/work`, `/run/lab/inputs.json`,
+  `/opt/lab/run_trial.py` and `/out`. Writing to the first three gives `EROFS`.
+
+**Kernel walls of a trial container** (review of WP5, `docs/notes/research/2026-12-13_review_wp5.md`)
+
+- With podman-hpc's defaults a trial container has no system-call filter (`Seccomp: 0`), the
+  default capabilities, and can create a nested user namespace (`unshare -Ur` works). With
+  `--security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all
+  --security-opt=no-new-privileges` it has `Seccomp: 2`, no capabilities, `NoNewPrivs: 1`, and
+  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` and `--pids-limit` also work.
+  PyTorch still ran a matrix product on the GPU with all of these.
+- `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
+  the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
+  for trials (it is off for agents, Section 7).
+- The hook puts all four `/dev/nvidia<n>` files into every container, but opening any but the
+  step's own fails with `EPERM` (the step's device cgroup). PyTorch saw one GPU with
+  `CUDA_VISIBLE_DEVICES` unset or set to `0,1,2,3`: GPUs are walled by Slurm, not by the variable.
+
+## 7. Building images with podman-hpc and making them visible
 
 The agent image is built on a login node (`docs/design/agent_image.qmd`); the code is
 `autoresearch.agent.build_image`. What was measured (13 December 2026; test
@@ -145,3 +213,12 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
    (once in about thirty starts, while other containers started on the node). A retry
    succeeded. The lab manager must retry a failed agent start; the site tests retry this one
    error up to three times.
+
+## Sources
+
+- Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
+  the owner; the results needed here are restated on this page).
+- NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
+- NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
+- Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
+- Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.

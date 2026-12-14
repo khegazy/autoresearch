@@ -121,7 +121,7 @@ def test_prediction_is_made_in_evaluation_mode(tmp_path):
         {"_target_": "test_poisson1d_adversarial.TrainingModeProbe"},
         "train.steps=2",
     )
-    assert not np.load(tmp_path / "prediction.npz")["u"].any()
+    assert not np.load(tmp_path / "prediction.npy").any()
 
 
 @pytest.mark.parametrize(
@@ -169,24 +169,29 @@ def test_grid_error_approximates_the_continuous_relative_l2():
     )
 
 
-def write_run(run, arrays: dict):
-    """A run folder on the paper's case holding ``arrays`` in prediction.npz."""
+def write_run(run, array=None, **archive):
+    """A run folder on the paper's case: ``prediction.npy`` holding ``array``, or, with
+    keyword arrays, an ``.npz`` archive saved under that name."""
     run.mkdir()
     OmegaConf.save(
         OmegaConf.create({"problem": PAPER_KW, "seed": 0}), run / "config.yaml"
     )
-    np.savez(run / "prediction.npz", **arrays)  # pickles object arrays
+    if archive:
+        with (run / "prediction.npy").open("wb") as f:
+            np.savez(f, **archive)
+    else:
+        np.save(run / "prediction.npy", array)  # pickles object arrays
     return run
 
 
-def test_score_run_refuses_extra_missing_and_pickled_arrays(tmp_path):
+def test_score_run_refuses_archives_and_pickled_arrays(tmp_path):
     u = PAPER.u(eval_grid()).numpy()
-    assert score_run(write_run(tmp_path / "ok", {"u": u})) == 0.0
-    with pytest.raises(ValueError, match="only the array"):
-        score_run(write_run(tmp_path / "extra", {"u": u, "truth": u}))
-    with pytest.raises(ValueError, match="only the array"):
-        score_run(write_run(tmp_path / "missing", {"v": u}))
+    assert score_run(write_run(tmp_path / "ok", u)) == 0.0
+    with pytest.raises(
+        ValueError, match=r"plain \.npy"
+    ):  # an archive under the .npy name
+        score_run(write_run(tmp_path / "archive", u=u, truth=u))
     pickled = np.empty(EVAL_POINTS, dtype=object)
     pickled[:] = list(u)
     with pytest.raises(ValueError):  # numpy refuses object arrays without allow_pickle
-        score_run(write_run(tmp_path / "pickled", {"u": pickled}))
+        score_run(write_run(tmp_path / "pickled", pickled))

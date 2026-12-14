@@ -1,0 +1,484 @@
+"""Trial template: how a batch of trials becomes one Slurm job of container steps.
+
+One module, three roles, Python standard library only (so it runs everywhere):
+
+1. **Lab side** (login node): :func:`write_inputs` validates one trial's overrides and
+   writes its folder (Sec. 4.1 of the interface specification); :func:`build_script` writes
+   the batch's job script, which the patched the_lab.api submits as one experiment.
+2. **Job side** (compute node, ``job_python -I trial.py step ...``): :func:`run_step`
+   supervises one trial: ``started`` file, one ``srun`` step that runs ``podman-hpc``,
+   cancellation, ``exit`` file.
+3. **Container side** (this file mounted read-only as ``/opt/lab/run_trial.py``):
+   :func:`launch` reads ``/run/lab/inputs.json`` and runs the trial's command.
+
+No string an agent supplied reaches a shell: the job script holds only lab-generated paths
+and ids, overrides travel in ``inputs.json`` and become one argument each of an argument
+list (interface specification Sec. 4.1 and review items F5 and M4).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import math
+import os
+import pwd
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+# Where the trial container sees its four mounts (interface spec. Sec. 1.3, "Trial").
+WORK, INPUTS, LAUNCHER, OUT = (
+    "/work",
+    "/run/lab/inputs.json",
+    "/opt/lab/run_trial.py",
+    "/out",
+)
+# Walls every trial container gets after the site's flags, so that a site flag cannot undo
+# them (podman takes the last of each). podman-hpc runs every container with
+# seccomp=unconfined (docs/sites/perlmutter.qmd Sec. 7); with these, agent code has podman's
+# system-call filter, no capabilities, no new privileges (no nested user namespace), a
+# read-only image with a bounded /tmp and a process limit. All measured to keep PyTorch on
+# the GPU working on a compute node (review of WP5, docs/notes/research/2026-12-13_review_wp5.md).
+# podman-hpc's hook stays on: it is what mounts the GPU (``--gpu``; measured, no GPU without
+# it), and it reads only the environment the lab sets. Sizes are provisional.
+TRIAL_LIMITS = (
+    "--security-opt=seccomp=/etc/containers/seccomp.json",
+    "--cap-drop=all", "--security-opt=no-new-privileges",
+    "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=8g",
+    "--pids-limit=4096",
+)  # fmt: skip
+# Site flags that would weaken a container's wall (privileges, host namespaces, the
+# system-call filter, the podman-hpc hook, extra mounts or variables); refused in the site
+# flags of agents (autoresearch.agent) and trials alike.
+WEAKENING_FLAG = re.compile(
+    r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
+    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns)|-v|-e)\b"
+)
+CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
+HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
+
+# Ids name folders and containers: no leading "." (".." would be the parent) or "-" (an option).
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_ABS_PATH = re.compile(r"/[A-Za-z0-9._/+-]+")
+_IMAGE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._/:@-]*"
+)  # not a leading "-": podman would read an option
+_FLAG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9._:=,@/-]*")
+_KEY = re.compile(r"\+?[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+_WORD = re.compile(
+    r"[A-Za-z0-9_.+/-]+"
+)  # a string override value: no space, quote, $, [ ] { } , =
+
+
+def _check(pattern: re.Pattern, value: object, what: str) -> str:
+    if not (isinstance(value, str) and pattern.fullmatch(value)):
+        raise ValueError(f"{what} must match {pattern.pattern!r}, got {value!r}")
+    return value
+
+
+def utc_now() -> str:
+    """Return the current UTC time as ``2026-12-13T05:00:00Z`` (interface specification Sec. 0)."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_durable(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` so that a crash leaves the old or the new file, never half.
+
+    Temporary file in the same folder, flush, ``fsync``, ``os.replace``, ``fsync`` of the
+    folder (interface specification Sec. 9, write rules).
+    """
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    with tmp.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def override_arg(key: str, value: bool | int | float | str) -> str:
+    """Render one Hydra override ``key=value`` from a scalar, or refuse it.
+
+    Parameters
+    ----------
+    key : str
+        Hydra key, optionally with a leading ``+`` (a new key), dotted names.
+    value : bool or int or float or str
+        A boolean, an integer, a finite float, or a plain word (letters, digits and
+        ``_ . + / -`` only). Lists, mappings, ``None``, ``nan``, words Hydra reads as null,
+        nan or inf, and any string with a space, quote, ``$``, bracket, comma or ``=`` are
+        refused, so Hydra cannot read an interpolation, a list or a sweep out of a value.
+
+    Raises
+    ------
+    ValueError
+        If the key or the value is not allowed.
+    """
+    _check(_KEY, key, "override key")
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float) and math.isfinite(value):
+        text = repr(value)
+    else:
+        text = _check(_WORD, value, f"value of override {key!r}")
+        # Hydra reads the words null, nan and inf (any case, signed) and an overflowing
+        # number such as 1e400 as None or a non-finite float (measured, hydra-core 1.3.8).
+        try:
+            finite = math.isfinite(float(text))
+        except ValueError:
+            finite = text.lower() != "null"
+        if not finite:
+            raise ValueError(
+                f"value of override {key!r} reads as null, nan or inf: {text!r}"
+            )
+    return f"{key}={text}"
+
+
+def write_inputs(
+    trials_dir: Path,
+    trial_id: str,
+    *,
+    template: str,
+    image: str,
+    entry: list[str],
+    seed_key: str,
+    seed: int,
+    steps_key: str,
+    steps: int,
+    outputs: dict,
+    overrides: dict[str, bool | int | float | str],
+    overridable: list[str] | None = None,
+    workdir: str = ".",
+) -> Path:
+    """Create ``<trials_dir>/<trial_id>/`` (mode 0700, with ``out/``) and write ``inputs.json``.
+
+    The fields are those of interface specification Sec. 4.1 plus ``image`` and ``workdir``
+    (the spec does not say where either comes from).
+
+    Parameters
+    ----------
+    trials_dir : pathlib.Path
+        Existing lab-owned folder that holds the trial folders.
+    trial_id : str
+        Folder name, e.g. ``T-000123``; letters, digits and ``._-``.
+    template, image : str
+        Template name and trial image reference (pinned by digest in ``lab.yaml``).
+    entry : list of str
+        Command run in the container; ``entry[0]`` is the image's Python (absolute path).
+    seed_key, steps_key : str
+        Hydra keys the lab sets from ``seed`` (int >= 0) and ``steps`` (int >= 1).
+    outputs : dict
+        The template's ``outputs`` (``format``, ``files``, ``max_bytes``), kept for the scorer.
+    overrides : dict
+        Scalar Hydra overrides (see :func:`override_arg`).
+    overridable : list of str or None
+        The template's ``overridable`` globs, for an agent's trial; the keys must match one,
+        and ``hydra.*``, ``*._target_`` and the seed and step keys are refused. ``None``
+        means a lab-launched trial, which may override any key but those set below.
+    workdir : str
+        Folder below ``/work`` the command starts in (``.`` for the repository root).
+
+    Returns
+    -------
+    pathlib.Path
+        The trial folder.
+
+    Raises
+    ------
+    ValueError
+        If any field is not allowed.
+    FileExistsError
+        If the trial folder exists (a trial id is never reused).
+    """
+    _check(_ID, trial_id, "trial id")
+    _check(_IMAGE, image, "image")
+    if not (
+        isinstance(entry, list)
+        and entry
+        and all(isinstance(a, str) and a and "\0" not in a for a in entry)
+        and entry[0].startswith("/")
+    ):
+        raise ValueError(
+            f"entry must be a list of strings starting with an absolute path: {entry!r}"
+        )
+    _check(_KEY, seed_key, "seed_key")
+    _check(_KEY, steps_key, "steps_key")
+    if not all(type(n) is int for n in (seed, steps)) or seed < 0 or steps < 1:
+        raise ValueError(
+            f"need integers seed >= 0 and steps >= 1, got {seed!r}, {steps!r}"
+        )
+    if (
+        not isinstance(outputs, dict)
+        or not isinstance(outputs.get("files"), list)
+        or not all(isinstance(f, str) for f in outputs["files"])
+    ):
+        raise ValueError(
+            f"outputs must be a mapping with a list of file patterns: {outputs!r}"
+        )
+    _check(re.compile(r"[A-Za-z0-9._/-]+"), workdir, "workdir")
+    if workdir.startswith("/") or ".." in workdir.split("/"):
+        raise ValueError(f"workdir must stay below /work, got {workdir!r}")
+    reserved = {seed_key, steps_key, "hydra.run.dir"}
+    for key in overrides:
+        name = key.removeprefix("+")
+        override_arg(key, overrides[key])
+        if name in reserved:
+            raise ValueError(f"override {key!r} is set by the lab")
+        if overridable is not None:
+            parts = name.split(".")
+            if "_target_" in parts or parts[0] == "hydra":
+                raise ValueError(
+                    f"override {key!r} is never allowed in an agent's trial"
+                )
+            if not any(fnmatch.fnmatchcase(name, glob) for glob in overridable):
+                raise ValueError(f"override {key!r} matches none of {overridable}")
+
+    trial_dir = trials_dir / trial_id
+    trial_dir.mkdir(mode=0o700)
+    trial_dir.chmod(0o700)  # the mode of mkdir is reduced by the umask but never raised
+    (trial_dir / "out").mkdir(mode=0o700)
+    spec = {
+        "template": template, "image": image, "entry": entry, "workdir": workdir,
+        "overrides": overrides, "seed_key": seed_key, "seed": seed,
+        "steps_key": steps_key, "steps": steps, "outputs": outputs,
+    }  # fmt: skip
+    write_durable(trial_dir / "inputs.json", json.dumps(spec, indent=2) + "\n")
+    return trial_dir
+
+
+def build_script(
+    trials_dir: Path,
+    trial_ids: list[str],
+    *,
+    batch_id: str,
+    job_python: str,
+    podman_scratch: Path,
+    flags: list[str],
+    gpus_per_node: int,
+) -> str:
+    """Return the job script of one batch: one supervised step per trial, run in parallel.
+
+    The script is the body the patched the_lab.api wraps and submits (interface spec.
+    Sec. 4.1, "Script"). It records where it started (the wrapper leaves it in the
+    checkout, which is the code mounted into the containers), changes to the lab-owned
+    trials folder, starts one :func:`run_step` per trial in the background with its
+    output in the trial's own logs, waits for all, prints the result line the_lab.api
+    reads and exits 0, so one failed trial never fails the batch. It has no ``export``
+    line (the_lab.api would hoist it above the preamble).
+
+    Parameters
+    ----------
+    trials_dir : pathlib.Path
+        Absolute lab-owned folder holding the trial folders; the script runs in it.
+    trial_ids : list of str
+        Distinct trial ids, one trial per GPU, at most ``gpus_per_node``.
+    batch_id : str
+        Batch id, printed in the result line.
+    job_python : str
+        Absolute path of the Python that runs this file on the compute node.
+    podman_scratch : pathlib.Path
+        Folder that is ``HOME`` and ``SCRATCH`` for every podman-hpc call (spec. Sec. 2.2).
+    flags : list of str
+        ``containers.trial_flags`` of the site file (network off, GPU).
+    gpus_per_node : int
+        GPUs of one node (site file).
+
+    Raises
+    ------
+    ValueError
+        If a value is not plain, the ids repeat, there are more trials than GPUs, or the
+        flags lack ``--network=none`` or hold a flag :data:`WEAKENING_FLAG` refuses.
+    """
+    if not 1 <= len(trial_ids) <= gpus_per_node or len(set(trial_ids)) != len(
+        trial_ids
+    ):
+        raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
+    _check(_ID, batch_id, "batch id")
+    if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
+        raise ValueError(
+            f"trial flags must hold --network=none and nothing that weakens the wall: {flags}"
+        )
+    for path in (trials_dir, job_python, podman_scratch):
+        _check(_ABS_PATH, str(path), "path")
+    launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])
+    lines = [
+        "#!/bin/bash",
+        'code="$(pwd -P)"',
+        f"cd {shlex.join([str(trials_dir)])} || exit 1",
+    ]
+    for trial_id in trial_ids:
+        _check(_ID, trial_id, "trial id")
+        args = shlex.join(
+            [
+                f"{trials_dir}/{trial_id}",
+                str(podman_scratch),
+                *(_check(_FLAG, f, "flag") for f in flags),
+            ]
+        )
+        lines.append(
+            f'{launcher} "$code" {args} > {trial_id}/stdout.log 2> {trial_id}/stderr.log &'
+        )
+    lines += [
+        "wait",
+        f"echo '{json.dumps({'lab_batch': batch_id, 'trials': len(trial_ids)})}'",
+        "exit 0",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def container_env(podman_scratch: Path) -> dict[str, str]:
+    """Return the only environment podman-hpc and ``srun``'s step get (the cleaned environment).
+
+    podman-hpc turns on host mounts from ``MOUNT_*`` and ``ENABLE_*`` variables, and keeps
+    its image store under ``$SCRATCH``, so both are set here and nothing else is inherited
+    (``docs/sites/perlmutter.qmd`` Sec. 2 and 3). ``USER`` is needed because podman-hpc
+    falls back to it when ``os.getlogin()`` fails, as it does on compute nodes (no
+    terminal); the name comes from the password database, not from the job's environment.
+    """
+    return {
+        "PATH": HOST_PATH, "HOME": str(podman_scratch), "SCRATCH": str(podman_scratch),
+        "USER": pwd.getpwuid(os.getuid()).pw_name,
+    }  # fmt: skip
+
+
+def step_command(
+    code_dir: Path, trial_dir: Path, podman_scratch: Path, flags: list[str], name: str
+) -> list[str]:
+    """Return the argument list of one trial's ``srun`` step (never run through a shell).
+
+    The step takes one GPU of the job. ``--export`` gives ``srun`` and everything below it
+    only :func:`container_env`; Slurm still adds its own ``CUDA_VISIBLE_DEVICES``, which
+    ``-e`` passes into the container. The container gets exactly four mounts: the code
+    (read-only), ``inputs.json`` (read-only), this file as the launcher (read-only) and
+    ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
+    :data:`TRIAL_LIMITS` follow the site's flags.
+
+    Parameters
+    ----------
+    code_dir : pathlib.Path
+        The batch's checkout (the agent's commit).
+    trial_dir : pathlib.Path
+        The trial folder holding ``inputs.json`` and ``out/``.
+    podman_scratch, flags
+        As in :func:`build_script`.
+    name : str
+        Container name, so that a cancelled trial's container can be killed by name.
+    """
+    _check(_ABS_PATH, str(code_dir), "code path")  # a ":" or "," would misparse in -v
+    spec = json.loads((trial_dir / "inputs.json").read_text())
+    env = ",".join(f"{k}={v}" for k, v in container_env(podman_scratch).items())
+    mounts = [
+        (code_dir, WORK, ":ro"), (trial_dir / "inputs.json", INPUTS, ":ro"),
+        (Path(__file__).resolve(), LAUNCHER, ":ro"), (trial_dir / "out", OUT, ""),
+    ]  # fmt: skip
+    return [
+        shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
+        shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,
+        "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", "--workdir", f"{WORK}/{spec['workdir']}",
+        *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
+        spec["image"], spec["entry"][0], LAUNCHER,
+    ]  # fmt: skip
+
+
+def run_step(
+    code_dir: Path,
+    trial_dir: Path,
+    podman_scratch: Path,
+    flags: list[str],
+    poll_s: float = CANCEL_POLL_S,
+) -> int | None:
+    """Run one trial as an ``srun`` step and record ``started`` and ``exit`` (spec. Sec. 4.1).
+
+    Skips the trial if its ``cancel`` file exists. Otherwise writes ``started`` (time and
+    host), runs the step, checks for ``cancel`` every ``poll_s`` seconds and, once it is
+    there, kills the trial's container by name at every check until the step ends (the
+    other steps keep running), then writes ``exit`` (time, exit code, elapsed seconds).
+    Both files use :func:`write_durable`.
+
+    Returns
+    -------
+    int or None
+        The step's exit code (negative: killed by that signal), or ``None`` if skipped.
+    """
+    cancel = trial_dir / "cancel"
+    if cancel.exists():
+        return None
+    write_durable(
+        trial_dir / "started",
+        json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
+    )
+    begin = time.monotonic()
+    name = f"{trial_dir.name}-{os.getpid()}"
+    step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
+        step_command(code_dir, trial_dir, podman_scratch, flags, name)
+    )
+    while True:
+        try:
+            code = step.wait(timeout=poll_s)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel.exists():
+                # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
+                # container running, so the container is killed by name; ``--rm`` then
+                # removes it and srun returns. The kill is repeated at every poll until the
+                # step ends: a container is created seconds after its step starts (up to
+                # ~30 s with four), and a kill before that fails with "no such container"
+                # (measured, review of WP5 finding H1).
+                podman = shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc"
+                subprocess.run(  # noqa: S603
+                    [podman, "kill", name],
+                    env=container_env(podman_scratch),
+                    capture_output=True,
+                )
+    elapsed = time.monotonic() - begin
+    write_durable(
+        trial_dir / "exit",
+        json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": round(elapsed, 3)})
+        + "\n",
+    )
+    return code
+
+
+def launch(inputs: str = INPUTS, out: str = OUT) -> None:
+    """Replace this process with the trial's command (inside the container).
+
+    The command is ``entry`` + the overrides + ``<seed_key>=<seed>`` + ``<steps_key>=<steps>``
+    + ``hydra.run.dir=<out>``, as one argument list: no shell. Overrides were checked by
+    :func:`write_inputs`; they are rendered through :func:`override_arg` again, which costs
+    nothing and keeps this file safe on its own.
+    """
+    spec = json.loads(Path(inputs).read_text())
+    argv = [
+        *spec["entry"],
+        *(override_arg(k, v) for k, v in spec["overrides"].items()),
+        override_arg(spec["seed_key"], spec["seed"]),
+        override_arg(spec["steps_key"], spec["steps"]),
+        f"hydra.run.dir={out}",
+    ]
+    os.execv(argv[0], argv)  # noqa: S606
+
+
+if __name__ == "__main__":
+    # ``run_trial.py`` (no arguments): the container's launcher.
+    # ``trial.py step <code> <trial dir> <podman scratch> <flags>...``: one supervised step.
+    if len(sys.argv) == 1:
+        launch()
+    elif sys.argv[1] == "step" and len(sys.argv) >= 5:
+        run_step(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
+    else:
+        sys.exit(
+            f"usage: {sys.argv[0]} | {sys.argv[0]} step CODE TRIAL_DIR PODMAN_SCRATCH [FLAG...]"
+        )

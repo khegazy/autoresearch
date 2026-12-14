@@ -8,19 +8,15 @@ opened: 2026-12-13
 # Test problem: open items for the trial template, scorer and stand-in professor
 
 Found by the adversarial review of WP6 (`research/2026-12-13_review_wp6.md`). None blocks
-the build now; each has an owner package. Delete an item when it is fixed.
+the build now; each has an owner package. Delete an item when it is fixed; the numbers of
+the others stay (items 2 and 3, the output format and Hydra's run folder, were fixed by WP5:
+the entry point writes `prediction.npy`, and its default run folder is on scratch).
 
 1. **The scorers trust the run folder (WP8).** The public `score_run` and the private
    full-evaluation scorer read the problem (and the seed) from the run's own
    `config.yaml`, which trial code wrote, and they follow symbolic links. The lab's scorer
    must take the problem and seed from its own record (`inputs.json`, interface
    specification Sec. 4) and read every trial file under R-READ (Sec. 9).
-2. **Output format (WP5, WP8).** The entry point writes `prediction.npz`, a zip archive,
-   so a size cap on the file does not cap what it unpacks to. The interface specification
-   lists `.npy`. Choose one in WP5 and make the entry point and scorer agree.
-3. **Hydra's default run folder is under the current folder (WP5).** Without
-   `hydra.run.dir`, a run writes `outputs/` wherever it starts, which may be home. The trial
-   template must set it; a direct run by a person should also default to scratch.
 4. **Two copies of the run's config.** The entry point writes `config.yaml` and Hydra writes
    `.hydra/config.yaml`. Keep one (owner's rule: one source of truth).
 5. **CI tests an unpinned CPU torch.** The test job installs CPU torch on top of the lock

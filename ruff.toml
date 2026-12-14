@@ -32,7 +32,7 @@ convention = "numpy"
 [lint.per-file-ignores]
 "__init__.py" = ["F401"]
 # Tests use assert, need no docstrings or annotations, and may build paths freely.
-"tests/**" = ["S101", "D", "ANN", "PTH", "S603", "S607"]
+"tests/**" = ["S101", "S108", "D", "ANN", "PTH", "S603", "S607"]
 
 [format]
 quote-style = "double"

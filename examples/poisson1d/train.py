@@ -1,7 +1,7 @@
 """Hydra entry point: train a physics-informed network on one Poisson problem.
 
-Writes outputs only, to the run folder: ``prediction.npz`` (array ``u`` on the fixed
-evaluation grid), ``config.yaml`` (the resolved config), ``train_log.jsonl`` (one line per
+Writes outputs only, to the run folder: ``prediction.npy`` (the prediction ``u`` on the fixed
+evaluation grid, one float64 array), ``config.yaml`` (the resolved config), ``train_log.jsonl`` (one line per
 ``LOSS_WINDOW`` iterations: ``step``, mean ``loss`` over the window, ``lr``) and
 ``result.json`` (wall time, device, final training loss, timing). It never computes or writes a score against the true
 solution; ``score.py`` does that, outside the training process.
@@ -130,7 +130,7 @@ def train(cfg: DictConfig, out_dir: Path) -> dict:
     model.eval()  # e.g. dropout or batch norm must not act on the evaluation grid
     with torch.no_grad():
         prediction = model(eval_grid().float().to(device)[:, None])[:, 0]
-    np.savez(out_dir / "prediction.npz", u=prediction.double().cpu().numpy())
+    np.save(out_dir / "prediction.npy", prediction.double().cpu().numpy())
     OmegaConf.save(cfg, out_dir / "config.yaml", resolve=True)
     result = {
         "device": str(device),

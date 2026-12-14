@@ -1,0 +1,280 @@
+---
+title: "Trials"
+subtitle: "How a batch of trials becomes one Slurm job of walled-off containers"
+---
+
+A *trial* is one training run of an agent's code. The lab packs several trials into one
+Slurm job (one per GPU of a node), and each runs in its own `podman-hpc` container with the
+network off. This page explains the pieces that do this, what a trial can and cannot reach,
+how the trial image is built, and what was measured on a Perlmutter GPU node (proofs S14
+and S17 of the build plan). The rules come from Sections 1.3 and 4.1 of the interface
+specification; where this page departs from them, Section 7 says so. What was learned about
+the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
+
+## 1. The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `autoresearch/trial.py` | lab repository | The whole template, in one file that uses only the Python standard library. It plays three roles (below). |
+| `containers/trial/Containerfile` | lab repository | The trial image: Python, CUDA PyTorch and Hydra at the versions of `uv.lock`. |
+| the patched the_lab.api | `$AUTORESEARCH_SCRATCH/venvs/the_lab` | Wraps the job script, submits it with `sbatch`, and watches the job. The template contains no second submitter. |
+| `tests/test_trial.py` | lab repository | Tests that need no GPU (fake `srun` and `podman-hpc`). |
+| `tests/site/test_trial_site.py` | lab repository | The site test: S14 and S17 on a real GPU node. |
+
+`autoresearch/trial.py` is run in three places, and each role has its own function:
+
+1. **Lab side, on the login node.** `write_inputs` checks one trial's overrides and writes its
+   folder; `build_script` writes the job script of a batch. The lab then gives that script to
+   the_lab.api as the body of one experiment.
+2. **Job side, on the compute node** (`job_python -I trial.py step ...`). `run_step`
+   supervises one trial: it writes `started`, runs one `srun` step, watches for a cancel
+   request, and writes `exit`.
+3. **Container side.** The same file is mounted read-only as `/opt/lab/run_trial.py`; `launch`
+   reads `/run/lab/inputs.json` and replaces itself with the trial's command.
+
+## 2. Life of a batch
+
+1. **The lab prepares each trial** (`write_inputs`). It creates
+   `trials/<id>/` (mode 0700) with `out/`, and writes `inputs.json` with the durable-write rule
+   of specification Section 9 (temporary file, `fsync`, rename, `fsync` of the folder).
+   - The overrides are checked here (Section 4); a refusal leaves no folder.
+2. **The lab writes the job script** (`build_script`) and creates the experiment. The
+   script has one line per trial, and every value in it is a path, an id or a site flag that
+   was checked against a short list of allowed characters and then quoted with `shlex`.
+3. **the_lab.api wraps, submits and watches.** Its wrapper changes into the checkout of the
+   commit, runs the lab-owned `.the_lab/preamble.sh`, and runs the script. The job asks for
+   `gpus: <number of trials>` GPUs.
+4. **The script starts one supervisor per trial** in the background, with the trial's
+   `stdout.log` and `stderr.log` as its output, waits for all of them, prints one result line
+   (`{"lab_batch": ..., "trials": n}`), and exits 0. A failing trial never fails the batch.
+5. **Each supervisor** (`run_step`) skips a trial whose `cancel` file exists. Otherwise:
+   1. It writes `started` (`at`, `host`).
+   2. It runs `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=<cleaned environment>
+      podman-hpc run ...` (Section 3). `--gpus=1 --exact` gives the step one GPU of the job
+      and no more.
+   3. Every 30 seconds it checks for a `cancel` file. If it finds one, it kills the trial's
+      container by name with `podman-hpc kill`; the other steps are untouched.
+   4. It writes `exit` (`at`, `exit_code`, `elapsed_s`).
+6. **The launcher** (`launch`, in the container) runs
+   `entry + overrides + <seed_key>=<seed> + <steps_key>=<steps> + hydra.run.dir=/out` as one
+   argument list.
+
+## 3. What a trial can reach
+
+The container is started with this argument list (the order is fixed by the code, and
+`tests/test_trial.py` compares it with the expected list):
+
+```text
+srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH=/usr/bin:/bin,HOME=<podman scratch>,SCRATCH=<podman scratch>,USER=<user>
+  podman-hpc run --rm --name <trial id>-<pid> --network=none --gpu
+    --security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all --security-opt=no-new-privileges
+    --read-only --read-only-tmpfs=false --tmpfs=/tmp:rw,nosuid,nodev,size=8g --pids-limit=4096
+    -e HOME=/tmp -e CUDA_VISIBLE_DEVICES --workdir /work/<workdir>
+    -v <checkout>:/work:ro  -v <trial>/inputs.json:/run/lab/inputs.json:ro
+    -v <this file>:/opt/lab/run_trial.py:ro  -v <trial>/out:/out
+    <image> <entry[0]> /opt/lab/run_trial.py
+```
+
+| Closed or opened | How | Checked by |
+| --- | --- | --- |
+| Network | `--network=none`: the container has only a loopback interface and no route. DNS fails, and a TCP connect to a public address, a gateway address or the node itself fails. | S14, `test_s14_no_network` |
+| Host folders | Exactly four bind mounts. `/global`, `/pscratch`, the job folder, the other trials' folders and every lab folder are absent. | `test_s14_no_lab_or_host_folders_are_visible` (mount list and existence checks) |
+| Writing | Only `/out` and the container's own `/tmp` are writable; `/work`, `inputs.json` and the launcher give `EROFS`, and so does the image itself (`--read-only`). | `test_s14_only_out_is_writable_...` |
+| Sockets | None mounted. The test creates a real Unix socket in the trials folder and finds no socket anywhere in the container. | `test_s14_no_lab_or_host_folders_are_visible` |
+| Environment | `env`-style cleaning: `srun --export` passes only `PATH`, `HOME`, `SCRATCH` and `USER` to the step, so podman-hpc sees no `MOUNT_*` or `ENABLE_*` variable and no secret. Inside the container only the image's own variables, `HOME`, `CUDA_VISIBLE_DEVICES`, and `ENABLE_GPU` and `PODMANHPC_MODULES_DIR` (set by podman-hpc itself) exist. | S14, same test |
+| GPUs | The step has one GPU. podman-hpc's `--gpu` puts all four `/dev/nvidia<n>` files into the container, but the step's device cgroup refuses to open the other three (`EPERM`), so a trial that drops `CUDA_VISIBLE_DEVICES` still sees one GPU. | `test_s14_each_trial_sees_only_its_own_gpu`, `test_s14_kernel_walls_hold_...` |
+| Kernel | `TRIAL_LIMITS`, after the site's flags so a site flag cannot undo them: podman's system-call filter (podman-hpc otherwise runs every container with `seccomp=unconfined`), no capabilities, no new privileges (no nested user namespace), a read-only image with a bounded `/tmp`, a process limit. The site's flags must hold `--network=none` and nothing `WEAKENING_FLAG` refuses (privileges, host namespaces, `--security-opt`, `--annotation`, mounts, variables, devices). podman-hpc's prestart hook stays on: it mounts the GPU (measured: without it the container has no GPU), and it reads only the variables the lab sets. | `test_s14_kernel_walls_hold_...`; review of WP5 |
+
+`USER` is in the cleaned environment because podman-hpc reads it when `os.getlogin()` fails,
+which it does on compute nodes (no terminal); without it podman-hpc stops with
+`Error: 'USER'`.
+
+## 4. Overrides
+
+An override reaches the trial only as one argument of the entry command; no shell reads it.
+`override_arg` keeps Hydra from reading more into a value than a scalar:
+
+- A **key** is dotted names, with an optional leading `+` (a new key).
+- A **value** is a boolean (written `true` or `false`), an integer, a finite float, or a
+  plain word of letters, digits and `_ . + / -`. Lists, mappings, `null`, `nan`, and any
+  string with a space, quote, `$`, bracket, comma or `=` are refused, so that Hydra cannot
+  read an interpolation (`${...}`), a list or a sweep out of a value.
+- For an **agent's trial** (`overridable` is given): the key must match one of the template's
+  `overridable` globs; `hydra.*`, anything with a `_target_` component, and the seed and step
+  keys are refused. A lab-launched trial (`overridable=None`) may set any key except the seed
+  key, the step key and `hydra.run.dir`, which the lab sets.
+
+`launch` renders the overrides through the same function again before running them, so the
+file is safe on its own if `inputs.json` were ever written by something else.
+
+## 5. The trial image
+
+The image holds Python 3.12, PyTorch with its CUDA 13 libraries, Hydra and NumPy, installed
+from `uv.lock` (so the versions live in one place). It holds no code of the lab or of a
+project: the code, the inputs and the launcher are mounted. Build it on a login node, from
+the repository root:
+
+```bash
+source scripts/dev_env.sh
+P=$AUTORESEARCH_SCRATCH/podman
+env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P \
+  podman-hpc build -f containers/trial/Containerfile -t autoresearch-trial:<tag> .
+env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P \
+  podman-hpc migrate localhost/autoresearch-trial:<tag>
+```
+
+- `build` stores the image in the login node's local storage. `migrate` squashes it into
+  `$AUTORESEARCH_SCRATCH/podman/squash`, which every compute node reads; no pull is needed on
+  the compute node. (Measured: the 5.8 GB image builds in a few minutes and migrates in
+  15 seconds.)
+- Every podman-hpc call uses the cleaned environment of `docs/sites/perlmutter.qmd` Sec. 2,
+  so nothing is written outside the lab's folders.
+- Reference the image in `lab.yaml` as `localhost/autoresearch-trial:<tag>`; the specification
+  asks for a digest (`image: <name>@sha256:<digest>`). Whether podman-hpc accepts a digest
+  reference for a locally built image was not tested; see "Confidence".
+- Rebuild after `uv.lock` changes. CI tests an unpinned CPU PyTorch (issue item 5 of
+  `docs/notes/issues/test_problem_followups.md`), so the image is the place where the lock's
+  GPU build is exercised.
+
+## 6. Running the tests
+
+```bash
+uv run pytest -m "not site"                          # no GPU needed; fake srun and podman-hpc
+source scripts/dev_env.sh                            # the site tests, on a login node:
+AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> \
+  $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest -m site tests/site/test_trial_site.py -s
+# S17 (packed against alone) submits three more jobs:
+AUTORESEARCH_RUN_PACKING=1 AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> \
+  $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest -m site tests/site/test_trial_site.py -k packed -s
+```
+
+The site test runs under the pinned the_lab.api's Python because it submits through that
+package; it scores the baseline trials on the login node with the development environment
+(`AUTORESEARCH_SCORER_PYTHON`), which has PyTorch. The allocation comes from the environment
+and is never written into the repository.
+
+What the unit tests show (`tests/test_trial.py`):
+
+| Test group | Shows |
+| --- | --- |
+| overrides | Scalars render as Hydra arguments; lists, mappings, `null`, `nan` and words with shell or Hydra syntax are refused. |
+| `write_inputs` | The folder layout, mode 0700, a round trip of `inputs.json`, refusal of `_target_`, `hydra.*`, seed and step keys and keys outside the globs, and that a refusal leaves no folder. |
+| `build_script` | The script equals the expected text exactly, has no `export` line, and refuses ids, flags and paths a shell could misread, and more trials than GPUs. No agent string appears in the script or in the argument list. |
+| the argument list | Exactly the flags and four mounts of Section 3, nothing from `private/`, no socket, and one writable mount. |
+| a batch with fake `srun` and `podman-hpc` | The script runs end to end; `started` and `exit` have the specified fields; podman-hpc sees only the four cleaned variables; a failing trial is recorded and does not fail the batch. |
+| cancellation | A trial cancelled before its step is skipped; a running one has its container killed by name and its sibling finishes. |
+| the launcher | One argument list with the lab's keys last; an unsafe override in `inputs.json` is refused; the real test problem runs through the launcher and writes only to `out/`. |
+| housekeeping | `trial.py` imports only the standard library; `write_durable` leaves no temporary file. |
+
+## 7. Where this page departs from the specification, or fills a gap
+
+- **The job script supervises through Python.** The specification has the job script (shell)
+  write `started` and `exit` and check the cancel files. Here a small Python function does
+  it, one process per trial, run as `job_python -I`. Reason: JSON written from shell needs
+  quoting, and the Python functions are testable with fakes. The script itself stays a list
+  of lines without logic.
+- **Cancellation kills the container by name.** The specification has the job script send
+  `SIGTERM` to the step's `srun`, "WP5 confirms". Measured: that ends the step but leaves the
+  container running (`podman-hpc ps` still listed it). The supervisor therefore runs
+  `podman-hpc kill <name>`, which makes the container exit and `--rm` remove it. It repeats
+  the kill at every check until the step ends, because a container may start well after its
+  step (up to about 30 s, Section 8) and a kill before then fails with "no such container"
+  (measured); killing `srun` instead would leave the container running (review of WP5,
+  finding H1).
+- **`inputs.json` has two more fields**, `image` and `workdir` (the folder below `/work` the
+  command starts in, `.` by default). The specification names neither, and a step needs the
+  image; the test problem's module lives in `examples/`.
+- **Four mounts, not three.** The specification lists the code, `inputs.json`, `out/` and the
+  launcher file (`/opt/lab/run_trial.py`); the launcher is the fourth.
+- **The cleaned environment has `USER`**, see Section 3.
+- **Image references.** The allowed characters of an image in `inputs.json` include `:` and
+  `@`, which the specification's list for script values (`[A-Za-z0-9._/-]+`) does not; the
+  image never appears in the script.
+- **The test problem writes `prediction.npy`** (one plain array), not `prediction.npz`: an
+  archive's file size does not bound what it unpacks to. Its default Hydra run folder is on
+  scratch.
+- **The job script cannot name `GPU` in `started`.** The specification's `started` file has
+  a `gpu` field. A step sees only its own GPU, numbered 0, so the supervisor cannot name the
+  device; `started` holds `at` and `host`. The device is identified by UUID from inside the
+  trial when needed (the site test does).
+- **the_lab.api removes the result line from `script.log`.** The script's last JSON line is
+  read as the experiment's metrics (`{"trials": n}`; the batch id is not a number and is not
+  kept as a metric) and deleted from the log. A reader of `script.log` will not see the line the
+  specification says it ends with.
+
+## 8. Measured on a GPU node (S14, S17)
+
+Measured on 13 December 2026 on Perlmutter A100 nodes (driver 580.196.11, CUDA 13.2), with
+podman 5.8.2 and podman-hpc 1.2.2. Each row of S14 is one test of
+`tests/site/test_trial_site.py` that passed.
+
+### 8.1 S14: one job, four trials
+
+One debug job (`-q debug -C gpu`, 4 GPUs) held four trials: two probes (`T-1`, `T-2`), the
+test problem's baseline for 2000 steps (`T-3`), and a trial that sleeps (`T-4`), which the test
+cancels once it is running. The test passed on its fourth submission; the earlier ones
+failed on one mistake in the test itself (it expected the result line in `script.log`, see
+Section 7), not on a wall. Wall time from submission to completion was 98 to 308 s, most of it queue wait.
+
+| Claim of S14 | Result and evidence |
+| --- | --- |
+| A batch job runs trials in the site's container with the network off | Job `completed` through the_lab.api; `metrics.trials == 4`; `T-1`, `T-2`, `T-3` exit code 0 after 11.3, 9.0 and 60.7 s |
+| It runs a real GPU computation | Both probes ran a 64 x 64 matrix product on an A100 and got the exact sum; the baseline trained on `cuda` at 3.38 ms per iteration (its error after 2000 steps, 9.4, is not meaningful) |
+| No DNS | `getaddrinfo("api.anthropic.com")` raises `gaierror` in both probes |
+| No TCP | Connects to `160.79.104.10:443`, `8.8.8.8:53` and `169.254.1.2:22` fail; `127.0.0.1:22` is refused; the only interface is `lo`; no default route |
+| Cannot see the job folder, the trials folder, a sibling trial's folder, `/global`, `/pscratch` | `os.path.exists` is false for each (the exact host paths were handed to the probe); the mounts of the container are exactly `/work`, `/run/lab/inputs.json`, `/opt/lab/run_trial.py` and `/out` plus podman's own and the GPU libraries; `/out` holds only its own files |
+| No lab socket | A real Unix socket was listening in the trials folder; the probe finds no socket file anywhere in its file system and no `/run/lab/sock` |
+| Only `/out` writable | Writes to `/work`, `inputs.json` and the launcher give `EROFS`; `/out` and `/tmp` are writable |
+| Clean environment | The container's variables are a subset of the image's own, `HOME`, `CUDA_VISIBLE_DEVICES`, `ENABLE_GPU`, `PODMANHPC_MODULES_DIR`; none of `SLURM*`, `MOUNT_*`, `THE_LAB_*`, `SCRATCH`, `USER`; one process |
+| Two trials on one node see only their own GPU | Each probe: one visible device; the two UUIDs differ; both `started` files name the same host |
+| Cancel works and spares the siblings | `T-4`: the test created `cancel` after the trial reported it was running; `exit_code` 137 at 32.5 s (the 30 s poll plus the kill); `T-1` to `T-3` unaffected; no container left on the node (`podman-hpc ps -a` empty; checked by hand in an exploration job, not by the test) |
+
+### 8.2 S17 (part): packed against alone
+
+The same baseline trials (paper's case, 40,000 steps, seeds 0 and 1) were run in one job of four
+trials (seeds 0 to 3) and each alone in a job of its own (`test_packed_vs_alone`). The jobs were separate
+submissions.
+
+| Seed | Relative L2 error, packed | alone | Prediction files identical | ms per iteration, packed | alone | `elapsed_s`, packed | alone |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 8.9674 | 8.9674 | yes (byte for byte) | 3.390 | 3.187 | 152.0 | 143.4 |
+| 1 | 14.0902 | 14.0902 | yes (byte for byte) | 3.309 | 3.301 | 148.8 | 148.0 |
+
+- **Scores.** The predictions are bit-identical, so the packed and alone scores are equal. Seed
+  noise is far larger (the baseline's standard deviation of the log error is 0.30 to 0.63,
+  `docs/design/test_problem.qmd` Sec. 4), so packing does not disturb the scores beyond seed
+  noise. WP6 found the same for seed 0 outside containers.
+- **Run times.** Packed iterations were 6.4% (seed 0) and 0.2% (seed 1) slower than alone. WP6
+  measured about 10% more with four trials per node. One run per case cannot separate this
+  from run-to-run variation; it is small, and the walltime margin of 50% in the specification
+  covers it. Run times include the staggered container starts of about 8 s per trial that podman-hpc
+  needs to start containers one at a time (`docs/sites/perlmutter.qmd` Section 6), which is why `elapsed_s` is longer than 40,000 times the
+  iteration time.
+- **Not measured here:** the charge of a packed job split among its trials, and a batch of two
+  in the shared queue (the other parts of S17).
+
+## Confidence
+
+**Sure of** (observed here, in the tests named above): the walls of Section 3 hold on a real
+GPU node; two trials in one job each see their own GPU, distinct from each other; cancellation
+by container name works and leaves siblings running; the job script and argument list contain
+what the unit tests say.
+
+**Not sure of:**
+
+- The network wall was shown with a loopback-only interface and failed connects to four
+  addresses. A listener on the compute node's own address was not set up (the container has no
+  interface that could reach it, which is the stronger evidence).
+- Why container starts are serialised (about 8 s each, `docs/sites/perlmutter.qmd` Section 6)
+  was not investigated.
+- A digest-pinned image reference for a locally built image was not tested.
+- Multi-node jobs (the supervisors assume one node) and the shared-queue half-node case of S17
+  were not tested.
+
+## Connections
+
+- The scorer (WP8) reads `out/` under R-READ and must take the problem and seed from
+  `inputs.json`, not from files the trial wrote (issue item 1).
+- `serve` (a later package) calls `write_inputs` and `build_script`, creates the experiment
+  through the_lab.api, and writes the `cancel` file.
+- Frontier uses Apptainer, not podman-hpc: `step_command` is the one function to replace.

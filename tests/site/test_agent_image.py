@@ -519,7 +519,7 @@ def test_the_container_is_bounded_and_its_image_read_only(lab):
     report = run_python(lab, PROBE_LIMITS)
     assert report["seccomp"] == "2", report  # 2 = filter mode
     writes = report["writes"]
-    assert writes.pop("/tmp/x") == writes.pop("/dev/shm/x") == "allowed"  # noqa: S108 (in the container)
+    assert writes.pop("/tmp/x") == writes.pop("/dev/shm/x") == "allowed"
     assert set(writes.values()) == {"EROFS"}, writes
     assert 0 < report["tmp_bytes"] <= 2**30
     assert report["memory_max"] == str(4 * 2**30) and report["pids_max"] == "512"

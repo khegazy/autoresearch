@@ -8,6 +8,14 @@ defaults:
   - model: mlp
   - _self_
 
+# A direct run (single or -m multirun) writes to scratch, never to ./outputs or ./multirun
+# (which may be on home). The lab's trial launcher overrides it with hydra.run.dir=/out.
+hydra:
+  run:
+    dir: ${oc.env:AUTORESEARCH_SCRATCH,${oc.env:SCRATCH,/tmp}}/runs/poisson1d/${now:%Y-%m-%d_%H-%M-%S}
+  sweep:
+    dir: ${hydra.run.dir}_multirun
+
 seed: 0
 device: auto # "auto" (cuda if available), "cpu" or "cuda"
 
