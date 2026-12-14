@@ -1453,10 +1453,13 @@ relative to that stored value is not applied; it files a `direction_change` requ
 7. **Budgets.** Problem pool (node-hours, trials, days since the problem opened), the
    student's allocation, `budget.project.<site>`, and `budget.review` for review kinds, each
    against the reserved size.
-8. **Unseen refinements.** Provisional (Q-PLAN-2 (a)): trials of approaches started or amended
-   after the last digest the professor marked read count, in node-hours, against
-   `unseen_refinement_share` of the pool; approaches agreed before that point and the baseline
-   do not count. At the cap the trial waits (`pending`, `waiting_for: digest_read`).
+8. **Unseen refinements.** Provisional (the owner's direction of 14 Dec on Q-PLAN-2, with two
+   points to confirm): a refinement is an approach on the problem that is the approach of a
+   candidate the acceptance rule accepted, or descends from one (Decisions row 2), or whose
+   branch contains an accepted candidate's commit. Its trials started after the last digest
+   the professor marked read count, in node-hours, against `unseen_refinement_share` of the
+   pool. Before the problem's first accepted candidate nothing counts. At the cap the trial
+   waits (`pending`, `waiting_for: digest_read`); other work never waits for this gate.
 9. **Large compute.** Reserved size above `per_trial`, the batch above `per_batch`, or the
    student's allocation above `per_student` creates an `AR` and the trial stays `pending`.
 10. **Job slot and holds.** More than `students.max_jobs` own jobs, the instance at
@@ -2577,6 +2580,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-19 (ruling) | The test lab's `overridable` keys are the built test problem's (`model.*`, `train.lr`, `train.lr_decay`, `train.lr_decay_every`, `train.n_residual`; `examples/poisson1d/conf/config.yaml`) | 2.4 |
 | R5-20 (owner, 14 Dec) | The repository's folder is `<pa>/autoresearch/`, not `<pa>/hegazy_lab/`, in every default path; `lab.name` defaults to `autoresearch` (Q-NAME-1, D-035, D-036) | 1.1, 1.3, 2.3, 2.4 |
 | R5-21 (owner, 14 Dec) | Welch's test at every seed count; the settings `acceptance.test` and `acceptance.min_bootstrap_seeds` and the candidate record's `test` field removed (Q-STAT-1 (a), D-038) | 2.3, 2.4, 3.4, 4.3, Decisions |
+| R5-22 (owner, 14 Dec; provisional) | Gate 8 counts only refinements of accepted candidates, from the problem's first acceptance on (Q-PLAN-2, two points to confirm) | 5.3 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

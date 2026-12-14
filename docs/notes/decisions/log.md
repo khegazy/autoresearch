@@ -565,3 +565,17 @@ arguments (checked on every unmerged branch). Branches cut before this one (09b 
 fixed; generalisation to new cases is judged by the hidden full evaluation. *Reverse if:*
 a project needs the bound to cover case-to-case variation, which would need a studentized
 bootstrap shown to hold its level near 1e-4 (Q-STAT-1 option (b)).
+
+**D-039. "Refinement" means work on an accepted idea (owner's direction on Q-PLAN-2, 14 Dec
+2026; provisional).** The owner wrote that refinement refines an idea that has been
+accepted, starts after the acceptance criteria are first satisfied, and keeps the 20% cap
+from then on. This matches ScientistTwo's refinement of the selected best idea (Nam et al.,
+2026, arXiv:2609.19644, Sections 3.4 and 3.6, Appendix A.2), not its evolver (Section 3.3),
+which the plan's Stage 3 copies. Spec gate 8 now counts, against the 20% share, only unseen
+trials of approaches that are or descend from an accepted candidate's approach (idea graph
+and `builds_on`, or git ancestry of the candidate's commit); before a problem's first
+acceptance it counts nothing (row R5-22). Nothing is built yet: gate 8 is Phase 3. Two
+points wait for the owner (Q-PLAN-2): whether the cap after the first acceptance counts
+only refinements or all unseen work, and that "accepted" is the acceptance rule's verdict.
+The Stage 3 rename and the removal of the `refinement.*` round settings are proposed there.
+*Reverse if:* the owner picks the other reading of the cap.
