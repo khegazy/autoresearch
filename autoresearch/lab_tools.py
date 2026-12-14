@@ -18,7 +18,8 @@ shares, so no tool repeats it:
 4. **Serialization.** Every call runs under one lock, in a worker thread (:func:`run_locked`),
    so that ``serve`` is the only writer of lab files (Section 9) and the event loop is never
    blocked by git, podman or the file system. The tool functions are therefore plain blocking
-   functions.
+   functions. A tool's optional ``prepare`` step (work that writes no lab file) runs in its own
+   thread before the lock is taken.
 
 Hooks (``GET /lab/v1/hooks/<name>``) are plain routes given to the same handler.
 """
@@ -101,13 +102,18 @@ class Tool:
     run : callable
         ``run(agent, arguments) -> dict``: the fields of an ``ok`` result, or raises
         :class:`Refusal`. A blocking function.
+    prepare : callable, optional
+        ``prepare(agent, arguments) -> prepared``: work that writes no lab file (gate 3's
+        container step), run in a worker thread *before* the lock is taken, so a slow step stalls
+        only its own caller. ``run`` then gets ``prepared`` as a third argument.
     """
 
     name: str
     roles: frozenset[str]
     phase: int
     model: type[BaseModel]
-    run: Callable[[Agent, Any], dict[str, Any]]
+    run: Callable[..., dict[str, Any]]
+    prepare: Callable[[Agent, Any], Any] | None = None
 
 
 async def run_locked[*Args, Result](
@@ -193,7 +199,8 @@ def make_handler(
                 first = error.errors()[0]
                 where = ".".join(str(p) for p in first["loc"]) or "body"
                 raise Refusal("invalid", f"{where}: {first['msg']}") from error
-            result = await run_locked(lock, tool.run, agent, arguments)
+            prepared = (await asyncio.to_thread(tool.prepare, agent, arguments),) if tool.prepare else ()  # fmt: skip
+            result = await run_locked(lock, tool.run, agent, arguments, *prepared)
             return 200, {"ok": True, **result}
         except Refusal as refusal:
             if on_refusal is not None:

@@ -21,12 +21,14 @@ import re
 import shutil
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from autoresearch import scorer
 from autoresearch.agent import CONTAINER_LIMITS, podman_env
+from autoresearch.git_fetch import lab_git
 from autoresearch.records import RunRecord, next_state_id, write_state_json
 from autoresearch.trial import (
     _ABS_PATH,
@@ -50,6 +52,7 @@ VISIBLE_KINDS = {
     "agent", "noise", "baseline", "review_test", "skeptic_rerun", "boundary_test",
 }  # fmt: skip
 LOG_TAIL = 400  # bytes of the end of the scorer's own output kept in a failed record
+RM_TIMEOUT_S = 30  # the kill of a timed-out scorer container may not hang its caller (issues/scoring_can_block_serve.md)
 
 
 def score_trial(
@@ -212,10 +215,11 @@ def score_trial(
                     break
                 except subprocess.TimeoutExpired:
                     # The client is killed, the container is not (measured for srun, trial.py).
-                    subprocess.run(  # noqa: S603
+                    subprocess.run(  # noqa: S603  (a hung podman-hpc raises TimeoutExpired: the caller's child ends, a lab_io fault)
                         [podman, "rm", "--force", "--time=0", name],
                         env=env,
                         capture_output=True,
+                        timeout=RM_TIMEOUT_S,
                     )
                     failure = f"the scorer ran longer than {timeout_s} s"
                 except (ValueError, RuntimeError, OSError) as error:
@@ -248,6 +252,52 @@ def score_trial(
     record["scored_at"] = utc_now()
     write_durable(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
     return record
+
+
+def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
+    """Export ``commit`` of the lab's clone to ``dest`` (once): the folder :func:`score_trial` takes as ``eval_src``.
+
+    Spec Sec. 1.3, Scorer: "copy of the working evaluator at its pinned commit (``git archive``
+    from the lab clone)". ``dest`` is made whole or not at all (extracted beside it, then renamed),
+    and an existing ``dest`` is left alone: a commit's tree never changes.
+
+    Parameters
+    ----------
+    repo : pathlib.Path
+        The lab's own clone (``project/``), never an agent's.
+    commit : str
+        Forty hexadecimal digits (``project.working_evaluator.commit``).
+    dest : pathlib.Path
+        Folder to make, for example ``<scratch>/evaluator/<commit>``.
+
+    Returns
+    -------
+    pathlib.Path
+        ``dest``.
+
+    Raises
+    ------
+    ValueError
+        If ``commit`` is not a full hash.
+    RuntimeError
+        If git cannot archive it.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"{commit!r} is not a full commit hash")
+    if dest.is_dir():
+        return dest
+    partial = dest.with_name(f"{dest.name}.tmp.{os.getpid()}")
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(mode=0o700, parents=True)
+    archive = partial.with_suffix(".tar")
+    lab_git(repo, "archive", "--format=tar", f"--output={archive}", commit)
+    with tarfile.open(archive) as tar:
+        tar.extractall(
+            partial, filter="data"
+        )  # the lab's own commit; the "data" filter refuses links out of the folder
+    archive.unlink()
+    partial.rename(dest)
+    return dest
 
 
 def create_run(
