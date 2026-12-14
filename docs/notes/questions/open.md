@@ -522,40 +522,27 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   the owner can retry the `replace`.
 - **Your answer:**
 
-## Q-PLAN-6. How should the lab handle problems that depend on each other?
+## Q-PLAN-7. May a candidate also be judged on a second problem it addresses?
 
-- **Asked by:** lead coding agent, 2026-12-14, from the owner's remark that problems overlap
-  and one can be stalled by an issue another covers. Figure and details:
-  `plans/research_flow.md`, "When problems depend on each other".
-- **Explanation:** Information already crosses problems: key findings go to every student,
-  completion summaries reach every student whose tags match, the pre-flight search covers
-  the project, and shared code reaches everyone through the pending branch. Three things are
-  missing.
-- **P1. A problem that waits on another.**
-  - (a) **A `waits_on: [P-id]` field on a problem, set by the postdoc through a lab tool
-    (or by you), shown in the console and the digest.** While it is set, the waiting
-    problem's calendar-day clock stops, its students move to other open work on it (as for
-    a waiting direction change, Plan L275), and the postdoc may move a student slot, as a
-    fresh agent, to the blocking problem.
-  - (b) No new record: the *Blocked* request, key findings and postdoc meetings handle it,
-    and the digest lists open Blocked requests.
-  - (c) Merge problems that overlap this much into one problem with a wider question.
-  - *Recommendation:* (a). One field, and the dependency becomes visible to you; (c) when
-    you write the problems, for overlaps you can foresee.
-- **P2. A fix from one problem changes another's comparisons.**
-  - (a) **When a capability or bug fix that changes results reaches the pending branch,
-    the lab re-runs each affected problem's current best with it, and that version becomes
-    the reference without an acceptance test** (the same reasoning as Q-PLAN-2, Q4: a
-    stronger reference only makes the lab stricter). "Affected" means problems whose
-    students' trials used the capability, or every problem for a bug fix.
-  - (b) Leave it to the challenger's report, which must name the pending capabilities its
-    results used (Plan L966), and to the skeptic.
-  - *Recommendation:* (a) for bug fixes; (b) is enough for optional capabilities, which
-    stay off unless a run turns them on (Plan L968).
-- **P3. Meetings across problems.**
-  - (a) **A student may also invite the authors of findings or reports it cites, whatever
-    their problem.**
-  - (b) Keep the rule: only the postdoc calls meetings across problems.
-  - *Recommendation:* (a); it saves a postdoc round trip and stays within the student's
-    meeting allowance.
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's answer to Q-PLAN-6 ("the
+  approach may change to address multiple issues"). Figure: `plans/research_flow.md`, "When
+  problems depend on each other" (dashed box).
+- **Explanation:** Before a new approach, its student now answers, for every other open
+  problem, whether the approach `addresses` it, `informs` it or is `unrelated` (spec R5-23).
+  An approach still belongs to one problem: that problem's pool pays for its trials, and its
+  candidates are judged on that problem's leaderboard. If the approach also solves a second
+  problem, nothing yet lets its candidate be judged there, because each problem has its own
+  evaluator, current best and pool.
+- **Options:**
+  - (a) **The student may also nominate the same commit on a problem its intent answered
+    `addresses`, once the postdoc agrees.** That problem's evaluator and acceptance rule
+    judge it against that problem's current best, and that problem's pool pays the hidden
+    run. No trials move between pools.
+  - (b) No cross nomination. A student on the second problem who answers "use it" to the
+    finding or summary takes the commit up as its own approach there, and nominates it.
+  - (c) An approach may belong to several problems, with its budget split between their
+    pools.
+- **Recommendation:** (a). It costs one hidden run on the second problem and no new agent
+  work. (b) is slower and spends a second student's budget re-running the same commit.
+  (c) moves budget between problems, which the plan reserves for you (Plan L285).
 - **Your answer:**

@@ -587,3 +587,24 @@ refinement. At the owner's request every setting was checked for a reader; five 
 `agents.permission_mode` (the mode is fixed in `agent.py`) and `agents.claude_code_version`
 (the Containerfile sets the version). Nothing is built yet: gate 8 is Phase 3. *Reverse
 if:* the owner picks another safety net or rejects one of the proposals.
+
+**D-040. Problems that depend on each other (owner, 14 Dec 2026, Q-PLAN-6 (a) for P1, P2
+and P3, with two additions).** Problems in a project overlap, and one can be stalled by an
+issue another covers. The plan already shares findings, summaries, the pre-flight search
+and code across problems (Plan L325-360, L403, L439, L955-974), but had no record of a
+dependency. Spec revision R5-23 adds: `problem.waits_on`, set and cleared only through the
+postdoc's `set_waiting` (or the console), which stops the problem's day clock; the lab's
+prompts to the postdoc to review an entry when the blocking problem produces a key finding,
+a completion summary or pending-branch code, or a waiting student answers "use it" or
+"test it" to its finding, and the lab's own clearing when the blocking problem closes (the
+owner: "at some point it will become clear that a problem is no longer blocking"); a
+pre-flight that shows every other open problem, with the intent's `other_problems` answers
+`addresses`, `informs` or `unrelated` (the owner: "the approach may change to address
+multiple issues or other probems may inform the direction of the approach"), and closing
+reports tagged with those problems; meeting invitations to the authors of cited findings or
+reports on any problem. P2, re-running each current best with a shared bug fix and using it
+as the reference without an acceptance test, is recorded in `plans/research_flow.md` until
+the spec's pending-branch section is written. Whether a candidate may also be judged on a
+second problem it addresses is Q-PLAN-7. Nothing is built: these are Phase 2 and 3 items.
+*Reverse if:* the prompts to clear `waits_on` prove too frequent or too rare in Phase 3
+runs.

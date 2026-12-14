@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q-PLAN-2 items 1 to 9
+status: draft; open points are Q-PLAN-2 items 1 to 9 and Q-PLAN-7
 opened: 2026-12-14
 ---
 
@@ -215,9 +215,10 @@ sequenceDiagram
 
 Problems in one project overlap: a result on one can change another, and one can be stalled
 by an issue that another problem covers. The plan's channels already run across the whole
-project, not inside one problem; what it lacks is a record that one problem waits on
-another, and a rule for when a fix from one problem changes another's comparisons (Q-PLAN-6,
-labelled P1 to P3 below).
+project, not inside one problem. Your answers to Q-PLAN-6 (14 Dec; all three (a), with two
+additions) add a record that one problem waits on another, a look at every other problem
+before a new approach, a rule for shared fixes, and meetings across problems. Spec revision
+R5-23 and decision D-040 carry the details. One point is still open (Q-PLAN-7, dashed).
 
 ```mermaid
 flowchart LR
@@ -228,24 +229,32 @@ flowchart LR
     B["Student 2"]
   end
   KF["Key finding:<br/>pushed to every student<br/>and the postdoc"]
-  SUM["Completion summary:<br/>must be acknowledged by every<br/>student whose tags match"]
-  PF["Pre-flight search:<br/>intents, findings, reports,<br/>idea log of the whole project"]
+  SUM["Completion summary:<br/>acknowledged by every student<br/>whose tags match"]
+  PF["Pre-flight before a new approach:<br/>matches across the project, and<br/>every other open problem answered<br/>addresses, informs or unrelated"]
   PEND["Pending branch:<br/>shared code from any problem,<br/>usable before you merge"]
-  PD["Postdoc: Blocked or overlap<br/>request, meeting across problems"]
-  DEP["Problem 2 waits on Problem 1:<br/>recorded and shown to you (P1)"]
-  REF["Problem 2's current best re-run<br/>with Problem 1's fix (P2)"]
+  REF["Bug fix: each problem's current<br/>best re-run with it, then<br/>used as the reference"]
+  WAIT["Problem 2 waits on Problem 1:<br/>waits_on set by the postdoc or you,<br/>day clock stopped"]
+  CLEAR["Postdoc asked to review:<br/>Problem 1 posts a finding, a summary<br/>or code, or a student says use<br/>Cleared at once if Problem 1 closes"]
+  MEET["Meeting: a student may invite<br/>the authors of findings or<br/>reports it cites"]
+  XN["Candidate also judged on<br/>Problem 2's leaderboard (Q-PLAN-7)"]
   A --> KF --> B
   A --> SUM --> B
   A --> PEND --> B
+  PEND --> REF
   B --> PF
-  B --> PD
-  PD -.-> DEP
-  PEND -.-> REF
+  PF -->|addresses or informs| A
+  B -->|Blocked request| WAIT
+  KF --> CLEAR
+  SUM --> CLEAR
+  PEND --> CLEAR
+  CLEAR -->|still blocked| WAIT
+  B --> MEET --> A
+  PF -.-> XN
   classDef open stroke-dasharray: 6 4
-  class DEP,REF open
+  class XN open
 ```
 
-What the plan already provides (solid):
+What the plan already provided:
 
 - **Key findings** go to every student on the project and to the postdoc when they are
   found, and each student must answer ("use it", "stop or change course", "does not affect
@@ -253,24 +262,52 @@ What the plan already provides (solid):
 - **Completion summaries** carry tags for problems, components and method families; every
   agent whose tags match must mark it "affects me" or "does not affect me" before its next
   new approach (Plan L403; spec `report.tags`).
-- **The pre-flight search** before each new approach covers the whole project (Plan L439).
+- **The pre-flight search** before each new approach covers the intents, findings, reports
+  and idea log of the whole project (Plan L439).
 - **Shared code** from any problem reaches every student through the pending branch before
   you merge it; a bug fix is announced as a finding (Plan L955-974).
 - **The postdoc** hears a student that is *Blocked* or has an *overlap* it could not settle
-  (Plan L408-420), and only the postdoc can call a meeting across problems: a student may
-  invite only students on its own problem (spec Decisions row 3).
+  (Plan L408-420).
 - **A result that affects others** goes to you in a live meeting (Plan L516).
 - **Budget** cannot move between problems without you (Plan L285).
 
-What is missing (dashed, Q-PLAN-6):
+What your answers add:
 
-- **P1.** No record that one problem waits on another, so neither the lab nor you can see
-  it, prioritise the blocking problem, or stop the waiting problem's calendar-day clock.
-- **P2.** When a shared fix from Problem 1 changes results, a challenger on Problem 2 that
-  uses it is compared with a current best that does not; the gain from the fix is credited
-  to the challenger's idea.
-- **P3.** A student cannot invite the student on another problem whose work it depends on;
-  only the postdoc can.
+1. **Looking at the other problems before a new approach** (your addition).
+   - *What the student sees:* the pre-flight also returns every other open problem of the
+     project, with its question, current best, what it waits on and its open *Blocked*
+     requests.
+   - *What the student answers:* for each one, `addresses` (the approach is shaped to help
+     that problem too), `informs` (that problem changed the approach's direction) or
+     `unrelated`, with a reason.
+   - *What follows:* an `addresses` or `informs` answer tells the postdoc and the students
+     on that problem at once, and the closing report must tag that problem, so its students
+     must acknowledge the result.
+2. **A problem that waits on another (P1).** The postdoc, or you in the console, sets
+   `waits_on` on the waiting problem, naming the problem and the issue.
+   - *While it waits:* the problem's calendar-day clock stops, its students move to other
+     open work on it, the digest shows what it waits on and for how long, and the postdoc
+     may move a student slot, as a fresh agent, to the blocking problem.
+   - *Clearing it* (your addition): the lab asks the postdoc to review the entry each time
+     the blocking problem posts a key finding or completion summary or puts code on the
+     pending branch, and each time a student on the waiting problem answers "use it" or
+     "test it" to a finding from that problem. The postdoc clears it, or keeps it with a
+     reason. When the blocking problem closes, the lab clears the entry itself and tells
+     the postdoc. Clearing restarts the day clock.
+3. **A shared bug fix (P2).** When a bug fix that changes results reaches the pending
+   branch, the lab re-runs each problem's current best with the fix, and that run becomes
+   the reference, without an acceptance test (a stronger reference only makes the lab
+   stricter). Optional capabilities stay off unless a run turns them on, so for them the
+   rule that a report names the unmerged code it used (Plan L966, L968) is enough. The
+   spec will carry this with the pending-branch section, which is not written yet.
+4. **Meetings across problems (P3).** A student may invite the authors of findings or
+   reports that its meeting's evidence cites, whatever their problem, within its meeting
+   allowance.
+
+**Still open (Q-PLAN-7).** An approach that `addresses` a second problem is still run, paid
+for and judged on its own problem. The question is whether its candidate may also go on the
+second problem's leaderboard. I recommend yes, once the postdoc agrees: that problem's
+evaluator judges it and that problem's pool pays the hidden run.
 
 ## What changed in my description
 
@@ -300,3 +337,6 @@ answer is recorded once). Their labels in the figures:
 | Q7 | Whether the baseline is refined under the same rule |
 | Q8 | The safety net for missed direction changes (not in a figure: it limits new approaches before you have seen them) |
 | Q9 | When the revisit list is screened again |
+
+Q-PLAN-7 (whether a candidate may also be judged on a second problem it addresses) is also
+open; it is the dashed box in the figure under "When problems depend on each other".
