@@ -46,7 +46,7 @@ def test_exact_argument_list_environment_and_request(lab):
     (call,) = lab.calls()
     trial_dir, out = lab.trials / "T-000001", lab.trials / "T-000001" / "out"
     assert call["argv"] == [
-        "run", "--rm", "--replace", "--interactive", "--name", "testlab-scorer-T-000001", *FLAGS,
+        "run", "--rm", "--replace", "--interactive", "--name", "testlab--scorer-T-000001", *FLAGS,
         "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS, "-e", "HOME=/tmp",
         "-v", f"{out}:/in:ro", "-v", f"{trial_dir}/score/eval:/eval:ro",
         "-v", f"{trial_dir}/score/result:/result", "-v", f"{Path(scorer.__file__).resolve()}:/opt/lab/scorer.py:ro",
@@ -218,7 +218,7 @@ def test_a_hung_scorer_is_killed_by_name_after_the_timeout(lab):
     assert time.monotonic() - begin < 15
     assert record["status"] == "failed" and "longer than 0.6 s" in record["detail"]
     removals = [c["argv"] for c in lab.calls() if c["argv"][0] == "rm"]
-    assert removals == [["rm", "--force", "--time=0", "testlab-scorer-T-000001"]] * 2
+    assert removals == [["rm", "--force", "--time=0", "testlab--scorer-T-000001"]] * 2
     pid = int((lab.log / "pid").read_text())
     for _ in range(50):  # the "container" outlived its client and rm --force ended it
         try:

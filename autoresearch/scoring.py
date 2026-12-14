@@ -26,7 +26,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from autoresearch import scorer
-from autoresearch.agent import CONTAINER_LIMITS, podman_env
+from autoresearch.agent import CONTAINER_LIMITS, lab_name, podman_env
 from autoresearch.records import RunRecord, next_state_id, write_state_json
 from autoresearch.trial import (
     _ABS_PATH,
@@ -104,7 +104,7 @@ def score_trial(
     refs_src : pathlib.Path or None
         Folder copied to ``/refs``; hidden kinds only.
     lab : str
-        Lab instance id; the container is ``<lab>-scorer-<trial id>``.
+        Lab instance id; the container is ``<lab>--scorer-<trial id>`` (:func:`autoresearch.agent.lab_name`).
     podman_scratch : pathlib.Path
         Folder that is ``HOME`` and ``SCRATCH`` of every podman-hpc call.
     flags : list of str
@@ -137,7 +137,6 @@ def score_trial(
     """
     trial_id, spec = trial_dir.name, json.loads((trial_dir / "inputs.json").read_text())
     _check(_ID, trial_id, "trial id")
-    _check(_ID, lab, "lab")
     _check(_VERSION, version, "evaluator version")
     _check(_EVALUATOR, evaluator, "evaluator path")
     for path in (
@@ -160,7 +159,7 @@ def score_trial(
     if timeout_s <= 0 or attempts < 1:
         raise ValueError("need timeout_s > 0 and attempts >= 1")
 
-    score, name = trial_dir / "score", f"{lab}-scorer-{trial_id}"
+    score, name = trial_dir / "score", lab_name(lab, f"scorer-{trial_id}")
     podman, env = (
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc",
         podman_env(podman_scratch),
