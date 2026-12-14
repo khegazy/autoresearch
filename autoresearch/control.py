@@ -80,6 +80,9 @@ CRASH_LOOP = (
     3,
     6 * 3600,
 )  # this many deaths within this many seconds stop restarting an agent
+# Pauses only the owner's ``resume <agent>`` ends (spec Section 7, C-29; Sections 2.3 rule 4 and 6):
+# a lab-wide pause, stop or resume leaves them as they are.
+HELD = ("security", "usage_dispute")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
     "replace": {"agent"}, "reload": set(), "away": {"state"}, "status": set(),
@@ -417,9 +420,8 @@ class Control:
         self.queue: list[tuple[float, str]] = []
         self._lock = threading.RLock()  # pause.json and the queue
         self._ignore_before = 0.0  # readings dated before the last unpause are old news
-        self._last_fresh: float | None = (
-            None  # when a fresh reading was last seen (None: none yet since start)
-        )
+        # When a fresh reading was last seen (None: none since the start or the last unpause).
+        self._last_fresh: float | None = None
         self._missing = (
             False  # usage.reading_missing was raised and no reading has come since
         )
@@ -505,15 +507,20 @@ class Control:
             if agent not in records:
                 raise ValueError(f"no agent {agent!r}")
         wanted = [agent] if agent else list(records)
-        # Running agents, and paused ones (a pause again changes the reason; a stop ends the pause).
+        # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
+        # pause changes the reason; a stop ends the pause). A usage pause never replaces another
+        # pause, and a lab-wide command never touches a HELD one.
         todo = [
             a for a in wanted
-            if records[a].state == "running" or (records[a].state == "paused" and not (state == "paused" and records[a].stop_reason == reason))
+            if records[a].state == "running" or (
+                records[a].state == "paused" and reason != "usage" and (agent is not None or records[a].stop_reason not in HELD)
+                and not (state == "paused" and records[a].stop_reason == reason))
         ]  # fmt: skip
         if agent is not None and not todo:
             raise ValueError(f"{agent} is {records[agent].state}; nothing to do")
-        with self._lock:
+        with self._lock:  # a start that drain has not begun yet is called off too
             self.queue = [(t, a) for t, a in self.queue if a not in wanted]
+            self._starting -= set(wanted)
             if (
                 agent is None
             ):  # first, so that a crash in the middle still leaves the lab paused
@@ -628,7 +635,7 @@ class Control:
     def resume(self, agent: str | None = None) -> str:
         """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
 
-        With no agent: every ``paused`` or ``stopped`` agent, and the lab-wide pause ends
+        With no agent: every ``paused`` or ``stopped`` agent except a :data:`HELD` pause, and the lab-wide pause ends
         (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
         agent only, which also clears a usage dispute or a security pause of it (its record no
         longer says paused, so its usage file counts again). The owner's resume is the
@@ -652,7 +659,11 @@ class Control:
         wanted = (
             [agent]
             if agent
-            else [a for a, r in records.items() if r.state in ("paused", "stopped")]
+            else [
+                a
+                for a, r in records.items()
+                if r.state in ("paused", "stopped") and r.stop_reason not in HELD
+            ]
         )
         with self._lock:
             now = self.clock()
@@ -663,7 +674,7 @@ class Control:
             ]
             if agent is None:
                 (self.state / "pause.json").unlink(missing_ok=True)
-                self._ignore_before = now
+                self._ignore_before, self._last_fresh = now, None
         started, waiting = self.drain()
         return f"started {', '.join(started) or 'nobody'}" + (
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
@@ -725,9 +736,10 @@ class Control:
         """Start the queued agents that are due; return ``(started, still waiting for memory)``.
 
         An entry is taken off the queue before its agent starts, so two callers never start
-        one agent twice. An agent that is no longer ``paused`` or ``stopped`` is dropped (the
-        owner or the watchdog got there first), because ``Sessions.start`` of a running agent
-        would restart it. A start that fails for another reason is logged, reported to the
+        one agent twice. The check and the start hold the agent's lock: an agent that a pause
+        or stop has called off since (it left ``_starting``), or that is no longer ``paused`` or
+        ``stopped`` (the owner or the watchdog got there first; ``Sessions.start`` of a running
+        agent would restart it), is dropped. A start that fails for another reason is logged, reported to the
         owner as ``agent.died``, and not tried again.
         """
         started: list[str] = []
@@ -741,14 +753,23 @@ class Control:
             self._starting |= {a for _, a in due}
         for when, agent in due:
             try:
-                if self.sessions.read_record(agent).state not in ("paused", "stopped"):
-                    continue
-                self.sessions.start(agent)
+                # One step against a pause, as in Sessions.revive.
+                with self.sessions._lock(agent):
+                    with self._lock:
+                        called_off = agent not in self._starting
+                    if called_off or self.sessions.read_record(agent).state not in (
+                        "paused",
+                        "stopped",
+                    ):
+                        continue
+                    self.sessions.start(agent)
                 started.append(agent)
             except AdmissionDelayed:
-                waiting.append(agent)
                 with self._lock:
-                    self.queue.append((when, agent))
+                    # Not if a pause called it off meanwhile.
+                    if agent in self._starting:
+                        waiting.append(agent)
+                        self.queue.append((when, agent))
             except Exception as error:
                 logger.error("%s did not start: %s", agent, error)
                 emit(
@@ -863,12 +884,17 @@ class Control:
                 trigger = pause.trigger or {}
                 if trigger.get("agent") in records and trigger.get("percent", 0) - getattr(own, trigger.get("window", "five_hour")).used_percentage > DISPUTE_POINTS:  # fmt: skip
                     agent = trigger["agent"]
-                    self.sessions.stop(agent, reason="usage_dispute", state="paused")
+                    # Not if the owner stopped or replaced it since.
+                    if records[agent].state == "paused":
+                        self.sessions.stop(
+                            agent, reason="usage_dispute", state="paused"
+                        )
+                        emit(self.events, "agent.paused", agent, f"{agent} is paused alone: its usage file is disputed", data={"agent": agent, "cause": "usage_dispute"})  # fmt: skip
                     emit(self.events, "usage.reading_disputed", agent, f"{agent}'s usage file said {trigger['percent']:g}%, the lab's reading is lower", data={"agent": agent})  # fmt: skip
-                    emit(self.events, "agent.paused", agent, f"{agent} is paused alone: its usage file is disputed", data={"agent": agent, "cause": "usage_dispute"})  # fmt: skip
                     paused_for_usage = [a for a in paused_for_usage if a != agent]
                 with self._lock:
-                    self._ignore_before = now
+                    # No agent has replied since.
+                    self._ignore_before, self._last_fresh = now, None
                     (self.state / "pause.json").unlink(missing_ok=True)
                     self._queue_staggered(paused_for_usage, now)
 
@@ -920,7 +946,8 @@ class Control:
                 while deaths[0] < now - CRASH_LOOP[1]:
                     deaths.popleft()
                 loop = len(deaths) >= CRASH_LOOP[0]
-                if loop:
+                if loop:  # the count starts again once the owner resumes it
+                    del self._deaths[agent]
                     self.sessions.stop(agent, reason="crash_loop", state="stopped")
                 emit(self.events, "agent.died", agent, f"{agent} died and was " + ("stopped after repeated deaths" if loop else "started again") + f": {text[-120:]}", data={"agent": agent})  # fmt: skip
             if role_of(agent) != "student":

@@ -43,7 +43,7 @@ or a state the agent is not in, is refused with a reason that says which.
 | --- | --- |
 | `pause [agent] [--hold-queue]` | Ends the container of the agent, or of every agent, and records `paused` with the reason `owner_pause`. With no agent it writes `state/pause.json` first, so a crash half-way still shows a paused lab. `--hold-queue` also keeps trials from being submitted (package 9b reads `queue_held`); with an agent it is refused. |
 | `stop [agent] [--hold-queue]` | As `pause`, but first winds each agent down (Section 3) and records `stopped` with the reason `owner_stop`. Agents are wound down in parallel. |
-| `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, clears `pause.json`, and clears an agent's `usage_dispute`. |
+| `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, and clears `pause.json`. A `security` or `usage_dispute` pause is ended only by `resume <agent>` (spec Section 7); a lab-wide `pause`, `stop` or `resume` leaves it as it is, and a usage pause never replaces another pause. |
 | `replace <student>` | Students only. Winds the student down, deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. |
 | `reload` | Re-reads `lab.yaml`; only `agents`, `lab_manager` and `usage` may change while the lab runs. |
 | `away` | Phase 3; refused with that reason. |
@@ -93,7 +93,7 @@ that file can only *pause*.
 
 ## 5. The watchdog
 
-Every `watchdog_minutes` the loop inside `serve` does three checks.
+Every `watchdog_minutes` the loop inside `serve` does three checks. The loop (usage rule and watchdog) starts after cold-start step 12, so it never races `resume_all` for an agent whose record still says `running`.
 
 - **Dead panes.** `tmux list-panes -F '#{pane_dead} #{pane_dead_status}'` for every agent whose
   record says `running`. A dead or missing pane is repaired by `Sessions.revive`, which restarts the

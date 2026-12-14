@@ -1791,3 +1791,123 @@ def test_a_usage_config_is_validated():
 
 def test_a_readings_epoch_is_its_utc_time():
     assert own(1).epoch == epoch("2026-12-14T10:00:00Z")
+
+
+# ------------------------------------------------------ adversarial review (WP9c review, 2026-12-13)
+
+
+def test_a_lab_pause_during_a_resume_wins_over_the_starts_still_to_come(
+    lab, two, monkeypatch
+):
+    """A resume takes its agents off the queue and starts them one by one; a lab pause that comes meanwhile must keep the rest down."""
+    two.control.pause(reason="usage")
+    entered, release = threading.Event(), threading.Event()
+    real_start = two.sessions.start
+
+    def slow_start(agent_id):
+        if agent_id == POSTDOC:
+            entered.set()
+            release.wait(20)
+        return real_start(agent_id)
+
+    monkeypatch.setattr(two.sessions, "start", slow_start)
+    resumer = threading.Thread(target=two.control.resume)
+    resumer.start()
+    assert entered.wait(20)
+    pauser = threading.Thread(target=two.control.pause)
+    pauser.start()
+    wait_for(
+        lambda: states(two)[S1] == ("paused", "owner_pause"),
+        "the pause to reach the student",
+    )
+    release.set()
+    resumer.join(30)
+    pauser.join(30)
+    assert states(two) == {
+        POSTDOC: ("paused", "owner_pause"),
+        S1: ("paused", "owner_pause"),
+    }
+    assert not lab.containers() and read_pause(two.sessions.state).cause == "command"
+
+
+@pytest.mark.parametrize("reason", ["security", "usage_dispute"])
+def test_a_pause_only_resume_agent_ends_survives_a_lab_pause_stop_and_resume(
+    two, reason
+):
+    two.control.pause(S1, reason=reason)
+    two.control.pause()
+    assert states(two)[S1] == ("paused", reason)
+    two.control.stop()
+    two.control.resume()
+    assert states(two) == {POSTDOC: ("running", "owner_stop"), S1: ("paused", reason)}
+    two.control.resume(S1)
+    assert states(two)[S1][0] == "running"
+
+
+def test_a_usage_pause_and_its_end_leave_an_agent_the_owner_paused_alone(
+    lab, monkeypatch
+):
+    rig = make_control(lab, POSTDOC, S1, S2)
+    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(90))
+    rig.control.pause(S2)
+    rig.write_usage(S1, 97)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state).cause == "usage"
+    assert states(rig)[S2] == ("paused", "owner_pause")
+    rig.control.usage_cycle()  # the lab's own reading, 90: the pause ends, no dispute
+    for _ in range(3):
+        rig.control.drain()
+        rig.clock.advance(HOUR)
+    assert states(rig) == {
+        POSTDOC: ("running", "usage"),
+        S1: ("running", "usage"),
+        S2: ("paused", "owner_pause"),
+    }
+
+
+@pytest.mark.parametrize("how", ["stopped", "replaced"])
+def test_a_dispute_of_an_agent_the_owner_stopped_or_replaced_still_ends_the_usage_pause(
+    paused_for_usage, how
+):
+    rig = paused_for_usage
+    if how == "stopped":
+        rig.sessions.stop(S1, reason="owner_stop", state="stopped")
+    else:
+        rig.sessions.replace(S1)
+    rig.readings.append(own(30))
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is None
+    assert [a for _, a in rig.control.queue] == [POSTDOC, S2]
+    assert states(rig)[S1][0] == how and rig.events("usage.reading_disputed")
+
+
+@pytest.mark.parametrize("unpause", ["owner", "lab"])
+def test_no_missing_reading_alert_right_after_the_lab_comes_back(
+    paused_for_usage, unpause
+):
+    """After an unpause no agent has replied yet, as after a start (spec Section 2.3, ``max_reading_age_minutes``)."""
+    rig = paused_for_usage
+    rig.clock.advance(2 * HOUR)
+    if unpause == "owner":
+        rig.control.resume()
+    else:
+        rig.readings.append(own(90))
+        rig.control.usage_cycle()
+        for _ in range(3):
+            rig.control.drain()
+            rig.clock.advance(5 * 60)
+    assert {s for s, _ in states(rig).values()} == {"running"}
+    rig.control.usage_cycle()
+    assert not rig.events("usage.reading_missing")
+
+
+def test_an_agent_the_owner_resumes_after_a_crash_loop_is_counted_afresh(lab, two):
+    for _ in range(CRASH_LOOP[0]):
+        kill_container(lab, two, S1)
+        two.control.watchdog_cycle()
+        two.clock.advance(HOUR)
+    assert states(two)[S1] == ("stopped", "crash_loop")
+    two.control.resume(S1)
+    kill_container(lab, two, S1)
+    two.control.watchdog_cycle()
+    assert states(two)[S1][0] == "running"
