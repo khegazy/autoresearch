@@ -154,27 +154,108 @@ never collide.
   measurement.
 - **Your answer:**
 
-## Q-PLAN-4. Rulings on the other 36 significant items of the consistency pass
+## Q-PLAN-4. The consistency-pass items that still need you (13 of 72)
 
-- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13.
-- **Explanation:** `docs/notes/research/2026-12-13_plan_consistency_pass.md` lists 72 places
-  where the plan contradicts itself, leaves a rule open, or looks wrong (5 blockers, 36
-  significant, 31 minor), each with a recommendation. The blockers are Q-PLAN-1 to Q-PLAN-3,
-  Q-ENV-1 and Q-ENV-2. Items C-06 to C-41 are significant; the most consequential are:
-  - C-11 and C-13: the leaderboard order and the key-finding evidence would leak the hidden
-    per-case scores that rounding is meant to hide.
-  - C-22: lab services on Unix sockets cut the_lab.api's job callbacks from compute nodes.
-  - C-26: the skeptic and the investigator would read hidden scorer files while having full
-    internet access.
-  - C-28: the plan's own rule for switching from patching the_lab.api to the lab's own
-    submitter may already be met (the the_lab.api audit disagrees; see D-008 in the log).
-  - C-30: Claude Code's own sandbox may be usable on Perlmutter (bubblewrap and socat are
-    present), which could restrict agents' network to chosen sites.
-- **Options:** (a) the build follows each item's recommendation unless you mark an item
-  here; (b) you rule on each item first.
-- **Recommendation:** (a). I review each recommendation before building the part it
-  touches and record my reading in the build log.
-- **Your answer:** (list any item ids you want handled differently)
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; reduced
+  and explained 2026-12-14 from `research/2026-12-14_consistency_pass_status.md`.
+- **Explanation:** Three research agents checked all 72 items against what was specified and
+  built since 13 Dec. 46 are settled, 4 are moot, and 9 could be settled without you (three
+  are applied, the rest go into spec revision 6 or are one-line fixes to your plan file). The
+  13 below need you. For each: the problem, an example of when it bites, the options, and a
+  recommendation. The status note has the full evidence under each item id.
+- **Already asked elsewhere** (answer there):
+  - **C-03**, the refinement cap: Q-PLAN-2. **C-40**, the test problem's compute ceiling:
+    Q-PLAN-5 item 4. **C-41**, credentials: the Claude token is Q-SEC-1; Slack and email are
+    Q-PLAN-5 item 3; GitHub is C-32 below; a Weights & Biases key is needed only from Phase 2.
+- **Inputs or a test, not choices:**
+  - **C-39, the Frontier site report.** Needed only before Phase 7 (Frontier). Supply it or
+    run the Frontier site test then.
+  - **C-55, reaching the lab's login node from your laptop.** The console and the postdoc's
+    terminal live on one named login node, but `perlmutter.nersc.gov` sends you to a random
+    one. A two-minute test: add a `Host` entry to your laptop's `~/.ssh/config` with
+    `HostName <the lab's node>` and `ProxyJump perlmutter.nersc.gov`, run the forwarding
+    command `autoresearch status` prints, and open `http://localhost:8765`. Tell me whether it
+    worked.
+- **New choices:**
+  - **C-23, how the lab reads your Claude usage. Important.** The lab pauses agents at 95% of
+    your plan's limits, and only the lab's own reading (or your `resume`) may unpause them,
+    because agents could write a false file. Claude Code's documentation says a `claude setup-token`
+    token, the kind planned for the agents (Q-SEC-1), does not get the usage report by default.
+    *When it bites:* the weekly window reaches 95% on Saturday; the limit resets Monday, but
+    the lab's reading returns nothing, so agents stay paused until you type `resume`.
+    *Options:* (a) take the lab's reading with your own interactive login on the login node,
+    outside every container; (b) give the lab its own full login (a separate seat, Q-SEC-1
+    option b); (c) no lab reading: every unpause is yours. *Recommendation:* check first in
+    the supervised session (proof S13) what the token really gets; then (a) for Phase 1 and
+    (b) before week-long runs. Issue `usage_reading_needs_profile_scope.md`.
+  - **C-58, a candidate needs more jobs than the build allows.** As built, each arm of a full
+    evaluation runs 10 seeds packed 4 to a job, so a candidate is 6 jobs, but the build's cap
+    is 4 jobs in all and rule 6 reserves only 2. *When it bites:* the first nomination in the
+    test lab either waits forever or runs in waves while no student can start a job.
+    *Options:* (a) 8 seeds per arm during the build, so a candidate is exactly 4 jobs (less
+    statistical power); (b) keep 10 and run in waves; (c) one multi-node job per arm (Phase 2
+    work). *Recommendation:* (a) for the build; in every case the tool refuses clearly when a
+    candidate cannot fit. Issue `candidate_needs_more_jobs_than_the_cap.md`.
+  - **C-14, the acceptance rule's bar rises fast with each candidate.** To keep the chance of
+    any false acceptance below alpha, candidate *i* is tested at a level that shrinks like
+    1/*i*². With Welch's test, to be accepted 80% of the time a challenger must beat the best
+    by delta plus this many seed-to-seed standard deviations:
+
+    | Seeds per arm | Candidate 1 | Candidate 5 | Candidate 10 |
+    | --- | --- | --- | --- |
+    | 3 | 2.9 | 6.9 | 9.9 |
+    | 10 | 1.3 | 2.0 | 2.3 |
+
+    *When it bites:* a project with hour-long trials affords about 3 seeds and stops
+    accepting anything after a few candidates. *Options:* (a) keep the plan's levels (the
+    spec caps a problem at 10 candidates; the first 10 levels use only 94% of alpha);
+    (b) since the cap is 10, give every candidate alpha/10 (then 1.7 deviations at every
+    candidate with 10 seeds: harder for candidate 1, easier from candidate 3 on);
+    (c) control the expected share of false acceptances instead of the chance of any
+    (online false-discovery-rate control, Javanmard and Montanari, 2018, arXiv:1603.09000):
+    more power, a weaker promise; (d) more seeds for long-trial projects. *Recommendation:*
+    (a) for the test lab; decide per project when you set its rule.
+  - **C-34, the graduation boundary test is too small and, as worded, degenerate.** It runs
+    the baseline against a copy whose scores are better by exactly delta and checks the
+    acceptance rate is "within about one point" of the stated level, over 400 comparisons.
+    400 comparisons fail a perfectly calibrated rule a quarter to a third of the time, and catch a
+    rule that accepts 1.4 times its level (as the bootstrap does, Q-STAT-1) only 26% of the
+    time. The "copy" must be an independent re-run with scores multiplied by e^(-delta), not
+    the same runs shifted (that is a wording fix). Fresh runs cost about 75 node-hours.
+    *Options:* (a) run about 200 baseline seeds once (about 2 node-hours) and draw thousands
+    of comparisons from them, judged with an exact binomial interval (the reuse makes the
+    interval somewhat too narrow); (b) 1,200 to 2,000 fresh comparisons (225 to 375
+    node-hours); (c) keep 400 fresh, with an exact interval (catches only gross errors).
+    *Recommendation:* (a).
+  - **C-12, what the postdoc writes while you are attached.** Items the postdoc writes while
+    your terminal is attached count as yours unless you click "not mine", and items that are
+    yours are protected (agents cannot edit their claims; cutting their budget waits for
+    you). *When it bites:* you leave the terminal attached overnight, and everything the
+    postdoc writes until morning is protected as yours. *Options:* (a) as specified;
+    (b) nothing counts as yours until you confirm it in the console (one click per item);
+    (c) count you present only if your terminal had input in the last 30 minutes (untested:
+    relies on tmux reporting a client's last activity). *Recommendation:* (c), else (b).
+  - **C-32, GitHub identity for the lab's pull requests (Phase 2).** On GitHub the right to
+    push a branch is the same permission that allows merging ("Contents: write"), unless
+    `main` is protected. *Options:* (a) a machine account for the lab (GitHub allows one free
+    one) with a token limited to the project repository, and `main` protected so only your
+    review merges; (b) your own account with a protected `main` (the history then mixes you
+    and the lab); (c) no token: the lab writes the branch and you open the pull request.
+    *Recommendation:* (a) for real projects; protect this repository's `main` now (it is on
+    your to-do list).
+  - **C-45, the cap on long agent-to-agent exchanges.** You decided four rounds per request,
+    which the postdoc may extend; the spec adds "at most two extensions" (12 rounds), after
+    which the request goes to your digest with the postdoc's last answer standing.
+    *Options:* (a) keep the two-extension cap; (b) no cap, bounded only by tokens.
+    *Recommendation:* (a): it changes no outcome and makes sure you see long disputes.
+  - **C-53, where the notebook and library are copied off Perlmutter.** Both live only in
+    your Perlmutter home; if it is lost, every lab record goes with it. *Options:* (a) your
+    laptop as the hub over SSH, as for the private repository; (b) a private GitHub
+    repository (an exception to "nothing through GitHub"); (c) no remote during the build.
+    *Recommendation:* (c) now, (a) before the first real project; decide with Q-BACKUP-1.
+- **Recommendation:** answer the new choices by id, for example "C-23 a, C-58 a"; any item
+  you leave unanswered is built on its recommendation, which I record in the build log first.
+- **Your answer:**
 
 ## Q-SEC-1. A Claude credential for agents in containers, and approval for the first test turn
 

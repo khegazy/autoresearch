@@ -535,3 +535,14 @@ were changed at once (spec row R5-20), with `CLAUDE.md` and the install instruct
 code named the folder, and no virtual environment, private lab or memory note pointed at it.
 Entries D-002 to D-035 keep the old name where they describe what was true then.
 *Reverse if:* never; a later move needs only the same `mv` and `git worktree repair`.
+
+**D-037. The lab runs against NERSC's written advice on coding agents, by the owner's
+decision (consistency item C-36).** NERSC's pages on coding agents say models must not
+operate unsupervised and recommend Claude Code's Manual permission mode
+(<https://docs.nersc.gov/development/coding-agents/claude-code/>, read 13 Dec 2026). The
+owner decided on 13 Dec 2026 to supervise the agents himself, through the console and a
+terminal, and to run them in auto mode inside containers without waiting for an answer from
+NERSC (Plan L63-64, L730). Agents start with `--permission-mode=auto` (`autoresearch/agent.py`),
+and `agents.permission_mode` refuses other values. Unattended runs (proofs S2, S5, S9) still
+need his go-ahead (Q-PLAN-5 item 1). *Reverse if:* NERSC answers that this set-up is not
+allowed.
