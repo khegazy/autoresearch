@@ -24,6 +24,7 @@ import autoresearch.lab_manager as lab_manager
 import httpx
 import pytest
 import yaml
+from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import (
     LockHeld,
     choose_sockets,
@@ -702,6 +703,35 @@ def test_the_catch_up_route_answers_only_the_resume_hook(lab):
         assert client.get("/lab/v1/nothing").status_code == 404
     with proxy_client(lab, token="wrong-token") as client:  # noqa: S106
         assert client.get("/lab/v1/hooks/session_start").status_code == 403
+    stop_serve(lab)
+
+
+def test_five_attack_refusals_at_the_proxy_pause_the_agent_through_serves_monitor(lab):
+    """Revision 5, R5-1: ``serve`` passes the refusal monitor to the proxy, so refusals are counted and an attacker is paused."""
+    make_lab(lab, "postdoc")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    inbox = {"normal": ["inbox"], "urgent": ["inbox"]}
+    config["pings"] = {
+        "slack": False,
+        "audiences": {"professor": inbox, "owner": inbox},
+        "attack_refusals_pause": 5,
+    }
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    with proxy_client(lab, token="wrong-token") as client:  # noqa: S106
+        assert [
+            client.get("/lab/v1/hooks/session_start").status_code for _ in range(5)
+        ] == [403] * 5
+    wait_for(lambda: records(lab)["postdoc"]["state"] == "paused", "the pause")
+    journal = [
+        (e["event"], e["data"].get("rule"))
+        for e in read_jsonl(lab.state / "events.jsonl")
+    ]
+    assert (
+        journal.count(("security.refused", "auth")) == 5
+        and ("agent.paused", None) in journal
+    )
     stop_serve(lab)
 
 
