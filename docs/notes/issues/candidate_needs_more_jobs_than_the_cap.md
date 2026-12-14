@@ -21,8 +21,13 @@ D-020). Reserving 6 slots under a cap of 4 never fills, so the candidate waits f
 reserving 2 lets the arms run in waves while no student job can start. The charge is not
 affected.
 
-**Needed whatever the owner chooses.** Rule 6 should reserve `ceil(k / gpus_per_node)` slots
-per arm, and `nominate_candidate` should refuse with a clear error when the total exceeds
-`jobs.total_max`, so the stall cannot happen silently. The owner chooses between 8 seeds
-during the build (a candidate is then exactly 4 jobs), running in waves, or one multi-node job
-per arm (Phase 2 work).
+**Owner's answer (14 Dec 2026, C-58).** `acceptance.seeds` is a required setting of each lab
+(spec R5-25), and the build and test labs use 4 seeds, so each arm is one job and a candidate
+is the 2 reserved jobs. More seeds may be run only to test the statistics. The owner's real
+project (NeurDE) needs 2 full nodes per seed, so one seed is not one GPU there.
+
+**Still needed.** Rule 6 should reserve `ceil(k / gpus_per_node)` slots per arm, and
+`nominate_candidate` should refuse with a clear error when the total exceeds
+`jobs.total_max`, so a stall cannot happen silently. Seeds that need several nodes each (one
+multi-node job per seed or per arm) are a template and site design for NeurDE, not yet
+specified.

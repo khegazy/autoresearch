@@ -144,48 +144,18 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
 
 - **Your answer:**
 
-## Q-PLAN-4. The consistency-pass items that still need you (13 of 72)
+## Q-PLAN-4. The consistency-pass items that still need you (C-12, C-14, C-34)
 
 - **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; reduced
   and explained 2026-12-14 from `research/2026-12-14_consistency_pass_status.md`.
-- **Explanation:** Three research agents checked all 72 items against what was specified and
-  built since 13 Dec. 46 are settled, 4 are moot, and 9 could be settled without you (three
-  are applied, the rest go into spec revision 6 or are one-line fixes to your plan file). The
-  13 below need you. For each: the problem, an example of when it bites, the options, and a
-  recommendation. The status note has the full evidence under each item id.
-- **Already asked elsewhere** (answer there):
-  - **C-03**, the refinement cap: Q-PLAN-2. **C-40**, the test problem's compute ceiling:
-    Q-PLAN-5 item 4. **C-41**, credentials: the Claude token is Q-SEC-1; Slack and email are
-    Q-PLAN-5 item 3; GitHub is C-32 below; a Weights & Biases key is needed only from Phase 2.
-- **Inputs or a test, not choices:**
-  - **C-39, the Frontier site report.** Needed only before Phase 7 (Frontier). Supply it or
-    run the Frontier site test then.
-  - **C-55, reaching the lab's login node from your laptop.** The console and the postdoc's
-    terminal live on one named login node, but `perlmutter.nersc.gov` sends you to a random
-    one. A two-minute test: add a `Host` entry to your laptop's `~/.ssh/config` with
-    `HostName <the lab's node>` and `ProxyJump perlmutter.nersc.gov`, run the forwarding
-    command `autoresearch status` prints, and open `http://localhost:8765`. Tell me whether it
-    worked.
-- **New choices:**
-  - **C-23, how the lab reads your Claude usage. Important.** The lab pauses agents at 95% of
-    your plan's limits, and only the lab's own reading (or your `resume`) may unpause them,
-    because agents could write a false file. Claude Code's documentation says a `claude setup-token`
-    token, the kind planned for the agents (Q-SEC-1), does not get the usage report by default.
-    *When it bites:* the weekly window reaches 95% on Saturday; the limit resets Monday, but
-    the lab's reading returns nothing, so agents stay paused until you type `resume`.
-    *Options:* (a) take the lab's reading with your own interactive login on the login node,
-    outside every container; (b) give the lab its own full login (a separate seat, Q-SEC-1
-    option b); (c) no lab reading: every unpause is yours. *Recommendation:* check first in
-    the supervised session (proof S13) what the token really gets; then (a) for Phase 1 and
-    (b) before week-long runs. Issue `usage_reading_needs_profile_scope.md`.
-  - **C-58, a candidate needs more jobs than the build allows.** As built, each arm of a full
-    evaluation runs 10 seeds packed 4 to a job, so a candidate is 6 jobs, but the build's cap
-    is 4 jobs in all and rule 6 reserves only 2. *When it bites:* the first nomination in the
-    test lab either waits forever or runs in waves while no student can start a job.
-    *Options:* (a) 8 seeds per arm during the build, so a candidate is exactly 4 jobs (less
-    statistical power); (b) keep 10 and run in waves; (c) one multi-node job per arm (Phase 2
-    work). *Recommendation:* (a) for the build; in every case the tool refuses clearly when a
-    candidate cannot fit. Issue `candidate_needs_more_jobs_than_the_cap.md`.
+- **Status, 14 Dec 2026:** your answers to C-32, C-39, C-45, C-53, C-55 and C-58 are in
+  `answered.md`; C-23 is merged into Q-SEC-1, as you asked. Three remain.
+- **C-14 and C-34, the acceptance rule's statistics.** You asked for a separate explanation
+  of Welch's test, of every problem that needs your input, and of better alternatives (which
+  could be added to the repository as another rule to choose from), and for C-34 to be
+  explained more carefully. Both are explained in
+  `docs/notes/research/2026-12-14_acceptance_rule_explained.md`, written for 4 seeds per arm
+  (your C-58 answer). The original wording is kept below.
   - **C-14, the acceptance rule's bar rises fast with each candidate.** To keep the chance of
     any false acceptance below alpha, candidate *i* is tested at a level that shrinks like
     1/*i*². With Welch's test, to be accepted 80% of the time a challenger must beat the best
@@ -205,6 +175,10 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
     (online false-discovery-rate control, Javanmard and Montanari, 2018, arXiv:1603.09000):
     more power, a weaker promise; (d) more seeds for long-trial projects. *Recommendation:*
     (a) for the test lab; decide per project when you set its rule.
+    - **Your reply, 14 Dec 2026:** "I do not understand this Welche's test sufficiently.
+      Create a separate markdown file explaining it to me and describe all the problems
+      that need my input. If there are better alternatives I'm open to them, they can be
+      added to the repo as another criteria to select from."
   - **C-34, the graduation boundary test is too small and, as worded, degenerate.** It runs
     the baseline against a copy whose scores are better by exactly delta and checks the
     acceptance rate is "within about one point" of the stated level, over 400 comparisons.
@@ -217,6 +191,7 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
     interval somewhat too narrow); (b) 1,200 to 2,000 fresh comparisons (225 to 375
     node-hours); (c) keep 400 fresh, with an exact interval (catches only gross errors).
     *Recommendation:* (a).
+    - **Your reply, 14 Dec 2026:** "I don't understand, explain more carefully and clearly."
   - **C-12, what the postdoc writes while you are attached.** Items the postdoc writes while
     your terminal is attached count as yours unless you click "not mine", and items that are
     yours are protected (agents cannot edit their claims; cutting their budget waits for
@@ -225,48 +200,96 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
     (b) nothing counts as yours until you confirm it in the console (one click per item);
     (c) count you present only if your terminal had input in the last 30 minutes (untested:
     relies on tmux reporting a client's last activity). *Recommendation:* (c), else (b).
-  - **C-32, GitHub identity for the lab's pull requests (Phase 2).** On GitHub the right to
-    push a branch is the same permission that allows merging ("Contents: write"), unless
-    `main` is protected. *Options:* (a) a machine account for the lab (GitHub allows one free
-    one) with a token limited to the project repository, and `main` protected so only your
-    review merges; (b) your own account with a protected `main` (the history then mixes you
-    and the lab); (c) no token: the lab writes the branch and you open the pull request.
-    *Recommendation:* (a) for real projects; protect this repository's `main` now (it is on
-    your to-do list).
-  - **C-45, the cap on long agent-to-agent exchanges.** You decided four rounds per request,
-    which the postdoc may extend; the spec adds "at most two extensions" (12 rounds), after
-    which the request goes to your digest with the postdoc's last answer standing.
-    *Options:* (a) keep the two-extension cap; (b) no cap, bounded only by tokens.
-    *Recommendation:* (a): it changes no outcome and makes sure you see long disputes.
-  - **C-53, where the notebook and library are copied off Perlmutter.** Both live only in
-    your Perlmutter home; if it is lost, every lab record goes with it. *Options:* (a) your
-    laptop as the hub over SSH, as for the private repository; (b) a private GitHub
-    repository (an exception to "nothing through GitHub"); (c) no remote during the build.
-    *Recommendation:* (c) now, (a) before the first real project; decide with Q-BACKUP-1.
-- **Recommendation:** answer the new choices by id, for example "C-23 a, C-58 a"; any item
-  you leave unanswered is built on its recommendation, which I record in the build log first.
+    - **Your reply, 14 Dec 2026:** "Can you think of a more elegant solution. The postdoc
+      and come up with many ideas within 30 minutes, and clicking everything requires me to
+      remember each idea and go click them elsewhere, which is a good opportunity for
+      failure."
+    - **(d), proposed 14 Dec 2026: your own words decide, and the lab checks them.**
+      1. *The postdoc cites you.* An item counts as yours only if the postdoc, when it
+         writes the item, quotes the words you typed that the item comes from (a new
+         argument, for example `professor_words`). Everything else the postdoc writes is
+         its own, even while you are attached.
+      2. *The lab checks the citation.* It accepts the quote only if your terminal had
+         keyboard input in the 30 minutes before (tmux's record of a client's last input,
+         kept outside the container), and the quoted words appear in a message you typed
+         in that conversation (the postdoc's Claude Code transcript). Otherwise the item
+         is the postdoc's, and the postdoc is told why.
+      3. *You review nothing by default.* The console's "made while you were here" list
+         and the digest show each item beside the sentence of yours it came from, so you
+         do not have to remember it; "not mine" stays for the rare mistake.
+      - *Why it fits your concern:* many ideas in 30 minutes cost you no clicks; a
+        terminal left attached overnight protects nothing, because you typed nothing; and
+        an idea the postdoc had on its own is never mistaken for yours.
+      - *Not yet known:* whether tmux updates a client's activity time only on keyboard
+        input and not on screen output (a short test), and whether the transcript
+        separates your typed messages from text the lab delivers (lab messages arrive
+        through the agent's tools, so it should; to be checked). The transcript sits in
+        the agent's writable home, so check 2 alone could be forged; with check 1, a
+        forgery would also need you to be typing at that moment.
+    - *Recommendation now:* (d). If the tmux test fails, (d) without check 1, plus (c)'s
+      30-minute window measured from your relayed or typed messages.
 - **Your answer:**
 
-## Q-SEC-1. A Claude credential for agents in containers, and approval for the first test turn
+## Q-SEC-1. The Claude credentials: the agents' token, the lab's usage reading (C-23), and the first test turn
 
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** Proof S12 of the plan (a logged-in agent completes one reply and one tool
-  call inside its container) is the biggest unknown left: if it fails, the container design
-  changes. An agent in a container cannot use your interactive login, which lives in your
-  home folder that no container mounts. The plan's route is a one-year token made with
-  `claude setup-token` (NERSC's Claude Code page recommends it for sessions without a
-  browser), stored on the lab side and given only to Claude Code inside each container.
-  Agents have full internet access, so anything mounted into a container could be uploaded;
-  the plan accepts this for the token alone and replaces it on a schedule.
-- **What I need:** (1) that you run `claude setup-token` yourself and save the token in
-  `projects/autoresearch/private/secrets/claude_token` with permissions 600 (readable only
-  by you); and (2) your approval for me to run a short, supervised test in this session: one
-  container, one prompt, one tool call, then stop, using your subscription for a few
-  thousand tokens. No agent runs unattended until Phase 1.
-- **Options:** (a) as above; (b) use a separate Claude account or seat for agents, so
-  agent usage and a leaked token never touch your own seat; (c) defer S12.
-- **Recommendation:** (a) for the test. Consider (b) before real projects, because a token
-  inside a container with internet access is the one secret the walls cannot protect.
+- **Asked by:** lead coding agent, 2026-12-13; merged with Q-PLAN-4 item C-23 on
+  2026-12-14 at your request ("Combine this with Q-SEC-1 if that makes sense and give me step
+  by step instructions. I do not want to have to resume the agents. The point here is that
+  they are paused and restarted without me so they can work autonomously.").
+- **Why they belong together:** both are about which Claude login the lab uses. The agents
+  in containers need a token (they cannot use your login, which lives in your home folder,
+  never mounted into a container). The lab itself, outside every container, needs a reading
+  of your plan's usage to pause agents at 95% of your limits and restart them when the
+  limits reset.
+- **What is decided by your answer:** agents must restart without you. As built, they
+  already do so whenever the lab's own usage reading shows both limits below 95%; it takes
+  that reading every 15 minutes during a pause (spec Section 2.3, usage rule 3). The open
+  risk is that the reading fails: Claude Code's documentation says a `claude setup-token`
+  token does not receive the usage report by default (issue
+  `usage_reading_needs_profile_scope.md`; quoted from a summary of the page, not yet
+  checked verbatim). Then nothing would restart the agents.
+- **The plan, step by step:**
+  1. **You make the agents' token.** On a Perlmutter login node, run `claude setup-token`.
+     It prints a web address; open it on your laptop, log in, and paste the code it shows
+     back into the terminal. It then prints a token, valid for one year.
+  2. **You store the token where only you can read it.** Run:
+     ```
+     mkdir -p ~/projects/autoresearch/private/secrets
+     chmod 700 ~/projects/autoresearch/private/secrets
+     (umask 077; cat > ~/projects/autoresearch/private/secrets/claude_token)
+     ```
+     Paste the token, press Enter, then Ctrl-D. (Typing it this way keeps it out of your
+     shell history.) The lab refuses a token file that anyone but you can read.
+  3. **Nothing to do for the lab's usage reading (C-23 option (a)).** The lab manager runs
+     as you, outside every container, so it can take the reading with your own Claude
+     login, which is already set up on Perlmutter (you use Claude Code there) and is
+     shared by all login nodes through your home folder. Your login never enters a
+     container.
+  4. **You approve one supervised test turn**, run by me in this session, using your
+     subscription for a few thousand tokens:
+     - proof S12: one agent container with the token, one prompt, one tool call, then
+       stop;
+     - proof S13: one usage reading with your login and one with the token, to see which
+       gets the report, and the real names of the two limits.
+  5. **I finish the automatic restart from what S13 shows.** The reading switches to your
+     login (a small change to `control.sdk_usage_reading`), and the limit names are fixed
+     from the real reading. I also propose a fallback, so a failed reading cannot leave the
+     lab paused: each good reading the lab takes itself includes the time each limit
+     resets, so if later readings fail, the lab restarts the agents, one at a time, after
+     the last reset time it read, and tries the reading again. Only if no reading has
+     worked for a whole day does it ping you. This fallback trusts only readings the lab
+     took itself, never the agents' files.
+  6. **Later, before week-long runs (optional):** a separate Claude seat for the agents
+     (option (b) below), so their usage and a leaked token never touch your own seat.
+- **Options for the token:** (a) as above; (b) a separate Claude account or seat for
+  agents; (c) defer S12.
+- **Options for the usage reading (C-23):** (a) your own login, as in step 3; (b) the
+  separate seat's full login; (c) no lab reading, so every restart is yours (ruled out by
+  your answer).
+- **Recommendation:** token (a) and reading (a) now, with the fallback of step 5; (b) for
+  both before week-long runs, because a token inside a container with internet access is
+  the one secret the container walls cannot protect.
+- **What I need from you:** steps 1 and 2, and "yes" to step 4.
 - **Your answer:**
 
 ## Q-PLAN-5. Approvals the build will need later
@@ -289,19 +312,6 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   branch protection for `main` now (listed in `github/todo.md`); defer the machine
   account to WP9a. (3) File inbox only for Phase 1. (4) 50 GPU node-hours for Phase 1,
   revised after WP6 measures the trial time. This number is my guess, not a measurement.
-- **Your answer:**
-
-## Q-ENV-4. Does the 3-agent limit count the lab's own agents?
-
-- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 11).
-- **Explanation:** Your build instructions allow at most 3 subagents at once
-  (paraphrased; the original wording is in the first build message). Phase 1 runs at least
-  four Claude sessions of the lab itself (a postdoc, two students, a stand-in professor).
-- **Options:** (a) the limit is for the build's own subagents; the lab's sessions under
-  test do not count; (b) everything counts, so Phase 1 runs with a smaller cast or no build
-  subagents at the same time.
-- **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
-  to leave login-node memory for the lab (the node has about 30 GiB, shared).
 - **Your answer:**
 
 ## Q-SPEC-1. Approve the interface specification (WP2a)

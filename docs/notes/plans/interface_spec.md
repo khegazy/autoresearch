@@ -131,6 +131,7 @@ where cited.
 | `<pa>/private/secrets/claude_token` | home | The Claude token made with `claude setup-token`, mode 600, shared by the owner's lab instances (provisional, Q-SEC-1) | Owner | `serve` only |
 | `<pa>/private/<lab>/state/` | home | Lab state: `serve.lock`, `events.jsonl`, `runs/`, `approvals/`, `sealed/`, `agents/` (resume records, proxy tokens), `lab_manager_api_id` (the_lab.api id of the `lab_manager` identity, the one place it is kept, Section 6; D-029), `candidates/`, `proxy/requests.jsonl`, `pings_sent.json`, `professor_thread.json` (the id of the professor's message thread with the postdoc, the one place it is kept, Section 6). Git-ignored. No presence flag file is kept (Section 3.2) | `serve` only | `serve` |
 | `<pa>/private/<lab>/backups/` | home | Nightly dated copies of `.the_lab/` (both servers) and `state/`, used only by `autoresearch restore` (C-20). Git-ignored | `serve` | Restore command |
+| `<pa>/private/<lab>/login_node.txt` | home | The login node this lab started on, with the SSH commands for a shell and the console; rewritten at each `start`, mode 600 (owner, C-55). Git-ignored | `start` | Owner |
 | `<pa>/private/sites/<site>.yaml` | home | Site file (Section 2.2), shared by every instance at the site (C-37). Its own small git repository | Owner | `serve` |
 | `<pa>/notebooks/<lab>/` | home | Lab notebook git repository, one per instance (C-53): every markdown record of Section 3, `decisions.jsonl` | `serve` only (Plan L561) | Agents (read-only mount), console, owner |
 | `<pa>/library/` | home | Library git repository, shared by all projects: `references.bib`, `evidence/` | `serve` (library tools) | Agents (read-only mount) |
@@ -177,7 +178,8 @@ user, so a predictable folder name can be created first by someone else.
    longest planned one, `/tmp/ar-<16 hex>/agents/investigator-IV-001/proxy.sock`, is 62
    bytes.
 
-The folder is node-local, because the lab runs on one named login node, Unix sockets on
+The folder is node-local, because the lab runs on the one login node where `autoresearch start`
+ran (C-55; that node is written to `<pa>/private/<lab>/login_node.txt`), Unix sockets on
 shared filesystems are not tested here, and a cold start on another node recreates every
 socket. Containers have their own `/tmp`, so host `/tmp` is unseen
 (`docs/sites/perlmutter.qmd` §3, measured).
@@ -364,7 +366,6 @@ the real `the-lab` CLI and a 0600 socket; IPv4 to Anthropic (TCP connect only). 
 | `containers.agent_flags` | list[str] | `["--network=pasta:--map-guest-addr,none"]` | D-009. Flags that would undo the launcher's limits (`--privileged`, host network or namespaces, `--cap-add`, `seccomp=unconfined`, extra mounts or environment) are refused (D-026) |
 | `containers.trial_flags` | list[str] | `["--network=none", "--gpu"]` | D-009; GPU flag verified in S14. Must hold `--network=none` and pass `trial.WEAKENING_FLAG` (D-027) |
 | `containers.scorer_flags` | list[str] | `["--network=none"]` | D-009; also used by the fetch container. Must hold `--network=none` and nothing that weakens the wall (`docs/design/scorer.qmd` Section 2) |
-| `login.node` | str | the named login node (private file only) | Plan L724 |
 | `site_hook` | path or null | NERSC guard script path | C-21 |
 | `mail` | {sendmail: absolute path, owner: str} or null | `{sendmail: /usr/sbin/sendmail, owner: <owner email>}` (address in the private file only) | **Proposed** (WP2b, review W4): the only source of email recipients. Email always goes to `mail.owner`, who is also the professor in a real lab; a stand-in lab never emails the professor audience (Section 8). Whether `sendmail` works from a login node is open (Section 12) |
 
@@ -387,7 +388,7 @@ default shown. A blank "From phase" means Phase 1.
 | `schema_version` | int | 1 | |
 | `lab.name` | str | `autoresearch` | Display name (D-002; Q-NAME-1 answered, D-035) |
 | `lab.instance` | str `[a-z0-9]+(-[a-z0-9]+)*`: lowercase letters and digits in words joined by single hyphens, so no leading, trailing or double `-` (review R5, question 3; ruling of the lead agent) | — | Instance id used in paths, container names and the_lab.api `instance.id` (Section 1.5). `--` is forbidden so that `<lab>--<agent id>` names cannot collide between labs (Section 1.1; ruling of the lead agent, 13 Dec 2026; built by package 9c) |
-| `lab.site` | str | — | Must match a site file |
+| `lab.site` | str: `perlmutter`, `frontier` or `local` | — | Must match a site file. Each lab names the machine it runs on and starts on whichever login node the owner chose (C-55). Only `perlmutter` is built; `frontier` is adapted later by another agent (C-39), and `local` needs its own site design |
 | `lab.professor` | `professor` or `stand_in` | `professor` | `stand_in` enables the test-only routes (provisional Q-PLAN-3) |
 | `lab.phase` | int 1..5 | 1 | Build phase (Plan L1272). Selects the Phase 1 placeholders of Section 4.3 (C-33) and which sections are required (Section 2.1). Raised by the owner when the phase's tools exist |
 | `paths.site_file` | absolute path | — | |
@@ -463,7 +464,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `acceptance.primary_score` | {name: str, lower_is_better: true, positive: true} | — | Eq. (1) needs positive, lower-is-better scores (C-10) | |
 | `acceptance.delta` | float, log units | null until measured (Plan L1372) | Smallest improvement that counts; also the rounding step of scores shown to agents (C-11) | |
 | `acceptance.alpha` | float | 0.05 | Per-problem false-acceptance rate | |
-| `acceptance.seeds` | int, k | 10 | Seeds per arm for a candidate batch | |
+| `acceptance.seeds` | int, k ≥ 2 | — (required: each lab sets it, C-58) | Seeds per arm for a candidate batch. Test labs use 4, so a candidate is 2 jobs; a project whose seed needs 2 nodes may afford fewer | |
 | `ranking.keys` | list of `full_rounded`\|`working_mean`\|`nominated_at` | `[full_rounded, working_mean]` | Phase 1 ranking (Plan L234; review R3-3): candidates are ordered by these keys in turn, lower first (earlier first for `nominated_at`); candidates whose `full_rounded` share a delta bin tie on it (C-11). Computed by `serve` from candidate records, never by running a file; versioned by the private repository's commit, which each leaderboard answer records. Never returned to agents (Plan L1024). Ranking code, if ever needed, is a later decision and runs only in the scorer container | |
 | `acceptance.key_finding_se_multiple` | float | 2 | Automatic key-finding margin = max(delta, this × standard error of the difference of two k-seed means, log units) (C-48) | 2 |
 | `evaluation.selection_max_uses` | int | 20 | Full evaluations before selection cases are replaced (C-9) | |
@@ -535,7 +536,7 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner (Section 6; **Proposed**, review R3-6) | |
 | `pings.attack_refusals_pause` | 5 | Attack-class refusals from one agent in an hour that pause that agent (Section 6; **Proposed**, review R3-7) | |
 | `claude_token.created`, `.lifetime_days`, `.warn_days` | —, 365, 30 | Expiry computed from the creation date (C-43) | |
-| `github` | {repo, token_file} or null | Phase 2 (C-32) | 2 |
+| `github` | {repo, token_file} or null | Phase 2 (C-32: a token of the owner's own account limited to the project repository, with `main` protected so only the owner merges; a machine account for the lab is a possible later change) | 2 |
 | `wandb` | {entity, project, key_file} or null | Working-evaluation uploads only (Plan L707). Null in Phase 1: how an offline W&B folder from `out/` is uploaded safely is open (Section 12) | 2 |
 
 ### 2.4 Example files for the test lab
@@ -561,7 +562,6 @@ containers:
   agent_flags: ["--network=pasta:--map-guest-addr,none"]
   trial_flags: ["--network=none", "--gpu"]
   scorer_flags: ["--network=none"]
-login: {node: <login-node>}
 site_hook: /global/common/software/nersc/agents/hooks/nersc_filesystem_guard.py
 mail: {sendmail: /usr/sbin/sendmail, owner: <owner email>}
 ```
@@ -634,7 +634,7 @@ acceptance:
   primary_score: {name: rel_l2_error, lower_is_better: true, positive: true}
   delta: null                     # stand-in sets from the measured spread
   alpha: 0.05
-  seeds: 10
+  seeds: 4                        # required; set per lab (C-58)
   key_finding_se_multiple: 2      # from phase 2
 evaluation:
   selection_max_uses: 20
@@ -2590,6 +2590,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-22 (owner, 14 Dec; provisional) | Gate 8 split: 8a, refinement of an accepted candidate, at most `refinement.max_rounds` 3 rounds and `refinement.budget_share` 0.2 of the pool; 8b, a cap on unseen new approaches as the safety net (`budget.unseen_new_share`, `away.unseen_new_share`). Removed as unused: `refinement.candidates_per_round`, `.stop_after_successes`, `agents.permission_mode` (the mode is fixed in code) and `agents.claude_code_version` (set once, in the Containerfile) (Q-PLAN-2, D-039) | 1.4, 2.3, 2.4, 4.3, 5.3, Decisions |
 | R5-23 (owner, 14 Dec) | Problems that depend on each other (Q-PLAN-6, all (a), D-040): `problem.waits_on` and the tool `set_waiting`, with the lab's prompts to clear it and its own clearing when the listed problem closes; the day clock stops while a problem waits; the pre-flight shows every other open problem and the intent answers `other_problems`; a closing report's tags include the problems it addresses or informs; a student may invite the authors of findings or reports it cites; the digest lists waiting problems. The re-run of a current best with a shared bug fix waits for the pending-branch section (`plans/research_flow.md`) | 3.3, 5.2, 5.3, 8, Decisions |
 | R5-24 (owner, 14 Dec) | A candidate may also be judged on another problem its intent `addresses`, by that problem's evaluator and acceptance rule (`nominate_candidate` takes `problem`); if accepted there, `budget.cross_problem_refund_share` 0.25 of the approach's charged node-hours and trials is credited back to the student and the approach's own pool (Q-PLAN-7, D-041) | 2.3, 2.4, 3.4, 5.2 |
+| R5-25 (owner, 14 Dec) | Q-PLAN-4 answers: `login.node` removed from the site file; `start` writes `<pa>/private/<lab>/login_node.txt`, and `lab.site` names the machine (C-55); `acceptance.seeds` is required per lab, 4 in test labs (C-58); GitHub through the owner's account with `main` protected (C-32); Frontier left to a later agent (C-39) (D-042) | 1.2, 2.2, 2.3, 2.4 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

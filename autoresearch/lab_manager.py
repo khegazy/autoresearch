@@ -57,7 +57,13 @@ from autoresearch.backup import (
     restore,
     run_backups,
 )
-from autoresearch.control import Control, UsageConfig, progress_times, serve_control
+from autoresearch.control import (
+    Control,
+    UsageConfig,
+    console_command,
+    progress_times,
+    serve_control,
+)
 from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import fetch_commit
 from autoresearch.lab_tools import make_handler, run_locked
@@ -799,7 +805,7 @@ def start(
         If the newest restore was interrupted (the message names the command that finishes it).
     """
     # Refuse a lab that serve could not read, before anything starts.
-    load_config(private)
+    lab, _ = load_config(private)
     if (lost := interrupted_restore(private / "backups")) is not None:
         only = (
             "".join(f" --only {name}" for name in lost["scope"])
@@ -847,6 +853,15 @@ def start(
             and record is not None
             and record["sockets"] == str(sockets)
         ):
+            # C-55 (owner, 14 Dec 2026): a lab runs on whichever login node started it, and
+            # the owner finds that node here, in the lab's private folder on home.
+            write_durable(
+                private / "login_node.txt",
+                f"lab {private.name} (site {lab.lab.get('site')}) started {utc_now()} on {socket.gethostname()}\n"
+                f"shell: ssh {socket.gethostname()}  (from a login node of the site)\n"
+                f"console: {console_command(sockets)}\n",
+                0o600,
+            )
             return sockets
         if pane_dead(sockets, session) is not False:
             break

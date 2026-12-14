@@ -248,3 +248,70 @@
   was charged to the approach up to the verdict; the refund comes from no other problem's
   pool; the hidden run on the other problem is paid by that problem's pool, as I had
   recommended.
+
+## Q-PLAN-4 (part). Consistency-pass items C-32, C-39, C-45, C-53, C-55, C-58
+
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; the rest of
+  Q-PLAN-4 (C-12, C-14, C-34) is still open, and C-23 joined Q-SEC-1.
+  - **C-39, the Frontier site report.** Needed only before Phase 7 (Frontier). Supply it or
+    run the Frontier site test then.
+    - **Answered 2026-12-14:** "Ignore Frontier for now, another agent will take your final product and then adapt it to Frontier later."
+    - **Done:** Nothing for Frontier is built; `lab.site` lists `frontier` for the later agent (spec R5-25, D-042).
+  - **C-55, reaching the lab's login node from your laptop.** The console and the postdoc's
+    terminal live on one named login node, but `perlmutter.nersc.gov` sends you to a random
+    one. A two-minute test: add a `Host` entry to your laptop's `~/.ssh/config` with
+    `HostName <the lab's node>` and `ProxyJump perlmutter.nersc.gov`, run the forwarding
+    command `autoresearch status` prints, and open `http://localhost:8765`. Tell me whether it
+    worked.
+    - **Answered 2026-12-14:** "I have many projects to work on, and if I am always logged onto the same node then all of my projects will only be on a single node. This is limiting especially when that node is busy from other people. Instead, the user should specify which machine the lab is running on (Perlmutter, Frontier, local) and in the case of the firs 2, the node that the lab starts on needs to be recorded somewhere easy for me to find. Then, when I want to work on this project, I will find the node and ssh into it myself."
+    - **Done:** The fixed `login.node` setting is removed. `autoresearch start` writes `~/projects/autoresearch/private/<lab>/login_node.txt` (mode 600) with the node, a shell command and the console forwarding command; `cat ~/projects/autoresearch/private/*/login_node.txt` lists every lab. `lab.site` names the machine (`perlmutter`, `frontier` or `local`); only Perlmutter is built, and `local` needs its own site design. Code and test on branch `build/owner-answers-q-plan-4` (spec R5-25, D-042).
+  - **C-58, a candidate needs more jobs than the build allows.** As built, each arm of a full
+    evaluation runs 10 seeds packed 4 to a job, so a candidate is 6 jobs, but the build's cap
+    is 4 jobs in all and rule 6 reserves only 2. *When it bites:* the first nomination in the
+    test lab either waits forever or runs in waves while no student can start a job.
+    *Options:* (a) 8 seeds per arm during the build, so a candidate is exactly 4 jobs (less
+    statistical power); (b) keep 10 and run in waves; (c) one multi-node job per arm (Phase 2
+    work). *Recommendation:* (a) for the build; in every case the tool refuses clearly when a
+    candidate cannot fit. Issue `candidate_needs_more_jobs_than_the_cap.md`.
+    - **Answered 2026-12-14:** "The number of seeds used should be a parameter set in the configuration for each lab setup. When this eventually works with NeurDE, running a single seed is expensive, each one requires 2 entire nodes, so 10 seeds for each approach is way too expensive. For now limit yourself to 4 seeds during testing. If you need more seeds to test statistics you can do that, but in general only run 4."
+    - **Done:** `acceptance.seeds` is a required setting of each lab, with no default; test labs use 4, so a candidate is the 2 reserved jobs. The issue `candidate_needs_more_jobs_than_the_cap.md` keeps the clear refusal and the multi-node seed design for NeurDE (spec R5-25, D-042).
+  - **C-32, GitHub identity for the lab's pull requests (Phase 2).** On GitHub the right to
+    push a branch is the same permission that allows merging ("Contents: write"), unless
+    `main` is protected. *Options:* (a) a machine account for the lab (GitHub allows one free
+    one) with a token limited to the project repository, and `main` protected so only your
+    review merges; (b) your own account with a protected `main` (the history then mixes you
+    and the lab); (c) no token: the lab writes the branch and you open the pull request.
+    *Recommendation:* (a) for real projects; protect this repository's `main` now (it is on
+    your to-do list).
+    - **Answered 2026-12-14:** "Option b for now, record option a as a potential future fix."
+    - **Done:** Phase 2 uses a token of your own account limited to the project repository, with `main` protected; a machine account for the lab is recorded as a possible later change (spec `github` row, R5-25).
+  - **C-45, the cap on long agent-to-agent exchanges.** You decided four rounds per request,
+    which the postdoc may extend; the spec adds "at most two extensions" (12 rounds), after
+    which the request goes to your digest with the postdoc's last answer standing.
+    *Options:* (a) keep the two-extension cap; (b) no cap, bounded only by tokens.
+    *Recommendation:* (a): it changes no outcome and makes sure you see long disputes.
+    - **Answered 2026-12-14:** "Option a"
+    - **Done:** The cap of two extensions stays as specified (`rounds.max_extensions` 2).
+  - **C-53, where the notebook and library are copied off Perlmutter.** Both live only in
+    your Perlmutter home; if it is lost, every lab record goes with it. *Options:* (a) your
+    laptop as the hub over SSH, as for the private repository; (b) a private GitHub
+    repository (an exception to "nothing through GitHub"); (c) no remote during the build.
+    *Recommendation:* (c) now, (a) before the first real project; decide with Q-BACKUP-1.
+    - **Answered 2026-12-14:** "c for now, then a"
+    - **Done:** No remote copy of the notebook and library during the build; your laptop as the hub over SSH before the first real project (with Q-BACKUP-1).
+
+## Q-ENV-4. Does the 3-agent limit count the lab's own agents?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 11).
+- **Explanation:** Your build instructions allow at most 3 subagents at once
+  (paraphrased; the original wording is in the first build message). Phase 1 runs at least
+  four Claude sessions of the lab itself (a postdoc, two students, a stand-in professor).
+- **Options:** (a) the limit is for the build's own subagents; the lab's sessions under
+  test do not count; (b) everything counts, so Phase 1 runs with a smaller cast or no build
+  subagents at the same time.
+- **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
+  to leave login-node memory for the lab (the node has about 30 GiB, shared).
+- **Your answer:**
+- **Answered 2026-12-14:** "Option a". The 3-agent limit counts only the build's own
+  subagents; the lab's sessions under test do not count. While a lab test runs, the lead
+  agent keeps at most one build subagent (D-042).

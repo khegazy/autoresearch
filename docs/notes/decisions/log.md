@@ -627,3 +627,23 @@ up to the verdict) are recorded in `answered.md` for the owner to correct. Phase
 *Reverse if:* students start answering `addresses` to collect refunds; the postdoc's
 agreement before a cross-problem nomination would then be the remedy (Q-PLAN-7 option (a)
 as first asked).
+
+**D-042. Owner's answers to Q-PLAN-4 (C-32, C-39, C-45, C-53, C-55, C-58) and Q-ENV-4 (14 Dec
+2026).** *C-55:* a lab no longer lives on one named login node. The site file's
+`login.node` is removed; `lab.site` names the machine (`perlmutter`, `frontier` or
+`local`), and `autoresearch start` writes `<pa>/private/<lab>/login_node.txt` (mode 600)
+with the node and the SSH commands for a shell and the console, so the owner can spread
+projects over nodes and find each one. The console command now has one source,
+`control.console_command`, used by `status` and `start`; test
+`test_start_records_its_login_node_for_the_owner`. The file joins the list the
+private-repository ignore check must cover (issue `private_repo_ignores_not_checked.md`).
+*C-58:* `acceptance.seeds` is required per lab, with no default; the build and test labs use
+4 seeds, so a candidate is 2 jobs and fits rule 6. *C-32:* GitHub through the owner's own
+account with `main` protected; a machine account is a possible later change. *C-39:*
+Frontier is left to a later agent. *C-45:* the two-extension cap stays. *C-53:* no remote
+copy during the build, the laptop hub before the first real project. *Q-ENV-4:* the
+3-agent limit counts only the build's subagents. Spec revision R5-25. Still open: C-12 (a
+new proposal, (d)), C-14 and C-34 (explained in
+`research/2026-12-14_acceptance_rule_explained.md`), and C-23, merged into Q-SEC-1 with
+step-by-step instructions and a proposed fallback restart from the lab's own last reading.
+*Reverse if:* a site requires a fixed node (then `login.node` returns as a site setting).
