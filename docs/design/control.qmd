@@ -234,4 +234,4 @@ limit, and `reload` against a lab with running agents.
 - [The proxy](proxy.qmd) serves the sockets that `replace` adds to.
 - [Backup and restore](backup.qmd) writes the record that `start` checks.
 - [Running on Perlmutter](../sites/perlmutter.qmd) holds the cgroup and tmux findings.
-- Package 9b (submission) reads `queue_held` and adds the `fetch-<agent id>` container name.
+- Package 9b (submission): `Submission.promote` holds pending trials as `queue_hold` while `queue_held` is true, and the fetch container is named `lab_name(lab, "fetch-<agent id>")`.

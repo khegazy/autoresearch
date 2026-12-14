@@ -145,6 +145,7 @@ Holds, each named in the trial's `waiting_for`:
 | `student_jobs` | the student already has `students.max_jobs` jobs; only the student's own jobs count (D-014), lab-launched jobs have no student |
 | `total_jobs` | `jobs.total_max` jobs of the instance exist, lab-launched included (D-020). A `lab.yaml` without the key gets 4, the build's limit; only an explicit `null` lifts the cap |
 | `qos_limit` | the batch uses the short QOS and `min(max_queued, max_running)` short jobs exist |
+| `queue_hold` | the owner paused the lab with `--hold-queue`, or the usage rule paused it (`control.queue_held` reads `state/pause.json`; an unreadable record holds). Gate 4 refuses new submissions from an agent recorded `paused` |
 
 A batch occupies a slot from `approved` until its experiment has ended (the end is a
 `trial.batch_ended` event), not only while its trials run: Slurm holds the node until the job
