@@ -1911,3 +1911,38 @@ def test_an_agent_the_owner_resumes_after_a_crash_loop_is_counted_afresh(lab, tw
     kill_container(lab, two, S1)
     two.control.watchdog_cycle()
     assert states(two)[S1][0] == "running"
+
+
+@pytest.mark.parametrize("reason", ["security", "usage_dispute"])
+def test_a_held_pause_that_lands_after_the_agent_was_queued_is_not_undone(
+    two, monkeypatch, reason
+):
+    """Package 14's refusal monitor pauses through ``Sessions.stop``, not through ``Control``; drain must still keep the pause."""
+    two.control.pause()
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    two.control.resume()  # both wait in the queue for memory
+    assert [a for _, a in two.control.queue] == [POSTDOC, S1]
+    two.sessions.stop(S1, reason=reason, state="paused")  # lands while S1 waits
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 10.0)
+    assert two.control.drain() == ([POSTDOC], [])
+    assert states(two)[S1] == ("paused", reason)
+    two.control.resume(S1)  # the owner's resume of that agent ends it
+    assert states(two)[S1][0] == "running"
+
+
+def test_the_owners_resume_of_a_held_agent_that_waits_for_memory_still_starts_it(
+    two, monkeypatch
+):
+    two.control.pause(S1, reason="security")
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    assert (
+        "waiting for memory" in two.control.command("resume", {"agent": S1})["reason"]
+    )
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 10.0)
+    assert two.control.drain() == ([S1], [])

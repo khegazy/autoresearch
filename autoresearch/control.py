@@ -432,6 +432,8 @@ class Control:
         self._memory_low = False
         self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
+        # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it.
+        self._owner_resumed: dict[str, str | None] = {}
 
     # ------------------------------------------------------------------------- commands
 
@@ -659,14 +661,12 @@ class Control:
         wanted = (
             [agent]
             if agent
-            else [
-                a
-                for a, r in records.items()
-                if r.state in ("paused", "stopped") and r.stop_reason not in HELD
-            ]
-        )
+            else [a for a, r in records.items() if r.state in ("paused", "stopped")]
+        )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
         with self._lock:
             now = self.clock()
+            if agent is not None:
+                self._owner_resumed[agent] = records[agent].stopped_at
             self.queue += [
                 (now, a)
                 for a in admission_order(wanted)
@@ -737,9 +737,11 @@ class Control:
 
         An entry is taken off the queue before its agent starts, so two callers never start
         one agent twice. The check and the start hold the agent's lock: an agent that a pause
-        or stop has called off since (it left ``_starting``), or that is no longer ``paused`` or
+        or stop has called off since (it left ``_starting``), that is no longer ``paused`` or
         ``stopped`` (the owner or the watchdog got there first; ``Sessions.start`` of a running
-        agent would restart it), is dropped. A start that fails for another reason is logged, reported to the
+        agent would restart it), or whose pause is :data:`HELD` and not the one the owner's
+        ``resume <agent>`` ended, is dropped. This is the one place that decides whether an
+        agent may start again, whoever paused it and whenever. A start that fails for another reason is logged, reported to the
         owner as ``agent.died``, and not tried again.
         """
         started: list[str] = []
@@ -755,14 +757,17 @@ class Control:
             try:
                 # One step against a pause, as in Sessions.revive.
                 with self.sessions._lock(agent):
+                    record = self.sessions.read_record(agent)
                     with self._lock:
-                        called_off = agent not in self._starting
-                    if called_off or self.sessions.read_record(agent).state not in (
-                        "paused",
-                        "stopped",
-                    ):
+                        called_off = agent not in self._starting or (
+                            record.stop_reason in HELD
+                            and self._owner_resumed.get(agent, "") != record.stopped_at
+                        )
+                    if called_off or record.state not in ("paused", "stopped"):
                         continue
                     self.sessions.start(agent)
+                    with self._lock:
+                        self._owner_resumed.pop(agent, None)
                 started.append(agent)
             except AdmissionDelayed:
                 with self._lock:
