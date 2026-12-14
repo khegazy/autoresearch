@@ -181,3 +181,15 @@ needs a TCP listener on the login node, which D-009 forbids, and another user on
 could bind the port and receive the token. The patch set removes the callbacks; the lab
 learns job state from the aggregate scheduler query (P4) and reads progress from the job
 folder. Consistency item C-22 recommended this.
+
+**D-022. Interface specification revised after its adversarial review.** Review:
+`research/2026-12-13_review_interface_spec.md` (19 findings). The lead accepted all
+critical and high findings and nearly all others; the specification's changelog maps each
+to the section changed and lists the six points not adopted with reasons. Main changes:
+one safe-read rule (R-READ) for every lab-side read of agent- or trial-written paths;
+agent overrides written to a JSON file and never into a shell script (the_lab.api's job
+script runs outside every container); nothing of `private/` mounted, only copies per run;
+one trial state machine with `submit_unknown`; one Slurm query budget across both servers
+and the lab; the HMAC on approvals dropped as redundant (only the lab process writes the
+decision log) while each approval stays bound to the request's hash. Approval asked in
+Q-SPEC-1.

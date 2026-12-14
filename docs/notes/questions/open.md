@@ -162,3 +162,34 @@ never collide.
 - **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
   to leave login-node memory for the lab (the node has about 30 GiB, shared).
 - **Your answer:**
+
+## Q-SPEC-1. Approve the interface specification (WP2a)
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** The interface specification (`plans/interface_spec.md`) fixes the
+  layout, configuration, records, trial states, lab tools and proxy that WP4, WP5, WP7 and
+  later packages are built against. It was drafted, reviewed adversarially
+  twice (`research/2026-12-13_review_interface_spec.md`, 19 findings;
+  `research/2026-12-13_review_interface_spec_rev1.md`, a second pass on the fixes) and
+  revised after each; the changelogs at its end map findings to sections. The build continues on it
+  (D-018). The choices that most need you are listed once, in its section "Decisions to
+  review first" (16 items; cited by name below, because numbers change between revisions). The ones that change an earlier decision or rule, or accept a risk, are:
+  1. "Private material is copied per run": private material is copied into each run, never mounted. This amends D-013's
+     wording ("mounted into no container") without weakening it.
+  2. "Failed seeds": a seed that fails twice leaves the candidate not judged, and a candidate not
+     judged spends no part of alpha. The alpha accounting is the agent's reasoning, not a
+     source.
+  3. "Candidate reservation" and `jobs.total_max`: during the build, students' jobs and
+     the lab's jobs share the cap of 4, first
+     come first served, so a student waiting on the cap can infer that lab jobs run.
+  4. "Hidden results are released at fixed times": hidden-run verdicts are released hourly (`verdict_release_hours` = 1), so
+     an evaluation's finish time leaks about 2 bits per candidate; daily release would
+     remove those bits but allow each student about one verdict a day.
+  5. "Running a peer's code is an accepted risk": an agent that runs a peer's code in its own container lets that code act as
+     itself through the proxy; accepted for Phase 1 with a logged proxy and a role-prompt
+     rule (run peer code only as trials).
+- **Options:** (a) approve as is, with later changes by your comments; (b) approve WP2a
+  sections only and hold WP2b for review; (c) hold everything for your review.
+- **Recommendation:** (b). The pull request for the specification is the place to comment;
+  merging it is the approval.
+- **Your answer:**

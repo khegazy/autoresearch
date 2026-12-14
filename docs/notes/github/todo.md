@@ -9,7 +9,7 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-13, 08:15.
+updated 2026-12-13.
 
 ## Pull requests
 
@@ -20,7 +20,8 @@ then show the already-merged commits again and may conflict.
 
 | PR | Branch | What it holds | Ready to merge? |
 | --- | --- | --- | --- |
-| [#1](https://github.com/khegazy/autoresearch/pull/1) | `build/00-foundation` | Repository foundation (packaging, ruff, pre-commit, CI, docs site, notes); acceptance rule and its tests; Perlmutter container guide and site tests; development rules | **Not yet.** Lint and the docs build passed; the test jobs (Python 3.12 and 3.13) were still running. Merge once they pass. |
+| [#1](https://github.com/khegazy/autoresearch/pull/1) | `build/00-foundation` | Repository foundation (packaging, ruff, pre-commit, CI, docs site, notes); acceptance rule and its tests; Perlmutter container guide and site tests; development rules | **Yes.** All checks pass (lint, tests on Python 3.12 and 3.13, docs build). |
+| [#2](https://github.com/khegazy/autoresearch/pull/2) | `build/02a-interface-spec` | The interface specification (WP2a; WP2b draft) and its adversarial review | **After #1, and after you review it.** Merging is your approval (Q-SPEC-1). Start with its section "Decisions to review first". A second, narrower review is running; its fixes will be added to this PR. |
 
 ## Repository settings
 
