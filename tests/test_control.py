@@ -1,0 +1,1793 @@
+"""The owner's commands, the usage rule and the watchdog (WP9c; spec Sections 2.3, 7 and 9, proofs S8 and S13).
+
+Everything here runs against the fakes of ``tests/fakes`` (tmux, podman-hpc, claude and the
+the_lab.api server) with a clock the test advances, so no test sleeps for a rule's interval.
+Waits poll a condition with a deadline. The lab's own usage reading is faked unless a test
+is about ``sdk_usage_reading`` itself, which runs the fake ``claude``; what the real
+``claude -p /usage`` prints is UNVERIFIED (proof S13 waits on Q-SEC-1).
+"""
+
+import asyncio
+import calendar
+import itertools
+import json
+import os
+import re
+import signal
+import socket
+import threading
+import time
+
+import autoresearch.control as control_module
+import httpx
+import pytest
+from autoresearch.control import (
+    CRASH_LOOP,
+    PauseRecord,
+    Reading,
+    progress_times,
+    queue_held,
+    read_pause,
+    read_usage_files,
+    sdk_usage_reading,
+    serve_control,
+)
+from autoresearch.records import RunRecord, write_record
+from autoresearch.sessions import admission_order
+
+from helpers import make_control, wait_for
+
+POSTDOC, S1, S2 = "postdoc", "student1-g1", "student2-g1"
+HOUR = 3600.0
+
+
+def epoch(text):
+    """Seconds since the epoch of a ``YYYY-MM-DDTHH:MM:SSZ`` time."""
+    return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def state_of(rig, agent_id):
+    return rig.sessions.read_record(agent_id)
+
+
+def states(rig):
+    return {a: (r.state, r.stop_reason) for a, r in rig.sessions.load()[0].items()}
+
+
+@pytest.fixture(autouse=True)
+def fast_waits(monkeypatch):
+    """The wind-down polls often and the reader child gets seconds, not 30."""
+    monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
+    monkeypatch.setattr(control_module, "READER_TIMEOUT_S", 20.0)
+    monkeypatch.setattr(control_module, "_stuck_reader", None)
+
+
+@pytest.fixture
+def two(lab):
+    """A running postdoc and student, and the control over them."""
+    return make_control(lab, POSTDOC, S1)
+
+
+# ---------------------------------------------------------------------- the command shape
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "reason"),
+    [
+        ("dance", {}, "no command 'dance'"),
+        ("pause", {"colour": 1}, "takes no argument 'colour'"),
+        ("resume", {"hold_queue": True}, "takes no argument 'hold_queue'"),
+        ("status", {"agent": POSTDOC}, "takes no argument"),
+        ("pause", {"agent": 7}, "agent must be a string"),
+        ("pause", {"hold_queue": "yes"}, "hold_queue true or false"),
+        ("replace", {}, "replace needs an agent"),
+        ("away", {"state": "on"}, "Phase 3"),
+        ("pause", {"agent": "student9-g1"}, "bad agent id"),
+        ("pause", {"agent": "../postdoc"}, "bad agent id"),
+        ("pause", {"agent": "student3-g1"}, "no agent 'student3-g1'"),
+        ("stop", {"agent": "student3-g1"}, "no agent 'student3-g1'"),
+        ("resume", {"agent": "student3-g1"}, "no agent 'student3-g1'"),
+        ("pause", {"agent": S1, "hold_queue": True}, "whole lab"),
+    ],
+)
+def test_every_refusal_is_ok_false_with_its_reason_and_changes_nothing(
+    two, name, args, reason
+):
+    before = states(two)
+    answer = two.control.command(name, args)
+    assert (
+        set(answer) == {"ok", "reason"}
+        and answer["ok"] is False
+        and reason in answer["reason"]
+    )
+    assert states(two) == before and not (two.sessions.state / "pause.json").exists()
+
+
+def test_a_command_that_works_answers_ok_true_with_a_reason(two):
+    answer = two.control.command("status", {})
+    assert set(answer) == {"ok", "reason"} and answer["ok"] is True
+    assert answer["reason"].startswith("lab test-lab: not paused as a whole")
+    assert (
+        f"{POSTDOC}: running" in answer["reason"]
+        and f"{S1}: running" in answer["reason"]
+    )
+    assert (
+        "free memory" in answer["reason"]
+        and "waiting to start: nobody" in answer["reason"]
+    )
+
+
+def test_status_names_the_console_command_only_when_a_console_runs(two):
+    assert "ssh -L" not in two.control.status()
+    (two.control.sockets / "console.sock").touch()
+    assert (
+        f"ssh -L 8765:{two.control.sockets}/console.sock {socket.gethostname()}"
+        in two.control.status()
+    )
+
+
+def test_an_unexpected_error_is_an_answer_not_a_crash(two, monkeypatch):
+    def boom(*a, **k):
+        raise TypeError("a bug")
+
+    monkeypatch.setattr(two.control, "status", boom)
+    answer = two.control.command("status", {})
+    assert (
+        answer["ok"] is False and "internal error: TypeError: a bug" in answer["reason"]
+    )
+
+
+def test_reload_is_the_function_serve_gave(two):
+    assert two.control.command("reload", {}) == {"ok": True, "reason": "reloaded"}
+
+
+def test_away_is_refused_as_phase_3(two):
+    assert "Phase 3" in two.control.command("away", {})["reason"]
+
+
+# ------------------------------------------------------------------------------- pause
+
+
+def test_pause_suspends_every_running_agent_and_records_why(lab, two):
+    answer = two.control.command("pause", {})
+    assert answer == {"ok": True, "reason": "2 of 2 agents paused"}
+    assert states(two) == {
+        POSTDOC: ("paused", "owner_pause"),
+        S1: ("paused", "owner_pause"),
+    }
+    assert not lab.containers() and not lab.tmux_sessions()
+    assert state_of(two, S1).stopped_mid_turn is True
+    pause = read_pause(two.sessions.state)
+    assert (
+        pause.cause == "command" and pause.hold_queue is False and pause.trigger is None
+    )
+    assert not queue_held(two.sessions.state)  # jobs go on
+    (event,) = two.events("lab.paused")
+    assert event["data"] == {"cause": "command"}
+
+
+def test_pause_holds_the_queue_only_when_asked(two):
+    two.control.command("pause", {"hold_queue": True})
+    assert read_pause(two.sessions.state).hold_queue is True and queue_held(
+        two.sessions.state
+    )
+
+
+def test_pause_of_one_agent_leaves_the_rest_and_writes_no_lab_pause(lab, two):
+    assert two.control.pause(S1) == "1 of 1 agents paused"
+    assert states(two) == {POSTDOC: ("running", None), S1: ("paused", "owner_pause")}
+    assert lab.containers() == ["test-lab--postdoc"]
+    assert read_pause(two.sessions.state) is None and not two.events("lab.paused")
+
+
+def test_pause_of_an_agent_that_is_not_running_is_refused_and_a_second_pause_of_all_is_harmless(
+    two,
+):
+    two.control.pause(S1)
+    assert "nothing to do" in two.control.command("pause", {"agent": S1})["reason"]
+    assert two.control.command("pause", {}) == {
+        "ok": True,
+        "reason": "1 of 1 agents paused",
+    }  # the postdoc
+    assert two.control.command("pause", {}) == {
+        "ok": True,
+        "reason": "0 of 0 agents paused",
+    }
+
+
+def test_the_owners_pause_replaces_the_reason_of_a_usage_pause(two):
+    two.control.pause(
+        reason="usage", trigger={"agent": S1, "window": "five_hour", "percent": 97.0}
+    )
+    assert read_pause(two.sessions.state).cause == "usage" and queue_held(
+        two.sessions.state
+    )
+    two.control.command("pause", {})
+    assert (
+        states(two)[S1] == ("paused", "owner_pause")
+        and read_pause(two.sessions.state).cause == "command"
+    )
+    assert not queue_held(two.sessions.state)
+
+
+def test_the_lab_pause_is_written_before_any_agent_is_touched(two, monkeypatch):
+    seen = []
+    real = two.sessions.stop
+    monkeypatch.setattr(
+        two.sessions,
+        "stop",
+        lambda *a, **k: (seen.append(read_pause(two.sessions.state)), real(*a, **k))[1],
+    )
+    two.control.pause()
+    assert seen and all(p is not None for p in seen)
+
+
+def test_a_failing_agent_does_not_keep_the_others_running(lab, two, monkeypatch):
+    real = two.sessions.stop
+
+    def stop(agent_id, **kw):
+        if agent_id == POSTDOC:
+            raise OSError("podman is stuck")
+        return real(agent_id, **kw)
+
+    monkeypatch.setattr(two.sessions, "stop", stop)
+    answer = two.control.command("pause", {})
+    assert (
+        answer["ok"] is False
+        and "1 of 2 agents paused" in answer["reason"]
+        and "podman is stuck" in answer["reason"]
+    )
+    assert states(two)[S1][0] == "paused" and states(two)[POSTDOC][0] == "running"
+    assert (
+        read_pause(two.sessions.state) is not None
+    )  # the lab is paused; the owner is told which agent is not
+
+
+def test_a_pause_drops_the_agents_waiting_to_start(two):
+    two.control.pause()
+    two.control.queue = [
+        (two.clock.now + 999, S1),
+        (two.clock.now + 999, "student2-g1"),
+    ]
+    two.control.pause(S1, reason="security")
+    assert [a for _, a in two.control.queue] == ["student2-g1"]
+
+
+# -------------------------------------------------------------------------------- stop
+
+
+def answer_wind_down(rig, agent_id, *, answer=True):
+    """A thread that plays the agent: reads the wind-down message and creates the file it names; returns (thread, messages seen)."""
+    seen = []
+
+    def work():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            for method, path, body in list(rig.requests):
+                found = re.search(r"wound_down\.([0-9a-f]{16})", body.get("text", ""))
+                if (
+                    method == "POST"
+                    and path == "/api/v1/messages"
+                    and found
+                    and body["to"]
+                    == f"agent:{state_of(rig, agent_id).lab_api_agent_id}"
+                ):
+                    seen.append(body)
+                    if answer:
+                        folder = (
+                            rig.sessions.root / "agents" / agent_id / "home" / ".lab"
+                        )
+                        folder.mkdir(parents=True, exist_ok=True)
+                        (folder / f"wound_down.{found[1]}").touch()
+                    return
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    return thread, seen
+
+
+def test_stop_asks_each_agent_to_finish_and_an_agent_that_answers_is_not_mid_turn(
+    lab, two, monkeypatch
+):
+    helper, seen = answer_wind_down(two, S1)
+    answer = two.control.command("stop", {"agent": S1})
+    helper.join(30)
+    assert answer == {"ok": True, "reason": "1 of 1 agents stopped"}
+    record = state_of(two, S1)
+    assert (record.state, record.stop_reason, record.stopped_mid_turn) == (
+        "stopped",
+        "owner_stop",
+        False,
+    )
+    (message,) = seen
+    assert message["to"] == f"agent:{record.lab_api_agent_id}" and message[
+        "text"
+    ].startswith("[lab]")
+    assert (
+        "touch ~/.lab/wound_down." in message["text"] and "minutes" in message["text"]
+    )
+    assert lab.containers() == ["test-lab--postdoc"]
+
+
+def test_an_agent_that_does_not_answer_is_ended_after_the_grace_and_stays_mid_turn(
+    lab, two
+):
+    started = time.monotonic()
+    answer = two.control.command("stop", {})
+    assert answer == {"ok": True, "reason": "2 of 2 agents stopped"}
+    assert time.monotonic() - started >= 1.0  # stop_grace_minutes is 0.02: 1.2 s
+    assert states(two) == {
+        POSTDOC: ("stopped", "owner_stop"),
+        S1: ("stopped", "owner_stop"),
+    }
+    assert state_of(two, S1).stopped_mid_turn is True and not lab.containers()
+    assert read_pause(two.sessions.state).cause == "command" and not queue_held(
+        two.sessions.state
+    )
+    assert [e["data"]["cause"] for e in two.events("lab.paused")] == ["command"]
+
+
+def test_stop_winds_the_agents_down_in_parallel_so_it_takes_one_grace_not_one_per_agent(
+    lab, monkeypatch
+):
+    rig = make_control(lab, POSTDOC, S1, S2)
+    calls = []
+    lock = threading.Lock()
+
+    def wind_down(agent_id, seconds):
+        with lock:
+            calls.append((agent_id, time.monotonic()))
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            with lock:
+                if len(calls) == 3:  # all three are being wound down at the same time
+                    return True
+            time.sleep(0.01)
+        return False
+
+    monkeypatch.setattr(rig.control, "wind_down", wind_down)
+    assert rig.control.command("stop", {})["ok"] is True
+    assert sorted(a for a, _ in calls) == [POSTDOC, S1, S2]
+    assert all(r.stopped_mid_turn is False for r in rig.sessions.load()[0].values())
+
+
+def test_stop_with_hold_queue_holds_the_queue(two):
+    two.control.command("stop", {"hold_queue": True})
+    assert queue_held(two.sessions.state) and read_pause(two.sessions.state).hold_queue
+
+
+def test_stop_ends_a_paused_agent_for_good_and_refuses_one_already_stopped(two):
+    two.control.pause(S1)
+    assert two.control.command("stop", {"agent": S1})["ok"] is True
+    assert states(two)[S1] == ("stopped", "owner_stop")
+    assert "nothing to do" in two.control.command("stop", {"agent": S1})["reason"]
+
+
+def test_a_refused_wind_down_message_ends_the_agent_at_once(lab, two, monkeypatch):
+    real_post = two.sessions.api.post
+    refuse = lambda url, **k: (  # noqa: E731  (only the message is refused; registering the lab manager must still work)
+        httpx.Response(500, request=httpx.Request("POST", url))
+        if url == "/api/v1/messages"
+        else real_post(url, **k)
+    )
+    monkeypatch.setattr(two.sessions.api, "post", refuse)
+    started = time.monotonic()
+    assert two.control.command("stop", {"agent": S1})["ok"] is True
+    assert (
+        time.monotonic() - started < 1.0 and state_of(two, S1).stopped_mid_turn is True
+    )
+
+
+def test_a_file_that_is_a_link_does_not_count_as_the_agents_answer(lab, two):
+    """R-READ: the agent's home is untrusted, so an answer is a regular file below it, never a link."""
+    folder = two.sessions.root / "agents" / S1 / "home" / ".lab"
+    folder.mkdir(parents=True, exist_ok=True)
+    seen_nonce = []
+
+    def plant():
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            for _method, _path, body in list(lab.requests):
+                if found := re.search(
+                    r"wound_down\.([0-9a-f]{16})", body.get("text", "")
+                ):
+                    (folder / f"wound_down.{found[1]}").symlink_to("/etc/hostname")
+                    seen_nonce.append(found[1])
+                    return
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=plant)
+    thread.start()
+    two.control.command("stop", {"agent": S1})
+    thread.join(30)
+    assert seen_nonce and state_of(two, S1).stopped_mid_turn is True
+
+
+# ------------------------------------------------------------------------------ resume
+
+
+def test_resume_starts_everything_paused_or_stopped_in_admission_order_and_ends_the_lab_pause(
+    lab, two
+):
+    two.control.pause(hold_queue=True)
+    calls_before = len(lab.podman_calls())
+    answer = two.control.command("resume", {})
+    assert answer == {"ok": True, "reason": f"started {POSTDOC}, {S1}"}
+    assert states(two) == {
+        POSTDOC: ("running", "owner_pause"),
+        S1: ("running", "owner_pause"),
+    }
+    assert sorted(lab.containers()) == ["test-lab--postdoc", "test-lab--student1-g1"]
+    assert read_pause(two.sessions.state) is None and not queue_held(two.sessions.state)
+    runs = [
+        c["argv"] for c in lab.podman_calls()[calls_before:] if c["argv"][0] == "run"
+    ]
+    assert [a[a.index("--name") + 1] for a in runs] == [
+        "test-lab--postdoc",
+        "test-lab--student1-g1",
+    ]  # the postdoc first
+
+
+def test_resume_keeps_the_admission_order_of_every_role(lab):
+    ids = [
+        "student2-g1",
+        "investigator-IV-001",
+        POSTDOC,
+        "skeptic-RP-001",
+        "reviewer-RV-001",
+    ]
+    rig = make_control(lab, *ids)
+    rig.control.pause()
+    calls_before = len(lab.podman_calls())
+    rig.control.resume()
+    runs = [
+        c["argv"] for c in lab.podman_calls()[calls_before:] if c["argv"][0] == "run"
+    ]
+    assert [
+        a[a.index("--name") + 1].removeprefix("test-lab--") for a in runs
+    ] == admission_order(ids)
+    assert admission_order(ids)[0] == POSTDOC
+
+
+def test_resume_of_one_agent_starts_only_it_and_keeps_the_lab_pause(lab, two):
+    two.control.pause()
+    assert two.control.command("resume", {"agent": S1}) == {
+        "ok": True,
+        "reason": f"started {S1}",
+    }
+    assert states(two)[S1][0] == "running" and states(two)[POSTDOC][0] == "paused"
+    assert read_pause(two.sessions.state) is not None
+
+
+@pytest.mark.parametrize("reason", ["usage_dispute", "security"])
+def test_resume_of_one_agent_clears_a_dispute_or_a_security_pause_of_it(two, reason):
+    two.control.pause(S1, reason=reason)
+    assert states(two)[S1] == ("paused", reason)
+    assert two.control.command("resume", {"agent": S1})["ok"] is True
+    assert states(two)[S1][0] == "running"
+
+
+def test_resume_refuses_a_running_or_a_replaced_agent_and_never_restarts_a_running_one(
+    lab, two
+):
+    pid = lab.container("test-lab--postdoc")["pid"]
+    assert "is running" in two.control.command("resume", {"agent": POSTDOC})["reason"]
+    assert two.control.command("resume", {})["reason"] == "started nobody"
+    assert lab.container("test-lab--postdoc")["pid"] == pid
+    two.control.pause(S1)
+    two.sessions.replace(S1)
+    assert "was replaced" in two.control.command("resume", {"agent": S1})["reason"]
+
+
+def test_resume_waits_in_the_queue_for_memory_and_the_next_cycle_starts_it(
+    two, monkeypatch
+):
+    two.control.pause()
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    answer = two.control.command("resume", {})
+    assert answer == {
+        "ok": True,
+        "reason": f"started nobody; waiting for memory: {POSTDOC}, {S1}",
+    }
+    assert [a for _, a in two.control.queue] == [POSTDOC, S1]
+    assert states(two)[POSTDOC][0] == "paused"
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 10.0)
+    assert two.control.drain() == ([POSTDOC, S1], [])
+    assert not two.control.queue and states(two)[S1][0] == "running"
+
+
+def test_an_agent_that_someone_else_started_is_dropped_from_the_queue_not_restarted(
+    lab, two
+):
+    two.control.pause()
+    two.control.queue = [(0.0, S1)]
+    two.sessions.start(S1)
+    pid = lab.container("test-lab--student1-g1")["pid"]
+    assert (
+        two.control.drain() == ([], [])
+        and lab.container("test-lab--student1-g1")["pid"] == pid
+    )
+
+
+def test_a_start_that_fails_is_reported_once_and_not_tried_again(lab, two):
+    two.control.pause()
+    lab.control("fail_always", "Error: no such image")
+    answer = two.control.command("resume", {"agent": S1})
+    assert answer["ok"] is True and "started nobody" in answer["reason"]
+    assert not two.control.queue
+    (event,) = [e for e in two.events("agent.died") if e["subject"] == S1]
+    assert (
+        "could not be started" in event["summary"]
+        and "no such image" in event["summary"]
+    )
+
+
+# ------------------------------------------------------------------------------ replace
+
+
+def test_replace_makes_the_successor_gives_it_its_proxy_socket_and_starts_it(lab, two):
+    old = state_of(two, S1).lab_api_agent_id
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer == {
+        "ok": True,
+        "reason": "student1-g1 was replaced by student1-g2, which is running",
+    }
+    assert state_of(two, S1).state == "replaced"
+    assert states(two)["student1-g2"][0] == "running" and sorted(lab.containers()) == ["test-lab--postdoc", "test-lab--student1-g2"]  # fmt: skip
+    (agent,) = two.added  # the proxy was told before the successor started
+    assert (agent.lab_id, agent.role, agent.api_id) == (
+        "student1-g2",
+        "student",
+        state_of(two, "student1-g2").lab_api_agent_id,
+    )
+    assert (
+        agent.token
+        == (two.sessions.state / "agents" / "student1-g2" / "proxy_token")
+        .read_text()
+        .strip()
+    )
+    assert old not in lab.registry and agent.api_id in lab.registry
+
+
+def test_the_proxy_learns_the_successor_before_it_starts(lab, two, monkeypatch):
+    order = []
+    monkeypatch.setattr(
+        two.control, "add_agent", lambda agent: order.append("add_agent")
+    )
+    real = two.sessions.start
+    monkeypatch.setattr(
+        two.sessions,
+        "start",
+        lambda agent_id: (order.append(f"start {agent_id}"), real(agent_id))[1],
+    )
+    two.control.replace(S1)
+    assert order == ["add_agent", "start student1-g2"]
+
+
+@pytest.mark.parametrize(
+    "agent", [POSTDOC, "skeptic-RP-001", "reviewer-RV-001", "investigator-IV-001"]
+)
+def test_only_students_can_be_replaced(lab, agent):
+    rig = make_control(lab, agent)
+    answer = rig.control.command("replace", {"agent": agent})
+    assert answer["ok"] is False and "only students" in answer["reason"]
+    assert state_of(rig, agent).state == "running" and not rig.added
+
+
+def test_a_student_cannot_be_replaced_twice(two):
+    two.control.replace(S1)
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is False and "already replaced" in answer["reason"]
+    assert len(two.added) == 1
+
+
+def test_a_successor_that_waits_for_memory_is_queued(lab, two, monkeypatch):
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is True and "student1-g2 waits for memory" in answer["reason"]
+    assert [a for _, a in two.control.queue] == ["student1-g2"] and len(two.added) == 1
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 10.0)
+    two.control.drain()
+    assert states(two)["student1-g2"][0] == "running"
+
+
+def test_a_proxy_that_cannot_add_the_socket_leaves_a_successor_that_the_cold_start_starts(
+    lab, two, monkeypatch
+):
+    def refuse(agent):
+        raise RuntimeError("the proxy runs no agent socket")
+
+    monkeypatch.setattr(two.control, "add_agent", refuse)
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is False and "no agent socket" in answer["reason"]
+    assert (
+        states(two)["student1-g2"] == ("stopped", "created")
+        and state_of(two, S1).state == "replaced"
+    )
+    # resume_all of the next cold start starts "created" agents
+    assert (
+        two.sessions.resume_all(two.sessions.load()[0]) == {}
+        and states(two)["student1-g2"][0] == "running"
+    )
+
+
+# ---------------------------------------------------------------- the files an agent writes
+
+
+def test_the_usage_files_are_read_in_a_child_and_only_valid_readings_come_back(
+    lab, two
+):
+    two.write_usage(POSTDOC, 12.5, 3, extra_field="ignored")
+    two.write_usage(S1, 40, 50)
+    readings = read_usage_files(
+        {a: two.sessions.root / "agents" / a / "home" for a in (POSTDOC, S1)}
+    )
+    assert (
+        readings[POSTDOC].five_hour.used_percentage == 12.5
+        and readings[POSTDOC].seven_day.used_percentage == 3
+    )
+    assert readings[S1].peak == (50.0, "seven_day")
+    assert abs(readings[S1].epoch - two.clock.now) < 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not json",
+        "[]",
+        "null",
+        '{"at": "x"}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": 1}}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": "9"}, "seven_day": {"used_percentage": 1}}',  # strict: no strings
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": 101}, "seven_day": {"used_percentage": 1}}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": -1}, "seven_day": {"used_percentage": 1}}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": NaN}, "seven_day": {"used_percentage": 1}}',
+        '{"at": "2026-12-14 10:00:00", "five_hour": {"used_percentage": 1}, "seven_day": {"used_percentage": 1}}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": 5, "seven_day": 1}',
+        '{"at": "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": true}, "seven_day": {"used_percentage": 1}}',
+        "\x00\xff\xfe",
+    ],
+)
+def test_a_malformed_usage_file_is_no_reading(lab, two, text):
+    path = two.sessions.root / "agents" / S1 / "home" / ".lab" / "usage.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("latin-1"))
+    assert read_usage_files({S1: path.parent.parent})[S1] is None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["missing", "link", "fifo", "huge", "folder", "hardlink", "lab_folder_is_a_link"],
+)
+def test_a_usage_path_that_could_be_an_attack_is_no_reading(lab, two, kind):
+    """R-READ (spec Section 9): links, FIFOs, huge files, folders and hard links are never read."""
+    home = two.sessions.root / "agents" / S1 / "home"
+    path = home / ".lab" / "usage.json"
+    secret = lab.root / "secret.json"
+    secret.write_text(json.dumps({"at": two.write_usage(S1, 1).read_text() and "2026-12-14T10:00:00Z", "five_hour": {"used_percentage": 99}, "seven_day": {"used_percentage": 99}}))  # fmt: skip
+    path.unlink()
+    if kind == "link":
+        path.symlink_to(secret)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "huge":
+        path.write_text(" " * 10_000)
+    elif kind == "folder":
+        path.mkdir()
+    elif kind == "hardlink":
+        os.link(secret, path)
+    elif kind == "lab_folder_is_a_link":
+        os.rename(home / ".lab", lab.root / "elsewhere")
+        (home / ".lab").symlink_to(lab.root / "elsewhere")
+        (lab.root / "elsewhere" / "usage.json").write_text(secret.read_text())
+    started = time.monotonic()
+    assert read_usage_files({S1: home})[S1] is None
+    assert (
+        time.monotonic() - started < 15
+    )  # a FIFO is refused before anything opens it for reading
+
+
+def test_a_reader_that_hangs_is_killed_and_nothing_is_read_while_it_is_stuck(
+    lab, two, monkeypatch
+):
+    monkeypatch.setattr(control_module, "READER_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(control_module, "_READER", "import time; time.sleep(60)")
+    homes = {S1: two.sessions.root / "agents" / S1 / "home"}
+    with pytest.raises(TimeoutError, match="too long"):
+        read_usage_files(homes)
+    stuck = control_module._stuck_reader
+    assert stuck is not None
+    # the killed child may take a moment to be reaped; until it has ended, the source is stalled
+    if stuck.poll() is None:
+        with pytest.raises(TimeoutError, match="still stuck"):
+            read_usage_files(homes)
+    wait_for(lambda: stuck.poll() is not None, "the killed reader to end")
+    monkeypatch.undo()
+    assert read_usage_files(homes) == {S1: None}  # a probe that works again
+
+
+# ----------------------------------------------------------------------- the usage rule
+
+
+def test_a_fresh_reading_at_the_limit_pauses_every_agent(lab, two):
+    two.write_usage(S1, 95.0, 10)
+    two.control.usage_cycle()
+    assert states(two) == {POSTDOC: ("paused", "usage"), S1: ("paused", "usage")}
+    pause = read_pause(two.sessions.state)
+    assert pause.cause == "usage" and pause.trigger == {
+        "agent": S1,
+        "window": "five_hour",
+        "percent": 95.0,
+    }
+    assert queue_held(two.sessions.state) and not lab.containers()
+    (event,) = two.events("lab.paused")
+    assert event["data"] == {
+        "cause": "usage",
+        "agent": S1,
+        "window": "five_hour",
+        "percent": 95.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("five", "seven", "pauses"),
+    [
+        (94.99, 94.99, False),
+        (95, 0, True),
+        (0, 95, True),
+        (100, 100, True),
+        (0, 0, False),
+    ],
+)
+def test_either_window_at_or_above_pause_at_pauses_and_below_does_not(
+    two, five, seven, pauses
+):
+    two.write_usage(S1, five, seven)
+    two.control.usage_cycle()
+    assert (states(two)[S1][0] == "paused") is pauses
+
+
+def test_the_pause_names_the_window_and_the_agent_with_the_highest_reading(two):
+    two.write_usage(POSTDOC, 20, 96)
+    two.write_usage(S1, 97, 1)
+    two.control.usage_cycle()
+    assert read_pause(two.sessions.state).trigger == {
+        "agent": S1,
+        "window": "five_hour",
+        "percent": 97.0,
+    }
+
+
+def test_pause_at_is_a_setting(lab):
+    rig = make_control(lab, S1, usage={"pause_at": 50})
+    rig.write_usage(S1, 49)
+    rig.control.usage_cycle()
+    assert states(rig)[S1][0] == "running"
+    rig.write_usage(S1, 50)
+    rig.control.usage_cycle()
+    assert states(rig)[S1][0] == "paused"
+
+
+@pytest.mark.parametrize(
+    ("age", "pauses"),
+    [
+        (0, True),
+        (29 * 60, True),
+        (30 * 60 + 5, False),
+        (5 * HOUR, False),
+        (-2 * 60, True),
+        (-10 * 60, False),
+    ],
+)
+def test_a_reading_older_than_the_limit_or_dated_in_the_future_is_ignored(
+    two, age, pauses
+):
+    two.write_usage(S1, 99, age=age)
+    two.control.usage_cycle()
+    assert (states(two)[S1][0] == "paused") is pauses
+
+
+def test_a_missing_reading_pauses_nothing_and_a_running_agent_without_a_file_is_not_an_error(
+    two,
+):
+    two.control.usage_cycle()
+    assert set(states(two).values()) == {("running", None)} and not two.events()
+
+
+def test_nothing_is_read_while_the_lab_is_paused_by_the_owner_and_a_usage_reading_cannot_replace_that_pause(
+    lab, two
+):
+    two.control.pause()
+    two.control.resume(S1)  # the owner brings one agent back
+    two.write_usage(S1, 99)
+    two.control.usage_cycle()
+    assert (
+        states(two)[S1][0] == "running"
+        and read_pause(two.sessions.state).cause == "command"
+    )
+
+
+def test_a_reading_cannot_unpause(lab, two):
+    two.write_usage(S1, 99)
+    two.control.usage_cycle()
+    assert states(two)[S1][0] == "paused"
+    for _ in range(3):
+        two.clock.advance(2 * HOUR)
+        two.write_usage(
+            S1, 0, 0
+        )  # a file only an agent could write (the agent is not even running)
+        two.control.usage_cycle()
+    assert (
+        states(two)[S1] == ("paused", "usage")
+        and read_pause(two.sessions.state) is not None
+    )
+
+
+# --- the lab's own reading
+
+
+def own(percent5, percent7=0.0):
+    from autoresearch.control import Window
+
+    return Reading(
+        at="2026-12-14T10:00:00Z",
+        five_hour=Window(used_percentage=percent5),
+        seven_day=Window(used_percentage=percent7),
+    )
+
+
+@pytest.fixture
+def paused_for_usage(lab, monkeypatch):
+    """A lab of three agents paused at 97 % by the student's file, whose own reading is ``readings.pop(0)``."""
+    rig = make_control(lab, POSTDOC, S1, S2)
+    readings = []
+    monkeypatch.setattr(
+        control_module,
+        "sdk_usage_reading",
+        lambda *a: readings.pop(0) if readings else None,
+    )
+    rig.write_usage(S1, 97, 5)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state).trigger["agent"] == S1
+    rig.readings = readings
+    return rig
+
+
+def test_the_lab_unpauses_on_its_own_reading_and_the_agents_come_back_one_at_a_time(
+    paused_for_usage,
+):
+    rig = paused_for_usage
+    rig.readings.append(
+        own(90, 10)
+    )  # below 95 and within 10 points of the 99 that paused the lab, so no dispute
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is None and not queue_held(rig.sessions.state)
+    stagger = 5 * 60
+    assert [(round(t - rig.clock.now), a) for t, a in rig.control.queue] == [
+        (0, POSTDOC),
+        (stagger, S1),
+        (2 * stagger, S2),
+    ]
+    rig.control.drain()
+    assert states(rig) == {
+        POSTDOC: ("running", "usage"),
+        S1: ("paused", "usage"),
+        S2: ("paused", "usage"),
+    }
+    rig.clock.advance(stagger - 1)
+    rig.control.drain()
+    assert states(rig)[S1][0] == "paused"  # not yet
+    rig.clock.advance(1)
+    rig.control.drain()
+    assert states(rig)[S1][0] == "running" and states(rig)[S2][0] == "paused"
+    rig.clock.advance(stagger)
+    rig.control.drain()
+    assert {s for s, _ in states(rig).values()} == {"running"} and not rig.control.queue
+
+
+def test_the_stagger_is_a_setting(lab, monkeypatch):
+    rig = make_control(lab, POSTDOC, S1, usage={"resume_stagger_minutes": 1})
+    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(90))
+    rig.write_usage(S1, 99)
+    rig.control.usage_cycle()
+    rig.control.usage_cycle()
+    assert [round(t - rig.clock.now) for t, _ in rig.control.queue] == [0, 60]
+
+
+def test_the_lab_takes_its_own_reading_every_fifteen_minutes_and_not_more_often(
+    paused_for_usage,
+):
+    rig = paused_for_usage
+    rig.readings += [own(99), own(99), own(99), own(10)]
+    calls = []
+    real = control_module.sdk_usage_reading
+    control_module.sdk_usage_reading = lambda *a: (
+        calls.append(rig.clock.now),
+        real(*a),
+    )[1]
+    try:
+        for _ in range(40):  # 40 cycles of 30 s: 20 minutes
+            rig.control.usage_cycle()
+            rig.clock.advance(30)
+    finally:
+        control_module.sdk_usage_reading = real
+    assert (
+        len(calls) == 2
+        and calls[1] - calls[0] == 900
+        and read_pause(rig.sessions.state) is not None
+    )
+
+
+@pytest.mark.parametrize(("five", "seven"), [(95, 0), (0, 95), (99, 99)])
+def test_an_own_reading_at_or_above_the_limit_keeps_the_agents_paused(
+    paused_for_usage, five, seven
+):
+    paused_for_usage.readings.append(own(five, seven))
+    paused_for_usage.control.usage_cycle()
+    assert (
+        read_pause(paused_for_usage.sessions.state) is not None
+        and not paused_for_usage.control.queue
+    )
+
+
+def test_a_failed_own_reading_leaves_the_agents_paused_and_raises_the_alert_once(
+    paused_for_usage,
+):
+    rig = paused_for_usage
+    for _ in range(4):
+        rig.control.usage_cycle()
+        rig.clock.advance(901)
+    assert read_pause(rig.sessions.state) is not None and not rig.control.queue
+    assert len(rig.events("usage.reading_missing")) == 1
+    rig.readings.append(own(10))  # it works again
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is None
+
+
+def test_with_no_lab_reading_only_the_owners_resume_unpauses(lab, monkeypatch):
+    rig = make_control(lab, POSTDOC, S1, usage={"lab_reading": "none"})
+    monkeypatch.setattr(
+        control_module,
+        "sdk_usage_reading",
+        lambda *a: pytest.fail("no lab reading was asked for"),
+    )
+    rig.write_usage(S1, 99)
+    rig.control.usage_cycle()
+    for _ in range(5):
+        rig.clock.advance(HOUR)
+        rig.control.usage_cycle()
+    assert states(rig)[S1] == ("paused", "usage")
+    assert (
+        rig.control.command("resume", {})["ok"] is True
+        and states(rig)[S1][0] == "running"
+    )
+
+
+def test_the_owners_resume_ends_a_usage_pause_and_old_readings_do_not_pause_again(
+    paused_for_usage,
+):
+    rig = paused_for_usage
+    rig.control.resume()
+    assert states(rig)[S1][0] == "running" and read_pause(rig.sessions.state) is None
+    rig.control.usage_cycle()  # the student's file still says 97 %, written before the resume
+    assert states(rig)[S1][0] == "running"
+    rig.clock.advance(60)
+    rig.write_usage(S1, 97)  # a new reading after the resume does count
+    rig.control.usage_cycle()
+    assert states(rig)[S1][0] == "paused"
+
+
+def test_a_reading_older_than_the_unpause_does_not_pause_again(paused_for_usage):
+    rig = paused_for_usage
+    rig.readings.append(own(10))
+    rig.control.usage_cycle()
+    rig.control.drain()
+    rig.write_usage(
+        POSTDOC, 99, age=5
+    )  # dated before the unpause decision only if the clock moved on
+    rig.clock.advance(10)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is None
+
+
+# --- disputes (spec Section 2.3, rule 4)
+
+
+@pytest.mark.parametrize(
+    ("own_percent", "disputed"), [(87.0, False), (86.99, True), (50, True), (97, False)]
+)
+def test_a_lab_reading_more_than_ten_points_below_the_pausing_one_is_a_dispute(
+    paused_for_usage, own_percent, disputed
+):
+    rig = paused_for_usage
+    rig.readings.append(own(own_percent))
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is None if own_percent < 95 else True
+    if own_percent >= 95:
+        return
+    assert (states(rig)[S1] == ("paused", "usage_dispute")) is disputed
+    assert bool(rig.events("usage.reading_disputed")) is disputed
+    assert [a for _, a in rig.control.queue] == (
+        [POSTDOC, S2] if disputed else [POSTDOC, S1, S2]
+    )
+
+
+def test_a_dispute_pauses_that_agent_alone_names_it_and_is_raised_once(
+    paused_for_usage,
+):
+    rig = paused_for_usage
+    rig.readings.append(own(30))
+    rig.control.usage_cycle()
+    (disputed,) = rig.events("usage.reading_disputed")
+    assert disputed["subject"] == S1 and disputed["data"] == {"agent": S1}
+    (paused,) = rig.events("agent.paused")
+    assert paused["data"] == {"agent": S1, "cause": "usage_dispute"}
+    rig.clock.advance(HOUR)
+    rig.control.drain()
+    rig.clock.advance(HOUR)
+    rig.control.drain()
+    assert states(rig) == {
+        POSTDOC: ("running", "usage"),
+        S1: ("paused", "usage_dispute"),
+        S2: ("running", "usage"),
+    }
+    for _ in range(3):
+        rig.clock.advance(HOUR)
+        rig.control.usage_cycle()
+    assert len(rig.events("usage.reading_disputed")) == 1
+
+
+def test_a_disputed_agents_file_is_ignored_until_the_owner_clears_it(paused_for_usage):
+    rig = paused_for_usage
+    rig.readings.append(own(30))
+    rig.control.usage_cycle()
+    rig.clock.advance(HOUR)
+    rig.control.drain()
+    rig.control.drain()
+    rig.clock.advance(HOUR)
+    rig.control.drain()
+    assert states(rig)[S2][0] == "running"
+    rig.write_usage(
+        S1, 99
+    )  # the disputed agent keeps writing high readings; it is paused, so nothing reads them
+    rig.control.usage_cycle()
+    assert states(rig)[S2][0] == "running" and states(rig)[S1] == (
+        "paused",
+        "usage_dispute",
+    )
+    rig.control.command("resume", {"agent": S1})
+    assert states(rig)[S1][0] == "running"  # cleared: its file counts again
+
+
+def test_a_dispute_that_names_the_other_window_compares_that_window(lab, monkeypatch):
+    rig = make_control(lab, POSTDOC, S1)
+    rig.write_usage(S1, 10, 96)
+    monkeypatch.setattr(
+        control_module, "sdk_usage_reading", lambda *a: own(96, 80)
+    )  # five_hour is high at the lab, seven_day low
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state).trigger["window"] == "seven_day"
+    rig.control.usage_cycle()
+    assert (
+        read_pause(rig.sessions.state) is not None
+    )  # the window compared is seven_day, 96 - 80 = 16 points, so the dispute is judged on that window
+
+
+def test_an_own_reading_that_still_says_paused_does_not_dispute_even_if_the_other_window_is_low(
+    lab, monkeypatch
+):
+    rig = make_control(lab, POSTDOC, S1)
+    rig.write_usage(S1, 10, 96)
+    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(5, 99))
+    rig.control.usage_cycle()
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is not None and not rig.events(
+        "usage.reading_disputed"
+    )
+
+
+# --- the alerts of a lab with no readings
+
+
+def test_no_alert_before_the_first_reading_then_one_alert_per_gap(two):
+    two.control.usage_cycle()
+    two.clock.advance(5 * HOUR)
+    two.control.usage_cycle()
+    assert not two.events(
+        "usage.reading_missing"
+    )  # a session has none before its first reply
+    two.write_usage(S1, 10)
+    two.control.usage_cycle()
+    two.clock.advance(29 * 60)
+    two.control.usage_cycle()
+    assert not two.events("usage.reading_missing")
+    two.clock.advance(2 * 60)
+    two.control.usage_cycle()
+    two.clock.advance(HOUR)
+    two.control.usage_cycle()
+    assert len(two.events("usage.reading_missing")) == 1
+    two.write_usage(S1, 10)
+    two.control.usage_cycle()
+    two.clock.advance(HOUR)
+    two.control.usage_cycle()
+    assert len(two.events("usage.reading_missing")) == 2
+
+
+def test_a_stalled_reader_is_reported_once(two, monkeypatch):
+    def stalled(homes):
+        raise TimeoutError("reading the usage files took too long")
+
+    monkeypatch.setattr(control_module, "read_usage_files", stalled)
+    for _ in range(3):
+        two.control.usage_cycle()
+    (event,) = two.events("lab.io_stalled")
+    assert event["data"] == {"source": "usage"}
+    monkeypatch.setattr(
+        control_module, "read_usage_files", lambda homes: {a: None for a in homes}
+    )
+    two.control.usage_cycle()
+    monkeypatch.setattr(control_module, "read_usage_files", stalled)
+    two.control.usage_cycle()
+    assert len(two.events("lab.io_stalled")) == 2
+
+
+def test_agents_paused_for_usage_that_nothing_will_resume_are_queued_again(lab, two):
+    """serve restarted between the end of a usage pause and the last start: no pause.json, agents still paused for usage."""
+    two.control.pause(
+        reason="usage", trigger={"agent": S1, "window": "five_hour", "percent": 99.0}
+    )
+    (two.sessions.state / "pause.json").unlink()
+    two.control.usage_cycle()
+    assert [a for _, a in two.control.queue] == [POSTDOC, S1]
+    two.control.usage_cycle()
+    assert len(two.control.queue) == 2  # not queued twice
+    for _ in range(3):
+        two.clock.advance(10 * 60)
+        two.control.drain()
+    assert {s for s, _ in states(two).values()} == {"running"}
+
+
+def test_an_agent_being_started_is_not_taken_for_an_orphan(lab, two):
+    two.control.pause(
+        reason="usage", trigger={"agent": S1, "window": "five_hour", "percent": 99.0}
+    )
+    (two.sessions.state / "pause.json").unlink()
+    two.control._starting.add(S1)
+    two.control.usage_cycle()
+    assert [a for _, a in two.control.queue] == [POSTDOC]
+
+
+# ------------------------------------------------------------ the lab's own reading, from claude
+
+
+USAGE_OUTPUT = "\n".join(
+    json.dumps(line)
+    for line in (
+        {"type": "system", "subtype": "init"},
+        {"type": "result", "usage_report": {"rate_limits": {"limits": [
+            {"kind": "five_hour", "percent": 42.5, "resets_at": 1},
+            {"kind": "seven_day", "percent": 7, "resets_at": 2},
+        ]}}},
+    )
+)  # fmt: skip
+
+
+def usage_home(lab):
+    home = lab.scratch / "usage-reader"
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def test_the_lab_reads_its_own_usage_from_claude_outside_every_container(lab):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(USAGE_OUTPUT)
+    reading = sdk_usage_reading(lab.token_file, home)
+    assert (reading.five_hour.used_percentage, reading.seven_day.used_percentage) == (
+        42.5,
+        7.0,
+    )
+    assert abs(reading.epoch - time.time()) < 5
+    run = json.loads((home / "usage_run.json").read_text())
+    assert run["args"] == [
+        "-p",
+        "/usage",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]
+    token = lab.token_file.read_text().strip()
+    assert (
+        token not in " ".join(run["args"])
+        and run["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == token
+    )  # not on a command line
+    assert set(run["env"]) <= {
+        "PATH",
+        "HOME",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "DISABLE_AUTOUPDATER",
+        "LC_CTYPE",
+        "PWD",
+        "SHLVL",
+        "_",
+    }
+    assert run["cwd"] == str(home)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",  # claude printed nothing
+        "not json\n[1,2]\n",
+        json.dumps(
+            {
+                "usage_report": {
+                    "rate_limits": {"limits": [{"kind": "five_hour", "percent": 1}]}
+                }
+            }
+        ),  # no weekly window
+        json.dumps(
+            {
+                "usage_report": {
+                    "rate_limits": {
+                        "limits": [
+                            {"kind": "five_hour", "percent": 101},
+                            {"kind": "seven_day", "percent": 1},
+                        ]
+                    }
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "usage_report": {
+                    "rate_limits": {
+                        "limits": [
+                            {"kind": "five_hour", "percent": "1"},
+                            {"kind": "seven_day", "percent": 1},
+                        ]
+                    }
+                }
+            }
+        ),
+        json.dumps({"usage_report": {"rate_limits": {"limits": "many"}}}),
+        json.dumps({"usage_report": {"rate_limits": []}}),
+    ],
+)
+def test_a_usage_answer_without_both_windows_is_no_reading(lab, output):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(output)
+    assert sdk_usage_reading(lab.token_file, home) is None
+
+
+def test_claude_failing_or_missing_is_no_reading(lab, monkeypatch):
+    home = usage_home(lab)
+    assert (
+        sdk_usage_reading(lab.token_file, home) is None
+    )  # the fake exits 1: "not logged in"
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert sdk_usage_reading(lab.token_file, home) is None
+
+
+def test_a_token_file_that_others_can_read_is_refused_before_claude_runs(lab):
+    lab.token_file.chmod(0o644)
+    with pytest.raises(ValueError, match="mode 600"):
+        sdk_usage_reading(lab.token_file, usage_home(lab))
+    assert not (usage_home(lab) / "usage_run.json").exists()
+
+
+# ---------------------------------------------------------------------------- the watchdog
+
+
+def kill_container(lab, rig, agent_id):
+    pid = lab.container(f"test-lab--{agent_id}")["pid"]
+    os.kill(pid, signal.SIGKILL)
+    wait_for(lambda: not rig.sessions.is_running(agent_id), f"{agent_id}'s pane to die")
+    return pid
+
+
+def test_a_dead_pane_is_found_and_its_agent_started_again_with_resume(lab, two):
+    old = kill_container(lab, two, S1)
+    two.control.watchdog_cycle()
+    assert lab.container(f"test-lab--{S1}")["pid"] != old and two.sessions.is_running(
+        S1
+    )
+    assert any(
+        a.startswith("--resume=") for a in lab.container(f"test-lab--{S1}")["command"]
+    )
+    (event,) = two.events("agent.died")
+    assert event["subject"] == S1 and "started again" in event["summary"]
+    assert (
+        state_of(two, S1).stop_reason == "lab_restart"
+        and state_of(two, S1).stopped_mid_turn is True
+    )
+
+
+def test_a_pane_that_is_gone_is_found_too(lab, two):
+    from autoresearch.sessions import run_tmux
+
+    run_tmux(lab.sockets, "kill-session", "-t", f"=test-lab--{S1}")
+    two.control.watchdog_cycle()
+    assert two.sessions.is_running(S1)
+    assert "tmux session was missing" in two.events("agent.died")[0]["summary"]
+
+
+def test_a_living_agent_is_left_alone(lab, two):
+    pids = {n: lab.container(n)["pid"] for n in lab.containers()}
+    two.control.watchdog_cycle()
+    assert {
+        n: lab.container(n)["pid"] for n in lab.containers()
+    } == pids and not two.events("agent.died")
+
+
+@pytest.mark.parametrize("how", ["paused", "stopped", "replaced"])
+def test_an_agent_that_is_meant_to_be_down_is_never_started_by_the_watchdog(
+    lab, two, how
+):
+    if how == "replaced":
+        two.sessions.replace(S1)
+    else:
+        two.sessions.stop(S1, reason="test", state=how)
+    two.control.watchdog_cycle()
+    assert (
+        not two.events("agent.died")
+        and states(two)[S1][0] == how
+        and f"test-lab--{S1}" not in lab.containers()
+    )
+
+
+def test_the_watchdog_does_not_race_a_stop_that_is_under_way(lab, two, monkeypatch):
+    """stop writes ``stopped`` first; a watchdog that read ``running`` before must find that out under the agent's lock."""
+    entered, release = threading.Event(), threading.Event()
+    real_end = two.sessions.end
+
+    def slow_end(agent_id):
+        entered.set()
+        release.wait(20)
+        real_end(agent_id)
+
+    monkeypatch.setattr(two.sessions, "end", slow_end)
+    stopper = threading.Thread(
+        target=lambda: two.sessions.stop(S1, reason="owner_stop", state="stopped")
+    )
+    stopper.start()
+    assert entered.wait(20)
+    watcher = threading.Thread(target=two.control.watchdog_cycle)
+    watcher.start()
+    time.sleep(
+        0.2
+    )  # the watchdog is blocked on the agent's lock, or has already seen "stopped"
+    release.set()
+    stopper.join(30)
+    watcher.join(30)
+    assert not two.events("agent.died") and states(two)[S1] == ("stopped", "owner_stop") and f"test-lab--{S1}" not in lab.containers()  # fmt: skip
+
+
+def test_a_dead_agent_waits_for_memory_and_is_started_by_the_next_check(
+    lab, two, monkeypatch
+):
+    kill_container(lab, two, S1)
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 0.0)
+    two.control.watchdog_cycle()
+    assert not two.sessions.is_running(S1) and not two.events("agent.died")
+    monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 9.0)
+    two.control.watchdog_cycle()
+    assert two.sessions.is_running(S1) and len(two.events("agent.died")) == 1
+
+
+def test_a_restart_that_fails_is_reported_and_the_other_agents_are_still_checked(
+    lab, two
+):
+    kill_container(lab, two, POSTDOC)
+    kill_container(lab, two, S1)
+    lab.control("fail_always", "Error: image is gone")
+    two.control.watchdog_cycle()
+    events = two.events("agent.died")
+    assert {e["subject"] for e in events} == {POSTDOC, S1} and all(
+        "could not be restarted" in e["summary"] for e in events
+    )
+
+
+def test_the_third_death_within_six_hours_stops_the_agent_for_the_owner_to_look_at(
+    lab, two
+):
+    for _ in range(CRASH_LOOP[0]):
+        kill_container(lab, two, S1)
+        two.control.watchdog_cycle()
+        two.clock.advance(HOUR)
+    assert (
+        states(two)[S1] == ("stopped", "crash_loop")
+        and f"test-lab--{S1}" not in lab.containers()
+    )
+    assert "stopped after repeated deaths" in two.events("agent.died")[-1]["summary"]
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.died")) == 3  # a stopped agent is left alone
+    assert two.control.command("resume", {"agent": S1})["ok"] is True
+
+
+def test_deaths_older_than_six_hours_are_forgotten(lab, two):
+    for _ in range(CRASH_LOOP[0] + 2):
+        kill_container(lab, two, S1)
+        two.control.watchdog_cycle()
+        two.clock.advance(CRASH_LOOP[1] / 2 + 1)
+    assert states(two)[S1][0] == "running"
+
+
+def test_an_event_names_the_end_of_the_dead_containers_output(lab, two):
+    (lab.sockets / "fake_tmux" / f"test-lab--{S1}.out").write_text(
+        "Killed: out of memory\n"
+    )
+    kill_container(lab, two, S1)
+    two.control.watchdog_cycle()
+    assert "out of memory" in two.events("agent.died")[0]["summary"]
+
+
+def test_a_student_with_no_progress_for_the_set_hours_is_reported_once(two):
+    two.control.watchdog_cycle()
+    assert not two.events("agent.no_progress")
+    two.clock.advance(6 * HOUR + 60)
+    two.control.watchdog_cycle()
+    two.control.watchdog_cycle()
+    (event,) = two.events("agent.no_progress")
+    assert event["subject"] == S1 and "6 hours" in event["summary"]
+
+
+def test_progress_resets_the_clock_and_the_report_can_come_again(two):
+    two.clock.advance(7 * HOUR)
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.no_progress")) == 1
+    two.progress[S1] = two.clock.now  # a checkpoint
+    two.control.watchdog_cycle()
+    two.clock.advance(5 * HOUR)
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.no_progress")) == 1
+    two.clock.advance(2 * HOUR)
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.no_progress")) == 2
+
+
+def test_no_progress_is_a_setting_and_only_students_are_watched(lab):
+    rig = make_control(lab, POSTDOC, S1)
+    rig.sessions.config = rig.sessions.config.model_copy(
+        update={"no_progress_hours": 1}
+    )
+    rig.clock.advance(61 * 60)
+    rig.control.watchdog_cycle()
+    assert [e["subject"] for e in rig.events("agent.no_progress")] == [S1]
+
+
+def test_an_agent_resumed_just_now_has_not_been_idle_since_it_was_paused(lab, two):
+    two.control.pause(S1)
+    two.clock.advance(24 * HOUR)
+    two.control.resume(S1)  # the record's start time is the real time now ...
+    two.clock.now = time.time()  # ... and the clock of a real lab agrees with it: the agent has been back for no time
+    two.control.watchdog_cycle()
+    assert not two.events("agent.no_progress")
+
+
+def test_low_memory_is_reported_once_until_it_recovers(two, monkeypatch):
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"admission_min_free_gib": 4}
+    )
+    free = [3.9]
+    monkeypatch.setattr(control_module, "free_memory_gib", lambda: free[0])
+    for _ in range(3):
+        two.control.watchdog_cycle()
+    (event,) = two.events("lab.memory_pressure")
+    assert (
+        "4 GiB" in event["summary"] and states(two)[S1][0] == "running"
+    )  # nothing is stopped
+    free[0] = 4.0
+    two.control.watchdog_cycle()
+    free[0] = 1.0
+    two.control.watchdog_cycle()
+    assert len(two.events("lab.memory_pressure")) == 2
+
+
+def test_memory_that_cannot_be_read_is_logged_and_does_not_stop_the_watchdog(
+    two, monkeypatch, caplog
+):
+    def broken():
+        raise RuntimeError("no MemAvailable")
+
+    monkeypatch.setattr(control_module, "free_memory_gib", broken)
+    two.control.watchdog_cycle()
+    assert "cannot read free memory" in caplog.text and not two.events(
+        "lab.memory_pressure"
+    )
+
+
+def test_the_watchdog_runs_every_watchdog_minutes_and_the_cycle_survives_a_failing_part(
+    two, monkeypatch, caplog
+):
+    runs = []
+    monkeypatch.setattr(
+        two.control, "watchdog_cycle", lambda: runs.append(two.clock.now)
+    )
+    two.sessions.config = two.sessions.config.model_copy(
+        update={"watchdog_minutes": 30}
+    )
+    for minute in range(0, 95, 5):
+        two.clock.now = two.clock.now if minute == 0 else two.clock.now + 5 * 60
+        two.control.cycle()
+    assert (
+        len(runs) == 4
+        and [round(b - a) for a, b in itertools.pairwise(runs)] == [1800] * 3
+    )
+    monkeypatch.setattr(two.control, "usage_cycle", lambda: 1 / 0)
+    drained = []
+    monkeypatch.setattr(two.control, "drain", lambda: drained.append(1))
+    two.control.cycle()
+    assert drained and "failed" in caplog.text and "division by zero" in caplog.text
+
+
+# ---------------------------------------------------------------- progress from the records
+
+
+def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent(
+    tmp_path,
+):
+    from autoresearch.records import recover_notebook, write_state_json
+
+    from test_records import RUN, make
+
+    notebook, state = tmp_path / "notebook", tmp_path / "state"
+    recover_notebook(notebook)
+    write_record(
+        notebook,
+        make(
+            "checkpoint",
+            id="CP-0001",
+            originator="student1-g1",
+            created_at="2026-12-14T10:00:00Z",
+        ),
+        "",
+        problem="P-001",
+    )
+    write_record(
+        notebook,
+        make(
+            "checkpoint",
+            id="CP-0002",
+            originator="student1-g1",
+            created_at="2026-12-14T12:00:00Z",
+        ),
+        "",
+        problem="P-001",
+    )
+    write_record(
+        notebook,
+        make("finding", originator="student2-g1", created_at="2026-12-14T11:00:00Z"),
+    )
+    write_record(
+        notebook,
+        make("report", originator="student2-g1", created_at="2026-12-14T09:00:00Z"),
+        "",
+        problem="P-001",
+    )
+    write_record(
+        notebook,
+        make("question", originator="student1-g1", created_at="2026-12-15T00:00:00Z"),
+    )  # not progress
+    write_state_json(state / "runs" / "T-000123" / "run.json", RunRecord(**RUN))
+    (state / "runs" / "T-000124").mkdir()
+    (state / "runs" / "T-000124" / "run.json").write_text(
+        "{broken"
+    )  # skipped, not fatal
+    found = progress_times(notebook, state)
+    run_time = (state / "runs" / "T-000123" / "run.json").stat().st_mtime
+    assert found == {
+        "student1-g1": max(epoch("2026-12-14T12:00:00Z"), run_time),
+        "student2-g1": epoch("2026-12-14T11:00:00Z"),
+    }
+
+
+# --------------------------------------------------------------------- the control socket
+
+
+def request(socket_path, method, path, **kw):
+    async def go():
+        transport = httpx.AsyncHTTPTransport(uds=str(socket_path))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://control", timeout=30
+        ) as client:
+            return await client.request(method, path, **kw)
+
+    return asyncio.run(go())
+
+
+@pytest.fixture
+def control_socket(lab, two):
+    """``serve_control`` on its own thread and loop, until the test ends."""
+    loop = asyncio.new_event_loop()
+    task_holder = []
+
+    def run():
+        asyncio.set_event_loop(loop)
+        task = loop.create_task(serve_control(two.control, lab.sockets))
+        task_holder.append(task)
+        try:
+            loop.run_until_complete(task)
+        except asyncio.CancelledError:
+            pass
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    path = lab.sockets / "control.sock"
+    wait_for(path.is_socket, "the control socket")
+    yield path
+    loop.call_soon_threadsafe(task_holder[0].cancel)
+    thread.join(30)
+    loop.close()
+
+
+def test_the_control_socket_is_private_and_answers_ok_and_reason(control_socket, two):
+    assert (control_socket.stat().st_mode & 0o777) == 0o600
+    reply = request(control_socket, "POST", "/control/pause", json={"agent": S1})
+    assert reply.status_code == 200 and reply.json() == {
+        "ok": True,
+        "reason": "1 of 1 agents paused",
+    }
+    assert states(two)[S1] == ("paused", "owner_pause")
+    reply = request(control_socket, "POST", "/control/resume", json={})
+    assert reply.json() == {"ok": True, "reason": f"started {S1}"}
+
+
+def test_a_refused_command_is_still_a_200_with_ok_false(control_socket):
+    reply = request(control_socket, "POST", "/control/pause", json={"agent": "nobody"})
+    assert reply.status_code == 200 and reply.json()["ok"] is False
+    reply = request(control_socket, "POST", "/control/dance")
+    assert reply.status_code == 200 and "no command" in reply.json()["reason"]
+
+
+def test_an_empty_body_means_no_arguments(control_socket):
+    assert request(control_socket, "POST", "/control/status").json()["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kw", "status"),
+    [
+        ("GET", "/control/status", {}, 405),
+        ("PUT", "/control/pause", {}, 405),
+        ("POST", "/control/pause", {"content": b"{not json"}, 400),
+        ("POST", "/control/pause", {"content": b"[1]"}, 400),
+        ("POST", "/control/pause", {"content": b'"x"'}, 400),
+        ("POST", "/control/pause", {"content": b"x" * 70000}, 413),
+        ("POST", "/elsewhere", {}, 404),
+        ("POST", "/", {}, 404),
+        ("POST", "/control/", {}, 404),
+        ("POST", "/control/a/b", {}, 404),
+    ],
+)
+def test_a_request_that_is_not_a_command_is_refused_in_the_same_shape(
+    control_socket, two, method, path, kw, status
+):
+    before = states(two)
+    reply = request(control_socket, method, path, **kw)
+    assert (
+        reply.status_code == status
+        and set(reply.json()) == {"ok", "reason"}
+        and reply.json()["ok"] is False
+    )
+    assert states(two) == before
+
+
+def test_a_long_stop_does_not_hold_up_a_pause_of_another_agent(
+    lab, control_socket, two, monkeypatch
+):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(agent_id, seconds):
+        entered.set()
+        release.wait(20)
+        return True
+
+    monkeypatch.setattr(two.control, "wind_down", slow)
+    stopper = threading.Thread(
+        target=lambda: request(
+            control_socket, "POST", "/control/stop", json={"agent": S1}
+        )
+    )
+    stopper.start()
+    assert entered.wait(20)
+    assert (
+        request(
+            control_socket, "POST", "/control/pause", json={"agent": POSTDOC}
+        ).json()["ok"]
+        is True
+    )
+    release.set()
+    stopper.join(30)
+    assert states(two) == {
+        POSTDOC: ("paused", "owner_pause"),
+        S1: ("stopped", "owner_stop"),
+    }
+
+
+def test_the_control_socket_is_removed_when_serving_ends(lab, two):
+    async def go():
+        task = asyncio.create_task(serve_control(two.control, lab.sockets))
+        while not (lab.sockets / "control.sock").is_socket():
+            await asyncio.sleep(0.02)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(go())
+    assert not (lab.sockets / "control.sock").exists()
+
+
+def test_serve_control_refuses_a_socket_path_that_is_too_long(lab, two):
+    long = lab.sockets / ("x" * 120)
+    long.mkdir()
+    with pytest.raises(ValueError, match="longer than"):
+        asyncio.run(serve_control(two.control, long))
+
+
+# ---------------------------------------------------------------------- what 9b reads
+
+
+def test_queue_held_is_false_without_a_pause_and_true_for_an_unreadable_record(
+    tmp_path,
+):
+    assert queue_held(tmp_path) is False and read_pause(tmp_path) is None
+    (tmp_path / "pause.json").write_text("{broken")
+    assert queue_held(tmp_path) is True
+    with pytest.raises(ValueError):
+        read_pause(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("record", "held"),
+    [
+        ({"cause": "usage", "hold_queue": False}, True),
+        ({"cause": "command", "hold_queue": False}, False),
+        ({"cause": "command", "hold_queue": True}, True),
+    ],
+)
+def test_the_queue_is_held_for_a_usage_pause_or_when_asked(tmp_path, record, held):
+    (tmp_path / "pause.json").write_text(
+        PauseRecord(since="2026-12-14T10:00:00Z", **record).model_dump_json()
+    )
+    assert queue_held(tmp_path) is held
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"cause": "x"},
+        {"cause": "usage", "extra": 1},
+        {"cause": "usage", "hold_queue": "yes"},
+    ],
+)
+def test_a_pause_record_is_validated_strictly(tmp_path, bad):
+    (tmp_path / "pause.json").write_text(
+        json.dumps({"since": "2026-12-14T10:00:00Z", "hold_queue": False, **bad})
+    )
+    with pytest.raises(ValueError):
+        read_pause(tmp_path)
+
+
+def test_a_usage_config_is_validated():
+    from autoresearch.control import UsageConfig
+
+    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage"}  # fmt: skip
+    for bad in ({"pause_at": 0}, {"pause_at": 101}, {"max_reading_age_minutes": 0}, {"resume_stagger_minutes": -1}, {"lab_reading": "api"}, {"nonsense": 1}):  # fmt: skip
+        with pytest.raises(ValueError):
+            UsageConfig(**bad)
+
+
+def test_a_readings_epoch_is_its_utc_time():
+    assert own(1).epoch == epoch("2026-12-14T10:00:00Z")

@@ -5,6 +5,7 @@ The cold start runs ``serve`` for real as a process with the fake tmux, podman-h
 the_lab.api of ``tests/fakes``; ``tests/serve_driver.py`` kills it after a chosen step.
 """
 
+import asyncio
 import http.server
 import json
 import os
@@ -24,6 +25,8 @@ import autoresearch.lab_manager as lab_manager
 import httpx
 import pytest
 import yaml
+from autoresearch.agent import lab_name
+from autoresearch.backup import BackupError, interrupted_restore
 from autoresearch.lab_manager import (
     LockHeld,
     choose_sockets,
@@ -40,6 +43,7 @@ from autoresearch.sessions import ResumeRecord
 from helpers import (
     ADMIN,
     gone,
+    make_control,
     make_lab,
     records,
     run_serve,
@@ -472,7 +476,7 @@ def test_a_crash_after_any_cold_start_step_is_recovered_by_start(lab, kill_after
     ResumeRecord.model_validate(records(lab)["postdoc"], strict=True)
     stop_serve(lab)
     assert lab.containers() == [
-        "test-lab-postdoc"
+        "test-lab--postdoc"
     ]  # agent sessions outlive a clean stop of serve
 
 
@@ -494,7 +498,7 @@ def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
     first.wait()
     wait_for(lambda: all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "servers to die", 10)  # fmt: skip
     start(lab.private, base=lab.holder)
-    names = [f"test-lab-{a}" for a in sessions]
+    names = [f"test-lab--{a}" for a in sessions]
     wait_for(lambda: all(n in lab.containers() and lab.container(n)["pid"] != old_containers[n] for n in names), "new containers")  # fmt: skip
     running_ok(lab, "postdoc", "student1-g1")
     for agent_id, session in sessions.items():
@@ -502,7 +506,9 @@ def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
             records(lab)[agent_id]["session_id"] == session
         )  # the same Claude session, resumed
         assert records(lab)[agent_id]["restarts"] >= 1
-        assert f"--resume={session}" in lab.container(f"test-lab-{agent_id}")["command"]
+        assert (
+            f"--resume={session}" in lab.container(f"test-lab--{agent_id}")["command"]
+        )
     stop_serve(lab)
 
 
@@ -653,7 +659,7 @@ def test_serve_stops_cleanly_on_sigterm_and_leaves_the_agents_running(lab):
     assert len(servers) == 2
     stop_serve(lab)
     assert all(gone(p) for p in servers)
-    assert lab.containers() == ["test-lab-postdoc"]
+    assert lab.containers() == ["test-lab--postdoc"]
     assert records(lab)["postdoc"]["state"] == "running"
     assert stat.S_IMODE(sockets.stat().st_mode) == 0o700
 
@@ -797,6 +803,8 @@ def test_the_hook_survives_an_error_reply_and_a_dead_lab(loopback):
 
 
 def test_the_command_line(monkeypatch, tmp_path, capsys):
+    tmp_path /= "lab"  # the attach hint names the session ``lab--serve``, so the folder must be a valid lab name
+    tmp_path.mkdir()
     calls = []
     monkeypatch.setattr(
         lab_manager,
@@ -830,3 +838,369 @@ def test_the_command_line(monkeypatch, tmp_path, capsys):
 
 async def _done():
     return None
+
+
+# --------------------------------------------------------------------- names (package 9c)
+
+
+@pytest.mark.parametrize(
+    "name", ["lab", "a", "a1", "my-lab", "a-b-c", "0lab", "7-8", "x" * 40]
+)
+def test_a_lab_name_is_lowercase_words_joined_by_single_hyphens(name):
+    assert lab_name(name, "serve") == f"{name}--serve"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "-", "-a", "a-", "a--b", "A", "a_b", "a b", "a.b", "a/b", "ä", "a\n", "a-\n"],
+)
+def test_a_lab_name_that_could_collide_or_confuse_tmux_or_podman_is_refused(name):
+    with pytest.raises(ValueError):
+        lab_name(name, "serve")
+
+
+@pytest.mark.parametrize(
+    "suffix", ["", "-x", "a--b", "a b", "a:b", "1abc", "student1-g1\n"]
+)
+def test_a_suffix_must_start_with_a_letter_and_not_hold_two_hyphens(suffix):
+    with pytest.raises(ValueError):
+        lab_name("lab", suffix)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "serve",
+        "postdoc",
+        "student1-g1",
+        "scorer-trial-0000001",
+        "fetch-student1-g1",
+        "skeptic-RP-001",
+    ],
+)
+def test_every_suffix_the_lab_uses_is_accepted(suffix):
+    assert lab_name("lab", suffix) == f"lab--{suffix}"
+
+
+def test_two_labs_of_one_owner_never_share_a_name():
+    """``--`` cannot occur in a lab name, so ``a--b`` can only be lab ``a`` and suffix ``b``."""
+    names = {lab_name(a, s) for a in ("a", "a-b") for s in ("b-c", "c")}
+    assert len(names) == 4
+
+
+@pytest.mark.parametrize(
+    "instance", ["bad--lab", "-bad", "bad-", "Bad", "bad_lab", "bad lab"]
+)
+def test_a_lab_instance_that_is_not_a_valid_name_is_refused_at_load(lab, instance):
+    lab.write_config()
+    other = (
+        lab.private.parent / instance
+    )  # the folder is named as the instance, so only the name rule can refuse it
+    shutil.copytree(lab.private, other)
+    data = yaml.safe_load((other / "lab.yaml").read_text())
+    data["lab"]["instance"] = instance
+    (other / "lab.yaml").write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=r"lab name|instance|pattern|string"):
+        load_config(other)
+
+
+def test_the_private_folder_must_be_named_as_the_instance(lab):
+    lab.write_config()
+    moved = lab.private.parent / "other-name"
+    shutil.copytree(lab.private, moved)  # lab.yaml still says test-lab
+    with pytest.raises(ValueError, match="test-lab"):
+        load_config(moved)
+
+
+def test_the_serve_session_is_named_after_the_lab(lab):
+    make_lab(lab, "postdoc")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    assert sorted(lab.tmux_sessions()) == ["test-lab--postdoc", "test-lab--serve"]
+    stop_serve(lab)
+
+
+# ------------------------------------------------------ the Claude token is checked before the lock
+
+
+@pytest.mark.parametrize("problem", ["mode", "link", "missing"])
+def test_serve_refuses_a_bad_claude_token_file_before_it_takes_the_lock(lab, problem):
+    make_lab(lab, "postdoc")
+    path = lab.token_file
+    if problem == "mode":
+        path.chmod(0o644)
+    elif problem == "link":
+        real = lab.root / "elsewhere"
+        real.write_text("token\n")
+        real.chmod(0o600)
+        path.unlink()
+        path.symlink_to(real)
+    else:
+        path.unlink()
+    sockets, _ = choose_sockets(None, lab.holder)
+    expected = FileNotFoundError if problem == "missing" else ValueError
+    with pytest.raises(expected):
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert not (
+        lab.state / "serve.lock"
+    ).exists()  # refused before the lock, so there is nothing to release
+    assert not lab.tmux_sessions() and not lab.containers()
+
+
+# --------------------------------------------------------------- start after an interrupted restore
+
+
+def write_restore_record(lab, stamp, **fields):
+    folder = lab.private / "backups" / "lost" / stamp
+    folder.mkdir(parents=True)
+    record = {
+        "backup": "2026-12-01",
+        "started_at": stamp,
+        "lost_folder": str(folder),
+        "scope": "all",
+        "completed": False,
+    }
+    (folder / "record.json").write_text(json.dumps({**record, **fields}))
+    return folder
+
+
+def test_no_restore_folder_means_no_interrupted_restore(tmp_path):
+    assert interrupted_restore(tmp_path / "backups") is None
+    (tmp_path / "backups" / "lost").mkdir(parents=True)
+    assert interrupted_restore(tmp_path / "backups") is None
+
+
+def test_a_restore_that_finished_is_not_interrupted(lab):
+    write_restore_record(lab, "20261201T000000Z", completed=True)
+    assert interrupted_restore(lab.private / "backups") is None
+
+
+def test_the_newest_record_decides(lab):
+    write_restore_record(lab, "20261201T000000Z")  # an old one that never finished
+    write_restore_record(lab, "20261202T000000Z", completed=True)
+    assert interrupted_restore(lab.private / "backups") is None
+    write_restore_record(lab, "20261203T000000Z")
+    assert (
+        interrupted_restore(lab.private / "backups")["started_at"] == "20261203T000000Z"
+    )
+
+
+def test_a_newer_folder_without_a_record_is_skipped(lab):
+    write_restore_record(lab, "20261201T000000Z")
+    (
+        lab.private / "backups" / "lost" / "20261209T000000Z"
+    ).mkdir()  # made just before a crash that changed nothing
+    assert (
+        interrupted_restore(lab.private / "backups")["started_at"] == "20261201T000000Z"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "{", "[]", "null", '{"completed": "no"}', '{"completed": 0}', "{}"],
+    ids=["empty", "cut", "list", "null", "string", "int", "missing"],
+)
+def test_a_record_that_cannot_prove_the_restore_finished_is_an_error(lab, text):
+    folder = write_restore_record(lab, "20261201T000000Z")
+    (folder / "record.json").write_text(text)
+    with pytest.raises(BackupError, match="interrupted"):
+        interrupted_restore(lab.private / "backups")
+
+
+def test_start_refuses_after_an_interrupted_restore_and_names_the_command(lab):
+    make_lab(lab, "postdoc")
+    write_restore_record(lab, "20261201T000000Z")
+    with pytest.raises(
+        BackupError, match=r"autoresearch restore .* 2026-12-01"
+    ) as error:
+        start(lab.private, base=lab.holder)
+    assert "--only" not in str(error.value)
+    assert not lab.tmux_sessions() and not [
+        p for p in lab.holder.iterdir() if p.name.startswith("ar-")
+    ]
+
+
+def test_the_command_start_names_repeats_the_list_scope(lab):
+    make_lab(lab, "postdoc")
+    write_restore_record(
+        lab, "20261201T000000Z", scope=["state", "visible/messages.json"]
+    )
+    with pytest.raises(BackupError) as error:
+        start(lab.private, base=lab.holder)
+    assert str(error.value).endswith(
+        "2026-12-01 --only state --only visible/messages.json` again before starting"
+    )
+
+
+def test_start_goes_on_once_the_restore_is_complete(lab):
+    make_lab(lab, "postdoc")
+    folder = write_restore_record(lab, "20261201T000000Z")
+    record = json.loads((folder / "record.json").read_text())
+    (folder / "record.json").write_text(json.dumps({**record, "completed": True}))
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    stop_serve(lab)
+
+
+def test_the_command_line_start_prints_the_refusal_and_exits_nonzero(lab):
+    make_lab(lab, "postdoc")
+    write_restore_record(lab, "20261201T000000Z")
+    with pytest.raises(SystemExit) as error:
+        lab_manager.main(["start", str(lab.private)])
+    assert "did not finish" in str(error.value.code)
+
+
+# ----------------------------------------------------------------------------------- reload
+
+
+@pytest.fixture
+def reloading(lab):
+    """A ``Sessions`` and a ``Control`` for ``reload_config``, built from the lab's own configuration."""
+    lab.write_config()
+    config, site = load_config(lab.private)
+    rig = make_control(lab, "postdoc", "student1-g1", start=False)
+    return config, site, rig
+
+
+def test_reload_applies_agents_lab_manager_and_usage(lab, reloading):
+    config, site, rig = reloading
+    _edit(
+        lab,
+        lambda d: (
+            d["lab_manager"].update(watchdog_minutes=7),
+            d.setdefault("usage", {}).update(pause_at=90),
+        ),
+    )
+    reply = lab_manager.reload_config(
+        lab.private, config, site, rig.sessions, rig.control
+    )
+    assert "reloaded" in reply
+    assert (
+        rig.sessions.config.watchdog_minutes == 7 and rig.control.usage.pause_at == 90
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d["paths"].update(scratch="/somewhere/else"),
+        lambda d: d["lab"].update(site="other"),
+    ],
+    ids=["paths", "site-name"],
+)
+def test_reload_refuses_a_change_of_anything_else_and_keeps_the_old_settings(
+    lab, reloading, change
+):
+    config, site, rig = reloading
+    before = (rig.sessions.config, rig.control.usage)
+    _edit(lab, lambda d: (change(d), d["lab_manager"].update(watchdog_minutes=7)))
+    with pytest.raises(ValueError):
+        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+    assert (
+        rig.sessions.config,
+        rig.control.usage,
+    ) == before  # nothing was half-applied
+
+
+def test_reload_refuses_an_invalid_file(lab, reloading):
+    config, site, rig = reloading
+    (lab.private / "lab.yaml").write_text("lab: [unclosed")
+    with pytest.raises(Exception):  # noqa: B017  (yaml's own error type; the point is that nothing is applied)
+        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+    assert rig.sessions.config.watchdog_minutes == config.lab_manager.watchdog_minutes
+
+
+def test_reload_refuses_an_agents_section_that_leaves_a_running_agent_without_a_model(
+    lab, reloading
+):
+    config, site, rig = reloading
+    _edit(
+        lab, lambda d: d["agents"].update(supported_models=["claude-opus-5-5"])
+    )  # the configured haiku is no longer supported
+    with pytest.raises((ValueError, KeyError)):
+        lab_manager.reload_config(lab.private, config, site, rig.sessions, rig.control)
+    assert rig.sessions.agents == config.agents
+
+
+# --------------------------------------------------------- the owner's commands on a real serve
+
+
+def test_a_command_to_a_lab_that_is_not_running_says_so(lab):
+    make_lab(lab, "postdoc")
+    with pytest.raises(LockHeld, match="no lab manager runs"):
+        lab_manager.send_command(lab.private, "status", {})
+    with pytest.raises(SystemExit) as error:
+        lab_manager.main(["pause", str(lab.private)])
+    assert "no lab manager runs" in str(error.value.code)
+
+
+def test_the_owner_pauses_resumes_and_replaces_through_the_control_socket(lab, capsys):
+    make_lab(lab, "postdoc", "student1-g1")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc", "student1-g1")
+    wait_for(lambda: (lab.sockets / "control.sock").is_socket(), "control.sock")
+    assert stat.S_IMODE((lab.sockets / "control.sock").stat().st_mode) == 0o600
+    send = lambda command, **args: lab_manager.send_command(lab.private, command, args)  # noqa: E731
+
+    answer = send("status")
+    assert (
+        answer["ok"]
+        and "postdoc: running" in answer["reason"]
+        and "student1-g1: running" in answer["reason"]
+    )
+
+    assert send("pause", agent="student1-g1")["ok"]
+    wait_for(lambda: records(lab)["student1-g1"]["state"] == "paused" and lab.containers() == ["test-lab--postdoc"], "the student paused")  # fmt: skip
+    assert records(lab)["student1-g1"]["stop_reason"] == "owner_pause"
+    refused = send("pause", agent="student1-g1")
+    assert (
+        refused["ok"] is False and refused["reason"]
+    )  # already paused: a refusal with a reason, not an error
+
+    assert send("resume", agent="student1-g1")["ok"]
+    running_ok(lab, "postdoc", "student1-g1")
+
+    assert send("pause", hold_queue=True)["ok"]
+    wait_for(
+        lambda: all(r["state"] == "paused" for r in records(lab).values()),
+        "everyone paused",
+    )
+    assert json.loads((lab.state / "pause.json").read_text())["hold_queue"] is True
+    assert send("resume")["ok"]
+    running_ok(lab, "postdoc", "student1-g1")
+    assert not (lab.state / "pause.json").exists()
+
+    assert send("replace", agent="postdoc")["ok"] is False  # students only
+    answer = send("replace", agent="student1-g1")
+    assert answer["ok"], answer
+    running_ok(lab, "postdoc", "student1-g2")
+    assert records(lab)["student1-g1"]["state"] == "replaced"
+    new_socket = lab.sockets / "agents" / "student1-g2" / "proxy.sock"
+    wait_for(new_socket.is_socket, "the successor's proxy socket")
+    with proxy_client(
+        lab, "student1-g2"
+    ) as client:  # the successor is served and can ask for its catch-up
+        assert client.get("/lab/v1/hooks/session_start").status_code == 200
+
+    assert send("away")["ok"] is False  # Phase 3
+    assert send("nonsense")["ok"] is False
+    with pytest.raises(SystemExit) as error:
+        lab_manager.main(["status", str(lab.private)])
+    assert error.value.code == 0
+    assert "postdoc: running" in capsys.readouterr().out
+    stop_serve(lab)
+
+
+def test_a_stop_ends_every_agent_and_start_does_not_bring_back_a_stopped_one(lab):
+    make_lab(lab, "postdoc", "student1-g1")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc", "student1-g1")
+    wait_for(lambda: (lab.sockets / "control.sock").is_socket(), "control.sock")
+    assert lab_manager.send_command(lab.private, "stop", {"agent": "student1-g1"})["ok"]
+    assert records(lab)["student1-g1"]["state"] == "stopped" and records(lab)["student1-g1"]["stop_reason"] == "owner_stop"  # fmt: skip
+    assert lab.containers() == ["test-lab--postdoc"]
+    assert lab_manager.send_command(lab.private, "resume", {"agent": "student1-g1"})[
+        "ok"
+    ]
+    running_ok(lab, "postdoc", "student1-g1")
+    stop_serve(lab)

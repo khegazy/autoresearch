@@ -72,6 +72,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "lab_manager.restarted": ("owner", True, "operations"),
     "scorer.failed": ("owner", True, "operations"),
     "lab.io_stalled": ("owner", True, "operations"),
+    "agent.died": ("owner", True, "operations"),  # watchdog (WP9c): a container died or could not start
+    "lab.memory_pressure": ("owner", True, "operations"),  # watchdog (WP9c): free memory below the admission limit
     "claude_token.expiring": ("owner", True, "usage"),
     "usage.reading_missing": ("owner", True, "usage"),
     "usage.reading_disputed": ("owner", True, "usage"),

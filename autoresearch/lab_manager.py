@@ -2,7 +2,7 @@
 
 ``start`` is the owner's one command and also the cold start (interface specification
 Sections 7 and 9). It checks the lock record, chooses the sockets folder and starts the
-lab's tmux server with a session ``<lab>-serve`` running ``autoresearch serve``. ``serve``
+lab's tmux server with a session ``<lab>--serve`` running ``autoresearch serve``. ``serve``
 claims the lock record and runs the cold-start steps of Section 9 in order, then serves the
 agents' proxy sockets until it is told to stop. Steps whose components do not exist yet are
 marked ``HOOK`` below, each with the package that owns it; :func:`serve` calls ``after_step``
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -42,11 +43,21 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from autoresearch.agent import (
     AGENT_UID,
     CONTAINER_LIMITS,
+    LAB_NAME,
     check_private,
+    lab_name,
     podman_env,
     write_managed_settings,
 )
-from autoresearch.backup import BackupConfig, backup_roots, restore, run_backups
+from autoresearch.backup import (
+    BackupConfig,
+    BackupError,
+    backup_roots,
+    interrupted_restore,
+    restore,
+    run_backups,
+)
+from autoresearch.control import Control, UsageConfig, progress_times, serve_control
 from autoresearch.durable import JsonlLog
 from autoresearch.git_fetch import fetch_commit
 from autoresearch.lab_tools import make_handler, run_locked
@@ -70,6 +81,14 @@ from autoresearch.submission import (
 from autoresearch.trial import utc_now, write_durable
 
 logger = logging.getLogger(__name__)
+COMMAND_NAMES = (
+    "pause",
+    "stop",
+    "resume",
+    "replace",
+    "reload",
+    "status",
+)  # the owner's commands (spec Section 7)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
 _LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
@@ -117,10 +136,11 @@ class LabPaths(_Keys):
 class LabYaml(_Keys):
     """The part of ``lab.yaml`` the lab manager reads (spec Section 2.3)."""
 
-    lab: dict[str, Any]  # ``instance`` (``[a-z0-9-]+``) and ``site``
+    lab: dict[str, Any]  # ``instance`` (``agent.LAB_NAME``) and ``site``
     paths: LabPaths
     agents: AgentsConfig
     lab_manager: LabManagerConfig = LabManagerConfig()
+    usage: UsageConfig = UsageConfig()
     communication: dict[str, Any] = Field(
         default_factory=lambda: {"message_max_chars": 4000}
     )
@@ -157,13 +177,17 @@ def load_config(private: Path) -> tuple[LabYaml, SiteYaml]:
     Raises
     ------
     ValueError
-        If a key is missing or wrong, or ``lab.instance`` differs from the folder name.
+        If a key is missing or wrong, ``lab.instance`` differs from the folder name, or is not
+        a lab name (``agent.LAB_NAME``, no ``--``: every container and tmux name is
+        ``<lab>--<suffix>``).
     """
     lab = LabYaml.model_validate(yaml.safe_load((private / "lab.yaml").read_text()))
     if lab.lab.get("instance") != private.name:
         raise ValueError(
             f"lab.instance {lab.lab.get('instance')!r} must be the folder name {private.name!r}"
         )
+    if not LAB_NAME.fullmatch(private.name):
+        raise ValueError(f"lab.instance {private.name!r} must match {LAB_NAME.pattern}")
     return lab, SiteYaml.model_validate(yaml.safe_load(lab.paths.site_file.read_text()))
 
 
@@ -443,9 +467,12 @@ async def serve(
     Notes
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
-    (step 2). On SIGTERM, SIGINT or SIGHUP the proxy and the servers stop and the lock is
-    released; agent sessions are left running in tmux (a clean ``stop`` that winds them down
-    is WP9c's command), and the next cold start ends and resumes them.
+    (step 2), after the two secret files have been checked, so a bad secret stops ``serve``
+    before it holds the lock. Step 11 also starts the owner's control socket and the
+    :class:`~autoresearch.control.Control` loop (usage rule, watchdog; WP9c). On SIGTERM,
+    SIGINT or SIGHUP the proxy and the servers stop and the lock is released; agent sessions
+    are left running in tmux (the owner's ``stop`` command winds them down), and the next
+    cold start ends and resumes them.
     """
     # HOOK (WP2a config package, step 3): validity and clean repositories
     lab, site = load_config(private)
@@ -455,6 +482,7 @@ async def serve(
     if not (user and password) or "\n" in login:
         raise ValueError("secrets/thelab_admin must be one line user:password")
     admin = (user, password)
+    claude_token = check_private(private.parent / "secrets" / "claude_token")
     loop, stop, lock = asyncio.get_running_loop(), asyncio.Event(), asyncio.Lock()
     for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(name, stop.set)
@@ -467,12 +495,16 @@ async def serve(
     backups: asyncio.Task[None] | None = None
     submission: Submission | None = None
     submission_task: asyncio.Task[None] | None = None
+    events: JsonlLog | None = None
+    control_socket: asyncio.Task[None] | None = None
+    control_loop: asyncio.Task[None] | None = None
     try:
         # HOOK (WP10): a takeover is a decision-log entry (kind takeover) and the event
         # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
         after_step(2)
         after_step(3)  # HOOK (config package): both repositories clean and valid
-        # HOOK (WP10): repair JSONL tails (JsonlLog does it on open) and the notebook
+        # HOOK (WP10): repair the notebook. JsonlLog repairs its own tail on open.
+        events = JsonlLog(state / "events.jsonl")
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
         raw = yaml.safe_load((private / "lab.yaml").read_text())
@@ -503,12 +535,12 @@ async def serve(
                     fetch_root=root / "fetch", clone=root / "agents" / agent.lab_id / "clone", agent_id=agent.lab_id,
                     branch=approach.branch, protected=settings.project.protected_files, main_branch=settings.project.main_branch,
                     podman="podman-hpc", podman_env=podman_env(site.containers.podman_scratch), image=lab.agents.image,
-                    flags=site.containers.scorer_flags, container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=f"{private.name}-fetch-{agent.lab_id}",
+                    flags=site.containers.scorer_flags, container_args=(*CONTAINER_LIMITS, f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}"), name=lab_name(private.name, f"fetch-{agent.lab_id}"),
                 )  # fmt: skip
 
             submission = Submission(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
-                events=JsonlLog(state / "events.jsonl"), decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
+                events=events, decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
                 fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file),
             )  # fmt: skip
@@ -521,7 +553,7 @@ async def serve(
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            command=agent_command, claude_token=private.parent / "secrets" / "claude_token", role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            command=agent_command, claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
         )  # fmt: skip
         records, found = sessions.load()
         problems: dict[str, Exception] = dict(found)  # agents that will not be resumed
@@ -557,7 +589,24 @@ async def serve(
                 if proxy_task.done():
                     proxy_task.result()  # raises the proxy's error
                 await asyncio.sleep(0.1)
-        # HOOK (WP10, WP9c): step 11 also starts the console and the control socket.
+        # HOOK (WP10): step 11 also starts the console.
+        loop = asyncio.get_running_loop()
+
+        def add_agent(agent: Agent) -> None:  # called from a command's thread
+            if proxy is None:
+                raise RuntimeError("the proxy runs no agent socket")
+            asyncio.run_coroutine_threadsafe(proxy.add_agent(agent), loop).result(60)
+
+        control = Control(
+            sessions, events, lab.usage, add_agent, lambda: reload_config(private, lab, site, sessions, control),
+            partial(progress_times, lab.paths.notebook, state), sockets,
+        )  # fmt: skip
+        control_socket = asyncio.create_task(serve_control(control, sockets))
+        control_loop = asyncio.create_task(control.run(stop))
+        while not (sockets / "control.sock").is_socket():
+            if control_socket.done():
+                control_socket.result()  # raises its error
+            await asyncio.sleep(0.05)
         after_step(11)
         # Rewritten at every start (spec Section 1.4).
         write_managed_settings(root / "claude-code", site.site_hook)
@@ -574,29 +623,32 @@ async def serve(
         )  # WP12
         if submission is not None:
             submission_task = asyncio.create_task(run_steps(submission, lock, stop))
-        waiting = [asyncio.create_task(stop.wait())] + [
-            t for t in (proxy_task, submission_task) if t
-        ]
+        waiting = [asyncio.create_task(stop.wait()), control_socket, *(t for t in (proxy_task, submission_task) if t)]  # fmt: skip
         await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-        for task in (proxy_task, submission_task):
-            if task and task.done():
+        for task in (proxy_task, control_socket, submission_task):
+            if task is not None and task.done():
                 task.result()  # raises the task's error
     finally:
-        stop.set()  # ends the backup loop and the step loop
-        if submission_task is not None:
-            submission_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await submission_task
-        if backups is not None:
-            await backups  # a backup under way finishes before the lock is released
+        stop.set()  # ends the backup, control and step loops; a backup under way finishes before the lock is released
         if sessions is not None:
-            sessions.stopping.set()
+            sessions.stopping.set()  # ends the waits of a start or a wind-down in progress
+        for task in (control_socket, submission_task):
+            if task is not None:
+                task.cancel()
+        for task in (control_socket, control_loop, submission_task):
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        if backups is not None:
+            await backups
         if proxy_task is not None:
             proxy_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await proxy_task
         if proxy is not None:
             await proxy.close()
+        if events is not None:
+            events.close()
         for server in servers:
             server.terminate()
         for server in servers:
@@ -606,6 +658,64 @@ async def serve(
                 server.kill()
                 server.wait()
         release_lock(state, record)
+
+
+def reload_config(
+    private: Path, lab: LabYaml, site: SiteYaml, sessions: Sessions, control: Control
+) -> str:
+    """Re-read ``lab.yaml`` for the ``reload`` command and apply the keys that may change while the lab runs.
+
+    Only ``agents`` (image, profiles, overrides, supported models), ``lab_manager`` and ``usage``
+    can change; running agents keep their model until they are restarted. A change of any other
+    key, or of the site file, is refused (a restart picks it up), as is an ``agents`` section
+    that leaves an existing agent without a model.
+
+    Raises
+    ------
+    ValueError
+        If the file is invalid, or another key changed, or an agent would have no valid model.
+    """
+    new, new_site = load_config(private)
+    reloadable = {"agents", "lab_manager", "usage"}
+    if (
+        new.model_dump(exclude=reloadable) != lab.model_dump(exclude=reloadable)
+        or new_site != site
+    ):
+        raise ValueError("only agents, lab_manager and usage can change while the lab runs; stop and start the lab for other changes")  # fmt: skip
+    for agent_id in sessions.load()[0]:
+        new.agents.model_for(
+            agent_id
+        )  # KeyError or ValueError names the agent's missing model
+    sessions.agents, sessions.config, control.usage = (
+        new.agents,
+        new.lab_manager,
+        new.usage,
+    )
+    return "reloaded agents, lab_manager and usage; running agents keep their model until they restart"
+
+
+def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer.
+
+    The socket is found from the lock record (``state/serve.lock``), which names the sockets
+    folder. A ``stop`` may take as long as the wind-down grace, so the call waits for an hour.
+
+    Raises
+    ------
+    LockHeld
+        If no lab manager of this host runs (a record of another host names a socket this node
+        cannot reach).
+    """
+    status, record = lock_status(private / "state")
+    if status != "alive" or record is None:
+        raise LockHeld(
+            f"no lab manager runs on this host ({status}); commands reach only a running one"
+        )
+    transport = httpx.HTTPTransport(uds=str(Path(record["sockets"]) / "control.sock"))
+    with httpx.Client(
+        transport=transport, base_url="http://control", timeout=3600
+    ) as client:
+        return client.post(f"/control/{command}", json=args).json()
 
 
 async def run_steps(
@@ -659,9 +769,11 @@ def start(
     """Check the lock, choose the sockets folder and start ``serve`` in tmux (the owner's command).
 
     Spec Section 7 and Section 9, steps 1 and 2: refuses while a lab manager of this host
-    lives (or one of another host without ``force_takeover``); reuses the sockets folder of
+    lives (or one of another host without ``force_takeover``), and while the newest restore
+    under ``backups/lost/`` did not finish (``backup.interrupted_restore``: the live files are
+    then half of the old state and half of the backup's); reuses the sockets folder of
     a stale record if it passes; starts ``tmux -S <sockets>/tmux.sock new-session -d -s
-    <lab>-serve -- python -m autoresearch.lab_manager serve ...`` and waits until ``serve``
+    <lab>--serve -- python -m autoresearch.lab_manager serve ...`` and waits until ``serve``
     has claimed the lock. If it did not (another ``start`` won, or ``serve`` failed), the
     session is removed with its error text, and a sockets folder made here is removed.
 
@@ -674,9 +786,21 @@ def start(
     ------
     LockHeld
         If a lab manager holds the lock, or ``serve`` did not claim it.
+    autoresearch.backup.BackupError
+        If the newest restore was interrupted (the message names the command that finishes it).
     """
     # Refuse a lab that serve could not read, before anything starts.
     load_config(private)
+    if (lost := interrupted_restore(private / "backups")) is not None:
+        only = (
+            "".join(f" --only {name}" for name in lost["scope"])
+            if isinstance(lost["scope"], list)
+            else ""
+        )
+        raise BackupError(
+            f"the restore of {lost['backup']} started {lost['started_at']} did not finish ({lost['lost_folder']}); "
+            f"run `autoresearch restore {private} {lost['backup']}{only}` again before starting"
+        )
     state = private / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     status, old = lock_status(state)
@@ -689,7 +813,7 @@ def start(
     sockets, created = choose_sockets(
         old["sockets"] if old and status != "other_host" else None, base
     )
-    session = f"{private.name}-serve"
+    session = lab_name(private.name, "serve")
     command = [sys.executable, "-m", "autoresearch.lab_manager", "serve", str(private), "--sockets", str(sockets)]  # fmt: skip
     # A serve that died (crash, kill) leaves its session: remain-on-exit keeps the dead pane.
     # A live one is left alone, so a racing start fails below on the duplicate name.
@@ -777,7 +901,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>`` and ``self-check <private repo>``; ``serve`` is internal."""
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>``, ``self-check <private repo>`` and the owner's commands ``pause``, ``stop``, ``resume``, ``replace``, ``reload`` and ``status`` (spec Section 7, sent to the running lab manager); ``serve`` is internal."""
     parser = argparse.ArgumentParser(prog="autoresearch")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "serve"):
@@ -807,6 +931,21 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument(
         "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
     )
+    for name, text in (("pause", "suspend every agent, or one"), ("stop", "wind down and end every agent, or one (resumable)"), ("resume", "start the paused and stopped agents again, or one"), ("replace", "replace a student for good"), ("reload", "re-read lab.yaml (agents, lab_manager, usage)"), ("status", "show the lab's state")):  # fmt: skip
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument(
+            "private",
+            type=Path,
+            help="the lab's private repository, <pa>/private/<lab>",
+        )
+        if name != "reload" and name != "status":
+            sub.add_argument("agent", nargs=None if name == "replace" else "?", help="an agent id" + ("" if name == "replace" else "; default every agent"))  # fmt: skip
+        if name in ("pause", "stop"):
+            sub.add_argument(
+                "--hold-queue",
+                action="store_true",
+                help="also keep trials from being submitted",
+            )
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -827,10 +966,20 @@ def main(argv: list[str] | None = None) -> None:
         )  # imports this module, so not at the top
 
         sys.exit(0 if self_check(private) else 1)
+    elif args.command in COMMAND_NAMES:
+        try:
+            answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None)) if v is not None})  # fmt: skip
+        except (LockHeld, httpx.HTTPError) as error:
+            sys.exit(f"autoresearch {args.command}: {error}")
+        print(answer["reason"])
+        sys.exit(0 if answer["ok"] else 1)
     elif args.command == "start":
-        sockets = start(private, force_takeover=args.force_takeover)
+        try:
+            sockets = start(private, force_takeover=args.force_takeover)
+        except (LockHeld, BackupError) as error:
+            sys.exit(f"autoresearch start: {error}")
         print(
-            f"lab manager started; sockets {sockets}\nattach: tmux -S {sockets}/tmux.sock attach -t ={private.name}-serve"
+            f"lab manager started; sockets {sockets}\nattach: tmux -S {sockets}/tmux.sock attach -t ={lab_name(private.name, 'serve')}"
         )
     else:
         asyncio.run(serve(private, args.sockets, force_takeover=args.force_takeover))

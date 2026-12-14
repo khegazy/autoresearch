@@ -1,0 +1,1009 @@
+"""The lab manager's control: the owner's commands, the usage pause and the watchdog (WP9c).
+
+Research-grade code, one object. A :class:`Control` is built by ``serve`` (cold-start step 11)
+and does three things, all through :class:`autoresearch.sessions.Sessions`, so ``serve`` stays
+the only writer of the agents' records (interface specification Sections 1.1, 2.3, 7 and 9):
+
+1. **Commands** (:meth:`Control.command`): ``pause``, ``stop``, ``resume``, ``replace``,
+   ``reload``, ``away`` and ``status``. Each answers ``{"ok": bool, "reason": str}``; the
+   owner reaches them as ``POST /control/<command>`` on ``<sockets>/control.sock``
+   (:func:`serve_control`), and the console's buttons will call the same methods.
+2. **The usage rule** (:meth:`Control.usage_cycle`, spec Section 2.3, "Usage rule"). Agents
+   write ``~/.lab/usage.json`` and can lie, so a reading from them may *pause* the lab but never
+   unpause it; only the lab's own reading (``usage.lab_reading``) or the owner's ``resume``
+   unpauses, and the agents then come back one at a time (``usage.resume_stagger_minutes``).
+3. **The watchdog** (:meth:`Control.watchdog_cycle`), every ``lab_manager.watchdog_minutes``
+   inside ``serve``, because Perlmutter allows no scheduled check from outside: agents whose
+   container died are started again, students without progress are reported, and low free
+   memory is reported.
+
+The lab as a whole is paused or stopped when ``state/pause.json`` exists (:class:`PauseRecord`);
+the submission package reads :func:`queue_held` to keep pending trials back. Everything else
+is in the agents' resume records: a paused or stopped agent is ``paused`` or ``stopped`` with
+a ``stop_reason`` that says who did it (``owner_pause``, ``owner_stop``, ``usage``,
+``usage_dispute``, ``security``, ``crash_loop``), so a restart of ``serve`` loses only the
+queue of staggered resumes, which the next cycle rebuilds. The design, the departures from the
+specification and what is unverified are in ``docs/design/control.qmd``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from autoresearch import scorer
+from autoresearch.agent import check_private
+from autoresearch.durable import JsonlLog
+from autoresearch.pings import emit
+from autoresearch.proxy import Agent, serve_unix
+from autoresearch.records import RunRecord, Time, read_record
+from autoresearch.sessions import (
+    AdmissionDelayed,
+    Sessions,
+    admission_order,
+    free_memory_gib,
+    role_of,
+)
+from autoresearch.trial import utc_now, write_durable
+
+logger = logging.getLogger(__name__)
+
+POLL_S = 30.0  # how often the usage files are read and the resume queue is looked at
+OWN_READING_S = 900.0  # while paused, the lab takes its own reading this often (spec Section 2.3, rule 2)
+DISPUTE_POINTS = 10.0  # spec Section 2.3, rule 4: the lab's reading this far below the pausing one is a dispute
+FUTURE_SKEW_S = 300.0  # a reading dated further ahead than this is not believed
+WIND_DOWN_POLL_S = 2.0  # how often a wind-down looks for the agent's answer
+READER_TIMEOUT_S = 30.0  # spec Section 9, R-READ step 6
+SDK_TIMEOUT_S = 120.0  # the lab's own usage reading (one short `claude -p`)
+USAGE_FILE_BYTES = 4096  # a usage file is a few hundred bytes
+CRASH_LOOP = (
+    3,
+    6 * 3600,
+)  # this many deaths within this many seconds stop restarting an agent
+COMMANDS = {  # command -> the argument names it accepts
+    "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
+    "replace": {"agent"}, "reload": set(), "away": {"state"}, "status": set(),
+}  # fmt: skip
+# Run by the reader child (``python -I -c``): the requests are on standard input, the file
+# readers are those of ``scorer.py`` (R-READ steps 1 to 5), loaded by path because ``-I`` ignores
+# ``PYTHONPATH``. A file it cannot read safely is ``null``.
+_READER = """
+import json, runpy, sys
+read = runpy.run_path(sys.argv[1], run_name="reader")["read_file"]
+out = {}
+for name, home in json.load(sys.stdin).items():
+    try:
+        out[name] = read(home, [".lab", "usage.json"], int(sys.argv[2])).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        out[name] = None
+json.dump(out, sys.stdout)
+"""
+_stuck_reader: subprocess.Popen[str] | None = (
+    None  # a killed reader that has not ended yet
+)
+WIND_DOWN_TEXT = (
+    "[lab] The owner is stopping the lab. Please finish your current step now and write a short note "
+    "of where you are. When you are done, run: touch ~/.lab/wound_down.{nonce}  "
+    "You have {minutes:g} minutes; after that your session is ended and resumed later."
+)
+
+
+class UsageConfig(BaseModel):
+    """The ``usage`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults."""
+
+    model_config = ConfigDict(extra="forbid")
+    pause_at: float = Field(95, gt=0, le=100)
+    max_reading_age_minutes: float = Field(30, gt=0)
+    resume_stagger_minutes: float = Field(5, ge=0)
+    lab_reading: Literal["sdk_usage", "none"] = "sdk_usage"
+
+
+class Window(BaseModel):
+    """One rate-limit window of a reading: the share of the limit used, in percent."""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+    used_percentage: float = Field(ge=0, le=100, allow_inf_nan=False)
+
+
+class Reading(BaseModel):
+    """A usage reading: ``~/.lab/usage.json`` of an agent (untrusted) or the lab's own (spec Section 3.4).
+
+    ``resets_at`` and any other field are ignored: the lab never schedules by them.
+    """
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+    at: Time
+    five_hour: Window
+    seven_day: Window
+
+    @property
+    def epoch(self) -> float:
+        """The reading's time, seconds since the epoch."""
+        return (
+            datetime.strptime(self.at, "%Y-%m-%dT%H:%M:%SZ")
+            .replace(tzinfo=UTC)
+            .timestamp()
+        )
+
+    @property
+    def peak(self) -> tuple[float, Literal["five_hour", "seven_day"]]:
+        """The higher window's percentage and its name."""
+        return max(
+            (self.five_hour.used_percentage, "five_hour"),
+            (self.seven_day.used_percentage, "seven_day"),
+        )  # type: ignore[return-value]
+
+
+class PauseRecord(BaseModel):
+    """``state/pause.json``: the whole lab is paused or stopped (absent otherwise).
+
+    ``trigger`` is the reading that caused a usage pause: ``{"agent", "window", "percent"}``.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cause: Literal["usage", "command"]
+    since: Time
+    hold_queue: bool
+    trigger: dict[str, Any] | None = None
+
+
+def read_pause(state: Path) -> PauseRecord | None:
+    """Return ``state/pause.json``, or ``None`` if the lab is not paused as a whole.
+
+    Raises
+    ------
+    ValueError
+        If the file exists but is not a valid record.
+    """
+    try:
+        return PauseRecord.model_validate_json(
+            (state / "pause.json").read_bytes()[:65536]
+        )
+    except FileNotFoundError:
+        return None
+
+
+def queue_held(state: Path) -> bool:
+    """Whether pending trials must stay back: the lab is paused with ``--hold-queue``, or for usage (spec Section 4, "pending" holds).
+
+    An unreadable record holds the queue: pausing too much is the safe error.
+    """
+    try:
+        pause = read_pause(state)
+    except ValueError:
+        return True
+    return pause is not None and (pause.hold_queue or pause.cause == "usage")
+
+
+def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
+    """Read the agents' ``.lab/usage.json`` in a child process and return each valid :class:`Reading` (``None`` if absent or bad).
+
+    Spec Section 9, R-READ: the files are agent-written, so ``serve`` does not open them. A
+    child (``python -I``, the lab's own file reader of ``scorer.py``) opens each below the
+    agent's home without following links, with a size cap, and prints the text. After
+    :data:`READER_TIMEOUT_S` the child is killed and nothing is read this time; a read stuck in
+    the kernel cannot be interrupted, so the next call looks at the stuck child first and reads
+    nothing while it lives (the source is "stalled").
+
+    Raises
+    ------
+    TimeoutError
+        If the child did not answer in time, or an earlier one is still stuck.
+    """
+    global _stuck_reader
+    if _stuck_reader is not None and _stuck_reader.poll() is None:
+        raise TimeoutError("an earlier reader of the usage files is still stuck")
+    child = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-I", "-c", _READER, scorer.__file__, str(USAGE_FILE_BYTES)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={},
+    )  # fmt: skip
+    try:
+        out, _ = child.communicate(
+            json.dumps({a: str(h) for a, h in homes.items()}), READER_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired as error:
+        child.kill()
+        for pipe in (
+            child.stdin,
+            child.stdout,
+        ):  # a child that is not waited for must not leave its pipes to the garbage collector
+            pipe.close()  # type: ignore[union-attr]
+        _stuck_reader = (
+            child  # not waited for: a read in the kernel ends only when it returns
+        )
+        raise TimeoutError("reading the usage files took too long") from error
+    readings: dict[str, Reading | None] = {}
+    for agent, text in json.loads(out).items():
+        try:
+            readings[agent] = Reading.model_validate_json(text) if text else None
+        except (
+            ValueError
+        ) as error:  # agent text: say that it was refused, not what it said
+            logger.warning(
+                "%s: usage.json is not a valid reading (%s)",
+                agent,
+                type(error).__name__,
+            )
+            readings[agent] = None
+    return readings
+
+
+def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
+    """Take the lab's own usage reading: ``claude -p /usage`` outside any container, as the lab manager (``usage.lab_reading: sdk_usage``).
+
+    UNVERIFIED (proof S13; build order 3b-2): no real Claude token was available when this was
+    written, so the output format is the documented one only: the Agent SDK "returns
+    ``usage_report.rate_limits.limits[]`` (``kind``, ``percent``, ``resets_at``) when ``/usage``
+    is sent as a prompt" (site test T7, ``resources/site_test_Perlmutter_2026-12-13.md``), read
+    here from ``--output-format stream-json``. The command runs with a made-up home, the token
+    only in its environment (never on a command line) and nothing of the lab mounted. Any
+    failure gives ``None``; the lab then keeps the agents paused and raises
+    ``usage.reading_missing``.
+
+    Returns
+    -------
+    Reading or None
+        The two windows' percentages, stamped now; ``None`` if Claude is missing, fails, or
+        reports no five-hour or no seven-day window.
+    """
+    claude = shutil.which("claude")
+    if claude is None:
+        logger.error("claude is not on PATH: no lab-side usage reading")
+        return None
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": check_private(claude_token).read_text().strip(),
+        "DISABLE_AUTOUPDATER": "1",
+    }  # fmt: skip
+    try:
+        done = subprocess.run(  # noqa: S603
+            [claude, "-p", "/usage", "--output-format", "stream-json", "--verbose"],
+            env=env, cwd=home, capture_output=True, text=True, timeout=SDK_TIMEOUT_S, check=True,
+        )  # fmt: skip
+    except (subprocess.SubprocessError, OSError) as error:
+        logger.error("the lab's own usage reading failed: %s", type(error).__name__)
+        return None
+    percent: dict[str, float] = {}
+
+    def walk(
+        node: object,
+    ) -> None:  # any object with rate_limits.limits: [{kind, percent}]
+        if isinstance(node, dict):
+            limits = (
+                node.get("rate_limits", {}).get("limits")
+                if isinstance(node.get("rate_limits"), dict)
+                else None
+            )
+            for limit in limits if isinstance(limits, list) else ():
+                kind = str(limit.get("kind", "")).lower()
+                window = "five_hour" if "five" in kind or "5" in kind else "seven_day" if "seven" in kind or "7" in kind or "week" in kind else None  # fmt: skip
+                if (
+                    window
+                    and isinstance(limit.get("percent"), int | float)
+                    and 0 <= limit["percent"] <= 100
+                ):
+                    percent.setdefault(window, float(limit["percent"]))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for line in done.stdout.splitlines():
+        try:
+            walk(json.loads(line))
+        except ValueError:
+            continue
+    if {"five_hour", "seven_day"} - percent.keys():
+        logger.error(
+            "the lab's own usage reading has no five-hour or no seven-day window"
+        )
+        return None
+    return Reading(at=utc_now(), five_hour=Window(used_percentage=percent["five_hour"]), seven_day=Window(used_percentage=percent["seven_day"]))  # fmt: skip
+
+
+def progress_times(notebook: Path, state: Path) -> dict[str, float]:
+    """Return each agent's newest trial, checkpoint, finding or report, in seconds since the epoch (Plan L1088).
+
+    Trials are ``state/runs/*/run.json`` (the file's age is the submission; its ``student`` is
+    the agent); checkpoints, findings and reports are the notebook records whose
+    ``originator`` is the agent, dated by ``created_at``. A record that fails validation is
+    skipped and logged.
+    """
+    found: dict[str, float] = {}
+
+    def note(agent: str | None, when: float) -> None:
+        if agent:
+            found[agent] = max(found.get(agent, 0.0), when)
+
+    for path in state.glob("runs/*/run.json"):
+        try:
+            note(
+                RunRecord.model_validate_json(path.read_bytes()).student,
+                path.stat().st_mtime,
+            )
+        except (OSError, ValueError) as error:
+            logger.warning(
+                "%s: skipped for the progress check (%s)", path, type(error).__name__
+            )
+    for pattern in (
+        "problems/*/checkpoints/*.md",
+        "findings/*.md",
+        "problems/*/reports/*.md",
+    ):
+        for path in notebook.glob(pattern):
+            try:
+                record, _ = read_record(notebook, str(path.relative_to(notebook)))
+                note(record.originator, datetime.strptime(record.created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
+            except (OSError, ValueError) as error:
+                logger.warning(
+                    "%s: skipped for the progress check (%s)",
+                    path,
+                    type(error).__name__,
+                )
+    return found
+
+
+class Control:
+    """The owner's commands, the usage rule and the watchdog of one lab (see the module docstring).
+
+    Parameters
+    ----------
+    sessions : Sessions
+        The lab's agents; its ``config`` and ``agents`` are replaced by ``reload``.
+    events : JsonlLog
+        ``state/events.jsonl`` (:func:`autoresearch.pings.emit`).
+    usage : UsageConfig
+        ``lab.yaml``'s ``usage``.
+    add_agent : Callable[[Agent], None]
+        Gives a new agent its proxy socket and returns when it is bound (``replace``).
+    reload : Callable[[], str]
+        Re-reads ``lab.yaml``, applies what can change while running and returns a summary
+        (raises ``ValueError`` for a change that needs a restart); ``serve`` builds it.
+    progress : Callable[[], Mapping[str, float]]
+        Each agent's newest progress time (:func:`progress_times`).
+    clock : Callable[[], float]
+        Seconds since the epoch; a fake in tests. ``serve`` passes ``time.time``.
+    sockets : pathlib.Path
+        The sockets folder, for ``status``.
+
+    Attributes
+    ----------
+    queue : list[tuple[float, str]]
+        Agents waiting to be started, ``(not before, agent id)``; filled by ``resume`` and by an
+        unpause, emptied by :meth:`drain`.
+    """
+
+    def __init__(
+        self,
+        sessions: Sessions,
+        events: JsonlLog,
+        usage: UsageConfig,
+        add_agent: Callable[[Agent], None],
+        reload: Callable[[], str],
+        progress: Callable[[], Mapping[str, float]],
+        sockets: Path,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.sessions, self.events, self.usage = sessions, events, usage
+        self.add_agent, self.reload, self.progress, self.sockets, self.clock = (
+            add_agent,
+            reload,
+            progress,
+            sockets,
+            clock,
+        )
+        self.state = sessions.state
+        self.queue: list[tuple[float, str]] = []
+        self._lock = threading.RLock()  # pause.json and the queue
+        self._ignore_before = 0.0  # readings dated before the last unpause are old news
+        self._last_fresh: float | None = (
+            None  # when a fresh reading was last seen (None: none yet since start)
+        )
+        self._missing = (
+            False  # usage.reading_missing was raised and no reading has come since
+        )
+        self._next_own = 0.0
+        self._next_watchdog = 0.0
+        self._deaths: dict[str, deque[float]] = {}
+        self._no_progress: set[str] = set()
+        self._memory_low = False
+        self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
+        self._starting: set[str] = set()  # agents :meth:`drain` is starting now
+
+    # ------------------------------------------------------------------------- commands
+
+    def command(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
+        """Run the owner's command ``name`` with ``args``; return ``{"ok": bool, "reason": str}`` (spec Section 7).
+
+        A refusal (an unknown name or argument, a wrong type, an agent that does not exist, a
+        move the agent's state does not allow) is ``ok: False`` with its reason; so is an
+        unexpected error, which is also logged with its traceback. Nothing is raised.
+        """
+        try:
+            if name not in COMMANDS:
+                raise ValueError(
+                    f"no command {name!r}; the commands are {', '.join(sorted(COMMANDS))}"
+                )
+            if unknown := set(args) - COMMANDS[name]:
+                raise ValueError(f"{name} takes no argument {sorted(unknown)[0]!r}")
+            agent = args.get("agent")
+            if not (agent is None or isinstance(agent, str)) or not isinstance(
+                args.get("hold_queue", False), bool
+            ):
+                raise ValueError("agent must be a string and hold_queue true or false")
+            if name == "replace" and agent is None:
+                raise ValueError("replace needs an agent")
+            if name == "away":
+                raise ValueError("away mode is Phase 3 and is not built")
+            if name == "reload":
+                return {"ok": True, "reason": self.reload()}
+            if name == "status":
+                return {"ok": True, "reason": self.status()}
+            if name == "replace":
+                return {"ok": True, "reason": self.replace(agent)}
+            if name == "resume":
+                return {"ok": True, "reason": self.resume(agent)}
+            method = self.pause if name == "pause" else self.stop
+            return {
+                "ok": True,
+                "reason": method(agent, hold_queue=args.get("hold_queue", False)),
+            }
+        except (
+            ValueError,
+            KeyError,
+            RuntimeError,
+            OSError,
+        ) as error:  # includes ResumeRecordError, SessionStartError
+            return {
+                "ok": False,
+                "reason": str(error.args[0] if isinstance(error, KeyError) else error),
+            }
+        except Exception as error:
+            logger.exception("command %s failed", name)
+            return {
+                "ok": False,
+                "reason": f"internal error: {type(error).__name__}: {error}",
+            }
+
+    def _stop_agents(
+        self,
+        agent: str | None,
+        hold_queue: bool,
+        *,
+        state: str,
+        reason: str,
+        wind_down: bool,
+        trigger: dict[str, Any] | None = None,
+    ) -> str:
+        """End the sessions of one agent or the whole lab, in parallel, and record the lab-wide pause."""
+        if agent is not None and hold_queue:
+            raise ValueError("--hold-queue holds the whole lab's queue; give no agent")
+        records, _ = self.sessions.load()
+        if agent is not None:
+            role_of(agent)
+            if agent not in records:
+                raise ValueError(f"no agent {agent!r}")
+        wanted = [agent] if agent else list(records)
+        # Running agents, and paused ones (a pause again changes the reason; a stop ends the pause).
+        todo = [
+            a for a in wanted
+            if records[a].state == "running" or (records[a].state == "paused" and not (state == "paused" and records[a].stop_reason == reason))
+        ]  # fmt: skip
+        if agent is not None and not todo:
+            raise ValueError(f"{agent} is {records[agent].state}; nothing to do")
+        with self._lock:
+            self.queue = [(t, a) for t, a in self.queue if a not in wanted]
+            if (
+                agent is None
+            ):  # first, so that a crash in the middle still leaves the lab paused
+                write_durable(self.state / "pause.json", PauseRecord(cause="usage" if reason == "usage" else "command", since=utc_now(), hold_queue=hold_queue, trigger=trigger).model_dump_json(indent=2) + "\n")  # fmt: skip
+        with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
+            done = list(pool.map(lambda a: self._try(self.sessions.stop, a, reason=reason, state=state, wind_down=self.wind_down if wind_down else None), todo))  # fmt: skip
+        failed = [f"{a}: {e}" for a, e in zip(todo, done, strict=True) if e]
+        if agent is None:
+            emit(self.events, "lab.paused", "lab", f"the lab was {'paused' if state == 'paused' else 'stopped'}: {reason}", data={"cause": "usage" if reason == "usage" else "command", **(trigger or {})})  # fmt: skip
+        text = f"{len(todo) - len(failed)} of {len(todo)} agents {state}" + (
+            "; the queue is held" if hold_queue else ""
+        )
+        if failed:
+            raise RuntimeError(f"{text}; failed: {'; '.join(failed)}")
+        return text
+
+    @staticmethod
+    def _try(
+        function: Callable[..., object], *args: object, **kwargs: object
+    ) -> Exception | None:
+        try:
+            function(*args, **kwargs)
+        except (
+            Exception
+        ) as error:  # one agent's failure must not keep the others running
+            logger.error(
+                "%s failed: %s", getattr(function, "__name__", function), error
+            )
+            return error
+        return None
+
+    def pause(
+        self,
+        agent: str | None = None,
+        *,
+        hold_queue: bool = False,
+        reason: str = "owner_pause",
+        trigger: dict[str, Any] | None = None,
+    ) -> str:
+        """Suspend ``agent`` or every agent: end each session at once and record ``paused`` with ``reason`` (the owner's ``pause``, the usage rule, the proxy's security pause).
+
+        The session is ended without a wind-down (a pause must be quick, and Claude saves its
+        conversation as it goes); the container is ended after SIGTERM and 10 s. Jobs go on
+        unless ``hold_queue``. For the whole lab ``state/pause.json`` is written first. Called by
+        ``pings.RefusalMonitor`` as ``pause(agent, reason="security")``.
+
+        Raises
+        ------
+        ValueError
+            If the agent is unknown or is not running or paused, or ``hold_queue`` is given with an agent.
+        RuntimeError
+            If an agent could not be paused; the others were.
+        """
+        return self._stop_agents(
+            agent,
+            hold_queue,
+            state="paused",
+            reason=reason,
+            wind_down=False,
+            trigger=trigger,
+        )
+
+    def stop(self, agent: str | None = None, *, hold_queue: bool = False) -> str:
+        """Wind down and end ``agent`` or every agent, recorded ``stopped`` (resumable; the owner's ``stop``).
+
+        Each agent is asked (through the_lab.api, from the ``lab_manager`` identity) to finish its
+        step and write a note, and gets ``lab_manager.stop_grace_minutes`` to answer
+        (:meth:`wind_down`); the agents are wound down in parallel. Raises as :meth:`pause`.
+        """
+        return self._stop_agents(
+            agent, hold_queue, state="stopped", reason="owner_stop", wind_down=True
+        )
+
+    def wind_down(self, agent_id: str, seconds: float) -> bool:
+        """Ask a running agent to finish its step and wait up to ``seconds`` for its answer (``Sessions.stop``'s callback).
+
+        PROPOSED protocol, untested with a real agent (the spec only says the agent is asked
+        to finish and write a note, Plan L751): a message from the ``lab_manager`` identity
+        names a file, ``~/.lab/wound_down.<nonce>``, for the agent to create when it is done.
+        The lab only checks that the file exists, through the safe-read rule R-READ (no link is
+        followed, nothing is read), so an agent that lies only makes the catch-up message
+        claim it had finished. The agent sees the message when it next calls the_lab.api
+        or while it waits there. Returns whether the file appeared.
+        """
+        nonce = os.urandom(8).hex()
+        text = WIND_DOWN_TEXT.format(nonce=nonce, minutes=seconds / 60)
+        reply = self.sessions.api.post(
+            "/api/v1/messages", json={"to": f"agent:{self.sessions.read_record(agent_id).lab_api_agent_id}", "text": text},
+            headers={"X-Agent-Id": self.sessions.lab_manager_api_id()},
+        )  # fmt: skip
+        if reply.status_code >= 300:
+            logger.error(
+                "%s: the wind-down message was refused (%s)",
+                agent_id,
+                reply.status_code,
+            )
+            return False
+        home, deadline = (
+            self.sessions.root / "agents" / agent_id / "home",
+            time.monotonic() + seconds,
+        )
+        while time.monotonic() < deadline and not self.sessions.stopping.is_set():
+            try:
+                os.close(
+                    scorer.open_regular(home, [".lab", f"wound_down.{nonce}"], 1 << 20)
+                )
+                return True
+            except (OSError, ValueError):
+                time.sleep(WIND_DOWN_POLL_S)
+        return False
+
+    def resume(self, agent: str | None = None) -> str:
+        """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
+
+        With no agent: every ``paused`` or ``stopped`` agent, and the lab-wide pause ends
+        (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
+        agent only, which also clears a usage dispute or a security pause of it (its record no
+        longer says paused, so its usage file counts again). The owner's resume is the
+        one thing that ends a usage pause besides the lab's own reading. An agent that cannot
+        start for lack of memory waits in the queue; each cycle tries again.
+
+        Raises
+        ------
+        ValueError
+            If the agent is unknown, or ``replaced``.
+        """
+        records, _ = self.sessions.load()
+        if agent is not None:
+            role_of(agent)
+            if agent not in records:
+                raise ValueError(f"no agent {agent!r}")
+            if records[agent].state == "replaced":
+                raise ValueError(f"{agent} was replaced and cannot be resumed")
+            if records[agent].state == "running":
+                raise ValueError(f"{agent} is running")
+        wanted = (
+            [agent]
+            if agent
+            else [a for a, r in records.items() if r.state in ("paused", "stopped")]
+        )
+        with self._lock:
+            now = self.clock()
+            self.queue += [
+                (now, a)
+                for a in admission_order(wanted)
+                if a not in {q for _, q in self.queue}
+            ]
+            if agent is None:
+                (self.state / "pause.json").unlink(missing_ok=True)
+                self._ignore_before = now
+        started, waiting = self.drain()
+        return f"started {', '.join(started) or 'nobody'}" + (
+            f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
+        )
+
+    def replace(self, agent: str) -> str:
+        """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
+
+        Raises
+        ------
+        ValueError
+            If ``agent`` is not a student, or was replaced already.
+        """
+        new = self.sessions.replace(agent, wind_down=self.wind_down)
+        self.add_agent(self.sessions.proxy_agent(new))
+        try:
+            self.sessions.start(new)
+        except AdmissionDelayed as delay:
+            with self._lock:
+                self.queue.append((self.clock(), new))
+            return f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
+        return f"{agent} was replaced by {new}, which is running"
+
+    def status(self) -> str:
+        """Return a plain-text summary: the lab's pause, each agent, the queue, free memory, the control and console sockets."""
+        records, errors = self.sessions.load()
+        try:
+            pause = read_pause(self.state)
+        except ValueError as error:
+            pause = None
+            logger.error("pause.json: %s", error)
+        lines = [
+            f"lab {self.sessions.lab}: " + (f"paused for {pause.cause} since {pause.since}" + ("; queue held" if pause.hold_queue else "") if pause else "not paused as a whole"),
+        ]  # fmt: skip
+        lines += [
+            f"  {a}: {r.state}"
+            + (f" ({r.stop_reason})" if r.state != "running" and r.stop_reason else "")
+            for a, r in records.items()
+        ]
+        lines += [f"  {a}: record unreadable" for a in errors]
+        lines.append(
+            f"waiting to start: {', '.join(a for _, a in self.queue) or 'nobody'}"
+        )
+        try:
+            lines.append(
+                f"free memory {free_memory_gib():.1f} GiB (admission needs {self.sessions.config.admission_min_free_gib:g})"
+            )
+        except RuntimeError as error:
+            lines.append(f"free memory unknown ({error})")
+        if (self.sockets / "console.sock").exists():
+            lines.append(
+                f"console: ssh -L 8765:{self.sockets}/console.sock {socket.gethostname()}"
+            )
+        return "\n".join(lines)
+
+    # -------------------------------------------------------------------------- cycles
+
+    def drain(self) -> tuple[list[str], list[str]]:
+        """Start the queued agents that are due; return ``(started, still waiting for memory)``.
+
+        An entry is taken off the queue before its agent starts, so two callers never start
+        one agent twice. An agent that is no longer ``paused`` or ``stopped`` is dropped (the
+        owner or the watchdog got there first), because ``Sessions.start`` of a running agent
+        would restart it. A start that fails for another reason is logged, reported to the
+        owner as ``agent.died``, and not tried again.
+        """
+        started: list[str] = []
+        waiting: list[str] = []
+        with self._lock:
+            now = self.clock()
+            due = sorted(
+                (e for e in self.queue if e[0] <= now), key=lambda entry: entry[0]
+            )  # stable: admission order within a time
+            self.queue = [(t, a) for t, a in self.queue if t > now]
+            self._starting |= {a for _, a in due}
+        for when, agent in due:
+            try:
+                if self.sessions.read_record(agent).state not in ("paused", "stopped"):
+                    continue
+                self.sessions.start(agent)
+                started.append(agent)
+            except AdmissionDelayed:
+                waiting.append(agent)
+                with self._lock:
+                    self.queue.append((when, agent))
+            except Exception as error:
+                logger.error("%s did not start: %s", agent, error)
+                emit(
+                    self.events,
+                    "agent.died",
+                    agent,
+                    f"{agent} could not be started: {error}",
+                    data={"agent": agent},
+                )
+            finally:
+                with self._lock:
+                    self._starting.discard(agent)
+        return started, waiting
+
+    def usage_cycle(self) -> None:
+        """Apply the usage rule once (spec Section 2.3, "Usage rule", rules 1 to 5).
+
+        1. **Pause.** Read the running agents' usage files; a fresh reading with either
+           window at or above ``pause_at`` pauses every agent (not while the lab is already
+           paused as a whole: the owner's or an earlier pause stands).
+        2. **Missing.** After the first reading since the start, no fresh reading for
+           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once.
+        3. **Unpause.** While paused for usage, the lab takes its own reading every
+           15 minutes. Both windows below ``pause_at`` end the pause and queue the paused agents
+           one every ``resume_stagger_minutes``. A failed reading raises ``usage.reading_missing``
+           once and leaves the agents paused.
+        4. **Dispute.** If the lab's reading is more than 10 points below the reading that
+           caused the pause, that agent alone stays paused as ``usage_dispute`` (its file is
+           ignored until the owner resumes it) and ``usage.reading_disputed`` is raised.
+
+        Agents paused for usage that nothing will resume (a restart of ``serve`` between the
+        end of the pause and the last start) are queued again.
+        """
+        now, config = self.clock(), self.usage
+        records, _ = self.sessions.load()
+        pause = read_pause(self.state)
+        paused_for_usage = [
+            a
+            for a, r in records.items()
+            if r.state == "paused" and r.stop_reason == "usage"
+        ]
+        with self._lock:
+            waiting = {a for _, a in self.queue} | self._starting
+        if pause is None and (
+            orphans := [a for a in paused_for_usage if a not in waiting]
+        ):
+            self._queue_staggered(orphans, now)
+        running = [a for a, r in records.items() if r.state == "running"]
+        if running and pause is None:
+            try:
+                files = read_usage_files(
+                    {a: self.sessions.root / "agents" / a / "home" for a in running}
+                )
+            except TimeoutError as error:
+                if not self._stalled:  # once, until a read succeeds
+                    self._stalled = True
+                    emit(
+                        self.events,
+                        "lab.io_stalled",
+                        "usage",
+                        f"the usage files cannot be read: {error}",
+                        data={"source": "usage"},
+                    )
+                return
+            self._stalled = False
+            fresh = {
+                a: r for a, r in files.items()
+                if r is not None and self._ignore_before < r.epoch <= now + FUTURE_SKEW_S and now - r.epoch <= config.max_reading_age_minutes * 60
+            }  # fmt: skip
+            if fresh:
+                self._last_fresh, self._missing = now, False
+            elif (
+                self._last_fresh is not None
+                and not self._missing
+                and now - self._last_fresh > config.max_reading_age_minutes * 60
+            ):
+                self._missing = True
+                emit(
+                    self.events,
+                    "usage.reading_missing",
+                    "usage",
+                    "no agent has written a fresh usage reading",
+                )
+            if fresh:
+                (percent, window), agent = max(((r.peak, a) for a, r in fresh.items()))
+                if percent >= config.pause_at:
+                    self.pause(
+                        reason="usage",
+                        trigger={"agent": agent, "window": window, "percent": percent},
+                    )
+        elif (
+            pause is not None
+            and pause.cause == "usage"
+            and config.lab_reading != "none"
+            and now >= self._next_own
+        ):
+            self._next_own = now + OWN_READING_S
+            own = sdk_usage_reading(
+                self.sessions.claude_token, self.sessions.root / "usage-reader"
+            )
+            if own is None:
+                if not self._missing:
+                    self._missing = True
+                    emit(
+                        self.events,
+                        "usage.reading_missing",
+                        "usage",
+                        "the lab's own usage reading failed; the agents stay paused",
+                    )
+            elif own.peak[0] < config.pause_at:
+                self._missing = False
+                trigger = pause.trigger or {}
+                if trigger.get("agent") in records and trigger.get("percent", 0) - getattr(own, trigger.get("window", "five_hour")).used_percentage > DISPUTE_POINTS:  # fmt: skip
+                    agent = trigger["agent"]
+                    self.sessions.stop(agent, reason="usage_dispute", state="paused")
+                    emit(self.events, "usage.reading_disputed", agent, f"{agent}'s usage file said {trigger['percent']:g}%, the lab's reading is lower", data={"agent": agent})  # fmt: skip
+                    emit(self.events, "agent.paused", agent, f"{agent} is paused alone: its usage file is disputed", data={"agent": agent, "cause": "usage_dispute"})  # fmt: skip
+                    paused_for_usage = [a for a in paused_for_usage if a != agent]
+                with self._lock:
+                    self._ignore_before = now
+                    (self.state / "pause.json").unlink(missing_ok=True)
+                    self._queue_staggered(paused_for_usage, now)
+
+    def _queue_staggered(self, agents: list[str], now: float) -> None:
+        """Queue ``agents`` in admission order, one every ``resume_stagger_minutes`` from now (spec Section 2.3, rule 2)."""
+        with self._lock:
+            self.queue += [
+                (now + i * self.usage.resume_stagger_minutes * 60, a)
+                for i, a in enumerate(admission_order(agents))
+            ]
+
+    def watchdog_cycle(self) -> None:
+        """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
+
+        1. **Dead panes.** An agent whose record says ``running`` but whose tmux pane is dead
+           or missing (found with ``list-panes -F '#{pane_dead} #{pane_dead_status}'``) is started
+           again with ``--resume`` and ``agent.died`` is raised with the end of its output. The
+           third death within six hours stops the agent as ``crash_loop`` instead; the owner
+           resumes it.
+        2. **No progress.** A running student with no trial, checkpoint, finding or report for
+           ``no_progress_hours`` (since its last start) raises ``agent.no_progress`` once until it makes some.
+        3. **Memory.** Free memory below ``admission_min_free_gib`` raises ``lab.memory_pressure``
+           once until it recovers. Nothing is stopped: that is the owner's call (Q-CTRL-2).
+        """
+        now, config = self.clock(), self.sessions.config
+        records, _ = self.sessions.load()
+        times = self.progress()
+        for agent, record in records.items():
+            if record.state != "running":
+                continue
+            try:
+                text = self.sessions.revive(agent)
+            except AdmissionDelayed:
+                logger.warning("%s is dead and waits for memory", agent)
+                continue
+            except Exception as error:
+                logger.error("%s: the watchdog could not restart it: %s", agent, error)
+                emit(
+                    self.events,
+                    "agent.died",
+                    agent,
+                    f"{agent} is dead and could not be restarted: {error}",
+                    data={"agent": agent},
+                )
+                continue
+            if text is not None:
+                deaths = self._deaths.setdefault(agent, deque())
+                deaths.append(now)
+                while deaths[0] < now - CRASH_LOOP[1]:
+                    deaths.popleft()
+                loop = len(deaths) >= CRASH_LOOP[0]
+                if loop:
+                    self.sessions.stop(agent, reason="crash_loop", state="stopped")
+                emit(self.events, "agent.died", agent, f"{agent} died and was " + ("stopped after repeated deaths" if loop else "started again") + f": {text[-120:]}", data={"agent": agent})  # fmt: skip
+            if role_of(agent) != "student":
+                continue
+            since = max(times.get(agent, 0.0), *(datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() for t in (record.started_at, record.stopped_at) if t))  # fmt: skip
+            if now - since > config.no_progress_hours * 3600:
+                if agent not in self._no_progress:
+                    self._no_progress.add(agent)
+                    emit(self.events, "agent.no_progress", agent, f"{agent} has made no progress for {config.no_progress_hours} hours", data={"agent": agent})  # fmt: skip
+            else:
+                self._no_progress.discard(agent)
+        try:
+            low = free_memory_gib() < config.admission_min_free_gib
+        except RuntimeError as error:
+            logger.error("the watchdog cannot read free memory: %s", error)
+            return
+        if low and not self._memory_low:
+            emit(
+                self.events,
+                "lab.memory_pressure",
+                "lab",
+                f"free memory is below {config.admission_min_free_gib:g} GiB",
+            )
+        self._memory_low = low
+
+    def cycle(self) -> None:
+        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others."""
+        for part in (self.usage_cycle, self._watchdog_when_due, self.drain):
+            try:
+                part()
+            except Exception:
+                logger.exception("control: %s failed", part.__name__)
+
+    def _watchdog_when_due(self) -> None:
+        if self.clock() >= self._next_watchdog:
+            self._next_watchdog = (
+                self.clock() + self.sessions.config.watchdog_minutes * 60
+            )
+            self.watchdog_cycle()
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Run :meth:`cycle` every :data:`POLL_S` seconds, in a thread, until ``stop`` is set."""
+        while not stop.is_set():
+            await asyncio.to_thread(self.cycle)
+            try:
+                await asyncio.wait_for(stop.wait(), POLL_S)
+            except TimeoutError:
+                pass
+
+
+async def serve_control(control: Control, sockets: Path) -> None:
+    """Serve ``POST /control/<command>`` on ``<sockets>/control.sock`` (mode 0600, in the 0700 folder) until cancelled.
+
+    The body is a JSON object of arguments (at most 64 KiB, may be empty); the answer is
+    ``{"ok": bool, "reason": str}`` with status 200 for a command that ran or was refused, and
+    400, 404, 405 or 413 for a request that is not a command. Commands run in worker threads, so a
+    long ``stop`` does not hold up a ``pause``.
+    """
+
+    async def endpoint(request: Request) -> JSONResponse:
+        if request.method != "POST":
+            return JSONResponse({"ok": False, "reason": "POST only"}, 405)
+        body = await request.body()
+        if len(body) > 65536:
+            return JSONResponse({"ok": False, "reason": "body too large"}, 413)
+        try:
+            args = json.loads(body or b"{}")
+            if not isinstance(args, dict):
+                raise ValueError
+        except ValueError:
+            return JSONResponse(
+                {"ok": False, "reason": "the body must be a JSON object"}, 400
+            )
+        return JSONResponse(
+            await asyncio.to_thread(
+                control.command, request.path_params["command"], args
+            )
+        )
+
+    async def not_found(request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse(
+            {"ok": False, "reason": "only POST /control/<command> exists"}, 404
+        )
+
+    app = Starlette(routes=[Route("/control/{command}", endpoint, methods=["GET", "POST", "PUT", "DELETE"])], exception_handlers={404: not_found})  # fmt: skip
+    await serve_unix(app, sockets / "control.sock")
