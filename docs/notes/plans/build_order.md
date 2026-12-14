@@ -1,0 +1,102 @@
+---
+kind: plan
+area: build
+status: open
+opened: 2026-12-13
+---
+
+# Build order
+
+The order in which the lab is built, as work packages (WP) and spikes (SP, short tests of
+an unknown that could invalidate later work). Each names its inputs, what it delivers, the
+plan's acceptance test it serves (proofs S1 to S19 and the phases of Build Plan v0.1,
+Section 14), and who builds it. A package starts when its inputs exist; packages without a
+shared input run in parallel. Revised after the adversarial review
+`research/2026-12-13_review_build_order.md` (log D-018 to D-021).
+
+**Constraints.**
+
+- At most 3 build agents at once (planning, coding, adversarial), scheduled in the slot
+  table below. Every package ends with an adversarial review whose surviving tests are
+  kept.
+- At most 4 Slurm jobs queued or running for the whole build, including jobs the lab
+  launches while it is being tested (D-020). Each package that submits jobs is given its
+  share in the slot table.
+- The GPU debug QOS allows 2 running jobs per user (5 queued) and 30 minutes per job.
+  Work that needs more uses `shared` or `regular`.
+- No lab service listens on TCP at any stage; the_lab.api runs on a Unix socket (D-009,
+  D-021).
+- No agent runs unattended until the wall proofs (WP9g) pass and the owner approves that
+  particular run.
+- Nothing of a lab instance's hidden material (ranking, full-evaluation code, hidden cases
+  and their ranges, planted checks) enters this public repository (D-019).
+
+## Done
+
+| WP | Delivers | Status |
+| --- | --- | --- |
+| 0 | Repository foundation: packaging, lint, CI, docs site, notes, license | PR #1 |
+| 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
+| 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
+
+## Spikes (first, because each is cheap and can invalidate later work)
+
+| SP | Settles | Would invalidate | Cost | Owner needed |
+| --- | --- | --- | --- | --- |
+| uds | The pinned server runs under `uvicorn --uds` with its login, and nothing listens on TCP | WP4's tests, WP7, D-009 | Minutes, no job | No |
+| cli | The installed Claude Code has the flags and settings the runtime adapter needs (`--append-system-prompt-file`, the permission mode, `--effort`, `allowManagedHooksOnly`, `statusLine`, the cross-session messaging setting), and a managed settings file mounted read-only in a container is honoured | D-008's runtime adapter, the S4 stop gate, S19's messaging wall | `claude --help` and the docs, no token | No |
+| fwd | A TCP-to-socket forwarder inside one container cannot be reached from another container or from the host | WP3b-1, WP7 | Two containers, no token | No |
+| trial (S14) | A trial in podman-hpc on a GPU node, network off, three mounts, runs a GPU computation and cannot see the job folder | WP5, WP8 | 1 debug job; shares the job with WP6's timing | No |
+| gitfetch | `git fetch` from an agent's clone with a planted `core.fsmonitor`, hooks and `uploadpack.*` runs none of them under the lab's fetch flags | P14 (audit Sec. 3, unverified) | A unit test | No |
+| agent (S12, S13, S2 short, resume) | One supervised session: a reply and a tool call (S12); the status line writes `rate_limits` in a session the lab starts (S13); a 10-minute background wait spends no turns and a posted message wakes it (S2, short); a killed container resumes with `claude --resume` | The runtime adapter, the 95% pause, waiting, cold start | About 30 supervised minutes | Yes, Q-SEC-1 |
+
+## Next
+
+| WP | Delivers | Inputs | Serves | Builder |
+| --- | --- | --- | --- | --- |
+| 2a | **Interface specification, part needed now** (Phase 0): directory layout; `lab.yaml` as a pydantic model plus a separate per-site file (C-37); trial states and trial output formats; run record; resume record; how lab files are flushed; proxy route allowlist and the filtered `/openapi.json`; agent image contents (C-21); Phase 1 placeholders for review, skeptic and acceptance (C-33); budget units across sites | Plan, audit, consistency pass, container note, answered questions | WP4 onward | Opus planning agent, then an adversarial check; owner approves (D-018) |
+| 4 | **Pinned the_lab.api**, patches as files in this repository applied to `3641d23` by an install script: no `--partition`, optional `--constraint` (P1); a failed submit marked failed with its folder, worktree and lifecycle lock cleaned (P3); one aggregate scheduler query (P4); an explicit Python in job scripts; **job callbacks removed**, progress read by polling (D-021); the dashboard pinned (P10); the server's Unix-socket start command (SP-uds). Adapter tests on each; S15's submit, fail and poll-rate parts | Audit, SP-uds | S15, Phase 1 | Sonnet coding agent |
+| 6 | **The test problem**: a 1D Poisson physics-informed network (plain network, single-scale and multi-scale Fourier features), one Hydra entry point that writes outputs and never a score, an exact scorer, and the plan's measurements (three methods over several seeds, trial time on one GPU, the baseline's spread over 20 seeds). Destinations (D-019): baseline, entry point and working evaluation in `examples/poisson1d/`; full evaluation and the known-answer and planted methods in `private/test-lab/` | Plan Sec. 14, "The test problem" and "Measure it yourself" | Phases 1 and 5 | Sonnet coding agent; at most 2 GPU debug jobs |
+| 3b-1 | **Agent image without a token**: Claude Code at a pinned version, Python 3.10 or later with the pinned `the_lab` client, git, an IPv4 preference, a forwarder (SP-fwd), the NERSC guard hook and managed settings mounted read-only, a per-agent Claude folder for resume. The token goes in through a mode-600 file, never `-e` on the command line, with a test that `ps` shows no token | WP3a, SP-cli, SP-fwd | S12 (without the turn) | Lead agent |
+| 7 | **Proxy on a Unix socket**: route allowlist, the filtered `/openapi.json` (trimmed tools), agent identity set by the proxy, header and field stripping, per-agent tokens as files, long requests (`wait`, WebSockets). The go/no-go: the build stops if S1 or S6 fails | 2a, SP-uds | S1, S6, S11 | Sonnet coding agent |
+
+## After those
+
+| WP | Delivers | Inputs | Serves |
+| --- | --- | --- | --- |
+| 2b | **Interface specification, rest**: notebook records, digest, meetings, approval token and marks, console login, originator values, events and pings, what `/lab` loads, and the plan's "known open details" (what redefines an idea, away mode, the full-evaluation limit, the citation-check tool, meeting-request naming); the build-effort estimate | 2a | WP10 |
+| 3b-2 | SP-agent, once Q-SEC-1 is answered | 3b-1, Q-SEC-1 | S12, S13, S2 (short) |
+| 5 | Trial job template: each trial in its own container, network off, several trials per job as `srun` steps, outputs in per-trial folders | 2a, SP-trial, 4 | S14, S17 |
+| 8 | Scorer: safe formats only, its own container, re-scoring saved outputs, lab-launched hidden runs; S15's score part | 2a, 5, 6 | S7, S15 |
+| 9a | Lab manager, sessions: agents started, stopped and resumed in their own containers and clones; resume records; one-command cold start; memory admission rule | 2a, 3b-1, 4, 7 | S8, S16 |
+| 9b | Lab manager, submission: `submit_trial` with budgets, the student's 2-job cap, a total job cap (4 during the build, D-020) and the large-compute gate | 9a, 5 | S4, S9 (machinery) |
+| 9c | Lab manager, control: usage reading and the 95% pause (after 3b-2), the owner's pause, stop and resume commands | 9a, 3b-2 | S13, Phase 1 |
+| 10 | Records and the professor's interfaces: notebook (git), decision log, run record, daily digest, the "Needs you" page, the page showing each agent's activity (C-44), a minimal role pack for the postdoc and students, pings (Slack, email, a file inbox for the stand-in), the stand-in's console routes (Q-PLAN-3). Alerts and the pause come before WP9g | 2b, 9a | S10, Phase 1 |
+| 12 | Backup and restore: the nightly backup and the restore command (C-20); the setup checklist's self-check | 9a | Phase 1 recovery cases |
+| 9g | **Wall proofs** with two agent containers: S6, S11, S18 and S19 on Perlmutter. Gate for any unattended run | 7, 8, 9a to 9c, 10 | S6, S11, S18, S19 |
+| 13 | Test lab instance: its private repository, `lab.yaml`, hidden cases; the stand-in fixes its thresholds after the baseline is measured | 6, 9g | Phase 1 |
+| 11 | Phase 1 end to end on the test problem with a temporary postdoc, two students and a stand-in professor; S2 for one hour, S9 for one day and S5 for one week, each after the owner's go-ahead (Q-PLAN-5) | all above | Phase 1, S2, S5, S9 |
+
+Phases 2 to 5 (trust and knowledge, full postdoc, console, graduation) follow Section 14
+of the plan and are planned once Phase 1 passes.
+
+## Slot table (3 build agents, 4 jobs)
+
+| Now | Agent 1 | Agent 2 | Agent 3 | Jobs |
+| --- | --- | --- | --- | --- |
+| Round 1 | WP2a draft (Opus) | WP4 with SP-uds and SP-gitfetch (Sonnet) | WP6 (Sonnet) | WP6: 2 (debug allows 2 running) |
+| Round 2 | WP2a review (Opus) | WP4 review (Opus) | WP6 review (Opus) | SP-trial: 1 |
+| Round 3 | WP7 (Sonnet) | WP5 (Sonnet) | WP2b draft (Opus) | WP5: 2 |
+
+The lead agent runs SP-cli, SP-fwd and WP3b-1 itself between rounds; they need no job.
+
+## Owner decisions this order assumes
+
+- The interface specification is built on before the owner approves it; changes he asks
+  for are applied afterwards (D-018).
+- The consistency pass's recommendations C-07 (S3 replaced by a read-only route for the
+  professor, or dropped), C-20, C-21, C-22, C-23, C-33, C-37 and C-44 are built as
+  recommended, per Q-PLAN-4's recommendation (a), until he rules otherwise.
+- The approvals the build needs later are asked now, in Q-PLAN-5, so none blocks when it
+  is reached.
+- Frontier is Phase 7 and is not built before then.

@@ -1,0 +1,43 @@
+project:
+  type: website
+  output-dir: _site
+  # Working notes are read on GitHub, not on the site.
+  render:
+    - "**/*.qmd"
+    - "!notes/"
+
+# One BibTeX file for the whole site. A page cites a source as [@key].
+bibliography: references.bib
+
+# `quartodoc build --config _quartodoc.yml` writes the API reference to reference/.
+metadata-files:
+  - reference/_sidebar.yml
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    citations-hover: true
+    link-citations: true
+
+website:
+  title: "autoresearch"
+  description: "A lab of AI research agents on HPC login nodes."
+  repo-url: https://github.com/khegazy/autoresearch
+  repo-actions: [issue]
+  page-navigation: true
+  navbar:
+    left:
+      - text: "Overview"
+        href: index.qmd
+      - text: "Design"
+        href: design/index.qmd
+      - text: "API"
+        href: reference/index.qmd
+      - text: "Sites"
+        menu:
+          - text: "Perlmutter"
+            href: sites/perlmutter.qmd
+    right:
+      - icon: github
+        href: https://github.com/khegazy/autoresearch

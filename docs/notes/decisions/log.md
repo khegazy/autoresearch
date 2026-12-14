@@ -1,0 +1,183 @@
+---
+kind: decision
+area: build
+status: living
+opened: 2026-12-13
+---
+
+# Build log
+
+The running record of choices made while building the lab, newest last. Each entry says
+what was decided, why, and what would reverse it. A choice that needs the owner's answer is
+also filed in `docs/notes/questions/open.md` and marked **provisional** here until answered.
+
+## 2026-12-13
+
+**D-001. Work order: evidence before code.** The plan's rules for the coding agent ask for
+a consistency pass, then an interface specification and an effort estimate for approval,
+before further code (Build Plan v0.1, "Rules for the coding agent" and "Phase 0b"). The
+owner asked that work never stop for an answer. So three research notes come first (the
+consistency pass, an audit of the_lab.api at `3641d23`, and a survey of Lambda's education
+docs and examples), while only the plan-independent foundation is built: packaging, lint,
+CI, docs site, notes. *Reverse if:* the owner wants code to wait for every answer.
+
+**D-002. Package name `autoresearch`, lab name a setting (provisional, Q-NAME-1).** The
+plan suggests a package called `hegazylab`. The owner wants the lab to be general and
+usable by others, and the repository is called `autoresearch`, so the package takes the
+repository's name and "HegazyLab" becomes the lab's display name in `lab.yaml`. One name
+for the code, one setting for the instance. *Reverse if:* the owner prefers `hegazylab`.
+
+**D-003. Python 3.12 managed by uv; environment and caches on scratch.** The site test ran
+the_lab.api on Python 3.12.12 (Perlmutter report, T8), and the system Python is 3.6. uv
+pins the interpreter and the lock file; `scripts/dev_env.sh` points its environment, its
+caches and pre-commit's cache at `$SCRATCH/projects/autoresearch`, as the owner asked.
+
+**D-004. Tooling copied from neurde.** Same lint (ruff via pre-commit, also in CI), same
+docs stack (Quarto with quartodoc, one BibTeX file, published to GitHub Pages by an Actions
+workflow), and the same notes layout (`docs/notes/{issues,decisions,plans,research}` with
+frontmatter). Departures: docstrings use the NumPy convention, as the owner asked for this
+repository (neurde uses Google), and ruff also runs the `S` (security) and `B` (bugbear)
+rule sets, because this package guards a security boundary.
+
+**D-005. Code shape.** Owner's instruction during the build: concise code, no aliases, few
+broad functions, and no more than 3 or 4 levels of calls to follow. Recorded in `CLAUDE.md`
+so every coding agent is bound by it.
+
+**D-006. Acceptance rule built as written; its bootstrap is miscalibrated (Q-STAT-1).**
+`autoresearch/acceptance.py` implements Section 6: Eq. (1), the alpha-spending levels
+`alpha * 6 / (pi^2 i^2)`, a bootstrap with `ceil(20 / level)` resamples, and Welch's test
+below a seed threshold. A trial is one seed scored on every case, so the bootstrap
+resamples whole seeds within each arm and cases shared by both arms (Owen 2007). Its
+boundary test shows the bootstrap accepts 1.3 to 1.8 times its level; Welch holds it. The
+plan's form stays until the owner answers. Welch uses `scipy.stats.ttest_ind` rather than
+a hand-written formula, which a test checks against the textbook formula.
+
+**D-007. Lambda survey: no group-meeting website exists to reuse; link to the dashboard.**
+Research note `2026-12-13_lambda_education_and_examples.md`. Lambda's education docs do not
+cover the_lab.api. No public Lambda repository has a group-meeting view. the_lab.api's own
+dashboard already shows threads with members, summaries, conclusions, a per-thread board of
+decisions and action items, artifacts and agent costs. So the console will not copy the
+dashboard's TypeScript. It links to it, and a meeting is one the_lab.api thread plus a
+lab-side markdown record. Sealed positions, approvals and approval marks are the console's
+own work, because the_lab.api has neither. `finance-autoresearch` (Apache-2.0) has a
+supervisor loop and an outside scorer worth reading before the lab manager is written.
+
+**D-008. Patch a pinned copy of the_lab.api for jobs; the lab launches agents itself.**
+Evidence: `research/2026-12-13_the_lab_api_audit.md`. The plan leaves this choice to the
+coding agent (Build Plan Sec. 14, change 2).
+- *Kept from the_lab.api:* the experiment queue, Slurm monitoring, records, threads and the
+  dashboard. Its Slurm executor gets small patches on the pinned commit: no `--partition`
+  and an optional `--constraint` (P1); a failed submit is marked failed and cleaned up,
+  including the lifecycle lock it otherwise leaves behind (P3); one aggregate scheduler
+  query for all jobs (P4); and an explicit Python for job scripts, without which every job
+  would run its checkout check on the system's Python 3.6 and fail (a blocker the plan's P
+  list missed). Packing trials (P12) needs no patch: one experiment's script may start
+  several `srun` steps.
+- *Not used:* its agent launcher and agent worktrees. The launcher finds sessions in the
+  host's `~/.claude`, delivers the role rules as a tool result, and cannot start Claude
+  inside a container, so the lab manager starts each agent in its own container and clone.
+  The idea routes that run git in the caller's checkout (`new`, `checkout`, `adopt`,
+  `reparent`) are refused by the proxy; the lab copies an agent's branch itself.
+- *Proxy:* the_lab.api has no login below administrator, and the agent identity header is
+  never checked against a credential. So the proxy holds the admin login, forwards only an
+  allowlist of routes, sets `X-Agent-Id` itself, and strips `X-The-Lab-Source` and
+  `as_user`. It refuses `POST /experiments/analyze`, which runs scripts on the login node.
+- *Disagreement recorded:* the consistency pass (C-28) argues the plan's own rule for
+  switching to a lab-side submitter is already met. The audit finds the Slurm patches
+  narrow and the rest of the changes on the agent side, which a lab submitter would not
+  remove. I follow the audit. *Reverse if:* proof S15 shows the shared poller cannot keep
+  scheduler queries within 1 to 2 per minute, or cold start (S16) is unreliable.
+
+**D-009. Container flags for agents and trials (measured).** Evidence:
+`research/2026-12-13_perlmutter_container_wall.md`; guide: `docs/sites/perlmutter.qmd`;
+held by `tests/site/test_container_wall.py`. Agents run with
+`--network pasta:--map-guest-addr,none` (podman's default maps 169.254.1.2 onto the login
+node's own address), from an environment built from scratch (podman-hpc turns on home and
+scratch mounts from environment variables such as `MOUNT_HOME`), with `SCRATCH` set to
+the lab's folder (podman-hpc otherwise writes `$SCRATCH/storage`). Trials run with
+`--network none`. No lab service listens on TCP. Agent images prefer IPv4.
+
+**D-010. Site knowledge is documentation and an executable test.** At the owner's request,
+everything learned about running on Perlmutter and in containers goes to
+`docs/sites/perlmutter.qmd` for people and agents reusing the lab, and every measured claim
+there is re-checked by a `site` test that anyone can rerun on a new node.
+
+**D-011. Owner's answers: inputs complete for the build; job limits.** The acceptance-rule
+guide and the lab setup checklist are now in `resources/` (Q-PLAN-1). The Frontier site
+report is still missing and must arrive before Phase 7. The build may run at most 4 Slurm
+jobs. The lab's defaults are 2 students and at most 2 jobs per student (Q-ENV-2); until
+Q-ENV-3 is answered, a job launched for a student's candidate counts against that student,
+and the lab's own jobs wait for a free slot, so the lab never exceeds 4 jobs.
+
+**D-012. The repository moved.** On 2026-12-13 the owner moved the working tree to
+`projects/autoresearch/hegazy_lab`. Nothing in the code depends on the path; the scratch
+environment was re-synced so the editable install points at the new location.
+
+**D-013. Private repositories beside the public one.** Owner's answer to Q-ENV-1: the
+public repository now sits at `projects/autoresearch/hegazy_lab`, and the parent folder may
+hold private repositories. Each lab instance's private repository is
+`projects/autoresearch/private/<lab instance>/`. It is on home (not purged), outside the
+public repository (no accidental push), and mounted into no container. The location is a
+`lab.yaml` setting so other users choose their own.
+
+**D-014. Job limits per Q-ENV-3.** A student's cap of 2 jobs counts only the trial jobs it
+launches itself. Jobs the lab launches (hidden full evaluations, heavy scoring, code-review
+tests, baseline noise runs) have no lab-side count limit; they remain bound by budgets in
+node-hours and by Slurm's own limits, and a submission Slurm refuses waits in the lab's
+pending list. This replaces the provisional rule in D-011.
+
+**D-015. Acceptance rule hardened after its adversarial review.** Review:
+`research/2026-12-13_review_acceptance.md`; its tests are kept in
+`tests/test_acceptance_adversarial.py`. Fixed: the rule refuses grids with no
+seed-to-seed variation in either arm (most likely the seed never reached the trial;
+before, it accepted), refuses masked arrays (their mask was silently dropped), and takes
+the candidate number only as a true integer, converted to a Python int before squaring
+(an `int32` candidate overflowed into a lenient level; `True` passed as candidate 1). The
+bootstrap now draws resample counts instead of index arrays, so its memory grows with
+cases plus seeds, not their product. Not fixed, by design: the bootstrap's calibration,
+which worsens at later candidates (3.8 times the level at candidate 6), is the owner's
+call and is added to Q-STAT-1.
+
+**D-016. Docs: API reference from docstrings.** quartodoc builds `docs/reference/` from
+the NumPy docstrings (`docs/_quartodoc.yml`), in CI and locally. griffe is pinned below 2,
+because griffe 2 dropped an option of its NumPy parser that quartodoc 0.11 passes.
+
+**D-017. License: MIT.** The owner's answer to Q-GH-1. MIT matches the_lab.api, which the
+lab builds on. The copyright line names the owner; `pyproject.toml` declares the license
+with the PEP 639 fields, which need setuptools 77 or later.
+
+**D-018. Building on an unapproved interface specification (amends D-001).** The plan
+asks for the specification to be approved before further code; the owner asked that work
+never stop for an answer. The specification is therefore split (WP2a now, WP2b later), the
+build proceeds on its drafts, and changes the owner asks for are applied afterwards.
+*Reverse if:* the owner wants code to wait for his approval of WP2a.
+
+**D-019. What is public and what is private.** The plan lets agents read the acceptance
+rule (Build Plan v0.1, Sec. 11, table "Keeping evaluation material out of agents' reach":
+"Agents can read it but not change it"), so `autoresearch/acceptance.py` is generic, public
+code and does not break S18. What S18 hides is each instance's ranking calculation,
+full-evaluation code, hidden cases and their reference solutions, the hidden parameter
+ranges and the planted checks. These live only in `private/<lab instance>/` (D-013) and
+never in this repository or in `docs/` (same table: "The lab's scoring code for the full
+evaluation: Yes"). The test problem (WP6) is split accordingly. Public, in
+`examples/poisson1d/`: what agents may see, namely the baseline, a Hydra entry point that
+loads its model by `_target_` and writes outputs, and the working evaluation; WP13 copies it
+into the test lab's project repository. Private, in `private/test-lab/` (a local git
+repository, never pushed): the full evaluation, its hidden cases, and the known-answer and
+planted methods (single- and multi-scale Fourier features, the shortcut, the leaky loss),
+which the public entry point loads through `PYTHONPATH` and `_target_`. The build-order review's finding 3 read the acceptance rule
+as part of the ranking calculation; the plan says otherwise.
+
+**D-020. The build's job cap covers lab-launched jobs.** D-014 places no count limit on jobs
+the lab launches. While the lab is being built and tested, the owner's limit of 4 Slurm jobs
+for the build still holds, so the lab manager has a total job cap in `lab.yaml` (4 during
+the build; unset afterwards, as D-014 says). Slurm's own GPU debug limit is 2 running jobs
+per user, 5 queued, 30 minutes each (`sacctmgr show qos`, 2026-12-13).
+
+**D-021. the_lab.api job callbacks are removed (amends D-008).** The pinned Slurm executor's
+job script sends `Authorization: Bearer $THE_LAB_TOKEN` to `$THE_LAB_API_URL` over plain HTTP
+from the compute node (`the_lab/executors/slurm.py`, lines 728 to 805 at `3641d23`). That
+needs a TCP listener on the login node, which D-009 forbids, and another user on the node
+could bind the port and receive the token. The patch set removes the callbacks; the lab
+learns job state from the aggregate scheduler query (P4) and reads progress from the job
+folder. Consistency item C-22 recommended this.

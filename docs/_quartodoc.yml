@@ -1,0 +1,14 @@
+# API reference, generated from the NumPy-style docstrings by `quartodoc build` (run in docs/ with
+# `quartodoc build --config _quartodoc.yml`).
+quartodoc:
+  style: pkgdown
+  dir: reference
+  package: autoresearch
+  parser: numpy
+  sidebar: reference/_sidebar.yml
+  sections:
+    - title: Acceptance rule
+      desc: Decide whether a challenger beats the current best (Build Plan v0.1, Sec. 6).
+      contents:
+        - acceptance.acceptance_test
+        - acceptance.Verdict

@@ -1,0 +1,39 @@
+# Ruff lint and format settings. See https://docs.astral.sh/ruff/configuration/
+# The same settings run in pre-commit (every commit) and in CI (every pull request).
+
+line-length = 88
+src = ["autoresearch", "tests"]
+target-version = "py312"
+
+[lint]
+select = [
+  "F",   # pyflakes: undefined names, unused imports
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "I",   # isort: import order
+  "N",   # pep8-naming
+  "UP",  # pyupgrade: modern syntax for the target version
+  "B",   # flake8-bugbear: likely bugs
+  "ANN", # flake8-annotations: every public function is typed
+  "D",   # pydocstyle, NumPy convention (below)
+  "S",   # flake8-bandit: security smells; this package guards a security boundary
+  "PTH", # flake8-use-pathlib
+  "RUF", # ruff's own rules
+]
+ignore = [
+  "E501", # the formatter owns line length
+  "D105", # magic methods need no docstring
+  "D107", # __init__ is documented in the class docstring (NumPy convention)
+]
+
+[lint.pydocstyle]
+convention = "numpy"
+
+[lint.per-file-ignores]
+"__init__.py" = ["F401"]
+# Tests use assert, need no docstrings or annotations, and may build paths freely.
+"tests/**" = ["S101", "D", "ANN", "PTH", "S603", "S607"]
+
+[format]
+quote-style = "double"
+indent-style = "space"

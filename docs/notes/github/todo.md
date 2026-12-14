@@ -1,0 +1,49 @@
+---
+kind: todo
+area: github
+status: open
+opened: 2026-12-13
+---
+
+# What the owner needs to do on GitHub
+
+The agents keep this file current: they update it whenever they open a pull request or
+need a repository action that only the owner can take. Done items are deleted. Last
+updated 2026-12-13, 08:15.
+
+## Pull requests
+
+Pull requests are stacked: each branch starts from the previous one, so merge them in the
+order listed. Use **"Create a merge commit"** or **"Rebase and merge"**, not "Squash and
+merge". Squashing gives the commits new ids, and the next pull request in the stack would
+then show the already-merged commits again and may conflict.
+
+| PR | Branch | What it holds | Ready to merge? |
+| --- | --- | --- | --- |
+| [#1](https://github.com/khegazy/autoresearch/pull/1) | `build/00-foundation` | Repository foundation (packaging, ruff, pre-commit, CI, docs site, notes); acceptance rule and its tests; Perlmutter container guide and site tests; development rules | **Not yet.** Lint and the docs build passed; the test jobs (Python 3.12 and 3.13) were still running. Merge once they pass. |
+
+## Repository settings
+
+1. **Turn on GitHub Pages from Actions.** Go to Settings, then Pages, then set Source to
+   "GitHub Actions". Until then the docs site builds on every pull request but is not
+   published when you merge into `main`. (Left over from Q-GH-1; the license part is answered.)
+
+2. **Protect `main`.** Settings, then Branches (or Rules), then add a rule for `main` that
+   requires a pull request and the CI checks (Lint, Tests on Python 3.12 and 3.13,
+   docs build). The setup checklist (Step A3) asks for this before any agent starts.
+   (Q-PLAN-5, item 2.)
+
+## Decisions that change files in the repository
+
+These are open questions in [`questions/open.md`](../questions/open.md); the ones below
+need a change to the repository itself once you answer.
+
+- **Q-NAME-1, package name.** Renaming the package later touches every import, so it is
+  cheapest to decide before more code is written.
+
+## Outside the repository
+
+- **Q-SEC-1, Claude token.** Running an agent inside a container (work package 3b) needs a
+  token from `claude setup-token`, saved at `projects/autoresearch/private/secrets/claude_token`
+  (outside this repository, never committed). It also needs your approval for the first
+  supervised test turn.

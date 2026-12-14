@@ -1,0 +1,9 @@
+---
+title: "Design"
+---
+
+The design pages describe each part of the lab as it is built: what it does, how it is
+used, and the sources behind each choice. The working record of why each choice was made
+is the build log, `docs/notes/decisions/log.md` in the repository.
+
+Pages are added here as the parts they describe are built.

@@ -1,0 +1,164 @@
+---
+kind: questions
+area: build
+status: living
+opened: 2026-12-13
+---
+
+# Open questions for the owner
+
+Each question has an id, the agent that asked, the explanation, the options and a
+recommendation. Work does not wait: until you answer, the build follows the
+recommendation or works on something else. Answer inline under **Your answer**; answered
+questions move to `answered.md`. Ids are `Q-<area>-<n>`, so questions from different agents
+never collide.
+
+---
+
+## Q-NAME-1. Package name
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** The plan suggests the Python package `hegazylab`. You also want the lab
+  to be general and used by other people. I named the package after the repository,
+  `autoresearch`, and made "HegazyLab" the display name of a lab instance in `lab.yaml`
+  (decision D-002). Renaming later touches every import, so it is cheapest to settle now.
+- **Options:** (a) `autoresearch` package, lab name in config; (b) `hegazylab` package.
+- **Recommendation:** (a).
+- **Your answer:**
+
+## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** I built the acceptance rule as Section 6 states it and tested it the way
+  graduation item 3 asks: a challenger better by exactly delta should be accepted at the
+  stated level. With 10 to 20 seeds, the bootstrap accepts it 1.3 to 1.8 times as often
+  (for example 5.4% at a stated 3.0%). Welch's test on per-seed scores, which the plan uses
+  for fewer than about 8 seeds, holds its level everywhere I measured. Details and numbers:
+  `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`. The rule is yours to
+  set, so I have not changed it.
+- **Options:** (a) Welch at every seed count; (b) a studentized bootstrap; (c) keep the
+  bootstrap with a tightened level.
+- **Recommendation:** (a). It is simpler, it holds its level, and the hidden full
+  evaluation already tests whether a result carries over to new cases. Until you answer,
+  the code keeps the plan's rule and the defect is pinned by a test.
+- **Worse at later candidates (adversarial review):** at candidate 6 the bootstrap
+  accepted 3.8 times its level, Welch matched it; an estimate (not measured) gives 14
+  times at candidate 20. The guarantee that false wins stay below alpha over all
+  candidates fails with the bootstrap.
+- **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
+  false win in 10 candidates" assumes independent comparisons; against one shared best a
+  simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
+  candidate 20 needs t > 14). And the graduation boundary test of 400 comparisons is too
+  small to check "within one point": about 1,900 are needed for 95% confidence.
+- **Your answer:**
+
+## Q-PLAN-2. When does the 20% cap on unseen refinements reset, and what counts?
+
+- **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
+  2026-12-13.
+- **Explanation:** Line 291 of the plan resets the cap when you *mark a digest as read*;
+  line 907 says refinement trials wait "for your next digest". Separately, "refinement" is
+  defined so broadly (tuning, fixing, starting a new approach inside an open problem) that
+  nearly every student trial counts. Then the whole lab would stop at 20% of each pool until
+  you read a digest, which works against your rule that agents do not wait on obvious
+  refinements. The unit (node-hours, trials or days) is also unstated.
+- **Options:** (a) reset only when you mark a digest read; count, in node-hours, only trials
+  of approaches started or changed since that point; exclude approaches the postdoc agreed
+  before it, and the baseline. (b) Count every trial, as the text literally says.
+- **Recommendation:** (a).
+- **Your answer:**
+
+## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
+
+- **Asked by:** consistency-pass agent (item C-04), filed by the lead coding agent,
+  2026-12-13.
+- **Explanation:** For the test problem, an agent plays you. The plan puts it in its own
+  container (it reads student text), but the console, the postdoc's terminal and the pings
+  are deliberately reachable from no container, and Slack and email cannot reach an agent.
+  It also needs an approval token and a merge right that the plan does not say how to issue.
+- **Options:** (a) a test-only set of routes: its own console socket mounted only into its
+  container with a token scoped to the test lab, a file inbox in place of Slack and email,
+  and a lab-side relay to the postdoc's terminal; removed at graduation. (b) It runs
+  outside a container, supervised by the coding agent.
+- **Recommendation:** (a). It exercises the same interfaces you will use, which is the point
+  of the stand-in.
+- **Your answer:**
+
+## Q-PLAN-4. Rulings on the other 36 significant items of the consistency pass
+
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13.
+- **Explanation:** `docs/notes/research/2026-12-13_plan_consistency_pass.md` lists 72 places
+  where the plan contradicts itself, leaves a rule open, or looks wrong (5 blockers, 36
+  significant, 31 minor), each with a recommendation. The blockers are Q-PLAN-1 to Q-PLAN-3,
+  Q-ENV-1 and Q-ENV-2. Items C-06 to C-41 are significant; the most consequential are:
+  - C-11 and C-13: the leaderboard order and the key-finding evidence would leak the hidden
+    per-case scores that rounding is meant to hide.
+  - C-22: lab services on Unix sockets cut the_lab.api's job callbacks from compute nodes.
+  - C-26: the skeptic and the investigator would read hidden scorer files while having full
+    internet access.
+  - C-28: the plan's own rule for switching from patching the_lab.api to the lab's own
+    submitter may already be met (the the_lab.api audit disagrees; see D-008 in the log).
+  - C-30: Claude Code's own sandbox may be usable on Perlmutter (bubblewrap and socat are
+    present), which could restrict agents' network to chosen sites.
+- **Options:** (a) the build follows each item's recommendation unless you mark an item
+  here; (b) you rule on each item first.
+- **Recommendation:** (a). I review each recommendation before building the part it
+  touches and record my reading in the build log.
+- **Your answer:** (list any item ids you want handled differently)
+
+## Q-SEC-1. A Claude credential for agents in containers, and approval for the first test turn
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** Proof S12 of the plan (a logged-in agent completes one reply and one tool
+  call inside its container) is the biggest unknown left: if it fails, the container design
+  changes. An agent in a container cannot use your interactive login, which lives in your
+  home folder that no container mounts. The plan's route is a one-year token made with
+  `claude setup-token` (NERSC's Claude Code page recommends it for sessions without a
+  browser), stored on the lab side and given only to Claude Code inside each container.
+  Agents have full internet access, so anything mounted into a container could be uploaded;
+  the plan accepts this for the token alone and replaces it on a schedule.
+- **What I need:** (1) that you run `claude setup-token` yourself and save the token in
+  `projects/autoresearch/private/secrets/claude_token` with permissions 600 (readable only
+  by you); and (2) your approval for me to run a short, supervised test in this session: one
+  container, one prompt, one tool call, then stop, using your subscription for a few
+  thousand tokens. No agent runs unattended until Phase 1.
+- **Options:** (a) as above; (b) use a separate Claude account or seat for agents, so
+  agent usage and a leaked token never touch your own seat; (c) defer S12.
+- **Recommendation:** (a) for the test. Consider (b) before real projects, because a token
+  inside a container with internet access is the one secret the walls cannot protect.
+- **Your answer:**
+
+## Q-PLAN-5. Approvals the build will need later
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 10).
+- **Explanation:** None of these blocks work now. Each will block a later package if it
+  arrives late, so they are asked together, now.
+  1. **Unattended runs.** Your go-ahead, separately, for S2 (one hour), S9 (one day) and S5
+     (one week) in WP11. S5 uses your Claude seat for a week, and the lab pauses its own
+     use at 95% of the seat's limit; Q-SEC-1's option of a separate seat matters here.
+  2. **Branch protection and identities.** The setup checklist (Step A3) asks for branch
+     protection on `main` of this repository and of the test-project repository before any
+     agent starts, a GitHub machine account for the lab manager, and a separate merge
+     identity for the stand-in professor (C-32).
+  3. **Pings.** A Slack webhook and an email route, or a decision that Phase 1 uses only
+     the file inbox (C-41).
+  4. **Compute ceiling.** The test's total in GPU node-hours (C-40), which fixes WP9b's
+     budgets and WP11's length.
+- **Recommendation:** (1) decide when WP9g passes; I will ask again then. (2) Turn on
+  branch protection for `main` now (listed in `github/todo.md`); defer the machine
+  account to WP9a. (3) File inbox only for Phase 1. (4) 50 GPU node-hours for Phase 1,
+  revised after WP6 measures the trial time. This number is my guess, not a measurement.
+- **Your answer:**
+
+## Q-ENV-4. Does the 3-agent limit count the lab's own agents?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 11).
+- **Explanation:** Your build instructions allow at most 3 subagents at once
+  (paraphrased; the original wording is in the first build message). Phase 1 runs at least
+  four Claude sessions of the lab itself (a postdoc, two students, a stand-in professor).
+- **Options:** (a) the limit is for the build's own subagents; the lab's sessions under
+  test do not count; (b) everything counts, so Phase 1 runs with a smaller cast or no build
+  subagents at the same time.
+- **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
+  to leave login-node memory for the lab (the node has about 30 GiB, shared).
+- **Your answer:**
