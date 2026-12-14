@@ -175,6 +175,23 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
     (online false-discovery-rate control, Javanmard and Montanari, 2018, arXiv:1603.09000):
     more power, a weaker promise; (d) more seeds for long-trial projects. *Recommendation:*
     (a) for the test lab; decide per project when you set its rule.
+    - **Correction, 14 Dec 2026:** the table above was computed with the pooled Student
+      t-test, not Welch's test. Welch's values (80% acceptance, in seed-to-seed standard
+      deviations beyond delta, at candidates 1, 5 and 10) are 3.27, 10.7 and 18.2 with 3
+      seeds; 2.38, 5.23 and 7.18 with 4 seeds; 1.28, 2.02 and 2.33 with 10 seeds. Option (b)
+      with 3 seeds needs 6.31, not 4.8; with 4 seeds, 3.76. Recomputed independently by the
+      explainer's author and its reviewer (explainer Sections 3.2 and 3.5).
+    - **New finding, 14 Dec 2026:** with 4 seeds, Welch accepts 1.3 to 2.9 times its level at
+      candidates 3 to 10 when one arm's variance is 10 to 30 times the other's (issue
+      `welch_exceeds_level_with_unequal_spreads.md`, with a simulated fix and its cost).
+    - **Your decisions** are set out as D1 to D7 in Section 5 of the explainer, each with
+      options and a recommendation: how alpha is spread over candidates (recommended:
+      alpha/10 for each of at most 10 candidates), seeds per arm (at least 4), whether cases
+      may count as replicates (only when each case is trained with its own seed), paired
+      seeds, the values of alpha and delta, the boundary test (C-34), and a two-stage design
+      that adds 4 more seeds only when the answer is unclear (recommended for NeurDE). Two
+      of these would be new rules to choose from beside Welch, which brings back the
+      `acceptance.test` setting removed on 14 Dec (D-038).
     - **Your reply, 14 Dec 2026:** "I do not understand this Welche's test sufficiently.
       Create a separate markdown file explaining it to me and describe all the problems
       that need my input. If there are better alternatives I'm open to them, they can be

@@ -97,8 +97,13 @@ def acceptance_test(
     up. Measured 2026-12-13, that percentile bootstrap accepted 1.3 to 1.8 times its level
     at the boundary with 10 to 20 seeds, and 3.8 times at candidate 6, because it
     estimates the spread with divisor ``k`` instead of ``k - 1`` and uses normal instead
-    of Student-t tails. Welch held its level in the same simulations, so it is used at
-    every seed count (``docs/notes/research/2026-12-13_review_acceptance.md``; D-038).
+    of Student-t tails. Welch held its level in the same simulations, which had equal
+    spreads in both arms, so it is used at every seed count
+    (``docs/notes/research/2026-12-13_review_acceptance.md``; D-038). Welch's test is an
+    approximation (Welch 1947, Biometrika 34, 28-35): with 4 seeds and one arm's variance
+    10 to 30 times the other's it accepts 1.3 to 2.9 times its level at candidates 3 to 10
+    (``docs/notes/research/2026-12-14_acceptance_rule_explained.md``, Sec. 2.6; issue
+    ``welch_exceeds_level_with_unequal_spreads.md``).
     Because the cases are fixed, the test asks whether the challenger is better on these
     cases; whether that carries over to new cases is checked by the hidden full evaluation.
     """

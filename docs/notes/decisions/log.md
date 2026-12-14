@@ -647,3 +647,18 @@ new proposal, (d)), C-14 and C-34 (explained in
 `research/2026-12-14_acceptance_rule_explained.md`), and C-23, merged into Q-SEC-1 with
 step-by-step instructions and a proposed fallback restart from the lab's own last reading.
 *Reverse if:* a site requires a fixed node (then `login.node` returns as a site setting).
+
+**D-043. Welch's test is not level-safe for unequal spreads at 4 seeds; D-038's "held its
+level" holds only for equal spreads (lead agent, 14 Dec 2026).** The acceptance-rule
+explainer for the owner (`research/2026-12-14_acceptance_rule_explained.md`, written for
+C-14 and C-34 at 4 seeds, C-58) was reviewed adversarially. Its numbers and 20 citations
+were confirmed independently; one claim was wrong: with 4 seeds and one arm's variance 10
+to 30 times the other's, Welch accepts 1.3 to 2.9 times its level at candidates 3 to 10
+(1.09 to 1.22 alpha summed over 10 candidates). D-038's simulations had equal spreads. The
+docstring of `acceptance.py` now says so, and issue
+`welch_exceeds_level_with_unequal_spreads.md` records the defect, three possible fixes, and
+a simulation of the conservative degrees of freedom k - 1: level-safe, but the bar at
+candidate 5 rises from 5.23 to 8.18 standard deviations. The earlier C-14 table was
+computed with the pooled Student test; open.md carries the corrected Welch values. No
+change to the rule itself until the owner decides C-14. Scripts:
+`$AUTORESEARCH_SCRATCH/research/2026-12-14_acceptance_explainer/`.
