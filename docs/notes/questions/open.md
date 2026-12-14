@@ -15,17 +15,6 @@ never collide.
 
 ---
 
-## Q-NAME-1. Package name
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** The plan suggests the Python package `hegazylab`. You also want the lab
-  to be general and used by other people. I named the package after the repository,
-  `autoresearch`, and made "HegazyLab" the display name of a lab instance in `lab.yaml`
-  (decision D-002). Renaming later touches every import, so it is cheapest to settle now.
-- **Options:** (a) `autoresearch` package, lab name in config; (b) `hegazylab` package.
-- **Recommendation:** (a).
-- **Your answer:**
-
 ## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
 
 - **Asked by:** lead coding agent, 2026-12-13; explained in more detail 2026-12-14.
@@ -163,22 +152,6 @@ never collide.
   and (c) is how much you trust the direction-change test; (a) keeps a net that does not
   depend on an agent classifying its own work. This is a research agent's judgement, not a
   measurement.
-- **Your answer:**
-
-## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
-
-- **Asked by:** consistency-pass agent (item C-04), filed by the lead coding agent,
-  2026-12-13.
-- **Explanation:** For the test problem, an agent plays you. The plan puts it in its own
-  container (it reads student text), but the console, the postdoc's terminal and the pings
-  are deliberately reachable from no container, and Slack and email cannot reach an agent.
-  It also needs an approval token and a merge right that the plan does not say how to issue.
-- **Options:** (a) a test-only set of routes: its own console socket mounted only into its
-  container with a token scoped to the test lab, a file inbox in place of Slack and email,
-  and a lab-side relay to the postdoc's terminal; removed at graduation. (b) It runs
-  outside a container, supervised by the coding agent.
-- **Recommendation:** (a). It exercises the same interfaces you will use, which is the point
-  of the stand-in.
 - **Your answer:**
 
 ## Q-PLAN-4. Rulings on the other 36 significant items of the consistency pass

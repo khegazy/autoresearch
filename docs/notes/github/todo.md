@@ -61,8 +61,8 @@ order listed. Every branch contains the whole branch before it, so no merge conf
 These are open questions in [`questions/open.md`](../questions/open.md); the ones below
 need a change to the repository itself once you answer.
 
-- **Q-NAME-1, package name.** Renaming the package later touches every import, so it is
-  cheapest to decide before more code is written.
+- **Q-NAME-1 is answered (autoresearch).** One part is still open: whether to rename the
+  local checkout folder `hegazy_lab/` to match (asked 14 Dec; D-035).
 
 ## Outside the repository
 

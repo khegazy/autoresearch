@@ -509,3 +509,18 @@ issues: three races at cold start and shutdown, and a failed `replace` socket st
 `serve`. Not verified: the usage reading with a real Claude token (S13, needs Q-SEC-1), and
 the wind-down with a real agent. *Reverse if:* rootless `podman pause` proves to work and
 the owner prefers freezing (Q-CTRL-3), or the owner answers Q-CTRL-5 with (b).
+
+**D-035. The owner's answers to Q-NAME-1 and Q-PLAN-3 (14 Dec 2026).** *Name:* "Name
+everything autoresearch, other people will be using this." The Python package was already
+`autoresearch` (D-002); the default display name of a lab instance, `lab.name`, becomes
+`autoresearch` instead of `HegazyLab`, so nothing carries the owner's name by default.
+Whether the local checkout folder `hegazy_lab/` is renamed is asked separately. *Stand-in
+professor:* option (a), the stand-in's own routes (a console socket and token scoped to its
+lab, a file inbox in place of Slack and email, a relay to the postdoc's terminal), but kept
+in the code as a debug mode instead of being removed at graduation, so that future agents
+can run the lab without a person while they debug it. The flag is the existing setting
+`lab.professor: stand_in` (lead agent's proposal: one setting, no second switch); with the
+default `professor`, none of the routes exists. Spec revision 6 replaces "test labs only"
+and "removed at graduation" with this rule (Sections 1.1, 1.3, 3, 8 and the C-29 row on the
+stand-in). *Reverse if:* the owner wants a separate flag, for example one that also allows a
+stand-in beside the real professor.
