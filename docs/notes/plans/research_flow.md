@@ -1,0 +1,179 @@
+---
+kind: plan
+area: research flow
+status: draft; open points are Q-PLAN-2 items 1 to 9
+opened: 2026-12-14
+---
+
+# How research flows through the lab
+
+## Summary
+
+- The lab works on **problems**. Each problem has a question, a frozen evaluator, a
+  baseline to beat and a budget pool shared by its students (Plan L161-180).
+- **Several students work on one problem at the same time, each on its own approach**, for
+  example one on a new loss function and another on a new optimizer. They do not wait for
+  each other. There are no lab-wide rounds and no tournament: every approach moves through
+  the same checkpoints in its own time (Plan L208, "The stages are checkpoints, not tasks
+  handed to students").
+- When an approach looks good, its student sends a **candidate** (a commit). The lab, not
+  the student, runs it on hidden cases next to the problem's **current best** and applies
+  the **acceptance rule**. The rule decides one thing: does the candidate replace the
+  current best?
+- The **leaderboard** lists every candidate any student has sent, accepted or not, ranked by
+  your ranking system, and marks the current best (Plan L234).
+- An accepted approach is then **refined** (tuned) so that later approaches are compared
+  against what it can really do, ablated, and closed.
+- In the figures, solid boxes are decided (in the plan or by your answers). Dashed boxes
+  are proposals that wait on Q-PLAN-2 in `docs/notes/questions/open.md`; their labels
+  (Q1 to Q9) are its item numbers.
+
+## The units
+
+| Unit | What it is | Who chooses it |
+| --- | --- | --- |
+| Direction | A research goal with a success test | You, with the postdoc |
+| Problem | A question in a direction: success test, frozen evaluator, baseline, budget pool | You and the postdoc |
+| Approach | One student's way of attacking a problem: a claim that can be shown false, on its own git branch | The student, agreed with the postdoc |
+| Trial | One run: one configuration, one seed | The student, freely, inside its allocation |
+| Candidate | A commit the student sends for the hidden full evaluation; numbered 1, 2, 3 ... per problem | The student |
+
+## Figure 1. The lab at a glance
+
+```mermaid
+flowchart LR
+  seed["You and the postdoc<br/>open a problem:<br/>question, frozen evaluator,<br/>baseline, budget pool"]
+  subgraph P["One problem: students work in parallel, without waiting for each other"]
+    direction TB
+    A["Student A<br/>approach: new loss function"]
+    B["Student B<br/>approach: new optimizer"]
+    C["Student C<br/>approach: ..."]
+  end
+  seed --> A & B & C
+  A -- "candidate (a commit)" --> S
+  B -- "candidate" --> S
+  C -- "candidate" --> S
+  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test"]
+  S --> L["Leaderboard<br/>every candidate, ranked,<br/>marks the current best"]
+  L -.->|rank and rounded score only| A & B & C
+  S -- "accepted" --> R["Refinement of the accepted<br/>approach (Q2 to Q7)"]
+  R -- "tuned version becomes<br/>the reference" --> L
+  classDef open stroke-dasharray: 6 4
+  class R open
+```
+
+- Students see the leaderboard's order and each candidate's overall score rounded to
+  delta, never the hidden cases or how the rank is computed (Plan L234, L1015-1024).
+- A result well above the current best is a **key finding** and is pushed to every
+  student at once (Plan L318), so a student working on the optimizer learns about the new
+  loss function without waiting for a report.
+
+## Figure 2. The path of one approach
+
+```mermaid
+flowchart TD
+  idea["Idea: seeded by you, the student's own,<br/>built on others' results, or from the revisit list"]
+  note["Approach note: claim, first decisive test,<br/>kill criterion, budget share"]
+  agree{"Postdoc agrees?<br/>(after 4 rounds the<br/>student's choice stands)"}
+  trials["Trials: as many as the student's<br/>allocation allows, reported to no one"]
+  screen["Screen: cheap version, 3 seeds,<br/>working evaluation"]
+  verdict{"Verdict: student proposes,<br/>skeptic audits, postdoc decides"}
+  bad["Bad: stops, failure log kept,<br/>best ones go on the revisit list (Q9)"]
+  cand["Candidate: the student names a commit,<br/>it gets number i on the problem"]
+  full["Hidden full evaluation and<br/>acceptance test at the level for candidate i"]
+  rej["Rejected: listed and ranked<br/>on the leaderboard"]
+  best["Accepted: the new current best"]
+  refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first (Q2 to Q7)"]
+  abl["Ablation, by a different student:<br/>which parts carry the gain"]
+  close["Close: result card, four checks,<br/>locked test set"]
+  next["Next approach (Stage 3, Q1):<br/>read the Good results and Bad logs<br/>on the problem, choose the next idea"]
+
+  idea --> note --> agree --> trials --> screen --> verdict
+  verdict -- "Engineer (at most 2 more tries)" --> trials
+  verdict -- "Bad" --> bad
+  verdict -- "Good" --> cand --> full
+  full -- "rejected" --> rej
+  full -- "accepted" --> best --> refine --> abl --> close
+  bad --> next
+  rej --> next
+  close --> next
+  next --> idea
+  classDef open stroke-dasharray: 6 4
+  class refine,next,bad open
+```
+
+- **Agreement** (Plan L190-198): a new approach needs a posted intent, a pre-flight check
+  and a note; the student proceeds unless the postdoc objects within its next two turns. A
+  change of direction (Plan L277-286) waits for you; nothing else does.
+- **Screen and verdict** (Plan L219-232): *Good* means it beats the baseline's mean by
+  more than delta in every screening seed; *Engineer* means it needs tuning or a fix and
+  gets at most two more tries; *Bad* means it stops.
+- **Candidate and acceptance** (Plan L236-262; `nominate_candidate`, spec Section 5.2): the
+  lab launches the challenger's and the current best's seeds on the hidden cases. The test
+  is Welch's at the level `alpha * 6 / (pi^2 i^2)` for candidate i (D-038). The baseline
+  is the first current best, tuned before any candidate (consistency item C-08).
+- **Refinement** (your answers of 14 Dec, Q-PLAN-2): only an accepted approach is refined,
+  to show what it can really do, so that a later approach is not judged better only
+  because the current best was under-tuned.
+- **Ablation and closing** (Plan L298-307).
+- **Next approach** is what the plan calls Stage 3 (Plan L265-275). It happens to one
+  student when its approach ends, not to the whole lab at once.
+
+## Figure 3. Two students over time
+
+```mermaid
+sequenceDiagram
+  participant A as Student A (loss function)
+  participant B as Student B (optimizer)
+  participant S as Scorer (lab side)
+  participant L as Leaderboard
+  Note over L: current best = tuned baseline
+  par each student on its own schedule
+    A->>A: trials, screen: Good
+  and
+    B->>B: trials, screen: Engineer, then Good
+  end
+  A->>S: candidate 1
+  S->>S: A against the baseline, k seeds each, same batch
+  S->>L: accepted: A is the current best
+  loop refinement of A: at most 3 rounds or 20% of the pool (Q2 to Q5)
+    A->>S: tuned version against the current version
+    S->>L: if better, the tuned version is the reference (Q4)
+  end
+  B->>S: candidate 2, possibly while A is still refining (Q6)
+  S->>S: B against the current best at that moment
+  S->>L: rejected: B is listed and ranked, A stays best
+  B->>B: next approach (Q1)
+```
+
+- Candidate numbers count candidates on the problem from every student, so B's candidate
+  is number 2 and is tested at a stricter level than A's (alpha-spending, Plan L256).
+- A refinement comparison is not a candidate and takes no number (proposal, Q4).
+
+## What changed in my description
+
+- Earlier I described Stage 3 with ScientistTwo's rounds (Nam et al., 2026,
+  arXiv:2609.19644, Section 3.3) and called it "tournament selection". That phrase is
+  only an analogy in the plan's Connections section (Plan L1522); the lab has no
+  tournament and no lab-wide round. ScientistTwo runs one idea pipeline in rounds because
+  it has no parallel students; the lab replaces the rounds with students working in
+  parallel.
+- What carries over from ScientistTwo's evolver is the input to a student's next choice:
+  the Good results and the Bad failure logs of everyone on the problem (Plan L270).
+
+## Open points
+
+The questions themselves are in `docs/notes/questions/open.md`, Q-PLAN-2 (one place, so
+answers are recorded once). Their labels in the figures:
+
+| Label | Short title |
+| --- | --- |
+| Q1 | What Stage 3 is in a lab with no rounds |
+| Q2 | What one refinement round is |
+| Q3 | Whose budget refinement uses, and when it renews |
+| Q4 | How a refined version becomes the reference |
+| Q5 | Which cases refinement is judged on |
+| Q6 | Whether others' candidates wait during a refinement |
+| Q7 | Whether the baseline is refined under the same rule |
+| Q8 | The safety net for missed direction changes (not in a figure: it limits new approaches before you have seen them) |
+| Q9 | When the revisit list is screened again |
