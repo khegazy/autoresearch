@@ -1,0 +1,237 @@
+---
+title: "Control"
+subtitle: "The owner's commands, the usage pause and the watchdog"
+---
+
+This page describes work package 9c: the code that lets the owner pause, stop, resume and
+replace agents, that pauses the lab when the Claude usage limit is near, and that repairs
+agents that died. It is one object, `Control` in `autoresearch/control.py`, built by `serve`
+at cold-start step 11 and driven by one loop inside `serve`. The rules come from Sections 1, 2.3,
+7 and 9 of the interface specification (revision 3). Code level: research-grade. Where this
+page departs from the specification, Section 7 says so, each with its reason; what was measured
+and what was only reasoned is in Section 8.
+
+Two things could not be verified here, and both are marked wherever they appear:
+
+- **S13 (the lab's own usage reading) is unverified.** It needs a real Claude token (package
+  3b-2, question Q-SEC-1), which does not exist yet. The reading code is written against the
+  command the specification names and is tested with a fake `claude`.
+- **The wind-down message is a proposal.** Nothing in the specification says how the lab asks a
+  running agent to finish its step. Section 3 describes the proposal; it was tested against the
+  pinned the_lab.api server but never with a real agent.
+
+## 1. The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `Control` | `autoresearch/control.py` | The commands, the usage rule, the watchdog, and the resume queue. |
+| `serve_control` | `autoresearch/control.py` | The control socket: `POST /control/<command>` on `<sockets>/control.sock` (mode 0600). |
+| `reload_config`, `send_command`, `main` | `autoresearch/lab_manager.py` | `autoresearch pause`, `stop`, `resume`, `replace`, `reload` and `status` send one command to the running lab manager. |
+| `Sessions.revive` | `autoresearch/sessions.py` | The watchdog's repair of one dead agent. |
+| `free_memory_gib` | `autoresearch/sessions.py` | Free memory with the cgroup walk (Section 5). |
+| `Proxy.add_agent`, `serve_unix` | `autoresearch/proxy.py` | A replaced student gets its proxy socket while the proxy runs. |
+| `lab_name`, `LAB_NAME` | `autoresearch/agent.py` | Every tmux and container name is `<lab>--<suffix>`. |
+| `interrupted_restore` | `autoresearch/backup.py` | `start` refuses after a restore that did not finish. |
+
+## 2. The commands
+
+Every command answers `{"ok": bool, "reason": str}`. A refusal is `ok: false` with a reason, never
+an HTTP error. A command that names an argument it does not accept, an agent that does not exist,
+or a state the agent is not in, is refused with a reason that says which.
+
+| Command | Does |
+| --- | --- |
+| `pause [agent] [--hold-queue]` | Ends the container of the agent, or of every agent, and records `paused` with the reason `owner_pause`. With no agent it writes `state/pause.json` first, so a crash half-way still shows a paused lab. `--hold-queue` also keeps trials from being submitted (package 9b reads `queue_held`); with an agent it is refused. |
+| `stop [agent] [--hold-queue]` | As `pause`, but first winds each agent down (Section 3) and records `stopped` with the reason `owner_stop`. Agents are wound down in parallel. |
+| `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, clears `pause.json`, and clears an agent's `usage_dispute`. |
+| `replace <student>` | Students only. Winds the student down, deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. |
+| `reload` | Re-reads `lab.yaml`; only `agents`, `lab_manager` and `usage` may change while the lab runs. |
+| `away` | Phase 3; refused with that reason. |
+| `status` | Plain text: the lab's pause, every agent with its state and reason, who waits to start, free memory, and the console's `ssh -L` line if a console socket exists. |
+
+Pause ends the container and keeps the Claude session's transcript, so a resumed agent continues
+the same session. It does not use `podman pause`: whether that works for a rootless container on
+this site was not measured, and a stopped container frees its memory, which a frozen one does not.
+
+## 3. Winding an agent down (proposed, unverified with a real agent)
+
+1. **Ask.** The lab manager's identity (`lab_manager`) posts a message to `agent:<id>` through
+   the_lab.api's `POST /api/v1/messages` (the sender is the `X-Agent-Id` header). The text asks the
+   agent to finish its step, write a short note, and run `touch ~/.lab/wound_down.<nonce>`.
+2. **Wait.** The lab looks for that file every two seconds for `stop_grace_minutes`. It checks
+   existence through `scorer.open_regular`, which refuses a link, because the agent owns the
+   folder and could make the name a link to something else.
+3. **End.** The container is ended either way; a note that arrived sets `stopped_mid_turn` to
+   false, a timeout leaves it true. If the message cannot be sent at all, the agent is ended at
+   once and the event log says why.
+
+The nonce is new each time, so an old file never answers a new request. A pause has no wind-down:
+it is used when usage is near the limit, where waiting costs usage.
+
+## 4. The usage rule
+
+Agents write `~/.lab/usage.json` (the status line's `rate_limits`); they may lie or be wrong, so
+that file can only *pause*.
+
+1. **Pause.** Every 30 seconds the lab reads the running agents' files. A reading younger than
+   `max_reading_age_minutes` (30) with either window at or above `pause_at` (95) pauses every
+   agent with the reason `usage` and writes `pause.json`. A reading dated more than five
+   minutes in the future is not believed. The files are read in a child process (R-READ), killed
+   after 30 seconds; a source that does not answer raises `lab.io_stalled` once.
+2. **Missing.** After the first reading since the start, no fresh reading for the same 30 minutes
+   raises `usage.reading_missing` once.
+3. **Unpause.** While paused for usage, every 15 minutes the lab takes its *own* reading
+   (`usage.lab_reading: sdk_usage`: `claude -p /usage --output-format stream-json --verbose` on
+   the host, with a made-up home and the token only in the child's environment). Both windows
+   below 95 end the pause, and the agents start again one every `resume_stagger_minutes` (5). A
+   failed reading leaves everyone paused and raises `usage.reading_missing` once. **This
+   command and its output format are unverified (S13).**
+4. **Dispute.** If the lab's reading is more than 10 points below the reading that caused the
+   pause, the agent that wrote it stays paused as `usage_dispute`, its file is ignored until the
+   owner runs `resume <agent>`, and `usage.reading_disputed` goes to the owner.
+5. **The owner wins.** A usage trigger is skipped while the owner's `pause.json` exists.
+
+## 5. The watchdog
+
+Every `watchdog_minutes` the loop inside `serve` does three checks.
+
+- **Dead panes.** `tmux list-panes -F '#{pane_dead} #{pane_dead_status}'` for every agent whose
+  record says `running`. A dead or missing pane is repaired by `Sessions.revive`, which restarts the
+  agent and gives the owner an `agent.died` event with the pane's last text. Three deaths of one
+  agent within six hours stop it with the reason `crash_loop`, because a fourth start would
+  repeat the failure.
+- **No progress.** A student with no new trial, checkpoint, finding or report for
+  `no_progress_hours` gets one `agent.no_progress` event.
+- **Memory.** Free memory below `admission_min_free_gib` raises `lab.memory_pressure` once until it
+  recovers. Nothing is stopped (Section 9, Q-CTRL-2).
+
+Free memory is the smaller of `MemAvailable` and the tightest limit on the cgroup path of the lab
+manager: `/proc/self/cgroup` gives the path, and every level up to the root contributes
+`memory.max - memory.current + inactive_file`. A level whose `memory.max` is `max`, or that has no
+such file, has no limit. A limit that cannot be read raises an error instead of being skipped.
+
+## 6. Names
+
+Every name that tmux or podman sees is `<lab>--<suffix>`: `<lab>--<agent id>`, `<lab>--serve`,
+`<lab>--scorer-<trial id>`. The lab name matches `[a-z0-9]+(-[a-z0-9]+)*`, so it never contains
+`--`; with one hyphen before the suffix, lab `a` with suffix `b-c` and lab `a-b` with suffix `c`
+both gave `a-b-c`, and the second lab's commands would have stopped the first lab's agents.
+`agent.lab_name` is the one place that joins the parts, and the private folder's name must equal
+`lab.instance` (checked in `load_config`).
+
+## 7. Departures from the specification
+
+Each item is a choice I made, with its reason, for the owner to overrule.
+
+- **Two events are added to the table of Section 8 of the specification:** `agent.died` and
+  `lab.memory_pressure`, both to the owner, in the operations group. The watchdog's duties name
+  them but the table has no rows for them, and `pings.emit` refuses an event that is not in the
+  table. The specification's table needs the same two rows.
+- **`paused` may move to `paused`.** The owner pausing an agent the usage rule had paused changes
+  the reason without a start between, so the transition table of `sessions.py` gained that edge.
+- **Pause ends the container; it does not freeze it** (Section 2).
+- **The wind-down is a nonce file** (Section 3), because the specification gives no channel.
+- **`state/pause.json` is new.** The specification has `lab_manager.paused` in the state file's
+  list but no record that survives a restart of `serve` and that package 9b can read; `queue_held`
+  reads it.
+- **Owner `resume` is not staggered; usage unpause is.** The owner's `resume` starts everything in
+  admission order at once (waiting for memory), because the owner chose the moment; the stagger
+  exists to spread a usage limit's recovery.
+- **Memory pressure only raises an event.** The specification says the watchdog watches memory but
+  not what it does; stopping a student is irreversible enough that I left it to the owner (Q-CTRL-2).
+- **The no-progress check covers students only.** The postdoc, skeptics, reviewers and
+  investigators do their work in answers that leave no trial or checkpoint, so the same test would
+  flag them at every idle moment. The reference time is the latest of the newest progress file,
+  the agent's start and its stop.
+- **No console.** The control server reuses `proxy.serve_unix` and does not share code with a
+  console, because none exists yet (work package 10, part 2). `status` prints the `ssh -L` line
+  only if `console.sock` exists.
+- **The fetch container's name is not changed.** Package 9b's `fetch-<agent id>` container is not
+  on this branch's base (`git_fetch.py` starts none); `lab_name` accepts the suffix, so 9b needs
+  only to call it.
+- **The specification's open point "nothing checks that the folder equals `lab.instance`" is out
+  of date:** `load_config` already did. This package adds the name-pattern check beside it.
+- **`replace` stays students only**, pending Q-SESS-1 (Section 9).
+- **The Claude token check moved before the lock** (`agent.check_private` in `serve`), so a bad
+  token file leaves no lock to release.
+- **The skeptic id pattern is the specification's** (`skeptic-RP-<n>` and `skeptic-F-<n>`); the
+  tests used an older form, `skeptic-T-<n>`.
+- **`hooks/status_line` does not exist in the repository.** Only `hooks/session_start` does, so
+  nothing writes `~/.lab/usage.json` yet. The reading code and its tests do not depend on the
+  hook, but the usage pause stays idle until WP14 (or the owner) writes it.
+
+## 8. Tests, and what was measured
+
+New tests, by file:
+
+- `tests/test_control.py`: the commands and their refusals, pause and stop (parallel wind-down,
+  link refusal, a refused message), resume order and memory waits, replace with its proxy socket,
+  the usage rule (thresholds, ages, staggered resume, disputes, missing and stalled alerts, a hung
+  reader), each watchdog condition, `progress_times`, and the control socket itself.
+- `tests/test_sessions.py`: the id patterns' edge cases, the new names, and the cgroup walk
+  (nested limits, `max`, a missing file, an unreadable file, a `..` in the path).
+- `tests/test_lab_manager.py`: the name rules, the instance check, the token check before the
+  lock, `start` after an interrupted restore, `reload_config`, and the owner's commands against a
+  real `serve` with the fakes.
+- `tests/proxy/test_proxy_serve.py`: `Proxy.add_agent` (a new socket, a taken id, a failing bind,
+  a proxy that is not serving, a call still waiting when the proxy stops).
+- `tests/site/test_control_site.py`: the cgroup walk on the login node, and the real tmux and
+  podman-hpc names.
+
+*Measured* on a Perlmutter login node (13 December 2026): `/proc/self/cgroup` is
+`0::/user.slice/user-<uid>.slice/session-<n>.scope`, a cgroup v2 path. The walk crosses three levels: the session
+scope has `memory.max` of `max`, the user slice has 30 GiB, and `user.slice` has 359 GiB. At the time of
+the test `MemAvailable` was 382.6 GiB and the walk gave 23.8 GiB, so the user slice binds, as
+[Sessions](sessions.qmd) found before. A real `tmux` and `podman-hpc` took the names
+`test-lab--student1-g1`, accepted the exact target `=test-lab--student1-g1`, and a lookalike lab's
+`=test--student1-g1` did not match it.
+
+*Only reasoned or tested with fakes:* the usage rule (no real reading), the wind-down message, the
+effect of the watchdog on a real Claude that exits, the timing of staggered resumes against a real
+limit, and `reload` against a lab with running agents.
+
+## 9. Open questions for the owner
+
+- **Q-SESS-1, replace for the postdoc.** Options: students only (now); also the postdoc, with a new
+  id and the old transcript kept. Recommendation: students only until the owner says what a replaced
+  postdoc's notebook ownership should be.
+- **Q-CTRL-1, the wind-down protocol.** Options: the nonce file (now); typing into the terminal
+  (rejected: Enter can answer a permission prompt); a lab tool the agent calls (needs WP14).
+  Recommendation: keep the file until the lab tools exist.
+- **Q-CTRL-2, memory pressure.** Options: only an event (now); pause the newest student; stop it.
+  Recommendation: an event now, and automatic pausing of students once the event has been seen in
+  real use.
+- **Q-CTRL-3, pause as end-of-container versus `podman pause`.** Recommendation: end the container;
+  measure `podman pause` in a rootless container before reconsidering.
+- **Q-CTRL-4, staggering after an owner `resume`.** Options: all at once (now); the usage stagger.
+  Recommendation: all at once, since the owner picks the moment.
+
+## 10. Limits
+
+- A usage pause that finds a stray running agent logs it and leaves it.
+- A permission-prompt restart of an agent is not handled here.
+- The refusal monitor is not wired (work package 10, part 2).
+- `_ignore_before`, which keeps an old file from re-pausing the lab after a dispute, is held in
+  memory; a restart of `serve` forgets it, and the usage file of a paused agent is then read again.
+- `hooks/status_line` is missing (Section 7).
+
+## Confidence
+
+- **Sure** (tests, run here): the command shapes and refusals, the transition rules, the usage rule
+  against fake readings, each watchdog condition against the fake tmux and podman, the cgroup walk on
+  fake trees and on this login node, the renamed names with real tmux and podman-hpc, and the proxy's
+  `add_agent`.
+- **Fairly sure:** that the fake `claude` matches the real one's `-p` mode in the way the reading
+  uses it (the exit code and the printed text were taken from the specification, not from a login).
+- **Unsure:** S13 (nothing was run with a token), the wind-down message with a real agent, how a
+  real Claude behaves when its container is ended during a tool call, and the constants (30 seconds,
+  15 minutes, 10 points, six hours, three deaths), which come from the specification except the last
+  two, which are my choices.
+
+## Connections
+
+- [Sessions](sessions.qmd) holds the agent record, the admission rule and `revive`.
+- [The proxy](proxy.qmd) serves the sockets that `replace` adds to.
+- [Backup and restore](backup.qmd) writes the record that `start` checks.
+- [Running on Perlmutter](../sites/perlmutter.qmd) holds the cgroup and tmux findings.
+- Package 9b (submission) reads `queue_held` and adds the `fetch-<agent id>` container name.
