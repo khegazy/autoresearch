@@ -315,6 +315,53 @@ Measured on a login node with the agent image of the sessions site test
 3. **Cost.** The two site tests (each a bundle of a small branch, import, tree check and two pushes) took 4.7 s together.
 4. **Not measured.** A branch with a large history or large files; the 1 GiB bundle cap.
 
+## 12. Slurm jobs of the lab (the submission layer)
+
+Measured on 13 December 2026 with `tests/site/test_submission_site.py`: the lab's own path
+(`submit_trial`, `Submission.step`, the patched the_lab.api, its executor and `sbatch`) with a
+trial image whose command only sleeps for 40 s, on the GPU allocation the owner named in the
+environment (it is not written in any file of the repository). Two jobs were run, both in the debug QOS, at
+most one at a time. The table gives job ids so the accounting can be checked again.
+
+1. **The `sbatch` flags of a whole-node job** (job 63132915 shows them; job 63132724 differs only in
+   the number of GPUs and the job name). The executor writes `<instance>/<label>/wrapper.sh` with
+   `#SBATCH --constraint=gpu`, `--job-name=thelab-<lab>-<label>`, `--output` and `--error` (one
+   `script.log`), `--ntasks=1`, `--gres=gpu:<GPUs asked for>`, `--time=<HH:MM:SS>`,
+   `--account=<allocation>`, `--qos=debug`, `--export=ALL` and **`--requeue`**. The last is
+   not what the specification wants (Section 4, rule 1: "no Slurm requeue"; the patch set should
+   have replaced it with `--no-requeue`); a job that Slurm requeues after a node failure would run its
+   trials again under the same experiment. Not yet handled; see Section 15 of `docs/design/submission.qmd`.
+2. **The accounting row.** For `--qos=debug`, `sacct` shows the QOS `gpu_debug` and the partition
+   `gpu_ss11`. The requested time `00:07:15` is shown as `Timelimit 00:08:00`: Slurm rounds it up to a
+   whole minute (the lab's reserved size uses the unrounded 435 s, so it can be a little smaller than
+   what Slurm would allow).
+3. **A job that asks for part of a node gets all of it, in the debug QOS.** Job 63132915 asked for
+   2 GPUs (`ReqTRES gres/gpu=2`) and was allocated `gres/gpu=4`, `cpu=128`, `billing=128`: the
+   whole node. The charge of a short job is therefore `nodes x elapsed` whatever the GPU count, which
+   is what the lab computes (`f = 1`). The shared QOS (a fraction of a node) was **not** measured.
+4. **The lab's charge matches `sacct`.** Job 63132724 (4 trials): `ElapsedRaw 52 s`, one node, so 15
+   milli-node-hours; the lab charged 4 + 4 + 4 + 4 = 16 (the job's charge shared by four trials,
+   each rounded up). Job 63132915 (2 trials): 41 s is 12 milli-node-hours; the lab charged 6 + 6 = 12.
+   The test accepts a total from the job's charge up to that plus one per trial.
+5. **Queue wait in the debug QOS** was 42 s and 53 s with an idle queue (submitted to started).
+6. **Cancelling the trials of a running job** (job 63132915). The lab wrote the `cancel` files and
+   marked both trials `cancelled`; it did not call the_lab.api's cancel (item 13), and the experiment
+   stayed `completed` after `sacct` reported it (`State COMPLETED`, `ExitCode 0:0`, `Elapsed 41 s`), so its
+   charge came from `sacct` as for any job. The job still ran 41 s: the whole of the 40 s sleep, so the
+   `cancel` file did not shorten it. Why is **not measured**: my reading is that the container's first
+   process ignores `SIGTERM` unless it installs a handler, as every process that is process 1 does. A
+   real trial that traps the signal would end sooner; this is not tested.
+7. **A limit refusal** was provoked without a job: `sbatch --test-only -q debug --gres=gpu:4
+   --time=00:45:00` (the debug QOS allows 30 minutes) exits with code 1 and prints
+   `sbatch: error: QOSMaxWallDurationPerJobLimit` and then `allocation failure: Job violates
+   accounting/QOS policy (job submit limit, user's size and/or time limits)`.
+   Both lines match the lab's `SLURM_LIMIT` expression, which was confirmed this way (the test runs
+   the same refusal). A queued-jobs limit (`QOSMaxSubmitJobsPerUserLimit`) was not provoked, because it needs
+   jobs in the queue.
+8. **Not measured:** the shared QOS, several experiments at once (dispatch time), a trial's `started` and
+   `exit` files from a real batch (the sleeping command writes neither; the job script does, but the
+   test does not read them), `NODE_FAIL` and `TIMEOUT` accounting.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -327,3 +374,4 @@ Measured on a login node with the agent image of the sessions site test
 - Backup measurements of Section 10: `docs/design/backup.qmd`.
 - Fetch container of Section 11: `tests/site/test_fetch_site.py`.
 - Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.
+- Slurm jobs of Section 12: `tests/site/test_submission_site.py`.

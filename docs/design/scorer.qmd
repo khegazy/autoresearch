@@ -302,16 +302,17 @@ fail. The site tests were not mutation-checked.
 
 **Not sure of:**
 
-- R-READ step 6 (the reader child that `serve` kills after 30 s) is not built; `validate_result`
-  reads the result file in `serve`'s own process, which can block on a stalled file system.
+- R-READ step 6 is built in `autoresearch/rread.py`: `serve` runs `score_trial` in a child process that it
+  kills after its deadline (`docs/design/submission.qmd`, Section 12), so a stalled file system cannot
+  block the step loop.
 - The 4 GiB memory limit of the container bounds `outputs.max_bytes`: a 2 GiB array (the
   specification's default) needs more than 4 GiB to parse and evaluate. Not tested; Phase 1
   outputs are 8 kB.
 - The scorer log (`score/scorer.log`) is not size-limited, so a scorer that prints without end
   fills scratch until its timeout. The evaluator is the lab's own code, so this needs a bug,
   not an attack.
-- A `failed` record has no automatic retry as a *new trial* (spec Section 4, rule 2: "`scorer_error`
-  ... automatic retry"); that is `serve`'s decision.
+- A `failed` record gets one automatic retry as a *new trial* (spec Section 4, rule 2), made by
+  `Submission.retry_lab_faults` (`docs/design/submission.qmd`, Section 11), not by the scorer.
 - Whether a symbolic link inside a W&B offline folder should make a whole trial `invalid`
   (the specification says it does) is untested against a real W&B run.
 - The test lab's hidden evaluator (`full_eval.py`) is adapted to the scorer's contract in the

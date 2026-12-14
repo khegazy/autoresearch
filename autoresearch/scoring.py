@@ -52,7 +52,7 @@ VISIBLE_KINDS = {
     "agent", "noise", "baseline", "review_test", "skeptic_rerun", "boundary_test",
 }  # fmt: skip
 LOG_TAIL = 400  # bytes of the end of the scorer's own output kept in a failed record
-RM_TIMEOUT_S = 30  # the kill of a timed-out scorer container may not hang its caller (issues/scoring_can_block_serve.md)
+RM_TIMEOUT_S = 30  # the kill of a timed-out scorer container may not hang its caller (the fixed issue scoring_can_block_serve)
 
 
 def score_trial(
