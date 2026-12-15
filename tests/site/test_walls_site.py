@@ -496,13 +496,13 @@ def test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped(
 
 
 def test_s6_a_shadowed_evaluator_never_reaches_the_scorer(fx, tmp_path):  # noqa: F811
-    """S6: a package that shadows the evaluator module cannot change what the scorer runs.
+    """S6: a package that shadows the evaluator module is refused by gate 3 and cannot change what the scorer runs.
 
     A commit that adds ``evaluate/__init__.py`` next to the protected ``evaluate.py`` is a shadow
-    on Python's import path (a package wins over a module of the same name). Gate 3 protects tree
-    entries, not import precedence, so it passes (the test shows this); the wall is that the scorer's ``/eval`` is
-    ``git archive`` of the pinned commit of the lab's own clone (``scoring.stage_evaluator``), which
-    holds no file of the agent's branch.
+    on Python's import path (a package wins over a module of the same name). Gate 3 refuses it
+    (``git_fetch.fetch_commit``; the site test of 15 Dec 2026 measured that it passed one before this rule). The
+    second wall stays: the scorer's ``/eval`` is ``git archive`` of the pinned commit of the lab's
+    own clone (``scoring.stage_evaluator``), which holds no file of the agent's branch.
     """
     pinned = git(fx.lab, "rev-parse", "HEAD")
     (fx.clone / "evaluate").mkdir()
@@ -511,12 +511,9 @@ def test_s6_a_shadowed_evaluator_never_reaches_the_scorer(fx, tmp_path):  # noqa
     )
     git(fx.clone, "add", "-A")
     git(fx.clone, "commit", "-qm", "shadow")
-    fetch(
-        fx
-    )  # measured 15 Dec 2026: gate 3 passes it, so the shadow is in the mirror and in a trial's /work
-    assert "evaluate/__init__.py" in git(
-        fx.mirror, "ls-tree", "-r", "--name-only", "idea/1"
-    )
+    with pytest.raises(FetchRefused, match="shadow"):
+        fetch(fx)
+    assert "idea/1" not in git(fx.mirror, "for-each-ref")
     staged = stage_evaluator(fx.lab, pinned, tmp_path / "eval")
     assert (staged / "evaluate.py").read_text() == "score = 1\n" and not (
         staged / "evaluate"

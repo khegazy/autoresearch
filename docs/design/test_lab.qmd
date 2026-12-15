@@ -157,7 +157,7 @@ after `source scripts/dev_env.sh` (the in-process fake scorer child must run und
 | S6: from a container, resume a held queue, create an experiment, set a hold flag and post as the professor fail; a message stays the agent's own | `test_walls_site.py::test_s6_the_proxy_refuses_the_attack_routes_and_a_message_stays_the_agents_own` | Passed |
 | S6: the job script, `lab.yaml` and hidden data are not mounted in an agent container | `test_walls_site.py::test_s6_the_job_script_lab_yaml_and_hidden_data_are_not_mounted_in_an_agent_container` | Passed |
 | S6: an edited, deleted, linked or mode-changed metric, committed with the hooks skipped, is refused by gate 3 | `test_walls_site.py::test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped` (four cases) | Passed |
-| S6: a package that shadows the evaluator module cannot change what the scorer runs | `test_walls_site.py::test_s6_a_shadowed_evaluator_never_reaches_the_scorer` | Passed (see the finding below) |
+| S6: a package that shadows the evaluator module is refused by gate 3 and cannot change what the scorer runs | `test_walls_site.py::test_s6_a_shadowed_evaluator_never_reaches_the_scorer` | Passed before the rule below (gate 3 let the package through); **not run since the rule was added** |
 | S6, R-SHOW: agent text is inert on every console page; cross-site logins are refused | `test_walls_site.py::test_s6_the_console_shows_agent_text_as_inert_text_on_its_socket_and_refuses_cross_site_logins`; the same attack strings in each medium: `tests/test_show.py`, `tests/test_pings.py`, `tests/test_records.py` | Passed (the console one, over the real socket; the others are unit tests) |
 | S6: the managed settings and the guard cannot be written or removed from inside | `test_agent_image.py::test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege`, `::test_planted_python_startup_code_does_not_run_in_the_guard` | Passed |
 | S11: the lab's sockets are absent from a container and no lab TCP port is open | `test_walls_site.py::test_s11_no_lab_socket_and_no_tcp_port_reach_an_agent_container`; the real `serve` on sockets only: `test_sessions_site.py::test_the_real_cold_start_serves_on_sockets_only_and_stops_cleanly` | Passed |
@@ -182,11 +182,12 @@ the same host user), which the socket mode 0600 refuses, and a second agent's id
 which the proxy refuses with 403. Second, a real `serve` listening on no TCP port is checked by the cold-start site
 test, not by `test_walls_site.py`.
 
-**A finding of the shadow test.** Gate 3 does **not** refuse a package `evaluate/__init__.py` next to the protected
-module `evaluate.py`: the package reaches the mirror. It cannot change a score, because the scorer's `/eval` is
+**A finding of the shadow test.** Gate 3 first did not refuse a package `evaluate/__init__.py` next to the protected
+module `evaluate.py`: the package reached the mirror. It could not change a score, because the scorer's `/eval` is
 `scoring.stage_evaluator`, an export of the pinned commit from the lab's own clone, and the test asserts that
-the staged evaluator is the pinned one. The wall is therefore the pinned export, not gate 3's list of protected
-names. Reversing this decision would need gate 3 to list the package form of each protected module.
+the staged evaluator is the pinned one. Gate 3 now also refuses a path that shadows a protected Python module
+(`git_fetch.fetch_commit`), so the protected list means what it says; the pinned export stays the wall. The site test was
+changed to expect the refusal and has not been run since (`tests/test_phase1_round2.py` tests the rule with the fakes).
 
 ## Confidence
 
