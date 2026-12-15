@@ -1221,15 +1221,19 @@ def start(
     LockHeld
         If a lab manager holds the lock, or ``serve`` did not claim it.
     autoresearch.backup.BackupError
-        If the newest restore was interrupted (the message names the command that finishes it).
+        If the parent folder of ``paths.backup_dir`` does not exist, or the newest restore was interrupted (the message names the command that finishes it).
     ValueError
         If ``paths.backup_dir`` is a link, is not yours, or has a group or other permission bit.
     """
     # Refuse a lab that serve could not read, before anything starts.
     lab, _ = load_config(private)
     # Backups hold credentials (proxy tokens, the servers' admin login): the folder must be the
-    # owner's alone, checked now rather than at the first nightly backup.
-    lab.paths.backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # owner's alone, checked now rather than at the first nightly backup. Only the last folder is made (the runbook,
+    # docs/design/test_lab.qmd Section 2): intermediate folders would get the umask's mode, not 700.
+    try:
+        lab.paths.backup_dir.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError as error:
+        raise BackupError(f"{lab.paths.backup_dir.parent} does not exist: make the parent folder of paths.backup_dir (mode 700) first; `start` makes only the last folder") from error  # fmt: skip
     check_private(lab.paths.backup_dir, folder=True)
     if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (

@@ -1443,3 +1443,17 @@ def test_serve_ends_the_proxy_before_it_closes_the_submission_and_the_journals(
     _serve_until(lab, 11)
     closed = [o for o in order[order.index("Proxy.close") :] if o != "JsonlLog.close requests.jsonl"]  # the proxy's own log closes inside Proxy.close; the cold start's repair closed decisions.jsonl before  # fmt: skip
     assert closed == ["Proxy.close", "Submission.close", "JsonlLog.close decisions.jsonl", "JsonlLog.close events.jsonl"], order  # fmt: skip
+
+
+def test_start_makes_only_the_last_backup_folder_and_names_a_missing_parent(lab):
+    # The runbook (test_lab.qmd Section 2): the owner makes the parent; a missing one is a message, not a traceback.
+    make_lab(lab, "postdoc")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    config["paths"]["backup_dir"] = str(lab.private / "absent" / "backups")
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    with pytest.raises(BackupError, match="make the parent folder"):
+        start(lab.private)
+    assert not (lab.private / "absent").exists()
+    with pytest.raises(SystemExit) as error:
+        lab_manager.main(["start", str(lab.private)])
+    assert "make the parent folder" in str(error.value.code)

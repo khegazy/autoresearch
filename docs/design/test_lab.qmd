@@ -117,14 +117,16 @@ with scripted agents; run them first that way, then once with the live lab.
    `tests/test_sessions.py`). **Not verified live.**
 2. **A crashed agent.** Kill one agent's container with `podman-hpc rm -f test-lab--<agent id>` (the container is named
    `<lab>--<agent id>`, `agent.lab_name`). Expected: within one watchdog period (`lab_manager.watchdog_minutes`, 30) the
-   watchdog finds the dead pane and `Sessions.revive` restarts the agent; a fourth crash within six hours stops it
+   watchdog finds the dead pane and `Sessions.revive` restarts the agent; the third death within six hours stops it
    with the reason `crash_loop` and pings the owner (`docs/design/control.qmd`). **Not verified live.**
 3. **Usage at 95 percent.** Give the lab a usage reading of 95 percent (in the rehearsal, through a fake probe session;
    live, only the real reading can do it). Expected: every agent is paused, the owner is told, and when the reading falls
    below the limit the agents restart one at a time, `usage.resume_stagger_minutes` (5) apart
    (`docs/design/control.qmd`). **Not verified.**
-4. **A damaged message file.** Stop the lab (`autoresearch stop <pa>/private/test-lab`), damage `visible/messages.json`
-   of the server's `.the_lab/` folder, then run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
+4. **A damaged message file.** Stop the lab: `autoresearch stop <pa>/private/test-lab` only winds the agents down, so
+   also end `serve` with `kill -TERM <pid>` (the `pid` in `state/serve.lock`) and wait until the record is gone, because
+   `restore` refuses while a server socket answers. Then damage `visible/messages.json`
+   of the server's `.the_lab/` folder, run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
    visible/messages.json` with the date of a complete backup, and `autoresearch start <pa>/private/test-lab`. Read
    `backups/lost/<time>/record.json` afterwards, and cancel by hand any job submitted after the backup
    (`docs/design/backup.qmd`, Section 1). **Not verified live.**
