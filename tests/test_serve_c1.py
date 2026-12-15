@@ -461,6 +461,9 @@ def test_a_reload_of_delta_reaches_nominate_candidate_and_is_refused_while_a_can
     site_raw = yaml.safe_load(site_file(lab).read_text())
 
     def reload():
+        commit_config(
+            lab
+        )  # the stand-in's form commits before it reloads (spec Section 7)
         return reload_config(
             lab.private,
             raw,

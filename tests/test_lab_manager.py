@@ -344,6 +344,9 @@ def _edit(lab, change):
     data = yaml.safe_load(path.read_text())
     change(data)
     path.write_text(yaml.safe_dump(data))
+    commit_config(
+        lab
+    )  # serve and reload refuse uncommitted configuration (spec Section 2.1)
 
 
 @pytest.mark.parametrize(
@@ -1161,6 +1164,9 @@ def test_reload_refuses_a_change_of_anything_else_and_keeps_the_old_settings(
 def test_reload_refuses_an_invalid_file(lab, reloading):
     config, before, rig = reloading
     (lab.private / "lab.yaml").write_text("lab: [unclosed")
+    commit_config(
+        lab
+    )  # committed, so the refusal is the file's, not the uncommitted change's
     with pytest.raises(Exception):  # noqa: B017  (yaml's own error type; the point is that nothing is applied)
         lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert rig.sessions.config.watchdog_minutes == config.lab_manager.watchdog_minutes
@@ -1306,6 +1312,7 @@ def test_reload_refuses_a_change_of_a_key_the_lab_manager_model_does_not_name(
     site = yaml.safe_load(site_file.read_text())
     _edit(lab, lambda d: change(d, site))
     site_file.write_text(yaml.safe_dump(site))
+    commit_config(lab)
     with pytest.raises(ValueError, match="only agents, lab_manager, usage"):
         lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
 

@@ -808,10 +808,12 @@ def glob_records(
         "{id}", ident_ or f"{cls.PREFIX}-*"
     )
     # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.
+    # A meeting's `<date>_M-1000*` also matches M-10000: an id is never followed by a digit.
     return sorted(
         p
         for p in root.glob(re.sub(r"\*+", "*", pattern))
         if not p.name.endswith(".commentary.md")
+        and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
     )
 
 

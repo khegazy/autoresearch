@@ -67,7 +67,7 @@ from autoresearch.control import (
     serve_control,
 )
 from autoresearch.digest import DigestConfig, run_digests
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
 from autoresearch.lab_tools import make_handler, run_locked
@@ -266,6 +266,9 @@ def check_config_repos(private: Path, site_file: Path) -> None:
                 f"{private} must be a git repository whose .gitignore lists {name.split('/')[0]}; "
                 f"refusing to start ({error})"
             ) from error
+        # A file committed before the ignore rule stays tracked, and check-ignore does not see it.
+        if tracked := lab_git(private, "ls-files", "--", name.split("/")[0]):
+            raise ValueError(f"{private} tracks {tracked.splitlines()[0]}; `git rm --cached` it, it must stay out of git")  # fmt: skip
     for repo in (private, site_file.parent):
         if changes := lab_git(repo, "status", "--porcelain"):
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
@@ -315,7 +318,8 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
             raise ValueError(f"{root / target} is missing and project.repo is not an absolute path or a URL to make it from")  # fmt: skip
         partial = root / f"{target}.partial"
         shutil.rmtree(partial, ignore_errors=True)
-        lab_git(root, "-c", "protocol.allow=always", "clone", "-q", *(["--bare"] if bare else []), "--single-branch", "--branch", main, str(origin), partial.name)  # fmt: skip
+        # Any transport the owner names, but never `ext::` (git-config: protocol.<name>.allow wins over protocol.allow), which runs a command.
+        lab_git(root, "-c", "protocol.allow=always", "-c", "protocol.ext.allow=never", "clone", "-q", *(["--bare"] if bare else []), "--single-branch", "--branch", main, "--", str(origin), partial.name)  # fmt: skip
         partial.chmod(0o700)
         partial.rename(root / target)
 
@@ -423,6 +427,9 @@ def claim_lock(
                     f"a lab manager may run on {old['host']}; if that node is down, use --force-takeover"
                 )
             record["took_over_from"] = old
+        elif status == "stale" and old is not None and "took_over_from" in old:
+            # A takeover whose process died before ``serve`` recorded it: the next start records it (once).
+            record["took_over_from"] = old["took_over_from"]
         text = json.dumps(record, indent=2) + "\n"
         if status == "free":
             temporary = state / f"serve.lock.tmp.{os.getpid()}"
@@ -646,8 +653,12 @@ async def serve(
         ):  # spec Section 9, "Lock record" 3. The other node crashed, so its notebook may hold a stale lock.
             recover_notebook(lab.paths.notebook)
             old = record["took_over_from"]
-            append_decision(decisions, kind="takeover", by="owner", target=private.name, value={"pid": old["pid"], "started_at": old["started_at"]}, reason="start --force-takeover")  # fmt: skip
-            emit(events, "lab_manager.takeover", private.name, f"took over the lab from the lab manager of {old['host']} (pid {old['pid']})")  # fmt: skip
+            # Each written once: a stale record carries the takeover until both exist (claim_lock).
+            taken = {"pid": old["pid"], "started_at": old["started_at"]}
+            if taken not in [d.value for d in read_decisions(decisions.path) if d.kind == "takeover"]:  # fmt: skip
+                append_decision(decisions, kind="takeover", by="owner", target=private.name, value=taken, reason="start --force-takeover")  # fmt: skip
+            if taken not in [e.get("data") for e in read_jsonl(events.path) if e["event"] == "lab_manager.takeover"]:  # fmt: skip
+                emit(events, "lab_manager.takeover", private.name, f"took over the lab from the lab manager of {old['host']} (pid {old['pid']})", data=taken)  # fmt: skip
         after_step(2)
         check_config_repos(
             private, lab.paths.site_file
@@ -936,7 +947,10 @@ def reload_config(
     existing agent without a model. The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
-    new file. Nothing is applied unless every check passes.
+    new file. Nothing is applied unless every check passes, the first of which is that both
+    repositories are committed (spec Section 2.1, "Committed only"). With a submission, its
+    provenance takes the new commits (every later run record names them) and the decision log a
+    ``config_reload`` entry with both (spec Section 2.1, "Reload").
 
     Raises
     ------
@@ -945,6 +959,7 @@ def reload_config(
         test setting changed while a candidate has no verdict.
     """
     new, _ = load_config(private)
+    check_config_repos(private, new.paths.site_file)
     reloadable = {"agents", "lab_manager", "usage"}
     new_raw = yaml.safe_load((private / "lab.yaml").read_text())
 
@@ -984,13 +999,17 @@ def reload_config(
         new.agents.model_for(
             agent_id
         )  # KeyError or ValueError names the agent's missing model
+    if submission is not None:  # last of the steps that can fail; then nothing can
+        settings = settings if changed else submission.lab
+        made = provenance(settings, private, new.paths.site_file)
+        append_decision(submission.decisions, kind="config_reload", by="owner", target=private.name, value=made["config_commits"])  # fmt: skip
     sessions.agents, sessions.config, control.usage = (
         new.agents,
         new.lab_manager,
         new.usage,
     )
-    if changed and submission is not None:
-        submission.lab = settings
+    if submission is not None:
+        submission.lab, submission.provenance = settings, made
     raw.clear()
     raw.update(new_raw)
     return f"reloaded agents, lab_manager and usage{' and ' + ', '.join(changed) if changed else ''}; running agents keep their model until they restart"  # fmt: skip

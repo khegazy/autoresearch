@@ -440,8 +440,8 @@ def agent_run_command(
                          f"weakens the wall: {agent_flags}")  # fmt: skip
     check_private(env_file)
     standin = clone is None
-    if (socket_dir is None, managed_dir is None) != (standin, standin):
-        raise ValueError("clone, socket_dir and managed_dir are all given (an agent) or all None (the stand-in)")  # fmt: skip
+    if {socket_dir is None, managed_dir is None, agent_id == "standin"} != {standin}:
+        raise ValueError("clone, socket_dir and managed_dir are all given (an agent) or all None (the stand-in, and only it)")  # fmt: skip
 
     mounts = [] if standin else [(clone, WORK_DIR, "rw")]
     mounts += [(home, AGENT_HOME, "rw")]
