@@ -233,6 +233,9 @@ def emit(
     at : str, optional
         Time; default now.
     """
+    # One line (spec Sec. 3.4, "Event"): a line break in free text (an alert's reason) would reach
+    # every sink as a line of its own that looks lab-written.
+    summary = " ".join(summary.split())
     summary = summary if len(summary) <= 200 else summary[:197] + "..."
     default = "urgent" if EVENTS.get(event, ("", False, ""))[1] else "info"
     entry = Event(
