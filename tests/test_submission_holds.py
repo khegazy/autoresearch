@@ -836,6 +836,33 @@ def test_a_released_reservation_takes_no_more_batches(tmp_path):
         candidate_batch(lab, "C-P-001-01")
 
 
+def test_a_released_reservation_is_reserved_again_only_if_none_of_its_batches_is_in_a_job(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
+    with pytest.raises(ValueError, match="already has a reservation"):
+        lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)  # still held
+    [first] = candidate_batch(lab, "C-P-001-01")
+    lab.sub.move(
+        [first], "approved"
+    )  # release cancels a batch that is still pending (nothing has started); this one is in its job
+    lab.sub.release("C-P-001-01")
+    with pytest.raises(ValueError, match="already has a reservation"):
+        lab.sub.reserve(
+            "C-P-001-01", jobs=1, walltime_s_=600
+        )  # its batch is not cancelled
+    lab.sub.move([first], "cancelled")
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
+    assert not lab.sub.reservations["C-P-001-01"]["released"] and lab.sub.reserved_batch == {}  # fmt: skip
+    [second] = candidate_batch(
+        lab, "C-P-001-01"
+    )  # the old, cancelled batch does not count against its one job
+    assert lab.sub.reserved_batch == {lab.sub.runs[second].batch: "C-P-001-01"}
+    again = lab.reopen()
+    assert not again.reservations["C-P-001-01"]["released"] and again.reserved_batch == lab.sub.reserved_batch  # fmt: skip
+
+
 def test_a_reserved_slot_is_counted_with_the_qos_of_its_walltime(tmp_path):
     # A reserved job of at most 30 minutes holds a slot of the short QOS (max_running 2 in the test site); a longer one holds none.
     lab = make_submission(
@@ -888,3 +915,15 @@ def test_a_candidate_batch_cut_off_by_a_crash_leaves_no_tag_and_its_room_is_give
     assert again.state(made) == "approved" and list(again.reserved_batch.values()) == [
         "C-P-001-01"
     ]
+
+
+def test_a_release_cancels_the_pending_runs_of_its_batches_and_only_those(tmp_path):
+    lab = make_submission(tmp_path)
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
+    [held] = candidate_batch(lab, "C-P-001-01")
+    [other] = lab.sub.add_batch("agent", template="poisson", overrides={}, seeds=[0], steps=10, commit="a" * 40, branch="b", problem="P-001", approach="A-001", student="student1-g1")  # fmt: skip
+    lab.sub.release("C-P-001-01")
+    assert (lab.sub.state(held), lab.sub.state(other)) == ("cancelled", "pending")
+    lab.sub.reserve(
+        "C-P-001-01", jobs=1, walltime_s_=600
+    )  # nothing of it is in a job: reserved again

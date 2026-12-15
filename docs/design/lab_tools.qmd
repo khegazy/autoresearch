@@ -1,0 +1,236 @@
+---
+title: "Lab tools and hooks"
+subtitle: "The Phase 1 tools for trials, approaches, requests, reports and budgets, the three Claude Code hooks, and the security events the tools raise"
+---
+
+An agent reaches the lab only through the proxy, and the proxy hands every `/lab/v1/*` call to
+one handler. This page describes the tools behind that handler that work package 14 adds to the
+submission tools of [Submitting trials](submission.qmd), and the three hooks that keep an agent
+informed. The section numbers refer to the interface specification
+(`docs/notes/plans/interface_spec.md`, revision 4), Sections 3, 5 and 6. Every tool states who may
+call it, and each caller rule and each filter on what an agent may see is a security boundary, so
+each has a test that tries to break it.
+
+All of it is plain blocking Python in worker threads under the lab's one lock, like the
+submission. The longest path from a tool to a change is `request_postdoc` -> `open_request` ->
+`Messenger.send` -> `Proxy.text_rules`.
+
+## 1. The pieces
+
+| Part | File | What it does |
+| --- | --- | --- |
+| Records | `records.py` | `find_record`, `list_records` (one lookup for every record kind), `Candidate`, the overwrite mode of `write_state_json` |
+| Trial tools | `trial_tools.py`, class `TrialTools` | `get_trial`, `leaderboard`, `read_rules`, `nominate_candidate` (all roles read; students nominate) |
+| State and hooks | `lab_view.py`, class `LabView` | `lab_state`, and what the three hooks answer: the news after a tool call, the stop gate, the compact catch-up |
+| Hook script | `hooks/lab_hook` (links `session_start`, `post_tool`, `stop`) | the one script Claude Code runs; it asks the lab over the agent's socket |
+| Flow tools | `flow_tools.py`, class `FlowTools`, class `Messenger` | approach, request, report, verdict, question, alert, budget, problem and digest tools; every message a tool posts |
+| Rules shared with the proxy | `proxy.py`: `Proxy.text_rules`, `check_humans`, `charge_write` | the size and mention rules and the one write counter, used for agent requests and for tool posts alike |
+| Wiring | `lab_manager.py`: `_lab_tools`, `_refusal_monitor` | builds the tools and hooks, gives the proxy its handler, lab threads and refusal monitor |
+
+## 2. Transport, refusals and security events
+
+`lab_tools.make_handler` keeps the shape described on the submission page, including its `prepare` and
+`release` steps for a call that needs a container outside the lock; this package adds four things.
+
+1. **`NoArguments`**, the input model of a tool that takes none (`lab_state`, `read_rules`).
+2. **POST hook routes.** A hook may answer a POST (the delivery acknowledgement of Section 4).
+3. **The refusal callback runs in a worker thread**, so a slow callback cannot hold the lock.
+4. **The rule `fetch_attack`.** A `Refusal(..., attack=True)` is reported to the monitor under the
+   rule `fetch_attack` (a tree entry under `.the_lab`, or a bundle R-READ refuses), and every
+   other refusal under its code. `serve` builds one `RefusalMonitor` from the `pings` section of
+   `lab.yaml` and gives it to both the proxy and the tool handler. Five attack refusals within the
+   window pause the agent (`sessions.stop(agent, reason="security", state="paused")`), but only
+   when its record says `running`; a test sends five through the real proxy socket and reads the
+   journal.
+
+## 3. Trial tools (`trial_tools.py`)
+
+| Tool | Who | What it does |
+| --- | --- | --- |
+| `get_trial` | every role | One trial of the visible server: state, run record, result, working scores, the last log line and the error tail. A hidden run (`H-`, `L-`) is answered exactly like an id that does not exist (`not_found`, one sentence); the pattern refuses those ids before the lab looks, so there is no oracle |
+| `leaderboard` | every role | A problem's candidates in rank order, scores rounded to multiples of `delta`, a verdict only once released |
+| `read_rules` | every role | The acceptance rule's text and settings and the budgets that concern the caller; never `ranking.keys` or `budget.lab_checks` |
+| `nominate_candidate` | student | Gate checks, a `Candidate` record, and 2k hidden runs: `Submission.reserve` holds one job slot per batch of the two arms, and `Submission.add_batch("full_eval", ..., src=..., reservation=...)` makes each arm; the answer has no run id |
+
+A nomination is all or nothing. If anything fails after the reservation is made (a hidden run that cannot be created, or the candidate record that cannot be written), `Submission.release` gives the reservation up and cancels every run of its batches that is still `pending`, part-made arms included, so no hidden run is left without a candidate and the next nomination of the same candidate id succeeds. A crash between the arms and the record cannot run that cleanup, so `TrialTools.step` releases, once a step, any open reservation that has no candidate record (the lab's lock rules out a nomination in progress). This is the smaller of the two designs considered: the other, writing the record first, would need the run ids that exist only after the arms are made.
+
+A candidate has the id `C-P-001-01`, the level `alpha x 6 / (pi^2 n^2)` (Section 3.3), and
+`required_effect`, which is `acceptance.delta`. Both arms (the challenger and the current best)
+use hidden seeds `0..k-1`. In Phase 1 the review is a placeholder (Section 4.3): a candidate
+passes when one of the caller's own trials ran that commit. The current best is the best accepted
+candidate, else the problem's `baseline_commit`.
+
+## 4. `lab_state` and the three hooks (`lab_view.py`, `hooks/lab_hook`)
+
+`lab_state` gives a student its assignment, allocation, open requests and trials, gives the
+postdoc the same for every student, and gives any other role `assignment: None`.
+
+The three hooks are one script that decides what to do from the name it was started under
+(`Path(sys.argv[0]).name`). It reads the agent's socket path from the environment, shares one
+deadline (10 s) across its request and its acknowledgement, and on any failure prints nothing,
+writes one line to stderr and exits 0, so a lab fault never stops an agent.
+
+1. **SessionStart.** The `resume` source asks for the catch-up text; the `compact` source asks a
+   second route, `/lab/v1/hooks/session_start_compact`, for the short key text. The `startup`
+   source prints nothing.
+2. **PostToolUse.** The lab answers with the events the agent has not been told, oldest first, in
+   at most 8 KiB, each with a `delivery_id`. The script prints them as `additionalContext`, and
+   only then acknowledges (`POST .../post_tool/ack`), which moves the agent's cursor (the resume
+   record's `last_event_seq`, forward only, validated as an integer from 0 to the journal's last
+   sequence number). A crash between the two repeats the delivery; it never loses one.
+   What is delivered: broadcasts, events addressed to the agent (`data.agent`:
+   `report.marked`, `question.answered`, `approval.decided`) and the agent's own trial states
+   (`scored`, `invalid`, `failed`, `rejected`). Events of class `hidden` (a `H-` or `L-` id, or
+   `data.hidden`) are never delivered; when a scan finds nothing to tell, the cursor moves past it
+   without an acknowledgement.
+3. **Stop.** The postdoc may always stop, and each stop writes the journal event `postdoc.turn`.
+   A student may stop while it has a trial in flight (including `submit_unknown`), an open or
+   held request, an open approval request, or a report that is in: waiting for the postdoc or the
+   professor, or one whose approach ended (rejected by the professor, or a closing report he approved;
+   the lab then replaces the student, D-050). A report returned by the postdoc, sent back by the
+   professor, or approved and not closing leaves the student its work, so the student is blocked. The block
+   is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
+   and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.
+
+## 5. Flow tools (`flow_tools.py`)
+
+| Tool | Who | What it does |
+| --- | --- | --- |
+| `write_approach_note` | student | Writes an approach record (`A-id`, branch `idea/<n>`) and asks the postdoc to agree (an `approach_note` request) |
+| `agree_approach` | postdoc | Agrees, or records objections; after the window, the student's choice stands |
+| `amend_approach` | student | Appends an amendment; one that `touches` the success test, evaluation or pool is refused |
+| `request_postdoc` | student | A request of reason `blocked`, `problem_change`, `more_budget`, `early_kill`, `early_success`, `overlap` or `alert`, with that reason's fields |
+| `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks or closes |
+| `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder that resolves or the id of an existing record. A revision of a returned report is allowed once while it waits (`duplicate_open` after that) |
+| `record_verdict` | postdoc | The mark on a report, with the effects of `send_back` and `reject` |
+| `ask_professor` | postdoc | A question for the professor in a new private thread |
+| `raise_alert`, `clear_alert` | postdoc | An alert on `scope.paths` and `scope.data` of `main` |
+| `allocate_budget`, `extend_pool` | postdoc | The `budget_allocation` and `pool_extension` decisions, directly when within the limits, else through an approval request that `FlowTools.step` applies after the professor approves |
+| `write_problem_statement` | postdoc | Creates a problem record |
+| `write_digest_commentary` | postdoc | Commentary beside a digest, results only as placeholders |
+
+**One way to ask the postdoc.** Students cannot message the postdoc (proxy rule 2), so every tool
+that reaches the postdoc goes through `FlowTools.open_request`: a `request` record and a private
+thread between the two, with the message posted as the student, with the admin login and the
+student's `X-Agent-Id`. The postdoc's replies go through `reply_request`, because the proxy keeps
+agents out of lab-managed threads (`lab_threads`).
+
+**One path for messages.** `Messenger.send` does three things in this order: `check` runs the
+proxy's text rules, the proxy's one write counter is charged (`rate_limited`), and the message is
+posted. The checks come before anything is written, so a refused call changes nothing.
+
+## 6. Two security findings from review, and what was changed
+
+An automated review of `flow_tools.py` raised two problems. Both were checked before they were fixed.
+
+1. **Tool posts skipped the message rules (real).** `Messenger.send` posted straight to the_lab.api,
+   so the checks in the proxy's `_message_rules` never ran on text that a tool posts for an agent:
+   a student's request could mention a human by name, or the postdoc, and the text length was the
+   only rule. Fix: the size and mention part of `_message_rules` is now `Proxy.text_rules`, and the
+   human-name check is `check_humans`. The proxy calls both for an agent's own message, and `serve`
+   lends `text_rules` to `Messenger`, which reads the humans with its own client. There is one copy
+   of the rules. Only the text rules apply to a tool post: the tool chooses the thread's members, so
+   the rules on recipients and on lab threads do not. Tests fail on the old code (a text mentioning
+   a human or the postdoc, in a code span too, for each tool that posts).
+2. **A typed number could slip through a table cell (real).** The old pattern missed numbers glued
+   to letters or punctuation (`x0.93`, `0.93x`, `1e-3`, `0,93`, `.93`) and digits of other scripts.
+   Fix: `FlowTools.typed_digits` removes the placeholders that resolve (an existing trial with the metric, or a candidate with `full`) and the lab ids that name an existing record, and refuses any character left for which
+   `str.isnumeric()` is true (this includes fullwidth and Arabic-Indic digits, fractions and Roman
+   numerals). It is used for report table cells and digest commentary. A report's `claim`,
+   `summary` and `body` stay free text, because the specification names only table cells and
+   commentary, and prose such as "ten seeds" or "100 steps" would otherwise be refused. A number
+   written in words ("zero point nine") is not caught; the rule cannot, and it is a limit, not a bug.
+
+## 7. Tests
+
+| File | Tests | What |
+| --- | --- | --- |
+| `tests/test_trial_tools.py` | 33 | the four trial tools: R-VIEW (hidden runs look absent), the ranking, nomination gates, hidden runs, the candidate record |
+| `tests/test_lab_view.py` | 40 | `lab_state` per role, event delivery, size limit, cursor, the stop gate and its exhaustion |
+| `tests/test_hooks.py` | 37 | the real hook script against a loopback server: every source and event, every failure (down, slow, bad answer) gives silence and exit 0, deadlines |
+| `tests/test_flow_tools.py` | 185 | every flow tool: roles, each refusal code, what a refusal leaves unchanged, windows and expiry, the text rules, typed digits |
+| `tests/test_flow_real_server.py` | 3 | the tools that post, against the pinned, patched the_lab.api: private to the two agents, the sender's identity, a reply in the same thread |
+| `tests/test_phase1_wiring.py` | 18 | the handler `serve` builds: tool lists per role, hooks served, lent counter and text rules, one step loop |
+| `tests/test_lab_tools.py`, `test_records.py`, `test_submission.py`, `test_sessions.py`, `test_lab_manager.py`, `proxy/test_proxy_messages.py` | additions | the transport and record additions, pricing helpers, `advance_events`, the compact route, five attack refusals pausing an agent through `serve`, the counter, and `text_rules` |
+
+## 8. Where this page departs from the specification, or fills a gap
+
+Each item has a reason. Those marked **question** are listed for the owner in the report.
+
+- **The compact SessionStart has its own route**, `/lab/v1/hooks/session_start_compact`. The proxy hands
+  handlers the path without its query string, so a `?source=compact` could not be told apart. **Question.**
+- **One script, `hooks/lab_hook`, with three links.** The hook of work package 9a, `session_start`,
+  became a link to it, so the connection code, deadline and failure rule exist once.
+- **One event cursor** (`last_event_seq`), shared with the catch-up message, and a scan with nothing
+  to deliver advances it without an acknowledgement. Reason: two cursors would drift apart.
+- **Events delivered** are broadcasts, addressed events and the agent's own trial states. Today only
+  `report.marked` is emitted among the addressed ones; the console package must emit
+  `question.answered` and `approval.decided` with `data.agent`. **Question.**
+- **Stop-rule readings.** `submit_unknown` counts as a trial in flight; "report submitted" means a report waiting for a verdict or one that ended the approach (see Section 4, item 3); the ninth stop is allowed after eight blocks. "Resume the
+  session with a message" belongs to package 9c.
+- **Postdoc turns** come from the journal event `postdoc.turn`; an objection window also ends
+  without objections (`student_choice_stands`); the `method_disagreement` decision and event are
+  written only if there are objections.
+- **Candidates:** the hidden case folder is `<private>/hidden/<case_set>`; both arms use hidden seeds
+  `0..k-1`; `acceptance.delta` is returned as `required_effect`; the record adds `challenger_runs`
+  and `best_runs`. **Question** (folder and `delta`).
+- **Requests:** the reasons offered are those above, with the fields I read from Plan L410-420;
+  `fault` is Phase 2; `round_cap` is 0 (no cap in Phase 1) and an extension answers `not_offered`.
+- **`amend_approach` takes a declared `touches` list** instead of parsing the text for what it
+  changes. A parser could be fooled; a refusal can be argued with by calling `request_postdoc`.
+- **`extend_pool` takes the new totals** and never lowers them. **Question** (totals or increments).
+- **The approach branch is `idea/<n>`**, derived from the id. **Question.**
+- **`write_problem_statement` only creates**; a direction is refused, the site must equal the lab's
+  site, and a pool above the ceiling is `invalid`.
+- **Digest commentary** is stored as `digests/<id>.commentary.md`. **Question.**
+- **`ask_professor`'s cap** counts the postdoc's open questions plus open approval requests.
+- **Alert patterns** use `fnmatch.fnmatchcase` on the files of `main` (so `*` matches `/`); data
+  paths must equal an entry of the template's `data` list.
+- **`lab_state` problems** are those with an allocation or one of the caller's approaches.
+- **Budget and pool approvals** are applied by `FlowTools.apply_approved` (the decision gets
+  `approval: AR-id`). The request is marked `stale` in the decision log, with the reason, and not applied, if the professor's decision names another hash than the request has, the problem record's hash changed, or an allocation no longer fits the pool (`FlowTools.check_shares`, the check `allocate_budget` makes when it files). One open allocation request is allowed per student, problem and type. `Submission.apply_approvals`
+  now skips requests that are not `large_compute` on an approach, so it does not close them as stale.
+- **Tool-post refusals of the text rules use the code `invalid`** (also when the list of humans cannot be read: the check fails closed), with the proxy's rule name in the
+  reason (`no_humans`, `postdoc_unreachable`), except length, which is `too_long`. The codes of
+  Section 5.1 are a closed list, and two more would change the specification.
+- **Table cells and digest commentary hold no digit outside a placeholder that resolves or the id of an existing record.** The
+  specification says "numbers only as placeholders"; this is that rule applied to every digit.
+
+## 9. Measured, and only reasoned
+
+**Measured** (tests, run here):
+
+- Every tool's roles, refusals and what a refusal leaves unchanged; the hook script against a
+  loopback server, including timeouts; the tools that post, against the real pinned the_lab.api; five
+  attack refusals at the proxy pausing an agent through `serve`.
+
+**Only reasoned** (not measured):
+
+- How Claude Code behaves with the hooks' output: the exact meaning of `decision: block` for Stop
+  and of `additionalContext` for PostToolUse, and how an agent uses 8 KiB of news.
+- That all three hooks answer inside Claude Code's own limit, since the script's deadline is 10 s.
+- Whether agents find the refusal sentences enough to act on.
+
+## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
+
+The writer of the acceptance verdict, the stop gate's
+"resume with a message", the digest scheduler, the Phase 2 and 3 tools and the rule parts that
+belong to them, and the events the console must emit.
+
+## Confidence
+
+- **Sure** (tests, run here): every caller rule and every refusal code of the tools; that hidden
+  runs never appear in any answer, event or hook; that a refused call changes nothing; the hook
+  script's behaviour on every failure; the posts against the real server; that the two reported
+  security problems were real and are fixed.
+- **Fairly sure:** that the readings in Section 8 are what the specification means.
+- **Unsure:** how real agents respond to the hooks and refusal sentences; whether the typed-digit
+  rule is too strict for the postdoc's commentary in practice (it refuses "ten seeds" and "A1");
+  that an id such as `T-000093` can still carry a number, which is a limit of any rule that allows ids.
+
+## Connections
+
+- [Submitting trials](submission.qmd) is the transport and the gates; `nominate_candidate` calls its `quote`, `reserve` and `add_batch`.
+- [The proxy](proxy.qmd) owns the message rules and the write counter that the tools now share.
+- [Records and pings](records.qmd) defines the records, decisions and events used here.
+- [Sessions](sessions.qmd) owns the resume record whose cursor the hooks move.

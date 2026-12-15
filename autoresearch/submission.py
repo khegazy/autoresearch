@@ -73,10 +73,9 @@ from autoresearch.records import (
     Alert,
     Approach,
     ApprovalRequest,
-    Budget,
-    BudgetAllocation,
-    Pool,
+    PoolExtension,
     Problem,
+    Record,
     RunRecord,
     RunResult,
     Strict,
@@ -84,6 +83,7 @@ from autoresearch.records import (
     append_decision,
     batch_change,
     canonical_sha256,
+    find_record,
     ident,
     next_state_id,
     read_decisions,
@@ -177,6 +177,7 @@ class ProblemPools(Keys):
 
     default: PoolSize
     ceiling: PoolSize
+    full_evals: int = Field(10, ge=1)  # candidates a problem may nominate (Sec. 2.3)
 
 
 class Budgets(Keys):
@@ -215,13 +216,46 @@ class ProjectKeys(Keys):
 
 
 class Limits(Keys):
-    """``students.max_jobs``, ``jobs.total_max`` and ``communication.max_open_requests`` (Sec. 2.3)."""
+    """``students.max_jobs`` and ``jobs.total_max`` (Sec. 2.3)."""
 
     max_jobs: int = Field(2, ge=1)
     total_max: int | None = Field(
         4, ge=1
     )  # spec Sec. 2.3: 4 during the build; null lifts it only when written
+
+
+class Communication(Keys):
+    """``communication`` (Sec. 2.3): the limits on what agents say."""
+
     max_open_requests: int = Field(3, ge=1)
+    message_max_chars: int = Field(4000, ge=1)
+    objection_turns: int = Field(2, ge=1)
+
+
+class PrimaryScore(Keys):
+    """``acceptance.primary_score``: the score of Eq. (1), positive and lower is better (C-10)."""
+
+    name: str
+    lower_is_better: Literal[True] = True
+    positive: Literal[True] = True
+
+
+class Acceptance(Keys):
+    """``acceptance`` (Sec. 2.3). ``delta`` is null until the baseline's spread is measured; it is also the rounding step of the scores agents see."""
+
+    primary_score: PrimaryScore
+    delta: float | None = Field(None, gt=0)
+    alpha: float = Field(0.05, gt=0, lt=1)
+    seeds: int = Field(10, ge=2)
+
+
+class Ranking(Keys):
+    """``ranking.keys`` (Sec. 2.3): candidates are ordered by these in turn. Never shown to agents."""
+
+    keys: list[Literal["full_rounded", "working_mean", "nominated_at"]] = [
+        "full_rounded",
+        "working_mean",
+    ]
 
 
 class Packing(Keys):
@@ -243,7 +277,7 @@ class Evaluation(Keys):
 
 
 class Settings(Keys):
-    """The keys of ``lab.yaml`` that submission reads (Sec. 2.3); node-hours become integer milli-node-hours."""
+    """The keys of ``lab.yaml`` that submission and the lab tools read (Sec. 2.3); node-hours become integer milli-node-hours."""
 
     lab: LabIds
     templates: dict[str, Template]
@@ -251,7 +285,9 @@ class Settings(Keys):
     students: Limits = Limits()
     jobs: Limits = Limits()
     project: ProjectKeys
-    communication: Limits = Limits()
+    communication: Communication = Communication()
+    acceptance: Acceptance
+    ranking: Ranking = Ranking()
     packing: Packing = Packing()
     evaluation: Evaluation = Evaluation()
 
@@ -630,7 +666,12 @@ class Submission:
         return cost | {t: -(-job // len(waiting)) for t in waiting}
 
     def spent(
-        self, *, kinds: set[str] | None = None, student: str | None = None, **where: str
+        self,
+        *,
+        kinds: set[str] | None = None,
+        student: str | None = None,
+        agent_view: bool = False,
+        **where: str,
     ) -> tuple[int, int]:
         """Return ``(milli-node-hours, trials)`` charged to the runs that match; the one counter of Sec. 2.5.
 
@@ -640,6 +681,10 @@ class Submission:
             Run kinds to count (default: every kind).
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
+        agent_view : bool
+            Charge each started hidden run (or one still waiting for its job) (``full_eval``, ``locked_test``, ``planted``) at its reserved
+            size, not its measured one, so no number an agent sees depends on how long a hidden run took
+            (spec Sec. 3.4, R-VIEW). The pool of a problem is counted this way.
         **where
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
@@ -656,13 +701,23 @@ class Submission:
                     or self.last[trial].get("failure") in LAB_FAULTS
                 ):
                     continue
+                started = (
+                    (r := self.results.get(trial)) is not None
+                    and r.started_at is not None
+                )  # a started hidden run that cost nothing still counts (R-VIEW)
+                if (
+                    agent_view
+                    and run.kind in RUN_PREFIX
+                    and (milli_hours > 0 or started)
+                ):
+                    milli_hours = round(run.reserved_node_hours * 1000)
                 total, count = total + milli_hours, count + (milli_hours > 0)
         return total, count
 
     def pool(self, problem: Problem) -> PoolSize:
         """Return a problem's pool: the latest ``pool_extension`` decision, else the problem's own, else the default."""
         extended = [
-            Pool.model_validate(d.value)
+            PoolExtension.model_validate(d.value)
             for d in read_decisions(self.decisions.path)
             if d.kind == "pool_extension" and d.target == problem.id
         ]
@@ -670,6 +725,14 @@ class Submission:
         if chosen is None:
             return self.lab.budget.problem.default
         return PoolSize.model_construct(node_hours=chosen.node_hours_milli, trials=chosen.trials, days=chosen.days)  # fmt: skip
+
+    def allocations(self, problem: str) -> dict[str, dict[str, Any]]:
+        """Return each student's current allocation on a problem, ``{student: {node_hours_milli, trials, ...}}``: the latest ``budget_allocation`` decision of each."""
+        return {
+            d.target: d.value
+            for d in read_decisions(self.decisions.path)
+            if d.kind == "budget_allocation" and d.value["problem"] == problem
+        }
 
     def check_budgets(
         self,
@@ -691,7 +754,7 @@ class Submission:
         """
         pool = self.pool(problem)
         if kind in POOLED:
-            used, count = self.spent(kinds=POOLED, problem=problem.id)
+            used, count = self.spent(kinds=POOLED, problem=problem.id, agent_view=True)
             if (
                 used + need_milli > pool.node_hours
                 or count + need_trials > pool.trials
@@ -700,14 +763,13 @@ class Submission:
             ):
                 raise Refusal("budget_problem", f"the pool of {problem.id} has {max(pool.node_hours - used, 0) / 1000:g} node-hours and {max(pool.trials - count, 0)} trials left, and is open for {pool.days} days; this call needs {need_milli / 1000:g} node-hours and {need_trials} trials")  # fmt: skip
         if student is not None:
-            allowance = [a for d in read_decisions(self.decisions.path) if d.kind == "budget_allocation" and d.target == student and (a := BudgetAllocation.model_validate(d.value)).problem == problem.id]  # fmt: skip
             used, count = self.spent(student=student, problem=problem.id)
-            share = allowance[-1] if allowance else Budget(node_hours_milli=0, trials=0)
+            share = self.allocations(problem.id).get(student, {"node_hours_milli": 0, "trials": 0})  # fmt: skip
             if (
-                used + need_milli > share.node_hours_milli
-                or count + need_trials > share.trials
+                used + need_milli > share["node_hours_milli"]
+                or count + need_trials > share["trials"]
             ):
-                raise Refusal("budget_student", f"your allocation on {problem.id} has {max(share.node_hours_milli - used, 0) / 1000:g} node-hours and {max(share.trials - count, 0)} trials left; ask the postdoc for more")  # fmt: skip
+                raise Refusal("budget_student", f"your allocation on {problem.id} has {max(share['node_hours_milli'] - used, 0) / 1000:g} node-hours and {max(share['trials'] - count, 0)} trials left; ask the postdoc for more")  # fmt: skip
         used, _ = self.spent(site=self.site.site)
         if used + need_milli > self.lab.budget.project[self.site.site]:
             raise Refusal(
@@ -729,20 +791,12 @@ class Submission:
             Tool("cancel_trial", students, 1, CancelTrial, self.cancel_trial),
         ]  # fmt: skip
 
-    def find(
-        self, kind: type[Approach] | type[Problem], ident_: str
-    ) -> tuple[Any, str]:
-        """Read an approach or a problem record from the notebook by id; raises ``Refusal`` ``not_found`` if absent."""
-        pattern = (
-            "problems/*/approaches/{}.md"
-            if kind is Approach
-            else "problems/{}/problem.md"
-        )
-        for path in self.notebook.glob(pattern.format(ident_)):
-            return read_record(
-                self.notebook, path.relative_to(self.notebook).as_posix()
-            )
-        raise Refusal("not_found", f"no {kind.KIND} {ident_}")
+    def find[R: Record](self, kind: type[R], ident_: str) -> tuple[R, str]:
+        """Read a record of any kind from the notebook by id; ``Refusal`` ``not_found`` if there is none (one text for a missing and a malformed id)."""
+        try:
+            return find_record(self.notebook, kind, ident_)
+        except FileNotFoundError:
+            raise Refusal("not_found", f"no {kind.KIND} {ident_}") from None
 
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
@@ -862,15 +916,12 @@ class Submission:
         # Gate 7: budgets. The call joins a batch of the same commit that is still waiting for company (packing),
         # so it is charged the growth of that job's reserved size, not a whole job.
         problem, _ = self.find(Problem, approach.problem)
-        seconds = walltime_s(template, approach.trial_steps)
         limits = self.lab.budget.approval
         for pack in (
             True,
             False,
         ):  # one decision: pack unless the packed call is large; then size the unpacked one
-            lanes = self.lanes(("agent", agent.lab_id, commit, arguments.template, approach.trial_steps), seeds, pack=pack)  # fmt: skip
-            per_trial = [reserved_milli(seconds, before + len(new), self.node_share(before + len(new))) for _, before, new in lanes]  # fmt: skip
-            total = sum(max(self.job_milli(seconds, before + len(new)) - self.job_milli(seconds, before), 0) for _, before, new in lanes)  # fmt: skip
+            per_trial, total = self.quote(template, approach.trial_steps, seeds, ("agent", agent.lab_id, commit, arguments.template, approach.trial_steps), pack)  # fmt: skip
             large = max(per_trial) > limits.per_trial or total > limits.per_batch
             if not large:
                 break
@@ -892,6 +943,25 @@ class Submission:
         }  # fmt: skip
 
     # -------------------------------------------------------------------------- packing
+
+    def quote(
+        self,
+        template: Template,
+        steps: int,
+        seeds: list[int],
+        key: tuple[str, str | None, str, str, int] | None = None,
+        pack: bool = False,
+    ) -> tuple[list[int], int]:
+        """Return the reserved sizes of a call, in milli-node-hours: ``([one trial's size in each batch], what the call adds to the reservations)``.
+
+        The one arithmetic for a student's ``submit_trial`` (with its ``key`` and ``pack``, see
+        :meth:`lanes`) and for a candidate's hidden runs (``nominate_candidate``: no packing).
+        """
+        seconds = walltime_s(template, steps)
+        lanes = self.lanes(key, seeds, pack)
+        per_trial = [reserved_milli(seconds, before + len(new), self.node_share(before + len(new))) for _, before, new in lanes]  # fmt: skip
+        total = sum(max(self.job_milli(seconds, before + len(new)) - self.job_milli(seconds, before), 0) for _, before, new in lanes)  # fmt: skip
+        return per_trial, total
 
     def node_share(self, gpus: int) -> Fraction:
         """Return ``f`` of spec Sec. 2.5 for a job of ``gpus`` GPUs: a fraction of a node in the shared QOS, else 1 (whole nodes)."""
@@ -946,7 +1016,10 @@ class Submission:
         )  # fmt: skip
 
     def lanes(
-        self, key: tuple[str, str | None, str, str, int], seeds: list[int], pack: bool
+        self,
+        key: tuple[str, str | None, str, str, int] | None,
+        seeds: list[int],
+        pack: bool,
     ) -> list[tuple[str | None, int, list[int]]]:
         """Split seeds into batches of at most ``gpus_per_node`` (one batch is one job on one node, Sec. 4.1).
 
@@ -1119,22 +1192,26 @@ class Submission:
         if opened >= self.lab.communication.max_open_requests:
             self.move(trials, "pending", waiting_for=["approval_cap"])
             return
+        number = self.file_approval(student, self.subject(approach_id, trials))
+        self.move(trials, "pending", waiting_for=["approval"], approval=number)
+
+    def file_approval(self, requested_by: str, subject: Subject, note: str = "") -> str:
+        """Write an approval request for a subject and raise ``approval.needed``; return its ``AR`` id (the one writer of ``state/approvals/``)."""
         number = next_state_id(
             "AR", (p.name for p in (self.state_dir / "approvals").glob("AR-*.json"))
         )
         request = ApprovalRequest.issue(
-            id=number, requested_by=student, created_at=utc_now(), note="",
-            subject=self.subject(approach_id, trials),
+            id=number, requested_by=requested_by, created_at=utc_now(), note=note, subject=subject
         )  # fmt: skip
         write_state_json(self.state_dir / "approvals" / f"{number}.json", request)
         emit(
             self.events,
             "approval.needed",
             number,
-            f"large_compute request {number} from {student}",
-            data={"agent": student},
+            f"{subject.type} request {number} from {requested_by}",
+            data={"agent": requested_by},
         )
-        self.move(trials, "pending", waiting_for=["approval"], approval=number)
+        return number
 
     def apply_approvals(self) -> None:
         """Act on the professor's decisions (Sec. 7), each at most once, and file requests the cap deferred.
@@ -1157,6 +1234,11 @@ class Submission:
                     or f"cap:{self.runs[trial].student}:{self.runs[trial].approach}"
                 ].append(trial)
         for request, decision in self.approvals():
+            if (
+                request.subject.type != "large_compute"
+                or not request.subject.target.startswith("A-")
+            ):
+                continue  # a budget or pool request holds no trials; FlowTools.apply_approved acts on it
             trials = sorted(
                 t
                 for t in held.get(request.id, [])
@@ -1204,12 +1286,20 @@ class Submission:
         Raises
         ------
         ValueError
-            If the candidate already has a reservation or ``jobs`` is below 1.
+            If the candidate already has a reservation or ``jobs`` is below 1. A reservation that was
+            released before any of its batches was in a job (a failed nomination) does not count: the
+            candidate is reserved again, and the old batches, all cancelled, stop counting as its own.
+            A released reservation that has a batch in a job stays closed (:meth:`add_batch` refuses it).
         """
-        if owner in self.reservations or jobs < 1:
+        held = self.reservations.get(owner)
+        spent = held and any(self.in_job(ts) for b, ts in self.batches().items() if self.reserved_batch.get(b) == owner)  # fmt: skip
+        if jobs < 1 or (held and (not held["released"] or spent)):
             raise ValueError(
                 f"{owner} already has a reservation, or {jobs} is not a number of jobs"
             )
+        self.reserved_batch = {
+            b: o for b, o in self.reserved_batch.items() if o != owner
+        }
         emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_})  # fmt: skip
         self.reservations[owner] = {
             "jobs": jobs,
@@ -1219,8 +1309,11 @@ class Submission:
         }
 
     def release(self, owner: str) -> None:
-        """Give a reservation up (a candidate that was withdrawn); its slots are free again at once."""
+        """Give a reservation up (a failed nomination); its slots are free again at once, and every run of its batches that is still ``pending`` is cancelled (nothing has started: no charge)."""
         if owner in self.reservations and not self.reservations[owner]["released"]:
+            for batch, trials in self.batches().items():
+                if self.reserved_batch.get(batch) == owner:
+                    self.move([t for t in trials if self.state(t) == "pending"], "cancelled")  # fmt: skip
             emit(
                 self.events,
                 "trial.reservation_released",

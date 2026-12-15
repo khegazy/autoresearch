@@ -38,6 +38,13 @@ from autoresearch.sessions import (
 from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
 
 HERE = Path(__file__).parent
+THE_LAB_PYTHON = (
+    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
+    / "venvs"
+    / "the_lab"
+    / "bin"
+    / "python"
+)  # the pinned, patched the_lab.api's interpreter
 REAL_CHILD = list(
     rread.CHILD
 )  # the lab's own child; ``conftest.py`` replaces ``rread.CHILD`` for each test
@@ -62,6 +69,12 @@ def wait_for(condition, what, timeout=30.0):
 def gone(pid: int) -> bool:
     """Whether process ``pid`` has ended (a zombie counts as ended), as the lab manager judges it."""
     return process_start(pid) is None
+
+
+def run_hook(url, stdin, name="session_start", user="postdoc", timeout=30, **env):
+    """Run the lab's hook script ``name`` (one of the links in ``hooks/``) with ``stdin`` against the lab at ``url``; return the finished process (text output)."""
+    environment = {"THE_LAB_API_URL": url, "THE_LAB_USER": user, "THE_LAB_PASSWORD": "pw", "PATH": "/usr/bin:/bin", **env}  # fmt: skip
+    return subprocess.run([sys.executable, "-I", str(HERE.parent / "hooks" / name)], input=stdin, capture_output=True, text=True, env=environment, timeout=timeout)  # fmt: skip
 
 
 def make_lab(lab, *agent_ids):
@@ -341,6 +354,7 @@ SUBMISSION_LAB = {
         "project": {"test": 100}, "lab_checks": 2, "review": 2,
     },
     "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3}, "packing": {"wait_minutes": 0},
+    "acceptance": {"primary_score": {"name": "rel_l2"}, "delta": 0.05, "alpha": 0.05, "seeds": 4},
     "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
@@ -376,6 +390,12 @@ class FakeLabApi:
         self.ideas: list[dict] = []
         self.resources: dict[str, dict] = {}
         self.cancelled: list[str] = []
+        self.humans: list[
+            dict
+        ] = []  # the humans of the server, as ``GET /api/v1/humans`` lists them
+        self.posts: list[
+            tuple[str, str, dict]
+        ] = []  # messages and threads the lab tools posted: (path, X-Agent-Id, body)
         self.fail_next: int | None = None
         self.client = httpx.Client(
             transport=httpx.MockTransport(self._route), base_url="http://thelab"
@@ -407,6 +427,17 @@ class FakeLabApi:
                     "experiments": list(self.experiments.values()),
                     "count": len(self.experiments),
                 },
+            )
+        if method == "GET" and path == "/api/v1/humans":
+            return httpx.Response(200, json={"humans": self.humans})
+        if method == "POST" and path in ("/api/v1/threads", "/api/v1/messages"):
+            self.posts.append((path, request.headers["X-Agent-Id"], body))
+            thread = 100 + sum(p == "/api/v1/threads" for p, *_ in self.posts)
+            return httpx.Response(
+                200,
+                json={"thread": {"id": thread}}
+                if path.endswith("threads")
+                else {"id": len(self.posts)},
             )
         if method == "POST" and path == "/api/v1/ideas/new":
             self.ideas.append(body)
@@ -455,6 +486,7 @@ def make_submission(
     site_changes=None,
     approach=None,
     pool=None,
+    problem=None,
     clients=None,
     clock=None,
     bundle=None,
@@ -463,7 +495,7 @@ def make_submission(
 
     Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
     ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``; ``clock`` (a :class:`Clock`) and
-    ``bundle`` (gate 3.2's function) are passed to the ``Submission`` if given. ``student1-g1`` is allocated 5
+    ``bundle`` (gate 3.2's function) are passed to the ``Submission`` if given. ``problem`` adds fields to ``P-001``. ``student1-g1`` is allocated 5
     node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given. ``clients`` (``{visible, hidden}`` httpx clients) replace the fakes, for the real server.
     """
     from types import SimpleNamespace
@@ -493,7 +525,7 @@ def make_submission(
         folder.mkdir(parents=True, exist_ok=True)
     recover_notebook(notebook)
     base = {"originator": "professor", "created_at": utc_now()}
-    write_record(notebook, Problem(id="P-001", question="q", success_test="s", baseline="b", site="test", pool=pool, **base))  # fmt: skip
+    write_record(notebook, Problem(**{"id": "P-001", "question": "q", "success_test": "s", "baseline": "b", "site": "test", "pool": pool, **base, **(problem or {})}))  # fmt: skip
     write_record(notebook, Approach(**{
         "id": "A-001", "originator": "student1-g1", "created_at": utc_now(), "problem": "P-001", "claim": "c",
         "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
@@ -525,6 +557,136 @@ def make_submission(
             bundle=sub.bundle, clock=sub.clock,
         ),
     )  # fmt: skip
+
+
+# --- the Phase 1 tools (package 14) ----------------------------------------------------------
+
+BIG_BUDGET = {
+    "approval": {"per_trial": 5, "per_batch": 50, "per_student": 80},
+    "problem": {"default": {"node_hours": 100, "trials": 2000, "days": 7}, "ceiling": {"node_hours": 200, "trials": 4000, "days": 14}, "full_evals": 10},
+    "project": {"test": 1000}, "lab_checks": 2, "review": 2,
+}  # fmt: skip
+PROXY_AGENTS = {
+    "student": make_agent("student1-g1"),
+    "postdoc": make_agent("postdoc", "postdoc"),
+    "skeptic": make_agent("skeptic-RP-001", "skeptic"),
+    "reviewer": make_agent("reviewer-RV-001", "reviewer"),
+    "investigator": make_agent("investigator-IV-001", "investigator"),
+}
+
+
+def make_phase1(tmp_path: Path, **kwargs):
+    """A ``make_submission`` lab with the trial tools behind the real handler.
+
+    Adds ``tools`` (:class:`autoresearch.trial_tools.TrialTools`), ``cases`` (the hidden case folder of
+    the case set, with one case), ``refusals`` (what the handler told ``on_refusal``), and
+    ``call(agent, tool, **arguments)`` / ``list(agent)``, which go through ``lab_tools.make_handler``
+    exactly as the proxy does, returning the JSON body. ``parse`` builds a tool's input model and
+    ``write_report`` writes a report record.
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from autoresearch.flow_tools import FlowTools, Messenger
+    from autoresearch.lab_tools import make_handler
+    from autoresearch.lab_view import LabView
+    from autoresearch.proxy import Proxy
+    from autoresearch.proxy import Refusal as ProxyRefusal
+    from autoresearch.records import Report, write_record
+    from autoresearch.trial_tools import TrialTools
+
+    lab = make_submission(tmp_path, **kwargs)
+    lab.cases = lab.private / "hidden" / "sel-v1"
+    (lab.cases / "case1").mkdir(parents=True)
+    (lab.cases / "case1" / "input.txt").write_text("x\n")
+    lab.cursors = {}  # the event cursor of each agent, as ``Sessions`` keeps it in the resume record
+    lab.sessions = SimpleNamespace(
+        read_record=lambda agent: SimpleNamespace(
+            last_event_seq=lab.cursors.get(agent, 0)
+        ),
+        advance_events=lambda agent, seq: lab.cursors.__setitem__(
+            agent, max(seq, lab.cursors.get(agent, 0))
+        ),
+    )
+    lab.tools, lab.refusals = TrialTools(lab.sub), []
+    lab.view = LabView(lab.sub, lab.tools, lab.sessions)
+    lab.posts, lab.writes, lab.write_limit = (
+        lab.api.posts,
+        {},
+        30,
+    )  # what the tools posted; the write counter and its limit
+
+    def charge(agent):  # Proxy.charge_write
+        if lab.writes.get(agent.lab_id, 0) >= lab.write_limit:
+            raise ProxyRefusal("rate_limit", "at most 30 message writes per hour")
+        lab.writes[agent.lab_id] = lab.writes.get(agent.lab_id, 0) + 1
+
+    proxy = Proxy(  # only its text rules run here; it never connects
+        [*PROXY_AGENTS.values(), make_agent("student2-g1")],
+        upstream_socket=tmp_path / "no.sock",
+        admin_login=("admin", "x"),
+        request_log=tmp_path / "requests.jsonl",
+        message_max_chars=lab.sub.lab.communication.message_max_chars,
+    )
+    messenger = Messenger(
+        lab.api.client, lambda member: "api-" + member, proxy.text_rules, charge
+    )
+    lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger)
+    tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
+    by_name = {t.name: t for t in tools}
+    lock = asyncio.Lock()
+    hooks, posts = lab.view.routes(lock)
+    handler = make_handler(
+        tools,
+        phase=lab.sub.lab.lab.phase,
+        lock=lock,
+        on_refusal=lambda *r: lab.refusals.append(r),
+        hooks=hooks,
+        posts=posts,
+    )
+    lab.route = lambda agent, method, path, body=None: asyncio.run(
+        handler(agent, method, path, body)
+    )
+
+    def call(agent, tool, **arguments):
+        status, body = asyncio.run(
+            handler(agent, "POST", f"/lab/v1/tools/{tool}", arguments)
+        )
+        assert status == 200, body
+        return body
+
+    lab.call = call
+    lab.list = lambda agent: asyncio.run(handler(agent, "GET", "/lab/v1/tools", None))[
+        1
+    ]["tools"]
+    lab.parse = lambda tool, **arguments: by_name[tool].model.model_validate(arguments)
+    lab.write_report = lambda id, **fields: write_record(lab.notebook, Report(**{
+        "id": id, "originator": "student1-g1", "created_at": "2026-12-14T10:00:00Z", "problem": "P-001", "approach": "A-001",
+        "stage": "screen", "proposed_verdict": "good", "claim": "c", "summary": "s", **fields,
+    }))  # fmt: skip
+    return lab
+
+
+def init_project(lab, files: dict[str, str]) -> str:
+    """Make ``<scratch>/project`` a git repository whose ``main`` holds ``files``; return its commit (what ``raise_alert`` and ``write_problem_statement`` read)."""
+    repo = lab.root / "project"
+    env = {**os.environ, **GIT_IDENTITY}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "base"],
+    ):
+        subprocess.run(["git", "-C", repo, *args], check=True, env=env)
+    return subprocess.run(
+        ["git", "-C", repo, "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
 
 
 def submit(
@@ -615,15 +777,6 @@ def running_job(lab, seeds=(0, 1, 2, 3)):
 
 def cancel(lab, trial, agent=None):
     return lab.sub.cancel_trial(agent or lab.agent, CancelTrial(trial=trial))
-
-
-THE_LAB_PYTHON = (
-    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
-    / "venvs"
-    / "the_lab"
-    / "bin"
-    / "python"
-)  # the pinned install
 
 
 def fake_slurm():

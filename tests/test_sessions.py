@@ -1454,6 +1454,25 @@ def test_two_threads_starting_the_same_agent_do_not_race(lab):
     )  # started once, resumed three times
 
 
+def test_advance_events_moves_the_cursor_forward_only_and_keeps_the_rest_of_the_record(
+    lab,
+):
+    sessions = lab.sessions()
+    before = sessions.create(STUDENT)
+    sessions.advance_events(STUDENT, 5)
+    sessions.advance_events(STUDENT, 3)  # an old ack arriving late
+    sessions.advance_events(STUDENT, 5)
+    after = sessions.read_record(STUDENT)
+    assert (
+        after.last_event_seq == 5
+        and after.model_copy(update={"last_event_seq": 0}) == before
+    )
+    sessions.advance_events(STUDENT, 9)
+    assert sessions.read_record(STUDENT).last_event_seq == 9
+    with pytest.raises(ValueError):
+        sessions.advance_events("not an agent", 1)
+
+
 # ------------------------------------------------------------------------------ revive
 
 

@@ -36,6 +36,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from autoresearch.proxy import Agent, Json, LabTools
+from autoresearch.records import Strict
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,10 @@ class Refusal(Exception):  # noqa: N818
             retry_after,
             attack,
         )
+
+
+class NoArguments(Strict):
+    """Arguments of a tool that takes none (``lab_state``, ``read_rules``)."""
 
 
 @dataclass(frozen=True)
@@ -150,6 +155,7 @@ def make_handler(
     lock: asyncio.Lock,
     on_refusal: Callable[[str, str, str], None] | None = None,
     hooks: Mapping[str, Callable[[Agent], Awaitable[Json]]] | None = None,
+    posts: Mapping[str, Callable[[Agent, Json], Awaitable[Json]]] | None = None,
 ) -> LabTools:
     """Return the proxy's ``/lab/v1/*`` handler for these tools and hooks.
 
@@ -166,6 +172,8 @@ def make_handler(
     hooks : mapping, optional
         ``GET`` routes by path (for example ``/lab/v1/hooks/session_start``); each returns
         the JSON answer.
+    posts : mapping, optional
+        ``POST`` routes by path that take the JSON body (``/lab/v1/hooks/post_tool/ack``).
 
     Raises
     ------
@@ -175,7 +183,7 @@ def make_handler(
     by_name = {tool.name: tool for tool in tools}
     if len(by_name) != len(tools):
         raise ValueError("two lab tools have the same name")
-    hooks = hooks or {}
+    hooks, posts = hooks or {}, posts or {}
     preparing: set[tuple[str, str]] = (
         set()
     )  # (agent, tool) whose prepare thread is still running
@@ -183,10 +191,10 @@ def make_handler(
     async def handler(
         agent: Agent, method: str, path: str, body: Json
     ) -> tuple[int, Json]:
-        if path in hooks:
-            if method != "GET":
-                return 405, {"detail": "lab_tools: GET only"}
-            return 200, await hooks[path](agent)
+        if path in hooks or path in posts:
+            if method != ("GET" if path in hooks else "POST"):
+                return 405, {"detail": f"lab_tools: {'GET' if path in hooks else 'POST'} only"}  # fmt: skip
+            return 200, await (hooks[path](agent) if path in hooks else posts[path](agent, body))  # fmt: skip
         if path == TOOLS_PATH and method == "GET":
             return 200, {"ok": True, "tools": [
                 {"name": t.name, "input_schema": t.model.model_json_schema(), "description": (t.run.__doc__ or "").strip().split("\n")[0]}
@@ -239,8 +247,9 @@ def make_handler(
                     work.add_done_callback(lambda w: None if w.cancelled() or w.exception() else tool.release(w.result()))  # fmt: skip
         except Refusal as refusal:
             if on_refusal is not None:
-                try:
-                    on_refusal(
+                try:  # in a thread: the monitor writes the journal and may pause the agent
+                    await asyncio.to_thread(
+                        on_refusal,
                         agent.lab_id,
                         "fetch_attack" if refusal.attack else refusal.code,
                         refusal.reason,

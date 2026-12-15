@@ -455,7 +455,7 @@ def test_grouping_is_keyed_by_event_agent_and_rule(env):
 
 
 def test_an_attack_is_not_hidden_behind_a_later_policy_refusal(env):
-    # The issue of docs/notes/issues/proxy_ping_grouping.md: each refusal's rule reaches serve intact.
+    # Each refusal's rule reaches serve intact.
     monitor = RefusalMonitor(env.config(), env.log, lambda agent: None, env.clock)
     monitor("student1-g1", "auth", "another agent's token")
     monitor("student1-g1", "message_size", "too long")
@@ -1105,7 +1105,7 @@ def test_policy_refusals_spread_over_more_than_an_hour_never_cross(env, monitor)
 def test_an_attack_refusal_followed_by_a_policy_refusal_still_counts_as_an_attack(
     env, monitor
 ):
-    # The proxy reports each refusal with its own rule (docs/notes/issues/proxy_ping_grouping.md);
+    # The proxy reports each refusal with its own rule;
     # a policy refusal after an attack must not turn the attack into a policy refusal.
     mon, paused = monitor
     for _ in range(4):

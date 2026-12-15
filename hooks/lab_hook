@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""The lab's three hooks, run inside the agent container (spec Section 5.4).
+
+``session_start``, ``post_tool`` and ``stop`` are links to this one script, which does what
+the name it was started under says (one copy of the call to the lab, so they cannot drift apart).
+Claude Code runs a hook with a JSON object on standard input and reads standard output:
+
+* ``session_start`` (sources ``resume`` and ``compact``): asks the lab for the text
+  (``GET /lab/v1/hooks/session_start`` or ``.../session_start_compact``) and prints it as plain text,
+  which reaches the agent as context.
+* ``post_tool`` (after each tool call): asks for the undelivered news
+  (``GET /lab/v1/hooks/post_tool``), prints ``{"hookSpecificOutput": {"hookEventName":
+  "PostToolUse", "additionalContext": text}}`` and only then acknowledges it
+  (``POST /lab/v1/hooks/post_tool/ack``), so a crash in between delivers it again. With no news it
+  prints nothing and sends no ack (the lab has already moved the agent's cursor past what it read).
+* ``stop``: asks whether the agent may stop (``GET /lab/v1/hooks/stop``); to refuse prints
+  ``{"decision": "block", "reason": ...}``, else nothing.
+
+Standard library only. Every call goes through the container's forwarder to the agent's own proxy
+socket, with the agent's credential. Whatever goes wrong (the lab is unreachable, slow, answers an
+error or nonsense) the script prints nothing, writes one line to standard error and exits 0: the
+session starts without the message, the news waits for the next call, the agent may stop (spec
+Section 5.4, "serve unreachable"). The whole run takes at most :data:`TIMEOUT_S` seconds, inside the
+15 s the managed settings allow: an alarm ends it, so a lab that answers a byte at a time, which keeps
+each socket operation under its own timeout, cannot hold the agent longer.
+"""
+
+import base64
+import http.client
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+TIMEOUT_S = 10
+# The lab caps the text at 8 KiB; as JSON a control character takes 6 bytes ("\u0001").
+REPLY_MAX_BYTES = 6 * 8192 + 1024
+
+
+def call(method: str, path: str, body: dict | None = None) -> dict:
+    """Return the JSON answer of the lab to one request, or raise if it is not a 200 with a JSON object."""
+    login = f"{os.environ['THE_LAB_USER']}:{os.environ['THE_LAB_PASSWORD']}"
+    host, _, port = os.environ["THE_LAB_API_URL"].removeprefix("http://").partition(":")
+    connection = http.client.HTTPConnection(host, int(port), timeout=TIMEOUT_S)
+    headers = {"Authorization": "Basic " + base64.b64encode(login.encode()).decode()}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    connection.request(
+        method, path, body=None if body is None else json.dumps(body), headers=headers
+    )
+    reply = connection.getresponse()
+    if reply.status != 200:
+        raise RuntimeError(f"the lab answered {reply.status}")
+    answer = json.loads(reply.read(REPLY_MAX_BYTES))
+    if not isinstance(answer, dict):
+        raise RuntimeError("the lab's answer is not a JSON object")
+    return answer
+
+
+def expire(*_: object) -> None:
+    """End the run when the alarm fires, whatever socket operation it is blocked in."""
+    raise TimeoutError(f"the lab did not finish within {TIMEOUT_S} s")
+
+
+def main(name: str) -> None:
+    """Do the work of the hook ``name``."""
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(
+        signal.ITIMER_REAL, TIMEOUT_S
+    )  # one deadline for the whole run, whatever socket operation is blocked
+    event = json.load(sys.stdin)
+    if not isinstance(event, dict):
+        raise ValueError("the hook's input is not a JSON object")
+    if name == "session_start":
+        path = {"resume": "session_start", "compact": "session_start_compact"}.get(
+            event.get("source")
+        )
+        if path:
+            sys.stdout.write(call("GET", f"/lab/v1/hooks/{path}")["text"])
+    elif name == "post_tool":
+        news = call("GET", "/lab/v1/hooks/post_tool")
+        if news["text"]:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": news["text"]}}), flush=True)  # fmt: skip
+            call(
+                "POST",
+                "/lab/v1/hooks/post_tool/ack",
+                {"delivery_id": news["delivery_id"]},
+            )
+    elif name == "stop":
+        answer = call("GET", "/lab/v1/hooks/stop")
+        if answer["decision"] == "block":
+            print(json.dumps({"decision": "block", "reason": answer["reason"]}))
+    else:
+        raise ValueError(
+            f"this script is started as session_start, post_tool or stop, not {name!r}"
+        )
+
+
+NAME = Path(sys.argv[0]).name
+try:
+    main(NAME)
+except Exception as error:
+    print(f"{NAME} hook: {error}", file=sys.stderr)

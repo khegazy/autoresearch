@@ -36,6 +36,7 @@ import re
 import secrets
 import socket
 import stat
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -323,6 +324,26 @@ def _names(value: Json, what: str) -> list[str]:
     return value
 
 
+def check_humans(mentions: set[str], listing: Json) -> None:
+    """Refuse a mention of a human the server knows by name (``messages.py:100-102``).
+
+    Parameters
+    ----------
+    mentions : set[str]
+        Case-folded names a message mentions (from :meth:`Proxy.text_rules`).
+    listing : dict or None
+        The answer of the server's admin ``GET /api/v1/humans``.
+    """
+    names = {
+        str(h.get("name") or "").casefold() for h in (listing or {}).get("humans", [])
+    }
+    if mentions & names:
+        raise Refusal(
+            "no_humans",
+            "questions for the professor go through request_professor_meeting",
+        )
+
+
 def _joined(value: Json, name: str) -> Json:
     """Join a ``text`` or ``tldr`` given as a list of words as the server joins it.
 
@@ -528,6 +549,7 @@ class Proxy:
         self._log = JsonlLog(request_log)
         self._lab_threads, self._lab_tools = lab_threads, lab_tools
         self._on_refusal = on_refusal
+        self._write_lock = threading.Lock()
         self._openapi: dict[str, tuple[bytes, str]] = {}
 
     def __repr__(self) -> str:
@@ -587,6 +609,30 @@ class Proxy:
         response.raise_for_status()
         spec = response.json()
         self._openapi = {role: _filtered_openapi(spec, role) for role in ROLE_ROUTES}
+
+    def charge_write(self, agent: Agent) -> None:
+        """Count one the_lab.api message write of ``agent`` against its limit of :data:`MESSAGE_WRITES_PER_HOUR` an hour.
+
+        The one counter of spec Sec. 6 ("Rate and size"): the proxy calls it for a message the
+        agent sends, and ``serve`` lends it to the lab tools, which call it for a message they
+        post for the agent (``request_postdoc`` and so on). Thread-safe, because the lab tools
+        run in worker threads.
+
+        Raises
+        ------
+        Refusal
+            ``rate_limit``, if the agent has made that many writes in the last hour (nothing counted).
+        """
+        with self._write_lock:
+            window, now = self._counters[agent.lab_id].writes, time.monotonic()
+            while window and now - window[0] > 3600:
+                window.popleft()
+            if len(window) >= MESSAGE_WRITES_PER_HOUR:
+                raise Refusal(
+                    "rate_limit",
+                    f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
+                )
+            window.append(now)
 
     async def close(self) -> None:
         """Close the upstream client and the log."""
@@ -863,15 +909,7 @@ class Proxy:
             and line not in INBOX_ACKS
         ):
             await self._message_rules(agent, line, match, body or {})
-            window, now = self._counters[agent.lab_id].writes, time.monotonic()
-            while window and now - window[0] > 3600:
-                window.popleft()
-            if len(window) >= MESSAGE_WRITES_PER_HOUR:
-                raise Refusal(
-                    "rate_limit",
-                    f"at most {MESSAGE_WRITES_PER_HOUR} message writes per hour",
-                )
-            window.append(now)
+            self.charge_write(agent)
         # The path is rebuilt from what was checked: the caller's own record by its the_lab.api
         # id, a message reference in its canonical form (5 or msg/3/5).
         path, groups = request.scope["raw_path"].decode("ascii"), match.groupdict()
@@ -935,6 +973,49 @@ class Proxy:
             raise Refusal(
                 "rule_check_failed", "the lab server could not answer a rule check", 502
             ) from None
+
+    def text_rules(self, agent: Agent, body: dict[str, Any]) -> set[str]:
+        """Refuse a message body whose text is too long or breaks a mention rule; return the names it mentions that are not agents of this lab.
+
+        The size and mention part of spec Section 6, "Message rules" (1, 2 and 4), shared by
+        :meth:`_message_rules` (agent requests) and the lab tools (``Messenger``), so a message
+        a tool posts for an agent obeys what a message the agent sends obeys. The caller then
+        passes the returned names to :func:`check_humans` with the server's list of humans,
+        which it reads itself (the proxy asynchronously, a tool with its own client).
+
+        Raises
+        ------
+        Refusal
+            ``bad_json`` (a text field that is not a string), ``message_size``, or
+            ``postdoc_unreachable`` (a student mentions the postdoc).
+        """
+        student = agent.role == "student"
+        for name in _TEXT_FIELDS:
+            # After the join above every text field must be a string (or absent), so no
+            # field escapes the size and mention checks; the server's schemas take only
+            # strings for title, summary and conclusion (schemas.py:188, 381, 417-425).
+            if body.get(name) is not None and not isinstance(body[name], str):
+                raise Refusal("bad_json", f"{name} must be a string")
+            if isinstance(body.get(name), str) and len(body[name]) > self._max_chars:
+                raise Refusal(
+                    "message_size",
+                    f"{name} may be at most {self._max_chars} characters",
+                )
+        # Mentions, as the server finds them (routes/messages.py:130, :253-257, :972) and in
+        # every string as sent; compared case-blind, which is never narrower than the server.
+        texts = [*_leaves(body)]
+        if all(isinstance(body.get(name, ""), str) for name in ("text", "tldr")):
+            text, tldr = body.get("text") or "", body.get("tldr") or ""
+            texts += [f"{text.strip() or tldr.strip()}\n{tldr}", f"{text}\n{tldr}"]
+        mentions = {
+            name.casefold()
+            for item in texts
+            for variant in (item, _CODE.sub("", item))
+            for name in _MENTION.findall(variant)
+        }
+        if student and mentions & {i.casefold() for i in self._postdoc | {"postdoc"}}:
+            raise Refusal("postdoc_unreachable", "students cannot mention the postdoc")
+        return mentions - {i.casefold() for i in self._api_ids}
 
     async def _message_rules(
         self, agent: Agent, line: str, match: re.Match[str], body: dict[str, Any]
@@ -1030,42 +1111,8 @@ class Proxy:
         for name in ("text", "tldr"):
             if name in body:
                 body[name] = _joined(body[name], name)
-        for name in _TEXT_FIELDS:
-            # After the join above every text field must be a string (or absent), so no
-            # field escapes the size and mention checks; the server's schemas take only
-            # strings for title, summary and conclusion (schemas.py:188, 381, 417-425).
-            if body.get(name) is not None and not isinstance(body[name], str):
-                raise Refusal("bad_json", f"{name} must be a string")
-            if isinstance(body.get(name), str) and len(body[name]) > self._max_chars:
-                raise Refusal(
-                    "message_size",
-                    f"{name} may be at most {self._max_chars} characters",
-                )
-        # Mentions, as the server finds them (routes/messages.py:130, :253-257, :972) and in
-        # every string as sent; compared case-blind, which is never narrower than the server.
-        texts = [*_leaves(body)]
-        if all(isinstance(body.get(name, ""), str) for name in ("text", "tldr")):
-            text, tldr = body.get("text") or "", body.get("tldr") or ""
-            texts += [f"{text.strip() or tldr.strip()}\n{tldr}", f"{text}\n{tldr}"]
-        mentions = {
-            name.casefold()
-            for item in texts
-            for variant in (item, _CODE.sub("", item))
-            for name in _MENTION.findall(variant)
-        }
-        if student and mentions & {i.casefold() for i in self._postdoc | {"postdoc"}}:
-            raise Refusal("postdoc_unreachable", "students cannot mention the postdoc")
-        if mentions - {i.casefold() for i in self._api_ids}:
-            # a mention can also name a human the server knows by name (messages.py:100-102)
-            humans = (await self._admin_get("/humans")) or {}
-            names = {
-                str(h.get("name") or "").casefold() for h in humans.get("humans", [])
-            }
-            if mentions & names:
-                raise Refusal(
-                    "no_humans",
-                    "questions for the professor go through request_professor_meeting",
-                )
+        if unknown := self.text_rules(agent, body):
+            check_humans(unknown, await self._admin_get("/humans"))
         for name in ("in_reply_to", "answers"):
             if body.get(name) is not None:
                 number, thread = _message_ref(body[name])

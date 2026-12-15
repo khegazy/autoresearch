@@ -9,7 +9,7 @@ opened: 2026-12-14
 
 **Found by:** the consistency-pass status review (item C-58,
 `research/2026-12-14_consistency_pass_status.md`). Owner's choice: Q-PLAN-4, item C-58.
-Read from the code; not run, because nothing calls `Submission.reserve` yet.
+Read from the code before the two branches were joined; since the join `nominate_candidate` calls `Submission.reserve`.
 
 **The defect.** Rule 6 and `nominate_candidate` (spec Sections 4 and 5.2) reserve "two job
 slots" for a candidate: one for the challenger, one for the current best. As built, seeds are
@@ -26,8 +26,8 @@ affected.
 is the 2 reserved jobs. More seeds may be run only to test the statistics. The owner's real
 project (NeurDE) needs 2 full nodes per seed, so one seed is not one GPU there.
 
-**Still needed.** Rule 6 should reserve `ceil(k / gpus_per_node)` slots per arm, and
-`nominate_candidate` should refuse with a clear error when the total exceeds
-`jobs.total_max`, so a stall cannot happen silently. Seeds that need several nodes each (one
-multi-node job per seed or per arm) are a template and site design for NeurDE, not yet
-specified.
+**Still needed.** Rule 6 reserves `ceil(k / gpus_per_node)` slots per arm (done: `nominate_candidate` passes
+`2 x` the number of batches of one arm to `Submission.reserve`). It should also refuse with a clear
+error when the total exceeds `jobs.total_max`, so a stall cannot happen silently (not done). Seeds that
+need several nodes each (one multi-node job per seed or per arm) are a template and site design for
+NeurDE, not yet specified.

@@ -58,7 +58,7 @@ into the handler the proxy already calls for `/lab/v1/*`.
    HTTP 200 for a refusal. A `Refusal` carries one of the 24 codes of Section 5.1 (any other
    code is a programming error). The refusal is passed to an `on_refusal` callback, with the
    rule `fetch_attack` when the refusal is one a confused agent cannot cause. The callback is
-   package 14's to fill; `serve` does not set it yet.
+   the refusal monitor of package 14 (`serve` builds it from the `pings` section of `lab.yaml`).
    A skeptic or a reviewer is refused with `role` and is not shown `submit_trial` or `cancel_trial`
    (their kinds are Phase 2).
 4. **Failures.** An exception that is not a `Refusal` is logged with its traceback and the agent
@@ -309,7 +309,8 @@ sooner (so no wait shows when a hidden run ended); with it `null`, the default, 
 once. The candidate's batches (made with `add_batch(..., reservation=owner)`) wait with `waiting_for:
 ["reservation"]` until all of them exist and every slot is free, and then go together
 (`trial.reservation_filled`); one that Slurm sends back to `pending` afterwards goes again on its own.
-EXTENSION: `nominate_candidate` (package 14 or 11) calls `reserve`. Rule 6's last sentence (cancel the
+`nominate_candidate` (package 14) calls `reserve` with one slot per batch of each of its two arms, then
+`add_batch(..., reservation=owner)` for each arm, and releases the reservation if an arm cannot be made. Rule 6's last sentence (cancel the
 accepted job of a pair whose other job failed) is **not built**.
 
 **Alert holds (gate 10).** An open alert (no `alert_cleared` decision) holds a trial, whatever its kind, when
@@ -337,7 +338,7 @@ allocation, the site's budget) waits and is made at a later pass if they allow i
 approval of gate 9 is not asked again. A retry is **not retried**: a loop is impossible and the
 student resubmits. The failed original is left out of the student's counter and the retry is charged to the student, so the
 student pays once; both are charged to the pool and the site. Hidden kinds are not retried here: the candidate's rerun rule
-(EXTENSION, package 14) does that.
+(`TrialTools.step`, package 14) does that.
 
 Which failures can a trial cause? A failure the trial can cause must be `invalid` or `nonzero_exit`
 (`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the four lab faults, checked
@@ -505,7 +506,7 @@ evaluator timeout on a legal output is the only way a trial can cost a retry.
 
 ## 17. Not built yet (`docs/notes/plans/wp9b_part2.md`)
 
-Hidden-run creation for candidates and the package 14 tools (items 2 and 11), the Phase 2 kinds (8),
+The Phase 2 kinds (8),
 gates 5, 6 and 8 (9), the last sentence of rule 6, the patch that makes `cancel`
 report a failed `scancel`, the removal of `--requeue`, and the restart clean-up of fetch and scorer containers.
 

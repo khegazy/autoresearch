@@ -12,19 +12,19 @@ Part 1 and part 2 of work package 9b are built and described in `docs/design/sub
 cancel after a job id, gate 3 outside the lock, back-off, decision models, the roles, `lab_io`, the
 `templates` log, and the site checks). What is left, with where it hooks in (`EXTENSION` marks the code):
 
-1. **Hidden-run creation for candidates** (`nominate_candidate`, package 14 or 11): call
-   `Submission.reserve` and then `Submission.add_batch("full_eval", ..., src=<hidden case folder>,
-   reservation=<candidate id>)`; both are ready, the candidate record and `seed_reruns` are not. A
-   failed hidden seed is rerun once as a new run with `retry_of`. Hidden kinds are not scored
-   yet (`Submission.score`, `EXTENSION`: they need the private evaluator and the references).
+1. **Scoring of hidden runs.** `nominate_candidate` (package 14) reserves the slots and makes the hidden
+   runs (`Submission.reserve`, then `Submission.add_batch("full_eval", ..., src=<hidden case folder>,
+   reservation=<candidate id>)`), and `TrialTools.step` reruns a failed hidden seed once as a new run with
+   `retry_of`. Hidden kinds are not scored yet (`Submission.score`, `EXTENSION`: they need the private
+   evaluator and the references), so no candidate reaches a verdict.
 2. **Rule 6, last sentence.** If one job of a candidate's pair is accepted and the other fails or goes
    back to `pending`, cancel the accepted one. Hook: the reserved-slot branch of `Submission.promote`.
 3. **Phase 2 kinds** (`skeptic_rerun`, `review_test`): gate 1 roles and fetch rules, `budget.review`,
    their own tool roles (`Submission.tools`, `check_call`).
 4. **Gates 5, 6 and 8** (key-finding, summary, checkpoint, refinement and ablation round limits).
-5. **Package 14 hookups:** `on_refusal` for the policy-refusal counters, `get_trial`,
-   `nominate_candidate` and `allocate_budget` / `extend_pool`, which write the `budget_allocation`
-   and `pool_extension` decisions that gate 7 reads.
+5. **Package 14 hookups** are built (`on_refusal` for the refusal counters, `get_trial`, `nominate_candidate`,
+   `allocate_budget` and `extend_pool`, which write the `budget_allocation` and `pool_extension` decisions
+   that gate 7 reads); what is left of them is in `wp14_part2.md`.
 6. **Patches of the shared the_lab.api clone** (not this package's to change): `cancel` reports a failed
    `scancel` instead of printing it; the job script has `--no-requeue` (rule 1; the pinned executor writes
    `#SBATCH --requeue`, measured).

@@ -246,6 +246,70 @@ def test_a_cancelled_call_holds_the_lock_until_its_worker_thread_has_returned():
     assert overlap == [False]
 
 
+def test_a_post_hook_takes_the_body_and_only_the_post_method():
+    seen = []
+
+    async def ack(agent, body):
+        seen.append((agent.lab_id, body))
+        return {"ok": True}
+
+    handler = make(posts={"/lab/v1/hooks/post_tool/ack": ack})
+    assert call(
+        handler, STUDENT, "POST", "/lab/v1/hooks/post_tool/ack", {"delivery_id": 3}
+    ) == (200, {"ok": True})
+    assert seen == [("student1-g1", {"delivery_id": 3})]
+    assert call(handler, STUDENT, "GET", "/lab/v1/hooks/post_tool/ack")[0] == 405
+
+
+def test_the_refusal_callback_runs_in_a_worker_thread_not_in_the_event_loop():
+    # The refusal monitor writes the journal and may pause an agent (a podman call): the loop must not wait for it.
+    import threading
+
+    seen = []
+    handler = make(
+        on_refusal=lambda *report: seen.append(
+            (threading.current_thread() is threading.main_thread(), report)
+        )
+    )
+    assert (
+        call(
+            handler,
+            make_agent("postdoc", "postdoc"),
+            "POST",
+            "/lab/v1/tools/say",
+            {"text": "x"},
+        )[1]["code"]
+        == "role"
+    )
+    assert seen == [
+        (False, ("postdoc", "role", "say is not a tool of the role postdoc"))
+    ]
+
+
+def test_a_tool_that_takes_no_arguments_refuses_any():
+    from autoresearch.lab_tools import NoArguments
+
+    handler = make(
+        [
+            Tool(
+                "none",
+                frozenset({"student"}),
+                1,
+                NoArguments,
+                lambda agent, arguments: {"n": 1},
+            )
+        ]
+    )
+    assert call(handler, STUDENT, "POST", "/lab/v1/tools/none", {}) == (
+        200,
+        {"ok": True, "n": 1},
+    )
+    assert (
+        call(handler, STUDENT, "POST", "/lab/v1/tools/none", {"x": 1})[1]["code"]
+        == "invalid"
+    )
+
+
 # --- prepare: the part of a call that runs outside the lab's lock (item 14, issue fetch_holds_the_lab_lock) ---
 
 
