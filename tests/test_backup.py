@@ -194,6 +194,14 @@ def test_a_restored_file_and_the_moved_aside_files_are_private_too(roots, backup
     assert (lost / "record.json").is_file()
 
 
+def test_a_restore_refuses_a_backup_folder_that_others_can_change(roots, backups):
+    """Anyone who could write there could plant files that the restore copies into the lab."""
+    backup(roots, backups, "2026-12-13", keep=3)
+    backups.chmod(0o770)
+    with pytest.raises(ValueError, match="mode 700"):
+        restore(roots, backups, "2026-12-13")
+
+
 # ---------------------------------------------------------------- what is left out of a copy
 
 

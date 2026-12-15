@@ -460,6 +460,9 @@ def restore(
     ------
     BackupError
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
+    ValueError
+        If ``backups`` is a link, is not yours, or others can open it: anyone who could write
+        there could plant files that the restore copies into the lab.
     """
     if (
         dt.date.fromisoformat(date).isoformat() != date
@@ -470,6 +473,7 @@ def restore(
         raise BackupError(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
+    check_private(backups, folder=True)
     manifest = read_backup(folder)
     for name in only:
         _relative(name)
