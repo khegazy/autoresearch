@@ -389,18 +389,21 @@ def test_a_batch_whose_job_ended_while_a_read_stalled_is_settled_at_a_later_step
         slurm_elapsed_s=60,
         slurm_nodes=1,
     )
-    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0.3)
-    real = rread.CHILD
-    monkeypatch.setattr(rread, "CHILD", stalled_child("time.sleep(60)"))
+    (lab.root / "trials" / ids[0] / "hang").write_text(
+        ""
+    )  # the fake child sleeps until killed (tests/fakes/rread_child.py)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 1.0
+    )  # a hang outlasts any deadline, so this only bounds the wait
     lab.sub.step()
     assert (
         lab.sub.state(ids[0]) == "queued"
         and not lab.sub.experiment["B-000001"]["ended"]
     )  # nothing was settled on a stalled read
-    monkeypatch.setattr(rread, "CHILD", real)
+    (lab.root / "trials" / ids[0] / "hang").unlink()
     monkeypatch.setattr(
         rread, "READ_TIMEOUT_S", 30.0
-    )  # 0.3 s is shorter than the real child's start on a loaded node
+    )  # the read that works gets the real deadline
     lab.sub.step()
     assert (
         lab.sub.state(ids[0]) == "finished" and lab.sub.experiment["B-000001"]["ended"]

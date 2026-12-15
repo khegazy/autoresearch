@@ -1,6 +1,8 @@
 """A stand-in for ``autoresearch.rread``'s child (tests replace ``rread.CHILD`` with it; see ``conftest.py``).
 
-``files`` is the real operation. ``score`` does not run a container: it behaves as the file
+``files`` and ``usage`` are the real operations, except that they sleep until killed (a read
+stuck on a stalled file system) if any folder of the request holds a file named ``hang``.
+``score`` does not run a container: it behaves as the file
 ``<trial folder>/fake_score`` says (one word; ``ok`` when the file is absent), and writes
 the record atomically like ``score_trial``:
 
@@ -54,5 +56,30 @@ def fake_score(request: dict) -> None:
     os.replace(tmp, scores / f"{kwargs['version']}.json")
 
 
+def hanging(operation):
+    """Wrap a real operation: sleep until killed when a folder named in the request holds a file ``hang``."""
+
+    def run(request: dict) -> None:
+        def folders(value):  # every string of the request that names a folder
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for item in value.values():
+                    yield from folders(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from folders(item)
+
+        if any((Path(f) / "hang").exists() for f in folders(request)):
+            time.sleep(3600)
+        operation(request)
+
+    return run
+
+
 rread.OPS["score"] = fake_score
+rread.OPS["files"], rread.OPS["usage"] = (
+    hanging(rread.OPS["files"]),
+    hanging(rread.OPS["usage"]),
+)
 rread.main()
