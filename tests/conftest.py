@@ -17,10 +17,32 @@ import shutil
 import signal
 import sys
 
+import autoresearch.rread as rread
 import autoresearch.sessions as sessions_module
 import pytest
 
 from helpers import FAKES, build_lab
+
+
+@pytest.fixture(autouse=True)
+def fake_rread_child(monkeypatch):
+    """Run ``rread``'s children as ``tests/fakes/rread_child.py`` (the real ``files`` operation, a fake ``score``); end every child at the end of the test."""
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        [sys.executable, "-I", str(FAKES / "rread_child.py"), str(rread.ROOT)],
+    )
+    started = []
+
+    class Tracked(rread.Child):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(rread, "Child", Tracked)
+    yield
+    for child in started:
+        child.close()
 
 
 @pytest.fixture

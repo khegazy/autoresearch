@@ -7,22 +7,27 @@ the tree (this folder's and ``scorer/``'s), pytest imports both under the module
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 import yaml
+from autoresearch import rread
 from autoresearch.agent import write_managed_settings
-from autoresearch.lab_manager import lock_status, process_start
+from autoresearch.lab_manager import lock_status, process_start, start_server
+from autoresearch.lab_tools import Refusal
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
@@ -30,8 +35,12 @@ from autoresearch.sessions import (
     ModelEffort,
     Sessions,
 )
+from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
 
 HERE = Path(__file__).parent
+REAL_CHILD = list(
+    rread.CHILD
+)  # the lab's own child; ``conftest.py`` replaces ``rread.CHILD`` for each test
 
 
 def wait_for(condition, what, timeout=30.0):
@@ -331,7 +340,7 @@ SUBMISSION_LAB = {
         "problem": {"default": {"node_hours": 10, "trials": 2000, "days": 7}, "ceiling": {"node_hours": 20, "trials": 4000, "days": 14}},
         "project": {"test": 100}, "lab_checks": 2, "review": 2,
     },
-    "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3},
+    "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3}, "packing": {"wait_minutes": 0},
     "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
@@ -421,6 +430,22 @@ class FakeLabApi:
         return httpx.Response(200, json=self.experiments[label])
 
 
+class Clock:
+    """A clock a test controls (``Submission(clock=...)``): ``now()`` is ``frozen`` if set, else the real time, plus ``offset``.
+
+    Set ``frozen`` to a ``datetime`` to test an exact boundary; ``advance`` moves the clock on.
+    """
+
+    def __init__(self, frozen: datetime | None = None) -> None:
+        self.frozen, self.offset = frozen, timedelta()
+
+    def now(self) -> datetime:
+        return (self.frozen or datetime.now(UTC)) + self.offset
+
+    def advance(self, **delta: float) -> None:
+        self.offset += timedelta(**delta)
+
+
 def make_submission(
     tmp_path: Path,
     *,
@@ -431,11 +456,14 @@ def make_submission(
     approach=None,
     pool=None,
     clients=None,
+    clock=None,
+    bundle=None,
 ):
     """Build a ``Submission`` over an in-memory the_lab.api and a notebook with problem ``P-001`` and approach ``A-001`` (agreed, by ``student1-g1``).
 
     Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
-    ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``. ``student1-g1`` is allocated 5
+    ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``; ``clock`` (a :class:`Clock`) and
+    ``bundle`` (gate 3.2's function) are passed to the ``Submission`` if given. ``student1-g1`` is allocated 5
     node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given. ``clients`` (``{visible, hidden}`` httpx clients) replace the fakes, for the real server.
     """
     from types import SimpleNamespace
@@ -485,7 +513,8 @@ def make_submission(
         site=SiteSettings.model_validate({**SUBMISSION_SITE, **(site_changes or {})}),
         private=private, root=root, notebook=notebook, events=events, decisions=decisions,
         clients=clients or {k: v.client for k, v in apis.items()}, agent_state=lambda agent: states.get(agent, "running"),
-        fetch=fetch or (lambda agent, approach: "e" * 40), provenance=PROVENANCE,
+        fetch=fetch or (lambda agent, approach, bundle: "e" * 40), provenance=PROVENANCE, bundle=bundle,
+        **({"clock": clock.now} if clock else {}),
     )  # fmt: skip
     return SimpleNamespace(
         sub=sub, api=apis["visible"], hidden_api=apis["hidden"], agent=make_agent("student1-g1"),
@@ -493,8 +522,190 @@ def make_submission(
         reopen=lambda: Submission(
             lab=sub.lab, site=sub.site, private=private, root=root, notebook=notebook, events=JsonlLog(events.path),
             decisions=decisions, clients=sub.clients, agent_state=sub.agent_state, fetch=sub.fetch, provenance=PROVENANCE,
+            bundle=sub.bundle, clock=sub.clock,
         ),
     )  # fmt: skip
+
+
+def submit(
+    lab, seeds=(0,), overrides=(), approach="A-001", template="poisson", agent=None
+):
+    """Call ``submit_trial`` as the lab's student; return the result."""
+    return lab.sub.submit_trial(
+        agent or lab.agent,
+        SubmitTrial(
+            template=template,
+            overrides=list(overrides),
+            seeds=list(seeds),
+            approach=approach,
+        ),
+    )
+
+
+def refusal(lab, **kwargs) -> Refusal:
+    """The refusal a ``submit`` raises (fails the test if it does not)."""
+    with pytest.raises(Refusal) as caught:
+        submit(lab, **kwargs)
+    return caught.value
+
+
+def states(lab) -> dict[str, str]:
+    return {t: lab.sub.state(t) for t in sorted(lab.sub.runs)}
+
+
+def events(lab, name="trial.state") -> list[dict]:
+    return [
+        json.loads(line)
+        for line in lab.events.path.read_text().splitlines()
+        if json.loads(line)["event"] == name
+    ]
+
+
+def cap_config(**changes):
+    """``lab_changes`` that replace one limit of the test lab."""
+    lab = {k: dict(v) if isinstance(v, dict) else v for k, v in SUBMISSION_LAB.items()}
+    for path, value in changes.items():
+        top, _, key = path.partition("__")
+        lab[top] = {**lab[top], key: value}
+    return lab
+
+
+def end_job(lab, label, elapsed_s=60, nodes=1, status="completed", **meta):
+    """Make the fake executor report an experiment as finished."""
+    lab.api.set(
+        label,
+        status,
+        slurm_job_id="42",
+        slurm_state="COMPLETED",
+        slurm_elapsed_s=elapsed_s,
+        slurm_nodes=nodes,
+        **meta,
+    )
+
+
+ROOMY = {
+    "qos": {
+        "full_node": "regular",
+        "short": {
+            "name": "debug",
+            "max_minutes": 30,
+            "max_running": 9,
+            "max_queued": 9,
+        },
+    }
+}
+
+
+def write_file(lab, trial, name, **fields):
+    """Write a job script's ``started`` or ``exit`` file in a trial's folder."""
+    path = lab.root / "trials" / trial / name
+    tmp = path.with_name(f".{name}.tmp")
+    tmp.write_text(json.dumps({"at": "2026-12-14T10:00:00Z", **fields}))
+    os.replace(tmp, path)  # atomic, like the job script's own write
+
+
+def running_job(lab, seeds=(0, 1, 2, 3)):
+    """Submit a batch, launch it and make the fake executor report its job running; return trial ids and the label."""
+    ids = [t["id"] for t in submit(lab, seeds=seeds)["trials"]]
+    lab.sub.step()
+    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    lab.sub.step()
+    return ids, "e1"
+
+
+def cancel(lab, trial, agent=None):
+    return lab.sub.cancel_trial(agent or lab.agent, CancelTrial(trial=trial))
+
+
+THE_LAB_PYTHON = (
+    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
+    / "venvs"
+    / "the_lab"
+    / "bin"
+    / "python"
+)  # the pinned install
+
+
+def fake_slurm():
+    spec = importlib.util.spec_from_file_location("fake_slurm", FAKES / "fake_slurm.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextlib.contextmanager
+def real_servers(tmp_path, *, scheduler=True, **changes):
+    """A ``Submission`` over two real servers (the patched the_lab.api, started as ``start_server`` starts them); yields the lab object.
+
+    The object has the fields of :func:`make_submission` plus ``commit`` (the lab repository's one empty commit),
+    ``api_clients`` (``visible`` and ``hidden`` clients of the servers) and, with ``scheduler=True``, ``scheduler``: the
+    fake Slurm of ``tests/fakes/fake_slurm.py``. With ``scheduler=False`` the servers use the real Slurm of the machine.
+    ``changes`` go to :func:`make_submission` (``lab_changes``, ``site_changes``, ``clock``, ...); the folder is ``tmp_path/lab``.
+    """
+    holder = Path(tempfile.mkdtemp(prefix="ar-r"))
+    env = {**os.environ, **GIT_IDENTITY}
+    lab = make_submission(
+        tmp_path / "lab", clients={}, **changes
+    )  # replaced below, once the servers run
+    for name in ("project", "project-hidden"):
+        repo = lab.root / name
+        if name == "project":
+            for args in (
+                ["init", "-q", "-b", "main"],
+                ["commit", "-q", "--allow-empty", "-m", "base"],
+            ):
+                subprocess.run(["git", "-C", repo, *args], check=True, env=env)
+        else:
+            shutil.rmtree(repo)
+            subprocess.run(
+                ["git", "clone", "-q", lab.root / "project", repo], check=True, env=env
+            )
+    commit = subprocess.run(
+        ["git", "-C", lab.root / "project", "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+    write_lab_files(lab.root, "test-lab", "")
+    if scheduler:
+        scheduler = fake_slurm().install(tmp_path / "slurm", tmp_path / "home-visible")
+        (tmp_path / "home-hidden").mkdir()
+        (tmp_path / "home-hidden" / ".bash_profile").write_text(
+            (tmp_path / "home-visible" / ".bash_profile").read_text()
+        )
+    servers, clients = [], {}
+    try:
+        for key, name, repo in (
+            ("visible", "thelab", "project"),
+            ("hidden", "thelab-hidden", "project-hidden"),
+        ):
+            servers.append(
+                start_server(
+                    name,
+                    THE_LAB_PYTHON,
+                    lab.root / repo,
+                    holder,
+                    tmp_path / f"home-{key}",
+                    ADMIN,
+                    "1000/300",
+                )
+            )
+            clients[key] = httpx.Client(transport=httpx.HTTPTransport(uds=str(holder / f"{name}.sock")), base_url="http://thelab", auth=ADMIN, timeout=60)  # fmt: skip
+        lab.sub.clients.update(clients)
+        lab.sub.fetch = lambda agent, approach, bundle: commit
+        lab.sub.configure_servers()
+        lab.scheduler, lab.commit, lab.api_clients = scheduler or None, commit, clients
+        yield lab
+    finally:
+        for client in clients.values():
+            client.close()
+        for server in servers:
+            server.terminate()
+        for server in servers:
+            server.wait(30)
+        lab.sub.close()
+        shutil.rmtree(holder, ignore_errors=True)
 
 
 # ------------------------------------------------------------------------- control (WP9c)
