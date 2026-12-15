@@ -478,6 +478,16 @@ and running `tests/site/test_walls_site.py`. Every `podman-hpc` call used the la
 8. **Patch 15 of the_lab.api** (Slurm: no requeue, and a failed `scancel` is reported) was not in the shared
    `venvs/the_lab` until `git am` of `vendor/the_lab_api/patches/0015-*.patch` in the pinned clone and
    `bash scripts/install_the_lab_api.sh --no-dashboard`; the script refuses a clone with 14 patches ("plus exactly the patches").
+9. **The candidate site test, run on 15 December 2026** (`tests/site/test_candidates_site.py`, 484 s in all). Two jobs
+   (one per arm), each `QOS=gpu_debug Requeue=0 TimeLimit=00:14:00 NumNodes=1`, ran 82 s each (`sacct`
+   `ElapsedRaw`, `COMPLETED`); 32 hidden runs were scored one after the other in the real scorer container on the login
+   node, and the lab reached the verdict `rejected` (both arms ran one commit, so either verdict was acceptable).
+   The test needed three corrections before it ran as written: (a) run it with the interpreter of an environment that
+   holds NumPy (`venvs/09c`), because `rread`'s child is started with `python -I` and sees no extra `PYTHONPATH`; (b) it must
+   undo the fake `rread` child that `tests/conftest.py` puts in every test (otherwise the "scores" are empty fakes and
+   the verdict step fails with `'list' object has no attribute 'values'`); (c) the lab repository needs one commit that
+   holds a file, because `git archive` of an empty tree is an empty tar (10 240 zero bytes, measured) that `tarfile.open` refuses (the scorer's
+   `stage_evaluator` then fails with `ReadError`; a real lab always has `evaluate.py`).
 
 ## Sources
 
