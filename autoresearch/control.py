@@ -273,13 +273,13 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
         logger.error("claude is not on PATH: no lab-side usage reading")
         return None
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": read_claude_token(claude_token), "DISABLE_AUTOUPDATER": "1"}  # fmt: skip  # a bad token file, or the rehearsal placeholder, is a ValueError: the configuration is wrong
     try:
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": read_claude_token(claude_token), "DISABLE_AUTOUPDATER": "1"}  # fmt: skip
         done = subprocess.run(  # noqa: S603
             [claude, "-p", "/usage", "--output-format", "stream-json", "--verbose"],
             env=env, cwd=home, capture_output=True, text=True, timeout=SDK_TIMEOUT_S, check=True,
         )  # fmt: skip
-    except (subprocess.SubprocessError, OSError, ValueError) as error:
+    except (subprocess.SubprocessError, OSError) as error:
         logger.error("the lab's own usage reading failed: %s", type(error).__name__)
         return None
     percent: dict[str, float] = {}
@@ -393,7 +393,7 @@ def probe_session_reading(sessions: Sessions) -> Reading | None:
                 pass
             time.sleep(PROBE_POLL_S)
         raise TimeoutError("the probe session did not answer")
-    except (subprocess.SubprocessError, OSError, TimeoutError, ValueError) as error:
+    except (subprocess.SubprocessError, OSError, TimeoutError) as error:
         logger.error(
             "the lab's own usage reading (probe session) failed: %s: %s",
             type(error).__name__,

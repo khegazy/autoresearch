@@ -218,6 +218,24 @@ says anything else is left alone, so a stop or pause that happens at the same ti
 `paused` may now move to `paused` (the cause can change, for example when the owner pauses an
 agent the usage rule had paused).
 
+A student that finished its approach is replaced without a wind-down, because it has already written its
+handoff note (G30; `Control.retire`, `docs/design/control.qmd` Section 3.1). `Sessions.successor` names the next
+generation of a slot, for `replace` and for that check.
+
+### 2.7 A rehearsal without a token (G40)
+
+`lab_manager.agent_command` in `lab.yaml` (a list of strings, `LabManagerConfig.agent_command`) replaces `claude` in
+every agent container; it lives in the private repository only, because it runs inside the agents' containers with
+their mounts. This is the one setting for it: the former `Sessions.command` field and the `agent_command` argument of
+`serve` are gone, so there is one place. A rehearsal has a token file (`<pa>/private/secrets/claude_token`, mode
+600, which `serve` requires) holding the literal `REHEARSAL-NO-TOKEN` (`agent.REHEARSAL_TOKEN`) and a scripted
+command. `agent.read_claude_token` is the one reader of the token for every launch of `claude`: it refuses the
+placeholder when `agent_command` is not set, so `Sessions.start` raises and starts nothing (no env file, no
+container). The lab's own usage reading (`probe_session`, `sdk_usage`) also refuses it, with a `ValueError` that
+`Control.cycle` logs (a wrong configuration, like a token file others can read); set `usage.lab_reading: none`
+in such a lab. With the placeholder and a scripted command no real `claude` is ever run. *Tested* with the fake
+`claude` on the containers' PATH (`tests/test_sessions2.py`, G40), including `serve`.
+
 ## 3. The lock record and the sockets folder
 
 `state/serve.lock` holds `host`, `pid`, `process_start`, `started_at` and `sockets`

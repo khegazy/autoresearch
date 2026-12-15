@@ -687,7 +687,12 @@ def test_the_labs_own_usage_reading_does_not_start_claude_with_the_placeholder_t
     lab.token_file.write_text(REHEARSAL)
     real, ran = subprocess.run, []
     monkeypatch.setattr(control_module.subprocess, "run", lambda argv, *a, **k: (ran.append(argv), real(argv, *a, **k))[1])  # fmt: skip
-    assert probe_session_reading(sessions) is None and control_module.sdk_usage_reading(lab.token_file, home) is None  # fmt: skip
+    with pytest.raises(
+        ValueError, match="rehearsal placeholder"
+    ):  # a wrong configuration, loud: set usage.lab_reading to none
+        probe_session_reading(sessions)
+    with pytest.raises(ValueError, match="rehearsal placeholder"):
+        control_module.sdk_usage_reading(lab.token_file, home)
     assert not [a for a in ran if "claude" in str(a)] and lab.tmux_sessions() == [] and not (home / "probe_run.json").exists()  # fmt: skip
 
 
