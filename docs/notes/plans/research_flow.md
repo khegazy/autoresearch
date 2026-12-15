@@ -416,9 +416,6 @@ Q-PLAN-2, Q-PLAN-13 and Q-PLAN-14 are answered; your answers are in
 `docs/notes/questions/answered.md`. These questions in `docs/notes/questions/open.md` still change this flow
 (not copied here; `open.md` is the source of truth):
 
-- **Q-SESS-1.** Should the postdoc also be replaced from time to time? Updated for your
-  reason for replacing students.
-- **Q-STAT-2.** The acceptance test's remaining choices: Welch's test exceeds its level
-  when the two spreads differ, and optional extra rules (explainer in
-  `research/2026-12-14_acceptance_rule_explained.md`).
-- **Q-BUDGET-1.** What a trial's budget check compares.
+- **Q-SPEC-2.** Failed seeds: what a failure that is not the code's fault, or a failure of
+  the current best's seed, does to a candidate.
+- **Q-CTRL-7.** A temporary compute-node session for an agent short of login-node memory.

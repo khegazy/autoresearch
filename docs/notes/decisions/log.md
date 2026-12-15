@@ -807,3 +807,22 @@ the agents' separate account exists; S5's week asked in Q-PLAN-15; branch protec
 owner's; Phase 1 pings go to Slack and email; the test lab's ceiling is 50 GPU
 node-hours. Q-ENV-6 (a): a per-trial memory limit, not built yet (issue
 `trial_memory_limit.md`). Q-SEC-1: waiting for the owner's new account and keys.
+
+**D-056. Owner's answers of 14 Dec 2026 to Q-PLAN-15, Q-STAT-2, Q-SPEC-1, Q-ENV-5, Q-SESS-1,
+Q-PING-1, Q-BACKUP-1, Q-ENV-7, Q-BUDGET-1 and Q-CTRL-1 to 6.** Spec R5-36. S5 is not a
+gate; its measurements come from the first real week. Welch alone; the unequal-spreads excess
+is accepted; D7 before NeurDE. Q-SPEC-1: copy-not-mount approved; a challenger seed failing
+through its own code ends the test (details in Q-SPEC-2); `jobs.total_max` covers every job;
+agents cannot read any job; each lab's jobs carry the tag `thelab-<lab>--` (server ids
+`<lab>--visible`, `<lab>--hidden`); `evaluation.verdict_release_minutes`, default `null`
+(released on completion); the lead agent's rule that reservations are held to the walltime
+only when release times are fixed; peer-code risk accepted. Q-ENV-5 (a) lab-enforced folder
+limits; Q-SESS-1 (a) students only; Q-PING-1 (a) code spans; Q-BACKUP-1 no off-site copy;
+Q-ENV-7 backups in the group's CFS project folder under `khegazy/<project>`
+(`paths.backup_dir`, mode 700 checked; the owner's "scratch folder" read as CFS, since
+scratch is purged); Q-BUDGET-1 (a); Q-CTRL-1 (a) then (c); Q-CTRL-2 no automatic action,
+free memory in `lab_state`, the owner's interactive-session idea asked as Q-CTRL-7; Q-CTRL-3
+(a); Q-CTRL-4 (a), with `crash_loop` agents restarted only when named (the recommendation;
+the owner did not address it); Q-CTRL-5 (b); Q-CTRL-6 (b) 95%. Found while answering: the
+cold start wrote the same instance id to both servers, against the spec's distinct ids, so
+visible and hidden jobs could share a Slurm job name; fixed on a code branch.

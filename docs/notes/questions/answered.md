@@ -939,3 +939,334 @@ what is the old cap?")
 - **Your answer (14 Dec 2026):** "option a". Each trial container gets `--memory` = the
   job's memory divided by the number of trials in it; to be built in `trial.py` with a test,
   and checked in the S17 packing test (issue `trial_memory_limit.md`).
+
+## Q-PLAN-15. Must the usage test S5 run for a full week?
+
+- **Asked by:** lead agent, 2026-12-14, after your question on Q-PLAN-5: "Why must it run for
+  one week? I want to use the setup within the next few days."
+- **Why the plan asks for a week:** "Test S5 runs for a full week, not a day, because the
+  weekly cap binds first" (Plan L845). Claude plans have a short rolling limit and a weekly
+  cap; a one-day run cannot show whether the lab hits the weekly cap or how the pause and
+  restart behave there. S5 also measures the login node's memory with every session
+  running, how far usage overshoots the 95% pause, and usage per agent-hour for each role
+  (Plan L1247, L1377-1378).
+- **S5 is a measurement, not a gate on correctness.** S2 (one hour) and S9 (one day) check
+  that the lab works unattended. S5 sizes the lab: how many students one seat carries.
+- **Options:**
+  - (a) **Do not wait for S5.** Use the setup after S9. S5's measurements are taken during
+    your first week of real use instead (the plan's Phase 6 already records lab measures
+    during a real direction's first week, Plan L1279), with two students and the 95% pause
+    protecting the seat.
+  - (b) A shorter S5, two or three days: it shows the overshoot and memory, but not the
+    weekly cap.
+  - (c) The full week, as planned, before real use.
+- **Recommendation:** (a). It gives you the setup in days, measures the same things, and
+  the weekly cap is then measured under real load rather than a test load. The cost: if
+  the cap binds early, your first week may pause for a while. This is my reasoning.
+- **Your answer (14 Dec 2026, verbatim):** "Option a"
+- **Recorded as:** S5 is not a gate; its measurements (weekly usage, login-node memory, overshoot of the pause, usage per agent-hour) are taken during your first week of real use, after S9 (build order WP11; D-056).
+
+## Q-STAT-2. The acceptance rule's remaining choices (from the explainer)
+
+- **Asked by:** lead agent, 2026-12-14, after your answers to C-14 and C-34. Details in
+  `research/2026-12-14_acceptance_rule_explained.md` (Sections 2.6 and 5).
+- **What is left.** Your answers settled how the level shrinks (C-14 (a)) and the
+  boundary test (C-34 (a)). Still open:
+  1. *Unequal spreads.* With 4 seeds, Welch accepts more often than its level when one
+     arm's spread is much larger: 1.3 to 2.9 times at candidates 3 to 10 for variance
+     ratios of 10 to 30; about 1.1 to 1.2 alpha over 10 candidates in total (issue
+     `welch_exceeds_level_with_unequal_spreads.md`). Options: (a) accept and document it;
+     (b) the conservative degrees of freedom, which hold the level but need about 1.6 times
+     the effect at candidate 5; (c) more seeds when the spreads differ (with item 2's D7).
+  2. *Optional extra rules to choose from per lab* (your earlier "they can be added to the
+     repo as another criteria to select from"): the cell test when each case is trained
+     with its own seed (D3), the paired test (D4, only if seeds are strongly correlated),
+     and the two-stage design that adds 4 seeds only when the answer is unclear (D7).
+  3. *alpha and delta* (D5): alpha 0.05 for the test lab; delta set per project from the
+     science.
+- **Recommendation:** 1 (a) for the test lab, revisited when a real project's spreads are
+  measured; 2: none now, D7 added before NeurDE; 3 as stated. The build continues with
+  Welch alone until you answer.
+- **Your answer (14 Dec 2026, verbatim):** 1: "Option A. Since the previous approaches that was at the
+  top of the leaderboard is saved (in documentation about the leaderboard), an agent can go
+  back to the previous approach within their trail if they have a reason to. Therefore, the
+  method at the top of the leaderboard does not exclude usage of the previous leaders." 2:
+  "none now, D7 added before NeurDE" 3: "As stated"
+- **Recorded as:** Welch alone; the unequal-spreads excess (about 1.1 to 1.2 alpha over 10 candidates) is accepted and documented (issue closed into the acceptance guide); D7, the two-stage design, is built before NeurDE; alpha 0.05 for the test lab, delta per project (D-056).
+
+## Q-SPEC-1. Approve the interface specification (WP2a)
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** The interface specification (`plans/interface_spec.md`) fixes the
+  layout, configuration, records, trial states, lab tools and proxy that WP4, WP5, WP7 and
+  later packages are built against. It was drafted, reviewed adversarially
+  twice (`research/2026-12-13_review_interface_spec.md`, 19 findings;
+  `research/2026-12-13_review_interface_spec_rev1.md`, a second pass on the fixes) and
+  revised after each; the changelogs at its end map findings to sections. The build continues on it
+  (D-018). The choices that most need you are listed once, in its section "Decisions to
+  review first" (16 items; cited by name below, because numbers change between revisions). The ones that change an earlier decision or rule, or accept a risk, are:
+  1. "Private material is copied per run": private material is copied into each run, never mounted. This amends D-013's
+     wording ("mounted into no container") without weakening it.
+  2. "Failed seeds": a seed that fails twice leaves the candidate not judged, and a candidate not
+     judged spends no part of alpha. The alpha accounting is the agent's reasoning, not a
+     source.
+  3. "Candidate reservation" and `jobs.total_max`: during the build, students' jobs and
+     the lab's jobs share the cap of 4, first
+     come first served, so a student waiting on the cap can infer that lab jobs run.
+  4. "Hidden results are released at fixed times": hidden-run verdicts are released hourly (`verdict_release_hours` = 1), so
+     an evaluation's finish time leaks about 2 bits per candidate; daily release would
+     remove those bits but allow each student about one verdict a day.
+  5. "Running a peer's code is an accepted risk": an agent that runs a peer's code in its own container lets that code act as
+     itself through the proxy; accepted for Phase 1 with a logged proxy and a role-prompt
+     rule (run peer code only as trials).
+- **Options:** (a) approve as is, with later changes by your comments; (b) approve WP2a
+  sections only and hold WP2b for review; (c) hold everything for your review.
+- **Recommendation:** (b). The pull request for the specification is the place to comment;
+  merging it is the approval.
+- **Your answer (14 Dec 2026, verbatim):** "Private material is copied per run": "Copy, don't mount".
+  "Failed seeds": "If a seed fails (e.g. get's unexpected NaNs) then the trail is a failure
+  and the test should end." "Candidate reservation": "Yes, this max is for everything in the
+  lab. Make a rule that the students cannot read what is in the job. Each lab should have a
+  tag for their jobs, this way it is easy to see how many jobs are in the queue." "Hidden
+  results are released at fixed times": "Keep this as an option in the lab configuration,
+  where the user will specify the number of minutes between a release. The default should be
+  None, where the results are released once the evaluation is completed. For some projects
+  the evaluations will be really fast, so waiting an hour will drastically so the project
+  down." "Running a peer's code is an accepted risk": "That is an acceptable risk"
+- **Recorded as** (spec R5-36, D-056):
+  1. Copy, never mount: approved as specified.
+  2. Failed seeds: a challenger seed that fails because of its own code (a crash, or a
+     score the scorer refuses, such as NaN) ends the test at once: no rerun, the remaining
+     runs are cancelled, the candidate is `not_judged`. Details only you can settle:
+     Q-SPEC-2.
+  3. `jobs.total_max` covers every Slurm job of the lab. Agents cannot see inside any job:
+     they have no Slurm credentials and no job folder is mounted (now a written rule with a
+     test). Every Slurm job of a lab is named `thelab-<lab>--visible-<label>` or
+     `thelab-<lab>--hidden-<label>`, so `squeue --me --format=%j` filtered on
+     `thelab-<lab>--` counts the lab's jobs (this also fixes a bug: both servers used the
+     same id).
+  4. `evaluation.verdict_release_minutes`, default `null`: a verdict is released as soon as
+     the evaluation is complete; a number sets fixed release times that many minutes apart.
+     With `null`, a candidate's job slots are freed when its jobs end (holding them to the
+     reserved walltime only hid the finish time, which `null` shows anyway; the lead
+     agent's rule).
+  5. Running a peer's code: accepted.
+- **Approval of the specification as a whole** stays with merging its pull requests (#2,
+  #7, #12; `github/todo.md`).
+
+## Q-ENV-5. How should the lab keep agents and trials from filling the scratch quota?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the WP3b-1 and WP5 reviews).
+- **Explanation:** Agents' clones and homes, and running trials' `out/` and logs, live on
+  your scratch space, which has one quota per user. The lab's own state on scratch shares
+  that quota. One agent or one trial that writes without limit would make every later write
+  of the lab fail. No podman flag limits a bind-mounted folder, and Perlmutter scratch has no
+  per-folder quota (reasoning from the podman and NERSC documentation; not measured).
+  Details: `docs/notes/issues/agent_folder_quota.md` and
+  `docs/notes/issues/trial_output_is_unbounded_on_scratch.md`.
+- **Options:**
+  (a) The lab enforces limits itself: the trial supervisor keeps only the tail of each log
+  through a pipe and kills the container once `out/` passes the template's `max_bytes` or a
+  file count; `serve` measures each agent's clone and home on its watchdog cycle and pauses
+  the agent past a limit (a new `lab_manager` setting). Some code in 9b and 9c.
+  (b) Only measure and alert: the owner is pinged, nothing is stopped. Least code, but a fast
+  writer can fill the quota between two checks.
+  (c) Put agent and trial folders on a filesystem with its own quota (for example a loop-
+  mounted image file). Strong isolation, but needs privileges the lab does not have.
+- **Recommendation:** (a). The build continues on it; the limits are set provisionally and
+  measured in the test lab.
+- **Your answer (14 Dec 2026, verbatim):** "Option a"
+- **Recorded as:** the lab enforces limits itself (trial `out/` and log tail in the trial supervisor; agent clone and home sizes on the watchdog cycle); to be built in packages 9b and 9c's follow-up (issues `agent_folder_quota.md`, `trial_output_is_unbounded_on_scratch.md`).
+
+## Q-SESS-1. Should the postdoc (or another fixed role) be replaceable?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP9a).
+- **Explanation:** The specification's `replace <agent>` command (Section 9, Commands) says
+  "stop it and start a fresh agent of the same role". The plan replaces students only, with
+  a new generation on the same slot when a problem is finished (Plan, "Fresh students"). WP9a
+  built `replace` for students only. The postdoc, skeptic, reviewer and investigator have one
+  fixed id each, so a fresh agent would reuse the old one's id, record and the_lab.api
+  registration. A postdoc whose conversation has gone bad can still be stopped and started
+  again, but that resumes the same conversation.
+- **Update, 14 Dec 2026 (lead agent):** students are now replaced at the end of every
+  approach, not of every problem, "to keep agents from running too long and losing context"
+  (your answer to Q-PLAN-10; D-049, D-050). The postdoc lives for the whole lab and talks to
+  every student, so that reason applies to it more strongly than to a student. Claude Code
+  compacts a long conversation into a summary on its own, which limits the damage but loses
+  detail. If you want the postdoc replaced on a schedule too (for example at each digest you
+  mark read, with a running handoff note of its own), choose (b); my recommendation below
+  was written before your answer and assumed long-lived postdocs were acceptable.
+- **Options:** (a) students only, as built; a postdoc's fresh start is a manual step (stop it,
+  move its transcript aside, start it), documented in the operations guide; (b) give fixed
+  roles generations too (`postdoc-g2`), which changes every place that addresses `postdoc` by
+  name (the proxy's identity table, `role:` addressing, hooks, the console).
+- **Recommendation:** (a). The plan gives no reason to replace the postdoc, and (b) touches
+  many interfaces for a case nobody has asked for. The spec's wording would change to
+  "students only" in revision 5. This is my reasoning, not a measurement.
+- **Your answer (14 Dec 2026, verbatim):** "Option a"
+- **Recorded as:** `replace` stays for students only; a postdoc's fresh start is a manual step, to be documented in the operations guide.
+
+## Q-PING-1. Should Slack pings put agent text in code spans until a webhook test passes?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the review of specification revision 5,
+  finding R5-7).
+- **Explanation:** Pings to Slack carry text that agents wrote (R-SHOW renders it). The lab
+  sends it with `"parse": "none"` and link unfurling off, so that a bare URL or `@here` in
+  agent text stays plain text. The evidence gathered in revision 5 suggests Slack's incoming
+  webhooks may still turn bare URLs into links. The setting `pings.slack_code_spans` puts
+  agent text inside code spans, where Slack never makes links or mentions. Code spans are
+  slightly harder to read.
+- **Options:** (a) `true` by default until a test with a real webhook shows `parse: none`
+  is honoured, then `false`; (b) `false` by default, accepting that a link in agent text may
+  be clickable in Slack until that test.
+- **Recommendation:** (a), so the rule fails closed. The specification now says `true`
+  (revision 5); the build follows that until you answer. This is my reasoning; no webhook
+  was tested.
+- **Your answer (14 Dec 2026, verbatim):** "Option a"
+- **Recorded as:** `pings.slack_code_spans` = `true` until a test with your real webhook shows `parse: none` is honoured.
+
+## Q-BACKUP-1. Should the nightly backups also be copied off Perlmutter?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP12, `docs/design/backup.qmd`).
+- **Explanation:** `serve` writes a dated backup of the lab's state and both the_lab.api stores
+  every night to `private/<lab>/backups/` on your Perlmutter home, and keeps 14. They are in
+  no git repository. A loss of home (or of the folder) loses the backups with the lab.
+- **Options:** (a) leave it during the build; (b) copy the newest backup to your laptop each
+  night with `rsync` over SSH, as the plan does for the private repository (Plan L1034).
+- **Recommendation:** (a) for the build, (b) before the first real project. The backups hold
+  credentials (proxy tokens, the servers' admin login), so the laptop copy must stay private.
+- **Your answer (14 Dec 2026, verbatim):** "No"
+- **Recorded as:** no copy off Perlmutter.
+
+## Q-ENV-7. Home is 95% full: where should backups live?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP12).
+- **Explanation:** `myquota` on 13 Dec 2026 showed home at 38.0 of 40.0 GiB (95%), after I
+  removed about 0.9 GiB of stray virtual environments that build agents had left in the
+  worktrees. The rest is your own files. NERSC grants home quota increases only in "extremely
+  unusual circumstances" (NERSC documentation, Global Homes). The spec puts each lab's
+  private repository and its nightly backups on home, because home is never purged.
+  Fourteen hard-linked backups cost little when little changes, but a real lab's
+  `.the_lab/` size is not yet measured. If home fills, `serve`'s durable writes fail.
+- **Options:** (a) keep `backups/` on home and free space; (b) move `backups/` to a project
+  (CFS) folder, which is not purged; (c) keep it on home and measure at the end of Phase 1.
+- **Recommendation:** (c) for the build, and free a few GiB of home before Phase 1 runs
+  unattended. This is my reasoning; the real backup size is unmeasured.
+- **Your answer (14 Dec 2026, verbatim):** "Save it in the <project account> scratch folder under a khegazy/project
+  folder. Where "project" is a stand-in for the project name that the lab is running."
+- *The account name is replaced by `<project account>` here, because this repository is public; it is in the untracked `CLAUDE.local.md`.*
+- **Recorded as:** read as the group's Community File System (CFS) project folder, which
+  exists and is not purged (Perlmutter has no per-project scratch, and scratch is purged).
+  A new setting `paths.backup_dir` in each lab's `lab.yaml` (private, so the allocation name
+  stays out of the public repository) names `<CFS project folder>/khegazy/<project>/backups`;
+  `serve` refuses to start unless that folder and `khegazy/` are mode 700, because backups
+  hold credentials. The group folder lets members pass through without listing it.
+
+## Q-BUDGET-1. What does a trial's budget check compare: its share of the job, or the whole job?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from WP9b and its review).
+- **Explanation:** Several trials (seeds) share one GPU node's job. Before a job's accounting
+  arrives, the lab reserves its whole size (nodes × walltime) against the student's budget. WP9b
+  divides that among the job's trials: each trial's reserved size is its share, rounded up, and
+  `budget.per_trial` is compared with that share, while `budget.per_batch` is compared with the
+  whole job. Since the review, cancelling some trials before they start no longer shrinks what
+  the job reserves. One consequence: submitting four seeds and cancelling three leaves one trial
+  holding a whole node, without a `per_trial` approval; `per_batch` still bounds the money.
+- **Options:** (a) the share, as built, with the spec stating that `per_batch` bounds the money;
+  (b) the whole job per trial, more conservative, which charges a one-seed and a four-seed call
+  the same per trial and makes `per_trial` approvals more frequent.
+- **Recommendation:** (a). The reviewer agrees. This is a judgement about incentives, not a
+  measurement.
+- **Your answer (14 Dec 2026, verbatim):** "Option a"
+- **Recorded as:** the share, as built; the spec states that `budget.approval.per_batch` bounds the money.
+
+## Q-CTRL-1. How does the lab ask an agent to wind down before a `stop`?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** The spec says `stop` winds each agent down before ending it, but names no
+  channel. 9c sends a message from the `lab_manager` identity through the_lab.api asking the
+  agent to save its work and then `touch ~/.lab/wound_down.<nonce>`. The lab watches for that
+  file (without following links) for `stop_grace_minutes`, then ends the container. If the
+  message is refused, the agent is ended at once.
+- **Options:** (a) the message and nonce file, as built; (b) typing the request into the agent's
+  terminal, rejected because a typed Enter can answer a pending permission prompt; (c) a lab
+  tool `wound_down` that the agent calls, which needs package 14's tools.
+- **Recommendation:** (a) now, and move to (c) when package 14's lab tools exist, because a tool
+  call is logged and cannot be confused with an ordinary file.
+- **Your answer (14 Dec 2026, verbatim):** "Option A now, and move to option C when package 14's lab tools exist, because a tool call is logged and cannot be confused with an ordinary file."
+
+## Q-CTRL-2. What should the lab do when the login node runs low on memory?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** The watchdog measures free memory as the smaller of the kernel's
+  `MemAvailable` and the tightest cgroup limit above the lab manager. On the login node this was
+  23.8 GiB (the user slice's 30 GiB limit) while `MemAvailable` was 382.6 GiB. Below the
+  configured floor it emits the event `lab.memory_pressure` and does nothing else.
+- **Options:** (a) the event only, as built; (b) also pause the newest student; (c) stop it.
+- **Recommendation:** (a), then add (b) once the event has been seen in real use, so the
+  threshold is set from evidence rather than guessed.
+- **Your answer (14 Dec 2026, verbatim):** "You do not need to act automatically if the login node has
+  low memory. The agent should determine if they are getting OOMs because of low memory. If
+  the login node memory is too low for the agent to work, it can create a temporary
+  interactive session with the minimal GPUs needed. Students cannot run jobs on the
+  interactive sessions."
+- **Recorded as:** (a), the event only; agents see the login node's free memory in `lab_state`. The interactive session is asked in detail in Q-CTRL-7.
+
+## Q-CTRL-3. Should a pause end the agent's container, or freeze it?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** 9c's pause ends the container (SIGTERM, then 10 s) and records the agent
+  `paused`. A resume starts it again, and Claude Code resumes its saved conversation. The
+  alternative, `podman pause`, freezes the processes in place, but it is unmeasured whether it
+  works rootless under podman-hpc, and a frozen container still holds its memory.
+- **Options:** (a) end the container, as built; (b) `podman pause` after measuring it on
+  Perlmutter.
+- **Recommendation:** (a). A pause that frees memory is more useful on a shared login node.
+- **Your answer (14 Dec 2026, verbatim):** "Option A"
+- **Recorded as:** a pause ends the container, as built.
+
+## Q-CTRL-4. Should the owner's `resume` restart agents one by one?
+
+- **Asked by:** WP9c builder, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** When the usage rule unpauses the lab, agents restart staggered, so they do
+  not all spend usage at once. The owner's `resume` restarts every paused agent at once, and also
+  clears a usage dispute.
+- **Options:** (a) all at once, as built; (b) the same stagger as the usage unpause.
+- **Related:** a lab-wide `resume` also restarts agents the watchdog stopped as `crash_loop`
+  (three deaths in 6 hours). The spec does not say whether it should; 9c restarts them, with a
+  fresh death count. The alternative is to restart them only by `resume <agent>`.
+- **Recommendation:** (a), because the owner chose the moment; and restart `crash_loop` agents
+  only when named, so a lab-wide resume does not bring back an agent that keeps crashing.
+- **Your answer (14 Dec 2026, verbatim):** "Option A"
+- **Recorded as:** the owner's `resume` restarts all paused agents at once, as built. The related point was not answered; the build follows the recommendation: a lab-wide `resume` does not restart agents stopped as `crash_loop`, which restart only when named (`resume <agent>`).
+
+## Q-CTRL-5. Should a failed `replace` stop the whole lab manager?
+
+- **Asked by:** WP9c reviewer, 2026-12-13; written up by the lead coding agent.
+- **Explanation:** When the owner replaces a student, the proxy opens a socket for the new
+  student while the lab runs. If that socket cannot be opened (for example a full or broken
+  sockets folder), the proxy task fails and `serve` shuts the whole lab down, as a test now
+  asserts (issue `added_agent_socket_failure_stops_serve.md`).
+- **Options:** (a) stop the lab, as built: a proxy that cannot open sockets is unhealthy; (b)
+  refuse only the `replace`, leave the new student stopped, and ping the owner.
+- **Recommendation:** (b). One student's socket should not end every other agent's work, and
+  the owner can retry the `replace`.
+- **Your answer (14 Dec 2026, verbatim):** "Option B"
+- **Recorded as:** a `replace` whose socket cannot be opened is refused, the new student stays stopped, and you are pinged; the lab keeps running (to be built; issue `added_agent_socket_failure_stops_serve.md`).
+
+## Q-CTRL-6. Should the usage pause start at 93% instead of 95%?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your Frontier usage test (T7).
+- **Explanation:** The lab pauses every agent when any agent's reading reaches
+  `usage.pause_at` = 95% of either limit, to leave you the rest (Plan L911). T7 showed that a
+  reading is a whole number, and changes only when the session that holds it gets a reply:
+  an idle session kept showing 45% while the account rose to 46%, and its next reply jumped
+  to 47%. With several agents working, the freshest reading can be a point or two behind the
+  account, and the agents keep spending while the lab notices and pauses them.
+- **Options:** (a) 93%, as the Frontier test's agent suggested (its suggestion, not tested);
+  (b) keep 95% (the plan's number); (c) 95% with the lab's own reading taken as soon as any
+  agent reaches 90%, so the pause uses a fresh number.
+- **Recommendation:** (a). It costs you 2% of each window and needs no new code. (c) is more
+  exact but adds a reading at a busy moment.
+- **Your answer (14 Dec 2026, verbatim):** "Option b"
+- **Recorded as:** `usage.pause_at` stays 95%.

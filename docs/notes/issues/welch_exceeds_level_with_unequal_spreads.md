@@ -1,7 +1,7 @@
 ---
 kind: issue
 area: acceptance
-status: open
+status: accepted by the owner (Q-STAT-2 (a), 14 Dec 2026); kept as the record of the known excess
 opened: 2026-12-14
 ---
 
@@ -62,3 +62,8 @@ So it is not a free fix at 4 seeds. Script:
 
 **Who decides.** The owner, with C-14 (Q-PLAN-4). Fix 1 costs too much power at 4 seeds to
 adopt without the owner; fixes 2 and 3 remain.
+
+**Owner's decision, 14 Dec 2026 (Q-STAT-2, item 1, option (a)):** accept and document the
+excess. The owner's reason: earlier leaders stay on the leaderboard and in its records, so a
+student can return to a previous approach if it has a reason, and a false acceptance does not
+shut out the methods it displaced. D7, the two-stage design, is to be built before NeurDE.

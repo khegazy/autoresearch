@@ -71,6 +71,16 @@ order listed. Every branch contains the whole branch before it, so no merge conf
   `projects/autoresearch/private/secrets/claude_token` (outside this repository, never
   committed), as in Q-SEC-1's step 2.
 
+- **Backup folder (Q-ENV-7).** Create your folder in the group's CFS project folder and make
+  it private, once:
+  ```
+  mkdir -p <CFS project folder>/khegazy
+  chmod 700 <CFS project folder>/khegazy
+  ```
+  Each lab's backups then go to `<CFS project folder>/khegazy/<project>/backups`, set as
+  `paths.backup_dir` in that lab's private `lab.yaml`. The lab refuses to start if the folder
+  is readable by anyone else.
+
 - **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
   webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
   your email address in the site file's `mail.owner`, before the test lab starts.
