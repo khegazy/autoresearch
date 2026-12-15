@@ -848,3 +848,11 @@ owner's, or open to group or others (the existing `agent.check_private`), and `b
 checks it again before each write. Only the folder itself must be private: nothing inside a
 mode-700 folder can be reached whatever its parents allow, so the spec's earlier check of the
 `khegazy/` parent is dropped. Test labs set it to `private/<lab>/backups`.
+
+**D-059. Q-SPEC-2 and Q-CTRL-7 answered (owner, 14 Dec 2026).** Q-SPEC-2, "As stated": a
+failure that is not the code's fault, and any failure of a current-best seed, is rerun once; a
+candidate ended by a failed seed is `not_judged`, counts against `budget.problem.full_evals`,
+spends no alpha, and its student is not told which seed failed or why. Q-CTRL-7, "Option A":
+`request_workspace`, a lab-managed interactive Slurm allocation with the fewest GPUs for an
+agent whose own work runs short of login-node memory, built after Phase 1; it never runs
+trials. Spec R5-37. Q-SEC-1 is now the only open question.

@@ -412,10 +412,5 @@ What your answers add:
 
 ## Open points
 
-Q-PLAN-2, Q-PLAN-13 and Q-PLAN-14 are answered; your answers are in
-`docs/notes/questions/answered.md`. These questions in `docs/notes/questions/open.md` still change this flow
-(not copied here; `open.md` is the source of truth):
-
-- **Q-SPEC-2.** Failed seeds: what a failure that is not the code's fault, or a failure of
-  the current best's seed, does to a candidate.
-- **Q-CTRL-7.** A temporary compute-node session for an agent short of login-node memory.
+None. Every question that changes this flow is answered; the answers are in
+`docs/notes/questions/answered.md` (Q-PLAN-2, Q-PLAN-10 to Q-PLAN-14, Q-SPEC-2, Q-CTRL-7).

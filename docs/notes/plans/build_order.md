@@ -96,6 +96,13 @@ shared input run in parallel. Revised after the adversarial review
 Phases 2 to 5 (trust and knowledge, full postdoc, console, graduation) follow Section 14
 of the plan and are planned once Phase 1 passes.
 
+**After Phase 1 (owner, Q-CTRL-7 (a)):** a lab tool `request_workspace(minutes, gpus=1)` for an agent
+whose own work runs short of login-node memory. `serve` asks Slurm for an interactive allocation
+in the shared QOS with the fewest GPUs, charged to the agent's allocation and counted in
+`jobs.total_max`; the agent's commands run there in a trial-like container (no network,
+read-only image, its clone mounted); the lab ends it at the time asked or on release. It never
+runs `submit_trial`, and nothing it produces counts as a trial result.
+
 ## Slot table (3 build agents, 4 jobs)
 
 | Now | Agent 1 | Agent 2 | Agent 3 | Jobs |
