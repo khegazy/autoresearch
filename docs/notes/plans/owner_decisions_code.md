@@ -586,3 +586,11 @@ owner's choice.
 
 **Build order.** Coding starts after `build/09b2-submission` and `build/14-lab-tools` have
 `main` merged in, and builds on top of them.
+
+**Addendum to item 6 (15 Dec 2026).** A third test failed once under load, while two test
+processes ran at the same time during the 09b2 merge. It passed when its file was run alone:
+`tests/test_submission_scoring.py::test_a_batch_whose_job_ended_while_a_read_stalled_is_settled_at_a_later_step_not_failed_as_no_exit`.
+It uses a 0.3 s reader-child timeout to make a read stall. Track B adds it to
+`timing_sensitive_tests.md` and gives it the same treatment, but only where the short timeout
+is not itself the thing being tested. A stall must still be made reliably, for example with
+the fake child's "hang" mode, not by racing a short deadline.
