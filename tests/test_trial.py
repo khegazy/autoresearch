@@ -397,7 +397,22 @@ def test_the_lab_walls_come_after_the_site_flags_and_keep_the_gpu_hook(lab):
     )
     assert argv.index("--read-only") > argv.index("--read-only=false")
     assert argv.index("--pids-limit=4096") > argv.index("--pids-limit=0")
+    assert (
+        f"--ulimit=nproc={trial.TRIAL_NPROC}:{trial.TRIAL_NPROC}" in argv
+    )  # the process limit that holds inside a Slurm step
     assert not any("hook_tool" in a for a in argv)
+
+
+@pytest.mark.parametrize(
+    "flag", ["--ulimit=nproc=-1", "--ulimit", "--ulimit=nofile=1048576"]
+)
+def test_a_site_ulimit_flag_is_refused(lab, flag):
+    """A site ``--ulimit`` could lift RLIMIT_NPROC, the only process limit inside a Slurm step."""
+    folder = make_trial(lab)
+    with pytest.raises(ValueError):
+        trial.step_command(
+            lab["code"], folder, lab["scratch"], MEMORY_MIB, [*FLAGS, flag], "n"
+        )
 
 
 @pytest.mark.parametrize(

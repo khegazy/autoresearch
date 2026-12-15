@@ -163,11 +163,19 @@ and by `tests/site/test_trial_site.py`.
   default capabilities, and can create a nested user namespace (`unshare -Ur` works). With
   `--security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all
   --security-opt=no-new-privileges` it has `Seccomp: 2`, no capabilities, `NoNewPrivs: 1`, and
-  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` also works. `--pids-limit` was
-  accepted (the container started and ran), but whether it is *enforced* inside a Slurm step was
-  not measured. It uses the same cgroup mechanism as `--memory`, which is ignored in a step
-  (below), so it is probably ignored too (**reasoning**; S17 now records `pids.max`).
+  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` also works.
   PyTorch still ran a matrix product on the GPU with all of these.
+- **`--pids-limit` is ignored inside a Slurm step; `--ulimit=nproc` holds.** Measured on 15
+  December 2026 (one debug job). The step's cgroups (`step_<n>`, `user`, `task_0`) list only the
+  `cpuset`, `cpu` and `memory` controllers in `cgroup.controllers`, and a trial container has no
+  `pids.max`. A container started with `--pids-limit=64` forked 200 processes. One started with
+  `--ulimit=nproc=64:64` (with or without `--cap-drop=all`) failed its 45th fork with `EAGAIN`:
+  `RLIMIT_NPROC` counts all of the user's processes and threads on the node (64 - 44 = 20 others;
+  by inference the job's own `srun`, podman and `conmon` processes), not the container's alone. The user's default there is
+  1 026 984. The lab therefore adds `--ulimit=nproc=16384:16384` to the trial walls (`trial.py`
+  `TRIAL_NPROC`); it bounds the whole job's processes, so one trial that forks without end makes
+  its siblings' new forks fail too, while the supervisors keep the user's higher limit. A site
+  `--ulimit` is refused.
 - `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
   the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
   for trials (it is off for agents, Section 7).
@@ -198,7 +206,7 @@ and by `tests/site/test_trial_site.py`.
   for a job with `--exclusive --gpus-per-node=4`, and the job's cgroup had `memory.max`
   240964861952 bytes (224.4 GiB). The node's `RealMemory` is 257100 MB in `sinfo`; Slurm keeps
   the rest for the system. The steps' `--mem` values of a job must add up to no more than this,
-  or `srun` waits for memory that never frees.
+  or a step that does not fit fails or waits until a sibling ends (which of the two is not measured).
 - The site file's required key `node_memory_gib` is the memory, in GiB, of one node that a job
   may use. Submission gives each trial an equal part of the memory its job has, as
   `srun --mem=<m>M` (`docs/design/submission.qmd`, `docs/design/trials.qmd`). A job of `n`

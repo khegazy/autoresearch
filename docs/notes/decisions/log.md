@@ -966,8 +966,14 @@ revisions; the spec rows are R5-38 to R5-41.
   fourth argument, and Perlmutter's `node_memory_gib` is 224 instead of the provisional 240
   (`sites/perlmutter.qmd` Section 6). Agent and scorer containers keep podman's `--memory`: they
   run on the login node, where it is enforced.
-  - *Reverse if* podman-hpc gains delegated cgroups inside Slurm steps. `--pids-limit` probably
-    has the same problem (same mechanism; S17 now records `pids.max`).
+  - *Reverse if* podman-hpc gains delegated cgroups inside Slurm steps.
+- **Trial processes: `--ulimit=nproc`, because `--pids-limit` is ignored in a step.** A debug job
+  showed that a step's cgroups have no pids controller (a container under `--pids-limit=64` forked
+  200 processes), while `--ulimit=nproc=64:64` stopped forks with `EAGAIN`. `RLIMIT_NPROC` counts
+  all of the user's processes on the node, so the trial walls add `nproc=16384` (4 trials x the
+  former 4096) as a bound on the whole job, and a site `--ulimit` is refused. The review of the
+  memory change added `--oom-score-adj`, `--oom-kill-disable`, `--kernel-memory` and
+  `--memory-swappiness` to the refused site flags, and the checks now also run in `step_command`.
 - **Agent folders (Q-ENV-5 (a), Q-CTRL-8, Q-CTRL-9 (a)).** An agent over its folder limits keeps
   running so that it can clean up, as the owner asked. It is marked, told by `agent.folder_limit`,
   and refused `submit_trial`; a backstop pauses it as `disk` at twice a limit

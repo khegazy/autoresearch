@@ -105,9 +105,13 @@ from autoresearch.trial import (
 
 logger = logging.getLogger(__name__)
 
-# podman-run's memory flags as one word: ``--memory``, ``--memory-swap``, ``--memory-reservation``
-# (``--flag=x`` or ``--flag`` then ``x``) and ``-m`` (also ``-m4g``).
-MEMORY_FLAG = re.compile(r"(--memory(-swap|-reservation)?(=|$)|-m)")
+# podman-run's memory flags as one word: ``--memory``, ``--memory-swap``, ``--memory-reservation``,
+# ``--memory-swappiness``, ``--kernel-memory`` (``--flag=x`` or ``--flag`` then ``x``) and ``-m``
+# (also ``-m4g``), and the out-of-memory killer's ``--oom-kill-disable`` and ``--oom-score-adj``: the
+# killer is what enforces ``srun --mem`` (trial.WEAKENING_FLAG also refuses these two later).
+MEMORY_FLAG = re.compile(
+    r"(--(kernel-)?memory(-swap|-reservation|-swappiness)?(=|$)|--oom-(kill-disable|score-adj)(=|$)|-m)"
+)
 
 # ---------------------------------------------------------------------------------------
 # Configuration: the keys of lab.yaml and the site file that this package reads (Sec. 2.2, 2.3)

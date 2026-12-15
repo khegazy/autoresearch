@@ -54,18 +54,30 @@ WORK, INPUTS, LAUNCHER, OUT = (
 # the GPU working on a compute node (review of WP5, docs/notes/research/2026-12-13_review_wp5.md).
 # podman-hpc's hook stays on: it is what mounts the GPU (``--gpu``; measured, no GPU without
 # it), and it reads only the environment the lab sets. Sizes are provisional.
+# Inside a Slurm step ``--pids-limit`` is ignored: the step's cgroup has only the cpuset, cpu
+# and memory controllers (measured on Perlmutter, 15 Dec 2026; docs/sites/perlmutter.qmd
+# Sec. 6). The process limit that holds there is RLIMIT_NPROC (``--ulimit=nproc``; a container
+# under ``nproc=64`` failed its 45th fork with EAGAIN). The kernel compares it with the count of
+# *all* the user's processes and threads on the node, so it bounds the node's job as a whole:
+# one trial that forks without end makes its siblings' forks fail too, but the lab's supervisor
+# and srun keep the user's own, much higher limit. ``--pids-limit`` stays for hosts that
+# delegate the pids controller. Ref: Linux man-pages, getrlimit(2), RLIMIT_NPROC.
+TRIAL_NPROC = (
+    16384  # 4 trials of a node x podman's former per-container 4096; provisional
+)
 TRIAL_LIMITS = (
     "--security-opt=seccomp=/etc/containers/seccomp.json",
     "--cap-drop=all", "--security-opt=no-new-privileges",
     "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=8g",
-    "--pids-limit=4096",
+    "--pids-limit=4096", f"--ulimit=nproc={TRIAL_NPROC}:{TRIAL_NPROC}",
 )  # fmt: skip
 # Site flags that would weaken a container's wall (privileges, host namespaces, the
-# system-call filter, the podman-hpc hook, extra mounts or variables); refused in the site
+# system-call filter, the podman-hpc hook, extra mounts or variables, the process limit, or the
+# out-of-memory killer, which is what enforces a memory cap); refused in the site
 # flags of agents (autoresearch.agent) and trials alike.
 WEAKENING_FLAG = re.compile(
     r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
-    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns)|-v|-e)\b"
+    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns|ulimit|oom-kill-disable|oom-score-adj)|-v|-e)\b"
 )
 # Hidden kinds (spec Sec. 3.4): id prefix of each. ``H-`` and ``L-`` have their own sequences.
 RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
@@ -142,14 +154,21 @@ def write_durable(path: Path, text: str | bytes, mode: int = 0o666) -> None:
         os.close(fd)
 
 
-def check_wall_flags(flags: list[str], what: str) -> None:
-    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches.
+def check_wall_flags(
+    flags: list[str], what: str, memory_mib: int | None = None
+) -> None:
+    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches, and a trial's memory cap that is not an int of at least 1.
+
+    ``memory_mib`` is checked when given: ``srun --mem=0`` means all the memory of the node, and a
+    ``bool`` is not a size.
 
     Raises
     ------
     ValueError
-        Naming ``what`` and the flags.
+        Naming ``what`` and the flags, or the memory cap.
     """
+    if memory_mib is not None and (type(memory_mib) is not int or memory_mib < 1):
+        raise ValueError(f"memory_mib must be an int of at least 1, got {memory_mib!r}")
     if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
         raise ValueError(
             f"{what} flags must hold --network=none and nothing that weakens the wall: {flags}"
@@ -415,10 +434,8 @@ def build_script(
         trial_ids
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
-    if type(memory_mib) is not int or memory_mib < 1:
-        raise ValueError(f"memory_mib must be an int of at least 1, got {memory_mib!r}")
     _check(_ID, batch_id, "batch id")
-    check_wall_flags(flags, "trial")
+    check_wall_flags(flags, "trial", memory_mib)
     for path in (trials_dir, job_python, podman_scratch):
         _check(_ABS_PATH, str(path), "path")
     launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])
@@ -498,6 +515,9 @@ def step_command(
         Container name, so that a cancelled trial's container can be killed by name.
     """
     _check(_ABS_PATH, str(code_dir), "code path")  # a ":" or "," would misparse in -v
+    check_wall_flags(
+        flags, "trial", memory_mib
+    )  # again here: run_step may be called directly
     spec = json.loads((trial_dir / "inputs.json").read_text())
     env = ",".join(f"{k}={v}" for k, v in container_env(podman_scratch).items())
     mounts = [

@@ -90,10 +90,10 @@ The container is started with this argument list (the order is fixed by the code
 `tests/test_trial.py` compares it with the expected list):
 
 ```text
-srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH=/usr/bin:/bin,HOME=<podman scratch>,SCRATCH=<podman scratch>,USER=<user>
+srun --ntasks=1 --nodes=1 --gpus=1 --exact --mem=<m>M --export=PATH=/usr/bin:/bin,HOME=<podman scratch>,SCRATCH=<podman scratch>,USER=<user>
   podman-hpc run --rm --name <trial id>-<pid> --network=none --gpu
     --security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all --security-opt=no-new-privileges
-    --read-only --read-only-tmpfs=false --tmpfs=/tmp:rw,nosuid,nodev,size=8g --pids-limit=4096
+    --read-only --read-only-tmpfs=false --tmpfs=/tmp:rw,nosuid,nodev,size=8g --pids-limit=4096 --ulimit=nproc=16384:16384
     -e HOME=/tmp -e CUDA_VISIBLE_DEVICES --workdir /work/<workdir>
     -v <checkout>:/work:ro  -v <trial>/inputs.json:/run/lab/inputs.json:ro
     -v <this file>:/opt/lab/run_trial.py:ro  -v <trial>/out:/out
@@ -304,9 +304,13 @@ what the unit tests say.
   was not investigated.
 - A digest-pinned image reference for a locally built image was not tested.
 - Whether the pipes reach end-of-file promptly when a step ends on a compute node (the join is
-  bounded because this is not measured), how long a 10 000-entry walk of `out/` takes on scratch,
-  and whether podman-hpc enforces `--memory` inside a Slurm step are not measured; a site check
-  before the merge covers the last (`docs/notes/plans/owner_decisions_code.md`, Revision 1, item 14).
+  bounded because this is not measured) and how long a 10 000-entry walk of `out/` takes on scratch
+  are not measured. Whether podman-hpc enforces `--memory` inside a Slurm step was measured on
+  15 Dec 2026: it does not, so the cap is `srun --mem` (the Memory row above), and S17 passed with
+  it (the trial past its 112 GiB share was killed, its sibling finished).
+- Whether a step that asks for more memory than its job has fails at once or waits, and how much
+  memory a job of part of a node gets in the shared QOS, are not measured
+  (`docs/notes/issues/shared_qos_step_memory.md`).
 - Multi-node jobs (the supervisors assume one node) and the shared-queue half-node case of S17
   were not tested.
 
