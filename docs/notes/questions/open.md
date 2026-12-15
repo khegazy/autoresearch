@@ -15,101 +15,7 @@ never collide.
 
 ---
 
-## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
-
-- **Asked by:** lead coding agent, 2026-12-13; explained in more detail 2026-12-14.
-- **What the rule is for.** Before the lab calls a challenger the new best on a problem, it
-  asks whether the improvement could be noise from training seeds. The plan's rule (Section 6,
-  steps 1 to 6) runs the challenger and the current best with k seeds each in one batch, scores
-  both on the same C evaluation cases, and computes the mean log-ratio of Eq. (1) of the plan,
-
-  $$\Delta = \frac{1}{C}\sum_{c=1}^{C}\left[\frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{new}}_{c,s} - \frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{best}}_{c,s}\right], \tag{1}$$
-
-  where $S$ is a score (lower is better). A negative $\Delta$ means the challenger is better;
-  $\Delta = -0.05$ means about 5% lower error. The challenger is accepted only if a one-sided
-  upper confidence bound $U$ on $\Delta$ lies below $-\delta$, where $\delta$ is the smallest
-  improvement you care about.
-- **What "level" means.** Take a challenger that is better by exactly $\delta$, the borderline
-  case. The level is the chance that the rule accepts it as a real improvement. Candidate $i$
-  on a problem gets the level
-  $$\ell_i = \alpha \cdot \frac{6}{\pi^2 i^2}, \tag{2}$$
-  and because $\sum_{i\ge 1} 6/(\pi^2 i^2) = 1$, the levels add up to $\alpha$. That sum is
-  the plan's guarantee: over every candidate a problem ever sees, the chance of any false
-  acceptance stays below $\alpha$. It holds only if each test really accepts at its own
-  level $\ell_i$ or less.
-- **What I found.** In simulation, the plan's bootstrap (step 4: resample seeds and cases,
-  read off the bound) accepts the borderline challenger more often than its level. Welch's
-  test, which the plan already uses below about 8 seeds (step 6), does not. With
-  $\alpha = 0.05$ and $\delta = 0.05$:
-
-  | Candidate | Level | Seeds per arm | Cases | Bootstrap accepts | Welch accepts |
-  | --- | --- | --- | --- | --- | --- |
-  | 1 | 0.0304 | 10 | 8 | 0.0425 (1.4 x) | 0.0283 |
-  | 1 | 0.0304 | 20 | 8 | 0.0395 (1.3 x) | 0.0313 |
-  | 1 | 0.0304 | 10 | 30 | 0.0543 (1.8 x) | 0.0281 |
-  | 6 | 0.00084 | 10 | 8 | 0.00325 (3.8 x) | 0.00085 |
-
-  The candidate-1 rows are from 4,000 bootstrap runs each (standard error 0.0027, so the
-  excess is 3 to 9 standard errors); the candidate-6 row is the adversarial review's, from
-  20,000 runs. The simulated scores share a case effect between the two arms, as real
-  evaluation cases do. Full set-up: `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`.
-- **Why it happens (my derivation; it matches the measurements roughly).** In this setting
-  the case effects cancel in Eq. (1), so the seeds carry the noise, and the question is how
-  wide the bound is compared with the true spread of $\hat\Delta$. Two things make the
-  bootstrap bound too narrow.
-  1. *The spread is underestimated.* A resample draws k values with replacement from the k
-     observed ones, so its variance uses divisor k, not k - 1. The bootstrap standard error
-     of a mean is therefore
-     $$\mathrm{SE}_{\mathrm{boot}} = \sqrt{\tfrac{k-1}{k}}\;\frac{s}{\sqrt{k}}, \tag{3}$$
-     where $s$ is the usual sample standard deviation: 5% too small at $k = 10$.
-  2. *The tails are too thin.* The percentile bound behaves like the estimate plus a normal
-     quantile $z_{\ell}$ times $\mathrm{SE}_{\mathrm{boot}}$. With the spread itself
-     estimated from few seeds, the right multiplier is a Student-t quantile, which is larger:
-     at level 0.0304 and 18 degrees of freedom it is 2.00, against $z = 1.88$; at level
-     0.00084 it is 3.69 against 3.14. The gap grows as the level shrinks, which is why later
-     candidates are hit harder.
-
-  Together, the rate at the borderline is about
-  $$P\left(T_{2k-2} > z_{\ell}\sqrt{\tfrac{k-1}{k}}\right), \tag{4}$$
-  where $T_{2k-2}$ is a Student-t variable with $2k - 2$ degrees of freedom. Eq. (4) gives
-  0.046 for candidate 1 with 10 seeds (measured 0.043 and 0.054), 0.038 with 20 seeds
-  (measured 0.040), and 0.0040 for candidate 6 with 10 seeds (measured 0.0033). It does not
-  explain why 30 cases accept more often than 8; I have not traced that part.
-- **Why it matters.** At candidate 1 the excess is modest: a nominal 3% becomes 4 to 5%. But
-  the guarantee of Eq. (2) is a sum over all candidates, and the excess grows as $\ell_i$
-  shrinks: 3.8 times at candidate 6, measured, and about 14 times at candidate 20 by the
-  review's estimate (not measured). Summed over 200 candidates, the review estimates a total
-  false-acceptance chance near 0.16 instead of 0.05. The more candidates a problem sees, the
-  more the promise "false wins stay below alpha" fails.
-- **Options.**
-  - **(a) Welch's t-test at every seed count** (Welch, 1947, Biometrika 34, 28-35). Average
-    each seed's log scores over the cases, then compare the two sets of k per-seed values
-    with a t-test that allows unequal spreads. It uses the t quantile and the unbiased
-    spread, so it avoids both causes above, and it held its level in every row measured
-    (slightly below it, which is the safe side). It treats the evaluation cases as fixed:
-    it asks whether the challenger is better *on these cases*. Whether that carries over to
-    new cases is checked separately, by the hidden full evaluation. Code change: small; the
-    rule already has this path.
-  - **(b) A studentized bootstrap (bootstrap-t)** (Efron and Tibshirani, 1993, *An
-    Introduction to the Bootstrap*, Chapman & Hall). Each resample's estimate is divided by
-    its own standard error, which corrects the tails. It keeps resampling cases, so it also
-    reflects case-to-case variation. More code, more computation at small levels (the plan
-    already draws $20/\ell_i$ resamples), and its accuracy at levels near $10^{-4}$ is not
-    established for 10 to 20 seeds.
-  - **(c) Keep the bootstrap with a stricter level**, for example dividing $\ell_i$ by a
-    factor measured in simulation. Simple, but the factor depends on the seed count, the
-    noise and the candidate number, so it would have to be re-measured for each project.
-- **Recommendation:** (a). It is the simplest correct option, the code already has it, and it
-  holds its level. Until you answer, the code keeps the plan's rule, and two tests marked as
-  expected failures record the problem so it cannot be forgotten.
-- **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
-  false win in 10 candidates" assumes independent comparisons; against one shared best a
-  simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
-  candidate 20 needs t > 14). And the graduation boundary test of 400 comparisons is too
-  small to check "within one point": about 1,900 are needed for 95% confidence.
-- **Your answer:**
-
-## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay?
+## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay? (your direction given; details and the safety net to confirm)
 
 - **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
   2026-12-13; redefined by a research agent, 2026-12-14
@@ -127,31 +33,103 @@ never collide.
   nothing in it is "unseen". The plan says the cap exists to limit damage when the
   direction-change test misses something (line 288). That purpose needs a count of new work
   you have not seen, not a "refinement" category.
-- **Options:**
-  - **(a)** Keep the cap, renamed to *unseen new approaches*: count, in node-hours, trials of
-    approaches agreed or amended after the last digest you marked read, excluding the
-    baseline; 20% of the problem's node-hour pool (10% when away); reset only when you mark a
-    digest read. "Refinement" stays only as Stage 3's name, in ScientistTwo's sense, and
-    tuning and fixing belong to Stage 2's Engineer verdict. This is what the specification
-    already builds provisionally (gate 8), so it costs no new code. Work on approaches you
-    have seen never waits; new approaches wait when you are busy.
-  - **(b)** ScientistTwo's definition: count only *evolved* approaches, those that build on an
-    earlier approach with a screening verdict. Fewer waits than (a), but the link is written
-    by the agent, so the cap is easy to avoid, and fresh approaches, where a missed direction
-    change is most likely, are not counted.
-  - **(c)** Remove the category and the cap. Only the direction-change test makes work wait;
-    pools, allocations and large-compute approvals bound the rest. Least code and none of
-    your attention, but if the test misses a direction change, agents can spend the whole
-    pool on it before you see it, and it reverses your 14 Dec setting.
-  - **(d)** Count every trial, as the text literally says. The lab halts at 20% of each pool
-    until you read a digest.
-  - **Separately:** the settings `refinement.candidates_per_round`, `max_rounds` and
-    `stop_after_successes` copy ScientistTwo's round limits, but nothing reads them. Keep and
-    enforce them as a limit on evolved approaches per round, or remove them.
-- **Recommendation:** (a), and remove the unused round settings. The choice between (a)
-  and (c) is how much you trust the direction-change test; (a) keeps a net that does not
-  depend on an agent classifying its own work. This is a research agent's judgement, not a
-  measurement.
+- **Options of 14 Dec (superseded by your direction below):** (a) rename the cap to
+  "unseen new approaches"; (b) count only evolved approaches; (c) remove the cap; (d) count
+  every trial. Details in `research/2026-12-14_refinement_definition.md`.
+- **Your direction, 14 Dec 2026 (verbatim), first answer:** "Refinement here has not been
+  thought out thoroughly or integrated correctly. The idea is to refine an idea that has
+  been accepted. In this lab plan, refinement will start after the acceptance criteria has
+  been satisfied. It will still have the 20% cap, but that will only start being used after
+  the acceptance criteria was satisfied the first time. Let me know if you think this is a
+  good solution that is more faithful to what scientistTwo is trying to do."
+- **Your second answer (verbatim):** "The idea here is to refine an approach that was
+  accepted so that it's real capability can be compared against new approaches. A new
+  approach may be judged better because the old one was not properly tuned." "To avoid
+  spending too much time on refinement, there should be at most 3 rounds of refinement. The
+  refinement will stop when its budget has run out or after 3 refinement experiments, which
+  comes first." "Remove any unused settings." "'acceptance' means the acceptance rule's
+  verdict on a candidate."
+- **Why this matches ScientistTwo** (Nam et al., 2026, arXiv:2609.19644). The paper revises
+  the selected best idea after it has passed, once after the ablations (Section 3.4) and
+  once after the review (Section 3.6), and keeps the revision only if it beats the previous
+  version (Appendix A.2). The plan's Stage 4 already has this step (Plan L302, verdict
+  *Refine*).
+- **Stage 3 becomes "Evolution"** (proposal). The plan's Stage 3 copies ScientistTwo's Idea
+  Evolver (Section 3.3): after each evaluation round, the evolver reads every earlier
+  result, Good and Bad, with its code and the critic's feedback, and proposes new
+  ("evolved") ideas, plus one untried idea from the original list to avoid getting stuck
+  near one solution. These run through the same evaluation as any idea; the loop stops at 4
+  Good ideas or 4 rounds, with 2 candidates per round (Appendix A.2). It runs before
+  anything has passed, so under your definition it is ordinary work, not refinement. The
+  paper calls it an "evolutionary loop" producing "evolved ideas", and the plan's own
+  connections call it tournament selection from evolutionary computing (Plan L1522). Naming
+  Stage 3 "Evolution" keeps "refinement" for one meaning only. (The paper's own heading for
+  Section 3.3 is "Refining Ideas", so it uses the word for both.)
+- **The rule** (spec gate 8a, provisional):
+  1. *Start.* A candidate on problem P that the acceptance rule accepts opens one refinement
+     of its approach. Before P's first acceptance there are no refinements.
+  2. *What counts as refinement work.* The accepted approach and every approach that
+     descends from it (idea graph and `builds_on`, as for direction changes, spec Decisions
+     row 2), or whose branch contains the accepted candidate's commit.
+  3. *Stop.* After `refinement.max_rounds` (3) rounds or when its trials have spent
+     `refinement.budget_share` (0.2) of P's pool, whichever comes first. Later trials of it
+     are refused.
+- **Proposals for the parts you left open (lead agent; I proceed on these):**
+  1. *A round, or "refinement experiment".* Screening trials of variants on the selection
+     cases (for example a learning-rate sweep), then one comparison batch: the chosen
+     version against the current version, `acceptance.seeds` seeds each, run together.
+     Three rounds are three such comparisons. Without the screening part, a round would be
+     a single configuration, which is very little tuning.
+  2. *The budget.* 20% of the pool for each refinement (each accepted candidate), spent
+     whether or not you have read a digest. It is a budget, not the old "unseen" cap, so a
+     digest read does not renew it.
+  3. *Adopting a refined version.* It replaces the current version, as the version new
+     approaches are compared against, if its mean log score (Eq. (1)) is lower in the
+     comparison batch. It does not go through the acceptance test and takes no candidate
+     number. Reason (my reasoning): a stronger reference can only make the lab reject more,
+     never accept a false improvement, and the reference is re-run in every acceptance test
+     (plan Sec. 6, step 1), so a lucky comparison does not carry over. This also removes the
+     concern I raised earlier: refinements no longer use up the later, stricter candidate
+     levels. The acceptance claim ("beat the previous best by delta") stays with the
+     original candidate.
+  4. *Full evaluation.* Rounds compare on the selection cases; the final version gets one
+     hidden full evaluation, counted against `budget.problem.full_evals`, which becomes the
+     reference record. This spends one full evaluation per refinement instead of three.
+- **The safety net** (spec gate 8b, provisional; your choice). The old cap also limited the
+  damage if the direction-change test misses a change (Plan L288): two of that test's rows
+  rest on the postdoc judging its own work. Narrowing the cap to refinements removed that.
+  A net should (i) not depend on an agent classifying its own work, (ii) not stop work you
+  have already seen, (iii) not renew while you are away (Plan L1476), and (iv) need little
+  code.
+  - **(a) Cap on unseen new approaches.** Trials of approaches agreed or amended since the
+    last digest you marked read, other than refinements and the baseline, may spend at most
+    `budget.unseen_new_share` (0.2) of the pool (`away.unseen_new_share`, 0.1, when you are
+    away); then those trials wait for your next digest read. Work on approaches you have
+    seen never waits. Meets (i) to (iv); one counter. Cost: when you are busy for days, new
+    approaches pause after 20% while everything else continues.
+  - **(b) First look per approach.** A new approach may run only its declared first decisive
+    test until it has appeared in a digest you marked read. Bounds each approach but not
+    their total, and the agent sets the size of its own first test, so it fails (i).
+  - **(c) An independent classifier.** The skeptic, with a fresh context, checks each new
+    approach against the direction-change table before its first trial; disagreement makes
+    it wait. Catches misses before any compute is spent, but is still an agent's judgement,
+    which the plan warns drifts (Plan L107), and costs skeptic time on every approach. It
+    meets (ii) and (iv) only.
+  - **Recommendation:** (a), which is what the spec now provisionally builds. (c) can be
+    added later if misses turn out to be common.
+- **Settings.** Removed as unused: `refinement.candidates_per_round` and
+  `refinement.stop_after_successes` (the evolver's limits, which nothing read),
+  `agents.permission_mode` (one allowed value; the code fixes `--permission-mode=auto`), and
+  `agents.claude_code_version` (a second copy of the version set in
+  `containers/agent/Containerfile`). Renamed: `budget.unseen_refinement_share` and
+  `away.unseen_refinement_share` to `budget.unseen_new_share` and `away.unseen_new_share`.
+  New: `refinement.max_rounds` 3 and `refinement.budget_share` 0.2. Every other setting has
+  a reader in the code or in a spec rule for Phase 2 or 3 (checked 14 Dec, spec rows against
+  the spec text and the code of every unmerged branch). Spec row R5-22, log D-039.
+- **Later, in spec revision 6** (no change now): the memo's record fields
+  `refinements_underway` and `refinements_spent` (built in `records.py`) keep their names
+  but list refinements in the new sense; other new work goes in the digest's work list.
+- **To confirm:** proposals 1 to 4 above, and the safety net (a), (b) or (c).
 - **Your answer:**
 
 ## Q-PLAN-4. The consistency-pass items that still need you (13 of 72)
@@ -219,7 +197,7 @@ never collide.
     the baseline against a copy whose scores are better by exactly delta and checks the
     acceptance rate is "within about one point" of the stated level, over 400 comparisons.
     400 comparisons fail a perfectly calibrated rule a quarter to a third of the time, and catch a
-    rule that accepts 1.4 times its level (as the bootstrap does, Q-STAT-1) only 26% of the
+    rule that accepts 1.4 times its level (as the plan's bootstrap did, Q-STAT-1) only 26% of the
     time. The "copy" must be an independent re-run with scores multiplied by e^(-delta), not
     the same runs shifted (that is a wording fix). Fresh runs cost about 75 node-hours.
     *Options:* (a) run about 200 baseline seeds once (about 2 node-hours) and draw thousands
