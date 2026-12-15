@@ -670,6 +670,9 @@ def make_phase1(tmp_path: Path, **kwargs):
         hooks=hooks,
         posts=posts,
     )
+    lab.handler = (
+        handler  # what a real ``Proxy(lab_tools=...)`` serves at ``/lab/v1/*``
+    )
     lab.route = lambda agent, method, path, body=None: asyncio.run(
         handler(agent, method, path, body)
     )
@@ -983,6 +986,9 @@ def write_case_set(lab, cases: dict[str, dict] | None = None):
     import yaml
 
     cases = {"c1": {"problem.case": "c1"}} if cases is None else cases
+    lab.cases.mkdir(
+        parents=True, exist_ok=True
+    )  # the site test's lab has no folder yet
     (lab.cases / "cases.yaml").write_text(yaml.safe_dump(cases))
     for name in cases:
         for folder, file, text in (
