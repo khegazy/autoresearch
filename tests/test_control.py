@@ -1802,7 +1802,7 @@ def test_a_pause_record_is_validated_strictly(tmp_path, bad):
 def test_a_usage_config_is_validated():
     from autoresearch.control import UsageConfig
 
-    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage"}  # fmt: skip
+    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage", "probe_command": None}  # fmt: skip
     for bad in ({"pause_at": 0}, {"pause_at": 101}, {"max_reading_age_minutes": 0}, {"resume_stagger_minutes": -1}, {"lab_reading": "api"}, {"nonsense": 1}):  # fmt: skip
         with pytest.raises(ValueError):
             UsageConfig(**bad)

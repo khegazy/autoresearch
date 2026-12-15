@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import importlib.util
 import json
+import shutil
 import threading
 import time
 from concurrent.futures import wait
@@ -29,6 +30,7 @@ from test_control import call_wound_down
 from test_fetch_commit import fx, git, refs  # noqa: F401 - fx is a fixture
 from test_lab_manager import _edit, reloading  # noqa: F401 - reloading is a fixture
 from test_sessions2 import (  # noqa: F401 - fixtures
+    LIMITS,
     NOTE_PATH,
     POSTDOC,
     REHEARSAL,
@@ -153,6 +155,81 @@ def test_a_reload_cannot_change_the_agent_command(lab, reloading):  # noqa: F811
         rig.sessions.config.agent_command is None
         and rig.sessions.config.watchdog_minutes != 7
     )
+
+
+@pytest.fixture
+def scripted_probe(lab, probe):  # noqa: F811
+    """The fake ``claude`` copied to a path of its own and removed from the PATH: only ``probe_command`` can reach it."""
+    command = [str(lab.root / "scripted_probe")]
+    shutil.copy(lab.bin / "claude", command[0])
+    (lab.bin / "claude").unlink()
+    return *probe, command
+
+
+def test_a_probe_command_replaces_claude_in_the_usage_probe_under_the_placeholder_token(
+    lab, scripted_probe
+):
+    """The probe session runs as before (tmux session, status line, reading dated by the reply) with the placeholder
+    token; ``claude`` is not on the PATH, so nothing but ``probe_command`` could have answered."""
+    sessions, home, command = scripted_probe
+    lab.token_file.write_text(REHEARSAL)
+    reading = control_module.probe_session_reading(sessions, command)
+    run = json.loads((home / "probe_run.json").read_text())
+    assert reading.five_hour.used_percentage == LIMITS["five_hour"]["used_percentage"] and PROBE in lab.tmux_sessions()  # fmt: skip
+    assert run["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == REHEARSAL_TOKEN and run["args"][:2] == ["--tools", ""]  # fmt: skip
+    assert not list(lab.scratch.glob("**/claude_run.json")) and not (home / "usage_run.json").exists()  # fmt: skip
+
+
+def test_a_usage_pause_ends_through_the_probe_command_of_the_lab_yaml(
+    lab, scripted_probe
+):
+    """``Control`` hands ``usage.probe_command`` to the reading: a reading below ``pause_at`` ends the pause."""
+    _, home, command = scripted_probe
+    lab.token_file.write_text(REHEARSAL)
+    rig = make_control(lab, S1, usage={"lab_reading": "probe_session", "probe_command": command}, config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, agent_command=SCRIPTED))  # fmt: skip
+    rig.write_usage(S1, 96.0, 10)
+    rig.control.usage_cycle()
+    assert control_module.read_pause(rig.sessions.state).cause == "usage"
+    (home / "probe_limits.json").write_text(json.dumps({**LIMITS, "five_hour": {"used_percentage": 40, "resets_at": 1_800_000_000}}))  # fmt: skip
+    rig.clock.advance(1)
+    rig.control.usage_cycle()
+    assert control_module.read_pause(rig.sessions.state) is None and PROBE not in lab.tmux_sessions()  # fmt: skip
+    assert json.loads((rig.sessions.state / "lab_reading.json").read_text())["five_hour"]["used_percentage"] == 40  # fmt: skip
+
+
+def test_a_probe_command_goes_with_the_placeholder_token_only(lab, scripted_probe):
+    """One rule (``read_claude_token``) for ``agent_command`` and ``probe_command``: a real token with a probe command is refused
+    by the reading (no session starts) and by ``serve`` before it takes the lock; without one the placeholder is refused as before."""
+    sessions, home, command = scripted_probe
+    with pytest.raises(ValueError, match="must hold the rehearsal placeholder"):
+        control_module.probe_session_reading(sessions, command)  # a real token
+    with pytest.raises(ValueError, match="must hold the rehearsal placeholder"):
+        read_claude_token(lab.token_file, probe_command=command)
+    assert lab.tmux_sessions() == [] and not (home / "probe_run.json").exists()
+    lab.write_config()
+    _edit(lab, lambda d: d.setdefault("usage", {}).update(probe_command=command))
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError, match="must hold the rehearsal placeholder"):
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert not (lab.state / "serve.lock").exists()
+    lab.token_file.write_text(REHEARSAL)
+    with pytest.raises(ValueError, match="rehearsal placeholder"):
+        control_module.probe_session_reading(sessions)  # no probe_command
+    assert lab.tmux_sessions() == []
+
+
+def test_a_reload_cannot_change_the_probe_command(lab, reloading):  # noqa: F811
+    _, before, rig = reloading
+    _edit(
+        lab,
+        lambda d: (
+            d["lab_manager"].update(watchdog_minutes=7),
+            d.setdefault("usage", {}).update(probe_command=SCRIPTED),
+        ),
+    )
+    with pytest.raises(ValueError, match="probe_command cannot change"):
+        lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
+    assert rig.control.usage.probe_command is None and rig.sessions.config.watchdog_minutes != 7  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------ 4: the probe session

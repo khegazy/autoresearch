@@ -623,10 +623,14 @@ async def serve(
     standin = lab.lab.get("professor", "professor") == "stand_in"
     claude_token = private.parent / "secrets" / "claude_token"
     read_claude_token(
-        claude_token, real_claude=lab.lab_manager.agent_command is None
+        claude_token,
+        real_claude=lab.lab_manager.agent_command is None,
+        probe_command=lab.usage.probe_command,
     )  # refuses a scripted command with a real token, and the reverse
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
+    if lab.usage.probe_command is not None:
+        logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
         read_admin(
             private
@@ -968,7 +972,7 @@ def reload_config(
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
     the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
-    existing agent without a model, and a change of ``lab_manager.agent_command`` (the start checked the token file against it). The files are compared as ``serve`` read them (``raw``,
+    existing agent without a model, and a change of ``lab_manager.agent_command`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
     new file. Nothing is applied unless every check passes, the first of which is that both
@@ -992,10 +996,16 @@ def reload_config(
     check_config_repos(private, new.paths.site_file)
     reloadable = {"agents", "lab_manager", "usage"}
     new_raw = yaml.safe_load((private / "lab.yaml").read_text())
-    if (
-        new.lab_manager.agent_command != sessions.config.agent_command
-    ):  # the token file was checked against it at the start
-        raise ValueError("lab_manager.agent_command cannot change while the lab runs (the token file was checked against it); stop and start the lab")  # fmt: skip
+    for key, was, now in (
+        (
+            "lab_manager.agent_command",
+            sessions.config.agent_command,
+            new.lab_manager.agent_command,
+        ),
+        ("usage.probe_command", control.usage.probe_command, new.usage.probe_command),
+    ):  # the token file was checked against both at the start
+        if was != now:
+            raise ValueError(f"{key} cannot change while the lab runs (the token file was checked against it); stop and start the lab")  # fmt: skip
 
     def fixed(
         file: dict[str, Any],

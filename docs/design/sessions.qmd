@@ -266,6 +266,12 @@ start `serve` logs a warning and adds the words "REHEARSAL: lab_manager.agent_co
 the summary of the owner event `lab_manager.restarted` (with `data.rehearsal` true); there is no event of its own. A `reload`
 that changes `agent_command` is refused ("cannot change while the lab runs"): the token file was checked against the old value.
 
+**Rehearsal only: `usage.probe_command`.** The same rule covers this second setting (`UsageConfig.probe_command`, private repository only,
+`control.qmd` Section 4): it replaces `claude` in the lab's own usage probe session, and `read_claude_token(path, real_claude=...,
+probe_command=...)` accepts it only with the placeholder, so a real token is never handed to a scripted probe. `serve` passes both
+settings in its one call and refuses to start with a real token and either one; the reading calls it with `real_claude` false when
+`probe_command` is set; `reload` refuses a change of either setting.
+
 ## 3. The lock record and the sockets folder
 
 `state/serve.lock` holds `host`, `pid`, `process_start`, `started_at` and `sockets`

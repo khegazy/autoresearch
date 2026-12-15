@@ -487,7 +487,9 @@ def paused(lab, monkeypatch):
     assert read_pause(rig.sessions.state).trigger["window"] == "five_hour"
     rig.answers = []  # what the next own readings will be: Reading objects or None
     monkeypatch.setattr(
-        control_module, "probe_session_reading", lambda sessions: rig.answers.pop(0)
+        control_module,
+        "probe_session_reading",
+        lambda sessions, probe_command=None: rig.answers.pop(0),
     )
     return rig
 

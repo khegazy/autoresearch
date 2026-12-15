@@ -119,6 +119,10 @@ class UsageConfig(BaseModel):
     ``lab_reading`` is how the lab takes its own reading: ``sdk_usage`` (:func:`sdk_usage_reading`),
     ``probe_session`` (:func:`probe_session_reading`; ``docs/notes/plans/usage_reading.md`` Section 3) or ``none``.
     Which of the two works is for proof S13 to show; the default stays ``sdk_usage`` until then.
+
+    ``probe_command`` (REHEARSAL ONLY; private repository only) replaces ``claude`` in the probe session, so that a
+    rehearsal runs ``tests/fakes/claude.py`` as the probe. :func:`~autoresearch.agent.read_claude_token` accepts it
+    only with the placeholder token, as for ``lab_manager.agent_command``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -126,6 +130,7 @@ class UsageConfig(BaseModel):
     max_reading_age_minutes: float = Field(30, gt=0)
     resume_stagger_minutes: float = Field(5, ge=0)
     lab_reading: Literal["sdk_usage", "probe_session", "none"] = "sdk_usage"
+    probe_command: list[str] | None = Field(None, min_length=1)
 
 
 class Window(BaseModel):
@@ -343,7 +348,9 @@ def end_probe(sessions: Sessions) -> None:
     )
 
 
-def probe_session_reading(sessions: Sessions) -> Reading | None:
+def probe_session_reading(
+    sessions: Sessions, probe_command: list[str] | None = None
+) -> Reading | None:
     """Take the lab's own usage reading through a small Claude session of the lab's own (``usage.lab_reading: probe_session``).
 
     The method ``docs/notes/plans/usage_reading.md`` Section 3 proposes, because the owner's measurement
@@ -357,6 +364,9 @@ def probe_session_reading(sessions: Sessions) -> Reading | None:
     reply's) is not older than the request. The reading is trusted, being the lab's own process's, and carries
     ``resets_at``, which the fallback restart uses.
 
+    With ``probe_command`` (``usage.probe_command``, rehearsal only) that command and its arguments run instead of
+    ``claude``, and the token file must hold the placeholder: everything else is as for a real probe.
+
     UNVERIFIED (proof S13; no real token was available): that the session starts without a trust or theme
     dialog in a fresh home, that typed keys reach it once it has drawn anything, and that a ``setup-token``
     session gets ``rate_limits``. Tested with the fake ``claude`` and ``tmux`` only.
@@ -369,10 +379,10 @@ def probe_session_reading(sessions: Sessions) -> Reading | None:
     """
     name, home = lab_name(sessions.lab, "usage-probe"), sessions.root / "usage-reader"
     claude, status_line = (
-        shutil.which("claude"),
+        probe_command or [shutil.which("claude")],
         sessions.mounts["/opt/lab/hooks"] / "status_line",
     )
-    if claude is None:
+    if claude[0] is None:
         logger.error("claude is not on PATH: no lab-side usage reading")
         return None
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -385,12 +395,12 @@ def probe_session_reading(sessions: Sessions) -> Reading | None:
             # Run by the lab's own Python: the script's shebang names the image's, and the login node's may be too old (3.6 on Perlmutter).
             settings = json.dumps({"statusLine": {"type": "command", "command": shlex.join([sys.executable, "-I", str(status_line)])}})  # fmt: skip
             read_claude_token(
-                sessions.claude_token
-            )  # refuses the rehearsal placeholder; the shell below reads the file itself
+                sessions.claude_token, real_claude=probe_command is None
+            )  # refuses the placeholder without a probe_command and a real token with one; the shell below reads the file itself
             run_tmux(
                 sessions.sockets, "new-session", "-d", "-s", name, "--", "/usr/bin/env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
                 "DISABLE_AUTOUPDATER=1", "sh", "-c", 'CLAUDE_CODE_OAUTH_TOKEN="$(cat "$1")"; export CLAUDE_CODE_OAUTH_TOKEN; shift; exec "$@"',
-                "sh", str(sessions.claude_token), claude, "--tools", "", "--settings", settings,
+                "sh", str(sessions.claude_token), *claude, "--tools", "", "--settings", settings,
             )  # fmt: skip
             deadline = time.monotonic() + PROBE_TIMEOUT_S
             while not run_tmux(
@@ -1050,7 +1060,7 @@ class Control:
             and now >= self._next_own
         ):
             self._next_own = now + OWN_READING_S
-            own = (probe_session_reading(self.sessions) if config.lab_reading == "probe_session" else sdk_usage_reading(self.sessions.claude_token, self.sessions.root / "usage-reader"))  # fmt: skip
+            own = (probe_session_reading(self.sessions, config.probe_command) if config.lab_reading == "probe_session" else sdk_usage_reading(self.sessions.claude_token, self.sessions.root / "usage-reader"))  # fmt: skip
             fallback = False
             if own is None:
                 if not self._missing:

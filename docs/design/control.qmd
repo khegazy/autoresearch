@@ -166,6 +166,15 @@ of exactly that name is ended. Every good own reading is kept in `state/lab_read
    as before. *Tested* with the fake `claude` and `tmux` (a fake status line writer, `send-keys`);
    *needs the real session (S13)*: that an interactive `claude` with no tools accepts the typed message
    and the status line runs in it, and that the `setup-token` token is accepted.
+
+   **Rehearsal only: `usage.probe_command`.** A list of strings in the private `lab.yaml` that runs instead of `claude` in the
+   probe session (`probe_session_reading(sessions, probe_command)`), so that a rehearsal with the placeholder token can run
+   `tests/fakes/claude.py` as the probe and show the whole unpause rule. Everything else is as for a real probe: the tmux session
+   `<lab>--usage-probe`, the status-line script run by the lab's own Python, and the usage file dated by the reply. It is accepted
+   only with the placeholder in the token file, by the same function and rule as `lab_manager.agent_command`
+   (`agent.read_claude_token`; `sessions.qmd` Section 2.7): `serve` refuses to start with a real token and a `probe_command`, the
+   reading refuses the same pair, a `reload` that changes it is refused, and without it the placeholder is still refused.
+   *Tested* with the fake `claude` only.
 4. **Dispute.** If the lab's reading is more than 10 points below the reading that caused the
    pause, the agent that wrote it stays paused as `usage_dispute`, its file is ignored until the
    owner runs `resume <agent>`, and `usage.reading_disputed` goes to the owner.
