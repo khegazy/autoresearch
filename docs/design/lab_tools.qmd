@@ -65,6 +65,10 @@ candidate, else the problem's `baseline_commit`.
 `lab_state` gives a student its assignment, allocation, open requests and trials, gives the
 postdoc the same for every student, and gives any other role `assignment: None`.
 
+The postdoc's answer also has `digest_due`: the id of the newest digest in `digests/` that has no
+`<id>.commentary.md` yet, or `None`. The digest scheduler (`digest.run_digests`) writes the digest;
+the postdoc answers with `write_digest_commentary`.
+
 The three hooks are one script that decides what to do from the name it was started under
 (`Path(sys.argv[0]).name`). It reads the agent's socket path from the environment, shares one
 deadline (10 s) across its request and its acknowledgement, and on any failure prints nothing,
@@ -214,7 +218,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 ## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
 
 The writer of the acceptance verdict, the stop gate's
-"resume with a message", the digest scheduler, the Phase 2 and 3 tools and the rule parts that
+"resume with a message", the Phase 2 and 3 tools and the rule parts that
 belong to them, and the events the console must emit.
 
 ## Confidence

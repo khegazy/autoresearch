@@ -298,6 +298,9 @@ class LabView:
                 "report_marks": {r.id: (m.value if (m := current_mark(decisions, r.id)) else None) for r in reports},
             }  # fmt: skip
         elif agent.role == "postdoc":
+            latest = max(
+                (d.id for d in list_records(sub.notebook, Digest)), default=None
+            )
             students = sorted(
                 {a.student for a in list_records(sub.notebook, Approach)}
                 | {
@@ -315,7 +318,9 @@ class LabView:
                     "approvals": [r.id for r, d in sub.approvals() if d is None],
                     "reports": [r.id for r in reports if (m := current_mark(decisions, r.id)) is not None and m.value == "accepted_by_postdoc"],
                 },
-                "latest_digest": max((d.id for d in list_records(sub.notebook, Digest)), default=None),
+                "latest_digest": latest,
+                # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
+                "digest_due": latest if latest and not (sub.notebook / "digests" / f"{latest}.commentary.md").exists() else None,
                 "students": [{
                     "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
