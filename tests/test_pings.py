@@ -182,6 +182,7 @@ SPEC_EVENTS = {
     "pr.opened", "pr.conflict",
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
+    "question.answered", "approval.decided", "relay.sent",  # the console's journal-only events (never a ping)
 }  # fmt: skip
 
 
