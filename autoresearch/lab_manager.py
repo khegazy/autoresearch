@@ -581,7 +581,6 @@ async def serve(
     *,
     force_takeover: bool = False,
     after_step: Callable[[int], None] = lambda step: None,
-    agent_command: Sequence[str] | None = None,
 ) -> None:
     """Run the cold start of spec Section 9, then serve the agents' sockets until told to stop.
 
@@ -596,8 +595,6 @@ async def serve(
     after_step : Callable[[int], None]
         Called with the step number (1 to 13) after each step, including the hooks; S16 uses
         it to kill the process between steps.
-    agent_command : Sequence[str] or None
-        Replaces Claude in every agent container (site tests; no real session is started).
 
     Notes
     -----
@@ -745,7 +742,7 @@ async def serve(
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            command=agent_command, claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
             standin_password=draw_standin_password(private / "secrets") if standin else None,  # drawn at every start, before the stand-in can start
         )  # fmt: skip
         records, found = sessions.load()

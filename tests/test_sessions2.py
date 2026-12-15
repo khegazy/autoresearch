@@ -17,10 +17,16 @@ from pathlib import Path
 
 import autoresearch.sessions as sessions_module
 import pytest
-from autoresearch.agent import FIRST_PROMPT, STANDIN_PROMPT, agent_run_command
+from autoresearch.agent import (
+    FIRST_PROMPT,
+    REHEARSAL_TOKEN,
+    STANDIN_PROMPT,
+    agent_run_command,
+)
 from autoresearch.control import Reading, read_pause
+from autoresearch.sessions import LabManagerConfig
 
-from helpers import events, make_control, make_phase1, wait_for
+from helpers import events, make_control, make_phase1, run_serve, stop_serve, wait_for
 from test_sessions import STUDENT, claude_args, start
 
 POSTDOC, S1, S2 = "postdoc", "student1-g1", "student2-g1"
@@ -632,3 +638,69 @@ def test_nobody_is_replaced_while_the_lab_is_paused_or_when_the_student_is_not_t
     ending.control.command("resume", {})
     ending.control.retire()
     assert states_of(ending)[S1] == ("replaced", "replaced") and "student9-g2" not in states_of(ending)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------ G40
+
+SCRIPTED = [
+    "sh",
+    "-c",
+    "echo scripted > $HOME/scripted.txt; sleep 600",
+]  # what plays the agent in a rehearsal
+REHEARSAL = REHEARSAL_TOKEN + "\n"
+
+
+def no_real_claude(lab) -> None:
+    """The fake ``claude`` on the containers' PATH writes ``claude_run.json`` into its home when it runs: none did."""
+    assert not list(lab.scratch.glob("agents/*/home/claude_run.json"))
+
+
+def test_with_the_placeholder_token_and_a_scripted_command_no_real_claude_runs(lab):
+    lab.token_file.write_text(REHEARSAL)
+    sessions = lab.sessions(config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, agent_command=SCRIPTED))  # fmt: skip
+    sessions.create(S1)
+    sessions.start(S1)
+    wait_for(lambda: (lab.scratch / "agents" / S1 / "home" / "scripted.txt").exists(), "the scripted command")  # fmt: skip
+    assert lab.container(f"test-lab--{S1}")["command"] == SCRIPTED and lab.container(f"test-lab--{S1}")["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == REHEARSAL_TOKEN  # fmt: skip
+    no_real_claude(lab)
+    sessions.stop(S1, reason="owner", state="stopped")
+    sessions.start(S1)  # a resume runs the scripted command again, not claude
+    no_real_claude(lab)
+
+
+def test_a_real_claude_is_refused_with_the_placeholder_token_and_nothing_is_started(
+    lab,
+):
+    lab.token_file.write_text(REHEARSAL)
+    sessions = lab.sessions()  # no agent_command
+    sessions.create(S1)
+    with pytest.raises(ValueError, match="rehearsal placeholder"):
+        sessions.start(S1)
+    assert run_calls(lab) == 0 and lab.tmux_sessions() == [] and not list((lab.sockets / "env").glob("*"))  # fmt: skip
+    assert sessions.read_record(S1).state == "stopped"
+
+
+def test_the_labs_own_usage_reading_does_not_start_claude_with_the_placeholder_token(
+    lab, probe, monkeypatch
+):
+    sessions, home = probe
+    lab.token_file.write_text(REHEARSAL)
+    real, ran = subprocess.run, []
+    monkeypatch.setattr(control_module.subprocess, "run", lambda argv, *a, **k: (ran.append(argv), real(argv, *a, **k))[1])  # fmt: skip
+    assert probe_session_reading(sessions) is None and control_module.sdk_usage_reading(lab.token_file, home) is None  # fmt: skip
+    assert not [a for a in ran if "claude" in str(a)] and lab.tmux_sessions() == [] and not (home / "probe_run.json").exists()  # fmt: skip
+
+
+def test_serve_starts_a_rehearsal_lab_on_the_placeholder_token_and_the_lab_yaml_command(
+    lab,
+):
+    lab.write_config(agent_command=SCRIPTED)
+    lab.sessions().create(POSTDOC)
+    lab.sync_registry()
+    lab.token_file.write_text(REHEARSAL)
+    process = run_serve(lab)
+    wait_for(lambda: (lab.sockets / "step").exists() and (lab.sockets / "step").read_text() == "13", "the cold start", timeout=120)  # fmt: skip
+    wait_for(lambda: (lab.scratch / "agents" / POSTDOC / "home" / "scripted.txt").exists(), "the scripted command", timeout=60)  # fmt: skip
+    no_real_claude(lab)
+    stop_serve(lab)
+    process.wait(timeout=60)

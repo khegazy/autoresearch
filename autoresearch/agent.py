@@ -86,6 +86,7 @@ FORWARD_THEN_EXEC = (
 # stand-in has no ``lab_state`` tool, so it is told to follow its role file instead.
 FIRST_PROMPT = "Call lab_state and continue."
 STANDIN_PROMPT = "Read your role file and continue."
+REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token file of a rehearsal without a Claude token (G40); no real claude may be started with it
 HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -213,6 +214,26 @@ def check_private(path: Path, folder: bool = False) -> Path:
             f"{path} must be a {'folder' if folder else 'regular file'} of yours with mode {mode}"
         )
     return path
+
+
+def read_claude_token(path: Path, *, real_claude: bool = True) -> str:
+    """Return the Claude token in the private file ``path``; refuse the rehearsal placeholder if a real ``claude`` will use it (G40).
+
+    A lab rehearsed without a token has a token file holding :data:`REHEARSAL_TOKEN` and a scripted agent command
+    (``lab_manager.agent_command``); the one place every launch of ``claude`` reads the token (the agents' start,
+    the lab's own usage reading) goes through here, so that no real ``claude`` is ever started with it.
+
+    Raises
+    ------
+    ValueError
+        If the file is not private (:func:`check_private`), or holds the placeholder and ``real_claude`` is true.
+    """
+    token = check_private(path).read_text().strip()
+    if real_claude and token == REHEARSAL_TOKEN:
+        raise ValueError(
+            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command or put a real token there"
+        )
+    return token
 
 
 def write_env_file(path: Path, variables: Mapping[str, str]) -> None:

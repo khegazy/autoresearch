@@ -51,6 +51,7 @@ from autoresearch.agent import (
     check_private,
     lab_name,
     podman_env,
+    read_claude_token,
     write_env_file,
 )
 from autoresearch.git_fetch import lab_git
@@ -142,6 +143,13 @@ class LabManagerConfig(BaseModel):
         a restart storm. PROVISIONAL, 15: an agent that ignores a nudge costs at most 4 container restarts
         an hour, and one that answers it has the news delivered at its first tool call, so no second nudge
         follows (my reasoning; Q-WAKE-1 (a)).
+    agent_command : list of str or None
+        Replaces ``claude`` (the command and its arguments) in every agent container, for a rehearsal without a
+        token (G40) and the site tests; ``None`` runs the real ``claude``. PRIVATE REPOSITORY ONLY: a command
+        here runs inside the agents' containers with the agents' mounts, so it is set by the owner's
+        ``lab.yaml`` and by nothing an agent can write. With the token file holding
+        :data:`~autoresearch.agent.REHEARSAL_TOKEN`, a real ``claude`` is refused
+        (:func:`~autoresearch.agent.read_claude_token`).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -152,6 +160,7 @@ class LabManagerConfig(BaseModel):
     agent_folder_max_gib: float = Field(10, gt=0)
     agent_folder_max_files: int = Field(200_000, ge=1)
     nudge_min_minutes: float = Field(15, gt=0)
+    agent_command: list[str] | None = None
 
 
 class ModelEffort(BaseModel):
@@ -419,8 +428,6 @@ class Sessions:
     api : httpx.Client
         Client of the visible the_lab.api server with the admin login (``base_url`` and
         authentication set; Unix-socket transport in production).
-    command : Sequence[str] or None
-        Replaces the Claude command in the container (site tests); ``None`` runs Claude.
     standin_password : pathlib.Path or None
         The mode-600 file holding the stand-in professor's console password in plain text
         (``<private>/secrets/standin_console_password``; the console keeps only its hash), given to
@@ -446,7 +453,6 @@ class Sessions:
     role_dir: Path
     mounts: Mapping[str, Path]
     api: httpx.Client
-    command: Sequence[str] | None = None
     standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
@@ -730,7 +736,9 @@ class Sessions:
                 (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
             )
             env_file = self.sockets / "env" / f"{agent_id}.env"
-            token = check_private(self.claude_token).read_text().strip()
+            token = read_claude_token(
+                self.claude_token, real_claude=self.config.agent_command is None
+            )
             env_file.parent.mkdir(mode=0o700, exist_ok=True)
             env_file.unlink(missing_ok=True)
             if standin:  # spec Section 1.3, stand-in row: its own mounts, no proxy socket, clone or MCP
@@ -757,7 +765,7 @@ class Sessions:
                     socket_dir=None if standin else self.sockets / "agents" / agent_id,
                     managed_dir=None if standin else self.root / "claude-code",
                     role_file=self.role_dir / f"{role_of(agent_id)}.md",
-                    read_only_mounts=mounts, command=self.command,
+                    read_only_mounts=mounts, command=self.config.agent_command,
                 )  # fmt: skip
                 # A record that says ``running`` is a session the lab manager lost (a crash):
                 # that is the last stop, mid-turn, and the catch-up message must say so.

@@ -86,11 +86,11 @@ def make_lab(lab, *agent_ids):
     lab.sync_registry()
 
 
-def run_serve(lab, kill_after: int = 0, *command: str) -> subprocess.Popen:
+def run_serve(lab, kill_after: int = 0) -> subprocess.Popen:
     """``serve`` in its own process, killed (SIGKILL) after step ``kill_after`` (0: never); its errors go to ``lab.root/driver.err``."""
     with (lab.root / "driver.err").open("wb") as errors:
         return subprocess.Popen(
-            [sys.executable, str(HERE / "serve_driver.py"), str(lab.private), str(lab.sockets), str(kill_after), *command],
+            [sys.executable, str(HERE / "serve_driver.py"), str(lab.private), str(lab.sockets), str(kill_after)],
             stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
         )  # fmt: skip
 
