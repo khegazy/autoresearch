@@ -1278,12 +1278,20 @@ class Submission:
         Raises
         ------
         ValueError
-            If the candidate already has a reservation or ``jobs`` is below 1.
+            If the candidate already has a reservation or ``jobs`` is below 1. A reservation that was
+            released before any of its batches was in a job (a failed nomination) does not count: the
+            candidate is reserved again, and the old batches, all cancelled, stop counting as its own.
+            A released reservation that has a batch in a job stays closed (:meth:`add_batch` refuses it).
         """
-        if owner in self.reservations or jobs < 1:
+        held = self.reservations.get(owner)
+        spent = held and any(self.in_job(ts) for b, ts in self.batches().items() if self.reserved_batch.get(b) == owner)  # fmt: skip
+        if jobs < 1 or (held and (not held["released"] or spent)):
             raise ValueError(
                 f"{owner} already has a reservation, or {jobs} is not a number of jobs"
             )
+        self.reserved_batch = {
+            b: o for b, o in self.reserved_batch.items() if o != owner
+        }
         emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_})  # fmt: skip
         self.reservations[owner] = {
             "jobs": jobs,

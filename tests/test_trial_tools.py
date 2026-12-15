@@ -540,6 +540,33 @@ def test_a_failed_second_arm_cancels_the_first_and_leaves_no_candidate(
     assert lab.sub.reservations["C-P-001-01"]["released"] is True  # no slot stays held
 
 
+def test_a_candidate_can_be_nominated_again_after_a_failed_nomination(
+    tmp_path, monkeypatch
+):
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
+    submit(lab)
+    real, calls = lab.sub.add_batch, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lab.sub, "add_batch", flaky)
+    with pytest.raises(OSError):
+        lab.tools.nominate_candidate(
+            lab.agent,
+            lab.parse("nominate_candidate", approach="A-001", commit="e" * 40),
+        )
+    got = nominate(lab)  # the same candidate id: the released reservation is made again
+    held = lab.sub.reservations["C-P-001-01"]
+    assert got["candidate"] == "C-P-001-01" and got["status"] == "under_evaluation"
+    assert not held["released"] and lab.sub.holding("C-P-001-01")
+    assert len(lab.sub.reserved_batch) == 2 and set(lab.sub.reserved_batch.values()) == {"C-P-001-01"}  # fmt: skip
+    assert len(list(lab.tools.candidate_dir.glob("*/*.json"))) == 1
+
+
 def test_nominating_reserves_one_job_slot_per_arm_and_tags_both_batches(tmp_path):
     lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
     submit(lab)
