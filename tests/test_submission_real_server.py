@@ -154,8 +154,8 @@ def test_a_hidden_kind_goes_to_the_hidden_server_and_never_the_visible_one(real)
         branch="main",
     )
     lab.sub.step()
-    label = lab.sub.experiment["B-000001"]["label"]
-    assert experiment(lab, label, "hidden")["meta"]["lab_batch_id"] == "B-000001"
+    label = lab.sub.experiment["HB-000001"]["label"]
+    assert experiment(lab, label, "hidden")["meta"]["lab_batch_id"] == "HB-000001"
     assert (
         lab.api_clients["visible"].get("/api/v1/experiments").json()["experiments"]
         == []

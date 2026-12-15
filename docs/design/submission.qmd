@@ -93,7 +93,10 @@ is refused before the fetch is tried, and the fetch before the pause).
 is one Slurm job on one node; with `pack` the first batch is an existing one that still waits for company, Section 9), and calls `scoring.create_run` once per trial. A kind the lab
 launches itself (`full_eval`, `locked_test`, `planted`, `noise`, `baseline`) calls
 `add_batch` directly, with no student, and takes the same states, the same caps and the same
-launch. The hidden kinds run on the hidden the_lab.api server. `create_run` validates every run
+launch. The hidden kinds run on the hidden the_lab.api server, and their batches take `HB-` ids from their own sequence (visible batches take `B-` ids), so
+the batch id of a visible trial does not show when a hidden batch was made; a lab made before this keeps its old `B-` ids, which still load.
+Every event about a hidden evaluation carries `hidden: true`, so `event_class` marks it hidden without a list of event names, and
+`Submission.load` ignores the mark on replay. `create_run` validates every run
 record with `records.RunRecord`; there is no other writer of `run.json`, so every record, agent
 or lab-launched, has one shape (a test reads back all kinds).
 

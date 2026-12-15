@@ -570,7 +570,9 @@ class Submission:
             kind, subject, data = (
                 entry["event"],
                 entry["subject"],
-                entry.get("data", {}),
+                {
+                    k: v for k, v in entry.get("data", {}).items() if k != "hidden"
+                },  # the mark is for event_class, not state
             )
             if kind == "trial.state":
                 self.last[subject] = data
@@ -1096,10 +1098,12 @@ class Submission:
         """Create the runs of one submission, every trial ``pending`` (the one path for agent and lab-launched kinds).
 
         Seeds are split into batches of ``gpus_per_node`` (:meth:`lanes`); each new batch gets the
-        next ``B-`` id. A kind the lab launches itself (``full_eval``, ``locked_test``,
-        ``planted``, ``noise``, ``baseline``) calls this directly with no student; its overrides
-        may set any key but the seed, the steps and ``hydra.run.dir``, and it runs on the hidden
-        server if :data:`~autoresearch.trial.RUN_PREFIX` says so.
+        next ``B-`` id, or the next ``HB-`` id (its own sequence, so an agent's batch ids do not
+        show when hidden batches were made) if the kind runs on the hidden server. A kind the lab
+        launches itself (``full_eval``, ``locked_test``, ``planted``, ``noise``, ``baseline``)
+        calls this directly with no student; its overrides may set any key but the seed, the
+        steps and ``hydra.run.dir``, and it runs on the hidden server if
+        :data:`~autoresearch.trial.RUN_PREFIX` says so.
 
         Parameters
         ----------
@@ -1157,7 +1161,10 @@ class Submission:
         )  # the lanes keep the order of the seeds
         for batch, before, new in lanes:
             if batch is None:
-                batch = next_state_id("B", (r.batch for r in self.runs.values()))
+                batch = next_state_id(
+                    "HB" if kind in RUN_PREFIX else "B",
+                    (r.batch for r in self.runs.values()),
+                )
             for seed in new:
                 record = {
                     "batch": batch, "lab": self.lab.lab.instance, "site": self.site.site, "problem": problem,
@@ -1179,7 +1186,7 @@ class Submission:
                 if (
                     reservation is not None and batch not in self.reserved_batch
                 ):  # after the run exists: a crash leaves no tag on a batch id that is free
-                    emit(self.events, "trial.reserved", batch, f"{batch} fills the slots of {reservation}", data={"owner": reservation})  # fmt: skip
+                    emit(self.events, "trial.reserved", batch, f"{batch} fills the slots of {reservation}", data={"owner": reservation, "hidden": True})  # fmt: skip
                     self.reserved_batch[batch] = reservation
                 self.move([trial], "pending")
                 made.append(trial)
@@ -1340,7 +1347,7 @@ class Submission:
         self.reserved_batch = {
             b: o for b, o in self.reserved_batch.items() if o != owner
         }
-        emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_})  # fmt: skip
+        emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_, "hidden": True})  # fmt: skip
         self.reservations[owner] = {
             "jobs": jobs,
             "walltime_s": walltime_s_,
@@ -1359,6 +1366,7 @@ class Submission:
                 "trial.reservation_released",
                 owner,
                 f"the slots of {owner} are released",
+                data={"hidden": True},
             )
             self.reservations[owner]["released"] = True
 
@@ -1544,7 +1552,7 @@ class Submission:
                     )
                 if not waiting and not held["filled_at"]:
                     held["filled_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-                    emit(self.events, "trial.reservation_filled", owner, f"the jobs of {owner} are accepted", data={"at": held["filled_at"]})  # fmt: skip
+                    emit(self.events, "trial.reservation_filled", owner, f"the jobs of {owner} are accepted", data={"at": held["filled_at"], "hidden": True})  # fmt: skip
                 continue
             if hold_queue:
                 holds.append("queue_hold")
@@ -1648,6 +1656,9 @@ class Submission:
             if old is not None and not old["ended"]:
                 continue  # the experiment exists; step() follows it
             run, server = self.runs[trials[0]], self.server_of(trials[0])
+            hide = (
+                {"hidden": True} if server == "hidden" else {}
+            )  # marks the batch's events, so none of them needs the allowlist to stay out of an agent's view
             client, seconds, qos = self.clients[server], self.walltime(trials[0]), self.qos_of(self.walltime(trials[0]), len(trials))  # fmt: skip
             meta = {
                 "lab_batch_id": batch, "lab_attempt": attempt, "EXPECTED_COMMIT": run.commit,
@@ -1655,7 +1666,7 @@ class Submission:
                 "requirements": {"kind": "gpu", "units": len(trials)},
             }  # fmt: skip
             if (batch, attempt) not in self.intended:
-                emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials})  # fmt: skip
+                emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials, **hide})  # fmt: skip
                 self.intended.add((batch, attempt))
             # Each trial may use an equal part of the memory the job has: a node's memory times the
             # node fraction (``node_share``) over the trials. ``build_script`` gives it to each step's
@@ -1726,7 +1737,7 @@ class Submission:
                 "trial.experiment",
                 batch,
                 f"{batch} is {label}",
-                data=asked,
+                data={**asked, **hide},
             )
             self.experiment[batch] = {**asked, "ended": False}
 
@@ -1950,6 +1961,7 @@ class Submission:
             "trial.batch_ended",
             batch,
             f"the job of {batch} ended: {status}",
+            data={"hidden": True} if self.server_of(trials[0]) == "hidden" else None,
         )
         self.experiment[batch]["ended"] = True
 
