@@ -1735,14 +1735,16 @@ def test_the_random_sequences_reached_retries_packing_and_candidate_slots():
     ), REACHED
 
 
-@pytest.mark.parametrize("when", ["approved", "queued"])
+@pytest.mark.parametrize(("when", "left"), [("pending", 121), ("queued", 124)])
 def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_reserves(
-    tmp_path, when
+    tmp_path, when, left
 ):
     # Review of package 9b: four seeds reserve one node for 435 s (4 x 31 milli). Cancelling three
     # before they start leaves the same node and walltime for the fourth, so the batch still
     # reserves its 124 milli, not 31; otherwise the student could resubmit with the freed 93 and
-    # overspend until the accounting arrives.
+    # overspend until the accounting arrives. That holds once the job was asked for (``queued``); a trial
+    # cancelled while still ``pending`` is removed from its batch (spec Sec. 4), so the job is asked for with
+    # the one trial left and reserves a whole 435 s for it: 121 milli (adversarial review of 15 Dec).
     lab = make_submission(tmp_path)
     ids = [t["id"] for t in submit(lab, seeds=[0, 1, 2, 3])["trials"]]
     if when == "queued":
@@ -1752,7 +1754,7 @@ def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_res
     assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 4)
     for t in ids[1:]:
         cancel(lab, t)
-    assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 1)
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (left, 1)
 
 
 def test_the_two_servers_get_distinct_ids_that_a_restart_keeps_and_never_silently_changes(

@@ -85,7 +85,7 @@ class Child:
                 CHILD, stdin=given, stdout=subprocess.PIPE, stderr=self.errors, env=env, close_fds=True, start_new_session=True,
             )  # fmt: skip
         self.deadline, self.timed_out, self.finished, self.buffer, self.stderr = (
-            time.monotonic() + timeout_s, False, False, b"", "",
+            time.monotonic() + timeout_s, False, False, bytearray(), "",
         )  # fmt: skip
         assert self.proc.stdout is not None  # noqa: S101  (Popen with PIPE)
         self.fd = self.proc.stdout.fileno()
@@ -116,8 +116,12 @@ class Child:
         if self.finished:
             return True
         ended = self.proc.poll() is not None
-        try:
-            while chunk := os.read(self.fd, 1 << 16):
+        try:  # the cap and the deadline end the loop too: a fast writer never leaves the pipe empty
+            while (
+                len(self.buffer) <= OUTPUT_CAP
+                and time.monotonic() <= self.deadline
+                and (chunk := os.read(self.fd, 1 << 16))
+            ):
                 self.buffer += chunk
         except BlockingIOError:
             pass
@@ -144,12 +148,12 @@ class Child:
             time.sleep(0.05)
 
     def kill(self) -> None:
-        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too)."""
-        if (
-            self.proc.poll() is None
-        ):  # a reaped pid may belong to another process by now
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proc.pid, signal.SIGKILL)
+        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended."""
+        # Ref: POSIX.1-2017, Base Definitions, "Process ID Reuse": a process ID is not reused
+        # while a process group with that ID exists, so while any member of the group lives, the
+        # leader's pid still names it; once the group is empty ``killpg`` finds no process.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.proc.pid, signal.SIGKILL)
 
     def close(self) -> None:
         """Kill the child if it runs and reap it (``serve``'s shutdown and the tests; waits at most 5 s)."""

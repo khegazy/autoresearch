@@ -602,9 +602,10 @@ class Submission:
         A trial whose job's accounting arrived costs its share of the measured charge
         (``result.json``, ``charge_source`` ``sacct``). A trial that never started costs nothing
         (``rejected``, ``cancelled`` before a start, a submission that failed). Every other trial shares the
-        batch's whole reserved size (its trials, cancelled ones included, times their share of the
-        job, :meth:`node_share`), rounded up: one batch is one job on one node, so a sibling cancelled before its
-        start moves its share to the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge").
+        batch's whole reserved size (:meth:`job_milli` of the trials :meth:`in_job`), rounded up: one batch is one
+        job on one node, so a sibling cancelled after the job was asked for, before its start, moves its share to
+        the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge"); one cancelled before
+        the experiment was made is not in the job at all (Sec. 4).
         """
         cost, waiting = {}, []
         for trial in trials:
@@ -619,9 +620,7 @@ class Submission:
                 cost[trial] = 0
             else:
                 waiting.append(trial)
-        job = len(trials) * reserved_milli(
-            self.walltime(trials[0]), len(trials), self.node_share(len(trials))
-        )
+        job = self.job_milli(self.walltime(trials[0]), len(self.in_job(trials)))
         return cost | {t: -(-job // len(waiting)) for t in waiting}
 
     def spent(
@@ -905,6 +904,14 @@ class Submission:
             else 0
         )
 
+    def in_job(self, trials: list[str]) -> list[str]:
+        """Return the trials of a batch that are, or will be, in its Slurm job: all but those cancelled before its experiment was made (spec Sec. 4, ``pending -> cancelled``: "removed from its batch").
+
+        The one size of a batch: :meth:`charges`, :meth:`lanes` and ``add_batch`` use it, as does
+        ``launch`` (which asks Slurm for the ``approved`` ones, none of them cancelled).
+        """
+        return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
+
     def walltime(self, trial: str) -> int:
         """Return the requested walltime in seconds of a trial's job (its template and steps, Sec. 2.3)."""
         run = self.runs[trial]
@@ -926,7 +933,7 @@ class Submission:
 
     def joinable(self, batch: str, trials: list[str]) -> bool:
         """Whether a batch still waits for company: an agent's batch, every live member ``pending`` with no approval, no experiment yet, not a candidate's."""
-        live = [t for t in trials if self.state(t) != "cancelled"]
+        live = self.in_job(trials)
         return (
             bool(live) and batch not in self.experiment and batch not in self.reserved_batch
             and all(self.state(t) == "pending" and not self.last[t].get("approval") and not {"approval", "approval_cap"} & set(self.last[t]["waiting_for"]) and self.runs[t].kind == "agent" for t in live)
@@ -946,18 +953,15 @@ class Submission:
         Returns
         -------
         list of tuple
-            ``(batch id or None for a new batch, trials the batch already holds, the new seeds)``.
+            ``(batch id or None for a new batch, trials the batch already holds in its job (:meth:`in_job`), the new seeds)``.
         """
         size, joined, rest = self.site.gpus_per_node, [], list(seeds)
         for batch, trials in sorted(self.batches().items()) if pack else []:
-            run, pending = (
-                self.runs[trials[0]],
-                [t for t in trials if self.state(t) == "pending"],
-            )
-            if self.joinable(batch, trials) and (run.kind, run.student, run.commit, run.template, run.steps) == key and len(pending) < size:  # fmt: skip
+            run, live = self.runs[trials[0]], self.in_job(trials)
+            if self.joinable(batch, trials) and (run.kind, run.student, run.commit, run.template, run.steps) == key and len(live) < size:  # fmt: skip
                 joined, rest = (
-                    [(batch, len(trials), rest[: size - len(pending)])],
-                    rest[size - len(pending) :],
+                    [(batch, len(live), rest[: size - len(live)])],
+                    rest[size - len(live) :],
                 )
                 break
         return joined + [
@@ -1278,7 +1282,8 @@ class Submission:
             if alert.scope.paths:
                 try:
                     for commit in (run.commit, alert.main_commit):
-                        trees.setdefault(commit, tree_entries(repo, commit))
+                        if commit not in trees:
+                            trees[commit] = tree_entries(repo, commit)
                 except RuntimeError as error:
                     logger.error("alert hold: no tree for %s: %s", run.commit, error)
                     return True
@@ -1662,7 +1667,12 @@ class Submission:
             if ended and not unread:
                 self.settle_experiment(batch, trials, status, meta)
             elif all(self.state(t) == "cancelled" for t in trials) and not meta.get("slurm_job_id") and status in ("queued", "pending"):  # fmt: skip
-                self.clients[self.server_of(trials[0])].post(f"/api/v1/experiments/{experiment['label']}/cancel").raise_for_status()  # fmt: skip
+                try:
+                    self.clients[self.server_of(trials[0])].post(f"/api/v1/experiments/{experiment['label']}/cancel").raise_for_status()  # fmt: skip
+                except httpx.HTTPError as error:  # a refusal (it moved on since the read) or no answer: look again at the next step
+                    logger.warning(
+                        "could not cancel %s: %s", experiment["label"], error
+                    )
 
     def read_files(self, trials: list[str]) -> dict[str, dict[str, Any] | None]:
         """Read the ``started`` and ``exit`` files of trials in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
@@ -1672,9 +1682,10 @@ class Submission:
         dict
             For each trial the child reached, its line (``found``, ``bad``, ``io``: :func:`autoresearch.rread.read_files`);
             ``None`` for the trial a stall interrupted (the first without a line, when the child
-            had to be killed); nothing for the trials after it, which are read at the next step. A
-            trial that stalled before goes last, so one stuck trial does not keep the others from
-            being read.
+            had to be killed); nothing for the trials after it, which are read at the next step. The
+            stall is counted in ``io_stalls`` for that trial, whatever its state (an ``approved`` one
+            too), and a trial that stalled before goes last, so one stuck trial does not keep the
+            others from being read.
         """
         if not trials:
             return {}
@@ -1688,6 +1699,9 @@ class Submission:
             stalled := next((t for t in ordered if t not in found), None)
         ):
             found[stalled] = None
+            self.io_stalls[stalled] = (
+                self.io_stalls.get(stalled, 0) + 1
+            )  # whichever trial stalled, so it is read last next time
         elif child.returncode != 0:
             logger.error(
                 "the file reader failed (exit code %s): %s",
@@ -1707,8 +1721,6 @@ class Submission:
         if trial not in files or self.state(trial) not in ("queued", "running"):
             return
         line = files[trial]
-        if line is None:
-            self.io_stalls[trial] = self.io_stalls.get(trial, 0) + 1
         if line is None and self.io_stalls[trial] < 2:
             return  # one stall is tried again at the next step
         if line is None or line["io"]:
