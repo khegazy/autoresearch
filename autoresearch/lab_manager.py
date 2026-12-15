@@ -288,7 +288,7 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
     """Create what a first start needs and leave what exists alone (cold-start step 5; spec Section 1.2).
 
     Made when absent: ``secrets/thelab_admin`` (a random login for both the_lab.api servers,
-    mode 600), the library repository, ``mirror.git`` (a bare clone of the project's main
+    mode 600), the library repository, ``trials/`` (the parent of every trial's folder), ``mirror.git`` (a bare clone of the project's main
     branch), and the ``project/`` clone, from which ``project-hidden/`` is cloned (it takes
     commits from ``project/`` only). The notebook repository is made by
     :func:`~autoresearch.records.recover_notebook`. Each clone is made beside its name and
@@ -308,6 +308,9 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
     if not (library / ".git").exists():
         lab_git(library, "init", "-q", "-b", "main")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "trials").mkdir(
+        mode=0o700, exist_ok=True
+    )  # every trial's folder is made inside it
     source, main = (
         raw.get("project", {}).get("repo"),
         raw.get("project", {}).get("main_branch", "main"),
