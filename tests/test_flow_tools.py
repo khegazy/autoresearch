@@ -843,7 +843,7 @@ def test_a_table_cell_that_is_a_typed_number_is_refused(tmp_path, cell):
         "see {{T-000001:rel_l2}}",
         "good",
         "fig b",
-        "C-P-001-01 and A-001, D-2026-12-14",
+        "P-001 and A-001",  # ids of records that exist: an id that names nothing no longer passes (review 10a)
     ],
 )
 def test_text_cells_and_placeholders_are_allowed(tmp_path, cell):
@@ -1630,15 +1630,18 @@ def digest(lab, ident="D-2026-12-14"):
 def test_commentary_with_placeholders_is_written_beside_the_digest(tmp_path):
     lab = lab_with(tmp_path)
     digest(lab)
+    trial = one_trial(
+        lab
+    )  # a placeholder is exempt only if it resolves: a real, scored trial and a known metric
     got = lab.call(
         POSTDOC,
         "write_digest_commentary",
         digest="D-2026-12-14",
-        text="Approach one scored {{T-000123:rel_l2}} (see T-000123 and A-001) \x1b[m",
+        text=f"Approach one scored {{{{{trial}:rel_l2}}}} (see {trial} and A-001) \x1b[m",
     )
     assert got == {"ok": True, "digest": "D-2026-12-14"}
     text = (lab.notebook / "digests" / "D-2026-12-14.commentary.md").read_text()
-    assert "{{T-000123:rel_l2}}" in text and "\x1b" not in text
+    assert f"{{{{{trial}:rel_l2}}}}" in text and "\x1b" not in text
 
 
 @pytest.mark.parametrize(
