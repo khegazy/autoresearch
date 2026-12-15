@@ -23,3 +23,11 @@ Section 3, items 1 and 6). The batch-id gap (item 1) is fixed: hidden batches ha
 4. **Not read:** whether the visible the_lab.api server's queue and experiment routes can show a
    hidden job (the patched executor runs `squeue --me`, which sees both servers' jobs). Site check
    S8 of the report settles it.
+5. **One scorer slot.** Visible runs are always taken from the scoring queue before hidden ones
+   (15 Dec 2026), but a hidden run that is already being scored is not interrupted. A visible
+   trial that finishes meanwhile waits for it, by up to two scorer timeouts
+   (`evaluation.scorer_timeout_minutes`, two attempts). An agent that compares the delay of its
+   own scores with the usual delay can infer that a hidden run was being scored. A second scorer
+   slot kept for visible runs, or hidden scoring started only at fixed times, would close it.
+   Neither is built.
+6. **The site budget check** is now owner question Q-BUDGET-3 (item 2 above).

@@ -265,7 +265,7 @@ Section 7), not on a wall. Wall time from submission to completion was 98 to 308
 | Claim of S14 | Result and evidence |
 | --- | --- |
 | A batch job runs trials in the site's container with the network off | Job `completed` through the_lab.api; `metrics.trials == 4`; `T-1`, `T-2`, `T-3` exit code 0 after 11.3, 9.0 and 60.7 s |
-| It runs a real GPU computation | Both probes ran a 64 x 64 matrix product on an A100 and got the exact sum; the baseline trained on `cuda` at 3.38 ms per iteration (its error after 2000 steps, 9.4, is not meaningful) |
+| It runs a real GPU computation | Both probes ran a 64 x 64 matrix product on an A100 and got the exact sum; the baseline trained on `cuda` at 3.38 ms per iteration (3.50 ms and 3.41 ms in the two reruns of 15 Dec 2026) (its error after 2000 steps, 9.4, is not meaningful) |
 | No DNS | `getaddrinfo("api.anthropic.com")` raises `gaierror` in both probes |
 | No TCP | Connects to `160.79.104.10:443`, `8.8.8.8:53` and `169.254.1.2:22` fail; `127.0.0.1:22` is refused; the only interface is `lo`; no default route |
 | Cannot see the job folder, the trials folder, a sibling trial's folder, `/global`, `/pscratch` | `os.path.exists` is false for each (the exact host paths were handed to the probe); the mounts of the container are exactly `/work`, `/run/lab/inputs.json`, `/opt/lab/run_trial.py` and `/out` plus podman's own and the GPU libraries; `/out` holds only its own files |
