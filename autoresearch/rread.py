@@ -16,7 +16,7 @@ Three operations (:data:`OPS`), each a function of the request that runs *in the
 * ``usage``: measure each running agent's clone and home together
   (:func:`autoresearch.trial.tree_usage`); one line per agent, same deadline for the batch.
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
-  export first. It writes the score record itself and prints nothing; the deadline is the
+  export first (for a hidden kind with the private repository's ``evaluator/`` laid over it). It writes the score record itself and prints nothing; the deadline is the
   caller's, because the scorer container legitimately runs for minutes.
 
 The child imports :mod:`autoresearch` from the folder this file is in, so it works whether the
@@ -246,8 +246,12 @@ def score(request: dict[str, Any]) -> None:
     scoring.HOST_PATH = request[
         "host_path"
     ]  # the parent's, so a test's fake podman-hpc is found
+    private = request.get("private")  # a hidden kind: [private repository, its commit]
     scoring.stage_evaluator(
-        Path(request["repo"]), request["commit"], Path(request["kwargs"]["eval_src"])
+        Path(request["repo"]),
+        request["commit"],
+        Path(request["kwargs"]["eval_src"]),
+        private and (Path(private[0]), private[1]),
     )
     scoring.score_trial(**{k: Path(v) if k in PATH_KEYS and v is not None else v for k, v in request["kwargs"].items()})  # fmt: skip
 

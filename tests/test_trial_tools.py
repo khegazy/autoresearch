@@ -20,7 +20,14 @@ from autoresearch.records import (
 from autoresearch.submission import SubmitTrial
 from autoresearch.trial_tools import STDERR_BYTES, round_to
 
-from helpers import BIG_BUDGET, PROXY_AGENTS, ROOMY, make_agent, make_phase1
+from helpers import (
+    BIG_BUDGET,
+    PROXY_AGENTS,
+    ROOMY,
+    make_agent,
+    make_phase1,
+    write_case_set,
+)
 
 PEER = make_agent("student2-g1")
 POSTDOC = make_agent("postdoc", "postdoc")
@@ -197,11 +204,9 @@ def test_scores_are_rounded_ties_share_a_rank_and_no_ranking_key_is_returned(tmp
     lab = make_phase1(tmp_path)
     for n in (1, 2, 3, 4):
         candidate(lab, n)
-    release(lab, "C-P-001-01", "accepted", 0.123)
-    release(lab, "C-P-001-02", "accepted", 0.126)
-    release(
-        lab, "C-P-001-03", "accepted", 0.101
-    )  # the same 0.1 bin as the first: a tie
+    release(lab, "C-P-001-01", "accepted", 0.1)  # stored already rounded (G9)
+    release(lab, "C-P-001-02", "accepted", 0.15)
+    release(lab, "C-P-001-03", "accepted", 0.1)  # the same bin as the first: a tie
     got = lab.call(PEER, "leaderboard", problem="P-001")["candidates"]
     rows = {r["candidate"]: r for r in got}
     assert [r["candidate"] for r in got] == [
@@ -211,6 +216,7 @@ def test_scores_are_rounded_ties_share_a_rank_and_no_ranking_key_is_returned(tmp
         "C-P-001-04",
     ]
     assert [rows[c]["full_rounded"] for c in rows] == [0.1, 0.1, 0.15, None]
+    assert rows["C-P-001-02"]["full_score"] == pytest.approx(math.exp(0.15))
     assert [r["rank"] for r in got] == [1, 1, 3, 4]
     assert rows["C-P-001-04"]["status"] == "under_evaluation"
     assert "ranking" not in json.dumps(got) and "nominated_at" not in json.dumps(got)
@@ -219,6 +225,7 @@ def test_scores_are_rounded_ties_share_a_rank_and_no_ranking_key_is_returned(tmp
         "approach",
         "status",
         "full_rounded",
+        "full_score",
         "working_mean",
         "marks",
         "rank",
@@ -290,13 +297,15 @@ def test_marks_of_reports_that_name_a_candidate_are_listed(tmp_path):
 
 
 def test_without_a_measured_delta_no_full_score_is_shown(tmp_path):
+    """No delta: nothing can be nominated, so no verdict carries a score; the board shows none."""
     lab = make_phase1(
         tmp_path, lab_changes={"acceptance": {"primary_score": {"name": "rel_l2"}}}
     )
     candidate(lab, 1)
-    release(lab, "C-P-001-01", "accepted", 0.1234)
+    release(lab, "C-P-001-01", "accepted", None)
     got = lab.call(lab.agent, "leaderboard", problem="P-001")
     assert got["delta"] is None and got["candidates"][0]["full_rounded"] is None
+    assert got["candidates"][0]["full_score"] is None
 
 
 @pytest.mark.parametrize(
@@ -359,6 +368,8 @@ def test_read_rules_shows_the_rule_the_settings_and_the_callers_budgets_never_th
 
 
 def nominate(lab, agent=None, **arguments):
+    if not (lab.cases / "cases.yaml").exists():
+        write_case_set(lab)
     return lab.call(
         agent or lab.agent,
         "nominate_candidate",
@@ -391,8 +402,7 @@ def test_a_nomination_launches_two_arms_of_k_hidden_seeds_and_writes_the_candida
         r.branch for r in baseline
     } == {"main"}
     assert all(
-        (lab.root / "trials" / t / "cases" / "case1" / "input.txt").exists()
-        for t in runs
+        (lab.root / "trials" / t / "cases" / "c1" / "input.txt").exists() for t in runs
     )
     record = Candidate.model_validate_json(
         (lab.tools.candidate_dir / "P-001" / "C-P-001-01.json").read_bytes()
@@ -542,6 +552,7 @@ def test_a_failed_second_arm_cancels_the_first_and_leaves_no_candidate(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lab.sub, "add_batch", flaky)
+    write_case_set(lab)
     with pytest.raises(OSError):
         lab.tools.nominate_candidate(
             lab.agent,
@@ -567,6 +578,7 @@ def test_a_candidate_can_be_nominated_again_after_a_failed_nomination(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lab.sub, "add_batch", flaky)
+    write_case_set(lab)
     with pytest.raises(OSError):
         lab.tools.nominate_candidate(
             lab.agent,

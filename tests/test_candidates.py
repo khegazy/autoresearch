@@ -1,0 +1,893 @@
+"""Candidates and the hidden evaluation (Track A, gaps G1 to G10, G41 and G43 of ``docs/notes/plans/phase1_completion.md``).
+
+A made-up lab: two hidden cases, ``k`` seeds, a fake the_lab.api for each server and a fake rread child
+whose ``score`` writes the score records a test crafts (``tests/fakes/crafted_child.py``). Nothing of the
+private test lab is used. ``advance`` plays the part of Slurm and the job script: it makes every hidden job
+run and end, with the exit codes and the scores a test gives.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from autoresearch import pings, rread, scoring
+from autoresearch.lab_tools import Refusal
+from autoresearch.pings import Event
+from autoresearch.records import Candidate, read_decisions
+from autoresearch.trial_tools import round_to
+
+from helpers import (
+    BIG_BUDGET,
+    ROOMY,
+    Clock,
+    make_phase1,
+    submit,
+    write_case_set,
+    write_file,
+)
+
+FAKES = Path(__file__).parent / "fakes"
+CASES = {
+    "c1": {"problem.case": "c1"},
+    "c2": {"problem.case": "c2"},
+}  # case name -> Hydra overrides
+CASE_FACTOR = {"c1": 1.0, "c2": 1.3}
+SEED_FACTOR = (1.0, 1.1, 0.9, 1.05)  # seed to seed spread, so the rule sees variation
+CHALLENGER, BEST = "e" * 40, "f" * 40
+K = 3
+
+
+@pytest.fixture(autouse=True)
+def crafted_child(monkeypatch):
+    """Score with ``tests/fakes/crafted_child.py``: it writes the record in ``<trial>/fake_score.json``."""
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        [sys.executable, "-I", str(FAKES / "crafted_child.py"), str(rread.ROOT)],
+    )
+
+
+def make_lab(
+    tmp_path, k=K, cases=None, delta=0.05, evaluation=None, jobs=None, **kwargs
+):
+    """A lab with its case set written and one visible trial that ran commit ``e`` x 40 (what a nomination needs)."""
+    changes = {
+        "budget": BIG_BUDGET,
+        "acceptance": {"primary_score": {"name": "rel_l2"}, "delta": delta, "alpha": 0.05, "seeds": k},
+        **({"evaluation": evaluation} if evaluation else {}),
+        **({"jobs": jobs} if jobs else {}),
+    }  # fmt: skip
+    lab = make_phase1(tmp_path, problem={"baseline_commit": BEST}, site_changes=ROOMY, lab_changes=changes, **kwargs)  # fmt: skip
+    write_case_set(lab, CASES if cases is None else cases)
+    submit(lab)
+    return lab
+
+
+def nominate(lab, **arguments):
+    return lab.call(
+        lab.agent,
+        "nominate_candidate",
+        approach="A-001",
+        commit=CHALLENGER,
+        **arguments,
+    )
+
+
+def record(lab) -> Candidate:
+    return Candidate.model_validate_json(
+        next(lab.tools.candidate_dir.glob("*/*.json")).read_bytes()
+    )
+
+
+def hidden_runs(lab) -> list[str]:
+    return [t for t in lab.sub.runs if t.startswith("H-")]
+
+
+def case_of(lab, trial) -> str:
+    return dict(o.split("=") for o in lab.sub.runs[trial].overrides)["problem.case"]
+
+
+def scores(challenger=0.5, best=1.0, base=0.1):
+    """A ``grade`` function: the score of a run is ``base`` x its case x its seed x the factor of its arm."""
+
+    def grade(lab, trial):
+        run, case = lab.sub.runs[trial], case_of(lab, trial)
+        value = (
+            base
+            * CASE_FACTOR[case]
+            * SEED_FACTOR[run.seed]
+            * (challenger if run.commit == CHALLENGER else best)
+        )
+        return {"status": "ok", "cases": {case: {"rel_l2": value}}}
+
+    return grade
+
+
+def advance(lab, grade, code=lambda lab, trial: 0, settle=True):
+    """Play Slurm for every hidden run that waits for its job: run it, end it, and (with ``settle``) let the scorer finish.
+
+    ``grade(lab, trial)`` is the crafted ``fake_score.json`` of a run and ``code(lab, trial)`` its exit code.
+    """
+    lab.sub.step()
+    waiting = {}
+    for batch, trials in lab.sub.batches().items():
+        todo = [
+            t
+            for t in trials
+            if t.startswith("H-") and lab.sub.state(t) in ("approved", "queued")
+        ]
+        if (
+            todo
+            and batch in lab.sub.experiment
+            and not lab.sub.experiment[batch]["ended"]
+        ):
+            waiting[lab.sub.experiment[batch]["label"]] = todo
+    for label in waiting:
+        lab.hidden_api.set(
+            label, "running", slurm_job_id=f"7{label[1:]}", slurm_state="RUNNING"
+        )
+    lab.sub.step()
+    for trials in waiting.values():
+        for t in trials:
+            write_file(lab, t, "started")
+            write_file(lab, t, "exit", exit_code=code(lab, t))
+            (lab.root / "trials" / t / "fake_score.json").write_text(
+                json.dumps(grade(lab, t))
+            )
+    lab.sub.step()
+    for _ in range(400 if settle else 0):
+        if all(
+            lab.sub.state(t) in ("scored", "failed", "invalid", "cancelled")
+            for t in hidden_runs(lab)
+        ):
+            break
+        lab.sub.step()
+        time.sleep(0.05)
+
+
+def verdict_of(lab) -> str | None:
+    lab.tools.step()
+    return record(lab).verdict
+
+
+def acceptance_decisions(lab):
+    return [d for d in read_decisions(lab.decisions.path) if d.kind == "acceptance"]
+
+
+# ------------------------------------------------------------------------ G4: the verdict
+
+
+@pytest.mark.parametrize(
+    ("challenger", "expected"), [(0.5, "accepted"), (1.0, "rejected")]
+)
+def test_a_nomination_reaches_accepted_or_rejected_and_writes_one_acceptance_decision(
+    tmp_path, challenger, expected
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K
+    advance(lab, scores(challenger=challenger))
+    assert verdict_of(lab) == expected
+    lab.tools.step()
+    lab.tools.step()  # idempotent
+    [decision] = acceptance_decisions(lab)
+    got = record(lab)
+    assert decision.by == "lab_manager" and decision.target == got.id
+    assert decision.value["verdict"] == expected
+    assert decision.value["rounded_full_score"] == got.rounded_full_score
+    assert got.test == "welch" and got.rule_commit == "b" * 40 and got.evaluated_at
+    assert lab.sub.reservations[got.id]["released"]  # the slots are free again
+    assert not lab.sub.holding(got.id)
+    # the leaderboard shows the released verdict
+    row = lab.call(lab.agent, "leaderboard", problem="P-001")["candidates"][0]
+    assert row["status"] == expected and row["full_rounded"] == got.rounded_full_score
+
+
+def test_a_challenger_score_that_is_not_a_number_makes_it_not_judged_without_a_rerun(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+
+    def nan_challenger(lab, trial):
+        out = scores()(lab, trial)
+        if lab.sub.runs[trial].commit == CHALLENGER:
+            out["cases"][case_of(lab, trial)]["rel_l2"] = float("nan")
+        return out
+
+    advance(lab, nan_challenger)
+    assert verdict_of(lab) == "not_judged"
+    assert (
+        "finite" in record(lab).not_judged_reason
+        or "positive" in record(lab).not_judged_reason
+    )
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K and record(lab).seed_reruns == []
+    [decision] = acceptance_decisions(lab)
+    assert decision.value == {"verdict": "not_judged", "rounded_full_score": None}
+
+
+def test_a_challenger_run_that_fails_through_its_own_code_ends_the_test_at_once(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    lab.sub.step()
+    own = record(lab).challenger_runs[1]
+    lab.sub.last[own] = {
+        **lab.sub.last[own],
+        "state": "invalid",
+    }  # the scorer called it invalid: nothing else has run yet
+    assert verdict_of(lab) == "not_judged"
+    got = record(lab)
+    assert "challenger" in got.not_judged_reason and got.seed_reruns == []
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K  # nothing was rerun
+    others = [t for t in hidden_runs(lab) if t != own]
+    assert {lab.sub.state(t) for t in others} <= {"cancelled", "pending"} and any(lab.sub.state(t) == "cancelled" for t in others)  # fmt: skip
+    assert [d.value["verdict"] for d in acceptance_decisions(lab)] == ["not_judged"]
+
+
+def test_a_challenger_run_that_fails_by_its_exit_code_ends_the_test_at_once_after_the_jobs(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    bad = {}
+
+    def code(lab, trial):
+        bad.setdefault("t", record(lab).challenger_runs[0])
+        return 1 if trial == bad["t"] else 0
+
+    advance(lab, scores(), code=code)
+    assert lab.sub.last[bad["t"]]["failure"] == "nonzero_exit"
+    assert verdict_of(lab) == "not_judged" and record(lab).seed_reruns == []
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K
+
+
+def test_a_current_best_failure_is_rerun_once_and_both_arms_have_equal_seeds_at_the_verdict(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    failed = record(lab).best_runs[2]
+    advance(lab, scores(), code=lambda lab, t: 1 if t == failed else 0)
+    assert lab.sub.state(failed) == "failed"
+    lab.tools.step()
+    lab.tools.step()
+    got = record(lab)
+    assert got.verdict is None and [s.failed for s in got.seed_reruns] == [
+        failed
+    ]  # one rerun, no verdict yet
+    retry = lab.sub.runs[got.seed_reruns[0].retry]
+    assert (
+        retry.retry_of == failed
+        and retry.commit == BEST
+        and retry.seed == lab.sub.runs[failed].seed
+    )
+    assert case_of(lab, retry.trial) == case_of(lab, failed)  # the same case
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K + 1
+    advance(lab, scores())
+    assert verdict_of(lab) == "accepted"
+    assert len(acceptance_decisions(lab)) == 1
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K + 1  # never a second rerun
+
+
+def test_a_rerun_that_fails_again_makes_it_not_judged(tmp_path):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    failed = record(lab).best_runs[0]
+    advance(lab, scores(), code=lambda lab, t: 1 if t == failed else 0)
+    lab.tools.step()
+    retry = record(lab).seed_reruns[0].retry
+    advance(lab, scores(), code=lambda lab, t: 1)  # the rerun fails too
+    assert verdict_of(lab) == "not_judged" and "rerun" in record(lab).not_judged_reason
+    assert len(hidden_runs(lab)) == 2 * len(CASES) * K + 1 and lab.sub.state(retry) == "failed"  # fmt: skip
+
+
+def test_a_verdict_is_never_given_with_unequal_seed_counts(tmp_path):
+    """The challenger has one seed fewer (a run missing from its list): the rule refuses, the candidate is not judged."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    advance(lab, scores())
+    path = next(lab.tools.candidate_dir.glob("*/*.json"))
+    c = record(lab)
+    c.challenger_runs = c.challenger_runs[:-1]  # 5 of 6 runs: a ragged grid
+    path.write_text(c.model_dump_json())
+    assert verdict_of(lab) == "not_judged"
+    assert acceptance_decisions(lab)[0].value["verdict"] == "not_judged"
+
+
+# --------------------------------------------------------- G4: when the verdict is released
+
+
+def test_a_verdict_is_released_at_the_release_time_and_not_before(tmp_path):
+    clock = Clock(
+        datetime(2026, 12, 15, 10, 30, tzinfo=UTC)
+    )  # 02:30 in Los Angeles; releases are at 02:00, 03:00, ...
+    lab = make_lab(tmp_path, clock=clock, evaluation={"verdict_release_minutes": 60})
+    nominate(lab)
+    advance(lab, scores())
+    assert verdict_of(lab) == "accepted"
+    lab.tools.step()
+    assert (
+        acceptance_decisions(lab) == []
+        and not lab.sub.reservations[record(lab).id]["released"]
+    )
+    row = lab.call(lab.agent, "leaderboard", problem="P-001")["candidates"][0]
+    assert row["status"] == "under_evaluation" and row["full_rounded"] is None
+    clock.advance(minutes=31)  # 03:01: the 03:00 release time has passed
+    lab.tools.step()
+    lab.tools.step()
+    [decision] = acceptance_decisions(lab)
+    assert (
+        decision.value["verdict"] == "accepted"
+        and lab.sub.reservations[record(lab).id]["released"]
+    )
+
+
+# ----------------------------------------------------------------------------- G9: rounding
+
+
+@pytest.mark.parametrize(("score", "bin"), [(0.01, -4.6), (0.02, -3.9)])
+def test_the_mean_log_score_is_rounded_so_1e_2_and_2e_2_fall_in_different_bins_at_delta_0_1(
+    tmp_path, score, bin
+):
+    lab = make_lab(tmp_path, delta=0.1)
+    nominate(lab)
+    advance(
+        lab, scores(challenger=score * 10, best=1.0, base=0.1)
+    )  # case factors 1.0 and 1.3 are removed below
+    verdict_of(lab)
+    got = record(lab).rounded_full_score
+    mean_log = sum(math.log(score * 10 * 0.1 * CASE_FACTOR[c] * s) for c in CASES for s in SEED_FACTOR[:K]) / (len(CASES) * K)  # fmt: skip
+    assert got == pytest.approx(round_to(mean_log, 0.1)) and got == pytest.approx(
+        0.1 * round(mean_log / 0.1)
+    )
+    assert (
+        abs(got - bin) < 0.11
+    )  # 1e-2 and 2e-2 are in the bins around -4.6 and -3.9, not one bin
+
+
+def test_a_score_of_1e_2_and_one_of_2e_2_do_not_share_a_bin_at_delta_0_1():
+    assert round_to(math.log(0.01), 0.1) != round_to(math.log(0.02), 0.1)
+
+
+# ------------------------------------------------------------- G2, G3: references and the scorer
+
+
+def test_no_refs_file_reaches_a_trial_folder(tmp_path):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    advance(lab, scores())
+    verdict_of(lab)
+    found = [
+        p
+        for t in hidden_runs(lab)
+        for p in (lab.root / "trials" / t).rglob("*")
+        if p.is_file()
+    ]
+    assert found and not [p for p in found if "SECRET-REF" in p.read_text(errors="ignore") or p.name == "ref.txt" or "refs" in p.parts]  # fmt: skip
+    assert all((lab.root / "trials" / t / "cases" / case_of(lab, t) / "input.txt").exists() for t in hidden_runs(lab))  # fmt: skip
+    assert not (
+        lab.root / "trials" / hidden_runs(lab)[0] / "cases" / "cases.yaml"
+    ).exists()  # the table of cases stays the lab's
+
+
+def test_hidden_runs_are_scored_with_the_private_evaluator_and_the_case_sets_refs(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    advance(lab, scores())
+    trial = hidden_runs(lab)[0]
+    request = json.loads(
+        (lab.root / "trials" / trial / "fake_score_request.json").read_text()
+    )
+    kwargs = request["kwargs"]
+    assert kwargs["version"] == "a" * 40 + "-" + "b" * 40
+    assert kwargs["evaluator"] == "evaluator/full_eval.py"
+    assert kwargs["refs_src"] == str(lab.private / "hidden" / "sel-v1" / "refs")
+    assert kwargs["eval_src"].endswith("a" * 40 + "-" + "b" * 40)
+    assert request["private"] == [str(lab.private), "b" * 40]
+    visible = (
+        lab.sub.runs
+    )  # a visible trial is scored with the working evaluator and no refs
+    [v] = [t for t in visible if t.startswith("T-")]
+    lab.sub.last[v] = {**lab.sub.last[v], "state": "finished"}
+    write_file(lab, v, "started")
+    for _ in range(100):
+        lab.sub.step()
+        if (lab.root / "trials" / v / "fake_score_request.json").exists():
+            break
+    plain = json.loads(
+        (lab.root / "trials" / v / "fake_score_request.json").read_text()
+    )
+    assert plain["kwargs"]["refs_src"] is None and plain["private"] is None and plain["kwargs"]["version"] == "a" * 40  # fmt: skip
+
+
+def test_a_case_set_that_lacks_a_part_is_refused_and_nothing_is_made(tmp_path):
+    lab = make_lab(tmp_path)
+    for part in ("refs", "inputs", "cases.yaml"):
+        target = lab.cases / part
+        hidden = target.with_name(part + ".away")
+        target.rename(hidden)
+        assert nominate(lab)["code"] == "invalid"
+        hidden.rename(target)
+    assert hidden_runs(lab) == [] and not list(lab.tools.candidate_dir.glob("*/*.json"))
+    assert nominate(lab)["ok"]
+
+
+# ---------------------------------------------------------------------- G5: a pair with a refused job
+
+
+def pair_in_slurm(lab):
+    lab.sub.step()  # the pair is filled and both jobs go to the hidden server
+    return lab.hidden_api
+
+
+def test_a_job_that_slurm_sends_back_makes_the_lab_cancel_the_other_job_of_the_pair(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    api = pair_in_slurm(lab)
+    assert sorted(api.experiments) == ["e1", "e2"]
+    api.set("e2", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+    lab.sub.step()
+    assert api.cancelled == ["e1"]
+    first = [t for t in hidden_runs(lab) if lab.sub.batches()[lab.sub.runs[t].batch] and lab.sub.state(t) == "pending"]  # fmt: skip
+    assert len(first) == 2 * len(CASES) * K and all(lab.sub.last[t]["waiting_for"] for t in first)  # fmt: skip
+    assert not lab.sub.reservations[record(lab).id][
+        "released"
+    ]  # both jobs wait under the reservation again
+    batch_events = [e for e in map(json.loads, lab.events.path.read_text().splitlines()) if e["event"] == "trial.batch_ended"]  # fmt: skip
+    assert batch_events and all(e["data"].get("hidden") for e in batch_events)
+
+
+def test_a_job_the_server_refuses_outright_fails_its_runs_which_the_candidate_rule_reruns_and_does_not_cancel_the_other(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    real, made = lab.hidden_api.client.post, []
+
+    def refuse_second(url, **kwargs):
+        made.append(url)
+        if url.endswith("/experiments") and len(made) == 2:
+            lab.hidden_api.fail_next = 400
+        return real(url, **kwargs)
+
+    lab.hidden_api.client.post = refuse_second
+    lab.sub.step()
+    lab.sub.step()
+    assert (
+        lab.hidden_api.cancelled == []
+    )  # a failed pair member is no reason to stop the accepted job (a limit is)
+    failed = [t for t in hidden_runs(lab) if lab.sub.state(t) == "failed"]
+    assert len(failed) == len(CASES) * K and {
+        lab.sub.last[t]["failure"] for t in failed
+    } == {"submit_error"}
+    lab.tools.step()
+    reruns = record(lab).seed_reruns
+    assert sorted(r.failed for r in reruns) == sorted(
+        failed
+    )  # each failed run is rerun once
+    assert (
+        len({lab.sub.runs[r.retry].batch for r in reruns}) == 2
+    )  # six runs, at most four to a job
+
+
+def test_a_cancel_the_server_does_not_confirm_is_tried_again_at_the_next_step(tmp_path):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    api = pair_in_slurm(lab)
+    api.set("e2", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+    real, answers = api.client.post, [502]
+
+    def post(url, **kwargs):
+        if url.endswith("/cancel") and answers:
+            return httpx.Response(answers.pop(), json={"detail": "scancel failed"}, request=httpx.Request("POST", url))  # fmt: skip
+        return real(url, **kwargs)
+
+    api.client.post = post
+    lab.sub.step()
+    assert (
+        api.cancelled == []
+    )  # the answer was 502: the job may still run, nothing is claimed
+    lab.sub.step()
+    assert api.cancelled == ["e1"]
+
+
+def test_a_job_whose_trials_started_is_not_cancelled_for_its_pair(tmp_path):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    api = pair_in_slurm(lab)
+    api.set("e1", "running", slurm_job_id="71", slurm_state="RUNNING")
+    first = [t for t in hidden_runs(lab) if lab.sub.runs[t].batch == lab.sub.runs[record(lab).challenger_runs[0]].batch]  # fmt: skip
+    lab.sub.step()
+    for t in first:
+        write_file(lab, t, "started")
+    lab.sub.step()
+    api.set("e2", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+    lab.sub.step()
+    assert api.cancelled == []
+
+
+# ------------------------------------------------------------------ G8: the cap and the size of a job
+
+
+def test_a_reservation_above_total_max_is_refused(tmp_path):
+    lab = make_lab(tmp_path)
+    with pytest.raises(Refusal) as refused:
+        lab.sub.reserve("C-P-001-09", jobs=5, walltime_s_=600)
+    assert refused.value.code == "invalid" and "total_max" in refused.value.reason
+    assert "C-P-001-09" not in lab.sub.reservations
+    lab.sub.reserve("C-P-001-09", jobs=4, walltime_s_=600)  # exactly the cap is fine
+
+
+def test_a_nomination_that_needs_more_jobs_than_the_cap_is_refused_and_leaves_nothing(
+    tmp_path,
+):
+    lab = make_lab(tmp_path, jobs={"total_max": 1})
+    got = nominate(lab)
+    assert got["code"] == "invalid" and "total_max" in got["reason"]
+    assert hidden_runs(lab) == [] and lab.sub.reservations == {} and not list(lab.tools.candidate_dir.glob("*/*.json"))  # fmt: skip
+
+
+def test_a_jobs_walltime_grows_with_the_trials_it_runs_in_turn(tmp_path):
+    small, large = make_lab(tmp_path / "s", cases={"c1": CASES["c1"]}), make_lab(tmp_path / "l", cases={f"c{i}": {"problem.case": "c1"} for i in range(1, 5)})  # fmt: skip
+    nominate(small), nominate(large)
+    wall = lambda lab: lab.sub.reservations[record(lab).id]["walltime_s"]  # noqa: E731
+    # poisson: 100 steps x 0.9 s x 1.5 = 135 s a turn and 300 s once; 3 trials make 1 turn, 12 make 3
+    assert (wall(small), wall(large)) == (135 + 300, 3 * 135 + 300)
+
+    def reserved(lab):
+        return sum(lab.sub.runs[t].reserved_node_hours for t in hidden_runs(lab))
+
+    assert (
+        reserved(large)
+        == pytest.approx(reserved(small) * (3 * 135 + 300) / (135 + 300), rel=0.05)
+    )  # the node-hours follow the walltime (each run's share is rounded to a milli-node-hour)
+    sixteen = small.sub.job_walltime(small.sub.lab.templates["poisson"], 100, 16)
+    assert (
+        sixteen == 4 * 135 + 300 and small.sub.qos_of(sixteen, 16) == "debug"
+    )  # a hidden job of 16 trials fits 30 min
+
+
+def test_a_batch_of_more_trials_than_gpus_is_one_job_and_one_experiment_per_arm(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    lab.sub.step()
+    assert len(lab.hidden_api.experiments) == 2
+    script = next(iter(lab.hidden_api.experiments.values()))["script"]
+    assert script.count(" &\n") == 4 and script.count("supervisor.log") == len(CASES) * K  # fmt: skip
+
+
+# -------------------------------------------------------------- G10, G43: what an agent can see
+
+
+def test_the_pool_an_agent_sees_ignores_reruns_and_failed_hidden_runs(tmp_path):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+
+    def seen():
+        return lab.sub.spent(
+            kinds={"agent", "full_eval"}, problem="P-001", agent_view=True
+        )
+
+    before = seen()
+    failed = record(lab).best_runs[0]
+    advance(lab, scores(), code=lambda lab, t: 1 if t == failed else 0)
+    lab.tools.step()
+    assert len(record(lab).seed_reruns) == 1
+    assert (
+        seen()[0] == before[0]
+    )  # the rerun and the failed run add nothing; the reserved sizes stay
+    assert seen()[1] == before[1]  # nor does the count of trials grow
+
+
+def agent_counters(lab):
+    """What an agent's pool shows of the hidden runs: milli-node-hours and trials, as the pool and ``lab_state`` count them."""
+    return lab.sub.spent(kinds={"agent", "full_eval"}, problem="P-001", agent_view=True)
+
+
+def test_the_agents_counters_are_the_same_whatever_became_of_a_candidate(tmp_path):
+    """Q-BUDGET-2 (a): accepted, rejected, not_judged (with its other runs cancelled), a rerun and a pair cancelled cost the same."""
+    seen = {}
+    for name in (
+        "accepted",
+        "rejected",
+        "rerun",
+        "not_judged_at_once",
+        "pair_cancelled",
+    ):
+        lab = make_lab(tmp_path / name)
+        nominate(lab)
+        start = agent_counters(lab)
+        failed = record(lab).best_runs[0]
+        if name == "not_judged_at_once":
+            lab.sub.step()
+            own = record(lab).challenger_runs[0]
+            lab.sub.last[own] = {**lab.sub.last[own], "state": "invalid"}
+            verdict_of(lab)
+            assert {lab.sub.state(t) for t in hidden_runs(lab)} >= {
+                "cancelled",
+                "invalid",
+            }
+        elif name == "pair_cancelled":
+            api = pair_in_slurm(lab)
+            api.set("e2", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+            lab.sub.step()
+            assert api.cancelled == ["e1"]
+        else:
+            advance(lab, scores(challenger=0.5 if name != "rejected" else 1.0), code=lambda lab, t, bad=failed if name == "rerun" else None: int(t == bad))  # fmt: skip
+            lab.tools.step()
+            if name == "rerun":
+                advance(lab, scores())
+            assert verdict_of(lab) in ("accepted", "rejected")
+            assert lab.sub.reservations[record(lab).id]["released"]
+        seen[name] = agent_counters(lab)
+        assert seen[name] == start, (
+            name
+        )  # a rerun, a failure or a cancel changes nothing an agent sees
+    assert len(set(seen.values())) == 1
+
+
+def test_only_a_nomination_given_up_before_its_jobs_were_accepted_costs_nothing(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    before = agent_counters(lab)
+    nominate(lab)
+    assert agent_counters(lab) != before
+    lab.sub.release(
+        record(lab).id
+    )  # the jobs were never accepted: every run is cancelled unrun
+    assert {lab.sub.state(t) for t in hidden_runs(lab)} == {"cancelled"}
+    assert agent_counters(lab) == before
+
+
+def test_a_hidden_run_waits_for_the_scorer_behind_every_visible_run(tmp_path):
+    """A backlog of hidden scoring must not delay an agent's own score, or an agent could time the hidden evaluation."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    [visible] = [t for t in lab.sub.runs if t.startswith("T-")]
+    lab.sub.step()
+    for t in (*hidden_runs(lab), visible):
+        lab.sub.last[t] = {**lab.sub.last[t], "state": "finished"}
+    lab.sub.step()
+    assert (
+        lab.sub.scorer[0] == visible
+    )  # "H-" sorts before "T-": the order of ids would have picked a hidden run
+
+
+def test_nothing_an_agent_can_read_shows_a_hidden_id_a_score_before_release_or_a_rerun(
+    tmp_path,
+):
+    clock = Clock(datetime(2026, 12, 15, 10, 30, tzinfo=UTC))
+    lab = make_lab(tmp_path, clock=clock, evaluation={"verdict_release_minutes": 60})
+    nominate(lab)
+    failed = record(lab).best_runs[0]
+    advance(lab, scores(), code=lambda lab, t: 1 if t == failed else 0)
+    lab.tools.step()
+    advance(lab, scores())
+    assert (
+        verdict_of(lab) == "accepted"
+    )  # the verdict exists; its release time has not come
+    c = record(lab)
+    secrets = ["HB-", "H-0", c.id + "-run", str(c.rounded_full_score), "seed_reruns", "rerun", "not_judged_reason", "statistic", "welch"]  # fmt: skip
+    mean = (
+        [str(round(math.exp(c.rounded_full_score), 6))]
+        if c.rounded_full_score is not None
+        else []
+    )
+    views = {
+        "leaderboard": lab.call(lab.agent, "leaderboard", problem="P-001"),
+        "read_rules": lab.call(lab.agent, "read_rules"),
+        "lab_state": lab.call(lab.agent, "lab_state"),
+        "submit": submit(lab, seeds=(1,)),
+        "trial": lab.call(
+            lab.agent,
+            "get_trial",
+            trial=next(t for t in lab.sub.runs if t.startswith("T-")),
+        ),
+    }
+    for name, view in views.items():
+        text = json.dumps(view)
+        for secret in [s for s in secrets if s not in ("rerun", "statistic", "welch", "not_judged_reason", "seed_reruns")] + mean:  # fmt: skip
+            assert secret not in text, (name, secret)
+        assert "seed_reruns" not in text and "rerun" not in text.replace(
+            "rerun_of", ""
+        ), name
+    row = views["leaderboard"]["candidates"][0]
+    assert row["status"] == "under_evaluation" and row["full_rounded"] is None and row["full_score"] is None  # fmt: skip
+    assert "H-0" not in json.dumps(
+        lab.route(lab.agent, "GET", "/lab/v1/hooks/post_tool")
+    )
+    clock.advance(minutes=31)
+    lab.tools.step()
+    released = lab.call(lab.agent, "leaderboard", problem="P-001")["candidates"][0]
+    assert (
+        released["status"] == "accepted"
+        and released["full_rounded"] == c.rounded_full_score
+    )
+    assert not any(s in json.dumps(released) for s in ("HB-", "H-0", "rerun"))
+    events = [
+        Event.model_validate_json(line)
+        for line in lab.events.path.read_text().splitlines()
+    ]
+    named = [e for e in events if any(m in json.dumps([e.subject, e.summary, e.links, e.data]) for m in ("HB-", "H-0", c.id))]  # fmt: skip
+    assert {"candidate.evaluated", "trial.reservation", "trial.reserved", "trial.reservation_filled", "trial.reservation_released"} <= {e.event for e in named}  # fmt: skip
+    assert all(pings.event_class(e) == "hidden" for e in named)
+    assert all(
+        e.data.get("hidden")
+        for e in events
+        if e.event.startswith(("candidate.", "trial.reserv"))
+    )
+
+
+# ------------------------------------------------------------------------- G6, G41: after a crash
+
+
+def test_the_clean_up_after_a_crash_removes_what_the_dead_serve_left(
+    tmp_path, fakebin, monkeypatch
+):
+    lab = make_lab(tmp_path)
+    monkeypatch.setattr(scoring, "HOST_PATH", f"{fakebin}:/usr/bin:/bin")
+    nominate(lab)
+    advance(lab, scores())
+    done = hidden_runs(lab)[0]
+    finished = hidden_runs(lab)[1]
+    lab.sub.last[finished] = {
+        **lab.sub.last[finished],
+        "state": "finished",
+    }  # the scorer was working on it
+    folder = lab.root / "trials" / finished
+    (folder / "score").mkdir()
+    (folder / "score" / "refs-copy.txt").write_text("SECRET-REF")
+    (lab.root / "fetch" / "student1-g1").mkdir(parents=True)
+    (lab.root / "fetch" / "student1-g1" / "bundle").write_text("x")
+    # a pending run keeps its cases (it has not started); a finished one loses them
+    pending = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit=CHALLENGER, branch="main", problem="P-001", src=lab.cases / "inputs")[0]  # fmt: skip
+    lock = lab.root / "servers" / "thelab-hidden" / "bare.git.the-lab-lifecycle-lock"
+    lock.mkdir(parents=True)
+    # containers of the dead serve: two of this lab, one of another lab, one that is not a scorer
+    podman = lab.sub.site.containers.podman_scratch
+    names = {"test-lab--scorer-1": True, "test-lab--fetch-1-abc": True, "other-lab--scorer-1": False, "test-lab--agent-1": False}  # fmt: skip
+    sleepers = {n: subprocess.Popen(["sleep", "300"]) for n in names}
+    (Path(podman) / "fake_podman" / "containers").mkdir(parents=True, exist_ok=True)
+    for n, proc in sleepers.items():
+        (Path(podman) / "fake_podman" / "containers" / f"{n}.json").write_text(json.dumps({"pid": proc.pid, "status": "running"}))  # fmt: skip
+    # an orphaned reader child (its parent is gone) and one that has a live parent
+    orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in rread.CHILD) + " >/dev/null 2>&1 </dev/null & disown"])  # fmt: skip
+    orphan.wait()
+    try:
+        lab.sub.clean_after_crash()
+        for n, removed in names.items():
+            assert (sleepers[n].poll() is not None) == removed, n
+        assert (
+            not (folder / "score").exists()
+            and not (lab.root / "fetch" / "student1-g1").exists()
+        )
+        assert (
+            not (folder / "cases").exists()
+            and not (lab.root / "trials" / done / "cases").exists()
+        )
+        assert (
+            lab.root / "trials" / pending / "cases"
+        ).exists()  # not started: keeps its inputs
+    finally:
+        for proc in sleepers.values():
+            proc.kill()
+            proc.wait()
+    # the finished run is scored again by the next steps (its score folder is gone, its state is not)
+    assert lab.sub.state(finished) == "finished"
+    for _ in range(200):
+        lab.sub.step()
+        if lab.sub.state(finished) == "scored":
+            break
+    assert lab.sub.state(finished) == "scored"
+
+
+def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written(
+    tmp_path,
+):
+    from autoresearch.submission import write_lab_files
+
+    root = tmp_path / "scratch"
+    for folder, server in (("project", "thelab"), ("project-hidden", "thelab-hidden")):
+        (root / folder).mkdir(parents=True)
+        (root / "servers" / server / "bare.git.the-lab-lifecycle-lock").mkdir(
+            parents=True
+        )
+    write_lab_files(root, "test-lab", "true")
+    assert not list(root.glob("servers/*/bare.git.the-lab-lifecycle-lock"))
+    assert (
+        root / "project-hidden" / ".the_lab" / "instance.id"
+    ).read_text() == "test-lab--hidden\n"
+
+
+def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
+    from helpers import gone
+
+    lab = make_lab(tmp_path)
+    argv = [sys.executable, "-I", "-c", "import time; time.sleep(300)"]
+    monkeypatched = rread.CHILD
+    rread.CHILD = argv
+    try:
+        orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
+        pid = int(orphan.communicate()[0])
+        live = subprocess.Popen(argv, start_new_session=True)
+        for _ in range(
+            100
+        ):  # the shell has exited: the first child's parent is init (or a subreaper)
+            if Path(f"/proc/{pid}/stat").exists():
+                break
+        parent = int(
+            Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1]
+        )
+        if parent != 1:
+            os.kill(pid, signal.SIGKILL)
+            pytest.skip(
+                "this machine reparents orphans to a subreaper, not to process 1"
+            )
+        lab.sub.clean_after_crash()
+        for _ in range(100):
+            if gone(pid):
+                break
+        assert gone(pid) and live.poll() is None
+    finally:
+        rread.CHILD = monkeypatched
+        live.kill()
+        live.wait()
+
+
+# ------------------------------------------------------------------------------ the case layout
+
+
+def test_stage_evaluator_lays_the_private_evaluator_over_the_working_one(tmp_path):
+    repo, private = tmp_path / "work", tmp_path / "private"
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+    commits = []
+    for path, files in ((repo, {"evaluate.py": "work\n", "pkg/__init__.py": ""}), (private, {"evaluator/full_eval.py": "private\n"})):  # fmt: skip
+        path.mkdir()
+        for name, text in files.items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(text)
+        git = [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+        ]
+        subprocess.run([*git[:3], "init", "-q", "-b", "main"], check=True, env=env)
+        subprocess.run([*git, "add", "."], check=True, env=env)
+        subprocess.run([*git, "commit", "-qm", "c"], check=True, env=env)
+        commits.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True, env=env).stdout.strip())  # fmt: skip
+    dest = tmp_path / "staged"
+    scoring.stage_evaluator(repo, commits[0], dest, private=(private, commits[1]))
+    assert (dest / "evaluate.py").read_text() == "work\n" and (
+        dest / "pkg" / "__init__.py"
+    ).exists()
+    assert (dest / "evaluator" / "full_eval.py").read_text() == "private\n"
+    plain = tmp_path / "plain"
+    scoring.stage_evaluator(repo, commits[0], plain)
+    assert not (plain / "evaluator").exists()

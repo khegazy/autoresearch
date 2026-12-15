@@ -620,8 +620,8 @@ def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_p
     a, b = (submit(long_lab, seeds=[i])["trials"][0] for i in range(2))
     assert (a["state"], b["state"]) == ("approved", "approved")
     assert (
-        long_lab.sub.qos_of(long_lab.sub.walltime(a["id"]), 1) == "regular"
-        and lab.sub.qos_of(lab.sub.walltime(one["id"]), 1) == "debug"
+        long_lab.sub.qos_of(long_lab.sub.walltime([a["id"]]), 1) == "regular"
+        and lab.sub.qos_of(lab.sub.walltime([one["id"]]), 1) == "debug"
     )
 
 

@@ -13,21 +13,33 @@ that creates a candidate. Every value it returns passes the rules of R-VIEW:
   fills as the hidden runs end, is never read for a verdict. A score is shown rounded to a multiple
   of ``acceptance.delta``, and the ranking (``ranking.keys``) is applied but never returned.
 
-``nominate_candidate`` launches the candidate's two arms (the challenger and the current best, ``k``
-seeds each) as hidden runs through the one submission path, :meth:`Submission.add_batch`.
-:meth:`TrialTools.step` reruns a failed hidden seed once (Sec. 4, "Failed seeds in a candidate").
+``nominate_candidate`` launches the candidate's two arms (the challenger and the current best) as hidden
+runs through the one submission path, :meth:`Submission.add_batch`: one run for every hidden case and
+each of ``k`` seeds, all the runs of an arm in one job that runs them in turn on the node's GPUs (the
+owner's rule, "each arm is one job"; ``docs/design/submission.qmd``, Section 10). A run's case is its
+``overrides``, which the private evaluator reads as the working evaluator reads a visible run's.
+:meth:`TrialTools.step` reruns a failed hidden run once, ends the test of a challenger that fails through
+its own code, runs the acceptance test when both arms are scored and releases the verdict at its release
+time (Sec. 4, "Failed seeds in a candidate"; Sec. 3.4, "Decision-log timing").
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import numpy as np
+import yaml
 from pydantic import Field
 
-from autoresearch.acceptance import candidate_level
+from autoresearch.acceptance import acceptance_test, candidate_level
 from autoresearch.lab_tools import NoArguments, Refusal, Tool
+from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     Approach,
@@ -37,6 +49,7 @@ from autoresearch.records import (
     Report,
     SeedRerun,
     Strict,
+    append_decision,
     current_mark,
     ident,
     list_records,
@@ -46,8 +59,8 @@ from autoresearch.records import (
 from autoresearch.scorer import read_file
 from autoresearch.scoring import VISIBLE_KINDS, agent_view
 from autoresearch.show import show
-from autoresearch.submission import PoolSize, Submission, walltime_s
-from autoresearch.trial import utc_now
+from autoresearch.submission import CANCELLABLE, PoolSize, Submission
+from autoresearch.trial import parse_override, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +68,10 @@ STDERR_LINES, STDERR_BYTES = (
     50,
     8192,
 )  # spec Sec. 4.2: the tail of stderr.log shown to agents
+CODE_FAILURES = (
+    "nonzero_exit",
+    "walltime",
+)  # a hidden run that ends ``failed`` for one of these, or ``invalid``, failed through its own code (spec Sec. 4, "Failed seeds")
 LOG_READ_CAP = 8 << 20  # R-READ cap for train_log.jsonl and stderr.log (bytes)
 ALL_ROLES = frozenset({"student", "postdoc", "skeptic", "reviewer", "investigator"})
 
@@ -107,12 +124,13 @@ class TrialTools:
 
     # ------------------------------------------------------------------------------- reads
 
-    def score(self, trial: str) -> dict[str, Any] | None:
+    def score(self, trial: str, raw: bool = False) -> dict[str, Any] | None:
         """Return the score record of a trial that an agent may see, or ``None``.
 
         The record of the latest evaluator version, preferring an ``ok`` or ``invalid`` one to a
         ``failed`` one (a ``failed`` record never replaces them, D-028). It passes
-        :func:`autoresearch.scoring.agent_view`, so a hidden run's record never comes out.
+        :func:`autoresearch.scoring.agent_view`, so a hidden run's record never comes out. With
+        ``raw`` (the lab's own acceptance test only; no tool passes it) the record is returned as it is.
         """
         run = self.sub.runs.get(trial)
         found = []
@@ -120,7 +138,9 @@ class TrialTools:
             (self.sub.state_dir / "runs" / trial / "scores").glob("*.json")
         ):
             if run is not None and (
-                record := agent_view(run.kind, json.loads(path.read_text()))
+                record := json.loads(path.read_text())
+                if raw
+                else agent_view(run.kind, json.loads(path.read_text()))
             ):
                 found.append(record)
         return max(
@@ -190,25 +210,25 @@ class TrialTools:
 
         Each entry has the candidate id, its approach, its ``status`` (``under_evaluation``, or
         the released verdict, ``not_judged`` included and without a reason), its full-evaluation
-        score rounded to ``acceptance.delta`` (``None`` while under evaluation), the working mean
+        score as the mean log score rounded to a multiple of ``acceptance.delta``, ``full_rounded``,
+        and ``full_score``, its exponential (``None`` while under evaluation), the working mean
         of its trials, the marks of the reports that name it, and its ``rank``. Order follows
         ``ranking.keys``; candidates equal on every key share a rank (a tie within a delta bin).
         The keys themselves are not returned.
         """
-        decisions, delta = (
-            read_decisions(self.sub.decisions.path),
-            self.sub.lab.acceptance.delta,
-        )
+        decisions = read_decisions(self.sub.decisions.path)
         released = {d.target: d.value for d in decisions if d.kind == "acceptance"}
         reports = list_records(self.sub.notebook, Report)
         rows = []
         for c in self.candidates(problem):
             shown = released.get(c.id)
-            score = shown["rounded_full_score"] if shown else None
+            score = (
+                shown["rounded_full_score"] if shown else None
+            )  # already rounded, when the verdict was released
             rows.append({
                 "candidate": c.id, "approach": c.approach,
                 "status": shown["verdict"] if shown else "under_evaluation",
-                "full_rounded": round_to(score, delta) if score is not None and delta else None,
+                "full_rounded": score, "full_score": None if score is None else math.exp(score),
                 "working_mean": self.working_mean(c.trials),
                 "marks": {r.id: m.value for r in reports if c.id in r.candidates and (m := current_mark(decisions, r.id))},
                 "_nominated_at": c.nominated_at,
@@ -292,12 +312,17 @@ class TrialTools:
         the caller is not paused; a trial of the approach ran this commit, so the lab holds it;
         the commit is not already a candidate; Phase 1's placeholder review (a later phase needs a
         passed review range, not built yet); ``acceptance.delta`` is set; ``budget.problem.full_evals``
-        is not used up; the problem pool and the site's budget cover ``2k`` hidden trials, charged
-        at their reserved size. Then the challenger and the current best (the best accepted
-        candidate, else the problem's baseline commit) each run ``acceptance.seeds`` seeds as
-        ``full_eval`` runs on the hidden server, with the hidden case inputs of
-        ``<private>/hidden/<case_set>``, and the candidate record is written. The two arms' jobs hold a
-        reservation (:meth:`Submission.reserve`) and go to Slurm together. No run id comes back.
+        is not used up; the case set is complete; the problem pool and the site's budget cover the
+        ``2 x cases x k`` hidden runs, charged at their reserved size (a job of that many runs takes
+        one turn per ``gpus_per_node`` runs, so the size grows with the number of cases). Then the
+        challenger and the current best (the best accepted candidate, else the problem's baseline
+        commit) each run every case with each of ``acceptance.seeds`` seeds as ``full_eval`` runs on the
+        hidden server, one run per (case, seed), all of an arm in one job, and the candidate record is
+        written. The case set is ``<private>/hidden/<case_set>``: ``cases.yaml`` (a mapping of case
+        name to the case's Hydra overrides, which become the run's ``overrides``), ``inputs/`` (copied
+        into each run as ``/cases``) and ``refs/`` (only the scorer's ``/refs``, never a trial's folder).
+        The two jobs hold a reservation (:meth:`Submission.reserve`) and go to Slurm together. No run
+        id comes back.
 
         Returns
         -------
@@ -307,7 +332,8 @@ class TrialTools:
         Raises
         ------
         Refusal
-            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid``, ``not_offered``,
+            ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the case set is
+            incomplete, or two job slots exceed ``jobs.total_max``), ``not_offered``,
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
         sub, lab = self.sub, self.sub.lab
@@ -336,8 +362,22 @@ class TrialTools:
         if len(existing) >= lab.budget.problem.full_evals:
             raise Refusal("full_evals_exhausted", f"{problem.id} has used its {lab.budget.problem.full_evals} full evaluations")  # fmt: skip
         k, template = lab.acceptance.seeds, lab.templates[approach.template]
-        per_trial, total = sub.quote(template, approach.trial_steps, list(range(k)))
-        sub.check_budgets("full_eval", problem, None, 2 * total, 2 * k)
+        case_dir = sub.state_dir.parent / "hidden" / lab.project.case_set
+        try:
+            cases = yaml.safe_load((case_dir / "cases.yaml").read_text())
+            complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+        except (OSError, yaml.YAMLError):
+            complete = False
+        if not (
+            complete and (case_dir / "inputs").is_dir() and (case_dir / "refs").is_dir()
+        ):
+            raise Refusal("invalid", f"the case set {lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides), inputs/ and refs/")  # fmt: skip
+        seeds, overrides = (
+            list(range(k)) * len(cases),
+            [o for o in cases.values() for _ in range(k)],
+        )  # one run per (case, seed), case-major
+        _, total = sub.quote(template, approach.trial_steps, seeds, one_job=True)
+        sub.check_budgets("full_eval", problem, None, 2 * total, 2 * len(seeds))
         number = len(existing) + 1
         candidate_id = f"C-{problem.id}-{number:02d}"
         best = self.current_best(problem)
@@ -355,12 +395,15 @@ class TrialTools:
             raise Refusal(
                 "invalid", f"{problem.id} has no baseline commit to compare against"
             )
-        cases = sub.state_dir.parent / "hidden" / lab.project.case_set
-        sub.reserve(candidate_id, 2 * len(per_trial), walltime_s(template, approach.trial_steps))  # fmt: skip
+        sub.reserve(
+            candidate_id,
+            2,
+            sub.job_walltime(template, approach.trial_steps, len(seeds)),
+        )  # one job per arm
         try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
-            # EXTENSION(Track A): add_batch copies the hidden case folder (src) under the lab lock, so this call lasts
-            # as long as the copy, which grows with the hidden cases and which an agent can time; copy outside the lock or link.
-            made = [sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
+            # EXTENSION(Track A): add_batch copies the case inputs (src) into every run under the lab lock, so this call lasts
+            # as long as the copies, which grow with the hidden inputs and which an agent can time; link them from one staged copy instead.
+            made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=case_dir / "inputs", reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
             scored = [
                 t for t in own if sub.state(t) in ("scored", "reviewed", "counted")
             ]
@@ -396,20 +439,35 @@ class TrialTools:
             None,
         )
 
-    def step(self) -> None:
-        """Rerun each failed hidden seed of a candidate once; a seed that fails twice makes the candidate ``not_judged`` (Sec. 4).
+    def released(self, evaluated_at: str) -> bool:
+        """Whether the verdict reached at ``evaluated_at`` may be shown now (spec Sec. 2.3, ``evaluation.verdict_release_minutes``; Sec. 3.4).
 
-        A failed or invalid run of a candidate's arms with no retry gets a new ``full_eval`` run with
-        ``retry_of``, one seed, the same commit and inputs; the pair is recorded in ``seed_reruns``. A
-        retry made by another part of the lab (the automatic retries of lab faults) is recorded, not
-        repeated. If a retry itself ended ``failed`` or ``invalid``, the candidate is ``not_judged``:
-        it cannot be accepted, and the reason stays in the lab (``not_judged_reason``). Called under the
-        lab's lock, once a step.
+        ``None`` (the default): at once. A number ``m``: only once a release time has passed since
+        ``evaluated_at``; release times are every ``m`` minutes from ``digest.time`` of ``digest.timezone``
+        (Sec. 2.3), so no moment an agent sees shows when the hidden runs ended.
         """
-        sub, retried = (
-            self.sub,
-            {r.retry_of: t for t, r in self.sub.runs.items() if r.retry_of},
-        )
+        minutes = self.sub.lab.evaluation.verdict_release_minutes
+        if minutes is None:
+            return True
+        digest, now = self.sub.lab.digest, self.sub.clock()
+        local = now.astimezone(ZoneInfo(digest.timezone)).replace(hour=int(digest.time[:2]), minute=int(digest.time[3:]), second=0, microsecond=0)  # fmt: skip
+        step = timedelta(minutes=minutes)
+        last = local.astimezone(UTC) + step * (
+            (now - local.astimezone(UTC)) // step
+        )  # the latest release time not after now
+        return datetime.fromisoformat(evaluated_at) <= last
+
+    def step(self) -> None:
+        """Move every candidate on: judge it, then release its verdict; called under the lab's lock, once a step.
+
+        1. **Orphans:** a reservation whose nomination left no candidate record (a crash) is released.
+        2. **Judge** each candidate that has no verdict yet (:meth:`judge`).
+        3. **Release** each verdict that has none in the decision log when its release time has come
+           (:meth:`released`): append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
+           (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
+           the reservation up (:meth:`Submission.release`).
+        """
+        sub = self.sub
         known = {c.id for c in self.candidates()}
         for (
             owner,
@@ -419,22 +477,122 @@ class TrialTools:
         ):  # a crash left arms with no record; the lock rules out a live nomination
             if not held["released"] and owner not in known:
                 sub.release(owner)
-        for c in (c for c in self.candidates() if c.verdict is None):
-            reruns, changed = list(c.seed_reruns), False
-            ended = lambda run: sub.state(run) in ("failed", "invalid")  # noqa: E731
-            for run in [
-                r
-                for r in c.challenger_runs + c.best_runs + [s.retry for s in reruns]
-                if ended(r)
-            ]:
-                if run in {s.retry for s in reruns}:
-                    c.verdict, c.not_judged_reason, changed = "not_judged", f"seed rerun {run} ended {sub.state(run)}", True  # fmt: skip
-                elif run not in {s.failed for s in reruns}:
-                    r = sub.runs[run]
-                    retry = retried.get(run) or sub.add_batch("full_eval", template=r.template, overrides={}, seeds=[r.seed], steps=r.steps, commit=r.commit, branch=r.branch, problem=r.problem, approach=r.approach, src=self.sub.state_dir.parent / "hidden" / sub.lab.project.case_set, retry_of=[run])[0]  # fmt: skip
-                    c.seed_reruns.append(SeedRerun(failed=run, retry=retry))
-                    changed = True
-            if changed:
-                write_state_json(
-                    self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True
-                )
+        given = {
+            d.target
+            for d in read_decisions(sub.decisions.path)
+            if d.kind == "acceptance"
+        }
+        for c in self.candidates():
+            if c.verdict is None:
+                self.judge(c)
+            if (
+                c.verdict is not None
+                and c.id not in given
+                and self.released(c.evaluated_at)
+            ):
+                append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
+                sub.release(c.id)
+
+    def judge(self, c: Candidate) -> None:
+        """Rerun failed hidden runs, end the test of a challenger that failed, or run the acceptance test once both arms are scored (spec Sec. 4, "Failed seeds in a candidate").
+
+        Each arm holds one run per (case, seed). Failed or ``invalid`` runs are handled in this order:
+
+        1. A **challenger** run that failed through its own code (``invalid``, or ``failed`` with
+           ``nonzero_exit``, or ``walltime`` after it started) ends the test at once: the candidate is
+           ``not_judged``, the other hidden runs are cancelled and nothing is rerun.
+        2. Any other failed run (a lab fault, a refused submission, any run of the current best) gets one
+           rerun: a new ``full_eval`` run with ``retry_of`` and the failed run's case, seed and commit; the
+           pair is recorded in ``seed_reruns``. The failed runs of one arm found in one pass are made by one
+           ``add_batch`` call (jobs of at most ``gpus_per_node`` runs each). A rerun made by another part of
+           the lab is recorded, not repeated.
+        3. A rerun that itself ended ``failed`` or ``invalid`` makes the candidate ``not_judged``.
+        4. When every run of both arms, or its rerun, is scored, the two ``(cases, seeds)`` grids of
+           ``acceptance.primary_score`` are tested with :func:`autoresearch.acceptance.acceptance_test` at
+           the candidate's level and ``acceptance.delta``. Arms with unequal cases or seeds, or scores the
+           rule refuses (Q-STAT-4: never judge with unequal counts), make it ``not_judged``.
+
+        The verdict is kept in the candidate record with ``evaluated_at``; :meth:`step` releases it.
+        """
+        sub, lab = self.sub, self.sub.lab
+        retried = {r.retry_of: t for t, r in sub.runs.items() if r.retry_of}
+        rerun = {s.failed: s.retry for s in c.seed_reruns}
+        ended = lambda run: sub.state(run) in ("failed", "invalid")  # noqa: E731
+        arms, reason = {"challenger": c.challenger_runs, "best": c.best_runs}, None
+        todo: dict[str, list[str]] = {"challenger": [], "best": []}
+        for arm, runs in arms.items():
+            for run in runs:
+                started = (
+                    sub.results.get(run) and sub.results[run].started_at
+                ) is not None
+                if run in rerun and ended(rerun[run]):
+                    reason = f"seed rerun {rerun[run]} ended {sub.state(rerun[run])}"
+                elif run not in rerun and ended(run):
+                    own_code = sub.state(run) == "invalid" or sub.last[run].get("failure") == "nonzero_exit" or (sub.last[run].get("failure") == "walltime" and started)  # fmt: skip
+                    if arm == "challenger" and own_code:
+                        reason = f"{run} of the challenger ended {sub.state(run)} through its own code"
+                    else:
+                        todo[arm].append(run)
+        changed = False
+        for failed in todo.values():
+            fresh = [r for r in failed if r not in retried]
+            if fresh and reason is None:
+                first = sub.runs[fresh[0]]
+                made = sub.add_batch("full_eval", template=first.template, overrides=[dict(parse_override(o) for o in sub.runs[r].overrides) for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh)  # fmt: skip
+                retried |= dict(zip(fresh, made, strict=True))
+            for r in failed if reason is None else []:
+                c.seed_reruns.append(SeedRerun(failed=r, retry=retried[r]))
+                changed = True
+        if reason is None:
+            effective = {
+                arm: [t for r in runs for t in [rerun.get(r, r)]]
+                for arm, runs in arms.items()
+            }
+            if all(sub.state(t) == "scored" for ts in effective.values() for t in ts):
+                try:
+                    new, best = (self.grid(ts) for ts in effective.values())
+                    verdict = acceptance_test(
+                        new, best, lab.acceptance.delta, lab.acceptance.alpha, c.number
+                    )
+                except ValueError as error:
+                    reason = str(error)
+                else:
+                    c.verdict = "accepted" if verdict.accepted else "rejected"
+                    c.statistic, c.bound, c.test, c.rule_commit = verdict.statistic, verdict.upper_bound, "welch", sub.provenance["evaluator"]["private_commit"]  # fmt: skip
+                    c.rounded_full_score = round_to(
+                        float(np.log(new).mean()), lab.acceptance.delta
+                    )
+        if reason is not None:
+            c.verdict, c.not_judged_reason = "not_judged", reason
+            for run in [t for runs in arms.values() for r in runs for t in (r, rerun.get(r)) if t and sub.state(t) in CANCELLABLE and sub.state(t) != "submit_unknown"]:  # fmt: skip
+                sub.apply_cancel(run)
+        if c.verdict is not None:
+            c.evaluated_at = utc_now(sub.clock().timestamp())
+            emit(sub.events, "candidate.evaluated", c.id, f"{c.id} evaluated: {c.verdict}", data={"hidden": True})  # fmt: skip
+        if changed or c.verdict is not None:
+            write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
+
+    def grid(self, runs: list[str]) -> np.ndarray:
+        """Return one arm's ``(cases, seeds)`` grid of ``acceptance.primary_score``: a run's value is its mean over the cases of its score record; a run's case is its ``overrides`` (spec Sec. 3.4).
+
+        Rows are in the order of the sorted overrides, columns in seed order; ragged arms are not
+        rectangular and raise ``ValueError``, as does a run without a score record.
+        """
+        cells: dict[tuple, dict[int, float]] = defaultdict(dict)
+        name = self.sub.lab.acceptance.primary_score.name
+        for t in runs:
+            record = self.score(t, raw=True)
+            values = [
+                m[name] for m in (record or {}).get("cases", {}).values() if name in m
+            ]
+            if not values:
+                raise ValueError(f"{t} has no score for {name}")
+            cells[tuple(self.sub.runs[t].overrides)][self.sub.runs[t].seed] = sum(
+                values
+            ) / len(values)
+        return np.array(
+            [
+                [cells[case][seed] for seed in sorted(cells[case])]
+                for case in sorted(cells)
+            ]
+        )

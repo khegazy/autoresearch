@@ -245,7 +245,7 @@ def test_a_crash_between_scored_and_reviewed_is_finished_on_restart(
     assert again.state(t) == "counted"
 
 
-def test_hidden_kinds_are_left_for_their_own_scoring_and_a_phase_two_lab_waits_for_the_real_review(
+def test_hidden_kinds_are_scored_but_never_reviewed_and_a_phase_two_lab_waits_for_the_real_review(
     tmp_path,
 ):
     lab = make_submission(tmp_path)
@@ -257,11 +257,12 @@ def test_hidden_kinds_are_left_for_their_own_scoring_and_a_phase_two_lab_waits_f
     write_file(lab, h, "exit", exit_code=0)
     lab.sub.step()
     assert lab.sub.state(h) == "finished"
+    settle_scoring(lab, until="scored", trials=[h])
     for _ in range(3):
         lab.sub.step()
     assert (
-        lab.sub.state(h) == "finished" and lab.sub.scorer is None
-    )  # EXTENSION: the private evaluator and the candidate's references
+        lab.sub.state(h) == "scored"
+    )  # scored with the private evaluator, never reviewed or counted
     two = make_submission(
         tmp_path / "two",
         lab_changes={"lab": {"instance": "test-lab", "site": "test", "phase": 2}},

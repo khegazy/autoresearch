@@ -3,7 +3,8 @@
 One test group per patch in ``vendor/the_lab_api/patches``: P1 (sbatch directives),
 the explicit Python, P3 (failed and unconfirmed submissions), P4 (shared scheduler
 queries), D-021 (no callbacks), H2 (one rate limit across processes) and M2 (git ignores
-the system and global configuration). Each test runs the real the_lab.api code; only
+the system and global configuration), and the patch that turns native requeue off and
+reports a failed scancel. Each test runs the real the_lab.api code; only
 the Slurm programs are fakes (see conftest.py). Source references are to
 LambdaLabsML/the_lab.api at 3641d23.
 """
@@ -1020,3 +1021,65 @@ def test_review_an_error_inside_the_shared_query_releases_its_lock(
     poll.start()
     poll.join(10)
     assert answer == ["RUNNING"]
+
+
+# ------------------------------------------------------------------ no requeue, a failed scancel is reported
+
+
+def test_the_job_script_says_no_requeue_and_never_requeue(make_executor):
+    """Slurm must not restart a lab job (a restart would run its trials again under the same ids)."""
+    script = make_executor()._build_wrapper("1.1", "/j/1.1", "/j/1.1/worktree")
+    directives = [line for line in script.splitlines() if line.startswith("#SBATCH")]
+    assert "#SBATCH --no-requeue" in directives
+    assert not [d for d in directives if d.endswith("--requeue")]
+
+
+def failing_scancel(scheduler):
+    """Make the fake ``scancel`` log its call and exit 1, as it does for a job it cannot cancel."""
+    (scheduler.dir / "scancel").write_text(
+        f'#!/bin/bash\necho "scancel $*" >> {scheduler.dir}/calls.log\necho "scancel: error: Kill job error" >&2\nexit 1\n'
+    )
+
+
+def test_cancel_raises_when_scancel_fails(scheduler, make_executor):
+    failing_scancel(scheduler)
+    with pytest.raises(RuntimeError, match="scancel"):
+        make_executor().cancel("4242")
+    assert scheduler.calls("scancel") == ["scancel 4242"]
+
+
+def test_a_failed_scancel_leaves_the_experiment_running_and_the_route_answers_502(
+    scheduler, harness, monkeypatch
+):
+    """runner.cancel must not mark an experiment cancelled whose job is still alive; the HTTP route says so."""
+    from fastapi import HTTPException
+
+    experiments = pytest.importorskip("the_lab.routes.experiments")
+    deps = pytest.importorskip("the_lab.deps")
+    harness.store.update_experiment(
+        harness.exp["id"],
+        status="running",
+        meta={
+            "slurm_job_id": "4242",
+            "assigned_resource": "p",
+            "git_branch": "main",
+            "git_commit": "0" * 40,
+        },
+    )
+    monkeypatch.setattr(
+        "the_lab.queue.load_config", lambda repo_dir: ([harness.resource], None)
+    )
+    failing_scancel(scheduler)
+    with pytest.raises(runner_module.CancelFailed):
+        asyncio.run(harness.runner.cancel(harness.exp["id"]))
+    assert harness.record()["status"] == "running"
+    with deps.bindings.override(store=harness.store, runner=harness.runner):
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(experiments.cancel_experiment(harness.label))
+    assert caught.value.status_code == 502
+    (scheduler.dir / "scancel").write_text(  # a working scancel again
+        f'#!/bin/bash\necho "scancel $*" >> {scheduler.dir}/calls.log\n'
+    )
+    assert (
+        asyncio.run(harness.runner.cancel(harness.exp["id"]))["status"] == "cancelled"
+    )
