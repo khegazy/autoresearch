@@ -46,6 +46,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autoresearch.agent import (
+    HOOK_SECONDS,
     LAB_NAME,
     agent_run_command,
     check_private,
@@ -879,7 +880,7 @@ class Sessions:
         Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
         the session is alive (not paused, stopped or replaced); no wind-down of the agent is under way (a
         ``stop`` holds its lock); the agent is *idle*, which is all the lab can observe of a turn that has
-        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call has followed, and both
+        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no transcript write has followed, and both
         that stop and the transcript's last write are at least :data:`IDLE_SECONDS` old (a turn in progress
         writes the transcript as each message ends); and the last nudge is at least
         ``nudge_min_minutes`` old. Ending an idle session loses no work: Claude saves the conversation as it
@@ -901,8 +902,10 @@ class Sessions:
                 p.lstat().st_mtime
                 for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl")
             ]
-            quiet = max([self.idle_since.get(agent_id, now), *written])
-            if agent_id not in self.idle_since or now - quiet < IDLE_SECONDS or now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60:  # fmt: skip
+            stopped = self.idle_since.get(agent_id)
+            # A transcript write later than the Stop hook could have returned is a turn that began since (a background
+            # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
+            if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60:  # fmt: skip
                 return False
             self.nudged[agent_id] = (
                 now  # before the start: a start that fails counts too, so failures cannot storm

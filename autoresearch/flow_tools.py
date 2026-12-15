@@ -546,17 +546,21 @@ class FlowTools:
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
-        if (size := len(json.dumps(fields))) > HANDOFF_MAX_CHARS:
+        if (
+            size := sum(len(item) for items in fields.values() for item in items)
+        ) > HANDOFF_MAX_CHARS:  # characters of the note, not of its encoding
             raise Refusal("too_long", f"the note is {size} characters; the most is {HANDOFF_MAX_CHARS}: keep what the next student needs and drop the rest")  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
+        # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
+        marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        write_durable(marker, record_path(record))
         return {"handoff": record.id, "path": record_path(record)}
 
     def finished_students(self) -> dict[str, str]:
-        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
-        return {
-            h.student: record_path(h) for h in list_records(self.sub.notebook, Handoff)
-        }
+        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
+        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff"))}  # fmt: skip
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
         """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""

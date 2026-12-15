@@ -32,9 +32,11 @@ import asyncio
 import json
 import logging
 import re
+import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -360,9 +362,8 @@ def probe_session_reading(sessions: Sessions) -> Reading | None:
             pane_dead(sessions.sockets, name) is not False
         ):  # no session, or its command has ended
             run_tmux(sessions.sockets, "kill-session", "-t", f"={name}", check=False)
-            settings = json.dumps(
-                {"statusLine": {"type": "command", "command": str(status_line)}}
-            )
+            # Run by the lab's own Python: the script's shebang names the image's, and the login node's may be too old (3.6 on Perlmutter).
+            settings = json.dumps({"statusLine": {"type": "command", "command": shlex.join([sys.executable, "-I", str(status_line)])}})  # fmt: skip
             read_claude_token(
                 sessions.claude_token
             )  # refuses the rehearsal placeholder; the shell below reads the file itself

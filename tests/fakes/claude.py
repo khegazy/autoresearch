@@ -76,8 +76,9 @@ if not (new or old) and "--settings" in args:
                 "transcript_path": str(transcript),
                 "rate_limits": json.loads((home / "probe_limits.json").read_text()),
             }
-            subprocess.run(
-                [sys.executable, "-I", status_line],
+            subprocess.run(  # noqa: S602 - as Claude Code runs a status line: the command through a shell
+                status_line,
+                shell=True,
                 input=json.dumps(event),
                 text=True,
                 check=False,

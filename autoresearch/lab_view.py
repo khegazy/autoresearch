@@ -317,7 +317,9 @@ class LabView:
             return {"decision": "allow", "reason": ""}
         counter.parent.mkdir(parents=True, exist_ok=True)
         write_durable(counter, str(blocks + 1))
-        del self.sessions.idle_since[me]  # blocked: the agent goes on working
+        self.sessions.idle_since.pop(
+            me, None
+        )  # blocked: the agent goes on working (a nudge's start, in Control's thread, may have taken it)
         return {"decision": "block", "reason": STUDENT_BLOCK}
 
     # ---------------------------------------------------------------------------- state

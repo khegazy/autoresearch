@@ -811,7 +811,9 @@ def glob_records(
     The one place that turns a kind's ``PATH`` template into a glob, for :func:`next_id`,
     :func:`find_record` and :func:`list_records`.
     """
-    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH).replace(
+    # A handoff note's path has no ``{id}``: it is named by its problem (HO-P-001 is problems/P-001/handoff.md).
+    path = cls.PATH.replace("{problem}", ident_.removeprefix(f"{cls.PREFIX}-")) if ident_ and "{id}" not in cls.PATH else cls.PATH  # fmt: skip
+    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", path).replace(
         "{id}", ident_ or f"{cls.PREFIX}-*"
     )
     # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.

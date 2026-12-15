@@ -39,7 +39,11 @@ def run_calls(lab) -> int:
 
 def idle(rig, agent, seconds=1000.0):
     """Mark ``agent`` as idle since ``seconds`` ago and make the transcript old enough (the lab's own definition, :meth:`Sessions.nudge`)."""
-    rig.sessions.idle_since[agent] = time.time() - seconds
+    rig.sessions.idle_since[agent] = when = time.time() - seconds
+    for path in (rig.sessions.work_dir(agent) / "home").glob(
+        ".claude/projects/*/*.jsonl"
+    ):
+        os.utime(path, (when, when))  # the turn's last write came before its Stop hook
 
 
 @pytest.fixture
