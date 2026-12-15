@@ -333,6 +333,9 @@ class SiteSettings(Keys):
     account: str
     constraint: str
     gpus_per_node: int = Field(ge=1)
+    node_memory_gib: int = Field(
+        ge=1
+    )  # GiB of one node that jobs may use; no default (a guessed number must not reach a real lab, as with ``paths.backup_dir``)
     qos: Qos
     query_interval: int = Field(180, ge=1)
     job_python: AbsPath
@@ -1606,9 +1609,18 @@ class Submission:
             if (batch, attempt) not in self.intended:
                 emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials})  # fmt: skip
                 self.intended.add((batch, attempt))
+            # Each trial may use an equal part of the memory the job has: a node's memory times the
+            # node fraction (``node_share``) over the trials. The flag follows the site's, so it wins.
+            memory_mib = (
+                self.site.node_memory_gib
+                * 1024
+                * self.node_share(len(trials))
+                // len(trials)
+            )
             script = build_script(
                 self.root / "trials", trials, batch_id=batch, job_python=str(self.site.job_python),
-                podman_scratch=self.site.containers.podman_scratch, flags=self.site.containers.trial_flags,
+                podman_scratch=self.site.containers.podman_scratch,
+                flags=[*self.site.containers.trial_flags, f"--memory={memory_mib}m"],
                 gpus_per_node=self.site.gpus_per_node,
             )  # fmt: skip
             try:

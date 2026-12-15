@@ -172,6 +172,25 @@ and by `tests/site/test_trial_site.py`.
   step's own fails with `EPERM` (the step's device cgroup). PyTorch saw one GPU with
   `CUDA_VISIBLE_DEVICES` unset or set to `0,1,2,3`: GPUs are walled by Slurm, not by the variable.
 
+**Memory of a node and the site key `node_memory_gib`**
+
+- The site file's required key `node_memory_gib` is the memory, in GiB, of one node that jobs
+  may use. Submission gives each trial an equal part of the memory its job has, as the flag
+  `--memory=<m>m`, placed after the site's own flags (`docs/design/submission.qmd`,
+  `docs/design/trials.qmd`). A job of `n` trials gets `node_memory_gib x f` GiB, where `f` is the
+  node fraction of Section 12 (1 for a whole node), so each trial gets `node_memory_gib x 1024 x f // n` MiB.
+- **Provisional value for Perlmutter: 240.** Evidence: NERSC, "Perlmutter Architecture",
+  <https://docs.nersc.gov/systems/perlmutter/architecture/> lists 256 GB of DDR4 DRAM for a GPU
+  node; and `sinfo -o "%P %m"` on 15 December 2026 showed a `RealMemory` of 257100 MB (about 251
+  GiB) for each of the 1792 nodes of the standard GPU partition. The 240 leaves about 11 GiB for
+  the operating system, the supervisors and `srun` (**reasoning, not measured**; S17 measures
+  it). Whether podman-hpc enforces `--memory` inside a Slurm step on a compute node is also
+  **not measured** (it was enforced on a login node, Section 7, item 7).
+- `/tmp` in a trial container stays a 8 GiB `tmpfs`. The kernel charges the pages of a `tmpfs` to
+  the memory cgroup of the process that writes them, so a trial that fills `/tmp` uses its own
+  `--memory` share and is killed alone (**reasoning from the kernel's cgroup v2 documentation,
+  not measured with podman-hpc**).
+
 ## 7. Building images with podman-hpc and making them visible
 
 The agent image is built on a login node (`docs/design/agent_image.qmd`); the code is
@@ -388,6 +407,7 @@ most one at a time. The table gives job ids so the accounting can be checked aga
   the owner; the results needed here are restated on this page).
 - NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
+- NERSC, *Perlmutter Architecture*, <https://docs.nersc.gov/systems/perlmutter/architecture/> (GPU node memory, Section 6), and `sinfo -o "%P %m"` of 15 December 2026.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
 - Agent sessions (Section 8): `tests/site/test_sessions_site.py`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.

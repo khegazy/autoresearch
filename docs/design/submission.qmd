@@ -296,6 +296,12 @@ plan says only that it charges a fraction of a node. The launch event `trial.exp
 uses that `share`, so the site file can change while it runs. A job in the shared QOS does not count
 against the short QOS's limits. Not measured on Perlmutter.
 
+**Memory of a trial.** The site file's required `node_memory_gib` (int >= 1, GiB: the memory of one node
+that jobs may use) has no default, so a guessed number never reaches a real lab. `launch` gives each of
+the `n` trials of a job `node_memory_gib x 1024 x f // n` MiB, with `f` from `node_share(n)` (so two
+trials in the shared QOS get a quarter of a node each), and passes it to `build_script` as the last
+podman flag, `--memory=<m>m`, after the site's flags (`docs/design/trials.qmd` Section 3).
+
 ## 10. Candidate slots and alert holds (items 3 and 4)
 
 **Candidate slots (rule 6).** `Submission.reserve(owner, jobs, walltime_s_)` records a reservation of the

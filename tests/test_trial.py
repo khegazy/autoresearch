@@ -445,6 +445,42 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
         }  # LC_CTYPE: Python's own
 
 
+def test_a_lab_made_memory_flag_reaches_podman_after_the_site_flags_and_before_the_walls(
+    lab,
+):
+    make_trial(lab)
+    flags = [
+        *FLAGS,
+        "--memory=2048m",
+    ]  # as Submission passes it: the site's flags, then the lab's
+    script = lab["code"].parent / "job.sh"
+    script.write_text(
+        trial.build_script(
+            lab["trials"],
+            ["T-000001"],
+            batch_id="B-1",
+            job_python=sys.executable,
+            podman_scratch=lab["scratch"],
+            flags=flags,
+            gpus_per_node=4,
+        )
+    )
+    subprocess.run(
+        ["bash", str(script)], cwd=lab["code"], check=True, capture_output=True
+    )
+    [call] = [c for p in lab["log"].glob("podman_*.json") if (c := json.loads(p.read_text()))["argv"][0] == "run"]  # fmt: skip
+    argv = call["argv"]
+    assert argv[argv.index("--network=none") :][:3] == [
+        "--network=none",
+        "--gpu",
+        "--memory=2048m",
+    ]
+    assert argv.index("--memory=2048m") < argv.index(trial.TRIAL_LIMITS[0])
+    assert (
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=8g" in argv
+    )  # no /tmp rule of the lab's own: tmpfs pages count against --memory
+
+
 def test_a_failing_trial_is_recorded_and_does_not_fail_the_batch(lab):
     (lab["code"] / "stub.py").write_text("import sys; sys.exit(7)\n")
     folder = make_trial(lab)
