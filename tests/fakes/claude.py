@@ -6,6 +6,10 @@ It follows the two rules the lab manager's choice of ``--session-id`` or ``--res
 is ``--resume`` of one that does not. A session is the file
 ``$HOME/.claude/projects/-work/<uuid>.jsonl``. It writes ``$HOME/claude_run.json`` (its
 argument list and the variables of its environment) and then waits to be signalled.
+
+``claude -p /usage ...`` (the lab's own usage reading, WP9c; format UNVERIFIED, no real token was
+available) prints ``$HOME/usage_output.txt`` and exits 0, or exits 1 if the file is missing; it
+writes ``$HOME/usage_run.json`` (argument list, environment, working folder) first, atomically.
 """
 
 import json
@@ -17,6 +21,26 @@ from pathlib import Path
 
 home = Path(os.environ["HOME"])
 args = sys.argv[1:]
+
+
+def write_atomically(path, text):
+    """Write a state file whole (a temporary file, then rename), so a reader never sees half of it."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+if args[:1] == ["-p"]:
+    write_atomically(
+        home / "usage_run.json",
+        json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd()}),
+    )
+    output = home / "usage_output.txt"
+    if not output.exists():
+        print("error: not logged in", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(output.read_text())
+    sys.exit(0)
 new = next((a.split("=", 1)[1] for a in args if a.startswith("--session-id=")), None)
 old = next((a.split("=", 1)[1] for a in args if a.startswith("--resume=")), None)
 projects = home / ".claude" / "projects"
@@ -30,8 +54,9 @@ if old and not exists(old):
 (projects / "-work").mkdir(parents=True, exist_ok=True)
 with (projects / "-work" / f"{new or old}.jsonl").open("a") as session:
     session.write(json.dumps({"type": "start", "resumed": bool(old)}) + "\n")
-(home / "claude_run.json").write_text(
-    json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd()})
+write_atomically(
+    home / "claude_run.json",
+    json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd()}),
 )
 signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
 while True:

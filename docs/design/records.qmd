@@ -42,7 +42,7 @@ silent drop. There is no second list of who may write what.
 If the process dies between step 2 and step 3, the file is on disk and not committed.
 `recover_notebook` runs at cold start and handles this: it creates the repository if it is
 missing, removes a stale `.git/index.lock` unless a `git` process is running in that folder
-(it looks through `/proc`), removes leftover `*.tmp.<pid>` files, cuts an unfinished last line
+(it looks through `/proc`), removes leftover `*.tmp.<pid>.<thread id>` files, cuts an unfinished last line
 from `decisions.jsonl`, and commits anything left as "cold-start recovery".
 
 **Other records.**

@@ -33,7 +33,7 @@ import subprocess
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
@@ -48,8 +48,8 @@ MANIFEST = "MANIFEST.json"
 # (`runner.py:204`, regenerable from git and large).
 _EXCLUDED_TOP = {"serve.lock", "serve.lock.claim", "worktrees"}
 _TEMPORARY = re.compile(
-    r"\.tmp(\.\d+)?$"
-)  # `<name>.tmp.<pid>` (write_durable), `.<name>.<random>.tmp` (jsonio)
+    r"\.tmp(\.\d+)*$"
+)  # `<name>.tmp.<pid>.<thread id>` (write_durable), `.<name>.<random>.tmp` (jsonio)
 _TAIL_BYTES = 64 * 1024  # as in autoresearch.durable
 RETRY_S = 3600  # after a failed backup
 POLL_S = 3600  # the loop looks at the clock at least this often (clock changes, daylight saving)
@@ -369,6 +369,36 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
             "backup %s: not copied (links or special files): %s", date, skipped[:10]
         )
     return final
+
+
+def interrupted_restore(backups: Path) -> dict[str, Any] | None:
+    """Return the record of the newest restore if it did not finish, else ``None``.
+
+    A restore writes ``<backups>/lost/<UTC time>/record.json`` with ``completed`` false before
+    it moves anything and rewrites it with ``completed`` true at the end (:func:`restore`,
+    steps 3 and 6), so a false record means the live files are partly the old state and partly
+    the backup's. The newest folder that holds a record counts: a folder without one was made
+    just before a crash that changed nothing. ``start`` refuses while this returns a record.
+
+    Raises
+    ------
+    BackupError
+        If the newest record cannot be read or has no ``completed`` flag: nothing then says the live files are whole.
+    """
+    for folder in sorted((backups / "lost").glob("*"), reverse=True):
+        path = folder / "record.json"
+        try:
+            record = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise BackupError(f"{path} cannot be read ({error}); a restore may have been interrupted: check the live files") from error  # fmt: skip
+        if not (isinstance(record, dict) and isinstance(record.get("completed"), bool)):
+            raise BackupError(
+                f"{path} has no completed flag; a restore may have been interrupted: check the live files"
+            )
+        return None if record["completed"] else record
+    return None
 
 
 def restore(

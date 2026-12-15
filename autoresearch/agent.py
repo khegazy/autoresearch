@@ -79,6 +79,32 @@ FORWARD_THEN_EXEC = (
 )
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single
+# hyphens, so ``--`` never occurs in a lab name and ``<lab>--<suffix>`` names are unique.
+LAB_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def lab_name(lab: str, suffix: str) -> str:
+    """Return ``<lab>--<suffix>``, the name of every container and tmux session of a lab (spec Section 1.1).
+
+    The suffix is an agent id, ``serve``, ``scorer-<trial id>`` or ``fetch-<agent id>``. A lab
+    name holds no ``--`` and every suffix starts with a letter and holds no ``--``, so two
+    different pairs never give one name; podman's container names are shared by all of one
+    user's containers on a node, so a clash would let one lab end another's container
+    (``docs/design/sessions.qmd``, Section 2.3).
+
+    Raises
+    ------
+    ValueError
+        If ``lab`` is not a valid lab name, or ``suffix`` is not a letter followed by letters, digits, ``_``, ``.`` and single hyphens.
+    """
+    if not LAB_NAME.fullmatch(lab):
+        raise ValueError(f"lab name {lab!r} must match {LAB_NAME.pattern!r}")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*(?:-[A-Za-z0-9_.]+)*", suffix):
+        raise ValueError(
+            f"name suffix {suffix!r} must start with a letter and hold no '--'"
+        )
+    return f"{lab}--{suffix}"
 
 
 def podman_env(scratch: Path) -> dict[str, str]:

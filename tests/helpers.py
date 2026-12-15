@@ -96,7 +96,7 @@ def stop_serve(lab) -> None:
 def running_ok(lab, *agent_ids) -> None:
     """Each agent has a ``running`` record, one container and one tmux session, and is registered."""
     wait_for(lambda: all(records(lab).get(a, {}).get("state") == "running" for a in agent_ids), "records running")  # fmt: skip
-    wait_for(lambda: sorted(lab.containers()) == sorted(f"test-lab-{a}" for a in agent_ids), "containers")  # fmt: skip
+    wait_for(lambda: sorted(lab.containers()) == sorted(f"test-lab--{a}" for a in agent_ids), "containers")  # fmt: skip
     registered = json.loads(
         (lab.scratch / "servers" / "thelab" / "registry.json").read_text()
     )
@@ -494,3 +494,89 @@ def make_submission(
             decisions=decisions, clients=sub.clients, agent_state=sub.agent_state, fetch=sub.fetch, provenance=PROVENANCE,
         ),
     )  # fmt: skip
+
+
+# ------------------------------------------------------------------------- control (WP9c)
+
+
+class FakeClock:
+    """Seconds since the epoch that only the test advances; starts at the real now so the records' own stamps agree."""
+
+    def __init__(self) -> None:
+        self.now = time.time()
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@dataclass
+class Rig:
+    """A :class:`~autoresearch.control.Control` over a lab's fakes, and what it was given."""
+
+    control: object
+    sessions: Sessions
+    clock: FakeClock
+    added: list = field(default_factory=list)  # agents passed to add_agent
+    progress: dict = field(
+        default_factory=dict
+    )  # agent -> time of its newest trial, checkpoint, finding or report
+    requests: list = field(
+        default_factory=list
+    )  # the (method, path, body) of every request the in-process the_lab.api saw
+
+    def events(self, name: str | None = None) -> list[dict]:
+        """The events written so far (all, or those named ``name``)."""
+        path = self.sessions.state / "events.jsonl"
+        found = (
+            [json.loads(line) for line in path.read_text().splitlines()]
+            if path.exists()
+            else []
+        )
+        return [e for e in found if name is None or e["event"] == name]
+
+    def write_usage(
+        self,
+        agent_id: str,
+        five: float,
+        seven: float = 0.0,
+        *,
+        age: float = 0.0,
+        **extra: object,
+    ) -> Path:
+        """Write the agent's ``.lab/usage.json`` as its status-line script would, dated ``age`` seconds before the clock."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock.now - age))
+        folder = self.sessions.root / "agents" / agent_id / "home" / ".lab"
+        folder.mkdir(parents=True, exist_ok=True)
+        data = {"at": stamp, "five_hour": {"used_percentage": five, "resets_at": 1}, "seven_day": {"used_percentage": seven, "resets_at": 2}, **extra}  # fmt: skip
+        temporary = folder / ".usage.tmp"
+        temporary.write_text(json.dumps(data))
+        os.replace(temporary, folder / "usage.json")
+        return folder / "usage.json"
+
+
+def make_control(
+    lab: Lab,
+    *agent_ids: str,
+    start: bool = True,
+    usage: dict | None = None,
+    **sessions_overrides: object,
+) -> Rig:
+    """Make ``agent_ids`` (started unless ``start`` is false) and a ``Control`` over them, with a fake clock."""
+    from autoresearch.control import Control, UsageConfig
+    from autoresearch.durable import JsonlLog
+
+    sessions = lab.sessions(**sessions_overrides)
+    for agent_id in agent_ids:
+        sessions.create(agent_id)
+        if start:
+            sessions.start(agent_id)
+    lab.sync_registry()
+    rig = Rig(None, sessions, FakeClock(), requests=lab.requests)
+    rig.control = Control(
+        sessions, JsonlLog(lab.state / "events.jsonl"), UsageConfig(**(usage or {})), rig.added.append,
+        lambda: "reloaded", lambda: dict(rig.progress), lab.sockets, rig.clock,
+    )  # fmt: skip
+    return rig

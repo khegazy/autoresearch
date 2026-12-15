@@ -91,13 +91,13 @@ cleared only at the agent's first start.
 5. **Leftovers ended**: `podman-hpc rm --force --time 10 --ignore <name>` and
    `tmux kill-session -t =<name>`. This is what a cold start relies on to avoid two containers
    of one agent.
-6. **Launch.** One tmux session per agent, named `<lab>-<agent id>`, whose command is the
+6. **Launch.** One tmux session per agent, named `<lab>--<agent id>`, whose command is the
    container, run under `env -i PATH HOME SCRATCH` (podman-hpc reads `MOUNT_*` variables; tmux
    would hand it the lab manager's whole environment):
 
    ```text
-   tmux -S <sockets>/tmux.sock new-session -d -s <lab>-<id> -- /usr/bin/env -i PATH=... HOME=... SCRATCH=... \
-     podman-hpc run --rm --name <lab>-<id> ... ; set-option -w -t =<lab>-<id>: remain-on-exit on
+   tmux -S <sockets>/tmux.sock new-session -d -s <lab>--<id> -- /usr/bin/env -i PATH=... HOME=... SCRATCH=... \
+     podman-hpc run --rm --name <lab>--<id> ... ; set-option -w -t =<lab>--<id>: remain-on-exit on
    ```
 
    The container's name is the session's name, so one name finds both. `remain-on-exit` keeps
@@ -136,13 +136,21 @@ words come after `--` where tmux accepts it. The fake tmux asserts the form of e
 
 The callback is a seam. Typing into Claude Code's terminal to ask for a wind-down could answer
 a permission prompt (Enter selects the default, "Yes"), so asking the agent is the job of the
-control package (WP9c), which has the message channel. The kill-after-grace logic and the record
-are here and tested.
+control package ([Control](control.qmd), Section 3), which has the message channel. The
+kill-after-grace logic and the record are here and tested.
 
 `replace` is for students: `student1-g1` gives `student1-g2`. It stops the old agent for good,
 deregisters it, and creates (but does not start) the successor. Each step may be repeated, so
 a replace that a crash interrupted is finished by calling it again; once the successor exists,
-`replace` refuses.
+`replace` refuses. `Sessions.replace` only creates the successor; `Control.replace` ([Control](control.qmd))
+then gives it its proxy socket and starts it.
+
+`Sessions.revive(agent_id)` is the watchdog's repair. Under the agent's lock it checks that the
+record says `running` but the session is dead or missing; if so it reads the dead pane's text,
+starts the agent again (a resume), and returns the text for the `agent.died` event. A record that
+says anything else is left alone, so a stop or pause that happens at the same time is not undone.
+`paused` may now move to `paused` (the cause can change, for example when the owner pauses an
+agent the usage rule had paused).
 
 ## 3. The lock record and the sockets folder
 
@@ -172,10 +180,14 @@ socket path must fit the 107 bytes of `sun_path`.
 
 `Sessions.start` reads `/proc/meminfo` `MemAvailable` ("an estimate of how much memory is
 available for starting new applications, without swapping", Linux `Documentation/filesystems/proc.rst`)
-and the headroom of the user's cgroup, and uses the smaller. The headroom is `memory.max`
-minus `memory.current` plus `inactive_file` of `/sys/fs/cgroup/user.slice/user-<uid>.slice`
+and the headroom of the tightest cgroup above this process, and uses the smaller. The process's own
+cgroup is read from `/proc/self/cgroup` (the line `0::<path>`), and every level from there up to
+the root is examined: its headroom is `memory.max` minus `memory.current` plus `inactive_file`
 (Linux `Documentation/admin-guide/cgroup-v2.rst`; `inactive_file` is page cache the kernel can
-drop). *Measured* on a login node: `MemAvailable` was about 375 GiB, but the user's slice has
+drop), and a level whose `memory.max` is `max` or absent has no limit. The path is normalised so
+a `..` in it cannot leave `/sys/fs/cgroup`. A limit that cannot be read or parsed raises
+`RuntimeError` instead of being skipped, because a skipped limit would admit agents the node
+cannot hold. *Measured* on a login node: `MemAvailable` was about 375 GiB, but the user's slice has
 `memory.max` of 30 GiB, so the slice is the limit that binds. Reading only `MemAvailable`
 would admit agents until the owner's own processes, the lab manager among them, were killed.
 
@@ -187,9 +199,9 @@ never starts before an earlier one; a wait ends when `stopping` is set.
 ## 5. The cold start
 
 `autoresearch start <private repo> [--force-takeover]` checks the lock, chooses the sockets
-folder and starts `serve` as the command of a tmux session `<lab>-serve`, then waits until
+folder and starts `serve` as the command of a tmux session `<lab>--serve`, then waits until
 `serve` has claimed the lock (up to 60 s; otherwise it prints the pane's text, removes the
-session and raises). A `<lab>-serve` session whose pane is dead (a killed `serve`, kept by
+session and raises). A `<lab>--serve` session whose pane is dead (a killed `serve`, kept by
 `remain-on-exit`) is removed first; without this, every `start` after a crash failed with
 "duplicate session" (found and measured with real tmux in the review of WP9a). `serve` runs the steps of Section 9; `after_step(n)` is called after each,
 which is how the S16 test kills the process at every point.
@@ -206,7 +218,7 @@ which is how the S16 test kills the process at every point.
 | 8 | Budget counters from run records | hook (WP9b, WP9c) |
 | 9 | Register the `lab_manager` identity; register again any agent the server lost | here |
 | 10 | Remove leftover env files; clean up scorer and fetch containers and folders | here; hook (WP9b) |
-| 11 | Start the proxy, one socket per live agent | here; the console and control socket are a hook (WP10, WP9c) |
+| 11 | Start the proxy, one socket per live agent; start the control socket and the control loop | here; the console is a hook (WP10) |
 | 12 | Rewrite the managed settings, resume the agents | here |
 | 13 | Emit `lab_manager.restarted` | hook (WP10) |
 
@@ -302,9 +314,20 @@ without. If the id changes, the resume record follows. The registry cap is 64 (t
 - **`stop_grace_minutes` is a float** (tests use fractions of a minute).
 - **An agent never started is `stopped` with reason `created`**, and a cold start starts it.
 - **`replace` is for students only.** The other roles' ids would collide with the old record.
-- **The watchdog is not here.** `watchdog_minutes` is the interval of a scheduled outside check,
-  which Perlmutter does not allow; the watchdog loop (dead panes via the ruled
-  `list-panes -F '#{pane_dead} #{pane_dead_status}'` format, no progress, memory) is WP9c's.
+- **The watchdog is in `serve`** (package 9c, [Control](control.qmd)). `watchdog_minutes` is the
+  interval of a loop inside the lab manager, because a scheduled outside check is not allowed on
+  Perlmutter; it finds dead panes with the ruled `list-panes -F '#{pane_dead} #{pane_dead_status}'`
+  format, agents with no progress, and memory pressure.
+- **Every name the lab gives a tmux session or a container is `<lab>--<suffix>`.** The lab name
+  matches `[a-z0-9]+(-[a-z0-9]+)*`, so it holds no `--`, and two labs of one owner can never
+  produce the same name (`a` with `b-c` against `a-b` with `c`). The suffix is an agent id,
+  `serve` or `scorer-<trial id>`; package 9b adds `fetch-<agent id>`. `agent.lab_name` builds every
+  name, validates both parts, and is the only place that joins them. `load_config` checks the lab
+  name and that the private folder is named as `lab.instance`.
+- **One agent-id pattern.** `records.SESSION_AGENT_RE` is the id of an agent that sessions start;
+  `records.AGENT_RE` adds `standin`, which sessions never start. The skeptic ids are
+  `skeptic-RP-<n>` (a research plan, three or more digits) and `skeptic-F-<n>` (the audit target,
+  four or more digits), as in the specification.
 - **`write_durable` gained a `mode` argument** (creates the temporary file with that mode, so a
   secret is never world-readable) and is imported from `trial.py`. It stays there: `trial.py`
   runs alone on compute nodes with the standard library, so it cannot import it from
@@ -341,10 +364,10 @@ new one whose container is new.
   session and `--resume` on a missing one both fail was measured with Claude Code 2.1.336 in
   print mode without a login, in a throw-away home (review of WP9a); the interactive mode the
   lab uses was not run.
-- **The proxy's agent set is fixed when it is built** (`Proxy(agents, ...)`). A student created
-  by `replace` has no proxy socket until the proxy is rebuilt or learns `add_agent`; `serve`
+- **The proxy gives a replaced student its socket** with `Proxy.add_agent` (package 9c); `serve`
   starts the proxy only if at least one agent is live.
-- **Wind-down** is a callback (Section 2.4); nothing asks the agent to finish yet.
+- **Wind-down** is a callback (Section 2.4); [Control](control.qmd) supplies it. The way it asks
+  the agent is proposed and was not run with a real agent.
 - **A crashed `serve` loses nothing but the sessions' supervision**: the agents' tmux sessions
   survive it, and the next cold start ends and resumes them rather than adopting them. Adopting a
   live session would save the interruption of a running agent; it was not done because it
@@ -364,7 +387,8 @@ new one whose container is new.
 
 ## Connections
 
-- [The proxy](proxy.qmd) serves the sockets that `serve` starts; WP9c adds the control socket.
+- [The proxy](proxy.qmd) serves the sockets that `serve` starts.
+- [Control](control.qmd) holds the owner's commands, the usage rule and the watchdog.
 - [Agent image and launch](agent_image.qmd) builds the command that `start` runs.
 - [Trials](trials.qmd) shares `write_durable` and the cleaned-environment rule.
 - [Running on Perlmutter](../sites/perlmutter.qmd) holds the site rules behind Sections 2.2,

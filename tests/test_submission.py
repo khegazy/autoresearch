@@ -593,6 +593,40 @@ def test_with_no_total_cap_only_the_student_cap_applies(tmp_path):
     assert all(lab.sub.state(t) == "approved" for t in lab.sub.runs)
 
 
+@pytest.mark.parametrize(
+    "pause",
+    [
+        {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": True},
+        {"cause": "usage", "since": "2026-12-13T00:00:00Z", "hold_queue": False},
+        "not json",  # an unreadable record holds the queue: pausing too much is the safe error
+    ],
+)
+def test_a_held_queue_keeps_new_trials_pending_until_the_hold_is_lifted(
+    tmp_path, pause
+):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    record = lab.private / "state" / "pause.json"
+    record.write_text(pause if isinstance(pause, str) else json.dumps(pause))
+    trial = submit(lab)["trials"][0]
+    assert (trial["state"], trial["waiting_for"]) == ("pending", ["queue_hold"])
+    record.unlink()  # the owner's resume, or the lab's own reading below the limit
+    lab.sub.promote()
+    assert (lab.sub.state(trial["id"]), lab.sub.last[trial["id"]]["waiting_for"]) == (
+        "approved",
+        [],
+    )
+
+
+def test_a_lab_paused_without_hold_queue_lets_trials_go_on(tmp_path):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    (lab.private / "state" / "pause.json").write_text(
+        json.dumps(
+            {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": False}
+        )
+    )
+    assert submit(lab)["trials"][0]["state"] == "approved"
+
+
 def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_path):
     site = {
         "qos": {

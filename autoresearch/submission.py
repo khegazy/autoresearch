@@ -53,6 +53,7 @@ from pydantic import (
     StringConstraints,
 )
 
+from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.git_fetch import FetchRefused, lab_git
 from autoresearch.lab_tools import Refusal, Tool
@@ -712,7 +713,7 @@ class Submission:
             commit = self.fetch(agent, approach)
         except FetchRefused as error:
             raise Refusal("fetch_refused", str(error), attack=error.attack) from error
-        # Gate 4: pause. EXTENSION: the usage pause and a lab-wide pause (package 9c) also refuse here.
+        # Gate 4: pause. The usage pause and a lab-wide pause (package 9c) record each agent `paused` as they end it.
         if self.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
         # Gates 5 and 6 (key-finding, summary, checkpoint) and gate 8 (unseen refinements): EXTENSION, phases 2 and 3.
@@ -938,12 +939,14 @@ class Submission:
         The holds, each named in ``waiting_for``: ``approval`` and ``approval_cap`` (gate 9),
         ``student_jobs`` (``students.max_jobs`` own jobs, D-014: lab-launched jobs have no student
         and are not counted), ``total_jobs`` (``jobs.total_max``, D-020) and ``qos_limit`` (the
-        short QOS's ``max_queued`` and ``max_running``). A batch occupies a slot from ``approved``
-        until its experiment ended. A whole batch moves together: one batch is one job.
-        EXTENSION: candidate slot reservation (rule 6), alert holds, pack wait and the site
-        ceiling hold here too.
+        short QOS's ``max_queued`` and ``max_running``), and ``queue_hold`` while the owner's
+        ``--hold-queue`` or a usage pause holds the queue (:func:`autoresearch.control.queue_held`).
+        A batch occupies a slot from ``approved`` until its experiment ended. A whole batch moves
+        together: one batch is one job. EXTENSION: candidate slot reservation (rule 6), alert
+        holds, pack wait and the site ceiling hold here too.
         """
         batches, short = self.batches(), self.site.qos.short
+        held = queue_held(self.state_dir)
         live = [b for b, ts in batches.items() if any(self.state(t) in IN_JOB for t in ts) or (b in self.experiment and not self.experiment[b]["ended"])]  # fmt: skip
         for batch, all_trials in sorted(batches.items()):
             trials = [t for t in all_trials if self.state(t) == "pending"]
@@ -956,7 +959,7 @@ class Submission:
                     for w in self.last[t]["waiting_for"]
                     if w in ("approval", "approval_cap")
                 }
-            )
+            ) + (["queue_hold"] if held else [])
             if not holds:
                 student = self.runs[trials[0]].student
                 if (

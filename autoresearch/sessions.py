@@ -8,7 +8,7 @@ manager needs to run the agents of one lab instance. Every agent has
   validation, so that a crash at any moment leaves enough to resume;
 * a **proxy token** ``state/agents/<id>/proxy_token`` (Section 6, "Credential");
 * its own **clone** and **home** under ``<labs>/agents/<id>/`` (Section 1.2);
-* a **tmux session and a container**, both named ``<lab>-<id>`` (Section 1.1): the
+* a **tmux session and a container**, both named ``<lab>--<id>`` (Section 1.1): the
   container is the command of the tmux session on the lab's tmux server, so the owner can
   attach to it and the lab can ask who is attached (Section 3.2).
 
@@ -29,7 +29,7 @@ adds the lifecycle around it. The design and the measurements behind each step a
 from __future__ import annotations
 
 import logging
-import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -46,13 +46,16 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autoresearch.agent import (
+    LAB_NAME,
     agent_run_command,
     check_private,
+    lab_name,
     podman_env,
     write_env_file,
 )
 from autoresearch.git_fetch import lab_git
 from autoresearch.proxy import _IDENT, Agent
+from autoresearch.records import SESSION_AGENT_RE
 from autoresearch.trial import _IMAGE, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -66,17 +69,20 @@ ADMISSION_RANK = {
     "investigator": 2,
     "student": 3,
 }
-# Spec Section 0, "Agent ids". The stand-in professor is not an agent of this kind: it has no
-# proxy socket and other mounts (Section 1.3), and is started by the test-lab code.
-_AGENT_ID = re.compile(
-    r"postdoc|student[1-8]-g[0-9]+|(?:skeptic|reviewer|investigator)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
-)
+# Spec Section 0, "Agent ids": the one pattern of ``records.py``, without the stand-in
+# professor (no proxy socket, other mounts; Section 1.3), which the test-lab code starts.
+_AGENT_ID = re.compile(SESSION_AGENT_RE)
 _MAX_ID = 64  # the proxy's identifier limit; Section 1.2 budgets the socket path for it
 # Moves a record may make (None: no record yet). ``replaced`` is final.
 TRANSITIONS: dict[str | None, set[str]] = {
     None: {"stopped"},
     "stopped": {"running", "replaced"},
-    "paused": {"running", "stopped", "replaced"},
+    "paused": {
+        "running",
+        "stopped",
+        "paused",
+        "replaced",
+    },  # paused again: the reason changes
     "running": {"running", "stopped", "paused", "replaced"},
     "replaced": set(),
 }
@@ -113,9 +119,9 @@ class LabManagerConfig(BaseModel):
     Attributes
     ----------
     watchdog_minutes : int
-        Interval of the scheduled check (used by WP9c, not here).
+        Minutes between the watchdog's checks inside ``serve`` (:mod:`autoresearch.control`).
     no_progress_hours : int
-        Hours without progress before a ping (used by WP9c, not here).
+        Hours without progress before a ping (:mod:`autoresearch.control`).
     stop_grace_minutes : float
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
@@ -270,8 +276,9 @@ def pane_dead(sockets: Path, name: str) -> bool | None:
 def role_of(agent_id: str) -> str:
     """Return an agent's role, or raise ``ValueError`` if the id is not one of Section 0's forms.
 
-    ``postdoc``, ``student<slot 1-8>-g<generation>``, and ``skeptic-``, ``reviewer-`` or
-    ``investigator-`` followed by letters, digits and single hyphens; at most 64 characters.
+    ``postdoc``, ``student<slot 1-8>-g<generation>``, ``skeptic-RP-<n>`` or ``skeptic-F-<n>``
+    (the audit target), ``reviewer-RV-<n>`` and ``investigator-IV-<n>`` (``records.SESSION_AGENT_RE``);
+    at most 64 characters.
     A tmux target, a container name, a path and a URL are all built from this string, so
     nothing else (no ``.``, ``:``, ``/``, space or line break) is accepted.
     """
@@ -290,49 +297,73 @@ def admission_order(agent_ids: Iterable[str]) -> list[str]:
 
 def free_memory_gib(
     meminfo: Path = Path("/proc/meminfo"),
-    cgroup: Path | None = None,
+    proc_cgroup: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> float:
     """Return the memory the owner's sessions can still use, in GiB.
 
-    The smaller of two numbers: ``MemAvailable`` of ``/proc/meminfo`` ("an estimate of how
-    much memory is available for starting new applications, without swapping", Linux
-    ``Documentation/filesystems/proc.rst``), and the headroom of the owner's login-node
-    memory limit, ``memory.max - (memory.current - inactive_file)`` of the user's cgroup
-    (Linux ``Documentation/admin-guide/cgroup-v2.rst``; subtracting inactive file cache is
-    the working-set convention of Kubernetes' kubelet). On Perlmutter's login nodes the
-    second is the binding one: ``MemAvailable`` counts the whole node (about 500 GiB), while
-    all of one user's processes share 30 GiB (measured 2026-12-13; Plan "Login-node memory").
+    The smaller of two kinds of number: ``MemAvailable`` of ``/proc/meminfo`` ("an estimate of
+    how much memory is available for starting new applications, without swapping", Linux
+    ``Documentation/filesystems/proc.rst``), and the headroom of every memory limit from this
+    process's cgroup up to the root of the cgroup tree,
+    ``memory.max - (memory.current - inactive_file)`` (Linux
+    ``Documentation/admin-guide/cgroup-v2.rst``; subtracting inactive file cache is the
+    working-set convention of Kubernetes' kubelet). A process is killed when *any* ancestor
+    reaches its limit, so the tightest headroom counts. On Perlmutter's login nodes a cgroup
+    limit binds: ``MemAvailable`` counts the whole node (about 375 GiB) while all of one user's
+    processes share 30 GiB (measured 2026-12-13; Plan "Login-node memory"). The cgroup comes from
+    ``/proc/self/cgroup`` (the ``0::<path>`` line of cgroup v2), not from a fixed folder, because
+    the user's slice, session scope or a service may carry the limit.
 
     Parameters
     ----------
     meminfo : pathlib.Path
         The ``meminfo`` file.
-    cgroup : pathlib.Path or None
-        The user's cgroup folder; default ``/sys/fs/cgroup/user.slice/user-<uid>.slice``. If
-        it has no finite ``memory.max`` (or does not exist) only ``MemAvailable`` counts.
+    proc_cgroup : pathlib.Path
+        The process's cgroup file. Without a ``0::`` line (cgroup v1) or without the file,
+        only ``MemAvailable`` counts.
+    cgroup_root : pathlib.Path
+        Where the cgroup tree is mounted. A level without a ``memory.max`` file (no memory
+        controller there) or with ``max`` has no limit.
 
     Raises
     ------
     RuntimeError
-        If ``MemAvailable`` cannot be read: a session must not start on a guess.
+        If ``MemAvailable`` cannot be read, or a level has a limit that cannot be read or
+        whose usage cannot be read: a session must not start on a guess.
     """
     match = re.search(r"^MemAvailable:\s+(\d+) kB$", meminfo.read_text(), re.M)
     if match is None:
         raise RuntimeError(f"{meminfo} has no MemAvailable line")
     free = int(match[1]) / 2**20  # the kernel's "kB" are KiB
-    cgroup = cgroup or Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
     try:
-        limit = (cgroup / "memory.max").read_text().strip()
-    except FileNotFoundError:  # no cgroup v2 limit here (cgroup v1, other layout)
+        entry = next((line[3:] for line in proc_cgroup.read_text().splitlines() if line.startswith("0::")), None)  # fmt: skip
+    except FileNotFoundError:
         return free
-    if limit != "max":  # a limit whose usage cannot be read fails loudly, not ignored
-        used = int((cgroup / "memory.current").read_text())
-        stat = (cgroup / "memory.stat").read_text()
-        inactive = re.search(r"^inactive_file (\d+)$", stat, re.M)
-        free = min(
-            free, (int(limit) - used + int(inactive[1] if inactive else 0)) / 2**30
-        )
-    return free
+    if entry is None:
+        return free
+    level = cgroup_root / posixpath.normpath("/" + entry).strip(
+        "/"
+    )  # never a ".." out of the mount
+    while True:
+        try:
+            limit = (level / "memory.max").read_text().strip()
+        except FileNotFoundError:  # no memory controller at this level
+            limit = "max"
+        except OSError as error:
+            raise RuntimeError(
+                f"{level}/memory.max cannot be read ({error})"
+            ) from error
+        if limit != "max":
+            try:
+                used = int((level / "memory.current").read_text())
+                inactive = re.search(r"^inactive_file (\d+)$", (level / "memory.stat").read_text(), re.M)  # fmt: skip
+                free = min(free, (int(limit) - used + int(inactive[1] if inactive else 0)) / 2**30)  # fmt: skip
+            except (OSError, ValueError) as error:
+                raise RuntimeError(f"{level}: a memory limit is set but it or its usage cannot be read ({error})") from error  # fmt: skip
+        if level == cgroup_root or not level.is_relative_to(cgroup_root):
+            return free
+        level = level.parent
 
 
 @dataclass
@@ -342,7 +373,7 @@ class Sessions:
     Parameters
     ----------
     lab : str
-        ``lab.instance``; names every tmux session and container (``<lab>-<agent id>``).
+        ``lab.instance``; names every tmux session and container (``<lab>--<agent id>``).
     state : pathlib.Path
         ``<pa>/private/<lab>/state``; holds ``agents/<id>/{resume.json,proxy_token}``.
     root : pathlib.Path
@@ -392,8 +423,10 @@ class Sessions:
     _locks: dict[str, threading.RLock] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"[a-z0-9-]+", self.lab):
-            raise ValueError(f"bad lab instance {self.lab!r}")
+        if not LAB_NAME.fullmatch(self.lab):
+            raise ValueError(
+                f"bad lab instance {self.lab!r}; it must match {LAB_NAME.pattern}"
+            )
         if MIRROR_MOUNT not in self.mounts:
             raise ValueError(f"mounts must contain {MIRROR_MOUNT}")
         # An absolute path: tmux runs it under ``env -i``.
@@ -407,7 +440,7 @@ class Sessions:
     def session_name(self, agent_id: str) -> str:
         """Return the tmux session and container name of an agent (spec Section 1.1)."""
         role_of(agent_id)
-        return f"{self.lab}-{agent_id}"
+        return lab_name(self.lab, agent_id)
 
     def read_record(self, agent_id: str) -> ResumeRecord:
         """Read and validate an agent's resume record.
@@ -719,6 +752,39 @@ class Sessions:
         self._podman("rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name)
         run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
 
+    def revive(self, agent_id: str) -> str | None:
+        """Start the agent again if its record says ``running`` but its session is gone or dead (the watchdog's repair).
+
+        Done under the agent's lock, so a ``pause``, ``stop`` or ``start`` that is under way
+        is never mistaken for a death and never undone: those write the record before they act.
+
+        Returns
+        -------
+        str or None
+            ``None`` if nothing was wrong; otherwise the text of the dead pane (the end of
+            the container's output, or a note that the session was missing).
+
+        Raises
+        ------
+        AdmissionDelayed
+            If free memory is below the limit; the dead session is left for the next check.
+        """
+        with self._lock(agent_id):
+            if self.read_record(agent_id).state != "running" or self.is_running(
+                agent_id
+            ):
+                return None
+            name = self.session_name(agent_id)
+            shown = run_tmux(
+                self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False
+            )
+            self.start(agent_id)
+            return (
+                shown.stdout.strip()[-500:]
+                if shown.returncode == 0
+                else "the tmux session was missing"
+            )
+
     def stop(
         self,
         agent_id: str,
@@ -767,8 +833,8 @@ class Sessions:
 
         The successor is the next generation on the same slot (spec Section 7, Plan L757):
         ``student1-g1`` gives ``student1-g2``. It is created, not started, and the running
-        proxy does not know it yet (the proxy's agents are fixed when it is built; see
-        ``docs/design/sessions.qmd``). Only students can be replaced: the other roles'
+        proxy does not know it yet: :meth:`autoresearch.control.Control.replace` gives it its
+        socket (``Proxy.add_agent``) and starts it. Only students can be replaced: the other roles'
         ids would collide with their old records.
 
         Every step may be repeated, so a call that a crash interrupted (record already
