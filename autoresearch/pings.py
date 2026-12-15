@@ -72,6 +72,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "lab_manager.restarted": ("owner", True, "operations"),
     "scorer.failed": ("owner", True, "operations"),
     "lab.io_stalled": ("owner", True, "operations"),
+    "agent.folder_limit": ("owner", False, "operations"),  # watchdog: an agent's folders passed the limit, or are under it again (the agent is told too)
     "agent.died": ("owner", True, "operations"),  # watchdog (WP9c): a container died or could not start
     "lab.memory_pressure": ("owner", True, "operations"),  # watchdog (WP9c): free memory below the admission limit
     "claude_token.expiring": ("owner", True, "usage"),

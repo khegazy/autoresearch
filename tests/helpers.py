@@ -601,6 +601,7 @@ def make_phase1(tmp_path: Path, **kwargs):
     (lab.cases / "case1" / "input.txt").write_text("x\n")
     lab.cursors = {}  # the event cursor of each agent, as ``Sessions`` keeps it in the resume record
     lab.sessions = SimpleNamespace(
+        folder_over={},  # agent -> the text of its folder mark (Sessions.folder_over)
         read_record=lambda agent: SimpleNamespace(
             last_event_seq=lab.cursors.get(agent, 0)
         ),
@@ -608,6 +609,9 @@ def make_phase1(tmp_path: Path, **kwargs):
             agent, max(seq, lab.cursors.get(agent, 0))
         ),
     )
+    lab.sub.folder_over = lambda agent: lab.sessions.folder_over.get(
+        agent
+    )  # as ``serve`` wires it
     lab.tools, lab.refusals = TrialTools(lab.sub), []
     lab.view = LabView(lab.sub, lab.tools, lab.sessions)
     lab.posts, lab.writes, lab.write_limit = (

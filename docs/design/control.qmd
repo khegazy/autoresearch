@@ -43,8 +43,8 @@ or a state the agent is not in, is refused with a reason that says which.
 | --- | --- |
 | `pause [agent] [--hold-queue]` | Ends the container of the agent, or of every agent, and records `paused` with the reason `owner_pause`. With no agent it writes `state/pause.json` first, so a crash half-way still shows a paused lab. `--hold-queue` also keeps trials from being submitted (package 9b reads `queue_held`); with an agent it is refused. |
 | `stop [agent] [--hold-queue]` | As `pause`, but first winds each agent down (Section 3) and records `stopped` with the reason `owner_stop`. Agents are wound down in parallel. |
-| `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, and clears `pause.json`. A `security` or `usage_dispute` pause is ended only by `resume <agent>` (spec Section 7); a lab-wide `pause`, `stop` or `resume` leaves it as it is, and a usage pause never replaces another pause. |
-| `replace <student>` | Students only. Winds the student down, deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. |
+| `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, and clears `pause.json`. A `security`, `usage_dispute` or `crash_loop` pause or stop is ended only by `resume <agent>` (spec Section 7; Q-CTRL-4); a lab-wide `pause`, `stop` or `resume` leaves it as it is, and a usage pause never replaces another pause. A later owner `pause <agent>` replaces a `security` or `disk` reason with `owner_pause`, and then a lab-wide `resume` ends it. A `disk` pause (Section 5) is *not* held: a lab-wide `resume` starts that agent, and it is told to clean up again. A successor that a refused `replace` left unstarted (`stopped` as `created`) is skipped by a lab-wide `resume`, and `resume <successor>` is refused with "run replace <old> again". |
+| `replace <student>` | Students only. Winds the student down, deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. If the socket cannot be made (a folder of the wrong mode, a bind error) only this command fails: the owner gets `agent.died` about the successor and the command answers `ok: false`, the successor stays `stopped` as `created`, and `replace <old>` again retries it (`Sessions.replace` is repeatable while the successor has never started; the proxy's `add_agent` is repeatable too). |
 | `reload` | Re-reads `lab.yaml`; only `agents`, `lab_manager` and `usage` may change while the lab runs. |
 | `away` | Phase 3; refused with that reason. |
 | `status` | Plain text: the lab's pause, every agent with its state and reason, who waits to start, free memory, and the console's `ssh -L` line if a console socket exists. |
@@ -77,7 +77,7 @@ that file can only *pause*.
    `max_reading_age_minutes` (30) with either window at or above `pause_at` (95) pauses every
    agent with the reason `usage` and writes `pause.json`. A reading dated more than five
    minutes in the future is not believed. The files are read in a child process (R-READ), killed
-   after 30 seconds; a source that does not answer raises `lab.io_stalled` once.
+   after 30 seconds; a source that does not answer raises `lab.io_stalled` once. The child is `rread.Child` (operation `files`, with `.lab/usage.json` as the file to read), the same reader and the same timeout (`rread.READ_TIMEOUT_S`) as the trial files; a killed child that is still stuck on the file system stops the next read until it ends.
 2. **Missing.** After the first reading since the start, no fresh reading for the same 30 minutes
    raises `usage.reading_missing` once.
 3. **Unpause.** While paused for usage, every 15 minutes the lab takes its *own* reading
@@ -93,7 +93,7 @@ that file can only *pause*.
 
 ## 5. The watchdog
 
-Every `watchdog_minutes` the loop inside `serve` does three checks. The loop (usage rule and watchdog) starts after cold-start step 12, so it never races `resume_all` for an agent whose record still says `running`.
+Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usage rule and watchdog) starts after cold-start step 12, so it never races `resume_all` for an agent whose record still says `running`.
 
 - **Dead panes.** `tmux list-panes -F '#{pane_dead} #{pane_dead_status}'` for every agent whose
   record says `running`. A dead or missing pane is repaired by `Sessions.revive`, which restarts the
@@ -102,6 +102,26 @@ Every `watchdog_minutes` the loop inside `serve` does three checks. The loop (us
   repeat the failure.
 - **No progress.** A student with no new trial, checkpoint, finding or report for
   `no_progress_hours` gets one `agent.no_progress` event.
+- **Folders** (Q-ENV-5 (a), Q-CTRL-8). Each running agent's clone and home are measured *together*
+  in a child process (`rread.Child`, operation `usage`, killed after `rread.READ_TIMEOUT_S`; the
+  walk is `trial.tree_usage`, which counts links and does not follow them). The limits are
+  `lab_manager.agent_folder_max_gib` (10) and `agent_folder_max_files` (200 000), both provisional.
+  An agent past either, or with a folder that cannot be listed (fail closed: an unmeasurable folder
+  could hide data), **keeps running and is marked** (`Sessions.folder_over`). The owner chose that
+  the agent clean up itself rather than sit paused. The agent is told by
+  `agent.folder_limit`, an event addressed to it that the `PostToolUse` hook delivers on its next
+  tool call (and a resumed session's catch-up lists); `lab_state` shows `folder_over` with the
+  sizes, the limits and the rule; and `submit_trial` is refused with the code `folder_over`.
+  The owner gets the same event as a non-urgent notice, once when the agent is marked and once when
+  it is cleared. Between watchdog cycles the control loop measures *only the marked agents* every
+  30 seconds, so the block ends soon after the cleanup; the mark ends at the first measurement under
+  both limits. **Backstop** (proposed, Q-CTRL-9): a marked agent found at twice either limit is
+  paused as `disk`, its mark is dropped, and the owner gets the urgent `agent.paused` (cause
+  `disk`). `disk` is not in `HELD`, so a lab-wide `resume` restarts it and the next measurement
+  marks it again. A child that stalls raises `lab.io_stalled` (source `folders`) once, with its own
+  flag, and changes nothing; the `Child` is kept, and no new one starts while it still runs. The
+  step runs *before* the memory step, which returns early when free memory cannot be read. The
+  marks are in memory; the next watchdog cycle finds the agents again after a restart.
 - **Memory.** Free memory below `admission_min_free_gib` raises `lab.memory_pressure` once until it
   recovers. Nothing is stopped (Section 9, Q-CTRL-2).
 
@@ -127,6 +147,7 @@ Each item is a choice I made, with its reason, for the owner to overrule.
   `lab.memory_pressure`, both to the owner, in the operations group. The watchdog's duties name
   them but the table has no rows for them, and `pings.emit` refuses an event that is not in the
   table. The specification's table needs the same two rows.
+- **An agent over its folder limit is told and blocked, not paused** (Q-CTRL-8, the owner's answer). This adds one event, `agent.folder_limit` (owner, not urgent, operations; also delivered to the agent it names), and one refusal code, `folder_over`, for `submit_trial`. The spec's Section 5.1 code list and Section 8 table need the same rows. The paused backstop at twice a limit (Q-CTRL-9) is proposed and awaits the owner.
 - **`paused` may move to `paused`.** The owner pausing an agent the usage rule had paused changes
   the reason without a start between, so the transition table of `sessions.py` gained that edge.
 - **Pause ends the container; it does not freeze it** (Section 2).
@@ -173,7 +194,7 @@ New tests, by file:
 - `tests/test_lab_manager.py`: the name rules, the instance check, the token check before the
   lock, `start` after an interrupted restore, `reload_config`, and the owner's commands against a
   real `serve` with the fakes.
-- `tests/proxy/test_proxy_serve.py`: `Proxy.add_agent` (a new socket, a taken id, a failing bind,
+- `tests/proxy/test_proxy_serve.py`: `Proxy.add_agent` (a new socket, a taken id, a failing bind that fails only the waiting call, a repeated call after a late bind,
   a proxy that is not serving, a call still waiting when the proxy stops).
 - `tests/site/test_control_site.py`: the cgroup walk on the login node, and the real tmux and
   podman-hpc names.

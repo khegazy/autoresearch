@@ -126,6 +126,12 @@ class LabManagerConfig(BaseModel):
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
         GiB of free memory below which no session starts.
+    agent_folder_max_gib : float
+        GiB one agent's clone and home may hold together before the watchdog pauses it as
+        ``disk`` (provisional default).
+    agent_folder_max_files : int
+        Entries (files, folders, links) the clone and home may hold together (provisional
+        default; git alone keeps up to about 6 700 loose objects before it packs them).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -133,6 +139,8 @@ class LabManagerConfig(BaseModel):
     no_progress_hours: int = 6
     stop_grace_minutes: float = Field(10, gt=0)
     admission_min_free_gib: float = Field(4, ge=0)
+    agent_folder_max_gib: float = Field(10, gt=0)
+    agent_folder_max_files: int = Field(200_000, ge=1)
 
 
 class ModelEffort(BaseModel):
@@ -400,6 +408,11 @@ class Sessions:
         Replaces the Claude command in the container (site tests); ``None`` runs Claude.
     stopping : threading.Event
         Set by the lab manager at shutdown; ends the waits of :meth:`start_in_order`.
+    folder_over : dict[str, str]
+        Agents whose clone and home hold more than ``agent_folder_max_gib`` or
+        ``agent_folder_max_files``, each with the text that tells the agent what to do. Written
+        by the watchdog (:mod:`autoresearch.control`); read by ``lab_state`` and by the gate of
+        ``submit_trial``. Kept in memory: the next watchdog cycle finds the agents again.
     """
 
     lab: str
@@ -416,6 +429,7 @@ class Sessions:
     api: httpx.Client
     command: Sequence[str] | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
+    folder_over: dict[str, str] = field(default_factory=dict)
     # HOOK (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
@@ -845,19 +859,24 @@ class Sessions:
         ids would collide with their old records.
 
         Every step may be repeated, so a call that a crash interrupted (record already
-        ``replaced``, successor not yet made) is finished by calling it again.
+        ``replaced``, successor not yet made) is finished by calling it again. So is a call
+        whose successor was made but never started (``stopped`` as ``created``, because its
+        proxy socket could not be made): it returns the successor's id again.
 
         Raises
         ------
         ValueError
-            If the agent is not a student, or its successor exists already.
+            If the agent is not a student, or its successor has started.
         """
         match = re.fullmatch(r"(student[1-8])-g([0-9]+)", agent_id)
         if match is None:
             raise ValueError(f"only students can be replaced, not {agent_id!r}")
         new_id = f"{match[1]}-g{int(match[2]) + 1}"
         if (self.state / "agents" / new_id / "resume.json").exists():
-            raise ValueError(f"{agent_id} was already replaced by {new_id}")
+            successor = self.read_record(new_id)
+            if (successor.state, successor.stop_reason) != ("stopped", "created"):
+                raise ValueError(f"{agent_id} was already replaced by {new_id}")
+            return new_id  # made, never started: the socket failed, so the owner tries again
         with self._lock(agent_id):
             record = self.read_record(agent_id)
             if record.state != "replaced":

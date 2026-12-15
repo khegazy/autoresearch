@@ -447,6 +447,9 @@ class Submission:
         ``visible`` and ``hidden``: admin clients of the two the_lab.api servers.
     agent_state : callable
         ``agent_state(agent id) -> "running" | "paused" | ...`` (the resume record's state).
+    folder_over : callable
+        ``folder_over(agent id) -> str | None``: the text that tells an agent its clone and home
+        are over the folder limits (``Sessions.folder_over``); ``submit_trial`` is refused with it.
     fetch : callable
         ``fetch(agent, approach, bundle) -> commit``: gate 3.3 to 3.5 of Sec. 5.3, the import of the
         bundle that ``bundle`` made (:func:`autoresearch.git_fetch.fetch_commit` in ``serve``);
@@ -467,6 +470,7 @@ class Submission:
         events: JsonlLog, decisions: JsonlLog, clients: dict[str, httpx.Client],
         agent_state: Callable[[str], str], fetch: Callable[[Agent, Approach, Path | None], str], provenance: dict[str, Any],
         bundle: Callable[[Agent, Approach], Path] | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        folder_over: Callable[[str], str | None] = lambda agent: None,
     ) -> None:  # fmt: skip
         if site.site not in lab.budget.project:
             raise ValueError(f"budget.project has no entry for the site {site.site!r}")
@@ -478,7 +482,7 @@ class Submission:
         self.state_dir, self.root = private / "state", root
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
-        self.bundle, self.clock = bundle, clock
+        self.bundle, self.clock, self.folder_over = bundle, clock, folder_over
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
             str, dict[str, Any]
@@ -806,6 +810,9 @@ class Submission:
     ) -> tuple[Approach, Template, dict[str, Any]]:
         """Gates 1 and 2 of Sec. 5.3: the approach, the template, the seeds and the overrides (pure checks, run twice per call).
 
+        An agent whose folders are over the limits (``folder_over``) is refused first, so that no
+        bundle is made of a clone that is too large: it must delete files before it submits.
+
         Returns
         -------
         tuple
@@ -814,8 +821,10 @@ class Submission:
         Raises
         ------
         Refusal
-            ``not_found``, ``approach_not_agreed`` or ``invalid``.
+            ``folder_over``, ``not_found``, ``approach_not_agreed`` or ``invalid``.
         """
+        if reason := self.folder_over(agent.lab_id):
+            raise Refusal("folder_over", reason)
         # Gate 1. EXTENSION (Phase 2): a skeptic's `skeptic_rerun` and a reviewer's `review_test`
         # (budget.review, no fetch for the skeptic) are added here, and to :meth:`tools`.
         approach, _ = self.find(Approach, arguments.approach)

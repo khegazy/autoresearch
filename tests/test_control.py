@@ -21,6 +21,7 @@ import time
 import autoresearch.control as control_module
 import httpx
 import pytest
+from autoresearch import rread
 from autoresearch.control import (
     CRASH_LOOP,
     PauseRecord,
@@ -58,7 +59,7 @@ def states(rig):
 def fast_waits(monkeypatch):
     """The wind-down polls often and the reader child gets seconds, not 30."""
     monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
-    monkeypatch.setattr(control_module, "READER_TIMEOUT_S", 20.0)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 20.0)
     monkeypatch.setattr(control_module, "_stuck_reader", None)
 
 
@@ -611,6 +612,8 @@ def test_a_proxy_that_cannot_add_the_socket_leaves_a_successor_that_the_cold_sta
         states(two)["student1-g2"] == ("stopped", "created")
         and state_of(two, S1).state == "replaced"
     )
+    (event,) = two.events("agent.died")
+    assert event["subject"] == "student1-g2" and "run replace student1-g1 again" in event["summary"]  # fmt: skip
     # resume_all of the next cold start starts "created" agents
     assert (
         two.sessions.resume_all(two.sessions.load()[0]) == {}
@@ -698,20 +701,25 @@ def test_a_usage_path_that_could_be_an_attack_is_no_reading(lab, two, kind):
 def test_a_reader_that_hangs_is_killed_and_nothing_is_read_while_it_is_stuck(
     lab, two, monkeypatch
 ):
-    homes = {S1: two.sessions.root / "agents" / S1 / "home"}
+    home = two.sessions.root / "agents" / S1 / "home"
+    (home / "hang").write_text(
+        ""
+    )  # the fake child sleeps until killed (tests/fakes/rread_child.py)
     with monkeypatch.context() as patch:
-        patch.setattr(control_module, "READER_TIMEOUT_S", 0.5)
-        patch.setattr(control_module, "_READER", "import time; time.sleep(60)")
+        patch.setattr(
+            rread, "READ_TIMEOUT_S", 0.5
+        )  # a hang always outlasts it, however fast the machine
         with pytest.raises(TimeoutError, match="too long"):
-            read_usage_files(homes)
+            read_usage_files({S1: home})
         stuck = control_module._stuck_reader
         assert stuck is not None
         # the killed child may take a moment to be reaped; until it has ended, the source is stalled
-        if stuck.poll() is None:
+        if stuck.proc.poll() is None:
             with pytest.raises(TimeoutError, match="still stuck"):
-                read_usage_files(homes)
-        wait_for(lambda: stuck.poll() is not None, "the killed reader to end")
-    assert read_usage_files(homes) == {S1: None}  # a probe that works again
+                read_usage_files({S1: home})
+        wait_for(lambda: stuck.proc.poll() is not None, "the killed reader to end")
+    (home / "hang").unlink()
+    assert read_usage_files({S1: home}) == {S1: None}  # a probe that works again
 
 
 # ----------------------------------------------------------------------- the usage rule
@@ -1946,3 +1954,280 @@ def test_the_owners_resume_of_a_held_agent_that_waits_for_memory_still_starts_it
     )
     monkeypatch.setattr("autoresearch.sessions.free_memory_gib", lambda: 10.0)
     assert two.control.drain() == ([S1], [])
+
+
+# ----------------------------------------------------- a refused replace (Q-CTRL-5 (b))
+
+
+def test_a_replace_whose_socket_fails_is_refused_pings_the_owner_and_can_be_retried(lab, two, monkeypatch):  # fmt: skip
+    calls = []
+
+    def add_agent(agent):
+        calls.append(agent.lab_id)
+        if len(calls) == 1:
+            raise PermissionError("the socket folder is not mode 0700")
+
+    monkeypatch.setattr(two.control, "add_agent", add_agent)
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is False and "run replace student1-g1 again" in answer["reason"]
+    assert states(two)["student1-g2"] == ("stopped", "created")
+    (event,) = two.events("agent.died")
+    assert event["subject"] == "student1-g2" and event["severity"] == "urgent"
+    answer = two.control.command("replace", {"agent": S1})
+    assert answer["ok"] is True and states(two)["student1-g2"][0] == "running"
+    assert (
+        calls == ["student1-g2", "student1-g2"] and len(two.events("agent.died")) == 1
+    )
+
+
+def refuse_once_then_leave_created(lab, two, monkeypatch):
+    """A refused replace of S1: its successor student1-g2 is ``stopped`` as ``created``."""
+    monkeypatch.setattr(two.control, "add_agent", lambda agent: 1 / 0)
+    assert two.control.command("replace", {"agent": S1})["ok"] is False
+    assert states(two)["student1-g2"] == ("stopped", "created")
+
+
+def test_a_lab_wide_resume_skips_a_successor_that_was_never_started(lab, two, monkeypatch):  # fmt: skip
+    refuse_once_then_leave_created(lab, two, monkeypatch)
+    two.control.pause()
+    two.control.resume()
+    assert states(two)["student1-g2"] == ("stopped", "created")
+    assert states(two)[POSTDOC][0] == "running"
+
+
+def test_resume_of_a_successor_that_was_never_started_is_refused_with_the_retry(lab, two, monkeypatch):  # fmt: skip
+    refuse_once_then_leave_created(lab, two, monkeypatch)
+    answer = two.control.command("resume", {"agent": "student1-g2"})
+    assert answer["ok"] is False and "run replace student1-g1 again" in answer["reason"]
+    assert states(two)["student1-g2"] == ("stopped", "created")
+
+
+# ----------------------------------------------- crash_loop is held (Q-CTRL-4)
+
+
+def test_a_lab_wide_resume_leaves_a_crash_loop_agent_stopped_and_resume_agent_starts_it(lab, two):  # fmt: skip
+    for _ in range(CRASH_LOOP[0]):
+        kill_container(lab, two, S1)
+        two.control.watchdog_cycle()
+        two.clock.advance(HOUR)
+    assert states(two)[S1] == ("stopped", "crash_loop")
+    two.control.pause()
+    answer = two.control.resume()
+    assert states(two) == {POSTDOC: ("running", "owner_pause"), S1: ("stopped", "crash_loop")}  # fmt: skip
+    assert S1 not in answer
+    two.control.resume(S1)
+    assert states(two)[S1][0] == "running"
+
+
+def test_the_owners_pause_replaces_a_security_reason_with_owner_pause(two):
+    two.control.pause(S1, reason="security")
+    two.control.pause(S1)
+    assert states(two)[S1] == ("paused", "owner_pause")
+
+
+# ------------------------------------------------------ the agents' folders (Q-ENV-5 (a))
+
+GIB = 2**30
+
+
+def sparse(path, size):
+    """A file that reports ``size`` bytes and uses no disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        handle.truncate(size)
+
+
+def folders_of(rig, agent):
+    work = rig.sessions.root / "agents" / agent
+    return work / "clone", work / "home"
+
+
+def limit(rig, gib=1, files=200_000):
+    rig.sessions.config = rig.sessions.config.model_copy(
+        update={"agent_folder_max_gib": gib, "agent_folder_max_files": files}
+    )
+
+
+def test_an_agent_past_the_size_limit_keeps_running_is_marked_and_told_and_the_owner_is_informed(two):  # fmt: skip
+    limit(two)
+    sparse(folders_of(two, S1)[0] / "big.bin", int(1.5 * GIB))
+    two.control.watchdog_cycle()
+    assert states(two)[S1][0] == "running" and states(two)[POSTDOC][0] == "running"
+    assert list(two.sessions.folder_over) == [S1]
+    (event,) = two.events("agent.folder_limit")
+    assert event["data"] == {"agent": S1, "over": True} and event["severity"] == "info"
+    for text in (event["summary"], two.sessions.folder_over[S1]):
+        assert "1.50 GiB" in text and "1 GiB" in text and "200000 entries" in text
+        assert "submit_trial is refused" in text
+    assert not two.events("agent.paused")
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.folder_limit")) == 1  # told once
+
+
+def test_clone_and_home_count_together(two):
+    limit(two)
+    clone, home = folders_of(two, S1)
+    sparse(clone / "a.bin", int(0.6 * GIB))
+    two.control.watchdog_cycle()
+    assert not two.sessions.folder_over
+    sparse(home / "b.bin", int(0.6 * GIB))
+    two.control.watchdog_cycle()
+    assert list(two.sessions.folder_over) == [S1]
+
+
+def test_too_many_files_mark_the_agent(two):
+    limit(two, files=20)
+    for i in range(30):
+        (folders_of(two, S1)[1] / f"f{i}").write_text("x")
+    two.control.watchdog_cycle()
+    assert (
+        "hold at least 21 entries" in two.sessions.folder_over[S1]
+    )  # the walk stops just past the limit
+    assert "20 entries" in two.sessions.folder_over[S1]
+
+
+def test_links_in_an_agent_folder_are_counted_not_followed(lab, two):
+    limit(two)
+    sparse(lab.root / "elsewhere" / "big.bin", 5 * GIB)
+    (folders_of(two, S1)[1] / "link").symlink_to(lab.root / "elsewhere")
+    two.control.watchdog_cycle()
+    assert not two.sessions.folder_over and not two.events("agent.folder_limit")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+def test_a_folder_that_cannot_be_listed_marks_the_agent(two):
+    limit(two)
+    hidden = folders_of(two, S1)[1] / "hidden"
+    hidden.mkdir()
+    hidden.chmod(0)
+    try:
+        two.control.watchdog_cycle()
+    finally:
+        hidden.chmod(0o700)
+    assert "EACCES" in two.sessions.folder_over[S1]
+    assert states(two)[S1][0] == "running"
+
+
+def test_paused_and_stopped_agents_are_not_measured(two):
+    limit(two)
+    two.control.pause(S1)
+    sparse(folders_of(two, S1)[0] / "big.bin", 2 * GIB)
+    sparse(folders_of(two, POSTDOC)[0] / "big.bin", 2 * GIB)
+    two.control.stop(POSTDOC)
+    two.control.watchdog_cycle()
+    assert not two.sessions.folder_over
+
+
+def test_the_mark_ends_at_the_first_measurement_under_the_limits_and_only_marked_agents_are_measured_between_watchdogs(two):  # fmt: skip
+    limit(two)
+    big = folders_of(two, S1)[0] / "big.bin"
+    sparse(big, int(1.5 * GIB))
+    two.control.cycle()  # the watchdog is due at the first cycle
+    assert list(two.sessions.folder_over) == [S1]
+    sparse(
+        folders_of(two, POSTDOC)[0] / "big.bin", 2 * GIB
+    )  # not marked: not measured before the next watchdog
+    two.clock.advance(30)
+    two.control.cycle()
+    assert list(two.sessions.folder_over) == [S1]
+    big.unlink()
+    two.clock.advance(30)
+    two.control.cycle()  # 30 s later, not a watchdog
+    assert not two.sessions.folder_over
+    first, second = two.events("agent.folder_limit")
+    assert (first["data"]["over"], second["data"]["over"]) == (True, False)
+    assert (
+        second["severity"] == "info" and "submit_trial works again" in second["summary"]
+    )
+    two.clock.advance(31 * 60)
+    two.control.cycle()  # the next watchdog finds the postdoc
+    assert list(two.sessions.folder_over) == [POSTDOC]
+
+
+def test_a_marked_agent_at_twice_a_limit_is_paused_as_disk_and_a_lab_wide_resume_restarts_and_marks_it_again(two):  # fmt: skip
+    limit(two)
+    big = folders_of(two, S1)[0] / "big.bin"
+    sparse(big, int(2.5 * GIB))
+    two.control.watchdog_cycle()  # first seen: marked, not paused, however large
+    assert states(two)[S1][0] == "running" and list(two.sessions.folder_over) == [S1]
+    two.control.watchdog_cycle()  # marked and still at twice the limit
+    assert states(two)[S1] == ("paused", "disk") and not two.sessions.folder_over
+    (event,) = two.events("agent.paused")
+    assert (
+        event["data"] == {"agent": S1, "cause": "disk"}
+        and event["severity"] == "urgent"
+    )
+    sparse(big, int(1.5 * GIB))  # the owner cleaned up some
+    two.control.pause()
+    two.control.resume()  # lab-wide: disk is not held
+    assert states(two)[S1][0] == "running"
+    two.control.watchdog_cycle()
+    assert list(two.sessions.folder_over) == [S1] and len(two.events("agent.folder_limit")) == 2  # fmt: skip
+
+
+def test_a_stalled_folder_reader_raises_io_stalled_once_and_changes_nothing(two, monkeypatch):  # fmt: skip
+    limit(two)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0.5)  # a hang always outlasts it
+    clone = folders_of(two, S1)[0]
+    (clone / "hang").write_text("")  # the fake child sleeps until killed
+    for _ in range(3):
+        two.control.watchdog_cycle()
+    (event,) = two.events("lab.io_stalled")
+    assert event["data"] == {"source": "folders"} and not two.sessions.folder_over
+    (clone / "hang").unlink()
+    two.control.watchdog_cycle()  # a measurement that works re-arms the report
+    (clone / "hang").write_text("")
+    two.control.watchdog_cycle()
+    assert len(two.events("lab.io_stalled")) == 2
+    assert not two.events("agent.paused") and states(two)[S1][0] == "running"
+
+
+def test_the_folder_step_runs_when_free_memory_cannot_be_read(two, monkeypatch):
+    def broken():
+        raise RuntimeError("no MemAvailable")
+
+    limit(two)
+    monkeypatch.setattr(control_module, "free_memory_gib", broken)
+    sparse(folders_of(two, S1)[0] / "big.bin", 2 * GIB)
+    two.control.watchdog_cycle()
+    assert list(two.sessions.folder_over) == [S1]
+
+
+def test_the_folders_are_walked_out_of_process(two, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("serve walked an agent's folder itself")
+
+    limit(two)
+    monkeypatch.setattr("autoresearch.trial.tree_usage", boom)
+    sparse(folders_of(two, S1)[0] / "big.bin", 2 * GIB)
+    two.control.watchdog_cycle()
+    assert list(two.sessions.folder_over) == [S1]
+
+
+def test_a_cycle_is_skipped_while_an_older_folder_measurement_still_runs(
+    two, monkeypatch
+):
+    limit(two)
+    clone = folders_of(two, S1)[0]
+    (clone / "hang").write_text("")
+    request = {
+        "op": "usage",
+        "max_entries": 1,
+        "max_bytes": 1,
+        "agents": {S1: [str(clone)]},
+    }
+    two.control._folders = stuck = rread.Child(
+        request, 600
+    )  # sleeps until the test ends it
+    made = []
+    real = rread.Child
+    monkeypatch.setattr(
+        rread, "Child", lambda *a, **k: (made.append(1), real(*a, **k))[1]
+    )
+    sparse(clone / "big.bin", 2 * GIB)
+    two.control.watchdog_cycle()
+    assert not made and not two.sessions.folder_over
+    stuck.close()
+    (clone / "hang").unlink()
+    two.control.watchdog_cycle()  # the older child is gone: measured now
+    assert made and list(two.sessions.folder_over) == [S1]

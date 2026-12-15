@@ -7,11 +7,14 @@ lab's Python with ``-I`` (no ``PYTHON*`` variable, no user site, no working fold
 JSON lines back. At its deadline ``serve`` sends ``SIGKILL`` to its process group (the child leads one) and stops waiting: a child stuck in an
 uninterruptible read ends only when the read returns, and nobody joins it.
 
-Two operations (:data:`OPS`), each a function of the request that runs *in the child*:
+Three operations (:data:`OPS`), each a function of the request that runs *in the child*:
 
-* ``files``: read the ``started`` and ``exit`` files of several trial folders (one line per
-  trial, so the trial a stall interrupted is the first without a line); the 30 s of
-  :data:`READ_TIMEOUT_S` apply to the whole batch.
+* ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
+  line per folder, so the one a stall interrupted is the first without a line); the 30 s of
+  :data:`READ_TIMEOUT_S` apply to the whole batch. The watchdog reads the agents'
+  ``.lab/usage.json`` the same way.
+* ``usage``: measure each running agent's clone and home together
+  (:func:`autoresearch.trial.tree_usage`); one line for the whole batch, same deadline.
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
   export first. It writes the score record itself and prints nothing; the deadline is the
   caller's, because the scorer container legitimately runs for minutes.
@@ -23,6 +26,7 @@ package is installed or only on ``PYTHONPATH`` of its parent.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -167,9 +171,11 @@ class Child:
 
 
 def read_files(request: dict[str, Any]) -> None:
-    """Child side of ``files``: print one line ``{trial, found, bad, io}`` per trial folder.
+    """Child side of ``files``: print one line ``{trial, found, bad, io}`` per folder.
 
-    ``found`` maps ``started`` and ``exit`` to their parsed JSON objects; ``bad`` lists files
+    ``request["names"]`` maps a label to the path of a file below the folder (default:
+    ``started`` and ``exit``); ``trial`` is the caller's label for the folder (a trial or an
+    agent id). ``found`` maps each label to its parsed JSON object; ``bad`` lists files
     that R-READ refused or that are not a JSON object (a fact about the file, logged by the
     caller); ``io`` is set to the message of an ``OSError`` other than "not found" (``EIO``, a
     stale handle: a fault of the file system, not of the trial) and ends that trial's reads.
@@ -185,9 +191,9 @@ def read_files(request: dict[str, Any]) -> None:
             "bad": [],
             "io": None,
         }
-        for name in ("started", "exit"):
+        for name, parts in request.get("names", {"started": ["started"], "exit": ["exit"]}).items():  # fmt: skip
             try:
-                value = json.loads(read_file(item["folder"], [name], request["cap"]))
+                value = json.loads(read_file(item["folder"], parts, request["cap"]))
                 if isinstance(value, dict):
                     line["found"][name] = value
                 else:
@@ -200,6 +206,35 @@ def read_files(request: dict[str, Any]) -> None:
                 line["io"] = f"{name}: {error.strerror or error}"
                 break
         print(json.dumps(line), flush=True)
+
+
+def usage(request: dict[str, Any]) -> None:
+    """Child side of ``usage``: print one line ``{agent: [entries, bytes] or errno name}``.
+
+    Each agent's folders (``request["agents"][agent]``, the clone and then the home) are
+    measured together: the home gets the limits left after the clone (``max_entries``,
+    ``max_bytes``), and the walk of an agent ends as soon as it is past either. A missing
+    folder is empty. A folder that cannot be listed gives the name of the error (``EACCES``),
+    never anything the agent wrote.
+    """
+    from autoresearch import trial
+
+    out: dict[str, Any] = {}
+    for agent, folders in request["agents"].items():
+        entries = size = 0
+        try:
+            for folder in folders:
+                if entries > request["max_entries"] or size > request["max_bytes"]:
+                    break
+                try:  # the depth (and a later count of vanished entries, which agents cause by cleaning up) is not used
+                    more, bytes_, *_ = trial.tree_usage(folder, request["max_entries"] - entries, request["max_bytes"] - size)  # fmt: skip
+                except FileNotFoundError:
+                    continue
+                entries, size = entries + more, size + bytes_
+            out[agent] = [entries, size]
+        except OSError as error:
+            out[agent] = errno.errorcode.get(error.errno or 0, "OSError")
+    print(json.dumps(out), flush=True)
 
 
 def score(request: dict[str, Any]) -> None:
@@ -215,7 +250,7 @@ def score(request: dict[str, Any]) -> None:
     scoring.score_trial(**{k: Path(v) if k in PATH_KEYS and v is not None else v for k, v in request["kwargs"].items()})  # fmt: skip
 
 
-OPS = {"files": read_files, "score": score}
+OPS = {"files": read_files, "usage": usage, "score": score}
 
 
 def main() -> None:
