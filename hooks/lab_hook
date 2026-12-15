@@ -20,16 +20,17 @@ Standard library only. Every call goes through the container's forwarder to the 
 socket, with the agent's credential. Whatever goes wrong (the lab is unreachable, slow, answers an
 error or nonsense) the script prints nothing, writes one line to standard error and exits 0: the
 session starts without the message, the news waits for the next call, the agent may stop (spec
-Section 5.4, "serve unreachable"). All calls together take at most :data:`TIMEOUT_S` seconds,
-inside the 15 s the managed settings allow.
+Section 5.4, "serve unreachable"). The whole run takes at most :data:`TIMEOUT_S` seconds, inside the
+15 s the managed settings allow: an alarm ends it, so a lab that answers a byte at a time, which keeps
+each socket operation under its own timeout, cannot hold the agent longer.
 """
 
 import base64
 import http.client
 import json
 import os
+import signal
 import sys
-import time
 from pathlib import Path
 
 TIMEOUT_S = 10
@@ -37,14 +38,11 @@ TIMEOUT_S = 10
 REPLY_MAX_BYTES = 6 * 8192 + 1024
 
 
-def call(method: str, path: str, deadline: float, body: dict | None = None) -> dict:
+def call(method: str, path: str, body: dict | None = None) -> dict:
     """Return the JSON answer of the lab to one request, or raise if it is not a 200 with a JSON object."""
     login = f"{os.environ['THE_LAB_USER']}:{os.environ['THE_LAB_PASSWORD']}"
     host, _, port = os.environ["THE_LAB_API_URL"].removeprefix("http://").partition(":")
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("the hook's time is used up")
-    connection = http.client.HTTPConnection(host, int(port), timeout=left)
+    connection = http.client.HTTPConnection(host, int(port), timeout=TIMEOUT_S)
     headers = {"Authorization": "Basic " + base64.b64encode(login.encode()).decode()}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -60,9 +58,17 @@ def call(method: str, path: str, deadline: float, body: dict | None = None) -> d
     return answer
 
 
+def expire(*_: object) -> None:
+    """End the run when the alarm fires, whatever socket operation it is blocked in."""
+    raise TimeoutError(f"the lab did not finish within {TIMEOUT_S} s")
+
+
 def main(name: str) -> None:
     """Do the work of the hook ``name``."""
-    deadline = time.monotonic() + TIMEOUT_S
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(
+        signal.ITIMER_REAL, TIMEOUT_S
+    )  # one deadline for the whole run, whatever socket operation is blocked
     event = json.load(sys.stdin)
     if not isinstance(event, dict):
         raise ValueError("the hook's input is not a JSON object")
@@ -71,19 +77,18 @@ def main(name: str) -> None:
             event.get("source")
         )
         if path:
-            sys.stdout.write(call("GET", f"/lab/v1/hooks/{path}", deadline)["text"])
+            sys.stdout.write(call("GET", f"/lab/v1/hooks/{path}")["text"])
     elif name == "post_tool":
-        news = call("GET", "/lab/v1/hooks/post_tool", deadline)
+        news = call("GET", "/lab/v1/hooks/post_tool")
         if news["text"]:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": news["text"]}}), flush=True)  # fmt: skip
             call(
                 "POST",
                 "/lab/v1/hooks/post_tool/ack",
-                deadline,
                 {"delivery_id": news["delivery_id"]},
             )
     elif name == "stop":
-        answer = call("GET", "/lab/v1/hooks/stop", deadline)
+        answer = call("GET", "/lab/v1/hooks/stop")
         if answer["decision"] == "block":
             print(json.dumps({"decision": "block", "reason": answer["reason"]}))
     else:
