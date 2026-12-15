@@ -724,3 +724,14 @@ pool and the postdoc allocates from the new one, so no budget moves between pool
 L285). This replaces D-040's "the postdoc may move a student slot, as a fresh agent, to the
 blocking problem". Whether the moving student keeps its conversation is Q-PLAN-10
 (recommended: yes, with a handoff note for the problem it leaves). Phase 3; no code yet.
+
+**D-049. A fresh student agent at the end of every approach (owner, 14 Dec 2026, Q-PLAN-10
+(c) with his rule).** The owner: "I still want student agents to be replaced when they
+finish an approach. That studen agent should write down what it has learned and
+information that the following agent should have. This keeps agents from running too long
+and loosing context." This replaces the plan's replacement at the end of a problem (Plan
+L757, 13 Dec). Spec R5-30: `write_handoff` is due at every approach end (closed, Bad or
+rejected), the handoff gains `learned` and `approach`, and the lab manager then starts a
+fresh agent in the slot whose first reading is the problem's handoff notes. Q-PLAN-10 (c) is
+read as the one exception: a student moving to the problem its own problem waits on keeps
+its conversation. That reading is asked back as Q-PLAN-11. Phase 3; no code yet.

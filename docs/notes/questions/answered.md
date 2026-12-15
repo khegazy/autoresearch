@@ -1,35 +1,34 @@
 
 
-## Q-PLAN-9. When must a student screen its approach?
+## Q-PLAN-10. When a student moves to another problem, does it keep its conversation?
 
-- **Asked by:** lead coding agent, 2026-12-14, from your question: "In the trials box, can the
-  student keep trying to improve the idea until it thinks it is worthy of a screen, or does
-  the screening happen once the first usable instance of the trail is complete?"
-- **Explanation:**
-  - *What the plan says.* The student chooses. Trials inside an approach need nobody's
-    consent ("A change inside an approach needs nobody's consent", Plan L196), and the
-    screen is a cheap 3-seed test (Plan L222) that the student runs when it proposes a
-    verdict in a screening report. Nothing in the plan triggers a screen after the first
-    working version.
-  - *What keeps the work visible meanwhile.* The approach note names a "first decisive test"
-    and a kill criterion (Plan L194). A checkpoint is due at least every quarter of the
-    student's node-hours, with the best result so far (Plan L198, L321), and the lab
-    manager compares that result with the current best (Plan L392). A result well above
-    the current best is pushed to everyone as a key finding.
-  - *The gap.* No rule says when the screen must happen. A student can spend most of its
-    budget before the skeptic and the postdoc give a verdict, which leaves no budget for the
-    *Engineer* returns you just chose to allow (Q-PLAN-8 (c)).
+- **Asked by:** lead coding agent, 2026-12-14, from your rule of the same day: "students
+  should be able to switch between problems after they finish an approach. This switching
+  should be started by the postdoc, but the student and postdoc should agree. If they don't
+  agree then use your rule of going with the student." The rule is recorded (spec R5-29,
+  log D-048); this question is only about the student's memory.
+- **Explanation:** On 13 Dec you decided that a student that has *finished* its problem is
+  replaced by a fresh agent, because long conversations degrade (Plan L757, with sources at
+  L759-763) and only written material carries over (Plan L769). A move is different: the
+  problem is not finished, the student moves because its problem waits on the other one, and
+  it may come back. What it learned about why its problem is blocked is exactly what helps
+  on the other problem.
 - **Options:**
-  - (a) Keep the plan: the student screens when it judges the approach ready; checkpoints
-    and the budget bound the rest.
-  - (b) **A screening report is due by the time the approach has spent half of its agreed
-    budget** (a setting, `screen.due_share`, 0.5); at that point the lab holds its next
-    trial until the report is in, as it does for a late checkpoint.
-  - (c) The screen is the approach note's first decisive test: due as soon as that test has
-    run.
-- **Recommendation:** (b). The student still decides when its idea is ready, but the review
-  comes while half the budget is left for fixing. (c) is stricter and can judge an idea on
-  its first rough version.
+  - (a) **The same agent and conversation move.** It writes a handoff note for the problem
+    it leaves, so the students still there can continue. Its conversation keeps growing;
+    Claude Code summarizes it when it gets long.
+  - (b) A fresh agent in the same slot, started with the student's handoff note, its
+    checkpoints and reports. Clean context, but what was not written down is lost.
+  - (c) (a) when it moves to a problem its own problem waits on (`waits_on`), (b) otherwise.
+- **Recommendation:** (a). A move happens only between approaches, the handoff note keeps
+  the old problem going, and your 13 Dec rule still applies when a problem is finished. The
+  evidence behind that rule is about long inputs in general (Plan L765), and a move does not
+  make the conversation longer than a long problem would.
 - **Your answer:**
-- **Answered 2026-12-14:** "screening report due at half the budget" (option (b)). Spec
-  gate 6 and setting `screen.due_share` = 0.5 (R5-28), log D-047.
+- **Answered 2026-12-14:** "option C. I still want student agents to be replaced when they
+  finish an approach. That studen agent should write down what it has learned and
+  information that the following agent should have. This keeps agents from running too long
+  and loosing context." Recorded as: a fresh agent at every approach end, from the
+  student's handoff note (which gains a `learned` field), except that a student moving to
+  the problem its own problem waits on keeps its conversation. How the two parts fit is
+  confirmed in Q-PLAN-11. Spec R5-30, log D-049.
