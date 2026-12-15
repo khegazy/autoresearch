@@ -149,9 +149,12 @@ class Child:
 
     def kill(self) -> None:
         """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended."""
-        # Ref: POSIX.1-2017, Base Definitions, "Process ID Reuse": a process ID is not reused
-        # while a process group with that ID exists, so while any member of the group lives, the
-        # leader's pid still names it; once the group is empty ``killpg`` finds no process.
+        # Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse"
+        # (https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap04.html): "A process
+        # group ID shall not be reused by the system until the process group lifetime ends." So
+        # while any member of the group lives, the leader's pid still names this group. Once the
+        # group is empty and the child reaped, the pid could in principle be reused by a new group
+        # leader; that needs the pid counter to wrap around in between, which is accepted.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
 
