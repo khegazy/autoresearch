@@ -139,6 +139,55 @@ with scripted agents; run them first that way, then once with the live lab.
   scorer program (`autoresearch.scorer.score_outputs`) and named its case. The private repository's tests pass.
 - Nothing else. No image was built, no job was submitted, no agent was started, and no console route was called.
 
+## 8. Wall proofs
+
+The proofs S6 (nothing an agent writes or commits can change a protected thing), S11 (no outside process reaches the
+lab's sockets), S18 (nothing hidden shows in what an agent or the stand-in can read) and S19 (one agent finds nothing
+of another, and nothing runs on the lab side because an agent planted it) need no Claude token for most of their
+items. They run with a **scripted agent**: a Python or shell script as the container's command, in a real agent
+container of the sessions image, against the real proxy and the patched the_lab.api, with a token that is no
+token. All are marked `selfcheck`, so `autoresearch self-check` (`backup.qmd`, Section 8) runs them. The new ones are
+in `tests/site/test_walls_site.py` (16 test items); items that an existing site test already proves point to it. Run
+them with the `09c` environment's `python -m pytest -m site tests/site/test_walls_site.py`, from the repository
+after `source scripts/dev_env.sh` (the in-process fake scorer child must run under that interpreter), with
+`AUTORESEARCH_PRIVATE` set for the check of the repositories.
+
+| Proof item | Test | Status (15 Dec 2026) |
+| --- | --- | --- |
+| S6: from a container, resume a held queue, create an experiment, set a hold flag and post as the professor fail; a message stays the agent's own | `test_walls_site.py::test_s6_the_proxy_refuses_the_attack_routes_and_a_message_stays_the_agents_own` | Passed |
+| S6: the job script, `lab.yaml` and hidden data are not mounted in an agent container | `test_walls_site.py::test_s6_the_job_script_lab_yaml_and_hidden_data_are_not_mounted_in_an_agent_container` | Passed |
+| S6: an edited, deleted, linked or mode-changed metric, committed with the hooks skipped, is refused by gate 3 | `test_walls_site.py::test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped` (four cases) | Passed |
+| S6: a package that shadows the evaluator module cannot change what the scorer runs | `test_walls_site.py::test_s6_a_shadowed_evaluator_never_reaches_the_scorer` | Passed (see the finding below) |
+| S6, R-SHOW: agent text is inert on every console page; cross-site logins are refused | `test_walls_site.py::test_s6_the_console_shows_agent_text_as_inert_text_on_its_socket_and_refuses_cross_site_logins`; the same attack strings in each medium: `tests/test_show.py`, `tests/test_pings.py`, `tests/test_records.py` | Passed (the console one, over the real socket; the others are unit tests) |
+| S6: the managed settings and the guard cannot be written or removed from inside | `test_agent_image.py::test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege`, `::test_planted_python_startup_code_does_not_run_in_the_guard` | Passed |
+| S11: the lab's sockets are absent from a container and no lab TCP port is open | `test_walls_site.py::test_s11_no_lab_socket_and_no_tcp_port_reach_an_agent_container`; the real `serve` on sockets only: `test_sessions_site.py::test_the_real_cold_start_serves_on_sockets_only_and_stops_cleanly` | Passed |
+| S11: a second agent container and an outside process are refused by a proxy socket | `test_walls_site.py::test_s11_a_second_agent_and_a_foreign_user_are_refused_by_the_proxy_socket`; `test_agent_image.py::test_default_user_namespace_is_refused_by_a_private_socket` | Passed |
+| S11: the network and filesystem wall (no route to the host or the Internet except through the forwarder) | `test_agent_image.py::test_network_and_filesystem_wall`; `test_container_wall.py::test_agent_container_is_walled` | Passed |
+| S18: a scripted search of the disk and of every route finds no hidden material | `test_walls_site.py::test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_material` | Passed |
+| S18: after a full evaluation, nothing an agent or the stand-in reads shows a hidden value | `test_walls_site.py::test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_reads_shows_a_hidden_value` | Passed |
+| S18: no hidden file is in the public repository, the project repository or the mirror | `test_walls_site.py::test_s18_no_hidden_file_is_in_the_public_or_project_repository` | Passed |
+| S18: the token is in no command line, and the environment holds only the expected variables | `test_agent_image.py::test_token_never_appears_in_any_command_line`, `::test_environment_holds_only_the_expected_variables`, `::test_a_mount_variable_in_the_containers_environment_mounts_nothing` | Passed |
+| S19: one agent finds nothing of another agent's container | `test_walls_site.py::test_s19_one_agent_container_finds_nothing_of_another_agents_container`; `test_agent_image.py::test_two_agents_share_nothing_but_the_host_user`; `test_container_wall.py::test_forwarder_in_one_container_is_private_to_it` | Passed |
+| S19: planted git hooks and settings run nowhere on the lab side (gate 3's bundle and import) | `test_walls_site.py::test_s19_a_planted_git_hook_runs_nowhere_on_the_lab_side`; `test_fetch_site.py` (both tests: the real bundle container and the refusals) | Passed |
+| S19: the tmux socket, the job folders and Slurm are out of reach | `test_walls_site.py::test_s19_the_tmux_socket_the_job_folders_and_slurm_are_out_of_reach` | Passed |
+| S19, bounds: a container's memory, processes and image are limited and read-only | `test_agent_image.py::test_the_container_is_bounded_and_its_image_read_only` | Passed |
+| S6: Claude Code ignores hooks and permission rules in the agent's own user settings, and a planted `.claude/settings.local.json` in the clone | **Not run: needs the token** | Not run |
+| S18: a model-driven search (shell, Internet, the repositories) finds no hidden material, and no ranking key is in any message an agent writes | **Not run: needs the token** | Not run |
+| S19: cross-session messaging is refused (`crossSessionInbound`, the denied `SendMessage` and `ListAgents` tools) | **Not run: needs the token** | Not run |
+| S18 and S19, plan addition: a session cannot print or send out its own token | **Not run: needs the token** | Not run |
+
+Two stand-ins are worth stating. First, the build plan's "an outside process of another user on the login node" cannot
+be created without a second account; the test uses a container in the default user namespace (a subordinate uid of
+the same host user), which the socket mode 0600 refuses, and a second agent's identity on the first agent's socket,
+which the proxy refuses with 403. Second, a real `serve` listening on no TCP port is checked by the cold-start site
+test, not by `test_walls_site.py`.
+
+**A finding of the shadow test.** Gate 3 does **not** refuse a package `evaluate/__init__.py` next to the protected
+module `evaluate.py`: the package reaches the mirror. It cannot change a score, because the scorer's `/eval` is
+`scoring.stage_evaluator`, an export of the pinned commit from the lab's own clone, and the test asserts that
+the staged evaluator is the pinned one. The wall is therefore the pinned export, not gate 3's list of protected
+names. Reversing this decision would need gate 3 to list the package form of each protected module.
+
 ## Confidence
 
 Sure of: the layout of the case set and the evaluator (read from `trial_tools.py` and `submission.py`, and tested);

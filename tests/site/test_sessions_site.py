@@ -25,6 +25,7 @@ from helpers import (
     ADMIN,
     DUMMY_TOKEN,
     build_lab,
+    commit_config,
     gone,
     records,
     run_serve,
@@ -210,6 +211,7 @@ def cold(site):
     site_file.write_text(
         site_file.read_text().replace(str(site.root / "sa" / "podman"), str(PODMAN))
     )
+    commit_config(site)  # the edits above leave lab.yaml and the site file uncommitted
     for repo in ("project", "project-hidden"):
         subprocess.run(
             ["git", "-C", site.scratch / repo, "init", "-q", "-b", "main"], check=True
@@ -218,6 +220,7 @@ def cold(site):
     return site
 
 
+@pytest.mark.selfcheck
 def test_the_real_cold_start_serves_on_sockets_only_and_stops_cleanly(cold):
     """``autoresearch start`` on a lab without agents (so no Claude is started): lock, sockets, servers, clean stop."""
     sockets = start(cold.private, base=cold.holder)

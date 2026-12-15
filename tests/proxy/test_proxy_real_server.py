@@ -60,9 +60,9 @@ pytestmark = pytest.mark.the_lab_api
 
 
 class RealLab:
-    """The real server, its state, and a proxy in front of it with one agent per table row."""
+    """The real server, its state, and a proxy in front of it with one agent per table row (``proxy_options`` go to the :class:`Harness`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, **proxy_options) -> None:
         self.folder = socket_folder()
         self.sock = self.folder / "lab.sock"
         repo, self.state = self.folder / "repo", self.folder / "state-lab"
@@ -118,7 +118,7 @@ class RealLab:
                 f"{API}/agents/register", json={"role": role}
             ).json()["agent_id"]
             agents[lab_id] = Agent(lab_id, role, os.urandom(32).hex(), api_id)
-        self.proxy = Harness(self.sock, self.folder, agents)
+        self.proxy = Harness(self.sock, self.folder, agents, **proxy_options)
 
     def python(self, code: str, stdin: str = "") -> str:
         """Run ``code`` with the server's own Python and environment; return its standard output."""

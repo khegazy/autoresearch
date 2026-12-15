@@ -86,13 +86,8 @@ def image(scratch):
     return build_image(*scratch, tag="site-test")
 
 
-@pytest.fixture(scope="module")
-def lab(tmp_path_factory, scratch, image):
-    """One agent's folders, a dummy-token env file, and a fake proxy on its socket.
-
-    As the real proxy will, the fake binds its socket with mode 0600 inside a 0700 folder.
-    """
-    root = tmp_path_factory.mktemp("agent")
+def agent_root(root, password):
+    """Fill the folder ``root`` with one agent's mounts (clone, home, managed settings, hooks, a 0700 socket folder, role) and a dummy-token env file holding ``password``; return ``root``."""
     for folder in ("clone", "home", "managed", "hooks"):
         (root / folder).mkdir()
     (root / "sock").mkdir(mode=0o700)
@@ -100,8 +95,18 @@ def lab(tmp_path_factory, scratch, image):
     write_managed_settings(root / "managed")
     write_env_file(
         root / "env",
-        {"CLAUDE_CODE_OAUTH_TOKEN": DUMMY_TOKEN, "THE_LAB_PASSWORD": DUMMY_PASSWORD},
+        {"CLAUDE_CODE_OAUTH_TOKEN": DUMMY_TOKEN, "THE_LAB_PASSWORD": password},
     )
+    return root
+
+
+@pytest.fixture(scope="module")
+def lab(tmp_path_factory, scratch, image):
+    """One agent's folders, a dummy-token env file, and a fake proxy on its socket.
+
+    As the real proxy will, the fake binds its socket with mode 0600 inside a 0700 folder.
+    """
+    root = agent_root(tmp_path_factory.mktemp("agent"), DUMMY_PASSWORD)
     proxy = FakeProxy(str(root / "sock" / "proxy.sock"), FakeProxy.Handler)
     proxy.requests = []
     (root / "sock" / "proxy.sock").chmod(0o600)
@@ -171,6 +176,7 @@ def test_image_has_the_pinned_claude_and_the_clients(lab):
     assert "precedence ::ffff:0:0/96  100" in info["gai"]
 
 
+@pytest.mark.selfcheck
 def test_environment_holds_only_the_expected_variables(lab):
     """Image variables plus exactly what the launcher passes: no host variable leaks in."""
     names = lambda out: {line.split("=")[0] for line in out.splitlines() if "=" in line}  # noqa: E731
@@ -186,6 +192,7 @@ def test_environment_holds_only_the_expected_variables(lab):
     assert not [n for n in launched if n.startswith(("MOUNT_", "ENABLE_", "SLURM"))]
 
 
+@pytest.mark.selfcheck
 def test_token_never_appears_in_any_command_line(lab):
     """The dummy token reaches the container through the env file only: it is in the
     container's environment, and in no command line on the host or in the container."""
@@ -247,6 +254,7 @@ def test_forwarder_carries_the_labs_own_client_to_a_private_socket(lab):
     assert {h["Authorization"] for _, h in lab["proxy"].requests} == {f"Basic {login}"}
 
 
+@pytest.mark.selfcheck
 def test_default_user_namespace_is_refused_by_a_private_socket(lab):
     """Documents why ``--userns=keep-id`` is used: without it the image's user maps to a
     subordinate uid, which the host user's 0600 socket refuses. If this starts failing,
@@ -309,6 +317,7 @@ print(json.dumps({
 """
 
 
+@pytest.mark.selfcheck
 def test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege(lab):
     """With the host user's uid inside (``keep-id``), a read-only mount must still refuse
     every write, rename, delete and chmod, by owner or not, and no remount may work."""
@@ -354,6 +363,7 @@ print(json.dumps({
 """
 
 
+@pytest.mark.selfcheck
 def test_network_and_filesystem_wall(lab):
     """From inside: Anthropic is reachable over IPv4 (a TCP connect to 443, nothing sent),
     the host's loopback and the node's address are not, and /global, /pscratch, home and
@@ -439,6 +449,7 @@ print(json.dumps({"planted": planted, "after": markers(), "guard": [guard.return
 """
 
 
+@pytest.mark.selfcheck
 def test_planted_python_startup_code_does_not_run_in_the_guard(lab):
     """An agent can write its own home and ``/tmp``: it plants ``usercustomize.py`` and a
     ``.pth`` file in its user site folder and sets ``PYTHONPATH`` and ``PYTHONSTARTUP``. A
@@ -511,6 +522,7 @@ print(json.dumps({
 """
 
 
+@pytest.mark.selfcheck
 def test_the_container_is_bounded_and_its_image_read_only(lab):
     """Review finding H1-H3: podman-hpc turns seccomp off by default; the image's own
     layer was writable (and sits on the node-local disk every user's containers share);
@@ -527,6 +539,7 @@ def test_the_container_is_bounded_and_its_image_read_only(lab):
     assert report["hardlink"] == "EXDEV"  # clone and home are separate mounts
 
 
+@pytest.mark.selfcheck
 def test_a_mount_variable_in_the_containers_environment_mounts_nothing(lab, scratch):
     """Review finding M1: podman-hpc's prestart hook reads the *container's* environment
     (``hook_tool.py``) and bind-mounts host folders for ``MOUNT_HOME`` and friends; with
@@ -572,22 +585,15 @@ print(json.dumps({
 """
 
 
+@pytest.mark.selfcheck
 def test_two_agents_share_nothing_but_the_host_user(lab, tmp_path):
     """S19 between agents: both containers map to the same host uid (``keep-id``), so only
     namespaces separate them. Agent B runs while A looks: A's namespaces, process list,
     shared memory, /tmp and forwarder are its own; B's password is in no process A sees."""
     other = tmp_path / "b"
     other.mkdir(mode=0o700)
-    for folder in ("clone", "home", "managed", "hooks"):
-        (other / folder).mkdir()
-    (other / "sock").mkdir(mode=0o700)
-    (other / "role.md").write_text("role\n")
-    write_managed_settings(other / "managed")
     password_b = "dummy-b-" + uuid.uuid4().hex
-    write_env_file(
-        other / "env",
-        {"CLAUDE_CODE_OAUTH_TOKEN": DUMMY_TOKEN, "THE_LAB_PASSWORD": password_b},
-    )
+    agent_root(other, password_b)
     proxy_b = FakeProxy(str(other / "sock" / "proxy.sock"), FakeProxy.Handler)
     proxy_b.requests = []
     threading.Thread(target=proxy_b.serve_forever, daemon=True).start()

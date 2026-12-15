@@ -56,6 +56,7 @@ from helpers import (
     real_servers,
     write_case_set,
 )
+from test_fetch_commit import git
 
 ALLOCATION = os.environ.get("AUTORESEARCH_GPU_ALLOCATION")
 SCRATCH = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
@@ -92,6 +93,12 @@ CASES = {f"c{i}": {"problem.case": f"c{i}"} for i in range(1, 5)}
 SEEDS = 4
 
 
+@pytest.fixture(autouse=True)
+def real_scorer_child(fake_rread_child, monkeypatch):
+    """Score in the real scorer container: undo the fake child that ``tests/conftest.py`` puts in every test."""
+    monkeypatch.undo()
+
+
 @pytest.fixture(scope="module")
 def lab():
     """One lab on scratch with real servers, real Slurm and the real trial image; the case set is made up."""
@@ -117,6 +124,19 @@ def lab():
     }  # fmt: skip
     try:
         with real_servers(path, scheduler=False, lab_changes=changes, site_changes=site, problem={"baseline_commit": "0" * 40}) as made:  # fmt: skip
+            project = (
+                made.root / "project"
+            )  # the scorer exports the working evaluator's commit: an empty tree is no archive
+            (project / "evaluate.py").write_text(
+                "# the place of the working evaluator; the private evaluator is laid over this export\n"
+            )
+            git(project, "add", "evaluate.py")
+            git(project, "commit", "-qm", "working evaluator")
+            made.commit = git(project, "rev-parse", "HEAD")
+            git(
+                made.root / "project-hidden", "fetch", "-q", str(project), "HEAD"
+            )  # the hidden server's clone must hold it too
+            made.sub.fetch = lambda agent, approach, bundle: made.commit
             made.cases = made.private / "hidden" / "sel-v1"
             write_case_set(made, CASES)
             (made.private / "evaluator").mkdir()

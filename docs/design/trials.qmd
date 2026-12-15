@@ -168,8 +168,9 @@ env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P \
 - Every podman-hpc call uses the cleaned environment of `docs/sites/perlmutter.qmd` Sec. 2,
   so nothing is written outside the lab's folders.
 - Reference the image in `lab.yaml` as `localhost/autoresearch-trial:<tag>`; the specification
-  asks for a digest (`image: <name>@sha256:<digest>`). Whether podman-hpc accepts a digest
-  reference for a locally built image was not tested; see "Confidence".
+  asks for a digest (`image: <name>@sha256:<digest>`). podman-hpc accepts a digest
+  reference for a locally built image on a login node (`docs/sites/perlmutter.qmd`, Section 13); on a compute
+  node it was not tested.
 - Rebuild after `uv.lock` changes. CI tests an unpinned CPU PyTorch (issue item 5 of
   `docs/notes/issues/test_problem_followups.md`), so the image is the place where the lock's
   GPU build is exercised.
@@ -313,7 +314,7 @@ what the unit tests say.
   interface that could reach it, which is the stronger evidence).
 - Why container starts are serialised (about 8 s each, `docs/sites/perlmutter.qmd` Section 6)
   was not investigated.
-- A digest-pinned image reference for a locally built image was not tested.
+- A digest-pinned reference was run only on a login node (Section 13 of the site page); a compute node was not tested.
 - Whether the pipes reach end-of-file promptly when a step ends on a compute node (the join is
   bounded because this is not measured) and how long a 10 000-entry walk of `out/` takes on scratch
   are not measured. Whether podman-hpc enforces `--memory` inside a Slurm step was measured on

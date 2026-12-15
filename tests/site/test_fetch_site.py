@@ -22,6 +22,7 @@ IMAGE = "localhost/autoresearch-agent:site-test"
 PODMAN = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent")) / "podman"
 pytestmark = [
     pytest.mark.site,
+    pytest.mark.selfcheck,
     pytest.mark.skipif(shutil.which("podman-hpc") is None, reason="needs podman-hpc"),
 ]
 
