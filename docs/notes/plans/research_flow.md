@@ -97,7 +97,7 @@ flowchart TB
   and starts a **fresh agent** in the slot (your rule of 14 Dec 2026, which replaces the
   plan's "at the end of a problem", Plan L757). The one exception: a student moving to the
   problem its own problem waits on keeps its conversation (Q-PLAN-10 (c), confirmed in
-  Q-PLAN-11). Only written material carries over: reports, findings, idea notes, code, the
+  Q-PLAN-11 and Q-PLAN-12). Only written material carries over: reports, findings, idea notes, code, the
   library and the problem's **running handoff note**, which each departing student updates
   (what it learned, next ideas, traps in the code, open items); the conversation does not
   (Plan L769). This keeps each conversation short. Students must write code the next agent
@@ -397,7 +397,7 @@ What your answers add:
      needed (Plan L285).
    - *Its memory:* the student writes its handoff note as at every approach end. Moving to
      the problem its own problem waits on, it keeps its conversation; any other move brings a
-     fresh agent (your answer to Q-PLAN-10, option (c), confirmed in Q-PLAN-11).
+     fresh agent (your answer to Q-PLAN-10, option (c), confirmed in Q-PLAN-11 and Q-PLAN-12).
 
 ## What changed in my description
 
@@ -416,11 +416,9 @@ Q-PLAN-2, Q-PLAN-13 and Q-PLAN-14 are answered; your answers are in
 `docs/notes/questions/answered.md`. These questions in `docs/notes/questions/open.md` still change this flow
 (not copied here; `open.md` is the source of truth):
 
-- **Q-PLAN-12.** Keep the one exception to replacing a student after each approach (a move
-  to the problem its own problem waits on)?
 - **Q-SESS-1.** Should the postdoc also be replaced from time to time? Updated for your
   reason for replacing students.
-- **Q-PLAN-4.** The acceptance test: C-14 (Welch's test exceeds its level when the two
-  spreads differ; explainer in `research/2026-12-14_acceptance_rule_explained.md`), C-12
-  and C-34.
+- **Q-STAT-2.** The acceptance test's remaining choices: Welch's test exceeds its level
+  when the two spreads differ, and optional extra rules (explainer in
+  `research/2026-12-14_acceptance_rule_explained.md`).
 - **Q-BUDGET-1.** What a trial's budget check compares.

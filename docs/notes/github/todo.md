@@ -65,7 +65,12 @@ order listed. Every branch contains the whole branch before it, so no merge conf
   build's stray virtual environments (about 0.9 GiB) were removed. Each lab keeps its private
   repository and nightly backups on home, so please free a few GiB before the test lab runs.
 
-- **Q-SEC-1, Claude token.** Running an agent inside a container (work package 3b) needs a
-  token from `claude setup-token`, saved at `projects/autoresearch/private/secrets/claude_token`
-  (outside this repository, never committed). It also needs your approval for the first
-  supervised test turn.
+- **Q-SEC-1, the agents' Claude account.** You will create a separate account and provide
+  its keys (your answer of 14 Dec 2026). Until then S12, S13 and the short S2 wait, and so do
+  the unattended runs S2, S9 and S5 (Q-PLAN-5). The token goes in
+  `projects/autoresearch/private/secrets/claude_token` (outside this repository, never
+  committed), as in Q-SEC-1's step 2.
+
+- **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
+  webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
+  your email address in the site file's `mail.owner`, before the test lab starts.

@@ -15,107 +15,52 @@ never collide.
 
 ---
 
-## Q-PLAN-4. The consistency-pass items that still need you (C-12, C-14, C-34)
+## Q-PLAN-15. Must the usage test S5 run for a full week?
 
-- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; reduced
-  and explained 2026-12-14 from `research/2026-12-14_consistency_pass_status.md`.
-- **Status, 14 Dec 2026:** your answers to C-32, C-39, C-45, C-53, C-55 and C-58 are in
-  `answered.md`; C-23 is merged into Q-SEC-1, as you asked. Three remain.
-- **C-14 and C-34, the acceptance rule's statistics.** You asked for a separate explanation
-  of Welch's test, of every problem that needs your input, and of better alternatives (which
-  could be added to the repository as another rule to choose from), and for C-34 to be
-  explained more carefully. Both are explained in
-  `docs/notes/research/2026-12-14_acceptance_rule_explained.md`, written for 4 seeds per arm
-  (your C-58 answer). The original wording is kept below.
-  - **C-14, the acceptance rule's bar rises fast with each candidate.** To keep the chance of
-    any false acceptance below alpha, candidate *i* is tested at a level that shrinks like
-    1/*i*². With Welch's test, to be accepted 80% of the time a challenger must beat the best
-    by delta plus this many seed-to-seed standard deviations:
+- **Asked by:** lead agent, 2026-12-14, after your question on Q-PLAN-5: "Why must it run for
+  one week? I want to use the setup within the next few days."
+- **Why the plan asks for a week:** "Test S5 runs for a full week, not a day, because the
+  weekly cap binds first" (Plan L845). Claude plans have a short rolling limit and a weekly
+  cap; a one-day run cannot show whether the lab hits the weekly cap or how the pause and
+  restart behave there. S5 also measures the login node's memory with every session
+  running, how far usage overshoots the 95% pause, and usage per agent-hour for each role
+  (Plan L1247, L1377-1378).
+- **S5 is a measurement, not a gate on correctness.** S2 (one hour) and S9 (one day) check
+  that the lab works unattended. S5 sizes the lab: how many students one seat carries.
+- **Options:**
+  - (a) **Do not wait for S5.** Use the setup after S9. S5's measurements are taken during
+    your first week of real use instead (the plan's Phase 6 already records lab measures
+    during a real direction's first week, Plan L1279), with two students and the 95% pause
+    protecting the seat.
+  - (b) A shorter S5, two or three days: it shows the overshoot and memory, but not the
+    weekly cap.
+  - (c) The full week, as planned, before real use.
+- **Recommendation:** (a). It gives you the setup in days, measures the same things, and
+  the weekly cap is then measured under real load rather than a test load. The cost: if
+  the cap binds early, your first week may pause for a while. This is my reasoning.
+- **Your answer:**
 
-    | Seeds per arm | Candidate 1 | Candidate 5 | Candidate 10 |
-    | --- | --- | --- | --- |
-    | 3 | 2.9 | 6.9 | 9.9 |
-    | 10 | 1.3 | 2.0 | 2.3 |
+## Q-STAT-2. The acceptance rule's remaining choices (from the explainer)
 
-    *When it bites:* a project with hour-long trials affords about 3 seeds and stops
-    accepting anything after a few candidates. *Options:* (a) keep the plan's levels (the
-    spec caps a problem at 10 candidates; the first 10 levels use only 94% of alpha);
-    (b) since the cap is 10, give every candidate alpha/10 (then 1.7 deviations at every
-    candidate with 10 seeds: harder for candidate 1, easier from candidate 3 on);
-    (c) control the expected share of false acceptances instead of the chance of any
-    (online false-discovery-rate control, Javanmard and Montanari, 2018, arXiv:1603.09000):
-    more power, a weaker promise; (d) more seeds for long-trial projects. *Recommendation:*
-    (a) for the test lab; decide per project when you set its rule.
-    - **Correction, 14 Dec 2026:** the table above was computed with the pooled Student
-      t-test, not Welch's test. Welch's values (80% acceptance, in seed-to-seed standard
-      deviations beyond delta, at candidates 1, 5 and 10) are 3.27, 10.7 and 18.2 with 3
-      seeds; 2.38, 5.23 and 7.18 with 4 seeds; 1.28, 2.02 and 2.33 with 10 seeds. Option (b)
-      with 3 seeds needs 6.31, not 4.8; with 4 seeds, 3.76. Recomputed independently by the
-      explainer's author and its reviewer (explainer Sections 3.2 and 3.5).
-    - **New finding, 14 Dec 2026:** with 4 seeds, Welch accepts 1.3 to 2.9 times its level at
-      candidates 3 to 10 when one arm's variance is 10 to 30 times the other's (issue
-      `welch_exceeds_level_with_unequal_spreads.md`, with a simulated fix and its cost).
-    - **Your decisions** are set out as D1 to D7 in Section 5 of the explainer, each with
-      options and a recommendation: how alpha is spread over candidates (recommended:
-      alpha/10 for each of at most 10 candidates), seeds per arm (at least 4), whether cases
-      may count as replicates (only when each case is trained with its own seed), paired
-      seeds, the values of alpha and delta, the boundary test (C-34), and a two-stage design
-      that adds 4 more seeds only when the answer is unclear (recommended for NeurDE). Two
-      of these would be new rules to choose from beside Welch, which brings back the
-      `acceptance.test` setting removed on 14 Dec (D-038).
-    - **Your reply, 14 Dec 2026:** "I do not understand this Welche's test sufficiently.
-      Create a separate markdown file explaining it to me and describe all the problems
-      that need my input. If there are better alternatives I'm open to them, they can be
-      added to the repo as another criteria to select from."
-  - **C-34, the graduation boundary test is too small and, as worded, degenerate.** It runs
-    the baseline against a copy whose scores are better by exactly delta and checks the
-    acceptance rate is "within about one point" of the stated level, over 400 comparisons.
-    400 comparisons fail a perfectly calibrated rule a quarter to a third of the time, and catch a
-    rule that accepts 1.4 times its level (as the plan's bootstrap did, Q-STAT-1) only 26% of the
-    time. The "copy" must be an independent re-run with scores multiplied by e^(-delta), not
-    the same runs shifted (that is a wording fix). Fresh runs cost about 75 node-hours.
-    *Options:* (a) run about 200 baseline seeds once (about 2 node-hours) and draw thousands
-    of comparisons from them, judged with an exact binomial interval (the reuse makes the
-    interval somewhat too narrow); (b) 1,200 to 2,000 fresh comparisons (225 to 375
-    node-hours); (c) keep 400 fresh, with an exact interval (catches only gross errors).
-    *Recommendation:* (a).
-    - **Your reply, 14 Dec 2026:** "I don't understand, explain more carefully and clearly."
-  - **C-12, what the postdoc writes while you are attached.** Items the postdoc writes while
-    your terminal is attached count as yours unless you click "not mine", and items that are
-    yours are protected (agents cannot edit their claims; cutting their budget waits for
-    you). *When it bites:* you leave the terminal attached overnight, and everything the
-    postdoc writes until morning is protected as yours. *Options:* (a) as specified;
-    (b) nothing counts as yours until you confirm it in the console (one click per item);
-    (c) count you present only if your terminal had input in the last 30 minutes (untested:
-    relies on tmux reporting a client's last activity). *Recommendation:* (c), else (b).
-    - **Your reply, 14 Dec 2026:** "Can you think of a more elegant solution. The postdoc
-      and come up with many ideas within 30 minutes, and clicking everything requires me to
-      remember each idea and go click them elsewhere, which is a good opportunity for
-      failure."
-    - **(d), proposed 14 Dec 2026: your own words decide, and the lab checks them.**
-      1. *The postdoc cites you.* An item counts as yours only if the postdoc, when it
-         writes the item, quotes the words you typed that the item comes from (a new
-         argument, for example `professor_words`). Everything else the postdoc writes is
-         its own, even while you are attached.
-      2. *The lab checks the citation.* It accepts the quote only if your terminal had
-         keyboard input in the 30 minutes before (tmux's record of a client's last input,
-         kept outside the container), and the quoted words appear in a message you typed
-         in that conversation (the postdoc's Claude Code transcript). Otherwise the item
-         is the postdoc's, and the postdoc is told why.
-      3. *You review nothing by default.* The console's "made while you were here" list
-         and the digest show each item beside the sentence of yours it came from, so you
-         do not have to remember it; "not mine" stays for the rare mistake.
-      - *Why it fits your concern:* many ideas in 30 minutes cost you no clicks; a
-        terminal left attached overnight protects nothing, because you typed nothing; and
-        an idea the postdoc had on its own is never mistaken for yours.
-      - *Not yet known:* whether tmux updates a client's activity time only on keyboard
-        input and not on screen output (a short test), and whether the transcript
-        separates your typed messages from text the lab delivers (lab messages arrive
-        through the agent's tools, so it should; to be checked). The transcript sits in
-        the agent's writable home, so check 2 alone could be forged; with check 1, a
-        forgery would also need you to be typing at that moment.
-    - *Recommendation now:* (d). If the tmux test fails, (d) without check 1, plus (c)'s
-      30-minute window measured from your relayed or typed messages.
+- **Asked by:** lead agent, 2026-12-14, after your answers to C-14 and C-34. Details in
+  `research/2026-12-14_acceptance_rule_explained.md` (Sections 2.6 and 5).
+- **What is left.** Your answers settled how the level shrinks (C-14 (a)) and the
+  boundary test (C-34 (a)). Still open:
+  1. *Unequal spreads.* With 4 seeds, Welch accepts more often than its level when one
+     arm's spread is much larger: 1.3 to 2.9 times at candidates 3 to 10 for variance
+     ratios of 10 to 30; about 1.1 to 1.2 alpha over 10 candidates in total (issue
+     `welch_exceeds_level_with_unequal_spreads.md`). Options: (a) accept and document it;
+     (b) the conservative degrees of freedom, which hold the level but need about 1.6 times
+     the effect at candidate 5; (c) more seeds when the spreads differ (with item 2's D7).
+  2. *Optional extra rules to choose from per lab* (your earlier "they can be added to the
+     repo as another criteria to select from"): the cell test when each case is trained
+     with its own seed (D3), the paired test (D4, only if seeds are strongly correlated),
+     and the two-stage design that adds 4 seeds only when the answer is unclear (D7).
+  3. *alpha and delta* (D5): alpha 0.05 for the test lab; delta set per project from the
+     science.
+- **Recommendation:** 1 (a) for the test lab, revisited when a real project's spreads are
+  measured; 2: none now, D7 added before NeurDE; 3 as stated. The build continues with
+  Welch alone until you answer.
 - **Your answer:**
 
 ## Q-SEC-1. The Claude credentials: the agents' token, the lab's usage reading (C-23), and the first test turn
@@ -184,44 +129,11 @@ never collide.
   both before week-long runs, because a token inside a container with internet access is
   the one secret the container walls cannot protect.
 - **What I need from you:** steps 1 and 2, and "yes" to step 4.
-- **Your answer:**
-
-## Q-PLAN-12. Keep the one exception to "replace after each approach"?
-
-- **Asked by:** lead agent, 2026-12-14, after your answer to Q-PLAN-11.
-- **Explanation:** You answered Q-PLAN-10 with (c): a student moving to the problem its own
-  problem waits on keeps its conversation, because it carries what it knows straight back.
-  Your answer to Q-PLAN-11 ("Replace after each approach, and make the handoff a running
-  note") did not mention this exception, so I kept it (D-050).
-- **Options:** (a) keep the exception; (b) no exception: every approach end starts a fresh
-  agent, and what the moving student knows goes only through the two problems' handoff notes.
-- **Recommendation:** (b), on reflection. The running note now carries what a student has
-  learned, so the exception buys little, and it is the one case where a conversation can
-  grow across several approaches, which is what you wanted to avoid. One rule is also
-  simpler to build and test. This is my reasoning, not a measurement.
-- **Your answer:**
-
-## Q-PLAN-5. Approvals the build will need later
-
-- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 10).
-- **Explanation:** None of these blocks work now. Each will block a later package if it
-  arrives late, so they are asked together, now.
-  1. **Unattended runs.** Your go-ahead, separately, for S2 (one hour), S9 (one day) and S5
-     (one week) in WP11. S5 uses your Claude seat for a week, and the lab pauses its own
-     use at 95% of the seat's limit; Q-SEC-1's option of a separate seat matters here.
-  2. **Branch protection and identities.** The setup checklist (Step A3) asks for branch
-     protection on `main` of this repository and of the test-project repository before any
-     agent starts, a GitHub machine account for the lab manager, and a separate merge
-     identity for the stand-in professor (C-32).
-  3. **Pings.** A Slack webhook and an email route, or a decision that Phase 1 uses only
-     the file inbox (C-41).
-  4. **Compute ceiling.** The test's total in GPU node-hours (C-40), which fixes WP9b's
-     budgets and WP11's length.
-- **Recommendation:** (1) decide when WP9g passes; I will ask again then. (2) Turn on
-  branch protection for `main` now (listed in `github/todo.md`); defer the machine
-  account to WP9a. (3) File inbox only for Phase 1. (4) 50 GPU node-hours for Phase 1,
-  revised after WP6 measures the trial time. This number is my guess, not a measurement.
-- **Your answer:**
+- **Your answer (14 Dec 2026, verbatim):** "I will try to create a new account and provide
+  keys for that account. Wait on this until I can create the account."
+- **Status:** waiting for you. Read as option (b) for the token, and for the usage reading
+  too: the lab should read the new account's usage, not your own. S12, S13 and the short S2
+  wait until you provide the keys; no work depends on them before package 3b-2.
 
 ## Q-SPEC-1. Approve the interface specification (WP2a)
 
@@ -275,22 +187,6 @@ never collide.
   mounted image file). Strong isolation, but needs privileges the lab does not have.
 - **Recommendation:** (a). The build continues on it; the limits are set provisionally and
   measured in the test lab.
-- **Your answer:**
-
-## Q-ENV-6. Should each trial get a memory limit?
-
-- **Asked by:** lead coding agent, 2026-12-13 (from the WP5 review).
-- **Explanation:** Several trials share one GPU node's job. Today a trial has no memory
-  limit of its own, so one trial that allocates without bound could make the kernel kill
-  its siblings. Its `/tmp` is memory-backed (8 GiB at most), which counts against memory too.
-  The trial's process limit is 4096. These numbers are provisional.
-- **Options:** (a) `--memory` per trial = the job's memory divided by the number of trials
-  in it, so one trial cannot take a sibling's share (a few lines in `trial.py`, measured in
-  S17); (b) no per-trial limit, relying on Slurm's limit for the whole job, which protects
-  the node but not the siblings.
-- **Recommendation:** (a), with the per-trial share checked in the S17 packing test. This is
-  my reasoning; I have not measured how podman-hpc's memory limit interacts with Slurm's on
-  compute nodes.
 - **Your answer:**
 
 ## Q-SESS-1. Should the postdoc (or another fixed role) be replaceable?

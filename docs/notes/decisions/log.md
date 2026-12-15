@@ -793,3 +793,17 @@ is the last complete version (3c3ca0b) followed by every entry added since, in o
 (Q-PLAN-9, -10, -11, -2, -13, the rest of -2, -14); the three questions are back in
 `open.md` exactly as they were in bc13ff7, still unanswered. Edits to notes now read a file
 into a variable before opening it for writing.
+
+**D-055. Owner's answers of 14 Dec 2026 to Q-PLAN-4, Q-PLAN-12, Q-PLAN-5, Q-ENV-6 and
+Q-SEC-1.** C-14 (a): the levels `alpha * 6 / (pi^2 i^2)` stay; the owner's "the size of 10
+seeds should be determined in the lab configuration" is already met (`acceptance.seeds` is
+required per lab, the candidate cap is `budget.problem.full_evals`); the rest of the
+explainer's choices went to Q-STAT-2. C-34 (a): the boundary test uses a pool of about 200
+baseline seeds, about 1.9 node-hours, not 75. C-12 (d): spec R5-35, an item counts as the
+professor's only if the postdoc quotes his typed words, checked against tmux input in the
+last 30 minutes and the transcript; S10 checks both assumptions first. Q-PLAN-12 (a): the
+move exception stays. Q-PLAN-5: S2 and S9 approved, but the build stops before them until
+the agents' separate account exists; S5's week asked in Q-PLAN-15; branch protection is the
+owner's; Phase 1 pings go to Slack and email; the test lab's ceiling is 50 GPU
+node-hours. Q-ENV-6 (a): a per-trial memory limit, not built yet (issue
+`trial_memory_limit.md`). Q-SEC-1: waiting for the owner's new account and keys.
