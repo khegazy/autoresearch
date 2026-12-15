@@ -963,7 +963,7 @@ by `serve`:
 | --- | --- | --- |
 | `seq` | int | Strictly increasing |
 | `at` | time | |
-| `kind` | `approval`, `mark`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_disowned`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `alert_cleared`, `alert_hold`, `config_reload`, `capability_rejected`, `takeover`, `waiting`, `problem_move` | A finding's status lives in its record only (review W16); the postdoc's verdict on a report is its `accepted_by_postdoc` or `returned_by_postdoc` mark (Section 3.2). Writers: `budget_allocation` and `pool_extension` by `allocate_budget` and `extend_pool`, and `budget_allocation` also by the lab for a cross-problem refund (R5-24); `direction_decision`, `refinement_reversal`, `allowance_restore` and `alert_hold` by the console from Phase 3, when their forms exist (review R3-28) |
+| `kind` | `approval`, `mark`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_disowned`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `alert_cleared`, `alert_hold`, `config_reload`, `capability_rejected`, `takeover`, `waiting`, `problem_move`, `refinement_skip` | A finding's status lives in its record only (review W16); the postdoc's verdict on a report is its `accepted_by_postdoc` or `returned_by_postdoc` mark (Section 3.2). Writers: `budget_allocation` and `pool_extension` by `allocate_budget` and `extend_pool`, and `budget_allocation` also by the lab for a cross-problem refund (R5-24); `direction_decision`, `refinement_reversal`, `allowance_restore` and `alert_hold` by the console from Phase 3, when their forms exist (review R3-28) |
 | `by` | `professor`, `stand_in`, `postdoc`, `lab_manager`, `owner` | `owner` for the owner's commands (`config_reload`, `takeover`), which differ from the stand-in's in a test lab (review W32) |
 | `target` | id | |
 | `value` | kind-specific | For `approval`: `approve`, `reject`, `send_back`, or `stale` (written by `lab_manager` when the action changed before it was applied, Section 7). For `mark`: the mark name (its extra field is `verdict` or `reason`, below). For `alert_cleared`: nothing beyond `by`, `at` and `target`, which are the alert's clearing. For `acceptance`: `{verdict, rounded_full_score}` only, through R-VIEW; the statistic and bound stay in the candidate record |
@@ -1459,14 +1459,26 @@ relative to that stored value is not applied; it files a `direction_change` requ
 7. **Budgets.** Problem pool (node-hours, trials, days since the problem opened, not counting the days its `waits_on` was not empty, from its `waiting` decisions; R5-23), the
    student's allocation, `budget.project.<site>`, and `budget.review` for review kinds, each
    against the reserved size.
-8. **Refinement and unseen new approaches.** Provisional (Q-PLAN-2: 8a is the owner's
-   direction of 14 Dec, with details to confirm; 8b is the lead agent's proposal).
+8. **Refinement and unseen new approaches.** 8a is set by the owner's answers of 14 Dec
+   (Q-PLAN-2 Q2 to Q7; R5-32); 8b is the lead agent's proposal, provisional (Q-PLAN-2 Q8).
    a. *Refinement.* A refinement is an approach on the problem that is the approach of a
       candidate the acceptance rule accepted, or descends from one (Decisions row 2), or
       whose branch contains an accepted candidate's commit. Each accepted candidate opens one
-      refinement. It ends after `refinement.max_rounds` rounds or when its trials have spent
-      `refinement.budget_share` of the pool, whichever comes first; a later trial of it is
-      refused. Before the problem's first accepted candidate there are no refinements. A
+      refinement, unless the postdoc records that it needs none: the student proposes
+      "refine" or "skip" with a reason, and a skip is a `refinement_skip` decision (owner,
+      14 Dec: "Refinement can be skipped if it is not necessary"; the proposer and decider are
+      the lead agent's rule). It ends after `refinement.max_rounds` rounds or when its trials
+      have spent `refinement.budget_share` of the pool, whichever comes first; a later trial
+      of it is refused; a digest read does not renew it (Q3). One round is trials of variants
+      on the working evaluation, then one comparison batch there of the chosen version
+      against the current version, `acceptance.seeds` seeds each (Q2). The final tuned
+      version gets one hidden full evaluation in the same batch as the current version,
+      counted against `budget.problem.full_evals` (Q5). Candidates of other students do not
+      wait: each is tested against the current best's version at that moment, and its
+      leaderboard row names that version (Q6). The tuned baseline is the problem's first
+      accepted approach: it is refined at the start under the same limits, by a student the
+      postdoc assigns, and is not re-tuned when first beaten (Q7). Apart from the baseline,
+      before the problem's first accepted candidate there are no refinements. A
       tuned version replaces the accepted version as the current best's reference if its
       mean log score (Eq. (1)) is lower than the current version's in the comparison batch,
       with no acceptance test and no candidate number; the claim "better by delta" stays with
@@ -2009,7 +2021,7 @@ Not adopted, or changed:
 | C-02 | Account, constraint and QOS are in the site file. `lab_job_share` is not used: the owner set 2 jobs per student (D-011, D-014), and `jobs.total_max` caps the instance at 4 during the build (D-020) |
 | C-03, C-04 | Provisional answers of Q-PLAN-2 and Q-PLAN-3 (gate 8; Section 7) |
 | C-33 | Adopted for review and skeptic, as an automatic placeholder pass that still allows nomination. For acceptance, Phase 1 uses the built rule rather than a fixed comparison (Section 4.3) |
-| C-08 | Adopted in substance: a re-tuned baseline enters as a candidate through `nominate_candidate`; the initial current best is the tuned baseline |
+| C-08 | Adopted in substance: the initial current best is the tuned baseline. Changed by R5-32: the baseline is refined at the start under gate 8a and is not re-tuned as a candidate when first beaten |
 | C-28 | Decided by D-008 (patch a pinned copy); not reopened |
 | C-58 | The challenger and the current best run as two experiments submitted together; one lab-written two-commit job is left for Phase 2 |
 | C-66 | Naming adopted, one folder (Section 10, item 8) |
@@ -2608,6 +2620,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-29 (owner, 14 Dec) | A student may move to another problem between approaches: `propose_move` (postdoc) and `answer_move` (student), the student's choice standing on disagreement, decision kind `problem_move`; allocations follow the move within each pool (D-048; memory: Q-PLAN-10) | 3.4, 5.2 |
 | R5-30 (owner, 14 Dec) | A fresh student agent at the end of every approach, from a handoff note that gains `learned` and `approach`; the one exception is a move to the problem the student's own problem waits on (Q-PLAN-10 (c), D-049; confirm Q-PLAN-11) | 3.3, 5.2 |
 | R5-31 (owner, 14 Dec) | The handoff is one running note per problem (`HO-P-<n>`, `problems/<P>/handoff.md`), updated by each departing student, at most `communication.handoff_max_chars`; a review fails on a trick the code depends on that is neither commented nor listed in `traps_in_code` (Q-PLAN-11 (a), D-050) | 3.2, 3.3, 2.3, 5.2 |
+| R5-32 (owner, 14 Dec) | Gate 8a set by Q-PLAN-2 Q2 to Q7: a refinement may be skipped (`refinement_skip`, the postdoc deciding on the student's proposal); one round defined; the budget does not renew; the final version's hidden evaluation; other candidates do not wait; the baseline refined at the start and not re-tuned when first beaten (changes C-08). Stage 3 is "Next approach" for one slot (Q1); a revisit item is chosen as a next approach with a larger agreed budget (Q9). 8b stays provisional (Q8) (D-051) | 3.4, 5.3, Section 11 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

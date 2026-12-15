@@ -749,3 +749,17 @@ in the note's `traps_in_code`. The student and reviewer prompt rules are collect
 new `plans/role_pack.md` until the role pack is written (package 10 part 2). The exception
 of Q-PLAN-10 (c) stays: the owner's answer did not remove it. *Reverse if:* the owner meant
 no exception (Q-PLAN-11 (b)).
+
+**D-051. Refinement settled; the ablation question opened (owner, 14 Dec 2026, Q-PLAN-2).**
+The owner chose (a) for Q1, Q3, Q5, Q6, Q7 and Q9. For Q2 the owner confirmed the round
+("trials of variants on the working evaluation, then one comparison batch") and added that
+"Refinement can be skipped if it is not necessary", for example for a new loss term. The
+lead agent chose who decides a skip: the student proposes "refine" or "skip" with a reason
+and the postdoc decides, as for a verdict, recorded as a `refinement_skip` decision so the
+digest shows it. Reason: a skipped refinement leaves the current best possibly under-tuned,
+which makes later acceptances easier, so it should not rest on the developer alone. Spec
+R5-32 rewrites gate 8a and changes C-08 (the baseline is refined at the start, not re-tuned
+when first beaten). Q8 was rewritten at the owner's request and stays open. The owner's
+question on ablation opened Q-PLAN-13 (who runs it, now that a fresh agent starts at every
+approach end, and from which budget). *Reverse if:* the owner wants skips decided by the
+student alone, or never skipped.
