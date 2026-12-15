@@ -844,6 +844,9 @@ def test_a_released_reservation_is_reserved_again_only_if_none_of_its_batches_is
     with pytest.raises(ValueError, match="already has a reservation"):
         lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)  # still held
     [first] = candidate_batch(lab, "C-P-001-01")
+    lab.sub.move(
+        [first], "approved"
+    )  # release cancels a batch that is still pending (nothing has started); this one is in its job
     lab.sub.release("C-P-001-01")
     with pytest.raises(ValueError, match="already has a reservation"):
         lab.sub.reserve(
@@ -912,3 +915,15 @@ def test_a_candidate_batch_cut_off_by_a_crash_leaves_no_tag_and_its_room_is_give
     assert again.state(made) == "approved" and list(again.reserved_batch.values()) == [
         "C-P-001-01"
     ]
+
+
+def test_a_release_cancels_the_pending_runs_of_its_batches_and_only_those(tmp_path):
+    lab = make_submission(tmp_path)
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
+    [held] = candidate_batch(lab, "C-P-001-01")
+    [other] = lab.sub.add_batch("agent", template="poisson", overrides={}, seeds=[0], steps=10, commit="a" * 40, branch="b", problem="P-001", approach="A-001", student="student1-g1")  # fmt: skip
+    lab.sub.release("C-P-001-01")
+    assert (lab.sub.state(held), lab.sub.state(other)) == ("cancelled", "pending")
+    lab.sub.reserve(
+        "C-P-001-01", jobs=1, walltime_s_=600
+    )  # nothing of it is in a job: reserved again

@@ -356,26 +356,24 @@ class TrialTools:
                 "invalid", f"{problem.id} has no baseline commit to compare against"
             )
         cases = sub.state_dir.parent / "hidden" / lab.project.case_set
-        made: list[list[str]] = []
         sub.reserve(candidate_id, 2 * len(per_trial), walltime_s(template, approach.trial_steps))  # fmt: skip
-        try:  # the arms' batches wait until all exist, then go to Slurm together (rule 6)
-            for commit, branch, arm_approach in arms:
-                made.append(sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id))  # fmt: skip
+        try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
+            made = [sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
+            scored = [
+                t for t in own if sub.state(t) in ("scored", "reviewed", "counted")
+            ]
+            by_score = sorted((t for t in scored if self.working_mean([t]) is not None), key=lambda t: self.working_mean([t]))  # fmt: skip
+            candidate = Candidate(
+                id=candidate_id, problem=problem.id, number=number, nominated_at=utc_now(),
+                level=lab.acceptance.alpha * 6 / (math.pi**2 * number**2), commit=arguments.commit, approach=approach.id,
+                trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
+            )  # fmt: skip
+            write_state_json(self.candidate_dir / problem.id / f"{candidate.id}.json", candidate)  # fmt: skip
         except BaseException:
-            for runs in made:  # nothing has started: cancelling charges nothing
-                sub.move(runs, "cancelled")
-            sub.release(candidate_id)
+            sub.release(
+                candidate_id
+            )  # cancels every run the reservation's batches hold, part-made arms included
             raise
-        scored = [t for t in own if sub.state(t) in ("scored", "reviewed", "counted")]
-        by_score = sorted((t for t in scored if self.working_mean([t]) is not None), key=lambda t: self.working_mean([t]))  # fmt: skip
-        candidate = Candidate(
-            id=candidate_id, problem=problem.id, number=number, nominated_at=utc_now(),
-            level=lab.acceptance.alpha * 6 / (math.pi**2 * number**2), commit=arguments.commit, approach=approach.id,
-            trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
-        )  # fmt: skip
-        write_state_json(
-            self.candidate_dir / problem.id / f"{candidate.id}.json", candidate
-        )
         return {"candidate": candidate.id, "number": number, "level": candidate.level, "required_effect": lab.acceptance.delta, "status": "under_evaluation"}  # fmt: skip
 
     def current_best(self, problem: Problem) -> Candidate | None:
@@ -410,6 +408,15 @@ class TrialTools:
             self.sub,
             {r.retry_of: t for t, r in self.sub.runs.items() if r.retry_of},
         )
+        known = {c.id for c in self.candidates()}
+        for (
+            owner,
+            held,
+        ) in (
+            sub.reservations.items()
+        ):  # a crash left arms with no record; the lock rules out a live nomination
+            if not held["released"] and owner not in known:
+                sub.release(owner)
         for c in (c for c in self.candidates() if c.verdict is None):
             reruns, changed = list(c.seed_reruns), False
             ended = lambda run: sub.state(run) in ("failed", "invalid")  # noqa: E731
