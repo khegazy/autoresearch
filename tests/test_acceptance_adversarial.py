@@ -179,3 +179,41 @@ def test_welch_holds_its_level_at_a_later_candidate():
         accepted += v.accepted
     se = np.sqrt(v.level * (1 - v.level) / sims)
     assert accepted / sims < v.level + 4 * se, (accepted / sims, v.level)
+
+
+@pytest.mark.parametrize(
+    ("cases", "seeds_new", "seeds_best", "candidate"),
+    [(3, 4, 4, 1), (5, 2, 7, 3), (1, 2, 2, 1), (4, 8, 3, 10)],
+)
+def test_bound_matches_welch_satterthwaite_without_scipy_stats(
+    cases, seeds_new, seeds_best, candidate
+):
+    """The bound, recomputed from the primary formulas with no call into ``scipy.stats``.
+
+    With per-seed means ``x`` (challenger) and ``y`` (best), ``a = s_x**2 / n_x`` and
+    ``b = s_y**2 / n_y``, the statistic ``(mean x - mean y - shift) / sqrt(a + b)`` is referred
+    to Student's t with ``f = (a + b)**2 / (a**2 / (n_x - 1) + b**2 / (n_y - 1))`` degrees of
+    freedom. Ref: Welch 1947, Biometrika 34(1-2), 28-35 (the approximate degrees of freedom
+    ``f``); Satterthwaite 1946, Biometrics Bulletin 2(6), 110-114 (the same approximation for a
+    general sum of mean squares). The equation numbers are not given because the adversarial
+    check of 15 Dec 2026 could not open either paper. The t quantile comes from the regularized
+    incomplete beta function, ``P(|T| > t) = I_{f/(f+t^2)}(f/2, 1/2)`` (Abramowitz and Stegun
+    1964, Handbook of Mathematical Functions, Eq. 26.7.1).
+    """
+    from scipy import special
+
+    rng = np.random.default_rng(100 + candidate)
+    new = np.exp(rng.normal(0.0, 0.3, (cases, seeds_new)))
+    best = np.exp(rng.normal(0.2, 0.6, (cases, seeds_best)))
+    v = acceptance_test(new, best, 0.05, 0.05, candidate)
+    x, y = np.log(new).mean(axis=0), np.log(best).mean(axis=0)
+    a, b = x.var(ddof=1) / x.size, y.var(ddof=1) / y.size
+    f = (a + b) ** 2 / (a**2 / (x.size - 1) + b**2 / (y.size - 1))
+    level = 0.05 * 6 / (np.pi**2 * candidate**2)
+    z = special.betaincinv(
+        f / 2, 0.5, 2 * level
+    )  # z = f / (f + t**2) at the upper quantile
+    upper = x.mean() - y.mean() + np.sqrt(f * (1 - z) / z) * np.sqrt(a + b)
+    assert v.level == pytest.approx(level, rel=1e-12)
+    assert v.upper_bound == pytest.approx(upper, rel=1e-9)
+    assert v.accepted == (upper < -0.05)
