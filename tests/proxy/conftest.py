@@ -185,7 +185,14 @@ class Harness:
             self.task.result(timeout=30)
         except BaseException:  # noqa: S110  (cancelled, as intended)
             pass
-        asyncio.run_coroutine_threadsafe(self.proxy.close(), self.loop).result(30)
+
+        async def finish() -> (
+            None
+        ):  # a cancelled server shuts down gracefully; wait for that
+            await asyncio.gather(*asyncio.all_tasks() - {asyncio.current_task()}, return_exceptions=True)  # fmt: skip
+            await self.proxy.close()
+
+        asyncio.run_coroutine_threadsafe(finish(), self.loop).result(30)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
         self.loop.close()

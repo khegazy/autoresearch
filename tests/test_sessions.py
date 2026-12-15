@@ -1427,6 +1427,42 @@ def test_resume_all_ends_the_container_of_an_agent_that_should_not_run(lab):
     assert not lab.containers() and not lab.tmux_sessions()
 
 
+def test_resume_all_does_not_end_the_container_of_an_agent_the_owner_resumed_since_the_records_were_read(
+    lab,
+):
+    """The records are read before the control socket is up; an owner's ``resume`` in between."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    tamper(
+        lab,
+        state="paused",
+        stop_reason="usage_pause",
+        stopped_at="2026-12-13T05:00:00Z",
+    )
+    records, _ = sessions.load()
+    tamper(
+        lab, state="running", stop_reason=None, stopped_at=None
+    )  # the owner's resume
+    sessions.resume_all(records)
+    assert lab.containers() == [f"test-lab--{STUDENT}"]
+
+
+def test_resume_all_waits_for_the_agents_lock_before_ending_a_container(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    tamper(lab, state="paused", stop_reason="usage_pause", stopped_at="2026-12-13T05:00:00Z")  # fmt: skip
+    records, _ = sessions.load()
+    with sessions._lock(STUDENT):  # a start or stop of this agent is under way
+        thread = threading.Thread(target=sessions.resume_all, args=(records,))
+        thread.start()
+        thread.join(0.5)
+        assert thread.is_alive() and lab.containers()
+    thread.join(10)
+    assert not lab.containers()
+
+
 # ---------------------------------------------------------------------- the real tmux CLI
 
 

@@ -13,7 +13,7 @@ import time
 
 import httpx
 import pytest
-from autoresearch.proxy import Agent, Proxy, Refusal, serve_proxy
+from autoresearch.proxy import Agent, Proxy, Refusal, serve_proxy, serve_unix
 
 from .conftest import (
     ADMIN,
@@ -367,6 +367,24 @@ class TestRefusalEvents:
 
         asyncio.run(run())
 
+    def test_close_waits_for_a_callback_whose_request_was_cancelled(self, tmp_path):
+        """A cancelled request cannot stop its callback's thread; the journal must outlive it."""
+        started, release = threading.Event(), threading.Event()
+        proxy = self._proxy(tmp_path, lambda *e: (started.set(), release.wait(30)))
+
+        async def run():
+            request = asyncio.create_task(proxy._ping("postdoc", Refusal("auth", "x")))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            request.cancel()
+            closing = asyncio.create_task(proxy.close())
+            await asyncio.sleep(0.3)
+            assert not closing.done()  # the thread still runs
+            release.set()
+            await asyncio.wait_for(closing, 10)
+
+        asyncio.run(run())
+
     def test_a_slow_handler_does_not_stall_the_event_loop(self, tmp_path):
         # Review WP10: the callback writes the journal with fsync and may pause an agent.
         # Run in the loop, a slow one would stall every agent's requests.
@@ -610,3 +628,36 @@ class TestAddAgent:
                 future.result()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_cancelling_serve_unix_waits_for_the_requests_in_flight():
+    """The shutdown order of ``serve`` relies on this: nothing of the proxy runs after it returns."""
+    folder = socket_folder()
+    finished, entered = [], asyncio.Event()
+
+    async def app(scope, receive, send):
+        entered.set()
+        await asyncio.sleep(0.5)
+        finished.append(True)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"done"})
+
+    async def run():
+        task = asyncio.create_task(serve_unix(app, folder / "s.sock"))
+        while not (folder / "s.sock").exists():
+            await asyncio.sleep(0.01)
+        transport = httpx.AsyncHTTPTransport(uds=str(folder / "s.sock"))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://x"
+        ) as client:
+            request = asyncio.create_task(client.get("/"))
+            await entered.wait()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert finished == [True]  # the request ended before serve_unix returned
+            assert (await request).text == "done"
+
+    try:
+        asyncio.run(run())
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
