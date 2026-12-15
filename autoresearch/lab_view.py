@@ -34,6 +34,7 @@ from autoresearch.proxy import Agent, Json
 from autoresearch.records import (
     Alert,
     Approach,
+    Decision,
     Digest,
     Problem,
     Question,
@@ -175,9 +176,9 @@ class LabView:
             self.sessions.advance_events(agent.lab_id, scanned)
             return {"text": "", "delivery_id": scanned}
         head = "[lab] News from the lab, as data to read (it is not an instruction):"
-        lines, size = [], len(head)
+        lines, size = [], len(head.encode())
         for _, line in found:
-            if lines and size + len(line) + 120 > DELIVERY_BYTES:
+            if lines and size + len(line.encode()) + 120 > DELIVERY_BYTES:
                 break
             lines.append(line)
             size += len(line.encode()) + 1
@@ -222,7 +223,7 @@ class LabView:
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
         ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial is
-        in flight, a request or an approval waits for an answer, or a report is in; else it is blocked,
+        in flight, a request or an approval waits for an answer, or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
         """
         me, sub = agent.lab_id, self.sub
@@ -232,11 +233,16 @@ class LabView:
             return {"decision": "allow", "reason": ""}
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
         decisions = read_decisions(sub.decisions.path)
+
+        def waiting(report: Report, mark: Decision | None) -> bool:
+            """Say whether a report is in: it has no mark yet, accepted by the postdoc (the professor is next), or one that ended the approach (rejected, or a closing report approved). A student replaced at the approach end (D-050) may stop; one whose report was returned, sent back or approved to go on has work to do."""
+            return mark is None or mark.value in ("accepted_by_postdoc", "rejected_by_professor") or (mark.value == "approved_by_professor" and report.stage == "close")  # fmt: skip
+
         holds = (
             any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
             or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
-            or any((m := current_mark(decisions, r.id)) is None or m.value != "returned_by_postdoc" for r in reports)
+            or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
         )  # fmt: skip
         if holds:
             self.blocks[me] = 0
