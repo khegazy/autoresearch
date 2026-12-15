@@ -1029,7 +1029,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>``, ``self-check <private repo>`` and the owner's commands ``pause``, ``stop``, ``resume``, ``replace``, ``reload`` and ``status`` (spec Section 7, sent to the running lab manager); ``serve`` is internal."""
+    """Command line: ``autoresearch start <private repo> [--force-takeover]``, ``restore <private repo> <date>``, ``self-check <private repo>`` and the owner's commands ``pause``, ``stop``, ``resume``, ``replace``, ``reload`` and ``status`` (spec Section 7, sent to the running lab manager), ``console-password`` and ``attach <private repo> postdoc``; ``serve`` is internal."""
     parser = argparse.ArgumentParser(prog="autoresearch")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "serve"):
@@ -1059,6 +1059,11 @@ def main(argv: list[str] | None = None) -> None:
     check.add_argument(
         "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
     )
+    password = commands.add_parser("console-password", help="set the console's password (prompts twice; makes secrets/console_key if absent)")  # fmt: skip
+    attach = commands.add_parser("attach", help="attach your terminal to the postdoc's tmux session (detach with the tmux key)")  # fmt: skip
+    for sub in (password, attach):
+        sub.add_argument("private", type=Path, help="the lab's private repository, <pa>/private/<lab>")  # fmt: skip
+    attach.add_argument("agent", choices=["postdoc"])
     for name, text in (("pause", "suspend every agent, or one"), ("stop", "wind down and end every agent, or one (resumable)"), ("resume", "start the paused and stopped agents again, or one"), ("replace", "replace a student for good"), ("reload", "re-read lab.yaml (agents, lab_manager, usage)"), ("status", "show the lab's state")):  # fmt: skip
         sub = commands.add_parser(name, help=text)
         sub.add_argument(
@@ -1094,6 +1099,28 @@ def main(argv: list[str] | None = None) -> None:
         )  # imports this module, so not at the top
 
         sys.exit(0 if self_check(private) else 1)
+    elif args.command == "console-password":
+        from autoresearch.console import (
+            set_password,
+        )  # imports this module's neighbours, so not at the top
+
+        try:
+            set_password(private)
+        except ValueError as error:
+            sys.exit(f"autoresearch console-password: {error}")
+    elif (
+        args.command == "attach"
+    ):  # spec Section 7, "Commands": no control.sock, no serve needed
+        try:
+            status, record = lock_status(private / "state")
+        except LockHeld as error:
+            sys.exit(f"autoresearch attach: {error}")
+        tmux = shutil.which("tmux")
+        if record is None or status == "other_host" or tmux is None:
+            sys.exit(
+                f"autoresearch attach: no lab of this host is recorded ({status}), or tmux is not on PATH"
+            )
+        sys.exit(subprocess.run([tmux, "-S", f"{record['sockets']}/tmux.sock", "attach", "-t", f"={lab_name(private.name, args.agent)}"], check=False).returncode)  # noqa: S603  # fmt: skip
     elif args.command in COMMAND_NAMES:
         try:
             answer = send_command(private, args.command, {k: v for k, v in (("agent", getattr(args, "agent", None)), ("hold_queue", getattr(args, "hold_queue", None) or None)) if v is not None})  # fmt: skip

@@ -805,7 +805,12 @@ def glob_records(
     :func:`find_record` and :func:`list_records`.
     """
     pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
-    return sorted(root.glob(pattern.replace("{id}", ident_ or f"{cls.PREFIX}-*")))
+    # A meeting's ``{id}{_slug}`` would make ``**``, which ``Path.glob`` refuses.
+    return sorted(
+        root.glob(
+            re.sub(r"\*{2,}", "*", pattern.replace("{id}", ident_ or f"{cls.PREFIX}-*"))
+        )
+    )
 
 
 def find_record[R: Record](root: Path, cls: type[R], ident_: str) -> tuple[R, str]:
