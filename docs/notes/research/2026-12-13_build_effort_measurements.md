@@ -53,6 +53,12 @@ usage was not recorded and is not estimated here.
 | WP9b review | Opus, medium | 256,342 | 1,633 |
 | WP9c control | Sonnet, high | 221,746 | 3,195 |
 | WP9c review | Opus, medium | 278,131 | 3,520 |
+| WP9b submission (part 2) | Sonnet, high | 214,464 | 5,513 |
+| Package 14 lab tools, Phase 1 | Sonnet, high | 167,606 | 5,479 |
+| Q-PLAN-2 research (refinement in ScientistTwo) | Opus, medium | 107,472 | 200 |
+| Consistency-pass status, C-01 to C-23 | Opus, high | 253,509 | 541 |
+| Consistency-pass status, C-24 to C-41 | Opus, high | 219,791 | 477 |
+| Consistency-pass status, C-42 to C-72 | Opus, high | 184,683 | 556 |
 
 ## What the numbers show so far
 

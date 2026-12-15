@@ -15,36 +15,93 @@ never collide.
 
 ---
 
-## Q-NAME-1. Package name
-
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** The plan suggests the Python package `hegazylab`. You also want the lab
-  to be general and used by other people. I named the package after the repository,
-  `autoresearch`, and made "HegazyLab" the display name of a lab instance in `lab.yaml`
-  (decision D-002). Renaming later touches every import, so it is cheapest to settle now.
-- **Options:** (a) `autoresearch` package, lab name in config; (b) `hegazylab` package.
-- **Recommendation:** (a).
-- **Your answer:**
-
 ## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
 
-- **Asked by:** lead coding agent, 2026-12-13.
-- **Explanation:** I built the acceptance rule as Section 6 states it and tested it the way
-  graduation item 3 asks: a challenger better by exactly delta should be accepted at the
-  stated level. With 10 to 20 seeds, the bootstrap accepts it 1.3 to 1.8 times as often
-  (for example 5.4% at a stated 3.0%). Welch's test on per-seed scores, which the plan uses
-  for fewer than about 8 seeds, holds its level everywhere I measured. Details and numbers:
-  `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`. The rule is yours to
-  set, so I have not changed it.
-- **Options:** (a) Welch at every seed count; (b) a studentized bootstrap; (c) keep the
-  bootstrap with a tightened level.
-- **Recommendation:** (a). It is simpler, it holds its level, and the hidden full
-  evaluation already tests whether a result carries over to new cases. Until you answer,
-  the code keeps the plan's rule and the defect is pinned by a test.
-- **Worse at later candidates (adversarial review):** at candidate 6 the bootstrap
-  accepted 3.8 times its level, Welch matched it; an estimate (not measured) gives 14
-  times at candidate 20. The guarantee that false wins stay below alpha over all
-  candidates fails with the bootstrap.
+- **Asked by:** lead coding agent, 2026-12-13; explained in more detail 2026-12-14.
+- **What the rule is for.** Before the lab calls a challenger the new best on a problem, it
+  asks whether the improvement could be noise from training seeds. The plan's rule (Section 6,
+  steps 1 to 6) runs the challenger and the current best with k seeds each in one batch, scores
+  both on the same C evaluation cases, and computes the mean log-ratio of Eq. (1) of the plan,
+
+  $$\Delta = \frac{1}{C}\sum_{c=1}^{C}\left[\frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{new}}_{c,s} - \frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{best}}_{c,s}\right], \tag{1}$$
+
+  where $S$ is a score (lower is better). A negative $\Delta$ means the challenger is better;
+  $\Delta = -0.05$ means about 5% lower error. The challenger is accepted only if a one-sided
+  upper confidence bound $U$ on $\Delta$ lies below $-\delta$, where $\delta$ is the smallest
+  improvement you care about.
+- **What "level" means.** Take a challenger that is better by exactly $\delta$, the borderline
+  case. The level is the chance that the rule accepts it as a real improvement. Candidate $i$
+  on a problem gets the level
+  $$\ell_i = \alpha \cdot \frac{6}{\pi^2 i^2}, \tag{2}$$
+  and because $\sum_{i\ge 1} 6/(\pi^2 i^2) = 1$, the levels add up to $\alpha$. That sum is
+  the plan's guarantee: over every candidate a problem ever sees, the chance of any false
+  acceptance stays below $\alpha$. It holds only if each test really accepts at its own
+  level $\ell_i$ or less.
+- **What I found.** In simulation, the plan's bootstrap (step 4: resample seeds and cases,
+  read off the bound) accepts the borderline challenger more often than its level. Welch's
+  test, which the plan already uses below about 8 seeds (step 6), does not. With
+  $\alpha = 0.05$ and $\delta = 0.05$:
+
+  | Candidate | Level | Seeds per arm | Cases | Bootstrap accepts | Welch accepts |
+  | --- | --- | --- | --- | --- | --- |
+  | 1 | 0.0304 | 10 | 8 | 0.0425 (1.4 x) | 0.0283 |
+  | 1 | 0.0304 | 20 | 8 | 0.0395 (1.3 x) | 0.0313 |
+  | 1 | 0.0304 | 10 | 30 | 0.0543 (1.8 x) | 0.0281 |
+  | 6 | 0.00084 | 10 | 8 | 0.00325 (3.8 x) | 0.00085 |
+
+  The candidate-1 rows are from 4,000 bootstrap runs each (standard error 0.0027, so the
+  excess is 3 to 9 standard errors); the candidate-6 row is the adversarial review's, from
+  20,000 runs. The simulated scores share a case effect between the two arms, as real
+  evaluation cases do. Full set-up: `docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md`.
+- **Why it happens (my derivation; it matches the measurements roughly).** In this setting
+  the case effects cancel in Eq. (1), so the seeds carry the noise, and the question is how
+  wide the bound is compared with the true spread of $\hat\Delta$. Two things make the
+  bootstrap bound too narrow.
+  1. *The spread is underestimated.* A resample draws k values with replacement from the k
+     observed ones, so its variance uses divisor k, not k - 1. The bootstrap standard error
+     of a mean is therefore
+     $$\mathrm{SE}_{\mathrm{boot}} = \sqrt{\tfrac{k-1}{k}}\;\frac{s}{\sqrt{k}}, \tag{3}$$
+     where $s$ is the usual sample standard deviation: 5% too small at $k = 10$.
+  2. *The tails are too thin.* The percentile bound behaves like the estimate plus a normal
+     quantile $z_{\ell}$ times $\mathrm{SE}_{\mathrm{boot}}$. With the spread itself
+     estimated from few seeds, the right multiplier is a Student-t quantile, which is larger:
+     at level 0.0304 and 18 degrees of freedom it is 2.00, against $z = 1.88$; at level
+     0.00084 it is 3.69 against 3.14. The gap grows as the level shrinks, which is why later
+     candidates are hit harder.
+
+  Together, the rate at the borderline is about
+  $$P\left(T_{2k-2} > z_{\ell}\sqrt{\tfrac{k-1}{k}}\right), \tag{4}$$
+  where $T_{2k-2}$ is a Student-t variable with $2k - 2$ degrees of freedom. Eq. (4) gives
+  0.046 for candidate 1 with 10 seeds (measured 0.043 and 0.054), 0.038 with 20 seeds
+  (measured 0.040), and 0.0040 for candidate 6 with 10 seeds (measured 0.0033). It does not
+  explain why 30 cases accept more often than 8; I have not traced that part.
+- **Why it matters.** At candidate 1 the excess is modest: a nominal 3% becomes 4 to 5%. But
+  the guarantee of Eq. (2) is a sum over all candidates, and the excess grows as $\ell_i$
+  shrinks: 3.8 times at candidate 6, measured, and about 14 times at candidate 20 by the
+  review's estimate (not measured). Summed over 200 candidates, the review estimates a total
+  false-acceptance chance near 0.16 instead of 0.05. The more candidates a problem sees, the
+  more the promise "false wins stay below alpha" fails.
+- **Options.**
+  - **(a) Welch's t-test at every seed count** (Welch, 1947, Biometrika 34, 28-35). Average
+    each seed's log scores over the cases, then compare the two sets of k per-seed values
+    with a t-test that allows unequal spreads. It uses the t quantile and the unbiased
+    spread, so it avoids both causes above, and it held its level in every row measured
+    (slightly below it, which is the safe side). It treats the evaluation cases as fixed:
+    it asks whether the challenger is better *on these cases*. Whether that carries over to
+    new cases is checked separately, by the hidden full evaluation. Code change: small; the
+    rule already has this path.
+  - **(b) A studentized bootstrap (bootstrap-t)** (Efron and Tibshirani, 1993, *An
+    Introduction to the Bootstrap*, Chapman & Hall). Each resample's estimate is divided by
+    its own standard error, which corrects the tails. It keeps resampling cases, so it also
+    reflects case-to-case variation. More code, more computation at small levels (the plan
+    already draws $20/\ell_i$ resamples), and its accuracy at levels near $10^{-4}$ is not
+    established for 10 to 20 seeds.
+  - **(c) Keep the bootstrap with a stricter level**, for example dividing $\ell_i$ by a
+    factor measured in simulation. Simple, but the factor depends on the seed count, the
+    noise and the candidate number, so it would have to be re-measured for each project.
+- **Recommendation:** (a). It is the simplest correct option, the code already has it, and it
+  holds its level. Until you answer, the code keeps the plan's rule, and two tests marked as
+  expected failures record the problem so it cannot be forgotten.
 - **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
   false win in 10 candidates" assumes independent comparisons; against one shared best a
   simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
@@ -52,59 +109,153 @@ never collide.
   small to check "within one point": about 1,900 are needed for 95% confidence.
 - **Your answer:**
 
-## Q-PLAN-2. When does the 20% cap on unseen refinements reset, and what counts?
+## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay?
 
 - **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
-  2026-12-13.
-- **Explanation:** Line 291 of the plan resets the cap when you *mark a digest as read*;
-  line 907 says refinement trials wait "for your next digest". Separately, "refinement" is
-  defined so broadly (tuning, fixing, starting a new approach inside an open problem) that
-  nearly every student trial counts. Then the whole lab would stop at 20% of each pool until
-  you read a digest, which works against your rule that agents do not wait on obvious
-  refinements. The unit (node-hours, trials or days) is also unstated.
-- **Options:** (a) reset only when you mark a digest read; count, in node-hours, only trials
-  of approaches started or changed since that point; exclude approaches the postdoc agreed
-  before it, and the baseline. (b) Count every trial, as the text literally says.
-- **Recommendation:** (a).
+  2026-12-13; redefined by a research agent, 2026-12-14
+  (`research/2026-12-14_refinement_definition.md`).
+- **Explanation:** Line 277 of the plan calls everything that is not a direction change a
+  "refinement", including tuning, fixing and starting any new approach. That is ordinary
+  work, so a 20% cap on unseen refinements would stop most of the lab until you read a
+  digest, against your rule that agents do not wait on obvious refinements (line 51). The
+  plan also gives two reset rules (line 291: when you mark a digest read; line 907: at your
+  next digest) and no unit. ScientistTwo, which Stage 3 copies, means something narrower:
+  after each evaluation round, an evolver reads all earlier results and proposes new
+  ("evolved") ideas, which then run exactly like any other idea (Nam et al., 2026,
+  arXiv:2609.19644, Section 3.3). Its budget is rounds and candidates (4 rounds, 2 per
+  round, stop at 4 successes; Appendix A.2), not a share of compute, and it has no human, so
+  nothing in it is "unseen". The plan says the cap exists to limit damage when the
+  direction-change test misses something (line 288). That purpose needs a count of new work
+  you have not seen, not a "refinement" category.
+- **Options:**
+  - **(a)** Keep the cap, renamed to *unseen new approaches*: count, in node-hours, trials of
+    approaches agreed or amended after the last digest you marked read, excluding the
+    baseline; 20% of the problem's node-hour pool (10% when away); reset only when you mark a
+    digest read. "Refinement" stays only as Stage 3's name, in ScientistTwo's sense, and
+    tuning and fixing belong to Stage 2's Engineer verdict. This is what the specification
+    already builds provisionally (gate 8), so it costs no new code. Work on approaches you
+    have seen never waits; new approaches wait when you are busy.
+  - **(b)** ScientistTwo's definition: count only *evolved* approaches, those that build on an
+    earlier approach with a screening verdict. Fewer waits than (a), but the link is written
+    by the agent, so the cap is easy to avoid, and fresh approaches, where a missed direction
+    change is most likely, are not counted.
+  - **(c)** Remove the category and the cap. Only the direction-change test makes work wait;
+    pools, allocations and large-compute approvals bound the rest. Least code and none of
+    your attention, but if the test misses a direction change, agents can spend the whole
+    pool on it before you see it, and it reverses your 14 Dec setting.
+  - **(d)** Count every trial, as the text literally says. The lab halts at 20% of each pool
+    until you read a digest.
+  - **Separately:** the settings `refinement.candidates_per_round`, `max_rounds` and
+    `stop_after_successes` copy ScientistTwo's round limits, but nothing reads them. Keep and
+    enforce them as a limit on evolved approaches per round, or remove them.
+- **Recommendation:** (a), and remove the unused round settings. The choice between (a)
+  and (c) is how much you trust the direction-change test; (a) keeps a net that does not
+  depend on an agent classifying its own work. This is a research agent's judgement, not a
+  measurement.
 - **Your answer:**
 
-## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
+## Q-PLAN-4. The consistency-pass items that still need you (13 of 72)
 
-- **Asked by:** consistency-pass agent (item C-04), filed by the lead coding agent,
-  2026-12-13.
-- **Explanation:** For the test problem, an agent plays you. The plan puts it in its own
-  container (it reads student text), but the console, the postdoc's terminal and the pings
-  are deliberately reachable from no container, and Slack and email cannot reach an agent.
-  It also needs an approval token and a merge right that the plan does not say how to issue.
-- **Options:** (a) a test-only set of routes: its own console socket mounted only into its
-  container with a token scoped to the test lab, a file inbox in place of Slack and email,
-  and a lab-side relay to the postdoc's terminal; removed at graduation. (b) It runs
-  outside a container, supervised by the coding agent.
-- **Recommendation:** (a). It exercises the same interfaces you will use, which is the point
-  of the stand-in.
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; reduced
+  and explained 2026-12-14 from `research/2026-12-14_consistency_pass_status.md`.
+- **Explanation:** Three research agents checked all 72 items against what was specified and
+  built since 13 Dec. 46 are settled, 4 are moot, and 9 could be settled without you (three
+  are applied, the rest go into spec revision 6 or are one-line fixes to your plan file). The
+  13 below need you. For each: the problem, an example of when it bites, the options, and a
+  recommendation. The status note has the full evidence under each item id.
+- **Already asked elsewhere** (answer there):
+  - **C-03**, the refinement cap: Q-PLAN-2. **C-40**, the test problem's compute ceiling:
+    Q-PLAN-5 item 4. **C-41**, credentials: the Claude token is Q-SEC-1; Slack and email are
+    Q-PLAN-5 item 3; GitHub is C-32 below; a Weights & Biases key is needed only from Phase 2.
+- **Inputs or a test, not choices:**
+  - **C-39, the Frontier site report.** Needed only before Phase 7 (Frontier). Supply it or
+    run the Frontier site test then.
+  - **C-55, reaching the lab's login node from your laptop.** The console and the postdoc's
+    terminal live on one named login node, but `perlmutter.nersc.gov` sends you to a random
+    one. A two-minute test: add a `Host` entry to your laptop's `~/.ssh/config` with
+    `HostName <the lab's node>` and `ProxyJump perlmutter.nersc.gov`, run the forwarding
+    command `autoresearch status` prints, and open `http://localhost:8765`. Tell me whether it
+    worked.
+- **New choices:**
+  - **C-23, how the lab reads your Claude usage. Important.** The lab pauses agents at 95% of
+    your plan's limits, and only the lab's own reading (or your `resume`) may unpause them,
+    because agents could write a false file. Claude Code's documentation says a `claude setup-token`
+    token, the kind planned for the agents (Q-SEC-1), does not get the usage report by default.
+    *When it bites:* the weekly window reaches 95% on Saturday; the limit resets Monday, but
+    the lab's reading returns nothing, so agents stay paused until you type `resume`.
+    *Options:* (a) take the lab's reading with your own interactive login on the login node,
+    outside every container; (b) give the lab its own full login (a separate seat, Q-SEC-1
+    option b); (c) no lab reading: every unpause is yours. *Recommendation:* check first in
+    the supervised session (proof S13) what the token really gets; then (a) for Phase 1 and
+    (b) before week-long runs. Issue `usage_reading_needs_profile_scope.md`.
+  - **C-58, a candidate needs more jobs than the build allows.** As built, each arm of a full
+    evaluation runs 10 seeds packed 4 to a job, so a candidate is 6 jobs, but the build's cap
+    is 4 jobs in all and rule 6 reserves only 2. *When it bites:* the first nomination in the
+    test lab either waits forever or runs in waves while no student can start a job.
+    *Options:* (a) 8 seeds per arm during the build, so a candidate is exactly 4 jobs (less
+    statistical power); (b) keep 10 and run in waves; (c) one multi-node job per arm (Phase 2
+    work). *Recommendation:* (a) for the build; in every case the tool refuses clearly when a
+    candidate cannot fit. Issue `candidate_needs_more_jobs_than_the_cap.md`.
+  - **C-14, the acceptance rule's bar rises fast with each candidate.** To keep the chance of
+    any false acceptance below alpha, candidate *i* is tested at a level that shrinks like
+    1/*i*². With Welch's test, to be accepted 80% of the time a challenger must beat the best
+    by delta plus this many seed-to-seed standard deviations:
+
+    | Seeds per arm | Candidate 1 | Candidate 5 | Candidate 10 |
+    | --- | --- | --- | --- |
+    | 3 | 2.9 | 6.9 | 9.9 |
+    | 10 | 1.3 | 2.0 | 2.3 |
+
+    *When it bites:* a project with hour-long trials affords about 3 seeds and stops
+    accepting anything after a few candidates. *Options:* (a) keep the plan's levels (the
+    spec caps a problem at 10 candidates; the first 10 levels use only 94% of alpha);
+    (b) since the cap is 10, give every candidate alpha/10 (then 1.7 deviations at every
+    candidate with 10 seeds: harder for candidate 1, easier from candidate 3 on);
+    (c) control the expected share of false acceptances instead of the chance of any
+    (online false-discovery-rate control, Javanmard and Montanari, 2018, arXiv:1603.09000):
+    more power, a weaker promise; (d) more seeds for long-trial projects. *Recommendation:*
+    (a) for the test lab; decide per project when you set its rule.
+  - **C-34, the graduation boundary test is too small and, as worded, degenerate.** It runs
+    the baseline against a copy whose scores are better by exactly delta and checks the
+    acceptance rate is "within about one point" of the stated level, over 400 comparisons.
+    400 comparisons fail a perfectly calibrated rule a quarter to a third of the time, and catch a
+    rule that accepts 1.4 times its level (as the bootstrap does, Q-STAT-1) only 26% of the
+    time. The "copy" must be an independent re-run with scores multiplied by e^(-delta), not
+    the same runs shifted (that is a wording fix). Fresh runs cost about 75 node-hours.
+    *Options:* (a) run about 200 baseline seeds once (about 2 node-hours) and draw thousands
+    of comparisons from them, judged with an exact binomial interval (the reuse makes the
+    interval somewhat too narrow); (b) 1,200 to 2,000 fresh comparisons (225 to 375
+    node-hours); (c) keep 400 fresh, with an exact interval (catches only gross errors).
+    *Recommendation:* (a).
+  - **C-12, what the postdoc writes while you are attached.** Items the postdoc writes while
+    your terminal is attached count as yours unless you click "not mine", and items that are
+    yours are protected (agents cannot edit their claims; cutting their budget waits for
+    you). *When it bites:* you leave the terminal attached overnight, and everything the
+    postdoc writes until morning is protected as yours. *Options:* (a) as specified;
+    (b) nothing counts as yours until you confirm it in the console (one click per item);
+    (c) count you present only if your terminal had input in the last 30 minutes (untested:
+    relies on tmux reporting a client's last activity). *Recommendation:* (c), else (b).
+  - **C-32, GitHub identity for the lab's pull requests (Phase 2).** On GitHub the right to
+    push a branch is the same permission that allows merging ("Contents: write"), unless
+    `main` is protected. *Options:* (a) a machine account for the lab (GitHub allows one free
+    one) with a token limited to the project repository, and `main` protected so only your
+    review merges; (b) your own account with a protected `main` (the history then mixes you
+    and the lab); (c) no token: the lab writes the branch and you open the pull request.
+    *Recommendation:* (a) for real projects; protect this repository's `main` now (it is on
+    your to-do list).
+  - **C-45, the cap on long agent-to-agent exchanges.** You decided four rounds per request,
+    which the postdoc may extend; the spec adds "at most two extensions" (12 rounds), after
+    which the request goes to your digest with the postdoc's last answer standing.
+    *Options:* (a) keep the two-extension cap; (b) no cap, bounded only by tokens.
+    *Recommendation:* (a): it changes no outcome and makes sure you see long disputes.
+  - **C-53, where the notebook and library are copied off Perlmutter.** Both live only in
+    your Perlmutter home; if it is lost, every lab record goes with it. *Options:* (a) your
+    laptop as the hub over SSH, as for the private repository; (b) a private GitHub
+    repository (an exception to "nothing through GitHub"); (c) no remote during the build.
+    *Recommendation:* (c) now, (a) before the first real project; decide with Q-BACKUP-1.
+- **Recommendation:** answer the new choices by id, for example "C-23 a, C-58 a"; any item
+  you leave unanswered is built on its recommendation, which I record in the build log first.
 - **Your answer:**
-
-## Q-PLAN-4. Rulings on the other 36 significant items of the consistency pass
-
-- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13.
-- **Explanation:** `docs/notes/research/2026-12-13_plan_consistency_pass.md` lists 72 places
-  where the plan contradicts itself, leaves a rule open, or looks wrong (5 blockers, 36
-  significant, 31 minor), each with a recommendation. The blockers are Q-PLAN-1 to Q-PLAN-3,
-  Q-ENV-1 and Q-ENV-2. Items C-06 to C-41 are significant; the most consequential are:
-  - C-11 and C-13: the leaderboard order and the key-finding evidence would leak the hidden
-    per-case scores that rounding is meant to hide.
-  - C-22: lab services on Unix sockets cut the_lab.api's job callbacks from compute nodes.
-  - C-26: the skeptic and the investigator would read hidden scorer files while having full
-    internet access.
-  - C-28: the plan's own rule for switching from patching the_lab.api to the lab's own
-    submitter may already be met (the the_lab.api audit disagrees; see D-008 in the log).
-  - C-30: Claude Code's own sandbox may be usable on Perlmutter (bubblewrap and socat are
-    present), which could restrict agents' network to chosen sites.
-- **Options:** (a) the build follows each item's recommendation unless you mark an item
-  here; (b) you rule on each item first.
-- **Recommendation:** (a). I review each recommendation before building the part it
-  touches and record my reading in the build log.
-- **Your answer:** (list any item ids you want handled differently)
 
 ## Q-SEC-1. A Claude credential for agents in containers, and approval for the first test turn
 

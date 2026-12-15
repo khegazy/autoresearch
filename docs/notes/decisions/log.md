@@ -509,3 +509,40 @@ issues: three races at cold start and shutdown, and a failed `replace` socket st
 `serve`. Not verified: the usage reading with a real Claude token (S13, needs Q-SEC-1), and
 the wind-down with a real agent. *Reverse if:* rootless `podman pause` proves to work and
 the owner prefers freezing (Q-CTRL-3), or the owner answers Q-CTRL-5 with (b).
+
+**D-035. The owner's answers to Q-NAME-1 and Q-PLAN-3 (14 Dec 2026).** *Name:* "Name
+everything autoresearch, other people will be using this." The Python package was already
+`autoresearch` (D-002); the default display name of a lab instance, `lab.name`, becomes
+`autoresearch` instead of `HegazyLab`, so nothing carries the owner's name by default.
+The local checkout folder is renamed as well (D-036). *Stand-in
+professor:* option (a), the stand-in's own routes (a console socket and token scoped to its
+lab, a file inbox in place of Slack and email, a relay to the postdoc's terminal), but kept
+in the code as a debug mode instead of being removed at graduation, so that future agents
+can run the lab without a person while they debug it. The flag is the existing setting
+`lab.professor: stand_in` (lead agent's proposal: one setting, no second switch); with the
+default `professor`, none of the routes exists. Spec revision 6 replaces "test labs only"
+and "removed at graduation" with this rule (Sections 1.1, 1.3, 3, 8 and the C-29 row on the
+stand-in). *Reverse if:* the owner wants a separate flag, for example one that also allows a
+stand-in beside the real professor.
+
+**D-036. The repository's folder is `projects/autoresearch/autoresearch/` (owner, 14 Dec
+2026).** Following Q-NAME-1, the owner asked to rename the local checkout folder from
+`hegazy_lab/` to `autoresearch/`. The folder was moved and `git worktree repair` relinked
+every build worktree under `projects/autoresearch/worktrees/` (each `.git` file now names
+`autoresearch/.git/worktrees/<name>`). The spec's default paths (`<pa>/autoresearch/hooks`,
+`<pa>/autoresearch/roles` and the other mounts) and `lab.name`'s default `autoresearch`
+were changed at once (spec row R5-20), with `CLAUDE.md` and the install instructions. No
+code named the folder, and no virtual environment, private lab or memory note pointed at it.
+Entries D-002 to D-035 keep the old name where they describe what was true then.
+*Reverse if:* never; a later move needs only the same `mv` and `git worktree repair`.
+
+**D-037. The lab runs against NERSC's written advice on coding agents, by the owner's
+decision (consistency item C-36).** NERSC's pages on coding agents say models must not
+operate unsupervised and recommend Claude Code's Manual permission mode
+(<https://docs.nersc.gov/development/coding-agents/claude-code/>, read 13 Dec 2026). The
+owner decided on 13 Dec 2026 to supervise the agents himself, through the console and a
+terminal, and to run them in auto mode inside containers without waiting for an answer from
+NERSC (Plan L63-64, L730). Agents start with `--permission-mode=auto` (`autoresearch/agent.py`),
+and `agents.permission_mode` refuses other values. Unattended runs (proofs S2, S5, S9) still
+need his go-ahead (Q-PLAN-5 item 1). *Reverse if:* NERSC answers that this set-up is not
+allowed.

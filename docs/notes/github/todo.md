@@ -42,7 +42,8 @@ order listed. Every branch contains the whole branch before it, so no merge conf
 | [#12](https://github.com/khegazy/autoresearch/pull/12) | `build/02c-spec-rev5` | Interface specification revision 5: the spec brought in line with what packages 3b-1, 5, 8, 9a and 10 built and the lead agent's rulings; its adversarial review; D-031; Q-PING-1; build-effort record | **After #11, and after you review it.** All checks pass. Read "Decisions to review first", items 27 to 34. Q-SESS-1 and Q-PING-1 do not block it. |
 | [#13](https://github.com/khegazy/autoresearch/pull/13) | `build/12-backup` | Nightly backup written by `serve`, `autoresearch restore` (whole or one file) and `autoresearch self-check`; Perlmutter file-system notes; its adversarial review; D-032 | **After #12.** All checks pass. Q-BACKUP-1 and Q-ENV-7 do not block it. |
 | [#14](https://github.com/khegazy/autoresearch/pull/14) | `build/09b-submission` | Lab tools behind the proxy; `submit_trial` with every Phase 1 gate, budgets, job caps and hash-bound approvals; `cancel_trial`; following and charging jobs; the gate-3 fetch container; its adversarial review; D-033 | **After #13.** All checks pass. Q-BUDGET-1 does not block it. |
-| [#15](https://github.com/khegazy/autoresearch/pull/15) | `build/09c-control` | Owner commands (`pause`, `stop`, `resume`, `replace`, `reload`, `status`), the usage pause, the watchdog, `<lab>--<suffix>` names, cgroup-aware free memory, the queue hold in submission; its adversarial review; D-034 | **After #14, once its checks pass.** Its first CI run failed: a parallel `stop` made two threads write the same file through one temporary name; fixed, and CI runs again. Q-CTRL-1 to Q-CTRL-5 do not block it. |
+| [#15](https://github.com/khegazy/autoresearch/pull/15) | `build/09c-control` | Owner commands (`pause`, `stop`, `resume`, `replace`, `reload`, `status`), the usage pause, the watchdog, `<lab>--<suffix>` names, cgroup-aware free memory, the queue hold in submission; its adversarial review; D-034 | **After #14.** All checks pass. (Its first CI run failed: a parallel `stop` made two threads write the same file through one temporary name; fixed.) Q-CTRL-1 to Q-CTRL-5 do not block it. |
+| [#16](https://github.com/khegazy/autoresearch/pull/16) | `build/questions-stat-plan` | Notes only: Q-STAT-1 explained in full (what the level means, why the bootstrap accepts too often, with a derivation), Q-PLAN-2 redefined from how ScientistTwo uses refinement, and the research note behind it | **After #15**, once its checks pass. Nothing in it changes code; it asks you to answer Q-STAT-1 and Q-PLAN-2. |
 
 ## Repository settings
 
@@ -54,14 +55,6 @@ order listed. Every branch contains the whole branch before it, so no merge conf
    requires a pull request and the CI checks (Lint, Tests on Python 3.12 and 3.13,
    docs build). The setup checklist (Step A3) asks for this before any agent starts.
    (Q-PLAN-5, item 2.)
-
-## Decisions that change files in the repository
-
-These are open questions in [`questions/open.md`](../questions/open.md); the ones below
-need a change to the repository itself once you answer.
-
-- **Q-NAME-1, package name.** Renaming the package later touches every import, so it is
-  cheapest to decide before more code is written.
 
 ## Outside the repository
 

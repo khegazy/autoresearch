@@ -38,7 +38,7 @@ the reason is in `docs/notes/decisions/`.
   clones of other repositories, test labs) live under `$SCRATCH/projects/autoresearch`.
   Run `source scripts/dev_env.sh` first; it points uv and pre-commit there.
 - Do not change files outside the owner's `projects/autoresearch/` folder (which holds this
-  repository as `hegazy_lab/`) and that scratch folder.
+  repository as `autoresearch/`) and that scratch folder.
 - Lab instances' private repositories (lab.yaml, acceptance rule, ranking, hidden cases)
   live in `projects/autoresearch/private/<lab instance>/`: on home, so never purged; never
   inside this public repository; never mounted into a container.
