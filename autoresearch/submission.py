@@ -2079,7 +2079,8 @@ class Submission:
         The job's charge is ``nodes x elapsed x f`` (spec Sec. 2.5; ``f`` from what the job asked
         for, :meth:`node_share`), shared by the trials that started. If none started (every trial
         was cancelled while the job waited, and the job script skipped them), the cancelled trials
-        of the job share it, so repeated submit-and-cancel is not free.
+        of the job share it, so repeated submit-and-cancel is not free. A job that Slurm cancelled
+        before it started has no accounting and costs nothing.
         """
         slurm_state = str(meta.get("slurm_state", ""))
         failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "no_exit"  # fmt: skip
@@ -2104,10 +2105,13 @@ class Submission:
             t for t in trials if self.state(t) in ("approved", "submit_unknown")
         ]:
             self.move([trial], "failed", failure="submit_error")
-        if (
-            meta.get("slurm_elapsed_s") is not None
-            and meta.get("slurm_nodes") is not None
-        ):
+        elapsed, nodes = meta.get("slurm_elapsed_s"), meta.get("slurm_nodes")
+        # A job cancelled while it waited used nothing, and the executor's meta then has no accounting at
+        # all (measured 2026-12-15, docs/sites/perlmutter.qmd section 14): without this the reserved size
+        # would stay charged for good. Three signs must agree: Slurm's state, no start time, no ``started``.
+        if elapsed is None and slurm_state.startswith("CANCELLED") and meta.get("slurm_first_started_at") is None and not starts:  # fmt: skip
+            elapsed, nodes = 0, 0
+        if elapsed is not None and nodes is not None:
             experiment = self.experiment[batch]
             asked = [
                 t
@@ -2117,7 +2121,7 @@ class Submission:
             ]
             sharing = [t for t in asked if not (self.state(t) == "cancelled" and self.results[t].started_at is None)] or asked  # fmt: skip
             f = Fraction(experiment["share"])
-            job_milli = -(-int(meta["slurm_nodes"]) * int(meta["slurm_elapsed_s"]) * 1000 * f.numerator // (3600 * f.denominator))  # fmt: skip
+            job_milli = -(-int(nodes) * int(elapsed) * 1000 * f.numerator // (3600 * f.denominator))  # fmt: skip
             for trial in sharing:
                 share = -(-job_milli // len(sharing))
                 write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, charge_node_hours=share / 1000, charge_source="sacct", slurm_job_id=str(meta.get("slurm_job_id") or "")))  # fmt: skip
