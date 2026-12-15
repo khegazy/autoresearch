@@ -411,6 +411,12 @@ POOLED = {
     "boundary_test",
 }  # pay from the problem pool
 FILE_CAP = 4096  # bytes of a started or exit file
+# PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
+# to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
+# trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
+# instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
+# the lag between the job's start and its first trial's ``started``, which the estimate of the job's end ignores.
+JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
 SCORER_SLACK_S = 60  # seconds beyond the attempts' timeouts that the scorer child gets for its copies and the staging
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
@@ -1859,7 +1865,9 @@ class Submission:
             had to be killed); nothing for the trials after it, which are read at the next step. The
             stall is counted in ``io_stalls`` for that trial, whatever its state (an ``approved`` one
             too), and a trial that stalled before goes last, so one stuck trial does not keep the
-            others from being read.
+            others from being read. A read that comes back (with a file, an error or nothing to find)
+            sets the trial's count to zero, so only stalls in a row (steps apart, with no read between
+            them) add up; two stalls hours apart do not.
         """
         if not trials:
             return {}
@@ -1869,6 +1877,8 @@ class Submission:
         found: dict[str, dict[str, Any] | None] = {
             line["trial"]: line for line in child.lines if line.get("trial") in ordered
         }
+        for trial in found:  # a read that came back ends the run of stalls: only consecutive stalls fail a trial
+            self.io_stalls.pop(trial, None)
         if child.timed_out and (
             stalled := next((t for t in ordered if t not in found), None)
         ):
@@ -1888,8 +1898,10 @@ class Submission:
         """Move a ``queued`` or ``running`` trial by what :meth:`read_files` found in its folder.
 
         ``started`` makes a queued trial ``running``; ``exit`` finishes it (code 0) or fails it
-        (``nonzero_exit``). A file the file system cannot give (``EIO``), or a read that stalled
-        twice, fails it as ``lab_io``: a lab fault, not charged to the student (spec Sec. 4). A
+        (``nonzero_exit``). An ``exit`` with a ``lab_fault`` text (the supervisor could not start
+        the step, :func:`autoresearch.trial.run_step`) fails it as ``node_fault``, a lab fault that
+        is retried and not charged to the student. A file the file system cannot give (``EIO``), or a
+        read that stalled twice in a row, fails it as ``lab_io``: also a lab fault (spec Sec. 4). A
         file that R-READ refuses or that is not JSON is ignored with a warning.
         """
         if trial not in files or self.state(trial) not in ("queued", "running"):
@@ -1912,7 +1924,12 @@ class Submission:
                 self.move([trial], "running")
             code = found["exit"].get("exit_code")
             code = code if isinstance(code, int) and not isinstance(code, bool) else -1
-            self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "nonzero_exit"}))  # fmt: skip
+            if fault := found["exit"].get(
+                "lab_fault"
+            ):  # only the supervisor writes it, so a trial cannot
+                logger.warning("%s: the lab could not run its step: %s", trial, fault)
+                code = code or -1
+            self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "node_fault" if fault else "nonzero_exit"}))  # fmt: skip
             write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"])))  # fmt: skip
 
     @staticmethod
@@ -1935,6 +1952,21 @@ class Submission:
         failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "no_exit"  # fmt: skip
         for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
             self.move([trial], "failed", failure=failure)
+        # At the walltime Slurm signals the job's processes: if ``srun`` ends before the supervisor's
+        # handler runs, the handler writes ``exit`` with ``srun``'s nonzero code (the same for a dying
+        # node), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
+        # written within ``JOB_END_WINDOW_S`` of the job's end gets the job's label. The meta has no end
+        # time, so the end is estimated as the first ``started`` of the job plus its elapsed time (gap: the
+        # start lag, covered by the window; the end time ``sacct`` has is not in the executor's meta).
+        starts = [
+            r.started_at for t in trials if (r := self.results.get(t)) and r.started_at
+        ]
+        if failure != "no_exit" and starts and meta.get("slurm_elapsed_s") is not None:
+            end = datetime.fromisoformat(min(starts)) + timedelta(seconds=int(meta["slurm_elapsed_s"]))  # fmt: skip
+            for trial in trials:
+                done = self.results.get(trial)
+                if self.last[trial].get("failure") == "nonzero_exit" and done.finished_at and abs(datetime.fromisoformat(done.finished_at) - end) <= timedelta(seconds=JOB_END_WINDOW_S):  # fmt: skip
+                    self.move([trial], "failed", failure=failure)
         for trial in [
             t for t in trials if self.state(t) in ("approved", "submit_unknown")
         ]:
