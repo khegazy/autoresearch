@@ -87,7 +87,7 @@ list, and `tests/site/test_scorer_site.py` measures the walls from inside the re
 with an evaluator that probes its surroundings.
 
 ```text
-podman-hpc run --rm --replace --interactive --name <lab>-scorer-<id> --network=none
+podman-hpc run --rm --replace --interactive --name <lab>--scorer-<id> --network=none
   --cap-drop=all --security-opt=no-new-privileges
   <CONTAINER_LIMITS of autoresearch.agent: seccomp profile, podman-hpc hook off, read-only image,
    1 GiB /tmp, 64 MiB /dev/shm, 4 GiB memory, 512 processes>

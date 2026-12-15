@@ -648,6 +648,24 @@ def test_an_alert_holds_a_candidates_reserved_batches_too_and_clearing_it_lets_t
     assert lab.sub.state(t) == "approved" and len(lab.hidden_api.experiments) == 1
 
 
+def test_a_held_queue_holds_a_candidates_reserved_batches_too_and_lifting_it_lets_them_go(
+    tmp_path,
+):
+    # The merge of the queue hold (control.queue_held) with the reserved-slot path of promote.
+    lab = with_project(tmp_path, lab_changes=cap_config(jobs__total_max=None))
+    lab.commit()
+    pause = lab.private / "state" / "pause.json"
+    pause.write_text('{"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": true}')  # fmt: skip
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=1800)
+    [t] = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit=lab.main, branch="main", reservation="C-P-001-01")  # fmt: skip
+    lab.sub.step()
+    assert (lab.sub.state(t), waiting(lab, t)) == ("pending", ["queue_hold"])
+    assert lab.hidden_api.experiments == {}
+    pause.unlink()
+    lab.sub.step()
+    assert lab.sub.state(t) == "approved" and len(lab.hidden_api.experiments) == 1
+
+
 def test_an_alert_with_one_reserved_batch_in_its_job_and_the_other_sent_back_to_pending_holds_the_second_without_a_crash(
     tmp_path,
 ):

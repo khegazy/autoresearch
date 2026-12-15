@@ -21,8 +21,7 @@ cancel after a job id, gate 3 outside the lock, back-off, decision models, the r
    back to `pending`, cancel the accepted one. Hook: the reserved-slot branch of `Submission.promote`.
 3. **Phase 2 kinds** (`skeptic_rerun`, `review_test`): gate 1 roles and fetch rules, `budget.review`,
    their own tool roles (`Submission.tools`, `check_call`).
-4. **Gates 5, 6 and 8** (key-finding, summary, checkpoint, unseen refinements) and the usage and
-   lab-wide pause in gate 4 (package 9c).
+4. **Gates 5, 6 and 8** (key-finding, summary, checkpoint, refinement and ablation round limits).
 5. **Package 14 hookups:** `on_refusal` for the policy-refusal counters, `get_trial`,
    `nominate_candidate` and `allocate_budget` / `extend_pool`, which write the `budget_allocation`
    and `pool_extension` decisions that gate 7 reads.

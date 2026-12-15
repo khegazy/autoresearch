@@ -64,6 +64,7 @@ env -i HOME=/tmp PATH=/usr/bin:/bin SCRATCH="$AUTORESEARCH_SCRATCH/podman" \
 | A Unix socket in a folder mounted read-only (`-v <folder>:/sock:ro`) | Works across the container wall: `connect()` succeeds through a read-only mount, and writing into the folder fails (`EROFS`). This is the only door from an agent to the lab: the proxy's socket. Mount it read-only, so an agent cannot fill the folder; on `/tmp` that would use the login node's memory. |
 | A TCP listener inside the container | Private to that container, with the flags above. the_lab.api's agent-side tools speak TCP only, so each agent container runs a small forwarder from `127.0.0.1:<port>` to the proxy's socket. Measured: a listener inside one agent container, on loopback or on `0.0.0.0`, answers inside it but not from the host (neither loopback nor the node's address) nor from a second agent container. Each container has its own network namespace, and pasta forwards no port into it unless asked (`-p`). Test: `test_forwarder_in_one_container_is_private_to_it`. |
 | IPv4 preference inside the image | `api.anthropic.com` has an IPv6 address, and IPv6 connections from the container time out, while IPv4 works. The agent image must prefer IPv4 (for example through `/etc/gai.conf`). |
+| Limiting agents' outbound network (consistency item C-30) | Not done: agents have full outbound access. Claude Code's Bash sandbox needs bubblewrap and socat, and both are on the login nodes (`/usr/bin/bwrap`, bubblewrap 0.11.0, and `/usr/bin/socat`, checked 13 Dec 2026). But the sandbox limits only shell commands: Claude Code's own web tools (WebFetch, WebSearch) run outside it, and its documentation says it "isn't a security boundary" ([sandboxing](https://code.claude.com/docs/en/sandboxing), [sandbox reference](https://code.claude.com/docs/en/sandbox-reference)). It is not installed in the agent image and is untested under the flags above. A real limit would need a container-level allowlist, which pasta does not provide, so hidden material is kept out of every agent container instead (spec Section 1.3). |
 
 ## 4. Lab services: Unix sockets only
 
@@ -77,6 +78,14 @@ No lab service may listen on a TCP port, on loopback or anywhere else:
 Lab services listen on Unix sockets in a folder that only you can open, and only the
 proxy's socket is ever mounted into a container. You reach a socket-served page from your
 laptop by forwarding it over SSH (OpenSSH forwards a local port to a remote Unix socket).
+
+A lab runs on the login node where you ran `autoresearch start`, so different projects can
+run on different nodes and none is tied to one busy node. `start` writes that node and the
+two SSH commands (a shell, and the console forwarding) to
+`~/projects/autoresearch/private/<lab>/login_node.txt`; `cat
+~/projects/autoresearch/private/*/login_node.txt` lists every lab. From your laptop, reach a
+node through the public address, for example `ssh -J perlmutter.nersc.gov <node>` (not yet
+tested from outside NERSC).
 
 ## 5. The trial container
 
@@ -242,13 +251,13 @@ Measured on 13 December 2026 (tmux 3.3a), by `tests/site/test_sessions_site.py`;
 described in `docs/design/sessions.qmd`.
 
 1. **The container runs as the command of a tmux session.** The lab manager starts
-   `tmux -S <sockets>/tmux.sock new-session -d -s <lab>-<agent> -- /usr/bin/env -i PATH=...
+   `tmux -S <sockets>/tmux.sock new-session -d -s <lab>--<agent> -- /usr/bin/env -i PATH=...
    HOME=... SCRATCH=... podman-hpc run ...`. tmux gives a session's command its own
    environment, and podman-hpc turns on host mounts from `MOUNT_*` variables (Section 3), so
    the command is wrapped in `env -i` with the same short environment as every other
    podman-hpc call. The container's name equals the session's name.
-2. **tmux matches targets by name prefix.** `has-session -t test-lab-student1-g1` succeeds when
-   only `test-lab-student1-g10` exists. Write every session target as `=<name>`, and a window or
+2. **tmux matches targets by name prefix.** `has-session -t test-lab--student1-g1` succeeds when
+   only `test-lab--student1-g10` exists. Write every session target as `=<name>`, and a window or
    pane target as `=<name>:` (without the colon, `list-panes` reports an error). The
    `=` prefix is exact matching (tmux manual, "COMMANDS", target-session).
 3. **Keep a finished pane.** `set-option -w -t =<name>: remain-on-exit on` keeps the pane
@@ -256,7 +265,7 @@ described in `docs/design/sessions.qmd`.
    reads `1 <exit code>` and `capture-pane -p` shows podman's error text. A container that exited
    with 7 gave `1 7`; one removed with `podman-hpc rm --force` gave `1 143` (SIGTERM). Without this
    option the session vanishes with the container and the error is lost. The same holds for
-   `<lab>-serve`: a killed `serve` leaves its dead pane, and a new `new-session -s <lab>-serve`
+   `<lab>--serve`: a killed `serve` leaves its dead pane, and a new `new-session -s <lab>--serve`
    fails with "duplicate session" until that session is killed (measured in the review of WP9a).
 4. **Two cheap podman-hpc calls.** `podman-hpc container exists <name>` takes about 0.6 s and
    exits 1 if there is no such container. `podman-hpc rm --force --time <seconds> --ignore <name>`
@@ -267,12 +276,23 @@ described in `docs/design/sessions.qmd`.
    about 375 GiB, but each user's processes share the cgroup `user.slice/user-<uid>.slice`, whose
    `memory.max` was 30 GiB. The limit that kills processes is the cgroup's. The headroom is
    `memory.max - memory.current + inactive_file` (`memory.stat`; page cache the kernel can drop).
+   The limits form a tree, and the lab manager walks all of it (package 9c, measured 13 December
+   2026 by `tests/site/test_control_site.py`): `/proc/self/cgroup` read
+   `0::/user.slice/user-<uid>.slice/session-<n>.scope`; the session scope had `memory.max` of
+   `max` (no limit), the user slice 30 GiB, and `user.slice` 359 GiB. `MemAvailable` was 382.6 GiB
+   and the walk gave 23.8 GiB. Every level's `memory.max` and `memory.current` read as `max` or a
+   plain integer, so a line that is neither is treated as an error, not as no limit.
 6. **A failed start creates the container first.** A `podman-hpc run` whose pasta network
    helper fails leaves a container in state `created` (seen without `--rm`; with `--rm` it is
    removed a moment later), so "the container exists" does not mean "it started". The lab
    manager waits for `podman-hpc container inspect --format '{{.State.Status}}'` to read
    `running` (measured in the review of WP9a, with a pasta option that does not exist).
-7. **Dead sessions need no hook.** The lab manager finds that a session has started or ended by
+7. **Names with two hyphens work as exact targets.** A session and container named
+   `test-lab--student1-g1` accepted the target `=test-lab--student1-g1`, and `=test--student1-g1`
+   (the name a lab called `test` would use) did not match it (package 9c). `tmux list-sessions -F
+   '#{session_name}'` listed only the session. Pausing an agent ended the container, which
+   `podman-hpc container exists` then reported absent.
+8. **Dead sessions need no hook.** The lab manager finds that a session has started or ended by
    polling the container's state and the pane's `pane_dead` flag; it uses no tmux hook and does not
    poll `podman-hpc ps`.
 

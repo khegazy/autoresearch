@@ -62,6 +62,7 @@ from pydantic import (
 )
 
 from autoresearch import rread, scoring
+from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.git_fetch import FetchRefused, lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
@@ -849,7 +850,7 @@ class Submission:
                 bundle.unlink(
                     missing_ok=True
                 )  # a refusal before the import leaves no file behind
-        # Gate 4: pause. EXTENSION: the usage pause and a lab-wide pause (package 9c) also refuse here.
+        # Gate 4: pause. The usage pause and a lab-wide pause (package 9c) record each agent `paused` as they end it.
         if self.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
         # Gates 5 and 6 (key-finding, summary, checkpoint) and gate 8 (unseen refinements): EXTENSION, phases 2 and 3.
@@ -1294,14 +1295,16 @@ class Submission:
         and are not counted), ``total_jobs`` (``jobs.total_max``, D-020), ``qos_limit`` (the short
         QOS's ``max_queued`` and ``max_running``, and the back-off after Slurm itself refused a
         batch for a limit), ``alert`` (an open alert matches the commit or the template's data),
-        and ``pack`` (a part-filled batch waits ``packing.wait_minutes`` for company, counted from
-        its oldest trial). A batch occupies a slot from ``approved`` until its experiment ended; a
-        candidate's reservation (:meth:`reserve`) occupies its slots from the nomination until its
+        ``pack`` (a part-filled batch waits ``packing.wait_minutes`` for company, counted from
+        its oldest trial), and ``queue_hold`` while the owner's ``--hold-queue`` or a usage pause
+        holds the queue (:func:`autoresearch.control.queue_held`). A batch occupies a slot from
+        ``approved`` until its experiment ended; a candidate's reservation (:meth:`reserve`) occupies its slots from the nomination until its
         reserved walltime has passed after its jobs were accepted (rule 6), so it counts as running
         jobs against every other batch. A whole batch moves together: one batch is one job.
-        EXTENSION: the site ceiling and usage pause holds belong to package 9c.
+        EXTENSION: the site ceiling hold belongs to package 9c.
         """
         batches, short, now = self.batches(), self.site.qos.short, self.clock()
+        hold_queue = queue_held(self.state_dir)
         slots: list[
             tuple[str | None, str]
         ] = []  # (student, qos) of every job slot in use
@@ -1367,6 +1370,8 @@ class Submission:
                 waiting += holds_for(
                     None, self.qos_of(held["walltime_s"], self.site.gpus_per_node), 1
                 )
+                if hold_queue:
+                    waiting.append("queue_hold")
                 if (
                     backing_off([t for ts in made for t in ts])
                     and "qos_limit" not in waiting
@@ -1386,6 +1391,8 @@ class Submission:
                     held["filled_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
                     emit(self.events, "trial.reservation_filled", owner, f"the jobs of {owner} are accepted", data={"at": held["filled_at"]})  # fmt: skip
                 continue
+            if hold_queue:
+                holds.append("queue_hold")
             if not holds:
                 run, qos = (
                     self.runs[trials[0]],
@@ -1918,12 +1925,29 @@ def write_lab_files(root: Path, instance: str, preamble: str) -> None:
     Both files must exist in a server's repository before it submits a job (the_lab.api audit
     Sec. 3). They are the lab's, written before the servers start; a ``.the_lab`` entry in an
     agent's branch is refused at gate 3, so nothing an agent commits can replace them.
+
+    The ids are ``<lab>--visible`` and ``<lab>--hidden`` (spec Sec. 1.5, R5-36). Slurm job names
+    are ``thelab-<id>-<label>`` and labels restart at 1.1 in each server, so equal ids would let
+    one server adopt the other's job; and since a lab name cannot hold ``--``, the prefix
+    ``thelab-<lab>--`` tags exactly this lab's jobs.
+
+    Raises
+    ------
+    ValueError
+        If a clone already holds a different id: the id names that server's job folders, so
+        changing it would lose track of the lab's jobs.
     """
-    for folder in ("project", "project-hidden"):
+    for folder, server in (("project", "visible"), ("project-hidden", "hidden")):
         lab_dir = root / folder / ".the_lab"
         lab_dir.mkdir(exist_ok=True)
         write_durable(lab_dir / "preamble.sh", preamble + "\n")
-        write_durable(lab_dir / "instance.id", instance + "\n")
+        path, wanted = lab_dir / "instance.id", f"{instance}--{server}\n"
+        if path.exists() and path.read_text() != wanted:
+            raise ValueError(
+                f"{path} holds {path.read_text().strip()!r}, not {wanted.strip()!r}; it names the "
+                "server's job folders, so remove it only when the lab has no jobs in flight"
+            )
+        write_durable(path, wanted)
 
 
 def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:

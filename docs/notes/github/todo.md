@@ -14,9 +14,17 @@ updated 2026-12-13.
 ## Pull requests
 
 Pull requests are stacked: each branch starts from the previous one, so merge them in the
-order listed. Use **"Create a merge commit"** or **"Rebase and merge"**, not "Squash and
-merge". Squashing gives the commits new ids, and the next pull request in the stack would
-then show the already-merged commits again and may conflict.
+order listed. Every branch contains the whole branch before it, so no merge conflicts.
+
+1. **Check that the pull request merges into `main`.** Only #1 does at first; each later one
+   points at the branch before it, and merged as it is it would land in that branch, not in
+   `main`. After you merge one, click **"Delete branch"**: GitHub then retargets the next
+   pull request to `main`. If it does not, click "Edit" next to the next one's title and set
+   its base to `main`. Each should say "wants to merge ... into `main`" before you merge it.
+2. **Use "Create a merge commit".** "Rebase and merge" and "Squash and merge" give the commits
+   new ids, so the next pull request would show the merged commits again (no conflict, but a
+   confusing review).
+3. **Merging #2, #7 and #12 is your approval of the interface specification** (Q-SPEC-1).
 
 | PR | Branch | What it holds | Ready to merge? |
 | --- | --- | --- | --- |
@@ -33,7 +41,13 @@ then show the already-merged commits again and may conflict.
 | [#11](https://github.com/khegazy/autoresearch/pull/11) | `build/10-records` | Typed records with ownership and hashes, notebook commits, the one text renderer (R-SHOW), events, ping delivery and the daily digest as library modules (WP10, part 1); the proxy reports every refusal once under its own rule; its adversarial review; D-030 | **After #10.** All checks pass. Console pages and the role pack come in part 2. |
 | [#12](https://github.com/khegazy/autoresearch/pull/12) | `build/02c-spec-rev5` | Interface specification revision 5: the spec brought in line with what packages 3b-1, 5, 8, 9a and 10 built and the lead agent's rulings; its adversarial review; D-031; Q-PING-1; build-effort record | **After #11, and after you review it.** All checks pass. Read "Decisions to review first", items 27 to 34. Q-SESS-1 and Q-PING-1 do not block it. |
 | [#13](https://github.com/khegazy/autoresearch/pull/13) | `build/12-backup` | Nightly backup written by `serve`, `autoresearch restore` (whole or one file) and `autoresearch self-check`; Perlmutter file-system notes; its adversarial review; D-032 | **After #12.** All checks pass. Q-BACKUP-1 and Q-ENV-7 do not block it. |
-| #14 | `build/09b-submission` | Lab tools behind the proxy; `submit_trial` with every Phase 1 gate, budgets, job caps and hash-bound approvals; `cancel_trial`; following and charging jobs; the gate-3 fetch container; its adversarial review; D-033 | **After #13**, once its checks pass. Q-BUDGET-1 does not block it. |
+| [#14](https://github.com/khegazy/autoresearch/pull/14) | `build/09b-submission` | Lab tools behind the proxy; `submit_trial` with every Phase 1 gate, budgets, job caps and hash-bound approvals; `cancel_trial`; following and charging jobs; the gate-3 fetch container; its adversarial review; D-033 | **After #13.** All checks pass. Q-BUDGET-1 does not block it. |
+| [#15](https://github.com/khegazy/autoresearch/pull/15) | `build/09c-control` | Owner commands (`pause`, `stop`, `resume`, `replace`, `reload`, `status`), the usage pause, the watchdog, `<lab>--<suffix>` names, cgroup-aware free memory, the queue hold in submission; its adversarial review; D-034 | **After #14.** All checks pass. (Its first CI run failed: a parallel `stop` made two threads write the same file through one temporary name; fixed.) Q-CTRL-1 to Q-CTRL-5 do not block it. |
+| [#16](https://github.com/khegazy/autoresearch/pull/16) | `build/questions-stat-plan` | Notes, plus the folder rename: Q-STAT-1 explained in full, Q-PLAN-2 redefined from how ScientistTwo uses refinement, your answers to Q-NAME-1 and Q-PLAN-3 (D-035), the folder renamed to `autoresearch/` (D-036), the consistency pass re-checked (Q-PLAN-4 rewritten, D-037, three issues) | **After #15.** All checks pass. No code changes. |
+| [#17](https://github.com/khegazy/autoresearch/pull/17) | `build/acceptance-welch` | Your answer to Q-STAT-1: the acceptance rule uses Welch's test at every seed count; the bootstrap, its two settings and its issue removed; the expected-failure tests now check that Welch holds its level; D-038. Also your answers on Q-PLAN-2 recorded: refinement of accepted approaches (3 rounds, 20%), a proposed safety net, four unused settings removed, spec gate 8 split (provisional), D-039 | **After #16.** Q-PLAN-2 still asks you to confirm four details and the safety net; they do not block it. |
+| [#18](https://github.com/khegazy/autoresearch/pull/18) | `build/research-flow` | Notes only: `docs/notes/plans/research_flow.md`, how research flows through the lab, in three figures (the lab, one approach, two students over time); Q-PLAN-2 re-asked as Q1 to Q9, labelled in the figures; who works on a problem; problems that depend on each other (Q-PLAN-6 and Q-PLAN-7 answered: spec R5-23 and R5-24, log D-040 and D-041) | **After #17.** No code changes. |
+| [#19](https://github.com/khegazy/autoresearch/pull/19) | `build/owner-answers-q-plan-4` | Your answers to Q-PLAN-4 and Q-ENV-4: `start` records the lab's login node in `private/<lab>/login_node.txt` (code and test); `acceptance.seeds` required per lab; spec R5-25, log D-042; C-23 merged into Q-SEC-1 with steps; a new proposal for C-12; the acceptance-rule explainer for C-14 and C-34 | **After #18.** |
+| [#20](https://github.com/khegazy/autoresearch/pull/20) | `build/fix-server-ids` | Bug fix: the visible and hidden servers get distinct instance ids (`<lab>--visible`, `<lab>--hidden`), so their Slurm jobs cannot share a name; `thelab-<lab>--` tags a lab's jobs (Q-SPEC-1); D-057. Required `paths.backup_dir` in lab.yaml, checked private on start, backup, restore and self-check (Q-ENV-7, D-058, D-060). Q-SPEC-2 and Q-CTRL-7 recorded (D-059) | **After #19.** CI passes. |
 
 ## Repository settings
 
@@ -46,21 +60,23 @@ then show the already-merged commits again and may conflict.
    docs build). The setup checklist (Step A3) asks for this before any agent starts.
    (Q-PLAN-5, item 2.)
 
-## Decisions that change files in the repository
-
-These are open questions in [`questions/open.md`](../questions/open.md); the ones below
-need a change to the repository itself once you answer.
-
-- **Q-NAME-1, package name.** Renaming the package later touches every import, so it is
-  cheapest to decide before more code is written.
-
 ## Outside the repository
 
 - **Home is 95% full (Q-ENV-7).** `myquota` showed 38.0 of 40.0 GiB on 13 Dec 2026, after the
   build's stray virtual environments (about 0.9 GiB) were removed. Each lab keeps its private
   repository and nightly backups on home, so please free a few GiB before the test lab runs.
 
-- **Q-SEC-1, Claude token.** Running an agent inside a container (work package 3b) needs a
-  token from `claude setup-token`, saved at `projects/autoresearch/private/secrets/claude_token`
-  (outside this repository, never committed). It also needs your approval for the first
-  supervised test turn.
+- **Q-SEC-1, the agents' Claude account.** You will create a separate account and provide
+  its keys (your answer of 14 Dec 2026). Until then S12, S13 and the short S2 wait, and so do
+  the unattended runs S2, S9 and S5 (Q-PLAN-5). The token goes in
+  `projects/autoresearch/private/secrets/claude_token` (outside this repository, never
+  committed), as in Q-SEC-1's step 2.
+
+- **Backup folder (Q-ENV-7).** Each lab's `lab.yaml` must name its backup folder, for example
+  `paths.backup_dir: <CFS project folder>/khegazy/<project>/backups`. `autoresearch start`
+  creates it with mode 700 if it is missing (its parent folders must exist; once,
+  `mkdir -p <CFS project folder>/khegazy`), and refuses a folder anyone else can open.
+
+- **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
+  webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
+  your email address in the site file's `mail.owner`, before the test lab starts.

@@ -197,7 +197,7 @@ the shared query cache before each test.
 ## 3. Install
 
 ```bash
-cd hegazy_lab
+cd autoresearch                   # the repository's folder
 source scripts/dev_env.sh
 scripts/install_the_lab_api.sh            # or: scripts/install_the_lab_api.sh /other/clone/dir
 ```

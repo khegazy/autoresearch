@@ -44,7 +44,6 @@ def test_welch_bound_matches_textbook_formula():
     va, vb = a.var(ddof=1) / a.size, b.var(ddof=1) / b.size
     df = (va + vb) ** 2 / (va**2 / (a.size - 1) + vb**2 / (b.size - 1))
     upper = a.mean() - b.mean() + stats.t.ppf(1 - v.level, df) * np.sqrt(va + vb)
-    assert v.method == "welch" and v.resamples == 0
     assert v.upper_bound == pytest.approx(upper, rel=1e-10)
     assert v.accepted == (upper < -0.05)
 
@@ -58,16 +57,6 @@ def test_clear_cases(seeds):
     assert acceptance_test(much_better, best, 0.05, 0.05, 1).accepted
     assert not acceptance_test(worse, best, 0.05, 0.05, 1).accepted
     assert not acceptance_test(best, best, 0.05, 0.05, 1).accepted
-
-
-def test_bootstrap_resample_count_and_determinism():
-    rng = np.random.default_rng(4)
-    new, best = grid(rng, 5, 10, shift=-0.3), grid(rng, 5, 10)
-    v1 = acceptance_test(new, best, 0.05, 0.05, 4, rng=7)
-    v2 = acceptance_test(new, best, 0.05, 0.05, 4, rng=7)
-    assert v1.method == "bootstrap"
-    assert v1.resamples == int(np.ceil(20 / v1.level))  # > 4096: several blocks
-    assert v1 == v2
 
 
 def test_scale_invariance():
@@ -108,47 +97,23 @@ def boundary_rate(seeds, cases, sims, candidate, seed):
         case_effect = rng.normal(0, 0.3, size=cases)  # shared by both arms
         best = grid(rng, cases, seeds, case_effect=case_effect)
         new = grid(rng, cases, seeds, shift=-delta, case_effect=case_effect)
-        v = acceptance_test(new, best, delta, 0.05, candidate, rng=rng)
+        v = acceptance_test(new, best, delta, 0.05, candidate)
         accepted += v.accepted
         level = v.level
     return accepted / sims, level
 
 
 @pytest.mark.slow
-def test_welch_holds_its_level_at_the_boundary():
-    """Welch is conservative here: with equal seed counts its statistic is the pooled t
-    (exactly t with 2k-2 df under normal noise), but it estimates fewer df, so its
-    critical value is larger. Measured 2026-12-13: rate 0.021 at level 0.030."""
-    rate, level = boundary_rate(seeds=3, cases=5, sims=6000, candidate=1, seed=10)
+@pytest.mark.parametrize(
+    ("seeds", "cases", "seed"),
+    [(3, 5, 10), (10, 8, 12), (10, 30, 11), (20, 8, 13)],
+)
+def test_welch_holds_its_level_at_the_boundary(seeds, cases, seed):
+    """A challenger better by exactly delta is accepted at most at the level, and not far
+    below it. With equal seed counts Welch's statistic is the pooled t (exactly t with
+    2k-2 df under normal noise) but it estimates fewer df, so it is mildly conservative.
+    The plan's percentile bootstrap failed the 10- and 20-seed rows here, accepting 1.3 to
+    1.8 times its level (measured 2026-12-13; D-038)."""
+    rate, level = boundary_rate(seeds, cases, sims=6000, candidate=1, seed=seed)
     se = np.sqrt(level * (1 - level) / 6000)
     assert level / 2 < rate < level + 4 * se, (rate, level)
-
-
-@pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="docs/notes/issues/bootstrap_acceptance_is_anti_conservative.md: the percentile "
-    "bootstrap accepts 1.3-1.8x its level at the boundary with 10-20 seeds",
-)
-def test_bootstrap_does_not_exceed_its_level_at_the_boundary():
-    """Measured 2026-12-13: rate 0.0425 (10 seeds, 8 cases), 0.0543 (10 seeds, 30 cases)
-    at level 0.0304, with 4000 simulations each."""
-    rate, level = boundary_rate(seeds=10, cases=30, sims=4000, candidate=1, seed=11)
-    se = np.sqrt(level * (1 - level) / 4000)
-    assert rate < level + 4 * se, (rate, level)
-
-
-@pytest.mark.slow
-def test_welch_at_many_seeds_holds_its_level():
-    """The alternative proposed in that issue. Measured 2026-12-13: 0.0283 (10 seeds)."""
-    rng = np.random.default_rng(12)
-    accepted, sims = 0, 8000
-    for _ in range(sims):
-        case_effect = rng.normal(0, 0.3, size=8)
-        best = grid(rng, 8, 10, case_effect=case_effect)
-        new = grid(rng, 8, 10, shift=-0.05, case_effect=case_effect)
-        v = acceptance_test(new, best, 0.05, 0.05, 1, min_bootstrap_seeds=11)
-        accepted += v.accepted
-    se = np.sqrt(v.level * (1 - v.level) / sims)
-    assert v.method == "welch"
-    assert v.level / 2 < accepted / sims < v.level + 4 * se, (accepted / sims, v.level)

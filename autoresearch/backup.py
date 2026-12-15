@@ -33,11 +33,12 @@ import subprocess
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
+from autoresearch.agent import check_private
 from autoresearch.durable import read_jsonl
 from autoresearch.trial import utc_now, write_durable
 
@@ -48,8 +49,8 @@ MANIFEST = "MANIFEST.json"
 # (`runner.py:204`, regenerable from git and large).
 _EXCLUDED_TOP = {"serve.lock", "serve.lock.claim", "worktrees"}
 _TEMPORARY = re.compile(
-    r"\.tmp(\.\d+)?$"
-)  # `<name>.tmp.<pid>` (write_durable), `.<name>.<random>.tmp` (jsonio)
+    r"\.tmp(\.\d+)*$"
+)  # `<name>.tmp.<pid>.<thread id>` (write_durable), `.<name>.<random>.tmp` (jsonio)
 _TAIL_BYTES = 64 * 1024  # as in autoresearch.durable
 RETRY_S = 3600  # after a failed backup
 POLL_S = 3600  # the loop looks at the clock at least this often (clock changes, daylight saving)
@@ -296,6 +297,8 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
         If ``date`` is already backed up.
     BackupError
         If a root is not a folder.
+    ValueError
+        If ``backups`` is a link, is not yours, or has a group or other permission bit.
     OSError
         If a write fails (a full disk or an exceeded quota); the partial folder is removed.
     """
@@ -305,6 +308,9 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
         raise ValueError(f"{date!r} is not YYYY-MM-DD")
     final, partial = backups / date, backups / f"{date}.partial"
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_private(
+        backups, folder=True
+    )  # backups hold credentials; the folder is the owner's alone
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
     for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:
@@ -371,6 +377,36 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     return final
 
 
+def interrupted_restore(backups: Path) -> dict[str, Any] | None:
+    """Return the record of the newest restore if it did not finish, else ``None``.
+
+    A restore writes ``<backups>/lost/<UTC time>/record.json`` with ``completed`` false before
+    it moves anything and rewrites it with ``completed`` true at the end (:func:`restore`,
+    steps 3 and 6), so a false record means the live files are partly the old state and partly
+    the backup's. The newest folder that holds a record counts: a folder without one was made
+    just before a crash that changed nothing. ``start`` refuses while this returns a record.
+
+    Raises
+    ------
+    BackupError
+        If the newest record cannot be read or has no ``completed`` flag: nothing then says the live files are whole.
+    """
+    for folder in sorted((backups / "lost").glob("*"), reverse=True):
+        path = folder / "record.json"
+        try:
+            record = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise BackupError(f"{path} cannot be read ({error}); a restore may have been interrupted: check the live files") from error  # fmt: skip
+        if not (isinstance(record, dict) and isinstance(record.get("completed"), bool)):
+            raise BackupError(
+                f"{path} has no completed flag; a restore may have been interrupted: check the live files"
+            )
+        return None if record["completed"] else record
+    return None
+
+
 def restore(
     roots: Mapping[str, Path],
     backups: Path,
@@ -424,6 +460,9 @@ def restore(
     ------
     BackupError
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
+    ValueError
+        If ``backups`` is a link, is not yours, or others can open it: anyone who could write
+        there could plant files that the restore copies into the lab.
     """
     if (
         dt.date.fromisoformat(date).isoformat() != date
@@ -434,6 +473,7 @@ def restore(
         raise BackupError(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
+    check_private(backups, folder=True)
     manifest = read_backup(folder)
     for name in only:
         _relative(name)

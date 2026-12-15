@@ -72,7 +72,7 @@ into the handler the proxy already calls for `/lab/v1/*`.
 | 2 | Every override is parsed (`trial.parse_override`) and checked (`trial.check_overrides`): no `+`, `++` or `~` prefix, no `hydra` or `_target_` part, not the seed or step key, one of the template's globs, scalar values only, no `${`, at most 64 overrides and 256 characters per value, no key twice | `invalid` |
 | 3 | `git_fetch.bundle_branch` outside the lock, then `fetch_commit`'s import under it (Section 7 below) | `fetch_refused` |
 | 4 | The caller's resume record says `paused` | `paused` |
-| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint or unseen-refinement gate yet | none |
+| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint, refinement or ablation gate yet | none |
 | 7 | Budgets (Section 4 below), for the call as it will be built: if it joins a waiting batch it pays the growth of that job's reserved size (Section 9) | `budget_problem`, `budget_student`, `budget_site` |
 | 9 | A trial above `budget.approval.per_trial` or a call above `per_batch` files an approval request (Section 5 below) | `duplicate_open` |
 | 10 | Holds (Section 6 below); a trial the gates passed starts `pending` and moves to `approved` when nothing holds it | none (the trial waits, with `waiting_for`) |
@@ -176,6 +176,7 @@ Holds, each named in the trial's `waiting_for`:
 | `alert` | an open alert holds the commit or the template's data (Section 10) |
 | `pack` | a part-filled batch waits `packing.wait_minutes` for company (Section 9) |
 | `reservation` | a candidate's batches wait until all are made (Section 10) |
+| `queue_hold` | the owner paused the lab with `--hold-queue`, or the usage rule paused it (`control.queue_held` reads `state/pause.json`; an unreadable record holds); a candidate's reserved batches wait for it too. Gate 4 refuses new submissions from an agent recorded `paused` |
 
 A batch occupies a slot from `approved` until its experiment has ended (the end is a
 `trial.batch_ended` event), not only while its trials run: Slurm holds the node until the job
@@ -378,7 +379,11 @@ until the next `--replace` (the restart clean-up hook is not built).
 `serve` builds a `Submission` only if `lab.yaml` has `templates`; without it a loud error is logged and no
 trial tool exists (item 19, until the full configuration model makes the key required). Step 5 writes
 `.the_lab/preamble.sh` and `.the_lab/instance.id` into both server clones
-(`write_lab_files`); step 7 (`Submission.load` at construction, then `configure_servers`) rebuilds
+(`write_lab_files`). The ids are `<lab>--visible` and `<lab>--hidden`: Slurm job names are
+`thelab-<id>-<label>` and labels restart in each server, so a shared id would let one server
+adopt the other's job, and `thelab-<lab>--` tags exactly one lab's jobs in `squeue` (spec
+R5-36). An id that differs from these on a restart stops the start, because it names the
+server's job folders; step 7 (`Submission.load` at construction, then `configure_servers`) rebuilds
 the index and the counters from `state/runs/`, the result files and the journal, and defines the
 site's resource on both servers (capacity 1024, so the_lab.api's allocator never blocks; the
 lab's caps do). A run whose creation was cut off before its first event is cancelled at start. A
@@ -391,7 +396,7 @@ Counts are what `pytest --collect-only` reports.
 | File | Tests | What |
 | --- | --- | --- |
 | `tests/test_submission.py` | 139 | every gate and refusal code, their order, budget arithmetic at the boundary (pool, trials, days, allocation, site, one milli-node-hour either side), caps, QOS limits, approvals, cancel in every cancellable state (before and after a job id), the lifecycle with a fake the_lab.api, restart, run records of every kind, the role of a skeptic and a reviewer, and the randomized cap test (12 seeds: with packing, retries, node faults and candidate slots, it checks the caps, retry once and the batch size at every step) |
-| `tests/test_submission_holds.py` | 49 | the arithmetic of reserved sizes and QOS choice, the shared QOS, packing (exact minute, joining, one packing decision per call, cancel, restart), the back-off (doubling, cap, exact second, restart), alert holds (git project, fail closed, the reserved-slot path, the crash case), candidate slots (counted as running, filled, kept for the walltime, crash cut-offs) |
+| `tests/test_submission_holds.py` | 50 | the arithmetic of reserved sizes and QOS choice, the shared QOS, packing (exact minute, joining, one packing decision per call, cancel, restart), the back-off (doubling, cap, exact second, restart), alert holds (git project, fail closed, the reserved-slot path, the crash case), candidate slots (counted as running, filled, kept for the walltime, crash cut-offs) |
 | `tests/test_submission_retries.py` | 15 | one retry per lab fault, once only, pause and budgets, same inputs, charge, crash cut-offs, retry of a batch together |
 | `tests/test_submission_scoring.py` | 17 | scoring, stalls, `lab_io`, restart, crash between `scored` and `reviewed`, hidden kinds left alone, reads of `started` and `exit` |
 | `tests/test_submission_prepare.py` | 12 | gate 3's container step outside the lock, the bundle removed in every path, including a caller that went away |
@@ -451,7 +456,7 @@ their state atomically, and test code shared by several files is in `tests/helpe
   node_hours_milli, trials}`) and `pool_extension` (`target` the problem, `value` `{node_hours_milli,
   trials, days}`) are mine; Section 3.4 names the kinds and not their values. They are now models in `records.py`, validated
   when the decision is appended. Package 14 writes them.
-- **Gates 5, 6 and 8, the Phase 2 kinds, hidden-kind scoring and the usage pause
+- **Gates 5, 6 and 8, the Phase 2 kinds and hidden-kind scoring
   are extension points,** marked `EXTENSION` in the code (`docs/notes/plans/wp9b_part2.md`).
 - **`run.json` is written through `create_run`**, which replaces `scoring.launch_hidden_run` (its
   record had eight fields and `RunRecord` would have refused it); `RunRecord.retry_of` accepts an
@@ -488,7 +493,7 @@ evaluator timeout on a legal output is the only way a trial can cost a retry.
 ## 17. Not built yet (`docs/notes/plans/wp9b_part2.md`)
 
 Hidden-run creation for candidates and the package 14 tools (items 2 and 11), the Phase 2 kinds (8),
-gates 5, 6 and 8 and the usage pause (9), the last sentence of rule 6, the patch that makes `cancel`
+gates 5, 6 and 8 (9), the last sentence of rule 6, the patch that makes `cancel`
 report a failed `scancel`, the removal of `--requeue`, and the restart clean-up of fetch and scorer containers.
 
 ## Confidence

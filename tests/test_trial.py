@@ -622,6 +622,19 @@ def test_write_durable_replaces_atomically_and_leaves_no_temporary_file(tmp_path
     assert target.read_text() == "two" and [p.name for p in tmp_path.iterdir()] == ["f"]
 
 
+def test_write_durable_from_many_threads_at_once_never_collides(tmp_path):
+    """Threads of one process writing one file at once (a parallel ``stop`` registering the
+    lab manager's id) each finish; the file holds one whole text and no temporary is left."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    target, texts = tmp_path / "f", [f"text {i}\n" * 1000 for i in range(16)]
+    for _ in range(20):
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(lambda text: trial.write_durable(target, text), texts))
+        assert target.read_text() in texts
+        assert [p.name for p in tmp_path.iterdir()] == ["f"]
+
+
 def test_the_trial_image_sets_no_variable_the_podman_hpc_hook_reads():
     """podman-hpc's hook stays on for trials (``--gpu`` needs it) and trusts the image's
     environment, so the lab-built image may set none of the names it reads (D-027;

@@ -54,11 +54,15 @@ WIDTH = {
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
     "H": 6, "L": 6, "B": 6, "AR": 4,
 }  # fmt: skip
-# Agent ids (spec Sec. 0): the one pattern every field that names an agent uses.
-AGENT_RE = (
-    r"postdoc|standin|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
+# Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
+# id names its audit target, which is a report or a finding (the audit's ``target``, Sec. 3.4).
+# ``SESSION_AGENT_RE`` is the agents the lab manager starts in containers; the stand-in
+# professor is not one of them (no proxy socket, other mounts; Sec. 1.3).
+SESSION_AGENT_RE = (
+    r"postdoc|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
     r"|reviewer-RV-[0-9]{3,}|investigator-IV-[0-9]{3,}"
 )
+AGENT_RE = f"{SESSION_AGENT_RE}|standin"
 TIME_RE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # spec Sec. 0: UTC, seconds, Z
 Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -936,7 +940,7 @@ def recover_notebook(root: Path) -> list[str]:
 
     1. Make the repository if there is none.
     2. Remove a ``.git/index.lock`` if no ``git`` process runs in the notebook.
-    3. Remove temporary files a crash left (``<name>.tmp.<pid>``).
+    3. Remove temporary files a crash left (``<name>.tmp.<pid>.<thread id>``).
     4. Cut a torn last line off ``decisions.jsonl`` (opening it does that).
     5. Commit every record written but not committed, as "cold-start recovery". This departs
        from Plan L800 ("a half-made commit is discarded"): a record on disk may already have

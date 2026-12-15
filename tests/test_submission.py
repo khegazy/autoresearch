@@ -551,6 +551,40 @@ def test_with_no_total_cap_only_the_student_cap_applies(tmp_path):
     assert all(lab.sub.state(t) == "approved" for t in lab.sub.runs)
 
 
+@pytest.mark.parametrize(
+    "pause",
+    [
+        {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": True},
+        {"cause": "usage", "since": "2026-12-13T00:00:00Z", "hold_queue": False},
+        "not json",  # an unreadable record holds the queue: pausing too much is the safe error
+    ],
+)
+def test_a_held_queue_keeps_new_trials_pending_until_the_hold_is_lifted(
+    tmp_path, pause
+):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    record = lab.private / "state" / "pause.json"
+    record.write_text(pause if isinstance(pause, str) else json.dumps(pause))
+    trial = submit(lab)["trials"][0]
+    assert (trial["state"], trial["waiting_for"]) == ("pending", ["queue_hold"])
+    record.unlink()  # the owner's resume, or the lab's own reading below the limit
+    lab.sub.promote()
+    assert (lab.sub.state(trial["id"]), lab.sub.last[trial["id"]]["waiting_for"]) == (
+        "approved",
+        [],
+    )
+
+
+def test_a_lab_paused_without_hold_queue_lets_trials_go_on(tmp_path):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    (lab.private / "state" / "pause.json").write_text(
+        json.dumps(
+            {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": False}
+        )
+    )
+    assert submit(lab)["trials"][0]["state"] == "approved"
+
+
 def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_path):
     site = {
         "qos": {
@@ -1146,9 +1180,9 @@ def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp
     write_lab_files(lab.root, "test-lab", "module load x")
     lab.sub.configure_servers()
     for folder, api in (("project", lab.api), ("project-hidden", lab.hidden_api)):
-        assert (
-            lab.root / folder / ".the_lab" / "instance.id"
-        ).read_text() == "test-lab\n"
+        assert (lab.root / folder / ".the_lab" / "instance.id").read_text() == (
+            "test-lab--visible\n" if folder == "project" else "test-lab--hidden\n"
+        )
         assert (
             lab.root / folder / ".the_lab" / "preamble.sh"
         ).read_text() == "module load x\n"
@@ -1719,3 +1753,23 @@ def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_res
     for t in ids[1:]:
         cancel(lab, t)
     assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 1)
+
+
+def test_the_two_servers_get_distinct_ids_that_a_restart_keeps_and_never_silently_changes(
+    tmp_path,
+):
+    # Spec Sec. 1.5 (R5-36): Slurm job names are thelab-<id>-<label> and labels restart at 1.1 in
+    # each server, so one shared id would let the visible server adopt a hidden job of the same
+    # label. A restart writes the same ids; an id changed under a running lab must stop the start.
+    lab = make_submission(tmp_path)
+    write_lab_files(lab.root, "test-lab", "")
+    ids = {
+        f: (lab.root / f / ".the_lab" / "instance.id").read_text()
+        for f in ("project", "project-hidden")
+    }
+    assert ids["project"] != ids["project-hidden"]
+    assert all(v.startswith("test-lab--") for v in ids.values())
+    write_lab_files(lab.root, "test-lab", "")  # a restart keeps them
+    (lab.root / "project-hidden" / ".the_lab" / "instance.id").write_text("test-lab\n")
+    with pytest.raises(ValueError, match="names the server's job folders"):
+        write_lab_files(lab.root, "test-lab", "")

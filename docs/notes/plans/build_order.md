@@ -50,7 +50,8 @@ shared input run in parallel. Revised after the adversarial review
 | 2c | Interface specification revision 5 (as built after 3b-1 to 10, the lead's rulings); reviewed | PR #12 |
 | 12 | Nightly backup, restore, self-check; reviewed | PR #13 |
 | 9b (part 1) | Lab tools transport, `submit_trial` gates, budgets, caps, approvals, `cancel_trial`, following and charging; reviewed. Part 2 in `plans/wp9b_part2.md` | PR #14 |
-| 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed; the bootstrap's calibration tests are left failing on purpose (strict xfail) and wait on Q-STAT-1 |
+| 9c | Owner commands, usage pause, watchdog, lab-wide names, cgroup free memory, queue hold; reviewed | PR #15 |
+| 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed. Welch's test at every seed count since the owner's answer to Q-STAT-1 (D-038; PR #17) |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |
 
 ## Spikes (first, because each is cheap and can invalidate later work)
@@ -62,7 +63,7 @@ shared input run in parallel. Revised after the adversarial review
 | fwd | A TCP-to-socket forwarder inside one container cannot be reached from another container or from the host | WP3b-1, WP7 | Two containers, no token | No |
 | trial (S14) | A trial in podman-hpc on a GPU node, network off, three mounts, runs a GPU computation and cannot see the job folder | WP5, WP8 | 1 debug job; shares the job with WP6's timing | No |
 | gitfetch | Fetching an agent's commits runs none of the agent's code: the commits arrive only as a git bundle (interface spec, gate 3), copied under R-READ and fetched with hardened git; a planted `core.fsmonitor`, hooks, filters or lfs config fire nothing | P14 (audit Sec. 3, unverified) | A unit test | No |
-| agent (S12, S13, S2 short, resume) | One supervised session: a reply and a tool call (S12); the status line writes `rate_limits` in a session the lab starts (S13); a 10-minute background wait spends no turns and a posted message wakes it (S2, short); a killed container resumes with `claude --resume` | The runtime adapter, the 95% pause, waiting, cold start | About 30 supervised minutes | Yes, Q-SEC-1 |
+| agent (S12, S13, S2 short, resume) | One supervised session: a reply and a tool call (S12); the status line writes `rate_limits` in a session the lab starts, and the four checks of `plans/usage_reading.md` Section 5 (S13); a 10-minute background wait spends no turns and a posted message wakes it (S2, short); a killed container resumes with `claude --resume`; after a forced `/compact` the agent restates its role rules, receives the compaction text from the `SessionStart` hook and calls `lab_state` (the plan's compaction test, Plan L1381; consistency item C-62) | The runtime adapter, the 95% pause, waiting, cold start | About 30 supervised minutes | Yes, Q-SEC-1 |
 
 ## Next
 
@@ -85,15 +86,22 @@ shared input run in parallel. Revised after the adversarial review
 | 9a | Lab manager, sessions: agents started, stopped and resumed in their own containers and clones; resume records; one-command cold start; memory admission rule | 2a, 3b-1, 4, 7 | S8, S16 |
 | 9b | Lab manager, submission: `submit_trial` and `cancel_trial` with budgets, the student's 2-job cap, a total job cap (4 during the build, D-020) and the large-compute gate with hash-bound approvals (spec Section 7) | 2b, 9a, 5 | S4, S9 (machinery) |
 | 9c | Lab manager, control: usage reading and the 95% pause (after 3b-2), the owner's pause, stop and resume commands | 9a, 3b-2 | S13, Phase 1 |
-| 10 | Records and the professor's interfaces: notebook (git), decision log, run record, daily digest, the "Needs you" page, the page showing each agent's activity (C-44), a minimal role pack for the postdoc and students, pings (Slack, email, a file inbox for the stand-in), the stand-in's console routes (Q-PLAN-3). Alerts and the pause come before WP9g | 2b, 9a | S10, Phase 1 |
+| 10 | Records and the professor's interfaces: notebook (git), decision log, run record, daily digest, the "Needs you" page, the page showing each agent's activity (C-44), a minimal role pack for the postdoc and students (carrying the rules collected in `plans/role_pack.md`), pings (Slack, email, a file inbox for the stand-in), the stand-in's console routes (Q-PLAN-3). Alerts and the pause come before WP9g. S10 also checks C-12 (d)'s two assumptions: tmux's client activity time changes only on keyboard input, and the transcript separates the professor's typed messages from lab text (R5-35) | 2b, 9a | S10, Phase 1 |
 | 12 | Backup and restore: the nightly backup and the restore command (C-20); the setup checklist's self-check | 9a | Phase 1 recovery cases |
 | 14 | **Phase 1 lab tools** (interface spec Section 5, the tools marked Phase 1): the leaderboard (agents lose the_lab.api's, D-025), `lab_state`, the read tools, `nominate_candidate`, and the other Phase 1 tools behind the proxy's `/lab/v1` hook; the `PostToolUse`, `Stop` and compaction hooks (spec Section 5.4; 9a builds the `resume` hook); security events raised by tools and the proxy's grouping fix (`issues/proxy_ping_grouping.md`), delivered by 10; each tool's caller rules and R-VIEW filter tested | 2a, 2b, 7, 8, 9a, 9b, 10 | Phase 1, S1 |
 | 9g | **Wall proofs** with two agent containers: S6, S11, S18 and S19 on Perlmutter. Gate for any unattended run | 7, 8, 9a to 9c, 10, 14 | S6, S11, S18, S19 |
 | 13 | Test lab instance: its private repository, `lab.yaml`, hidden cases; the stand-in fixes its thresholds after the baseline is measured | 6, 9g | Phase 1 |
-| 11 | Phase 1 end to end on the test problem with a temporary postdoc, two students and a stand-in professor; S2 for one hour, S9 for one day and S5 for one week, each after the owner's go-ahead (Q-PLAN-5) | all above | Phase 1, S2, S5, S9 |
+| 11 | Phase 1 end to end on the test problem with a temporary postdoc, two students and a stand-in professor; S2 for one hour and S9 for one day (approved, Q-PLAN-5), and no separate S5: its measurements (weekly usage, login-node memory, the pause's overshoot, usage per agent-hour) are taken during the owner's first week of real use (Q-PLAN-15 (a)). **The build stops and asks the owner before running S2, S9 or S5**, because the agents' separate account does not exist yet (Q-PLAN-5, Q-SEC-1) | all above | Phase 1, S2, S5, S9 |
 
 Phases 2 to 5 (trust and knowledge, full postdoc, console, graduation) follow Section 14
 of the plan and are planned once Phase 1 passes.
+
+**After Phase 1 (owner, Q-CTRL-7 (a)):** a lab tool `request_workspace(minutes, gpus=1)` for an agent
+whose own work runs short of login-node memory. `serve` asks Slurm for an interactive allocation
+in the shared QOS with the fewest GPUs, charged to the agent's allocation and counted in
+`jobs.total_max`; the agent's commands run there in a trial-like container (no network,
+read-only image, its clone mounted); the lab ends it at the time asked or on release. It never
+runs `submit_trial`, and nothing it produces counts as a trial result.
 
 ## Slot table (3 build agents, 4 jobs)
 
