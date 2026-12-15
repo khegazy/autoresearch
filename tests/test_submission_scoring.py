@@ -16,6 +16,7 @@ import pytest
 from autoresearch import rread, submission
 
 from helpers import (
+    end_job,
     events,
     make_submission,
     running_job,
@@ -343,16 +344,19 @@ def test_an_io_error_from_the_file_system_fails_the_trial_at_once_without_a_char
     tmp_path, monkeypatch
 ):
     lab = make_submission(tmp_path)
-    ids, _ = running_job(lab, seeds=[0])
+    ids, label = running_job(lab, seeds=[0])
     monkeypatch.setattr(rread, "CHILD", stalled_child("print(json.dumps({'trial': request['items'][0]['trial'], 'found': {}, 'bad': [], 'io': 'started: Input/output error'}), flush=True)"))  # fmt: skip
     lab.sub.step()
     assert (
         lab.sub.state(ids[0]) == "failed"
         and lab.sub.last[ids[0]]["failure"] == "lab_io"
     )
-    [retry] = [
+    assert not [
         i for i, r in lab.sub.runs.items() if r.retry_of == ids[0]
-    ]  # made in the same pass
+    ]  # the job may still run: no retry yet
+    end_job(lab, label)
+    lab.sub.step()
+    [retry] = [i for i, r in lab.sub.runs.items() if r.retry_of == ids[0]]
     assert (
         lab.sub.spent(student="student1-g1", problem="P-001") == (121, 1) and retry
     )  # the retry only: the lab's fault is not the student's
@@ -394,6 +398,9 @@ def test_a_batch_whose_job_ended_while_a_read_stalled_is_settled_at_a_later_step
         and not lab.sub.experiment["B-000001"]["ended"]
     )  # nothing was settled on a stalled read
     monkeypatch.setattr(rread, "CHILD", real)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 30.0
+    )  # 0.3 s is shorter than the real child's start on a loaded node
     lab.sub.step()
     assert (
         lab.sub.state(ids[0]) == "finished" and lab.sub.experiment["B-000001"]["ended"]

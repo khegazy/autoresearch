@@ -869,7 +869,39 @@ its owner (checked with `stat` on 14 Dec 2026), and a swapped-in folder would be
 creator, which the check refuses. This would be reversed if a lab places backups under a
 folder that others can write to.
 
-**D-061. The lab tools join the submission layer (build, 15 Dec 2026).** `build/14-lab-tools` and
+**D-061. The rest of the submission layer (WP9b, part 2), merged with `main` and reviewed
+(15 Dec 2026).** Built on 13 Dec 2026 from the plan in `plans/wp9b_part2.md`, and pushed only now:
+- **What it adds:**
+  - the killable reader child `rread.py`, which reads trial files or runs the scorer and is
+    killed at its deadline, never waited for;
+  - evaluator staging, made once and whole;
+  - a prepare step for lab tools that runs before the lock is taken;
+  - the bundle step split from the commit import, with random tokens on bundles and container
+    names;
+  - scoring;
+  - packing several trials into one job, with a shared QOS for batches smaller than a node;
+  - reserved slots for candidates, and alert holds;
+  - one retry of lab faults, which still has to pass gates 4 and 7;
+  - back-off when Slurm refuses a submission.
+- **Merge with `main`.** Merging `main` in also made the owner's queue hold apply to a
+  candidate's reserved batches, which the reservation path had skipped.
+- **Review fixes.** A fresh adversarial review found six defects, each now fixed with a test
+  that failed before:
+  - a refused cancel stopped the rest of every step;
+  - a packed shared-QOS batch with a cancelled member was charged twice its cost;
+  - a stalled read of an approved trial starved the reads of running trials;
+  - the reader child's poll could run forever against a fast writer;
+  - processes a dead child started survived it;
+  - a per-pass cache did not cache.
+- **Three gaps closed:**
+  - a candidate's reserved slots are held to the walltime only when
+    `evaluation.verdict_release_minutes` is set, and freed when its jobs end otherwise (Q-SPEC-1);
+  - a `lab_io` failure of a read is retried only after its job has ended, so no trial is
+    computed twice. The cost is that the retry can wait up to that job's walltime;
+  - partial evaluator folders left by a killed child are removed.
+- **Left for later.** Four smaller points are listed at the end of `plans/wp9b_part2.md`.
+
+**D-062. The lab tools join the submission layer (build, 15 Dec 2026).** `build/14-lab-tools` and
 `build/09b2-submission` are merged. Where both had built one thing, the submission side's form
 stayed and the tools were changed to call it. `Submission.quote(template, steps, seeds, key, pack)`
 (from the tools) now prices a call with `lanes`, `node_share` and `job_milli`, so `submit_trial`

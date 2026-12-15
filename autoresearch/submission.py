@@ -265,9 +265,15 @@ class Packing(Keys):
 
 
 class Evaluation(Keys):
-    """``evaluation.scorer_timeout_minutes``: a scorer run longer than this is killed (Sec. 2.3)."""
+    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed) and ``evaluation.verdict_release_minutes`` (Sec. 2.3).
+
+    ``verdict_release_minutes`` is ``None``, the default, when a candidate's verdict is released
+    as soon as its evaluation is complete; then its reserved job slots are freed when its jobs end
+    (spec Sec. 4, rule 6). When it is set, they are held to the reserved walltime (:meth:`Submission.holding`).
+    """
 
     scorer_timeout_minutes: int = Field(10, ge=1)
+    verdict_release_minutes: int | None = Field(None, ge=1)
 
 
 class Settings(Keys):
@@ -638,9 +644,10 @@ class Submission:
         A trial whose job's accounting arrived costs its share of the measured charge
         (``result.json``, ``charge_source`` ``sacct``). A trial that never started costs nothing
         (``rejected``, ``cancelled`` before a start, a submission that failed). Every other trial shares the
-        batch's whole reserved size (its trials, cancelled ones included, times their share of the
-        job, :meth:`node_share`), rounded up: one batch is one job on one node, so a sibling cancelled before its
-        start moves its share to the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge").
+        batch's whole reserved size (:meth:`job_milli` of the trials :meth:`in_job`), rounded up: one batch is one
+        job on one node, so a sibling cancelled after the job was asked for, before its start, moves its share to
+        the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge"); one cancelled before
+        the experiment was made is not in the job at all (Sec. 4).
         """
         cost, waiting = {}, []
         for trial in trials:
@@ -655,9 +662,7 @@ class Submission:
                 cost[trial] = 0
             else:
                 waiting.append(trial)
-        job = len(trials) * reserved_milli(
-            self.walltime(trials[0]), len(trials), self.node_share(len(trials))
-        )
+        job = self.job_milli(self.walltime(trials[0]), len(self.in_job(trials)))
         return cost | {t: -(-job // len(waiting)) for t in waiting}
 
     def spent(
@@ -967,6 +972,14 @@ class Submission:
             else 0
         )
 
+    def in_job(self, trials: list[str]) -> list[str]:
+        """Return the trials of a batch that are, or will be, in its Slurm job: all but those cancelled before its experiment was made (spec Sec. 4, ``pending -> cancelled``: "removed from its batch").
+
+        The one size of a batch: :meth:`charges`, :meth:`lanes` and ``add_batch`` use it, as does
+        ``launch`` (which asks Slurm for the ``approved`` ones, none of them cancelled).
+        """
+        return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
+
     def walltime(self, trial: str) -> int:
         """Return the requested walltime in seconds of a trial's job (its template and steps, Sec. 2.3)."""
         run = self.runs[trial]
@@ -988,7 +1001,7 @@ class Submission:
 
     def joinable(self, batch: str, trials: list[str]) -> bool:
         """Whether a batch still waits for company: an agent's batch, every live member ``pending`` with no approval, no experiment yet, not a candidate's."""
-        live = [t for t in trials if self.state(t) != "cancelled"]
+        live = self.in_job(trials)
         return (
             bool(live) and batch not in self.experiment and batch not in self.reserved_batch
             and all(self.state(t) == "pending" and not self.last[t].get("approval") and not {"approval", "approval_cap"} & set(self.last[t]["waiting_for"]) and self.runs[t].kind == "agent" for t in live)
@@ -1011,18 +1024,15 @@ class Submission:
         Returns
         -------
         list of tuple
-            ``(batch id or None for a new batch, trials the batch already holds, the new seeds)``.
+            ``(batch id or None for a new batch, trials the batch already holds in its job (:meth:`in_job`), the new seeds)``.
         """
         size, joined, rest = self.site.gpus_per_node, [], list(seeds)
         for batch, trials in sorted(self.batches().items()) if pack else []:
-            run, pending = (
-                self.runs[trials[0]],
-                [t for t in trials if self.state(t) == "pending"],
-            )
-            if self.joinable(batch, trials) and (run.kind, run.student, run.commit, run.template, run.steps) == key and len(pending) < size:  # fmt: skip
+            run, live = self.runs[trials[0]], self.in_job(trials)
+            if self.joinable(batch, trials) and (run.kind, run.student, run.commit, run.template, run.steps) == key and len(live) < size:  # fmt: skip
                 joined, rest = (
-                    [(batch, len(trials), rest[: size - len(pending)])],
-                    rest[size - len(pending) :],
+                    [(batch, len(live), rest[: size - len(live)])],
+                    rest[size - len(live) :],
                 )
                 break
         return joined + [
@@ -1261,8 +1271,9 @@ class Submission:
         Until the runs are made and promoted, no new student job may take a slot the reservation
         needs (:meth:`promote` counts the reserved jobs as running); the batches made with
         ``add_batch(..., reservation=owner)`` go to Slurm together when every slot is free. The
-        slots then stay reserved until ``walltime_s_`` has passed, even if a job ends sooner, so no
-        wait an agent sees depends on how long a hidden run took (spec Sec. 3.4).
+        slots are freed when the jobs end, or, when ``evaluation.verdict_release_minutes`` is set,
+        held until ``walltime_s_`` has passed even if a job ends sooner, so no wait an agent sees
+        depends on how long a hidden run took (spec Sec. 3.4; :meth:`holding`).
 
         Raises
         ------
@@ -1292,15 +1303,25 @@ class Submission:
             )
             self.reservations[owner]["released"] = True
 
+    def occupies(self, batch: str, trials: list[str]) -> bool:
+        """Whether a batch takes a job slot: a trial of it is in its job, or its experiment has not ended."""
+        return any(self.state(t) in IN_JOB for t in trials) or (batch in self.experiment and not self.experiment[batch]["ended"])  # fmt: skip
+
     def holding(self, owner: str) -> bool:
-        """Whether a reservation still holds its slots: not released, and not filled longer ago than its reserved walltime."""
+        """Whether a reservation still holds its slots (spec Sec. 4, rule 6).
+
+        Not released, and either not filled yet, or filled and: with ``evaluation.verdict_release_minutes``
+        ``None`` (the default), one of its batches still :meth:`occupies` a slot; with it set, not filled
+        longer ago than the reserved walltime (so no wait shows when the jobs ended, Sec. 3.4).
+        """
         held = self.reservations[owner]
-        return not held["released"] and (
-            held["filled_at"] is None
-            or self.clock()
-            < datetime.fromisoformat(held["filled_at"])
-            + timedelta(seconds=held["walltime_s"])
-        )
+        if held["released"]:
+            return False
+        if held["filled_at"] is None:
+            return True
+        if self.lab.evaluation.verdict_release_minutes is None:
+            return any(self.occupies(b, ts) for b, ts in self.batches().items() if self.reserved_batch.get(b) == owner)  # fmt: skip
+        return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"])  # fmt: skip
 
     def open_alerts(self) -> list[Alert | None]:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
@@ -1352,7 +1373,8 @@ class Submission:
             if alert.scope.paths:
                 try:
                     for commit in (run.commit, alert.main_commit):
-                        trees.setdefault(commit, tree_entries(repo, commit))
+                        if commit not in trees:
+                            trees[commit] = tree_entries(repo, commit)
                 except RuntimeError as error:
                     logger.error("alert hold: no tree for %s: %s", run.commit, error)
                     return True
@@ -1384,7 +1406,7 @@ class Submission:
         ] = []  # (student, qos) of every job slot in use
         for batch, trials in batches.items():
             owner = self.reserved_batch.get(batch)
-            if (any(self.state(t) in IN_JOB for t in trials) or (batch in self.experiment and not self.experiment[batch]["ended"])) and not (owner and self.holding(owner)):  # fmt: skip
+            if self.occupies(batch, trials) and not (owner and self.holding(owner)):
                 n_job = sum(self.state(t) in IN_JOB for t in trials)
                 slots.append((self.runs[trials[0]].student, self.experiment.get(batch, {}).get("qos") or self.qos_of(self.walltime(trials[0]), n_job)))  # fmt: skip
         for owner, held in self.reservations.items():
@@ -1736,7 +1758,12 @@ class Submission:
             if ended and not unread:
                 self.settle_experiment(batch, trials, status, meta)
             elif all(self.state(t) == "cancelled" for t in trials) and not meta.get("slurm_job_id") and status in ("queued", "pending"):  # fmt: skip
-                self.clients[self.server_of(trials[0])].post(f"/api/v1/experiments/{experiment['label']}/cancel").raise_for_status()  # fmt: skip
+                try:
+                    self.clients[self.server_of(trials[0])].post(f"/api/v1/experiments/{experiment['label']}/cancel").raise_for_status()  # fmt: skip
+                except httpx.HTTPError as error:  # a refusal (it moved on since the read) or no answer: look again at the next step
+                    logger.warning(
+                        "could not cancel %s: %s", experiment["label"], error
+                    )
 
     def read_files(self, trials: list[str]) -> dict[str, dict[str, Any] | None]:
         """Read the ``started`` and ``exit`` files of trials in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
@@ -1746,9 +1773,10 @@ class Submission:
         dict
             For each trial the child reached, its line (``found``, ``bad``, ``io``: :func:`autoresearch.rread.read_files`);
             ``None`` for the trial a stall interrupted (the first without a line, when the child
-            had to be killed); nothing for the trials after it, which are read at the next step. A
-            trial that stalled before goes last, so one stuck trial does not keep the others from
-            being read.
+            had to be killed); nothing for the trials after it, which are read at the next step. The
+            stall is counted in ``io_stalls`` for that trial, whatever its state (an ``approved`` one
+            too), and a trial that stalled before goes last, so one stuck trial does not keep the
+            others from being read.
         """
         if not trials:
             return {}
@@ -1762,6 +1790,9 @@ class Submission:
             stalled := next((t for t in ordered if t not in found), None)
         ):
             found[stalled] = None
+            self.io_stalls[stalled] = (
+                self.io_stalls.get(stalled, 0) + 1
+            )  # whichever trial stalled, so it is read last next time
         elif child.returncode != 0:
             logger.error(
                 "the file reader failed (exit code %s): %s",
@@ -1781,8 +1812,6 @@ class Submission:
         if trial not in files or self.state(trial) not in ("queued", "running"):
             return
         line = files[trial]
-        if line is None:
-            self.io_stalls[trial] = self.io_stalls.get(trial, 0) + 1
         if line is None and self.io_stalls[trial] < 2:
             return  # one stall is tried again at the next step
         if line is None or line["io"]:
@@ -1867,13 +1896,16 @@ class Submission:
         (:data:`LAB_FAULTS`) and the retry is charged like any trial of the student, so the student pays
         once for one result; both are charged to the pool and the site. Each trial is retried once:
         a retry that fails again is not retried and the student resubmits (my reading of "retries", which
-        the spec does not bound). Trials of one batch with the same inputs retry as one batch. Hidden kinds
+        the spec does not bound). A ``lab_io`` failure of a read (no ``exit`` was seen, so ``finished_at`` is unset) is
+        retried only once its batch's job has ended: the trial may still run in it (its files could not be
+        read, its process was not stopped), and a retry at once would compute the same run twice. (A ``lab_io`` of the scorer concerns a
+        finished trial and is retried at once.) Trials of one batch with the same inputs retry as one batch. Hidden kinds
         are left to the candidate's own rerun rule (EXTENSION).
         """
         done = {r.retry_of for r in self.runs.values() if r.retry_of}
         groups: dict[tuple, list[str]] = defaultdict(list)
         for trial, run in sorted(self.runs.items()):
-            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX:  # fmt: skip
+            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student)].append(trial)  # fmt: skip
         for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
             if self.agent_state(student) == "paused":

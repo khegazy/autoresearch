@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
+from autoresearch import rread
 from autoresearch.records import append_decision
 from autoresearch.submission import LAB_FAULTS
 
 from helpers import (
     cap_config,
+    end_job,
     events,
     make_submission,
     running_job,
@@ -282,5 +286,24 @@ def test_a_retry_the_problem_pool_cannot_fund_waits_and_is_made_when_the_pool_gr
     assert retries_of(lab, ids[0]) == [] and len(lab.sub.runs) == 1
     assert [r.getMessage() for r in caplog.records].count(f"no retry of {ids[0]} yet: budget_problem: the pool of P-001 has 9.983 node-hours and 0 trials left, and is open for 7 days; this call needs 0.121 node-hours and 1 trials") == 1  # fmt: skip
     append_decision(lab.decisions, kind="pool_extension", by="postdoc", target="P-001", value={"node_hours_milli": 10000, "trials": 2, "days": 7})  # fmt: skip
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1
+
+
+def test_a_lab_io_failure_is_retried_only_after_its_job_has_ended_so_no_run_is_computed_twice(
+    tmp_path, monkeypatch
+):
+    """The files of a running trial could not be read (``lab_io``), but its process may still run: the retry waits for the job."""
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[7])
+    reply = "{'trial': request['items'][0]['trial'], 'found': {}, 'bad': [], 'io': 'started: Input/output error'}"
+    monkeypatch.setattr(rread, "CHILD", [sys.executable, "-c", f"import json, sys\nrequest = json.load(sys.stdin)\nprint(json.dumps({reply}), flush=True)"])  # fmt: skip
+    lab.sub.step()
+    assert (lab.sub.state(ids[0]), lab.sub.last[ids[0]]["failure"]) == ("failed", "lab_io")  # fmt: skip
+    lab.sub.step()
+    assert retries_of(lab, ids[0]) == [] and list(lab.api.experiments) == [
+        label
+    ]  # the job still runs
+    end_job(lab, label)
     lab.sub.step()
     assert len(retries_of(lab, ids[0])) == 1
