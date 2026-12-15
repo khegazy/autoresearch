@@ -26,6 +26,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -34,6 +35,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO, NoReturn
 
 # Where the trial container sees its four mounts (interface spec. Sec. 1.3, "Trial").
 WORK, INPUTS, LAUNCHER, OUT = (
@@ -67,6 +69,9 @@ WEAKENING_FLAG = re.compile(
 RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
 MAX_OVERRIDES, MAX_VALUE_CHARS = 64, 256  # gate 2 limits (spec Sec. 5.3)
 CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
+LOG_TAIL_BYTES = (
+    1 << 20
+)  # of each of a trial's logs; agents see the last 8 KiB (spec Sec. 4.2); provisional
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
 
 # Ids name folders and containers: no leading "." (".." would be the parent) or "-" (an option).
@@ -99,8 +104,8 @@ def utc_now(seconds: float | None = None) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
-    """Write ``text`` to ``path`` so that a crash leaves the old or the new file, never half.
+def write_durable(path: Path, text: str | bytes, mode: int = 0o666) -> None:
+    """Write ``text`` (or raw bytes: a log tail may cut a character) to ``path`` so that a crash leaves the old or the new file, never half.
 
     Temporary file in the same folder, flush, ``fsync``, ``os.replace``, ``fsync`` of the
     folder (interface specification Sec. 9, write rules). ``mode`` is the file's mode before
@@ -112,7 +117,10 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
     tmp.unlink(
         missing_ok=True
     )  # a leftover of a crashed write, whose mode or link is unknown
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w") as f:
+    with os.fdopen(
+        os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode),
+        "wb" if isinstance(text, bytes) else "w",
+    ) as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
@@ -275,7 +283,10 @@ def write_inputs(
     seed_key, steps_key : str
         Hydra keys the lab sets from ``seed`` (int >= 0) and ``steps`` (int >= 1).
     outputs : dict
-        The template's ``outputs`` (``format``, ``files``, ``max_bytes``), kept for the scorer.
+        The template's ``outputs`` (``format``, ``files``) with ``max_bytes``, ``max_entries`` and
+        ``max_depth`` (ints >= 1; :func:`autoresearch.scoring.create_run` fills them from the
+        scorer's limits). The scorer reads the files, and the supervisor of :func:`run_step`
+        stops a trial whose ``out/`` passes a limit.
     overrides : dict
         Scalar Hydra overrides (see :func:`override_arg`).
     overridable : list of str or None
@@ -322,6 +333,9 @@ def write_inputs(
         raise ValueError(
             f"outputs must be a mapping with a list of file patterns: {outputs!r}"
         )
+    for key in ("max_bytes", "max_entries", "max_depth"):
+        if type(outputs.get(key)) is not int or outputs[key] < 1:
+            raise ValueError(f"outputs.{key} must be an integer >= 1, got {outputs.get(key)!r}")  # fmt: skip
     _check(re.compile(r"[A-Za-z0-9._/-]+"), workdir, "workdir")
     if workdir.startswith("/") or ".." in workdir.split("/"):
         raise ValueError(f"workdir must stay below /work, got {workdir!r}")
@@ -356,7 +370,7 @@ def build_script(
     Sec. 4.1, "Script"). It records where it started (the wrapper leaves it in the
     checkout, which is the code mounted into the containers), changes to the lab-owned
     trials folder, starts one :func:`run_step` per trial in the background with its
-    output in the trial's own logs, waits for all, prints the result line the_lab.api
+    own output in the trial's ``supervisor.log``, waits for all, prints the result line the_lab.api
     reads and exits 0, so one failed trial never fails the batch. It has no ``export``
     line (the_lab.api would hoist it above the preamble).
 
@@ -406,9 +420,7 @@ def build_script(
                 *(_check(_FLAG, f, "flag") for f in flags),
             ]
         )
-        lines.append(
-            f'{launcher} "$code" {args} > {trial_id}/stdout.log 2> {trial_id}/stderr.log &'
-        )
+        lines.append(f'{launcher} "$code" {args} > {trial_id}/supervisor.log 2>&1 &')
     lines += [
         "wait",
         f"echo '{json.dumps({'lab_batch': batch_id, 'trials': len(trial_ids)})}'",
@@ -582,13 +594,28 @@ def run_step(
     flags: list[str],
     poll_s: float = CANCEL_POLL_S,
 ) -> int | None:
-    """Run one trial as an ``srun`` step and record ``started`` and ``exit`` (spec. Sec. 4.1).
+    """Run one trial as an ``srun`` step and record ``started``, the logs and ``exit`` (spec. Sec. 4.1).
 
-    Skips the trial if its ``cancel`` file exists. Otherwise writes ``started`` (time and
-    host), runs the step, checks for ``cancel`` every ``poll_s`` seconds and, once it is
-    there, kills the trial's container by name at every check until the step ends (the
-    other steps keep running), then writes ``exit`` (time, exit code, elapsed seconds).
-    Both files use :func:`write_durable`.
+    Skips the trial if its ``cancel`` file exists. Otherwise:
+
+    1. Writes ``started`` (time and host) and empty ``stdout.log`` and ``stderr.log``.
+    2. Runs the step with its output in pipes. Two threads keep the last
+       :data:`LOG_TAIL_BYTES` of each stream, so a trial that prints for hours cannot fill
+       the disk. Every ``poll_s`` seconds, and at the end, the logs are rewritten (with
+       :func:`write_durable`) if something new arrived.
+    3. At every check it looks for ``cancel`` and measures ``out/`` with :func:`tree_usage`
+       against the ``outputs`` limits of ``inputs.json`` (``max_bytes``, ``max_entries``,
+       ``max_depth``). Once ``cancel`` exists or a limit is passed, or ``out/`` cannot be
+       measured (fail closed: the trial may have made it unreadable), it kills the trial's
+       container by name at every check until the step ends (the other steps keep running).
+       A limit or a failure adds ``[lab] the trial was stopped: <reason>`` as the last line of
+       ``stderr.log``; the step then ends with a nonzero code, which is how the lab sees it.
+    4. Writes ``exit`` (time, exit code, elapsed seconds).
+
+    When run as the main thread, ``SIGTERM`` (Slurm sends it at the walltime and kills after
+    ``KillWait``) does steps 4 and the last log rewrite at once, with the code ``-15``, and
+    ends the process. The reader threads are given at most ``poll_s`` seconds to finish
+    after the step ends: a leftover process holding the pipe must not hold the supervisor.
 
     Returns
     -------
@@ -598,21 +625,87 @@ def run_step(
     cancel = trial_dir / "cancel"
     if cancel.exists():
         return None
+    # An ``inputs.json`` written before these limits existed (a job queued over an upgrade) has no
+    # such key: that limit is then off.
+    outputs = json.loads((trial_dir / "inputs.json").read_text())["outputs"]
+    limits = {
+        k: outputs.get(k, math.inf) for k in ("max_bytes", "max_entries", "max_depth")
+    }
     write_durable(
         trial_dir / "started",
         json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
     )
+    logs = ("stdout.log", "stderr.log")
+    tails, received, written = (
+        {n: bytearray() for n in logs},
+        dict.fromkeys(logs, 0),
+        {},
+    )
+    lock = (
+        threading.RLock()
+    )  # re-entrant: the SIGTERM handler may run inside a locked block
+    for log in logs:
+        write_durable(trial_dir / log, b"")
+
+    def drain(pipe: IO[bytes], log: str) -> None:
+        with pipe:  # closed by the thread that reads it
+            for chunk in iter(lambda: pipe.read1(1 << 16), b""):
+                with lock:
+                    tails[log] += chunk
+                    del tails[log][:-LOG_TAIL_BYTES]
+                    received[log] += len(chunk)
+
+    def record(code: int | None = None, reason: str | None = None) -> None:
+        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit``."""
+        with lock:
+            if reason:
+                tails["stderr.log"] += (
+                    f"\n[lab] the trial was stopped: {reason}\n".encode()
+                )
+                received["stderr.log"] += 1
+            news = {n: (bytes(tails[n]), received[n]) for n in logs if received[n] != written.get(n, 0)}  # fmt: skip
+        for log, (data, count) in news.items():
+            write_durable(trial_dir / log, data)
+            written[log] = count
+        if code is not None:
+            elapsed = round(time.monotonic() - begin, 3)
+            write_durable(trial_dir / "exit", json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n")  # fmt: skip
+
     begin = time.monotonic()
     name = f"{trial_dir.name}-{os.getpid()}"
     step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
-        step_command(code_dir, trial_dir, podman_scratch, flags, name)
-    )
+        step_command(code_dir, trial_dir, podman_scratch, flags, name),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    readers = [threading.Thread(target=drain, args=(p, n), daemon=True) for p, n in zip((step.stdout, step.stderr), logs, strict=True)]  # fmt: skip
+    for reader in readers:
+        reader.start()
+    reason, previous = None, None
+    if threading.current_thread() is threading.main_thread():
+
+        def on_sigterm(signum: int, frame: object) -> NoReturn:
+            record(-signum, reason)
+            raise SystemExit(128 + signum)
+
+        previous = signal.signal(signal.SIGTERM, on_sigterm)
     while True:
         try:
             code = step.wait(timeout=poll_s)
             break
         except subprocess.TimeoutExpired:
-            if cancel.exists():
+            if not reason:
+                try:
+                    entries, size, depth = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
+                except OSError as error:
+                    reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
+                else:
+                    reason = (
+                        f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
+                        else f"out/ holds more than {limits['max_entries']} entries (outputs.max_entries)" if entries > limits["max_entries"]
+                        else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
+                        else None
+                    )  # fmt: skip
+            if cancel.exists() or reason:
                 # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
                 # container running, so the container is killed by name; ``--rm`` then
                 # removes it and srun returns. The kill is repeated at every poll until the
@@ -625,12 +718,15 @@ def run_step(
                     env=container_env(podman_scratch),
                     capture_output=True,
                 )
-    elapsed = time.monotonic() - begin
-    write_durable(
-        trial_dir / "exit",
-        json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": round(elapsed, 3)})
-        + "\n",
-    )
+            record()
+    # Slurm forwards srun's output, so on a node nothing outside holds the pipes; the bound
+    # is for a process that does (a test's fake container) and for safety.
+    deadline = time.monotonic() + poll_s
+    for reader in readers:
+        reader.join(max(0.0, deadline - time.monotonic()))
+    if previous is not None:
+        signal.signal(signal.SIGTERM, previous)
+    record(code, reason)
     return code
 
 

@@ -29,7 +29,13 @@ from scorer_helpers import (
 
 EXAMPLES = Path(__file__).parents[2] / "examples"
 X = np.arange(1001) / 1000.0
-OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 1 << 20}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["prediction.npy"],
+    "max_bytes": 1 << 20,
+    "max_entries": scorer.MAX_ENTRIES,
+    "max_depth": scorer.MAX_DEPTH,
+}
 
 
 def u(k_slow=1, k_fast=25, a_slow=1.0, a_fast=0.1):

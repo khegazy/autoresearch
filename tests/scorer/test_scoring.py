@@ -374,6 +374,33 @@ def hidden_inputs(box, **kw):
     }  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("outputs", "expected"),
+    [
+        (
+            {"format": "npy", "files": []},
+            scorer.DEFAULT_MAX_BYTES,
+        ),  # no template limit: the spec's default
+        ({"format": "npy", "files": [], "max_bytes": 5000}, 5000),  # the template's own
+        (
+            {"format": "npy", "files": [], "max_entries": 3, "max_depth": 1},
+            scorer.DEFAULT_MAX_BYTES,
+        ),  # the listing limits are the scorer's, never a template's
+    ],
+)
+def test_create_run_fills_the_output_limits_the_supervisor_will_enforce(
+    lab, outputs, expected
+):
+    shutil.rmtree(lab.trials / "T-000001")  # the fixture's trial has no run record
+    run_id = scoring.create_run(lab.state, lab.trials, "baseline", record=run_record(), **hidden_inputs(lab, outputs=outputs))  # fmt: skip
+    kept = json.loads((lab.trials / run_id / "inputs.json").read_text())["outputs"]
+    assert kept["max_bytes"] == expected
+    assert (kept["max_entries"], kept["max_depth"]) == (
+        scorer.MAX_ENTRIES,
+        scorer.MAX_DEPTH,
+    )
+
+
 def test_hidden_runs_take_ids_from_their_own_sequences_and_never_reuse_one(lab):
     shutil.rmtree(lab.trials / "T-000001")  # the fixture's trial has no run record
     runs = lambda kind, **kw: scoring.create_run(  # noqa: E731

@@ -27,8 +27,9 @@ the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
    folder; `build_script` writes the job script of a batch. The lab then gives that script to
    the_lab.api as the body of one experiment.
 2. **Job side, on the compute node** (`job_python -I trial.py step ...`). `run_step`
-   supervises one trial: it writes `started`, runs one `srun` step, watches for a cancel
-   request, and writes `exit`.
+   supervises one trial: it writes `started`, runs one `srun` step, keeps the tail of its
+   logs, watches for a cancel request and for `out/` growing past its limits, and writes `exit`.
+   `tree_usage` is the bounded folder measure it uses (standard library only, also used for agent folders).
 3. **Container side.** The same file is mounted read-only as `/opt/lab/run_trial.py`; `launch`
    reads `/run/lab/inputs.json` and replaces itself with the trial's command.
 
@@ -44,17 +45,29 @@ the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
 3. **the_lab.api wraps, submits and watches.** Its wrapper changes into the checkout of the
    commit, runs the lab-owned `.the_lab/preamble.sh`, and runs the script. The job asks for
    `gpus: <number of trials>` GPUs.
-4. **The script starts one supervisor per trial** in the background, with the trial's
-   `stdout.log` and `stderr.log` as its output, waits for all of them, prints one result line
+4. **The script starts one supervisor per trial** in the background, with the supervisor's own
+   output in the trial's `supervisor.log` (not `script.log`, where an `Error:` line fails the
+   whole experiment), waits for all of them, prints one result line
    (`{"lab_batch": ..., "trials": n}`), and exits 0. A failing trial never fails the batch.
 5. **Each supervisor** (`run_step`) skips a trial whose `cancel` file exists. Otherwise:
-   1. It writes `started` (`at`, `host`).
+   1. It writes `started` (`at`, `host`) and empty `stdout.log` and `stderr.log`.
    2. It runs `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=<cleaned environment>
       podman-hpc run ...` (Section 3). `--gpus=1 --exact` gives the step one GPU of the job
-      and no more.
-   3. Every 30 seconds it checks for a `cancel` file. If it finds one, it kills the trial's
-      container by name with `podman-hpc kill`; the other steps are untouched.
-   4. It writes `exit` (`at`, `exit_code`, `elapsed_s`).
+      and no more. The step's output goes through pipes to two reader threads, which keep only
+      the last `LOG_TAIL_BYTES` (1 MiB, provisional) of each stream.
+   3. Every 30 seconds it rewrites the logs from the tails (only if something new arrived),
+      checks for a `cancel` file and measures `out/` with `tree_usage` against `outputs.max_bytes`,
+      `outputs.max_entries` and `outputs.max_depth` of `inputs.json`. If a `cancel` file exists,
+      a limit is passed, or `out/` cannot be measured (the trial may have made it unreadable, so
+      the check fails closed), it kills the trial's container by name with `podman-hpc kill`;
+      the other steps are untouched.
+   4. After the step it joins the reader threads for at most one check interval, writes the
+      logs a last time and writes `exit` (`at`, `exit_code`, `elapsed_s`). A trial stopped for a
+      limit ends with a nonzero code, so the lab records it as `failed` with `nonzero_exit`
+      (spec Section 4), and the last line of `stderr.log` is
+      `[lab] the trial was stopped: <reason>`; agents see it in `get_trial`'s `stderr_tail`.
+   5. On `SIGTERM` (Slurm sends it at the walltime, then `SIGKILL` after `KillWait`) the
+      supervisor does the last log rewrite and writes `exit` with code `-15` at once, then ends.
 6. **The launcher** (`launch`, in the container) runs
    `entry + overrides + <seed_key>=<seed> + <steps_key>=<steps> + hydra.run.dir=/out` as one
    argument list.
@@ -82,6 +95,7 @@ srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH=/usr/bin:/bin,HOME=<pod
 | Writing | Only `/out` and the container's own `/tmp` are writable; `/work`, `inputs.json` and the launcher give `EROFS`, and so does the image itself (`--read-only`). | `test_s14_only_out_is_writable_...` |
 | Sockets | None mounted. The test creates a real Unix socket in the trials folder and finds no socket anywhere in the container. | `test_s14_no_lab_or_host_folders_are_visible` |
 | Environment | `env`-style cleaning: `srun --export` passes only `PATH`, `HOME`, `SCRATCH` and `USER` to the step, so podman-hpc sees no `MOUNT_*` or `ENABLE_*` variable and no secret. Inside the container only the image's own variables, `HOME`, `CUDA_VISIBLE_DEVICES`, and `ENABLE_GPU` and `PODMANHPC_MODULES_DIR` (set by podman-hpc itself) exist. | S14, same test |
+| Output | `out/` is measured at every check (30 s): more than `outputs.max_bytes` (the template's, else the scorer's 2 GiB), `scorer.MAX_ENTRIES` entries or `scorer.MAX_DEPTH` nested folders, or an `out/` that cannot be measured, kills the container. `create_run` fills the three values from the scorer's constants, so a trial the scorer would refuse is stopped early; the entries and depth limits are never a template's choice. A trial that passes a limit and ends before the next check is made `invalid` by the scorer, as before. Logs are bounded by the tail: a trial that prints for hours cannot fill the disk. | `tests/test_trial.py` (limits, tail, leftover pipe, `SIGTERM`), `tests/scorer/test_scoring.py` (the defaults) |
 | Memory | `--memory=<m>m`, made by `Submission.launch` and passed to `build_script` as one more flag, after the site's own (podman takes the last), so `trial.py step`'s arguments do not change and a job queued with an older script still runs. `m = node_memory_gib x 1024 x f // n` for a job of `n` trials with node fraction `f` (the shared QOS gives `f < 1`, `docs/design/submission.qmd` Section 9). The 8 GiB `/tmp` stays: a `tmpfs`'s pages count against the writer's own `--memory` (reasoning from the kernel's cgroup v2 documentation, not measured here), so a trial that fills it is killed alone. Whether podman-hpc enforces `--memory` inside a Slurm step is not yet measured (`docs/sites/perlmutter.qmd` Section 6). | `tests/test_trial.py` (the flag reaches podman after the site's flags), `tests/test_submission_holds.py` (the sizes); S17 |
 | GPUs | The step has one GPU. podman-hpc's `--gpu` puts all four `/dev/nvidia<n>` files into the container, but the step's device cgroup refuses to open the other three (`EPERM`), so a trial that drops `CUDA_VISIBLE_DEVICES` still sees one GPU. | `test_s14_each_trial_sees_only_its_own_gpu`, `test_s14_kernel_walls_hold_...` |
 | Kernel | `TRIAL_LIMITS`, after the site's flags so a site flag cannot undo them: podman's system-call filter (podman-hpc otherwise runs every container with `seccomp=unconfined`), no capabilities, no new privileges (no nested user namespace), a read-only image with a bounded `/tmp`, a process limit. The site's flags must hold `--network=none` and nothing `WEAKENING_FLAG` refuses (privileges, host namespaces, `--security-opt`, `--annotation`, mounts, variables, devices). podman-hpc's prestart hook stays on: it mounts the GPU (measured: without it the container has no GPU), and it reads only the variables the lab sets. | `test_s14_kernel_walls_hold_...`; review of WP5 |
@@ -163,6 +177,8 @@ What the unit tests show (`tests/test_trial.py`):
 | `build_script` | The script equals the expected text exactly, has no `export` line, and refuses ids, flags and paths a shell could misread, and more trials than GPUs. No agent string appears in the script or in the argument list. |
 | the argument list | Exactly the flags and four mounts of Section 3, nothing from `private/`, no socket, and one writable mount. |
 | a batch with fake `srun` and `podman-hpc` | The script runs end to end; `started` and `exit` have the specified fields; podman-hpc sees only the four cleaned variables; a failing trial is recorded and does not fail the batch. |
+| `tree_usage` | Exact counts with a link and a FIFO, links not followed, stops just past a limit, a chain deeper than the recursion limit, an unlistable folder raises. |
+| output limits and logs | A trial past `max_bytes`, `max_entries` or `max_depth`, or with an unlistable `out/`, is killed alone and ends with the reason as the last line of `stderr.log`; the logs hold only the tail while a trial prints all the time; they are empty at the start and filled while it runs; the supervisor ends when a leftover process still holds the pipes; `SIGTERM` writes the logs and `exit`. |
 | cancellation | A trial cancelled before its step is skipped; a running one has its container killed by name and its sibling finishes. |
 | the launcher | One argument list with the lab's keys last; an unsafe override in `inputs.json` is refused; the real test problem runs through the launcher and writes only to `out/`. |
 | housekeeping | `trial.py` imports only the standard library; `write_durable` leaves no temporary file. |
@@ -174,6 +190,12 @@ What the unit tests show (`tests/test_trial.py`):
   it, one process per trial, run as `job_python -I`. Reason: JSON written from shell needs
   quoting, and the Python functions are testable with fakes. The script itself stays a list
   of lines without logic.
+- **Step output goes through pipes, not to files.** The specification sends each step's output to
+  `stdout.log` and `stderr.log` (Section 4.1, "Step output"). Here the supervisor reads the pipes
+  and writes the last 1 MiB of each into those files (rewritten, not appended), because a file
+  the trial can fill without bound would fill the scratch quota. The supervisor's own output (only
+  a traceback) goes to `supervisor.log`. On a node Slurm forwards `srun`'s output, so nothing
+  outside should hold the pipes after the step; the join is bounded anyway (not measured: S14).
 - **Cancellation kills the container by name.** The specification has the job script send
   `SIGTERM` to the step's `srun`, "WP5 confirms". Measured: that ends the step but leaves the
   container running (`podman-hpc ps` still listed it). The supervisor therefore runs
@@ -269,6 +291,10 @@ what the unit tests say.
 - Why container starts are serialised (about 8 s each, `docs/sites/perlmutter.qmd` Section 6)
   was not investigated.
 - A digest-pinned image reference for a locally built image was not tested.
+- Whether the pipes reach end-of-file promptly when a step ends on a compute node (the join is
+  bounded because this is not measured), how long a 10 000-entry walk of `out/` takes on scratch,
+  and whether podman-hpc enforces `--memory` inside a Slurm step are not measured; a site check
+  before the merge covers the last (`docs/notes/plans/owner_decisions_code.md`, Revision 1, item 14).
 - Multi-node jobs (the supervisors assume one node) and the shared-queue half-node case of S17
   were not tested.
 

@@ -11,12 +11,14 @@ GPU node by ``tests/site/test_trial_site.py``.
 """
 
 import ast
+import contextlib
 import itertools
 import json
 import math
 import os
 import pwd
 import re
+import signal
 import subprocess
 import sys
 import textwrap
@@ -28,7 +30,13 @@ import pytest
 from autoresearch import trial
 
 REPO = Path(trial.__file__).resolve().parents[1]
-OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 2**31}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["prediction.npy"],
+    "max_bytes": 2**31,
+    "max_entries": 10_000,
+    "max_depth": 8,
+}
 FLAGS = ["--network=none", "--gpu"]
 USER = pwd.getpwuid(os.getuid()).pw_name
 
@@ -78,6 +86,8 @@ if child == 0:  # the container: its own session, so killing srun or podman-hpc 
     open(f"{{log}}/container_{{name}}", "w").write(str(os.getpid()))  # kept, for leak checks
     os.chdir(mounts[trial.WORK] + workdir.removeprefix(trial.WORK))
     trial.launch(inputs=mounts[trial.INPUTS], out=mounts[trial.OUT])
+if os.path.exists(f"{{log}}/detach"):  # exit at once, leaving the container (and its pipes) behind
+    sys.exit(0)
 _, status = os.waitpid(child, 0)
 os.remove(f"{{log}}/pid_{{name}}")  # --rm
 if os.WIFSIGNALED(status):
@@ -86,10 +96,31 @@ sys.exit(os.WEXITSTATUS(status))
 """
 
 STUB_ENTRY = """\
-import json, sys, time
+import json, os, sys, time
 args = dict(a.split("=", 1) for a in sys.argv[1:])
 out = args["hydra.run.dir"]
 open(out + "/args.json", "w").write(json.dumps(sys.argv[1:]))
+if "fill" in args:  # one file of this many bytes
+    open(out + "/big.bin", "wb").write(b"x" * int(args["fill"]))
+for i in range(int(args.get("files", 0))):  # this many empty files
+    open(f"{out}/f{i}", "w").close()
+if "deep" in args:  # this many nested folders
+    os.makedirs(out + "/d" * int(args["deep"]))
+if "locked" in args:  # a folder nobody can list
+    os.mkdir(out + "/locked")
+    os.chmod(out + "/locked", 0)
+if "numbered" in args:  # this many numbered 10-byte lines on each stream
+    for i in range(int(args["numbered"])):
+        for stream in (sys.stdout, sys.stderr):
+            stream.write(f"{i:09d}\\n")
+            stream.flush()
+if "say" in args:
+    print(args["say"], flush=True)
+if "chatter" in args:  # never stops printing
+    while True:
+        print("x" * 199, flush=True)
+        print("y" * 199, file=sys.stderr, flush=True)
+        time.sleep(0.001)
 if "sleep" in args:
     open(out + "/sleeping", "w").close()
     time.sleep(float(args["sleep"]))
@@ -217,7 +248,9 @@ def test_a_trial_id_is_never_reused(lab):
         {"trial_id": "."}, {"trial_id": "-rf"}, {"trial_id": ".hidden"}, {"trial_id": "T\u2215x"}, {"image": "img; rm"}, {"image": "--privileged"},
         {"entry": ["python", "x"]}, {"entry": []}, {"entry": [sys.executable, 3]},
         {"seed": -1}, {"seed": True}, {"seed": 1.5}, {"steps": 0}, {"steps": "10"},
-        {"outputs": {"format": "npy"}}, {"workdir": "/abs"}, {"workdir": "../up"},
+        {"outputs": {"format": "npy"}}, {"outputs": {k: v for k, v in OUTPUTS.items() if k != "max_bytes"}},
+        {"outputs": {k: v for k, v in OUTPUTS.items() if k != "max_depth"}}, {"outputs": {**OUTPUTS, "max_entries": 0}},
+        {"outputs": {**OUTPUTS, "max_bytes": "big"}}, {"outputs": {**OUTPUTS, "max_depth": True}}, {"workdir": "/abs"}, {"workdir": "../up"},
         {"workdir": "a/../../b"}, {"overrides": {"lr": [1]}}, {"overrides": {"hydra.run.dir": "x"}},
         {"overrides": {"seed": 1}}, {"overrides": {"+steps": 1}}, {"seed_key": "a b"},
     ],
@@ -268,8 +301,8 @@ def test_job_script_is_exactly_one_supervised_step_per_trial(lab):
         #!/bin/bash
         code="$(pwd -P)"
         cd {trials} || exit 1
-        {step} {trials}/T-000001 {tail} > T-000001/stdout.log 2> T-000001/stderr.log &
-        {step} {trials}/T-000002 {tail} > T-000002/stdout.log 2> T-000002/stderr.log &
+        {step} {trials}/T-000001 {tail} > T-000001/supervisor.log 2>&1 &
+        {step} {trials}/T-000002 {tail} > T-000002/supervisor.log 2>&1 &
         wait
         echo '{{"lab_batch": "B-000045", "trials": 2}}'
         exit 0
@@ -575,6 +608,207 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     assert not alive(int(containers[0].read_text()))
     assert result["code"] == -9
     assert json.loads((folder / "exit").read_text())["exit_code"] == -9
+
+
+# --- limits on a running trial: logs, out/ -------------------------------------------------
+
+
+def supervise(lab, folders, monkeypatch, poll_s=0.2):
+    """Run :func:`trial.run_step` for each folder in a thread of its own; return ``{trial id: exit code}``."""
+    monkeypatch.setattr(
+        trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
+    )
+    results = {}
+    threads = [
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], FLAGS, poll_s=poll_s)))
+        for f in folders
+    ]  # fmt: skip
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "a supervisor did not finish"
+    return results
+
+
+def stopped_line(folder: Path) -> str:
+    """The last line of ``stderr.log``."""
+    return (folder / "stderr.log").read_text().splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    ("limit", "overrides", "reason"),
+    [
+        ({"max_bytes": 1000}, {"fill": 5000}, "out/ holds more than 1000 bytes (outputs.max_bytes)"),
+        ({"max_entries": 50}, {"files": 200}, "out/ holds more than 50 entries (outputs.max_entries)"),
+        ({"max_depth": 2}, {"deep": 4}, "out/ nests folders deeper than 2 (outputs.max_depth)"),
+    ],
+)  # fmt: skip
+def test_a_trial_past_an_output_limit_is_killed_and_its_sibling_finishes(
+    lab, monkeypatch, limit, overrides, reason
+):
+    big = make_trial(
+        lab,
+        "T-000001",
+        outputs={**OUTPUTS, **limit},
+        overrides={**overrides, "sleep": 60},
+    )
+    sibling = make_trial(lab, "T-000002", overrides={"sleep": 1})
+    results = supervise(lab, [big, sibling], monkeypatch)
+    assert results == {
+        "T-000001": -9,
+        "T-000002": 0,
+    }  # killed through the container's name, as for a cancel
+    assert json.loads((big / "exit").read_text())["exit_code"] == -9
+    assert stopped_line(big) == f"[lab] the trial was stopped: {reason}"
+    assert "stopped" not in (sibling / "stderr.log").read_text()
+
+
+def test_an_out_folder_that_cannot_be_measured_kills_the_trial(lab, monkeypatch):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    folder = make_trial(lab, overrides={"locked": 1, "sleep": 60})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    finally:
+        (folder / "out" / "locked").chmod(0o700)
+    assert stopped_line(folder).startswith(
+        "[lab] the trial was stopped: out/ cannot be measured ("
+    )
+
+
+def test_a_trial_cancelled_by_the_owner_gets_no_reason_line(lab, monkeypatch):
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
+    thread.start()
+    while not (folder / "out" / "sleeping").exists():
+        time.sleep(0.01)
+    (folder / "cancel").touch()
+    thread.join(timeout=30)
+    assert not thread.is_alive() and (folder / "stderr.log").read_text() == ""
+    assert (folder / "stdout.log").read_text() == "hello\n"
+
+
+def test_the_logs_keep_only_the_tail(lab, monkeypatch):
+    monkeypatch.setattr(trial, "LOG_TAIL_BYTES", 1000)
+    folder = make_trial(lab, overrides={"numbered": 500})  # 5000 bytes on each stream
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": 0}
+    last = "".join(f"{i:09d}\n" for i in range(500))[-1000:]
+    assert (folder / "stdout.log").read_text() == last and (
+        folder / "stderr.log"
+    ).read_text() == last
+
+
+def test_the_logs_stay_at_most_the_tail_plus_the_reason_while_the_trial_prints_all_the_time(
+    lab, monkeypatch
+):
+    monkeypatch.setattr(trial, "LOG_TAIL_BYTES", 2000)
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_entries": 5},
+        overrides={"files": 20, "chatter": 1},
+    )
+    sizes, done = [], threading.Event()
+
+    def sample():
+        while not done.is_set():
+            sizes.extend((folder / n).stat().st_size for n in ("stdout.log", "stderr.log") if (folder / n).exists())  # fmt: skip
+            time.sleep(0.01)
+
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        assert supervise(lab, [folder], monkeypatch, poll_s=0.3) == {"T-000001": -9}
+    finally:
+        done.set()
+        sampler.join()
+    reason_line = len(
+        "\n[lab] the trial was stopped: out/ holds more than 5 entries (outputs.max_entries)\n"
+    )
+    assert (
+        sizes and max(sizes) <= 2000 + reason_line
+    )  # the tail and at most the reason line
+    assert stopped_line(folder).startswith(
+        "[lab] the trial was stopped: out/ holds more than 5 entries"
+    )
+    assert (
+        1000 < (folder / "stdout.log").stat().st_size <= 2000
+    )  # the tail was kept, not emptied
+
+
+def test_the_logs_are_empty_at_the_start_and_written_while_the_trial_runs(
+    lab, monkeypatch
+):
+    (lab["log"] / "start_delay").write_text(
+        "1.0"
+    )  # the container prints nothing for a second
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not (folder / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    time.sleep(0.3)
+    assert (folder / "stdout.log").read_text() == "" and (
+        folder / "stderr.log"
+    ).read_text() == ""
+    while (
+        "hello" not in (folder / "stdout.log").read_text()
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.05)
+    assert (
+        "hello" in (folder / "stdout.log").read_text()
+        and not (folder / "exit").exists()
+    )
+    (folder / "cancel").touch()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+
+
+def test_the_supervisor_finishes_when_a_leftover_process_still_holds_the_pipes(
+    lab, monkeypatch
+):
+    """The fake podman exits at once while its container goes on holding the step's output."""
+    (lab["log"] / "detach").touch()
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 30})
+    begin = time.monotonic()
+    try:
+        assert supervise(lab, [folder], monkeypatch, poll_s=0.5) == {"T-000001": 0}
+        assert (
+            time.monotonic() - begin < 10
+        )  # the join is bounded by poll_s, not by the container
+        assert json.loads((folder / "exit").read_text())["exit_code"] == 0
+    finally:
+        for pid_file in lab["log"].glob("container_T-000001-*"):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def test_sigterm_writes_the_logs_and_the_exit_file_before_the_supervisor_ends(lab):
+    """Slurm sends SIGTERM at the walltime; the supervisor is a process of its own, as in a job."""
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), *FLAGS],
+    )  # fmt: skip
+    try:
+        deadline = time.monotonic() + 30
+        while (
+            not (folder / "out" / "sleeping").exists() and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        time.sleep(
+            0.5
+        )  # the 30 s check has not come: only the handler can have written the log
+        supervisor.terminate()
+        assert supervisor.wait(timeout=30) == 128 + signal.SIGTERM
+    finally:
+        supervisor.kill()
+        for pid_file in lab["log"].glob("container_T-000001-*"):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+    assert json.loads((folder / "exit").read_text())["exit_code"] == -signal.SIGTERM
+    assert (folder / "stdout.log").read_text() == "hello\n"
 
 
 # --- the launcher inside the container -----------------------------------------------------

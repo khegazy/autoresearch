@@ -66,7 +66,13 @@ FLAGS = [
     "--gpu",
 ]  # containers.trial_flags of the Perlmutter site file
 PYTHON = "/usr/local/bin/python"  # entry[0]: the image's Python
-OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 2**31}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["prediction.npy"],
+    "max_bytes": 2**31,
+    "max_entries": 10_000,
+    "max_depth": 8,
+}
 # Variables a trial container may hold: the image's own, HOME from the lab, and what podman-hpc
 # and Slurm add for the GPU (measured, docs/sites/perlmutter.qmd).
 ALLOWED_ENV = {
