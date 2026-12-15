@@ -77,6 +77,10 @@ each approach ends at its own time.
   as one of the three if any are left.
 - (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
 - *Recommendation:* (a).
+- **Correction, 14 Dec 2026 (lead agent):** "selection cases" above is the wrong term. In the
+  plan they are hidden cases that only the scorer runs (Plan L232). Read (a) as: variants are
+  screened, and the chosen version is compared with the current version, on the **working
+  evaluation** (the cases students can see and run).
 
 **Q3. Whose budget does refinement use, and does it renew?**
 - (a) **20% of the problem's pool for each accepted candidate, spent whether or not you
@@ -108,6 +112,12 @@ each approach ends at its own time.
 - (b) Every round on the hidden cases: up to 3 of the problem's 10 full evaluations per
   refinement.
 - *Recommendation:* (a).
+- **Correction, 14 Dec 2026 (lead agent):** "selection cases" in (a) is the wrong term; they
+  are hidden (Plan L232). Read (a) as: rounds compare on the **working evaluation**; the
+  final version then gets one hidden full evaluation on the selection cases, run in the same
+  batch as the current version, counted against `budget.problem.full_evals`. Under your
+  answer to Q4, it becomes the reference if its mean there is better. (b) means every round
+  is a hidden full evaluation.
 
 **Q6. Do other students' candidates wait while an approach is refined?**
 - (a) **No. A candidate sent during a refinement is tested against the current best's

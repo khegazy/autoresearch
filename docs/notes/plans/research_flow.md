@@ -209,19 +209,24 @@ sequenceDiagram
   A->>S: candidate 1
   S->>S: A against the baseline, k seeds each, same batch
   S->>L: accepted: A is the current best
-  loop refinement of A: at most 3 rounds or 20% of the pool (Q2 to Q5)
-    A->>S: tuned version against the current version
-    S->>L: if better, the tuned version is the reference (Q4)
+  loop refinement of A: at most 3 rounds or 20% of the pool (Q2, Q3)
+    A->>A: tune, compare with the current version on the working evaluation (Q5)
   end
+  A->>S: final tuned version: one hidden full evaluation with the current version (Q5)
+  S->>L: if its mean is better, it is the current best's reference (Q4)
   B->>S: candidate 2, possibly while A is still refining (Q6)
   S->>S: B against the current best at that moment
   S->>L: rejected: B is listed and ranked, A stays best
   B->>B: next approach (Q1)
+  Note over A: ablation by another student, then closing
+  A->>A: next approach (Q1)
 ```
 
 - Candidate numbers count candidates on the problem from every student, so B's candidate
   is number 2 and is tested at a stricter level than A's (alpha-spending, Plan L256).
-- A refinement comparison is not a candidate and takes no number (proposal, Q4).
+- A refined version is not a candidate and takes no number (your answer to Q4).
+- Both students end in "next approach": an approach that is rejected, Bad or closed frees its
+  student for a new idea; it does not end the student's work on the problem.
 
 ## When problems depend on each other
 
@@ -368,6 +373,10 @@ each approach ends at its own time.
   as one of the three if any are left.
 - (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
 - *Recommendation:* (a).
+- **Correction, 14 Dec 2026 (lead agent):** "selection cases" above is the wrong term. In the
+  plan they are hidden cases that only the scorer runs (Plan L232). Read (a) as: variants are
+  screened, and the chosen version is compared with the current version, on the **working
+  evaluation** (the cases students can see and run).
 
 ### Q3. Whose budget does refinement use, and does it renew?
 
@@ -402,6 +411,12 @@ each approach ends at its own time.
 - (b) Every round on the hidden cases: up to 3 of the problem's 10 full evaluations per
   refinement.
 - *Recommendation:* (a).
+- **Correction, 14 Dec 2026 (lead agent):** "selection cases" in (a) is the wrong term; they
+  are hidden (Plan L232). Read (a) as: rounds compare on the **working evaluation**; the
+  final version then gets one hidden full evaluation on the selection cases, run in the same
+  batch as the current version, counted against `budget.problem.full_evals`. Under your
+  answer to Q4, it becomes the reference if its mean there is better. (b) means every round
+  is a hidden full evaluation.
 
 ### Q6. Do other students' candidates wait while an approach is refined?
 
