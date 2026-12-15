@@ -1822,13 +1822,16 @@ class Submission:
         (:data:`LAB_FAULTS`) and the retry is charged like any trial of the student, so the student pays
         once for one result; both are charged to the pool and the site. Each trial is retried once:
         a retry that fails again is not retried and the student resubmits (my reading of "retries", which
-        the spec does not bound). Trials of one batch with the same inputs retry as one batch. Hidden kinds
+        the spec does not bound). A ``lab_io`` failure of a read (no ``exit`` was seen, so ``finished_at`` is unset) is
+        retried only once its batch's job has ended: the trial may still run in it (its files could not be
+        read, its process was not stopped), and a retry at once would compute the same run twice. (A ``lab_io`` of the scorer concerns a
+        finished trial and is retried at once.) Trials of one batch with the same inputs retry as one batch. Hidden kinds
         are left to the candidate's own rerun rule (EXTENSION).
         """
         done = {r.retry_of for r in self.runs.values() if r.retry_of}
         groups: dict[tuple, list[str]] = defaultdict(list)
         for trial, run in sorted(self.runs.items()):
-            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX:  # fmt: skip
+            if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student)].append(trial)  # fmt: skip
         for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
             if self.agent_state(student) == "paused":
