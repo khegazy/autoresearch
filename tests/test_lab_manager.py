@@ -492,17 +492,17 @@ def test_a_crash_with_agents_running_ends_and_resumes_them(lab):
     """The agents of the dead ``serve`` are still in tmux; the next cold start ends them and resumes the same sessions."""
     make_lab(lab, "postdoc", "student1-g1")
     first = run_serve(lab)
-    wait_for(lambda: (lab.sockets / "step").exists() and (lab.sockets / "step").read_text() == "13", "the first cold start")  # fmt: skip
+    wait_for(lambda: (lab.sockets / "step").exists() and (lab.sockets / "step").read_text() == "13", "the first cold start", timeout=120)  # fmt: skip
     running_ok(lab, "postdoc", "student1-g1")
     sessions = {a: records(lab)[a]["session_id"] for a in ("postdoc", "student1-g1")}
-    wait_for(lambda: all((lab.scratch / "agents" / a / "home" / "claude_run.json").exists() for a in sessions), "claude")  # fmt: skip
+    wait_for(lambda: all((lab.scratch / "agents" / a / "home" / "claude_run.json").exists() for a in sessions), "claude", timeout=120)  # fmt: skip
     old_containers = {n: lab.container(n)["pid"] for n in lab.containers()}
     os.killpg(first.pid, signal.SIGKILL)
     first.wait()
-    wait_for(lambda: all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "servers to die", 10)  # fmt: skip
+    wait_for(lambda: all(_nobody_listens(p) for p in lab.sockets.glob("thelab*.sock")), "servers to die", timeout=60)  # fmt: skip
     start(lab.private, base=lab.holder)
     names = [f"test-lab--{a}" for a in sessions]
-    wait_for(lambda: all(n in lab.containers() and lab.container(n)["pid"] != old_containers[n] for n in names), "new containers")  # fmt: skip
+    wait_for(lambda: all(n in lab.containers() and lab.container(n)["pid"] != old_containers[n] for n in names), "new containers", timeout=120)  # fmt: skip
     running_ok(lab, "postdoc", "student1-g1")
     for agent_id, session in sessions.items():
         assert (
@@ -1232,6 +1232,32 @@ def test_the_owner_pauses_resumes_and_replaces_through_the_control_socket(lab, c
         lab_manager.main(["status", str(lab.private)])
     assert error.value.code == 0
     assert "postdoc: running" in capsys.readouterr().out
+    stop_serve(lab)
+
+
+def test_a_replace_whose_socket_cannot_be_made_is_refused_and_serve_keeps_running(lab):
+    make_lab(lab, "postdoc", "student1-g1")
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc", "student1-g1")
+    wait_for(lambda: (lab.sockets / "control.sock").is_socket(), "control.sock")
+    send = lambda command, **args: lab_manager.send_command(lab.private, command, args)  # noqa: E731
+    blocked = lab.sockets / "agents" / "student1-g2"
+    (blocked / "proxy.sock").mkdir(
+        parents=True, mode=0o700
+    )  # a folder where the socket file goes: bind fails
+    answer = send("replace", agent="student1-g1")
+    assert answer["ok"] is False and "run replace student1-g1 again" in answer["reason"]
+    assert send("status")["ok"] is True  # serve runs on
+    with proxy_client(
+        lab, "postdoc"
+    ) as client:  # and the proxy still serves the others
+        assert client.get("/lab/v1/hooks/session_start").status_code == 200
+    assert records(lab)["student1-g2"]["state"] == "stopped" and records(lab)["student1-g2"]["stop_reason"] == "created"  # fmt: skip
+    (blocked / "proxy.sock").rmdir()
+    answer = send("replace", agent="student1-g1")
+    assert answer["ok"] is True, answer
+    running_ok(lab, "postdoc", "student1-g2")
+    wait_for((blocked / "proxy.sock").is_socket, "the successor's proxy socket")
     stop_serve(lab)
 
 

@@ -524,6 +524,9 @@ class Proxy:
         self._roles: set[str] = set()
         self._postdoc: set[str] = set()
         self._counters: dict[str, _Counters] = {}
+        self._bound: dict[
+            str, asyncio.Future[None]
+        ] = {}  # added agent -> its socket's future
         for agent in agents:
             self._register(agent)
         self._pending: asyncio.Queue[tuple[Agent, asyncio.Future[None]]] | None = (
@@ -555,23 +558,34 @@ class Proxy:
     def __repr__(self) -> str:
         return f"Proxy(agents={sorted(self.agents)}, upstream={self._socket!r})"
 
-    def _register(self, agent: Agent) -> None:
-        """Make the proxy know ``agent``: no id (lab or the_lab.api) may belong to two agents."""
-        idents = {agent.lab_id, agent.api_id}
-        if clash := idents & self._api_ids.keys():
-            raise ValueError(f"the id {sorted(clash)[0]!r} belongs to two agents")
-        self.agents[agent.lab_id] = agent
-        self._api_ids |= dict.fromkeys(idents, agent.api_id)
-        self._roles.add(agent.role)
-        if agent.role == "postdoc":
-            self._postdoc |= idents
-        self._counters[agent.lab_id] = _Counters()
+    def _register(self, agent: Agent | None, drop: str | None = None) -> None:
+        """Make the proxy know ``agent`` (no id, lab or the_lab.api, may belong to two agents), or forget the agent ``drop``.
+
+        Every map is built anew from the agents and assigned whole, never changed in place:
+        the lab tools' threads iterate them (``text_rules``), and a change in place could
+        raise "dictionary changed size during iteration" there.
+        """
+        agents = {k: v for k, v in self.agents.items() if k != drop}
+        if agent is not None:
+            if clash := {agent.lab_id, agent.api_id} & self._api_ids.keys():
+                raise ValueError(f"the id {sorted(clash)[0]!r} belongs to two agents")
+            agents[agent.lab_id] = agent
+        idents = {a.lab_id: (a.lab_id, a.api_id) for a in agents.values()}
+        self._counters = {n: self._counters.get(n) or _Counters() for n in agents}
+        self._api_ids = {i: agents[n].api_id for n, ids in idents.items() for i in ids}
+        self._roles = {a.role for a in agents.values()}
+        self._postdoc = {i for n, ids in idents.items() if agents[n].role == "postdoc" for i in ids}  # fmt: skip
+        self.agents = agents
 
     async def add_agent(self, agent: Agent) -> None:
         """Give a new agent its socket while the proxy runs (a student made by ``replace``); return when it is bound.
 
         The agent's ids must be new (the same rule as at construction). The recipients a
-        message may name include the new agent from then on.
+        message may name include the new agent from then on. A call whose socket cannot be
+        made leaves the proxy as it was and raises, so the owner may try again. The call is
+        repeatable: for an agent that is registered already it returns at once if its socket
+        is bound, and otherwise waits for the socket the first call asked for (a call that
+        gave up waiting does not cancel that, so a late bind is not lost).
 
         Raises
         ------
@@ -579,13 +593,24 @@ class Proxy:
             If :func:`serve_proxy` is not running.
         ValueError
             If an id of ``agent`` belongs to another agent.
+        OSError
+            If the socket's folder or the socket cannot be made.
         """
         if self._pending is None:
             raise RuntimeError("the proxy is not serving: no socket can be added")
-        self._register(agent)
-        bound: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._pending.put_nowait((agent, bound))
-        await bound
+        if self.agents.get(agent.lab_id) != agent:
+            self._register(agent)
+            self._bound[agent.lab_id] = asyncio.get_running_loop().create_future()
+            self._pending.put_nowait((agent, self._bound[agent.lab_id]))
+        if (
+            agent.lab_id in self._bound
+        ):  # an agent of the cold start has no future: it is bound
+            try:
+                await asyncio.shield(self._bound[agent.lab_id])
+            except Exception:
+                self._bound.pop(agent.lab_id, None)
+                self._register(None, drop=agent.lab_id)
+                raise
 
     def app(self, agent: Agent) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
         """Return the ASGI application of one agent's socket."""
@@ -1350,7 +1375,9 @@ async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
     Each agent's folder is made with mode 0700 (spec Section 1.2) and must belong to this user;
     each socket gets mode 0600. The OpenAPI copies are fetched first, so a server that is not
     up fails here and not at the first agent request. An agent added later with
-    :meth:`Proxy.add_agent` gets its socket while this runs.
+    :meth:`Proxy.add_agent` gets its socket while this runs; if that socket cannot be made,
+    the error goes to the waiting call, is logged here, and the proxy goes on. A failure of an
+    agent of the cold start, or of any agent once its socket is bound, ends this function.
 
     Parameters
     ----------
@@ -1382,11 +1409,16 @@ async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
                 raise PermissionError(
                     f"{folder} must be a real folder of this user with mode 0700"
                 )
+            await serve_unix(proxy.app(agent), folder / "proxy.sock", bound)
         except BaseException as error:
             if bound is not None and not bound.done():
-                bound.set_exception(error)
+                bound.set_exception(
+                    error
+                )  # the folder failed; serve_unix settles its own failures
+            if isinstance(error, Exception) and bound is not None and not bound.cancelled() and bound.exception() is not None:  # fmt: skip
+                logger.error("%s: no proxy socket: %s", agent.lab_id, error)
+                return  # never bound: only the add_agent waiting for it fails
             raise
-        await serve_unix(proxy.app(agent), folder / "proxy.sock", bound)
 
     proxy._pending = asyncio.Queue()
     tasks = {asyncio.create_task(one(agent)) for agent in proxy.agents.values()}
