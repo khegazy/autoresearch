@@ -544,7 +544,7 @@ def test_a_nomination_that_needs_more_jobs_than_the_cap_is_refused_and_leaves_no
 
 
 def test_a_jobs_walltime_grows_with_the_trials_it_runs_in_turn(tmp_path):
-    small, large = make_lab(tmp_path / "s", cases={"c1": CASES["c1"]}), make_lab(tmp_path / "l", cases={f"c{i}": {"problem.case": "c1"} for i in range(1, 5)})  # fmt: skip
+    small, large = make_lab(tmp_path / "s", cases={"c1": CASES["c1"]}), make_lab(tmp_path / "l", cases={f"c{i}": {"problem.case": f"c{i}"} for i in range(1, 5)})  # fmt: skip
     nominate(small), nominate(large)
     wall = lambda lab: lab.sub.reservations[record(lab).id]["walltime_s"]  # noqa: E731
     # poisson: 100 steps x 0.9 s x 1.5 = 135 s a turn and 300 s once; 3 trials make 1 turn, 12 make 3

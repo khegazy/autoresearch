@@ -60,7 +60,7 @@ from autoresearch.scorer import read_file
 from autoresearch.scoring import VISIBLE_KINDS, agent_view
 from autoresearch.show import show
 from autoresearch.submission import CANCELLABLE, PoolSize, Submission
-from autoresearch.trial import parse_override, utc_now
+from autoresearch.trial import utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -366,12 +366,13 @@ class TrialTools:
         try:
             cases = yaml.safe_load((case_dir / "cases.yaml").read_text())
             complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+            complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # a run's case is its overrides (``grid``)  # fmt: skip
         except (OSError, yaml.YAMLError):
             complete = False
         if not (
             complete and (case_dir / "inputs").is_dir() and (case_dir / "refs").is_dir()
         ):
-            raise Refusal("invalid", f"the case set {lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides), inputs/ and refs/")  # fmt: skip
+            raise Refusal("invalid", f"the case set {lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
         seeds, overrides = (
             list(range(k)) * len(cases),
             [o for o in cases.values() for _ in range(k)],
@@ -451,6 +452,10 @@ class TrialTools:
             return True
         digest, now = self.sub.lab.digest, self.sub.clock()
         local = now.astimezone(ZoneInfo(digest.timezone)).replace(hour=int(digest.time[:2]), minute=int(digest.time[3:]), second=0, microsecond=0)  # fmt: skip
+        # The grid starts at the latest digest time, so it does not restart at local midnight; the day is
+        # subtracted on the wall clock, so the digest time stays right across a daylight-saving change.
+        if local > now:
+            local -= timedelta(days=1)
         step = timedelta(minutes=minutes)
         last = local.astimezone(UTC) + step * (
             (now - local.astimezone(UTC)) // step
@@ -465,7 +470,8 @@ class TrialTools:
         3. **Release** each verdict that has none in the decision log when its release time has come
            (:meth:`released`): append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
            (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
-           the reservation up (:meth:`Submission.release`).
+           the reservation up (:meth:`Submission.release`); a verdict already in the log has its reservation given
+           up again, which does nothing if it was (a crash between the two writes).
         """
         sub = self.sub
         known = {c.id for c in self.candidates()}
@@ -491,6 +497,10 @@ class TrialTools:
                 and self.released(c.evaluated_at)
             ):
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
+                given.add(c.id)
+            if (
+                c.id in given
+            ):  # also after a crash between the two writes: a second release does nothing
                 sub.release(c.id)
 
     def judge(self, c: Candidate) -> None:
@@ -538,7 +548,8 @@ class TrialTools:
             fresh = [r for r in failed if r not in retried]
             if fresh and reason is None:
                 first = sub.runs[fresh[0]]
-                made = sub.add_batch("full_eval", template=first.template, overrides=[dict(parse_override(o) for o in sub.runs[r].overrides) for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh)  # fmt: skip
+                # The case as the failed run got it (``inputs.json``): re-parsing its ``key=value`` text could change it ("1e-3" -> 0.001).
+                made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh)  # fmt: skip
                 retried |= dict(zip(fresh, made, strict=True))
             for r in failed if reason is None else []:
                 c.seed_reruns.append(SeedRerun(failed=r, retry=retried[r]))
