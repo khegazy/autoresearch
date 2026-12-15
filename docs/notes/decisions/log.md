@@ -710,3 +710,17 @@ screen, but once the approach's trials have spent `screen.due_share` = 0.5 of it
 submitted, as it does for a late checkpoint. Spec R5-28; Phase 2 (reports and gates). No
 code yet. *Reverse if:* approaches routinely need more than half their budget to reach a
 first usable version (raise the share per lab).
+
+**D-048. Students may move between problems between approaches (owner, 14 Dec 2026).** The
+owner: "A problem may be broad and hard enough that it requires multiple students ... at
+some point problem P will get to a point where problem Q must be solved first. Therefore,
+students should be able to switch between problems after they finish an approach. This
+switching should be started by the postdoc, but the student and postdoc should agree. If
+they don't agree then use your rule of going with the student." Spec R5-29: the postdoc's
+`propose_move` and the student's `answer_move`, allowed only when the student has no
+approach in progress; a decline stands and is shown in the digest; decision kind
+`problem_move`. On a move the student's unspent allocation returns to the old problem's
+pool and the postdoc allocates from the new one, so no budget moves between pools (Plan
+L285). This replaces D-040's "the postdoc may move a student slot, as a fresh agent, to the
+blocking problem". Whether the moving student keeps its conversation is Q-PLAN-10
+(recommended: yes, with a handoff note for the problem it leaves). Phase 3; no code yet.

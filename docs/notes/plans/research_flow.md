@@ -87,8 +87,12 @@ flowchart TB
 - **Postdoc.** One agent with one conversation for the whole lab. It plans and agrees
   approaches with the students on every problem, rules on verdicts and writes the digest.
 - **Students.** A fixed number of slots, `students.count` (1 to 8). Each student session
-  works on one problem, for all its approaches to that problem, which can take days to
-  weeks; several students may share a problem. When a student has finished its problem,
+  works on one problem at a time, for one or more approaches, which can take days to
+  weeks; several students may share a problem, since a problem can be broad and hard. A
+  student may **move to another problem between approaches** (your rule of 14 Dec: the
+  postdoc proposes, the student agrees or declines, and if they disagree the student's
+  choice stands; see "When problems depend on each other", item 6). When a student has
+  finished its problem,
   the lab manager ends that session and starts a **fresh agent** in the slot for the next
   problem (Plan L757, your decision of 13 Dec 2026). Only written material carries over:
   reports, findings, idea notes, code, the library and a handoff note; the conversation
@@ -241,8 +245,9 @@ details.
 
 ```mermaid
 flowchart LR
-  subgraph PA["Problem 1"]
+  subgraph PA["Problem 1: broad and hard, several students"]
     A["Student 1"]
+    A3["Student 3"]
   end
   subgraph PB["Problem 2"]
     B["Student 2"]
@@ -255,6 +260,7 @@ flowchart LR
   WAIT["Problem 2 waits on Problem 1:<br/>waits_on set by the postdoc or you,<br/>day clock stopped"]
   CLEAR["Postdoc asked to review:<br/>Problem 1 posts a finding, a summary<br/>or code, or a student says use<br/>Cleared at once if Problem 1 closes"]
   MEET["Meeting: a student may invite<br/>the authors of findings or<br/>reports it cites"]
+  MOVE["Student 2 moves to Problem 1<br/>after its approach ends: proposed by<br/>the postdoc, agreed with the student<br/>If they disagree, the student's choice stands"]
   XN["Candidate also judged by<br/>Problem 2's evaluator<br/>Accepted: 25% of the approach's<br/>cost given back"]
   A --> KF --> B
   A --> SUM --> B
@@ -268,6 +274,7 @@ flowchart LR
   PEND --> CLEAR
   CLEAR -->|still blocked| WAIT
   B --> MEET --> A
+  WAIT --> MOVE --> PA
   A -->|candidate that addresses Problem 2| XN
 ```
 
@@ -304,7 +311,7 @@ What your answers add:
    `waits_on` on the waiting problem, naming the problem and the issue.
    - *While it waits:* the problem's calendar-day clock stops, its students move to other
      open work on it, the digest shows what it waits on and for how long, and the postdoc
-     may move a student slot, as a fresh agent, to the blocking problem.
+     may propose that a student move to the blocking problem (item 6).
    - *Clearing it* (your addition): the lab asks the postdoc to review the entry each time
      the blocking problem posts a key finding or completion summary or puts code on the
      pending branch, and each time a student on the waiting problem answers "use it" or
@@ -330,6 +337,22 @@ What your answers add:
    charged to the approach, to the student's allocation and the approach's own pool, "as a
    reward and to cover the costs of solving a different issue as well"
    (`budget.cross_problem_refund_share`; spec R5-24, log D-041).
+
+6. **A student moves to another problem** (your rule of 14 Dec 2026). A problem can be broad
+   enough for several students, and a time can come when problem P cannot progress until
+   problem Q is solved. A student may then move to Q, only between approaches (after its
+   approach is closed, Bad or rejected).
+   - *Who starts it:* the postdoc proposes the move, with a reason (spec tool
+     `propose_move`).
+   - *Agreement:* the student accepts or declines, with a reason (`answer_move`); they may
+     discuss it first. If they still disagree, the student's choice stands, as for a
+     disagreement over an approach (Plan L196), and the decision log and the digest show it
+     to you.
+   - *Budget:* the student's unspent allocation on P returns to P's pool, and the postdoc
+     allocates it a share of Q's pool. No budget moves between problems, so you are not
+     needed (Plan L285).
+   - *Its memory:* whether the same conversation moves, or a fresh agent takes the slot
+     with a handoff note, is Q-PLAN-10 (copied under "Open points").
 
 ## What changed in my description
 
@@ -461,3 +484,29 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   longer budget than before.**
 - (b) Every revisit item is screened again at each daily digest.
 - *Recommendation:* (a).
+
+### Q-PLAN-10 (copy; `open.md` is the source of truth). When a student moves to another problem, does it keep its conversation?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your rule of the same day: "students
+  should be able to switch between problems after they finish an approach. This switching
+  should be started by the postdoc, but the student and postdoc should agree. If they don't
+  agree then use your rule of going with the student." The rule is recorded (spec R5-29,
+  log D-048); this question is only about the student's memory.
+- **Explanation:** On 13 Dec you decided that a student that has *finished* its problem is
+  replaced by a fresh agent, because long conversations degrade (Plan L757, with sources at
+  L759-763) and only written material carries over (Plan L769). A move is different: the
+  problem is not finished, the student moves because its problem waits on the other one, and
+  it may come back. What it learned about why its problem is blocked is exactly what helps
+  on the other problem.
+- **Options:**
+  - (a) **The same agent and conversation move.** It writes a handoff note for the problem
+    it leaves, so the students still there can continue. Its conversation keeps growing;
+    Claude Code summarizes it when it gets long.
+  - (b) A fresh agent in the same slot, started with the student's handoff note, its
+    checkpoints and reports. Clean context, but what was not written down is lost.
+  - (c) (a) when it moves to a problem its own problem waits on (`waits_on`), (b) otherwise.
+- **Recommendation:** (a). A move happens only between approaches, the handoff note keeps
+  the old problem going, and your 13 Dec rule still applies when a problem is finished. The
+  evidence behind that rule is about long inputs in general (Plan L765), and a move does not
+  make the conversation longer than a long problem would.
+- **Your answer:**
