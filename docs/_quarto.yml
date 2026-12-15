@@ -58,6 +58,8 @@ website:
             href: design/lab_tools.qmd
           - text: "Backup and restore"
             href: design/backup.qmd
+          - text: "The test lab"
+            href: design/test_lab.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
