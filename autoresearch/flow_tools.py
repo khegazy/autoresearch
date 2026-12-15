@@ -877,7 +877,8 @@ class FlowTools:
                 f"{open_now} of your questions and approval requests are still open",
             )
         number = next_id(sub.notebook, Question)
-        thread = self.messenger.send(agent, a.text, title=f"question {number}")
+        # The lab manager is a member: the console posts the professor's answer in this thread as it.
+        thread = self.messenger.send(agent, a.text, members=["lab_manager"], title=f"question {number}")  # fmt: skip
         write_record(sub.notebook, self.make(Question, id=number, originator=agent.lab_id, created_at=utc_now(), text=a.text, links=a.links, thread_id=str(thread)), show(a.text, "notebook", heading="Question"))  # fmt: skip
         self._threads = None if self._threads is None else self._threads | {thread}
         emit(

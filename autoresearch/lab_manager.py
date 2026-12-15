@@ -1214,7 +1214,7 @@ def _lab_tools(
         trials = TrialTools(submission)
         view = LabView(submission, trials, sessions)
         messenger = Messenger(
-            submission.clients["visible"], lambda agent_id: sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
+            submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger)
         gets, posts = view.routes(lock)
