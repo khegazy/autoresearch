@@ -59,6 +59,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
 )
 
 from autoresearch import rread, scoring
@@ -103,6 +104,10 @@ from autoresearch.trial import (
 )
 
 logger = logging.getLogger(__name__)
+
+# podman-run's memory flags as one word: ``--memory``, ``--memory-swap``, ``--memory-reservation``
+# (``--flag=x`` or ``--flag`` then ``x``) and ``-m`` (also ``-m4g``).
+MEMORY_FLAG = re.compile(r"(--memory(-swap|-reservation)?(=|$)|-m)")
 
 # ---------------------------------------------------------------------------------------
 # Configuration: the keys of lab.yaml and the site file that this package reads (Sec. 2.2, 2.3)
@@ -154,6 +159,17 @@ class Template(Keys):
     walltime_margin: float = Field(0.5, ge=0)
     outputs: dict[str, Any]
     data: list[AbsPath] = []
+
+    @field_validator("outputs")
+    @classmethod
+    def max_bytes_is_a_count(cls, outputs: dict[str, Any]) -> dict[str, Any]:
+        """Refuse a bad ``outputs.max_bytes`` when the lab loads, not at every submission (the trial's own check is :func:`autoresearch.trial.write_inputs`)."""
+        value = outputs.get("max_bytes", 1)
+        if type(value) is not int or value < 1:
+            raise ValueError(
+                f"outputs.max_bytes must be an integer >= 1, got {value!r}"
+            )
+        return outputs
 
 
 class PoolSize(Keys):
@@ -324,6 +340,14 @@ class SiteContainers(Keys):
     scorer_flags: list[str] = [
         "--network=none"
     ]  # also the fetch container's (Sec. 2.2)
+
+    @field_validator("trial_flags")
+    @classmethod
+    def lab_sets_the_memory(cls, flags: list[str]) -> list[str]:
+        """Refuse a memory flag of the site: :meth:`Submission.launch` sets ``--memory`` for every trial itself, from ``node_memory_gib``."""
+        if bad := [f for f in flags if MEMORY_FLAG.match(f)]:
+            raise ValueError(f"trial_flags must not set memory, the lab does: {bad}")
+        return flags
 
 
 class SiteSettings(Keys):

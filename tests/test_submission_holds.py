@@ -18,6 +18,7 @@ from autoresearch.trial import utc_now
 from helpers import (
     GIT_IDENTITY,
     ROOMY,
+    SUBMISSION_LAB,
     SUBMISSION_SITE,
     Clock,
     cancel,
@@ -138,20 +139,42 @@ def test_a_job_of_up_to_max_gpus_trials_goes_to_the_shared_qos_with_a_fraction_o
 def test_each_trial_gets_an_equal_part_of_the_memory_its_job_has_as_the_last_podman_flag(
     tmp_path, seeds, changes, mib
 ):
-    site = {**changes, "node_memory_gib": 100, "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu", "--memory=1m"]}}  # fmt: skip
+    site = {**changes, "node_memory_gib": 100, "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu"]}}  # fmt: skip
     lab = make_submission(tmp_path, site_changes=site)
     submit(lab, seeds=seeds)
     lab.sub.step()
     [exp] = lab.api.experiments.values()
     steps = [line.split(" >")[0].split() for line in exp["script"].splitlines() if " step " in line]  # fmt: skip
     assert len(steps) == len(seeds)
-    for words in steps:  # the site's own (wrong) flag stays, and the lab's follows it
-        assert words[-4:] == [
-            "--network=none",
-            "--gpu",
-            "--memory=1m",
-            f"--memory={mib}m",
-        ]
+    for words in steps:  # the lab's flag follows the site's
+        assert words[-3:] == ["--network=none", "--gpu", f"--memory={mib}m"]
+
+
+@pytest.mark.parametrize(
+    "flag", [["--memory=1g"], ["--memory", "1g"], ["--memory-swap=2g"], ["--memory-reservation", "1g"], ["-m", "1g"], ["-m1g"]]
+)  # fmt: skip
+def test_the_site_file_may_not_set_the_memory_of_a_trial(flag):
+    containers = {
+        **SUBMISSION_SITE["containers"],
+        "trial_flags": ["--network=none", *flag],
+    }
+    with pytest.raises(ValueError, match="trial_flags must not set memory"):
+        submission.SiteSettings.model_validate(
+            {**SUBMISSION_SITE, "containers": containers}
+        )
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, True, "big", None])
+def test_a_template_with_a_bad_max_bytes_is_refused_when_the_lab_loads(bad):
+    template = SUBMISSION_LAB["templates"]["poisson"]
+    with pytest.raises(ValueError, match=r"outputs\.max_bytes"):
+        submission.Template.model_validate(
+            {**template, "outputs": {**template["outputs"], "max_bytes": bad}}
+        )
+    submission.Template.model_validate(
+        {**template, "outputs": {**template["outputs"], "max_bytes": 1}}
+    )
+    submission.Template.model_validate(template)  # absent: the scorer's default applies
 
 
 @pytest.mark.parametrize("bad", [0, -1, 1.5, None, "many"])
