@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q8 of Q-PLAN-2, Q-PLAN-14, and the questions listed under Open points
+status: draft; open points are the questions listed under Open points
 opened: 2026-12-14
 ---
 
@@ -25,10 +25,9 @@ opened: 2026-12-14
   your ranking system, and marks the current best (Plan L234).
 - An accepted approach is then **refined** (tuned) so that later approaches are compared
   against what it can really do, ablated, and closed.
-- In the figures, solid boxes are decided (in the plan or by your answers). Dashed boxes
-  are proposals still waiting for your answer, labelled with their question in
-  `docs/notes/questions/open.md`, which is copied under "Open points" at the end. Your answers
-  of 14 Dec 2026 to Q-PLAN-2 (Q1 to Q7 and Q9) are drawn as decided.
+- Everything in the figures is decided, in the plan or by your answers of 14 Dec 2026
+  (Q-PLAN-2, Q-PLAN-13, Q-PLAN-14). The open questions that still change this flow are
+  listed under "Open points" at the end.
 
 ## The units
 
@@ -161,7 +160,7 @@ flowchart TD
   best["Accepted: the new current best"]
   refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first"]
   refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference"]
-  abl["Ablation, by the next fresh agent the<br/>postdoc assigns: at most 3 rounds on the<br/>working evaluation (Q-PLAN-14)"]
+  abl["Ablation, by the next fresh agent the<br/>postdoc assigns: at most 2 rounds on the<br/>working evaluation"]
   close["Close: result card, four checks,<br/>locked test set"]
   next["Running handoff note updated, then<br/>a fresh agent in the slot. Next approach (Stage 3):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
 
@@ -176,14 +175,13 @@ flowchart TD
   rej --> next
   close --> next
   next --> idea
-  classDef open stroke-dasharray: 6 4
-  class abl open
 ```
 
 - **Agreement** (Plan L190-198): a new approach needs a posted intent, a pre-flight check
   and a note; the student proceeds unless the postdoc objects within its next two turns. A
-  change of direction (Plan L277-286) waits for you; nothing else does. Whether new work
-  you have not seen yet should have a spending limit is still open (Q8 of Q-PLAN-2).
+  change of direction (Plan L277-286) waits for you; nothing else does. There is no
+  spending limit on new work you have not seen yet: agents explore freely, and you catch a
+  missed direction change when you check the project (your answer to Q8).
 - **Screen and verdict** (Plan L219-232): *Good* means it beats the baseline's mean by
   more than delta in every screening seed; *Engineer* means it needs tuning or a fix and
   goes back to trials and is screened again, within the approach's agreed budget and at
@@ -231,10 +229,10 @@ flowchart TD
     ablations, the one Refine if any, and the close, with a budget agreed with the postdoc
     from the pool. For an approach that changes a single part, the postdoc may record that
     no ablation is needed.
-  - *Limit* (your rule of 14 Dec 2026): at most `ablation.max_rounds` rounds, 3 by default,
-    set in the lab configuration, all on the working evaluation. What one round is: Q-PLAN-14
-    (the build reads it as one batch of ablated versions run together with the full
-    approach).
+  - *Limit* (your answers of 14 Dec 2026, Q-PLAN-13 and Q-PLAN-14): at most
+    `ablation.max_rounds` rounds, 2 by default, set in the lab configuration, all on the
+    working evaluation. One round is one batch: the planned ablated versions run together
+    with the full approach; after reading the results the agent may plan one more.
 - **Next approach** is what the plan calls Stage 3 (Plan L265-275; your answer to Q1). It
   happens to one student slot when its approach ends, not to the whole lab at once: the fresh
   agent reads the handoff note and everyone's Good results and Bad logs, and agrees its next
@@ -267,7 +265,7 @@ sequenceDiagram
   S->>S: B against the current best at that moment
   S->>L: rejected: B is listed and ranked, A stays best
   B->>B: handoff note, fresh agent, next approach
-  Note over A: ablation by a fresh agent (at most 3 rounds), then closing
+  Note over A: ablation by a fresh agent (at most 2 rounds), then closing
   A->>A: handoff note, fresh agent, next approach
 ```
 
@@ -414,75 +412,9 @@ What your answers add:
 
 ## Open points
 
-These are the open questions that change the figures, copied here so they sit next to
-them. `docs/notes/questions/open.md` is the source of truth: if the two differ, it wins, and
-your answers are recorded there. The recommended option is in bold, and the build follows
-it until you answer. Your answers to Q1 to Q7 and Q9 of Q-PLAN-2 are in
-`docs/notes/questions/answered.md`.
-
-### Q8 of Q-PLAN-2. Should new work you have not seen yet have a spending limit, and in what form?
-
-(rewritten 14 Dec 2026, at your request: "Explain this more clearly, what is happening and
-what is the old cap?")
-- **What happens in the lab.** Agents start most work without asking you. A few kinds of
-  change must wait for you; the plan calls them *direction changes* (Plan L277-286):
-  changing a problem's goal or success test, dropping or defunding an idea or problem you
-  started, going against an entry of yours in the decision log, large compute or a change to
-  the evaluation, moving budget between problems, or a change the postdoc is unsure about.
-  Everything else goes ahead at once, and you see it later, in the daily digest.
-- **Where this can go wrong.** Whether a change is a direction change is partly judged by
-  the postdoc about its own plans: two rows of the test (going against your decision log,
-  and being unsure) rest on its judgement (Plan L288). If it judges wrongly, a change you
-  would have stopped runs without you until you read the digest.
-- **The old cap.** The plan limited that damage with a spending cap (Plan L291). Work you
-  had not yet seen could spend at most 20% of a problem's budget. The plan then called all
-  such work "refinement", meaning everything that is not a direction change. The spending
-  added up until you marked a digest as read in the console, then started again from zero.
-  So a wrongly judged change could use at most 20% of the budget before it stopped and
-  waited for you.
-- **What changed.** Your answers made "refinement" mean only the tuning of an accepted
-  approach, with its own 20% (Q2, Q3). Nothing now limits new approaches you have not seen,
-  except the problem's budget. Q8 asks whether to put a limit back on them.
-- **An example of (a).** A problem's pool is 100 node-hours. You mark Monday's digest read.
-  On Tuesday students start new approaches X and Y. X and Y may spend 20 node-hours
-  together; after that, their next trials wait. When you mark Tuesday's digest read, X and Y
-  count as seen, they go on, and the count starts again from zero. Work you had already seen,
-  refinements and the baseline never wait.
-- (a) **The old cap, aimed at unseen new approaches:** 20% of the pool (10% when you are
-  away); at the cap only those approaches wait for your next digest read (spec gate 8b).
-- (b) A first look per approach: a new approach runs only its first decisive test until
-  you have seen it. The agent sizes that test, so nothing bounds the total.
-- (c) A fresh-context skeptic checks every new approach against the direction-change test
-  before its first trial. Still an agent's judgement, which the plan warns drifts
-  (Plan L107), and it costs a skeptic session for every approach.
-- (d) No limit: rely on the direction-change test alone. Simplest, but unseen approaches
-  could spend the whole pool before you see them.
-- *Recommendation:* (a). It is the plan's own safety net, aimed at the work it was meant
-  for, it needs one counter, and work you have seen never waits. Its cost: if you read no
-  digest for a while, new approaches stop once they reach 20%.
-
-### Q-PLAN-14. What is one round of ablation?
-
-- **Asked by:** lead agent, 2026-12-14, after your answer to Q-PLAN-13.
-- **Your words:** "For ablation, there should be at most 3 rounds on the working
-  evaluation." "Round" can be read two ways here, and they allow very different amounts of
-  work.
-- **Options:**
-  - (a) **A round is one batch:** the agent runs the ablated versions it has planned (each
-    with one part removed or replaced) together with the full approach, `acceptance.seeds`
-    seeds each, on the working evaluation, in one batch. After reading the results it may
-    plan a further round, for example splitting a part that turned out to matter. At most
-    3 such batches; each may hold several ablated versions, as many as the agreed budget
-    pays for. This mirrors your definition of a refinement round (Q-PLAN-2 Q2).
-  - (b) **A round is one ablated version:** at most 3 parts can be tested, one each. An
-    approach with more than 3 parts then cannot be ablated fully (ScientistTwo ran 5 to 6
-    ablations per paper; Nam et al., 2026, arXiv:2609.19644, Appendix B, Table 15, as
-    cited in Plan L300).
-- **Recommendation:** (a). It bounds the back-and-forth while letting one round cover
-  every part, and it uses "round" the same way as refinement. The build follows (a) until
-  you answer. This is my reading of your words, not a certainty.
-
-Other open questions in `open.md` that change this flow (not copied here):
+Q-PLAN-2, Q-PLAN-13 and Q-PLAN-14 are answered; your answers are in
+`docs/notes/questions/answered.md`. These questions in `docs/notes/questions/open.md` still change this flow
+(not copied here; `open.md` is the source of truth):
 
 - **Q-PLAN-12.** Keep the one exception to replacing a student after each approach (a move
   to the problem its own problem waits on)?

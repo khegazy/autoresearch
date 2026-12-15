@@ -773,3 +773,13 @@ and ends after `ablation.max_rounds` (3) rounds. "Round" could mean one batch or
 version; the build reads it as one batch, like a refinement round, until the owner answers
 Q-PLAN-14. Neither kind of round is yet counted by any tool (issue
 `rounds_are_not_counted.md`). *Reverse if:* the owner answers Q-PLAN-14 with (b).
+
+**D-053. No cap on unseen new work; ablation rounds default to 2 (owner, 14 Dec 2026).**
+Q-PLAN-2 Q8, verbatim: "There should be no limit. Agents should be able to explore, I will be
+checking on the project periodically so if the postdoc fails to elevate a direction change I
+will see it. Direction changes can be good so I don't want to hinder good research." Gate 8b
+and the settings `budget.unseen_new_share` and `away.unseen_new_share` are removed; the
+`digest_read` decision stays as the owner's record of reading a digest but holds no work (no
+code had implemented the gate). Q-PLAN-14: "I like option a, but now limit the rounds to 2 by
+default": an ablation round is one batch, `ablation.max_rounds` = 2. Spec R5-34. *Reverse
+if:* a missed direction change costs a large share of a pool before the owner sees it.

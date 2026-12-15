@@ -38,7 +38,7 @@ left, in the order I would build it, each with where it hooks in (`EXTENSION` ma
    and add `lab_io` after two timeouts.
 8. **Phase 2 kinds** (`skeptic_rerun`, `review_test`): gate 1 roles and fetch rules, `budget.review`,
    their own tool roles. The budget model already has `review` and `lab_checks`.
-9. **Gates 5, 6 and 8** (key-finding, summary, checkpoint, unseen refinements) and the usage and
+9. **Gates 5, 6 and 8** (key-finding, summary, checkpoint, refinement and ablation round limits) and the usage and
    lab-wide pause in gate 4 (package 9c).
 10. **Shared QOS** (`f = gpus / gpus_per_node`): a template that asks for fewer GPUs than a node.
     Reserved size and charge both change.
