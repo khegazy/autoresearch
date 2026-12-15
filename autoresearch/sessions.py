@@ -430,7 +430,7 @@ class Sessions:
     command: Sequence[str] | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
-    # HOOK (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
+    # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
     podman: str = field(init=False)

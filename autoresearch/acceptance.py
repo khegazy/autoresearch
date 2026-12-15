@@ -197,6 +197,13 @@ def acceptance_test(
 
     statistic = float(new_log.mean() - best_log.mean())  # Eq. (1): equal seeds per case
 
+    # Ref: the statistic t = (mean_x - mean_y) / sqrt(s_x^2/n_x + s_y^2/n_y) and the degrees of
+    # freedom f = (s_x^2/n_x + s_y^2/n_y)^2 / ((s_x^2/n_x)^2/(n_x-1) + (s_y^2/n_y)^2/(n_y-1)) as
+    # printed (unnumbered) in the NIST/SEMATECH e-Handbook of Statistical Methods, Sec. 1.3.5.3,
+    # https://www.itl.nist.gov/div898/handbook/eda/section3/eda353.htm, which calls them "the
+    # Welch-Satterthwaite formulation" and cites Welch (1947). The 1947 and 1946 papers themselves
+    # were not readable when this was checked (15 Dec 2026), so no equation number of theirs is
+    # given. tests/test_acceptance_adversarial.py checks the bound against these two formulas.
     # The one-sided ("less") interval's upper end is the Welch upper bound on
     # mean(new) - mean(best).
     test = stats.ttest_ind(

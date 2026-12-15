@@ -20,6 +20,9 @@ updated 2026-12-15.
 2. **#24**: the owner's decided changes: trial memory (`srun --mem`) and output limits, agent
    folder limits (Q-CTRL-8, Q-CTRL-9), `crash_loop` held, a refused `replace` that can be
    retried. The two touch different files, so either can be merged first.
+3. **#25**: the independent adversarial check (D-065): five bugs fixed by the reviewer, then the
+   hidden batch ids, the lab-fault classification, the acceptance rule's two refusals, the
+   shutdown order and a writable `/dev/shm` for trials. Stacked on #24: merge #24 first.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you

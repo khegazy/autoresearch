@@ -1586,7 +1586,7 @@ class Submission:
         * ``pending`` or ``approved`` with no experiment yet: cancelled at once and left out of its batch.
         * ``approved`` with an experiment, ``queued`` or ``running``: a ``cancel`` file is written in the
           trial's folder, which the job script obeys within 30 s (a step not started is skipped, a
-          running step gets ``SIGTERM``), and the trial is ``cancelled``; a running trial is charged
+          running step's container is killed by name, ``podman-hpc kill``, which sends ``SIGKILL``), and the trial is ``cancelled``; a running trial is charged
           as usual. The experiment itself is cancelled through the_lab.api only when every trial
           of its batch is cancelled (:meth:`step`).
         * ``submit_unknown``: the request is recorded and applied when the submission settles.
