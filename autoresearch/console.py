@@ -121,8 +121,8 @@ NAMES = {"/": "Needs you", "/agents": "Agents", "/leaderboard": "Leaderboard", "
 MARKS = {"approve": "approved_by_professor", "reject": "rejected_by_professor", "send_back": "sent_back_by_professor"}  # fmt: skip
 HEADERS = {  # on every response, with the Content-Security-Policy of Section 7
     "Content-Security-Policy": CONSOLE_CSP, "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-}  # fmt: skip
+    "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
+}  # fmt: skip  # not no-referrer: a form POST then sends ``Origin: null`` (Fetch Standard Sec. 3.2), which the cross-origin check refuses
 CSS = "body{font-family:sans-serif;max-width:60em;margin:1em auto}nav a{margin-right:1em}article{border:1px solid #888;padding:.5em;margin:.5em 0}pre{white-space:pre-wrap}.err{color:#a00}.ok{color:#060}"
 
 
@@ -132,6 +132,16 @@ class Refused(Exception):  # noqa: N818
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status, self.message = status, message
+
+
+async def read_body(request: Request) -> bytes:
+    """Return a request's body, read in chunks so that one larger than :data:`BODY_MAX_BYTES` is refused (413) before it is held whole (the console's forms and the relay)."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > BODY_MAX_BYTES:
+            raise Refused(413, f"the body is larger than {BODY_MAX_BYTES} bytes")
+    return body
 
 
 # ------------------------------------------------------------------------------ secrets
@@ -240,6 +250,7 @@ class Console:
         self.password_file = private / "secrets" / ("standin_console_password.scrypt" if self.standin else "console_password.scrypt")  # fmt: skip
         self.failures: list[float] = []  # times of the recent wrong passwords
         self.locked_until = 0.0
+        self.login_lock = asyncio.Lock()
 
     def app(self) -> Starlette:
         """Return the ASGI application: one route, so every path, method and error answers through :meth:`handle` with the same headers."""
@@ -259,7 +270,11 @@ class Console:
     def unsign(self, signed: str) -> str | None:
         """Return the value of a :meth:`sign` result, or ``None`` if its signature is wrong."""
         value = signed.rpartition(".")[0]
-        return value if hmac.compare_digest(self.sign(value), signed) else None
+        return (
+            value
+            if hmac.compare_digest(self.sign(value).encode(), signed.encode())
+            else None
+        )
 
     def csrf(self, sid: str) -> str:
         """Return the session's CSRF token (derived from the key, so it needs no store)."""
@@ -339,16 +354,11 @@ class Console:
             return Response(CSS, media_type="text/css")
         form: dict[str, str] = {}
         if method == "POST":
-            body = b""
-            async for chunk in request.stream():
-                body += chunk
-                if len(body) > BODY_MAX_BYTES:
-                    raise Refused(
-                        413, f"the form is larger than {BODY_MAX_BYTES} bytes"
-                    )
             form = {
                 k: v[-1]
-                for k, v in parse_qs(body.decode(), keep_blank_values=True).items()
+                for k, v in parse_qs(
+                    (await read_body(request)).decode(), keep_blank_values=True
+                ).items()
             }
         if path == "/login":
             return await self.login(request, form)
@@ -356,7 +366,9 @@ class Console:
         if sid is None:
             return RedirectResponse("/login", 303)
         csrf = self.csrf(sid)
-        if method == "POST" and not hmac.compare_digest(form.get("csrf", ""), csrf):
+        if method == "POST" and not hmac.compare_digest(
+            form.get("csrf", "").encode(), csrf.encode()
+        ):
             raise Refused(403, "the CSRF token is missing or wrong; reload the page")
         if method == "POST" and path == "/logout":
             return self.cookie(RedirectResponse("/login", 303), "session", "", 0)
@@ -387,24 +399,24 @@ class Console:
             token = secrets.token_hex(16)
             page = f'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><h1>Console ({self.who})</h1><form method="post" action="/login"><input type="hidden" name="csrf" value="{token}"><input type="password" name="password" autofocus><button>Log in</button></form>'  # fmt: skip
             return self.cookie(HTMLResponse(page), "login", self.sign(token), 600)
-        now = self.clock()
-        if now < self.locked_until:
-            raise Refused(429, f"too many wrong passwords; this socket is locked for {math.ceil(self.locked_until - now)} more seconds")  # fmt: skip
         token = self.unsign(request.cookies.get(f"login_{self.who}", ""))
-        if token is None or not hmac.compare_digest(token, form.get("csrf", "")):
+        if token is None or not hmac.compare_digest(
+            token.encode(), form.get("csrf", "").encode()
+        ):
             raise Refused(403, "the login form is out of date; reload it")
         if not self.password_file.exists():
             raise Refused(503, "no password is set; run autoresearch console-password")
-        if not await asyncio.to_thread(
-            password_ok, form.get("password", ""), self.password_file.read_text()
-        ):
-            self.failures = [t for t in self.failures if now - t < LOCK_WINDOW_S] + [
-                now
-            ]
-            if len(self.failures) >= LOCK_FAILURES:
-                self.failures, self.locked_until = [], now + LOCK_S
-                emit(self.sub.events, "security.console_login", self.who, f"the {self.who} console was locked after {LOCK_FAILURES} wrong passwords", data={"socket": self.who})  # fmt: skip
-            raise Refused(401, "wrong password")
+        # One password check at a time, so logins sent together all meet the lockout.
+        async with self.login_lock:
+            now = self.clock()
+            if now < self.locked_until:
+                raise Refused(429, f"too many wrong passwords; this socket is locked for {math.ceil(self.locked_until - now)} more seconds")  # fmt: skip
+            if not await asyncio.to_thread(password_ok, form.get("password", ""), check_private(self.password_file).read_text()):  # fmt: skip
+                self.failures = [t for t in self.failures if now - t < LOCK_WINDOW_S] + [now]  # fmt: skip
+                if len(self.failures) >= LOCK_FAILURES:
+                    self.failures, self.locked_until = [], now + LOCK_S
+                    emit(self.sub.events, "security.console_login", self.who, f"the {self.who} console was locked after {LOCK_FAILURES} wrong passwords", data={"socket": self.who})  # fmt: skip
+                raise Refused(401, "wrong password")
         self.failures = []
         value = self.sign(f"{self.who}:{secrets.token_hex(16)}:{now + SESSION_S}")
         return self.cookie(
@@ -749,7 +761,11 @@ def relay_app(private: Path, sockets: Path, events: JsonlLog) -> Starlette:
 
     async def send(request: Request) -> Response:
         try:
-            text = (await request.json())["text"]
+            text = json.loads(await read_body(request))["text"]
+        except Refused as refused:
+            return JSONResponse(
+                {"ok": False, "reason": refused.message}, refused.status
+            )
         except (ValueError, KeyError, TypeError):
             return JSONResponse({"ok": False, "reason": 'send {"text": "..."}'}, 400)
         if not isinstance(text, str) or not text.strip():

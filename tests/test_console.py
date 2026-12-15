@@ -123,6 +123,8 @@ class Rig:
         self.key = console_key(private / "secrets")
         for name in ("console_password.scrypt", "standin_console_password.scrypt"):
             (private / "secrets" / name).write_text(password_hash(PASSWORD))
+            # The console refuses a hash file others can read.
+            (private / "secrets" / name).chmod(0o600)
         self.console = Console(who, self.lab.flow, self.control, self.lock, private, self.key, lambda: self.now)  # fmt: skip
         self.client = TestClient(self.console.app(), base_url="http://localhost", follow_redirects=False)  # fmt: skip
 
