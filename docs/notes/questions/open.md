@@ -86,22 +86,3 @@ never collide.
 - **Status:** waiting for you. Read as option (b) for the token, and for the usage reading
   too: the lab should read the new account's usage, not your own. S12, S13 and the short S2
   wait until you provide the keys; no work depends on them before package 3b-2.
-
----
-
-## Q-CTRL-9. A safety backstop for an agent that keeps filling its folders
-
-- **Asked by:** lead coding agent, 2026-12-15, after your answer to Q-CTRL-8.
-- **Explanation:** As you asked, an agent past its folder limit keeps running, is told to
-  free space, and cannot submit trials until it does. An agent that ignores this, or a
-  runaway process in its container, could still go on writing, toward the scratch quota that
-  the whole lab shares.
-- **Options:**
-  (a) **Backstop pause.** At twice either limit (by default 20 GiB or 400 000 files), the
-  agent is paused as `disk` and you get an urgent ping. The pause is not held, so a lab-wide
-  `resume` restarts the agent, which is then told again to clean up.
-  (b) **No backstop.** You get only the non-urgent notice, and you decide what to do.
-- **Recommendation:** (a). It stops only a writer that has ignored the request, and it
-  follows your answer that a paused agent should be resumed to clean up. The build goes ahead
-  on (a) until you answer.
-- **Your answer:**

@@ -614,7 +614,7 @@ and 8's `disk` hold:
    the first measurement under both limits.
 4. **Owner notices.** The owner gets a non-urgent notice when an agent is marked and when the
    mark clears.
-5. **Backstop (Q-CTRL-9, built on its recommendation).** At twice either limit the agent is
+5. **Backstop (Q-CTRL-9 (a), the owner's answer of 15 Dec 2026).** At twice either limit the agent is
    paused as `disk`, with the urgent `agent.paused`. `disk` is not held: a lab-wide `resume`
    restarts the agent, which is then marked and told again. `crash_loop` stays held
    (Q-CTRL-4).
