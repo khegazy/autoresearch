@@ -7,44 +7,22 @@ server started as ``start_server`` starts it, twice (visible and hidden), with t
 generous deadline: the server dispatches an experiment some seconds after it is created.
 """
 
-import importlib.util
-import os
-import shutil
-import subprocess
-import tempfile
 import time
-from pathlib import Path
 
-import httpx
 import pytest
-from autoresearch.lab_manager import start_server
 from autoresearch.records import RunResult, read_state_json
-from autoresearch.submission import CancelTrial, SubmitTrial, write_lab_files
+from autoresearch.submission import CancelTrial, SubmitTrial
 
-from helpers import ADMIN, FAKES, GIT_IDENTITY, make_submission
+from helpers import THE_LAB_PYTHON, Clock, real_servers
 
-PYTHON = (
-    Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
-    / "venvs"
-    / "the_lab"
-    / "bin"
-    / "python"
-)
 pytestmark = [
     pytest.mark.the_lab_api,
     pytest.mark.skipif(
-        not PYTHON.exists(),
+        not THE_LAB_PYTHON.exists(),
         reason="needs the patched the_lab.api (scripts/install_the_lab_api.sh)",
     ),
 ]
 DEADLINE_S = 120
-
-
-def fake_slurm():
-    spec = importlib.util.spec_from_file_location("fake_slurm", FAKES / "fake_slurm.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def poll(condition, what, step=None):
@@ -61,69 +39,9 @@ def poll(condition, what, step=None):
 
 @pytest.fixture
 def real(tmp_path):
-    """A ``Submission`` over two real servers with a fake Slurm; yields the lab object plus ``scheduler`` and the commit."""
-    holder = Path(tempfile.mkdtemp(prefix="ar-r"))
-    env = {**os.environ, **GIT_IDENTITY}
-    lab = make_submission(
-        tmp_path / "lab", clients={}
-    )  # replaced below, once the servers run
-    for name in ("project", "project-hidden"):
-        repo = lab.root / name
-        if name == "project":
-            for args in (
-                ["init", "-q", "-b", "main"],
-                ["commit", "-q", "--allow-empty", "-m", "base"],
-            ):
-                subprocess.run(["git", "-C", repo, *args], check=True, env=env)
-        else:
-            shutil.rmtree(repo)
-            subprocess.run(
-                ["git", "clone", "-q", lab.root / "project", repo], check=True, env=env
-            )
-    commit = subprocess.run(
-        ["git", "-C", lab.root / "project", "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    ).stdout.strip()
-    write_lab_files(lab.root, "test-lab", "")
-    scheduler = fake_slurm().install(tmp_path / "slurm", tmp_path / "home-visible")
-    (tmp_path / "home-hidden").mkdir()
-    (tmp_path / "home-hidden" / ".bash_profile").write_text(
-        (tmp_path / "home-visible" / ".bash_profile").read_text()
-    )
-    servers, clients = [], {}
-    try:
-        for key, name, repo in (
-            ("visible", "thelab", "project"),
-            ("hidden", "thelab-hidden", "project-hidden"),
-        ):
-            servers.append(
-                start_server(
-                    name,
-                    PYTHON,
-                    lab.root / repo,
-                    holder,
-                    tmp_path / f"home-{key}",
-                    ADMIN,
-                    "1000/300",
-                )
-            )
-            clients[key] = httpx.Client(transport=httpx.HTTPTransport(uds=str(holder / f"{name}.sock")), base_url="http://thelab", auth=ADMIN, timeout=60)  # fmt: skip
-        lab.sub.clients.update(clients)
-        lab.sub.fetch = lambda agent, approach: commit
-        lab.sub.configure_servers()
-        lab.scheduler, lab.commit, lab.api_clients = scheduler, commit, clients
+    """:func:`running` with the defaults."""
+    with real_servers(tmp_path) as lab:
         yield lab
-    finally:
-        for client in clients.values():
-            client.close()
-        for server in servers:
-            server.terminate()
-        for server in servers:
-            server.wait(30)
-        shutil.rmtree(holder, ignore_errors=True)
 
 
 def submit(lab, seeds):
@@ -193,9 +111,14 @@ def test_a_batch_runs_from_submission_to_a_measured_charge_on_the_real_server(re
     } == {"sacct"}
     assert [r.slurm_job_id for r in results] == ["4242", "4242"]
     assert lab.sub.spent(problem="P-001") == (86, 2)
-    # A restart of the lab manager finds the same state.
+    # The scorer (a fake child here) scores the finished trials and phase 1 counts them; a restart finds the same state.
+    poll(
+        lambda: [lab.sub.state(t) for t in ids] == ["counted", "counted"],
+        "the scoring",
+        step=lab.sub.step,
+    )
     again = lab.reopen()
-    assert [again.state(t) for t in ids] == ["finished", "finished"] and again.spent(
+    assert [again.state(t) for t in ids] == ["counted", "counted"] and again.spent(
         problem="P-001"
     ) == (86, 2)
 
@@ -262,3 +185,133 @@ def test_the_lab_batch_id_finds_an_experiment_made_before_a_crash_and_none_is_ma
         and again.experiment["B-000001"]["label"] == listing[0]["label"]
     )
     assert again.state(trial) in ("approved", "queued")
+
+
+def test_calls_pack_into_one_job_on_the_real_server_after_the_wait(tmp_path):
+    clock = Clock()
+    with real_servers(
+        tmp_path, lab_changes={"packing": {"wait_minutes": 5}}, clock=clock
+    ) as lab:
+        first, second = submit(lab, [0]), submit(lab, [1])
+        lab.sub.step()
+        assert (
+            lab.api_clients["visible"].get("/api/v1/experiments").json()["experiments"]
+            == []
+        )  # still waiting for company
+        clock.advance(minutes=6)
+        lab.sub.step()
+        label = lab.sub.experiment["B-000001"]["label"]
+        exp = experiment(lab, label)
+        assert (
+            exp["meta"]["requirements"] == {"kind": "gpu", "units": 2}
+            and exp["meta"]["lab_batch_id"] == "B-000001"
+        )
+        assert lab.sub.runs[first[0]].batch == lab.sub.runs[second[0]].batch
+
+
+def test_a_node_failure_is_retried_as_a_new_job_on_the_real_server(real):
+    lab = real
+    [trial] = submit(lab, [3])
+    lab.sub.step()
+    poll(
+        lambda: lab.sub.state(trial) == "queued",
+        "the job to be submitted",
+        step=lab.sub.step,
+    )
+    lab.scheduler.set(
+        **{
+            "squeue.out": "",
+            "sacct.out": "4242|NODE_FAIL|0:0|0|2026-01-01T00:00:00|2026-01-01T00:05:03|303|1\n",
+        }
+    )
+    poll(lambda: lab.sub.state(trial) == "failed", "the failure", step=lab.sub.step)
+    assert lab.sub.last[trial]["failure"] == "node_fault"
+    lab.sub.step()
+    [retry] = [i for i, r in lab.sub.runs.items() if r.retry_of == trial]
+    label = lab.sub.experiment[lab.sub.runs[retry].batch]["label"]
+    exp = experiment(lab, label)
+    assert exp["meta"]["lab_batch_id"] == "B-000002" and exp["meta"][
+        "requirements"
+    ] == {"kind": "gpu", "units": 1}
+    assert (
+        lab.sub.runs[retry].seed == 3 and lab.sub.runs[retry].batch == "B-000002"
+    )  # the same seed, a new batch
+
+
+def test_once_slurm_has_a_job_cancelling_every_trial_does_not_call_the_cancel_route_and_the_job_is_charged(
+    real,
+):
+    # Issue cancelled_experiment_has_no_slurm_evidence: the API's cancel makes one scancel whose failure is only printed.
+    lab = real
+    ids = submit(lab, [0, 1])
+    lab.sub.step()
+    label = lab.sub.experiment["B-000001"]["label"]
+    poll(
+        lambda: [lab.sub.state(t) for t in ids] == ["queued", "queued"],
+        "the job",
+        step=lab.sub.step,
+    )
+    for trial in ids:
+        lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
+    for _ in range(3):
+        lab.sub.step()
+    assert (
+        experiment(lab, label)["status"] != "cancelled"
+        and lab.scheduler.calls("scancel") == []
+    )
+    lab.scheduler.set(
+        **{
+            "squeue.out": "",
+            "sacct.out": "4242|CANCELLED by 0|0:0|0|2026-01-01T00:00:00|2026-01-01T00:00:36|36|1\n",
+        }
+    )
+    poll(
+        lambda: lab.sub.experiment["B-000001"]["ended"],
+        "the job's accounting",
+        step=lab.sub.step,
+    )
+    assert (
+        lab.sub.spent(problem="P-001")[0] == 10
+    )  # 36 s of a node is 10 milli-node-hours, shared by two cancelled trials
+
+
+def test_a_slurm_limit_refusal_waits_and_then_submits_again_as_attempt_two_on_the_real_server(
+    tmp_path,
+):
+    clock = Clock()
+    with real_servers(tmp_path, clock=clock) as lab:
+        lab.scheduler.set(**{"sbatch.mode": "limit"})
+        [trial] = submit(lab, [0])
+        lab.sub.step()
+        poll(
+            lambda: lab.sub.state(trial) == "pending", "the refusal", step=lab.sub.step
+        )
+        assert (
+            lab.sub.last[trial]["waiting_for"] == ["qos_limit"]
+            and "retry_after" in lab.sub.last[trial]
+        )
+        lab.scheduler.set(**{"sbatch.mode": "ok"})
+        before = len(
+            lab.api_clients["visible"].get("/api/v1/experiments").json()["experiments"]
+        )
+        lab.sub.step()
+        assert lab.sub.state(trial) == "pending"  # the wait has not passed
+        clock.advance(seconds=30)
+        poll(
+            lambda: lab.sub.state(trial) == "queued",
+            "the second attempt",
+            step=lab.sub.step,
+        )
+        listing = (
+            lab.api_clients["visible"].get("/api/v1/experiments").json()["experiments"]
+        )
+        assert (
+            len(listing) == before + 1
+            and lab.sub.experiment["B-000001"]["attempt"] == 2
+        )
+        assert (
+            experiment(lab, lab.sub.experiment["B-000001"]["label"])["meta"][
+                "lab_attempt"
+            ]
+            == 2
+        )

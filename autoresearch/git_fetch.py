@@ -60,9 +60,11 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from autoresearch.scorer import open_regular
@@ -79,6 +81,7 @@ HARDENED_CONFIG: tuple[str, ...] = (
 )
 # Largest bundle accepted, in bytes (interface spec Section 5.3, gate 3.3: 1 GiB, Proposed).
 BUNDLE_CAP = 1 << 30
+STALE_BUNDLE_S = 3600  # a bundle this old was left by a crashed ``serve`` and is removed (:func:`bundle_branch`)
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _NAME = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -251,42 +254,109 @@ def tree_entries(repo: Path, rev: str) -> dict[str, tuple[str, str]]:
     }
 
 
-def fetch_commit(
-    *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, clone: Path, agent_id: str, branch: str,
-    protected: list[str], main_branch: str, podman: str, podman_env: dict[str, str], image: str,
+def bundle_branch(
+    *, fetch_root: Path, clone: Path, agent_id: str, branch: str, podman: str, podman_env: dict[str, str], image: str,
     flags: list[str], container_args: tuple[str, ...], name: str, timeout_s: int = 300,
-) -> str:  # fmt: skip
-    """Gate 3 of ``submit_trial`` (spec Sec. 5.3): bring an agent's branch into the lab's repositories, or refuse.
+) -> Path:  # fmt: skip
+    """Gate 3.2 of ``submit_trial`` (spec Sec. 5.3): bundle an agent's branch in a throwaway container.
 
-    1. **Bundle in a throwaway container.** Only the agent's clone (read-only at ``/src``) and an empty
-       ``fetch/<agent id>/`` (read-write at ``/out``) are mounted; the container has no network and
-       runs only ``git bundle create`` with hooks, fsmonitor and every user and system git
-       configuration off.
-    2. **Import on the host** with :func:`fetch_agent_branch` (R-READ, ``bundle verify``, hardened
+    Only the agent's clone (read-only at ``/src``) and ``fetch/<agent id>/`` (read-write at
+    ``/out``) are mounted; the container has no network and runs only ``git bundle create`` with
+    hooks, fsmonitor and every user and system git configuration off. It writes no lab file, so
+    ``serve`` runs it outside the lab's lock (``lab_tools.Tool.prepare``); the bundle and the
+    container carry a random token, so two calls of one agent never share either.
+
+    Parameters
+    ----------
+    fetch_root, clone : pathlib.Path
+        ``fetch/`` (one folder per agent) and the agent's clone.
+    agent_id, branch : str
+        The caller and the branch of its approach (the lab derives it, the agent does not name it).
+    podman, podman_env, image, flags, container_args : str, dict, str, list, tuple
+        The container tool, its cleaned environment (:func:`autoresearch.agent.podman_env`), the
+        agent image, ``containers.scorer_flags`` and ``agent.CONTAINER_LIMITS``.
+    name : str
+        The container's name; the token is appended.
+    timeout_s : int
+        Seconds the step may take; the container is then removed by name.
+
+    Returns
+    -------
+    pathlib.Path
+        The bundle, ``fetch/<agent id>/<token>.bundle``; :func:`fetch_commit` deletes it. Bundles over
+        :data:`STALE_BUNDLE_S` old in that folder (a crash left them) are removed first.
+
+    Raises
+    ------
+    FetchRefused
+        If git cannot bundle the branch or the step times out.
+    ValueError
+        If ``flags`` lack ``--network=none`` or weaken the container (:func:`autoresearch.trial.check_wall_flags`).
+    """
+    check_wall_flags(flags, "fetch")
+    token = secrets.token_hex(8)
+    out = fetch_root / agent_id
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for stale in out.glob("*.bundle"):
+        if time.time() - stale.lstat().st_mtime > STALE_BUNDLE_S:
+            stale.unlink()
+    command = [
+        podman, "run", "--rm", "--replace", "--name", f"{name}-{token}", *flags, "--cap-drop=all",
+        "--security-opt=no-new-privileges", *container_args, "-e", "HOME=/tmp", "-e", "GIT_CONFIG_NOSYSTEM=1",
+        "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-v", f"{clone}:/src:ro", "-v", f"{out}:/out", image,
+        "git", "-C", "/src", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "bundle", "create", f"/out/{token}.bundle", f"refs/heads/{branch}",
+    ]  # fmt: skip
+    try:
+        done = subprocess.run(  # noqa: S603  (validated values, no shell)
+            command, env=podman_env, capture_output=True, timeout=timeout_s, check=False
+        )
+    except subprocess.TimeoutExpired as error:
+        subprocess.run(  # noqa: S603
+            [podman, "rm", "--force", "--time=0", f"{name}-{token}"], env=podman_env, capture_output=True, check=False,
+            timeout=30,
+        )  # fmt: skip
+        raise FetchRefused(
+            f"bundling {branch} took longer than {timeout_s} s"
+        ) from error
+    if done.returncode != 0:
+        tail = re.sub(r"[^\x20-\x7e]", "?", done.stderr.decode("ascii", "replace"))[
+            -200:
+        ]
+        raise FetchRefused(f"git could not bundle branch {branch}: {tail}")
+    return out / f"{token}.bundle"
+
+
+def fetch_commit(
+    *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, agent_id: str, branch: str,
+    protected: list[str], main_branch: str, bundle: Path,
+) -> str:  # fmt: skip
+    """Gate 3.3 to 3.5 of ``submit_trial`` (spec Sec. 5.3): bring a bundled branch into the lab's repositories, or refuse.
+
+    1. **Import on the host** with :func:`fetch_agent_branch` (R-READ, ``bundle verify``, hardened
        ``lab_git``): the commit lands in ``refs/lab/incoming/<agent id>``.
-    3. **Tree check** of the whole fetched tree: every file of ``protected`` (globs) is identical
+    2. **Tree check** of the whole fetched tree: every file of ``protected`` (globs) is identical
        to ``main_branch``'s, and nothing is named as in :data:`FORBIDDEN_NAMES`. A refusal deletes the
        incoming ref, so nothing reaches the mirror.
-    4. **Publish exact refs:** ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
+    3. **Publish exact refs:** ``+refs/lab/incoming/<agent>:refs/heads/<branch>`` to ``mirror`` and
        ``+refs/lab/incoming/<agent>`` to ``hidden``, so the_lab.api's own branches never reach the mirror.
+
+    The bundle is deleted whatever happens. This part writes lab files, so it runs under the lab's lock.
 
     Parameters
     ----------
     lab_repo, mirror, hidden : pathlib.Path
         ``project/``, ``mirror.git`` and ``project-hidden/``.
-    fetch_root, clone : pathlib.Path
-        ``fetch/`` (one folder per agent) and the agent's clone.
+    fetch_root : pathlib.Path
+        ``fetch/`` (one folder per agent).
     agent_id, branch : str
-        The caller and the branch of its approach (the lab derives it, the agent does not name it).
+        The caller and the branch of its approach.
     protected : list of str
         ``project.protected_files``.
     main_branch : str
         ``project.main_branch``.
-    podman, podman_env, image, flags, container_args, name : str, dict, str, list, tuple, str
-        The container tool, its cleaned environment (:func:`autoresearch.agent.podman_env`), the
-        agent image, ``containers.scorer_flags`` and ``agent.CONTAINER_LIMITS``, the container's name.
-    timeout_s : int
-        Seconds the bundle step may take; the container is then removed by name.
+    bundle : pathlib.Path
+        The file :func:`bundle_branch` returned.
 
     Returns
     -------
@@ -297,49 +367,11 @@ def fetch_commit(
     ------
     FetchRefused
         With ``attack`` true for a ``.the_lab`` entry in the tree or a bundle that R-READ refuses.
-    ValueError
-        If ``flags`` lack ``--network=none`` or weaken the container (:func:`autoresearch.trial.check_wall_flags`).
     """
-    check_wall_flags(flags, "fetch")
-    out = fetch_root / agent_id
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(mode=0o700, parents=True)
     ref = f"refs/lab/incoming/{agent_id}"
     try:
-        command = [
-            podman, "run", "--rm", "--replace", "--name", name, *flags, "--cap-drop=all",
-            "--security-opt=no-new-privileges", *container_args, "-e", "HOME=/tmp", "-e", "GIT_CONFIG_NOSYSTEM=1",
-            "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-v", f"{clone}:/src:ro", "-v", f"{out}:/out", image,
-            "git", "-C", "/src", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-            "bundle", "create", "/out/branch.bundle", f"refs/heads/{branch}",
-        ]  # fmt: skip
         try:
-            done = subprocess.run(  # noqa: S603  (validated values, no shell)
-                command,
-                env=podman_env,
-                capture_output=True,
-                timeout=timeout_s,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as error:
-            subprocess.run(  # noqa: S603
-                [podman, "rm", "--force", "--time=0", name],
-                env=podman_env,
-                capture_output=True,
-                check=False,
-            )
-            raise FetchRefused(
-                f"bundling {branch} took longer than {timeout_s} s"
-            ) from error
-        if done.returncode != 0:
-            tail = re.sub(r"[^\x20-\x7e]", "?", done.stderr.decode("ascii", "replace"))[
-                -200:
-            ]
-            raise FetchRefused(f"git could not bundle branch {branch}: {tail}")
-        try:
-            commit = fetch_agent_branch(
-                lab_repo, out / "branch.bundle", branch, agent_id, fetch_root
-            )
+            commit = fetch_agent_branch(lab_repo, bundle, branch, agent_id, fetch_root)
         except (
             ValueError
         ) as error:  # R-READ or a malformed name: not something a confused agent causes
@@ -388,4 +420,4 @@ def fetch_commit(
         )
         raise
     finally:
-        shutil.rmtree(out, ignore_errors=True)
+        bundle.unlink(missing_ok=True)

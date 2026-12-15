@@ -15,12 +15,39 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
+import autoresearch.rread as rread
 import autoresearch.sessions as sessions_module
+import httpx
 import pytest
+from autoresearch.lab_manager import start_server
 
-from helpers import FAKES, build_lab
+from helpers import ADMIN, FAKES, GIT_IDENTITY, THE_LAB_PYTHON, build_lab
+
+
+@pytest.fixture(autouse=True)
+def fake_rread_child(monkeypatch):
+    """Run ``rread``'s children as ``tests/fakes/rread_child.py`` (the real ``files`` operation, a fake ``score``); end every child at the end of the test."""
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        [sys.executable, "-I", str(FAKES / "rread_child.py"), str(rread.ROOT)],
+    )
+    started = []
+
+    class Tracked(rread.Child):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(rread, "Child", Tracked)
+    yield
+    for child in started:
+        child.close()
 
 
 @pytest.fixture
@@ -70,3 +97,29 @@ def lab(tmp_path, fakebin, monkeypatch):
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
     shutil.rmtree(holder, ignore_errors=True)
+
+
+@pytest.fixture
+def api(lab):
+    """The real, patched the_lab.api on ``<sockets>/thelab.sock`` for a fresh repository, and an admin client of it (skipped without the pinned install)."""
+    if not THE_LAB_PYTHON.exists():
+        pytest.skip("needs the patched the_lab.api (scripts/install_the_lab_api.sh)")
+    repo = lab.root / "server_repo"
+    repo.mkdir()
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["commit", "-q", "--allow-empty", "-m", "initial"],
+    ):
+        subprocess.run(
+            ["git", "-C", repo, *args], check=True, env={**os.environ, **GIT_IDENTITY}
+        )
+    home = Path(tempfile.mkdtemp(prefix="ar-h"))
+    server = start_server(
+        "thelab", THE_LAB_PYTHON, repo, lab.sockets, home, ADMIN, "10/300"
+    )
+    client = httpx.Client(transport=httpx.HTTPTransport(uds=str(lab.sockets / "thelab.sock")), base_url="http://thelab", auth=ADMIN, timeout=60)  # fmt: skip
+    yield client
+    client.close()
+    server.terminate()
+    server.wait(30)
+    shutil.rmtree(home, ignore_errors=True)

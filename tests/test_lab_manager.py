@@ -28,6 +28,7 @@ import yaml
 from autoresearch.agent import lab_name
 from autoresearch.backup import BackupError, interrupted_restore
 from autoresearch.control import Control
+from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import (
     LockHeld,
     choose_sockets,
@@ -48,6 +49,7 @@ from helpers import (
     make_control,
     make_lab,
     records,
+    run_hook,
     run_serve,
     running_ok,
     serve_pid,
@@ -56,7 +58,6 @@ from helpers import (
 )
 
 HERE = Path(__file__).parent
-HOOK = HERE.parent / "hooks" / "session_start"
 STEPS = range(1, 14)
 
 
@@ -725,6 +726,35 @@ def test_the_catch_up_route_answers_only_the_resume_hook(lab):
     stop_serve(lab)
 
 
+def test_five_attack_refusals_at_the_proxy_pause_the_agent_through_serves_monitor(lab):
+    """Revision 5, R5-1: ``serve`` passes the refusal monitor to the proxy, so refusals are counted and an attacker is paused."""
+    make_lab(lab, "postdoc")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    inbox = {"normal": ["inbox"], "urgent": ["inbox"]}
+    config["pings"] = {
+        "slack": False,
+        "audiences": {"professor": inbox, "owner": inbox},
+        "attack_refusals_pause": 5,
+    }
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    with proxy_client(lab, token="wrong-token") as client:  # noqa: S106
+        assert [
+            client.get("/lab/v1/hooks/session_start").status_code for _ in range(5)
+        ] == [403] * 5
+    wait_for(lambda: records(lab)["postdoc"]["state"] == "paused", "the pause")
+    journal = [
+        (e["event"], e["data"].get("rule"))
+        for e in read_jsonl(lab.state / "events.jsonl")
+    ]
+    assert (
+        journal.count(("security.refused", "auth")) == 5
+        and ("agent.paused", None) in journal
+    )
+    stop_serve(lab)
+
+
 class _Lab(http.server.BaseHTTPRequestHandler):
     seen: ClassVar[list] = []
     status = 200
@@ -752,16 +782,6 @@ def loopback():
     server.server_close()
 
 
-def run_hook(url, stdin, user="postdoc"):
-    env = {
-        "THE_LAB_API_URL": url,
-        "THE_LAB_USER": user,
-        "THE_LAB_PASSWORD": "pw",
-        "PATH": "/usr/bin:/bin",
-    }
-    return subprocess.run([sys.executable, "-I", str(HOOK)], input=stdin, capture_output=True, text=True, env=env, timeout=30)  # fmt: skip
-
-
 def test_the_hook_prints_the_catch_up_for_a_resume(loopback):
     done = run_hook(loopback, json.dumps({"source": "resume", "session_id": "x"}))
     assert (done.returncode, done.stdout, done.stderr) == (
@@ -787,11 +807,21 @@ def test_the_hook_prints_a_full_size_catch_up_whatever_json_makes_of_it(loopback
     assert (done.returncode, done.stdout, done.stderr) == (0, _Lab.text, "")
 
 
-@pytest.mark.parametrize("source", ["compact", "startup", "clear", ""])
+@pytest.mark.parametrize("source", ["startup", "clear", ""])
 def test_the_hook_is_silent_and_makes_no_request_for_other_sources(loopback, source):
     done = run_hook(loopback, json.dumps({"source": source}))
     assert (done.returncode, done.stdout) == (0, "")
     assert _Lab.seen == []
+
+
+def test_the_hook_asks_for_the_compact_text_after_a_compaction(loopback):
+    done = run_hook(loopback, json.dumps({"source": "compact"}))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0,
+        "catch up: call lab_state",
+        "",
+    )
+    assert [path for path, _ in _Lab.seen] == ["/lab/v1/hooks/session_start_compact"]
 
 
 @pytest.mark.parametrize("stdin", ["", "not json", "[]", "null", "42"])

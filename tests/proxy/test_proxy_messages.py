@@ -12,6 +12,7 @@ import time
 
 import pytest
 from autoresearch import proxy as proxy_module
+from autoresearch.proxy import Refusal
 
 from .test_proxy_requests import BY_ROLE, refused
 
@@ -562,3 +563,69 @@ class TestSizeAndRate:
         )
         assert len(window) == 1
         assert proxy_module.MESSAGE_WRITES_PER_HOUR == 30
+
+    def test_the_lab_tools_share_the_one_counter(self, stack, world):
+        """A message a lab tool posts for the agent counts like one the agent sent (spec Sec. 5.1, review R3-19)."""
+        agent = stack.agents["student1-g1"]
+        with stack.client("student1-g1") as client:
+            for i in range(10):
+                assert client.post("/api/v1/messages", json={"to": "role:student", "text": str(i)}).status_code == 200  # fmt: skip
+        for _ in range(20):
+            stack.proxy.charge_write(agent)
+        with pytest.raises(Refusal) as refusal:
+            stack.proxy.charge_write(agent)
+        assert (
+            refusal.value.rule == "rate_limit"
+            and len(stack.proxy._counters["student1-g1"].writes) == 30
+        )
+        with stack.client(
+            "student1-g1"
+        ) as client:  # and the proxy's own route now refuses
+            assert refused(client.post("/api/v1/messages", json={"to": "role:student", "text": "x"}), "rate_limit")  # fmt: skip
+        stack.proxy.charge_write(
+            stack.agents["student2-g1"]
+        )  # another agent has its own count
+
+    def test_concurrent_charges_never_pass_the_limit(self, stack, world):
+        import threading
+
+        agent, passed = stack.agents["student1-g1"], []
+
+        def charge():
+            try:
+                stack.proxy.charge_write(agent)
+                passed.append(1)
+            except Refusal:
+                pass
+
+        threads = [threading.Thread(target=charge) for _ in range(80)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(passed) == 30
+
+
+class TestTextRulesForTools:
+    """``Proxy.text_rules`` and ``check_humans`` are what ``Messenger`` calls for a message a lab tool posts."""
+
+    def test_the_rules_return_the_mentions_that_are_not_lab_agents_and_refuse_the_rest(
+        self, stack
+    ):
+        student, postdoc = stack.agents["student1-g1"], stack.agents["postdoc"]
+        text_rules = stack.proxy.text_rules
+        assert text_rules(student, {"text": "hi @keen_gecko and @Ann"}) == {"ann"}
+        assert (
+            text_rules(postdoc, {"text": "@wise_owl"}) == set()
+        )  # only a student may not mention the postdoc
+        for body, rule in [({"text": "@wise_owl"}, POSTDOC), ({"text": "x" * 201}, "message_size"), ({"text": ["a"], "tldr": 3}, "bad_json")]:  # fmt: skip
+            with pytest.raises(Refusal) as caught:
+                text_rules(student, body)
+            assert caught.value.rule == rule
+
+    def test_a_mention_of_a_human_by_name_is_refused_whatever_its_case(self):
+        proxy_module.check_humans({"bob"}, {"humans": [{"name": "Ann"}]})
+        proxy_module.check_humans({"bob"}, None)
+        with pytest.raises(Refusal) as caught:
+            proxy_module.check_humans({"ann"}, {"humans": [{"name": "Ann"}]})
+        assert caught.value.rule == HUMAN

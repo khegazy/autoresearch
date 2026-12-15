@@ -54,6 +54,8 @@ website:
             href: design/records.qmd
           - text: "Submitting trials"
             href: design/submission.qmd
+          - text: "Lab tools and hooks"
+            href: design/lab_tools.qmd
           - text: "Backup and restore"
             href: design/backup.qmd
       - text: "API"

@@ -18,7 +18,8 @@ shares, so no tool repeats it:
 4. **Serialization.** Every call runs under one lock, in a worker thread (:func:`run_locked`),
    so that ``serve`` is the only writer of lab files (Section 9) and the event loop is never
    blocked by git, podman or the file system. The tool functions are therefore plain blocking
-   functions.
+   functions. A tool's optional ``prepare`` step (work that writes no lab file) runs in its own
+   thread before the lock is taken.
 
 Hooks (``GET /lab/v1/hooks/<name>``) are plain routes given to the same handler.
 """
@@ -35,6 +36,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from autoresearch.proxy import Agent, Json, LabTools
+from autoresearch.records import Strict
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,10 @@ class Refusal(Exception):  # noqa: N818
         )
 
 
+class NoArguments(Strict):
+    """Arguments of a tool that takes none (``lab_state``, ``read_rules``)."""
+
+
 @dataclass(frozen=True)
 class Tool:
     """One lab tool.
@@ -101,13 +107,25 @@ class Tool:
     run : callable
         ``run(agent, arguments) -> dict``: the fields of an ``ok`` result, or raises
         :class:`Refusal`. A blocking function.
+    prepare : callable, optional
+        ``prepare(agent, arguments) -> prepared``: work that writes no lab file (gate 3's
+        container step), run in a worker thread *before* the lock is taken, so a slow step stalls
+        only its own caller. ``run`` then gets ``prepared`` as a third argument. One ``prepare`` of a
+        tool runs per agent at a time (a second call is refused with ``rate_limited``), and it runs to its
+        end even if the caller goes away.
+    release : callable, optional
+        ``release(prepared)``: removes what ``prepare`` made, called after every call that got
+        that far, whether ``run`` took it over, refused or failed, and also when the caller was cancelled
+        while ``prepare`` ran (then when it ends). It must be safe to call after ``run`` consumed it.
     """
 
     name: str
     roles: frozenset[str]
     phase: int
     model: type[BaseModel]
-    run: Callable[[Agent, Any], dict[str, Any]]
+    run: Callable[..., dict[str, Any]]
+    prepare: Callable[[Agent, Any], Any] | None = None
+    release: Callable[[Any], None] | None = None
 
 
 async def run_locked[*Args, Result](
@@ -137,6 +155,7 @@ def make_handler(
     lock: asyncio.Lock,
     on_refusal: Callable[[str, str, str], None] | None = None,
     hooks: Mapping[str, Callable[[Agent], Awaitable[Json]]] | None = None,
+    posts: Mapping[str, Callable[[Agent, Json], Awaitable[Json]]] | None = None,
 ) -> LabTools:
     """Return the proxy's ``/lab/v1/*`` handler for these tools and hooks.
 
@@ -153,6 +172,8 @@ def make_handler(
     hooks : mapping, optional
         ``GET`` routes by path (for example ``/lab/v1/hooks/session_start``); each returns
         the JSON answer.
+    posts : mapping, optional
+        ``POST`` routes by path that take the JSON body (``/lab/v1/hooks/post_tool/ack``).
 
     Raises
     ------
@@ -162,15 +183,18 @@ def make_handler(
     by_name = {tool.name: tool for tool in tools}
     if len(by_name) != len(tools):
         raise ValueError("two lab tools have the same name")
-    hooks = hooks or {}
+    hooks, posts = hooks or {}, posts or {}
+    preparing: set[tuple[str, str]] = (
+        set()
+    )  # (agent, tool) whose prepare thread is still running
 
     async def handler(
         agent: Agent, method: str, path: str, body: Json
     ) -> tuple[int, Json]:
-        if path in hooks:
-            if method != "GET":
-                return 405, {"detail": "lab_tools: GET only"}
-            return 200, await hooks[path](agent)
+        if path in hooks or path in posts:
+            if method != ("GET" if path in hooks else "POST"):
+                return 405, {"detail": f"lab_tools: {'GET' if path in hooks else 'POST'} only"}  # fmt: skip
+            return 200, await (hooks[path](agent) if path in hooks else posts[path](agent, body))  # fmt: skip
         if path == TOOLS_PATH and method == "GET":
             return 200, {"ok": True, "tools": [
                 {"name": t.name, "input_schema": t.model.model_json_schema(), "description": (t.run.__doc__ or "").strip().split("\n")[0]}
@@ -193,12 +217,39 @@ def make_handler(
                 first = error.errors()[0]
                 where = ".".join(str(p) for p in first["loc"]) or "body"
                 raise Refusal("invalid", f"{where}: {first['msg']}") from error
-            result = await run_locked(lock, tool.run, agent, arguments)
-            return 200, {"ok": True, **result}
+            if tool.prepare is None:
+                return 200, {
+                    "ok": True,
+                    **await run_locked(lock, tool.run, agent, arguments),
+                }
+            if (
+                agent.lab_id,
+                name,
+            ) in preparing:  # one container step per agent and tool at a time
+                raise Refusal("rate_limited", f"your previous {name} is still being prepared; wait for its answer")  # fmt: skip
+            work = asyncio.ensure_future(
+                asyncio.to_thread(tool.prepare, agent, arguments)
+            )
+            preparing.add((agent.lab_id, name))
+            work.add_done_callback(
+                lambda _: preparing.discard((agent.lab_id, name))
+            )  # when the thread ends, not when the caller does
+            try:
+                prepared = await asyncio.shield(
+                    work
+                )  # a cancelled caller leaves the thread running
+                return 200, {
+                    "ok": True,
+                    **await run_locked(lock, tool.run, agent, arguments, prepared),
+                }
+            finally:  # whatever prepare made is released if run did not take it over (idempotent)
+                if tool.release:
+                    work.add_done_callback(lambda w: None if w.cancelled() or w.exception() else tool.release(w.result()))  # fmt: skip
         except Refusal as refusal:
             if on_refusal is not None:
-                try:
-                    on_refusal(
+                try:  # in a thread: the monitor writes the journal and may pause the agent
+                    await asyncio.to_thread(
+                        on_refusal,
                         agent.lab_id,
                         "fetch_attack" if refusal.attack else refusal.code,
                         refusal.reason,

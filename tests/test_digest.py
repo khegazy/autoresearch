@@ -197,8 +197,18 @@ def state(**over):
                 target="RP-003",
                 record_sha256=SHA,
             ),
-            decision(kind="budget_allocation", by="postdoc", target="student1-g1"),
-            decision(kind="pool_extension", by="postdoc", target="P-001"),
+            decision(
+                kind="budget_allocation",
+                by="postdoc",
+                target="student1-g1",
+                value={"problem": "P-001", "node_hours_milli": 1, "trials": 1},
+            ),
+            decision(
+                kind="pool_extension",
+                by="postdoc",
+                target="P-001",
+                value={"node_hours_milli": 1, "trials": 1, "days": 1},
+            ),
             decision(
                 kind="approval",
                 by="professor",
