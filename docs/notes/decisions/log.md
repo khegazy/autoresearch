@@ -783,3 +783,13 @@ and the settings `budget.unseen_new_share` and `away.unseen_new_share` are remov
 code had implemented the gate). Q-PLAN-14: "I like option a, but now limit the rounds to 2 by
 default": an ablation round is one batch, `ablation.max_rounds` = 2. Spec R5-34. *Reverse
 if:* a missed direction change costs a large share of a pool before the owner sees it.
+
+**D-054. answered.md and three open questions restored (lead agent, 14 Dec 2026).** A
+faulty append, `open(f, "w").write(open(f).read() + new)`, empties the file before reading
+it, so five commits (54319e6, d632b11, a0d52fd, c4f73fe, 7920c86) each left `answered.md`
+holding only its newest entry. Separately, c4f73fe cut Q-PLAN-4, Q-SEC-1 and Q-PLAN-12 out
+of `open.md` by taking the text up to the wrong heading. Restored from git: `answered.md`
+is the last complete version (3c3ca0b) followed by every entry added since, in order
+(Q-PLAN-9, -10, -11, -2, -13, the rest of -2, -14); the three questions are back in
+`open.md` exactly as they were in bc13ff7, still unanswered. Edits to notes now read a file
+into a variable before opening it for writing.

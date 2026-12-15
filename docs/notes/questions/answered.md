@@ -1,5 +1,677 @@
 
 
+## Q-GH-1. GitHub Pages and license
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** The docs workflow publishes the site to GitHub Pages when a pull request
+  is merged into `main`. That needs a one-time switch in the repository settings
+  (Settings, then Pages, then Source: "GitHub Actions"), which only you can flip. Other
+  people will use the lab, and a repository without a license cannot legally be reused.
+  the_lab.api, which the lab builds on, is MIT.
+- **Options:** license (a) MIT, (b) BSD-3-Clause (LBNL's usual choice), (c) none for now.
+- **Recommendation:** flip the Pages switch; choose (b) if LBNL's licensing policy applies
+  to this work, else (a). I have not added a license file.
+- **Your answer:**
+- **Answered 2026-12-13:** MIT. `LICENSE` added and declared in `pyproject.toml` (log
+  D-017). The Pages switch is still to do; it is tracked in `github/todo.md`.
+
+## Q-NAME-1. Package name
+
+- **Asked by:** lead coding agent, 2026-12-13.
+- **Explanation:** The plan suggests the Python package `hegazylab`. You also want the lab
+  to be general and used by other people. I named the package after the repository,
+  `autoresearch`, and made "HegazyLab" the display name of a lab instance in `lab.yaml`
+  (decision D-002). Renaming later touches every import, so it is cheapest to settle now.
+- **Options:** (a) `autoresearch` package, lab name in config; (b) `hegazylab` package.
+- **Recommendation:** (a).
+- **Your answer:**
+- **Answered 2026-12-14:** "Name everything autoresearch, other people will be using this."
+  The package stays `autoresearch`; the default display name `lab.name` becomes
+  `autoresearch` instead of `HegazyLab`, and the local folder `hegazy_lab/` became
+  `autoresearch/` (asked and confirmed 14 Dec). Logs D-035 and D-036.
+
+## Q-PLAN-3. How does the stand-in professor reach the console, the postdoc and the pings?
+
+- **Asked by:** consistency-pass agent (item C-04), filed by the lead coding agent,
+  2026-12-13.
+- **Explanation:** For the test problem, an agent plays you. The plan puts it in its own
+  container (it reads student text), but the console, the postdoc's terminal and the pings
+  are deliberately reachable from no container, and Slack and email cannot reach an agent.
+  It also needs an approval token and a merge right that the plan does not say how to issue.
+- **Options:** (a) a test-only set of routes: its own console socket mounted only into its
+  container with a token scoped to the test lab, a file inbox in place of Slack and email,
+  and a lab-side relay to the postdoc's terminal; removed at graduation. (b) It runs
+  outside a container, supervised by the coding agent.
+- **Recommendation:** (a). It exercises the same interfaces you will use, which is the point
+  of the stand-in.
+- **Your answer:**
+- **Answered 2026-12-14:** "Do option a. This type of interface should be used under a debug
+  flag so that future agents can use this autonomous setup when debugging the code."
+  The stand-in's routes stay in the code instead of being removed at graduation, and are on
+  only when the debug flag is set. The flag is the existing `lab.professor: stand_in`
+  (lead agent's proposal, so that one setting decides it). Log D-035.
+
+## Q-STAT-1. The acceptance rule's bootstrap accepts too often: switch to Welch?
+
+- **Asked by:** lead coding agent, 2026-12-13; explained in more detail 2026-12-14.
+- **What the rule is for.** Before the lab calls a challenger the new best on a problem, it
+  asks whether the improvement could be noise from training seeds. The plan's rule (Section 6,
+  steps 1 to 6) runs the challenger and the current best with k seeds each in one batch, scores
+  both on the same C evaluation cases, and computes the mean log-ratio of Eq. (1) of the plan,
+
+  $$\Delta = \frac{1}{C}\sum_{c=1}^{C}\left[\frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{new}}_{c,s} - \frac{1}{k}\sum_{s=1}^{k}\log S^{\mathrm{best}}_{c,s}\right], \tag{1}$$
+
+  where $S$ is a score (lower is better). A negative $\Delta$ means the challenger is better;
+  $\Delta = -0.05$ means about 5% lower error. The challenger is accepted only if a one-sided
+  upper confidence bound $U$ on $\Delta$ lies below $-\delta$, where $\delta$ is the smallest
+  improvement you care about.
+- **What "level" means.** Take a challenger that is better by exactly $\delta$, the borderline
+  case. The level is the chance that the rule accepts it as a real improvement. Candidate $i$
+  on a problem gets the level
+  $$\ell_i = \alpha \cdot \frac{6}{\pi^2 i^2}, \tag{2}$$
+  and because $\sum_{i\ge 1} 6/(\pi^2 i^2) = 1$, the levels add up to $\alpha$. That sum is
+  the plan's guarantee: over every candidate a problem ever sees, the chance of any false
+  acceptance stays below $\alpha$. It holds only if each test really accepts at its own
+  level $\ell_i$ or less.
+- **What I found.** In simulation, the plan's bootstrap (step 4: resample seeds and cases,
+  read off the bound) accepts the borderline challenger more often than its level. Welch's
+  test, which the plan already uses below about 8 seeds (step 6), does not. With
+  $\alpha = 0.05$ and $\delta = 0.05$:
+
+  | Candidate | Level | Seeds per arm | Cases | Bootstrap accepts | Welch accepts |
+  | --- | --- | --- | --- | --- | --- |
+  | 1 | 0.0304 | 10 | 8 | 0.0425 (1.4 x) | 0.0283 |
+  | 1 | 0.0304 | 20 | 8 | 0.0395 (1.3 x) | 0.0313 |
+  | 1 | 0.0304 | 10 | 30 | 0.0543 (1.8 x) | 0.0281 |
+  | 6 | 0.00084 | 10 | 8 | 0.00325 (3.8 x) | 0.00085 |
+
+  The candidate-1 rows are from 4,000 bootstrap runs each (standard error 0.0027, so the
+  excess is 3 to 9 standard errors); the candidate-6 row is the adversarial review's, from
+  20,000 runs. The simulated scores share a case effect between the two arms, as real
+  evaluation cases do. Full set-up: the issue `bootstrap_acceptance_is_anti_conservative.md`, deleted when this
+  was answered (it is in the git history before D-038).
+- **Why it happens (my derivation; it matches the measurements roughly).** In this setting
+  the case effects cancel in Eq. (1), so the seeds carry the noise, and the question is how
+  wide the bound is compared with the true spread of $\hat\Delta$. Two things make the
+  bootstrap bound too narrow.
+  1. *The spread is underestimated.* A resample draws k values with replacement from the k
+     observed ones, so its variance uses divisor k, not k - 1. The bootstrap standard error
+     of a mean is therefore
+     $$\mathrm{SE}_{\mathrm{boot}} = \sqrt{\tfrac{k-1}{k}}\;\frac{s}{\sqrt{k}}, \tag{3}$$
+     where $s$ is the usual sample standard deviation: 5% too small at $k = 10$.
+  2. *The tails are too thin.* The percentile bound behaves like the estimate plus a normal
+     quantile $z_{\ell}$ times $\mathrm{SE}_{\mathrm{boot}}$. With the spread itself
+     estimated from few seeds, the right multiplier is a Student-t quantile, which is larger:
+     at level 0.0304 and 18 degrees of freedom it is 2.00, against $z = 1.88$; at level
+     0.00084 it is 3.69 against 3.14. The gap grows as the level shrinks, which is why later
+     candidates are hit harder.
+
+  Together, the rate at the borderline is about
+  $$P\left(T_{2k-2} > z_{\ell}\sqrt{\tfrac{k-1}{k}}\right), \tag{4}$$
+  where $T_{2k-2}$ is a Student-t variable with $2k - 2$ degrees of freedom. Eq. (4) gives
+  0.046 for candidate 1 with 10 seeds (measured 0.043 and 0.054), 0.038 with 20 seeds
+  (measured 0.040), and 0.0040 for candidate 6 with 10 seeds (measured 0.0033). It does not
+  explain why 30 cases accept more often than 8; I have not traced that part.
+- **Why it matters.** At candidate 1 the excess is modest: a nominal 3% becomes 4 to 5%. But
+  the guarantee of Eq. (2) is a sum over all candidates, and the excess grows as $\ell_i$
+  shrinks: 3.8 times at candidate 6, measured, and about 14 times at candidate 20 by the
+  review's estimate (not measured). Summed over 200 candidates, the review estimates a total
+  false-acceptance chance near 0.16 instead of 0.05. The more candidates a problem sees, the
+  more the promise "false wins stay below alpha" fails.
+- **Options.**
+  - **(a) Welch's t-test at every seed count** (Welch, 1947, Biometrika 34, 28-35). Average
+    each seed's log scores over the cases, then compare the two sets of k per-seed values
+    with a t-test that allows unequal spreads. It uses the t quantile and the unbiased
+    spread, so it avoids both causes above, and it held its level in every row measured
+    (slightly below it, which is the safe side). It treats the evaluation cases as fixed:
+    it asks whether the challenger is better *on these cases*. Whether that carries over to
+    new cases is checked separately, by the hidden full evaluation. Code change: small; the
+    rule already has this path.
+  - **(b) A studentized bootstrap (bootstrap-t)** (Efron and Tibshirani, 1993, *An
+    Introduction to the Bootstrap*, Chapman & Hall). Each resample's estimate is divided by
+    its own standard error, which corrects the tails. It keeps resampling cases, so it also
+    reflects case-to-case variation. More code, more computation at small levels (the plan
+    already draws $20/\ell_i$ resamples), and its accuracy at levels near $10^{-4}$ is not
+    established for 10 to 20 seeds.
+  - **(c) Keep the bootstrap with a stricter level**, for example dividing $\ell_i$ by a
+    factor measured in simulation. Simple, but the factor depends on the seed count, the
+    noise and the candidate number, so it would have to be re-measured for each project.
+- **Recommendation:** (a). It is the simplest correct option, the code already has it, and it
+  holds its level. Until you answer, the code keeps the plan's rule, and two tests marked as
+  expected failures record the problem so it cannot be forgotten.
+- **Related findings of the consistency pass (C-14, C-34):** the plan's "45% chance of a
+  false win in 10 candidates" assumes independent comparisons; against one shared best a
+  simulation gives 27%. At later candidates the rule has almost no power (with 3 seeds,
+  candidate 20 needs t > 14). And the graduation boundary test of 400 comparisons is too
+  small to check "within one point": about 1,900 are needed for 95% confidence.
+- **Your answer:**
+- **Answered 2026-12-14:** "Do option a." `autoresearch/acceptance.py` now uses Welch's test
+  at every seed count; the bootstrap, its settings (`acceptance.test`,
+  `acceptance.min_bootstrap_seeds`) and the issue are removed, and the two expected-failure
+  tests now check that Welch holds its level in the same settings (measured 0.021 to 0.0305
+  at level 0.0304 at candidate 1; spec row R5-21; log D-038). The related findings C-14 and
+  C-34 stay open under Q-PLAN-4.
+
+## Q-PLAN-6. How should the lab handle problems that depend on each other?
+
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's remark that problems overlap
+  and one can be stalled by an issue another covers. Figure and details:
+  `plans/research_flow.md`, "When problems depend on each other".
+- **Explanation:** Information already crosses problems: key findings go to every student,
+  completion summaries reach every student whose tags match, the pre-flight search covers
+  the project, and shared code reaches everyone through the pending branch. Three things are
+  missing.
+- **P1. A problem that waits on another.**
+  - (a) **A `waits_on: [P-id]` field on a problem, set by the postdoc through a lab tool
+    (or by you), shown in the console and the digest.** While it is set, the waiting
+    problem's calendar-day clock stops, its students move to other open work on it (as for
+    a waiting direction change, Plan L275), and the postdoc may move a student slot, as a
+    fresh agent, to the blocking problem.
+  - (b) No new record: the *Blocked* request, key findings and postdoc meetings handle it,
+    and the digest lists open Blocked requests.
+  - (c) Merge problems that overlap this much into one problem with a wider question.
+  - *Recommendation:* (a). One field, and the dependency becomes visible to you; (c) when
+    you write the problems, for overlaps you can foresee.
+- **P2. A fix from one problem changes another's comparisons.**
+  - (a) **When a capability or bug fix that changes results reaches the pending branch,
+    the lab re-runs each affected problem's current best with it, and that version becomes
+    the reference without an acceptance test** (the same reasoning as Q-PLAN-2, Q4: a
+    stronger reference only makes the lab stricter). "Affected" means problems whose
+    students' trials used the capability, or every problem for a bug fix.
+  - (b) Leave it to the challenger's report, which must name the pending capabilities its
+    results used (Plan L966), and to the skeptic.
+  - *Recommendation:* (a) for bug fixes; (b) is enough for optional capabilities, which
+    stay off unless a run turns them on (Plan L968).
+- **P3. Meetings across problems.**
+  - (a) **A student may also invite the authors of findings or reports it cites, whatever
+    their problem.**
+  - (b) Keep the rule: only the postdoc calls meetings across problems.
+  - *Recommendation:* (a); it saves a postdoc round trip and stays within the student's
+    meeting allowance.
+- **Your answer:**
+- **Answered 2026-12-14:** "I agree with option in in P1, P2, and P3. When creating a new
+  approach other problems should be looked at the approach may change to address multiple
+  issues or other probems may inform the direction of the approach. Also, at some point it
+  will become clear that a problem is no longer blocking and the waiting boolean should be
+  changed." Recorded in spec revision R5-23 and log D-040, and drawn in
+  `plans/research_flow.md`:
+  - P1: `problem.waits_on` (a list; empty means not waiting) is set and cleared through
+    the postdoc's tool `set_waiting` or by you in the console. The lab asks the postdoc to
+    review an entry whenever the blocking problem posts a key finding or completion summary
+    or puts code on the pending branch, and whenever a student on the waiting problem
+    answers "use it" or "test it" to a finding from it. The lab removes the entry itself
+    when the blocking problem closes. The day clock stops while the list is not empty.
+  - Other problems before a new approach: the pre-flight returns every other open problem,
+    and the intent answers each one `addresses`, `informs` or `unrelated` with a reason.
+    The first two notify that problem's students and the postdoc, and require the closing
+    report to tag that problem. Whether a candidate may also be judged on a problem it
+    addresses is asked as Q-PLAN-7.
+  - P2: recorded; the spec carries it with the pending-branch section, not yet written.
+  - P3: `call_meeting` and spec Decisions row 3 changed.
+
+## Q-PLAN-7. May a candidate also be judged on a second problem it addresses?
+
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's answer to Q-PLAN-6 ("the
+  approach may change to address multiple issues"). Figure: `plans/research_flow.md`, "When
+  problems depend on each other" (dashed box).
+- **Explanation:** Before a new approach, its student now answers, for every other open
+  problem, whether the approach `addresses` it, `informs` it or is `unrelated` (spec R5-23).
+  An approach still belongs to one problem: that problem's pool pays for its trials, and its
+  candidates are judged on that problem's leaderboard. If the approach also solves a second
+  problem, nothing yet lets its candidate be judged there, because each problem has its own
+  evaluator, current best and pool.
+- **Options:**
+  - (a) **The student may also nominate the same commit on a problem its intent answered
+    `addresses`, once the postdoc agrees.** That problem's evaluator and acceptance rule
+    judge it against that problem's current best, and that problem's pool pays the hidden
+    run. No trials move between pools.
+  - (b) No cross nomination. A student on the second problem who answers "use it" to the
+    finding or summary takes the commit up as its own approach there, and nominates it.
+  - (c) An approach may belong to several problems, with its budget split between their
+    pools.
+- **Recommendation:** (a). It costs one hidden run on the second problem and no new agent
+  work. (b) is slower and spends a second student's budget re-running the same commit.
+  (c) moves budget between problems, which the plan reserves for you (Plan L285).
+- **Your answer:**
+- **Answered 2026-12-14:** "If the student comes up with a solution that solves an issue in
+  another problem, it can be benchmarked against the other problem's evaluator. If it
+  succeeds then you should give the student 25% of the cost for the approach back as a
+  reward and to cover the costs of solving a different issue as well." Close to option (a),
+  without the postdoc's agreement, and with a refund (spec R5-24, log D-041):
+  `nominate_candidate` takes an optional `problem`, which must be one the approach's intent
+  answered `addresses`; that problem's evaluator, acceptance rule, candidate numbering and
+  full-evaluation count apply. If that problem's acceptance rule accepts the candidate, the
+  lab credits `budget.cross_problem_refund_share` = 0.25 of the node-hours and trials
+  charged to the approach back to the student's allocation and the approach's own pool,
+  once per other problem. The lead agent's readings, to be corrected if wrong: "succeeds"
+  means accepted by that problem's acceptance rule; "the cost for the approach" is what
+  was charged to the approach up to the verdict; the refund comes from no other problem's
+  pool; the hidden run on the other problem is paid by that problem's pool, as I had
+  recommended.
+
+## Q-PLAN-4 (part). Consistency-pass items C-32, C-39, C-45, C-53, C-55, C-58
+
+- **Asked by:** consistency-pass agent, filed by the lead coding agent, 2026-12-13; the rest of
+  Q-PLAN-4 (C-12, C-14, C-34) is still open, and C-23 joined Q-SEC-1.
+  - **C-39, the Frontier site report.** Needed only before Phase 7 (Frontier). Supply it or
+    run the Frontier site test then.
+    - **Answered 2026-12-14:** "Ignore Frontier for now, another agent will take your final product and then adapt it to Frontier later."
+    - **Done:** Nothing for Frontier is built; `lab.site` lists `frontier` for the later agent (spec R5-25, D-042).
+  - **C-55, reaching the lab's login node from your laptop.** The console and the postdoc's
+    terminal live on one named login node, but `perlmutter.nersc.gov` sends you to a random
+    one. A two-minute test: add a `Host` entry to your laptop's `~/.ssh/config` with
+    `HostName <the lab's node>` and `ProxyJump perlmutter.nersc.gov`, run the forwarding
+    command `autoresearch status` prints, and open `http://localhost:8765`. Tell me whether it
+    worked.
+    - **Answered 2026-12-14:** "I have many projects to work on, and if I am always logged onto the same node then all of my projects will only be on a single node. This is limiting especially when that node is busy from other people. Instead, the user should specify which machine the lab is running on (Perlmutter, Frontier, local) and in the case of the firs 2, the node that the lab starts on needs to be recorded somewhere easy for me to find. Then, when I want to work on this project, I will find the node and ssh into it myself."
+    - **Done:** The fixed `login.node` setting is removed. `autoresearch start` writes `~/projects/autoresearch/private/<lab>/login_node.txt` (mode 600) with the node, a shell command and the console forwarding command; `cat ~/projects/autoresearch/private/*/login_node.txt` lists every lab. `lab.site` names the machine (`perlmutter`, `frontier` or `local`); only Perlmutter is built, and `local` needs its own site design. Code and test on branch `build/owner-answers-q-plan-4` (spec R5-25, D-042).
+  - **C-58, a candidate needs more jobs than the build allows.** As built, each arm of a full
+    evaluation runs 10 seeds packed 4 to a job, so a candidate is 6 jobs, but the build's cap
+    is 4 jobs in all and rule 6 reserves only 2. *When it bites:* the first nomination in the
+    test lab either waits forever or runs in waves while no student can start a job.
+    *Options:* (a) 8 seeds per arm during the build, so a candidate is exactly 4 jobs (less
+    statistical power); (b) keep 10 and run in waves; (c) one multi-node job per arm (Phase 2
+    work). *Recommendation:* (a) for the build; in every case the tool refuses clearly when a
+    candidate cannot fit. Issue `candidate_needs_more_jobs_than_the_cap.md`.
+    - **Answered 2026-12-14:** "The number of seeds used should be a parameter set in the configuration for each lab setup. When this eventually works with NeurDE, running a single seed is expensive, each one requires 2 entire nodes, so 10 seeds for each approach is way too expensive. For now limit yourself to 4 seeds during testing. If you need more seeds to test statistics you can do that, but in general only run 4."
+    - **Done:** `acceptance.seeds` is a required setting of each lab, with no default; test labs use 4, so a candidate is the 2 reserved jobs. The issue `candidate_needs_more_jobs_than_the_cap.md` keeps the clear refusal and the multi-node seed design for NeurDE (spec R5-25, D-042).
+  - **C-32, GitHub identity for the lab's pull requests (Phase 2).** On GitHub the right to
+    push a branch is the same permission that allows merging ("Contents: write"), unless
+    `main` is protected. *Options:* (a) a machine account for the lab (GitHub allows one free
+    one) with a token limited to the project repository, and `main` protected so only your
+    review merges; (b) your own account with a protected `main` (the history then mixes you
+    and the lab); (c) no token: the lab writes the branch and you open the pull request.
+    *Recommendation:* (a) for real projects; protect this repository's `main` now (it is on
+    your to-do list).
+    - **Answered 2026-12-14:** "Option b for now, record option a as a potential future fix."
+    - **Done:** Phase 2 uses a token of your own account limited to the project repository, with `main` protected; a machine account for the lab is recorded as a possible later change (spec `github` row, R5-25).
+  - **C-45, the cap on long agent-to-agent exchanges.** You decided four rounds per request,
+    which the postdoc may extend; the spec adds "at most two extensions" (12 rounds), after
+    which the request goes to your digest with the postdoc's last answer standing.
+    *Options:* (a) keep the two-extension cap; (b) no cap, bounded only by tokens.
+    *Recommendation:* (a): it changes no outcome and makes sure you see long disputes.
+    - **Answered 2026-12-14:** "Option a"
+    - **Done:** The cap of two extensions stays as specified (`rounds.max_extensions` 2).
+  - **C-53, where the notebook and library are copied off Perlmutter.** Both live only in
+    your Perlmutter home; if it is lost, every lab record goes with it. *Options:* (a) your
+    laptop as the hub over SSH, as for the private repository; (b) a private GitHub
+    repository (an exception to "nothing through GitHub"); (c) no remote during the build.
+    *Recommendation:* (c) now, (a) before the first real project; decide with Q-BACKUP-1.
+    - **Answered 2026-12-14:** "c for now, then a"
+    - **Done:** No remote copy of the notebook and library during the build; your laptop as the hub over SSH before the first real project (with Q-BACKUP-1).
+
+## Q-ENV-4. Does the 3-agent limit count the lab's own agents?
+
+- **Asked by:** lead coding agent, 2026-12-13 (from the build-order review, finding 11).
+- **Explanation:** Your build instructions allow at most 3 subagents at once
+  (paraphrased; the original wording is in the first build message). Phase 1 runs at least
+  four Claude sessions of the lab itself (a postdoc, two students, a stand-in professor).
+- **Options:** (a) the limit is for the build's own subagents; the lab's sessions under
+  test do not count; (b) everything counts, so Phase 1 runs with a smaller cast or no build
+  subagents at the same time.
+- **Recommendation:** (a), and while a lab test runs I keep at most one build subagent,
+  to leave login-node memory for the lab (the node has about 30 GiB, shared).
+- **Your answer:**
+- **Answered 2026-12-14:** "Option a". The 3-agent limit counts only the build's own
+  subagents; the lab's sessions under test do not count. While a lab test runs, the lead
+  agent keeps at most one build subagent (D-042).
+
+## Q-PLAN-8. Should an *Engineer* verdict be limited to two more tries, when the budget already limits trials?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your question on Figure 2 of
+  `plans/research_flow.md`: "trails have as many as is allowed by the budget, but then there
+  is an "engineer" arrow that says "at most 2 more tries". That doesn't make sense to me, why
+  is it limited by 3 tries?"
+- **Explanation:**
+  - *What the two limits count.* The trials box counts trials, bounded by compute. The
+    *Engineer* limit counts screening verdicts: each is a formal review in which the student
+    proposes Good, Bad or Engineer, the skeptic audits it and the postdoc decides. An
+    *Engineer* verdict sends the approach back to fix or tune and screen again, as many
+    trials as its budget allows; after two such returns, a third *Engineer* becomes *Bad*.
+    So an approach gets at most three screening verdicts, not three trials. The figure did
+    not make this clear.
+  - *Where the limit comes from.* The plan copied it (Plan L227) from ScientistTwo, where
+    an idea that "shows potential but requires hyperparameter tuning or code adjustments" is
+    revised at most two times and then marked Bad (Nam et al., 2026, arXiv:2609.19644,
+    Section 3.2 and Appendix A.2, per `research/2026-12-14_refinement_definition.md`).
+    ScientistTwo states no compute budget per idea, so that count is its only limit.
+  - *Why it is questionable here.* The lab already limits compute: each approach note states
+    a `budget_request`, which the postdoc agrees to, and the student's allocation and the
+    problem's pool cap it. A fixed count adds a second limit that can stop a cheap approach
+    with budget left after its third review.
+  - *What the count still does.* It bounds the number of skeptic audits and postdoc
+    decisions on one approach, and it forces a stop on an approach that keeps "almost
+    working". Agents tend to want "one more fix", and Bad approaches still go on the revisit
+    list (Q9), so stopping is not permanent.
+- **Options:**
+  - (a) **Drop the count; the approach's agreed budget is the limit.** An *Engineer*
+    approach goes on until its `budget_request` is spent, or the postdoc rules Bad; more
+    budget goes through `amend_approach`, which the postdoc sees. The setting
+    `screen.engineer_rounds` is removed.
+  - (b) Keep the count of 2, as a setting (`screen.engineer_rounds`, already in the spec),
+    and draw it as "at most 2 more screening verdicts".
+  - (c) Both: the budget, plus a larger count (for example 5) as a backstop against endless
+    reviews.
+- **Recommendation:** (a). One limit, in the unit you already manage (compute), agreed per
+  approach; the postdoc can still rule Bad at any verdict, and the kill criterion in the
+  approach note still applies. The figure now says what the count counts while you decide.
+- **Your answer:**
+- **Answered 2026-12-14:** "option c". The approach's agreed budget is the main limit, and
+  `screen.engineer_rounds` becomes a backstop of 5 *Engineer* returns (the example in the
+  option; you gave no number, so 5 stands until you change it). Spec R5-27, log D-046.
+
+## Q-PLAN-9. When must a student screen its approach?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your question: "In the trials box, can the
+  student keep trying to improve the idea until it thinks it is worthy of a screen, or does
+  the screening happen once the first usable instance of the trail is complete?"
+- **Explanation:**
+  - *What the plan says.* The student chooses. Trials inside an approach need nobody's
+    consent ("A change inside an approach needs nobody's consent", Plan L196), and the
+    screen is a cheap 3-seed test (Plan L222) that the student runs when it proposes a
+    verdict in a screening report. Nothing in the plan triggers a screen after the first
+    working version.
+  - *What keeps the work visible meanwhile.* The approach note names a "first decisive test"
+    and a kill criterion (Plan L194). A checkpoint is due at least every quarter of the
+    student's node-hours, with the best result so far (Plan L198, L321), and the lab
+    manager compares that result with the current best (Plan L392). A result well above
+    the current best is pushed to everyone as a key finding.
+  - *The gap.* No rule says when the screen must happen. A student can spend most of its
+    budget before the skeptic and the postdoc give a verdict, which leaves no budget for the
+    *Engineer* returns you just chose to allow (Q-PLAN-8 (c)).
+- **Options:**
+  - (a) Keep the plan: the student screens when it judges the approach ready; checkpoints
+    and the budget bound the rest.
+  - (b) **A screening report is due by the time the approach has spent half of its agreed
+    budget** (a setting, `screen.due_share`, 0.5); at that point the lab holds its next
+    trial until the report is in, as it does for a late checkpoint.
+  - (c) The screen is the approach note's first decisive test: due as soon as that test has
+    run.
+- **Recommendation:** (b). The student still decides when its idea is ready, but the review
+  comes while half the budget is left for fixing. (c) is stricter and can judge an idea on
+  its first rough version.
+- **Your answer:**
+- **Answered 2026-12-14:** "screening report due at half the budget" (option (b)). Spec
+  gate 6 and setting `screen.due_share` = 0.5 (R5-28), log D-047.
+
+## Q-PLAN-10. When a student moves to another problem, does it keep its conversation?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your rule of the same day: "students
+  should be able to switch between problems after they finish an approach. This switching
+  should be started by the postdoc, but the student and postdoc should agree. If they don't
+  agree then use your rule of going with the student." The rule is recorded (spec R5-29,
+  log D-048); this question is only about the student's memory.
+- **Explanation:** On 13 Dec you decided that a student that has *finished* its problem is
+  replaced by a fresh agent, because long conversations degrade (Plan L757, with sources at
+  L759-763) and only written material carries over (Plan L769). A move is different: the
+  problem is not finished, the student moves because its problem waits on the other one, and
+  it may come back. What it learned about why its problem is blocked is exactly what helps
+  on the other problem.
+- **Options:**
+  - (a) **The same agent and conversation move.** It writes a handoff note for the problem
+    it leaves, so the students still there can continue. Its conversation keeps growing;
+    Claude Code summarizes it when it gets long.
+  - (b) A fresh agent in the same slot, started with the student's handoff note, its
+    checkpoints and reports. Clean context, but what was not written down is lost.
+  - (c) (a) when it moves to a problem its own problem waits on (`waits_on`), (b) otherwise.
+- **Recommendation:** (a). A move happens only between approaches, the handoff note keeps
+  the old problem going, and your 13 Dec rule still applies when a problem is finished. The
+  evidence behind that rule is about long inputs in general (Plan L765), and a move does not
+  make the conversation longer than a long problem would.
+- **Your answer:**
+- **Answered 2026-12-14:** "option C. I still want student agents to be replaced when they
+  finish an approach. That studen agent should write down what it has learned and
+  information that the following agent should have. This keeps agents from running too long
+  and loosing context." Recorded as: a fresh agent at every approach end, from the
+  student's handoff note (which gains a `learned` field), except that a student moving to
+  the problem its own problem waits on keeps its conversation. How the two parts fit is
+  confirmed in Q-PLAN-11. Spec R5-30, log D-049.
+
+## Q-PLAN-11. Confirm: a student is replaced at the end of every approach, except on a move to the problem its own problem waits on
+
+- **Asked by:** lead coding agent, 2026-12-14, to confirm how two parts of your answer to
+  Q-PLAN-10 fit together: "option C" and "I still want student agents to be replaced when
+  they finish an approach. That studen agent should write down what it has learned and
+  information that the following agent should have."
+- **Explanation:** The plan's rule of 13 Dec replaced a student when it finished its
+  *problem*, keeping one conversation for all its approaches to that problem (Plan L757).
+  Your answer replaces it at the end of each *approach*. A move happens only at the end of
+  an approach, so option (c) then reads as one exception: a student moving to the problem
+  its own problem waits on keeps its conversation; every other approach end (staying on
+  the same problem, or moving to any other problem) brings a fresh agent, which starts
+  from the handoff note the student wrote.
+- **Options:** (a) as just described (built that way now); (b) replacement at every
+  approach end with no exception, so option (c) never applies; (c) replacement at the end
+  of each problem, as on 13 Dec, plus option (c) for moves.
+- **Recommendation:** (a), which is my reading of your words.
+- **Your answer:**
+- **Answered 2026-12-14:** "Replace after each approach, and make the handoff a running note."
+  After the lead agent's arguments for and against, which recommended (a) with a running
+  note. Recorded as (a), keeping the one exception you chose in Q-PLAN-10 (c): a student
+  moving to the problem its own problem waits on keeps its conversation. The handoff becomes
+  one running note per problem (spec R5-31, log D-050).
+
+## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay? (Q1 to Q7 and Q9 answered 14 Dec 2026; Q8 still open in `open.md`)
+
+- **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
+  2026-12-13; redefined by a research agent, 2026-12-14
+  (`research/2026-12-14_refinement_definition.md`).
+- **Explanation:** Line 277 of the plan calls everything that is not a direction change a
+  "refinement", including tuning, fixing and starting any new approach. That is ordinary
+  work, so a 20% cap on unseen refinements would stop most of the lab until you read a
+  digest, against your rule that agents do not wait on obvious refinements (line 51). The
+  plan also gives two reset rules (line 291: when you mark a digest read; line 907: at your
+  next digest) and no unit. ScientistTwo, which Stage 3 copies, means something narrower:
+  after each evaluation round, an evolver reads all earlier results and proposes new
+  ("evolved") ideas, which then run exactly like any other idea (Nam et al., 2026,
+  arXiv:2609.19644, Section 3.3). Its budget is rounds and candidates (4 rounds, 2 per
+  round, stop at 4 successes; Appendix A.2), not a share of compute, and it has no human, so
+  nothing in it is "unseen". The plan says the cap exists to limit damage when the
+  direction-change test misses something (line 288). That purpose needs a count of new work
+  you have not seen, not a "refinement" category.
+- **Options of 14 Dec (superseded by your direction below):** (a) rename the cap to
+  "unseen new approaches"; (b) count only evolved approaches; (c) remove the cap; (d) count
+  every trial. Details in `research/2026-12-14_refinement_definition.md`.
+- **Your direction, 14 Dec 2026 (verbatim), first answer:** "Refinement here has not been
+  thought out thoroughly or integrated correctly. The idea is to refine an idea that has
+  been accepted. In this lab plan, refinement will start after the acceptance criteria has
+  been satisfied. It will still have the 20% cap, but that will only start being used after
+  the acceptance criteria was satisfied the first time. Let me know if you think this is a
+  good solution that is more faithful to what scientistTwo is trying to do."
+- **Your second answer (verbatim):** "The idea here is to refine an approach that was
+  accepted so that it's real capability can be compared against new approaches. A new
+  approach may be judged better because the old one was not properly tuned." "To avoid
+  spending too much time on refinement, there should be at most 3 rounds of refinement. The
+  refinement will stop when its budget has run out or after 3 refinement experiments, which
+  comes first." "Remove any unused settings." "'acceptance' means the acceptance rule's
+  verdict on a candidate."
+- **Decided by your answers:** only an approach the acceptance rule has accepted is
+  refined; refinement stops after 3 rounds or when its budget runs out, whichever comes
+  first; unused settings are removed (done: spec row R5-22, D-039).
+- **How the lab's research flows,** with figures: `docs/notes/plans/research_flow.md`. The
+  items below are labelled Q1 to Q9 in its figures. Each has a recommendation; the build
+  follows it until you answer.
+
+
+**Q1. What is Stage 3 in a lab with no rounds?** The plan's Stage 3 (Plan L265-275) copies
+ScientistTwo's evolver (Nam et al., 2026, arXiv:2609.19644, Section 3.3): one pipeline
+runs ideas in rounds, and after each round an agent reads all Good results and Bad failure
+logs and proposes the next ideas. The lab has no rounds: students work in parallel and
+each approach ends at its own time.
+- (a) **Keep it as a checkpoint of one student slot, renamed "Next approach":** when a
+  student's approach ends (Bad, rejected, or closed), the student updates the problem's
+  running handoff note and is replaced by a fresh agent (D-049, D-050). The fresh agent
+  reads the handoff note and the Good results and Bad logs of everyone on the problem, and
+  agrees its next approach with the postdoc; after 4 rounds of disagreement the student's
+  choice stands (Plan L196). The approach may build on others' results, be a seeded idea,
+  or come from the revisit list. At this point the postdoc may instead propose that the
+  slot move to another problem (your answer to Q-PLAN-10).
+- *Updated 14 Dec 2026* for your later answers on replacement and moves; the choice
+  between (a) and (b) is unchanged.
+- (b) Drop Stage 3 as a stage and keep only the plan's "Changing course" rule (Plan L196).
+- *Recommendation:* (a). It keeps what the evolver adds (reading everyone's results before
+  choosing) without rounds.
+- **Your answer (14 Dec 2026):** option (a).
+
+**Q2. What is one refinement round?**
+- (a) **Trials of variants on the working evaluation (the cases students can see and run;
+  for example a learning-rate sweep), then one comparison batch on the working evaluation:
+  the chosen version against the current version, `acceptance.seeds` seeds each, run
+  together.** Three rounds are three comparisons. The approach's own student runs it (the
+  approach has not ended, so the student is not yet replaced); Stage 4's one "Refine" after
+  ablation (Plan L302) counts as one of the three if any are left.
+- (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
+- *Recommendation:* (a).
+- *Corrected 14 Dec 2026:* an earlier version of (a) said "selection cases"; those are
+  hidden cases that only the scorer runs (Plan L232). It also said "screening trials",
+  which could be confused with the approach's screen (Stage 2).
+- **Your answer (14 Dec 2026, verbatim):** "Refinement is for approaches that were accepted
+  but need improvement to accurately demonstrate their impact. For example, picking a new
+  optimizer; the new one works the best, but now the hyperparameters need some tuning. One
+  round would be "Trials of variants on the working evaluation (the cases students can see
+  and run; for example a learning-rate sweep), then one comparison batch on the working
+  evaluation: the chosen version against the current version, acceptance.seeds seeds each,
+  run together." Some approaches do not need refinement, such as adding a weighting
+  structure or a term to the loss. Refinement can be skipped if it is not necessary."
+  Also: "Give me more detail about where the ablation comes into play. Do students run
+  ablations on approaches?" (answered in Q-PLAN-13 and `plans/research_flow.md`).
+- **Recorded as:** (a), and refinement may be skipped. *The lead agent's call:* after
+  acceptance the student proposes "refine" (with what it will tune) or "skip" (with a
+  reason), and the postdoc decides, as for a verdict; a skip is a `refinement_skip`
+  decision that the digest shows you (spec R5-32, D-051).
+
+**Q3. Whose budget does refinement use, and does it renew?**
+- (a) **20% of the problem's pool for each accepted candidate, spent whether or not you
+  have read a digest; a digest read does not renew it.**
+- (b) 20% of the pool in total for all refinements on the problem.
+- *Recommendation:* (a). Each new current best deserves a fair tuning; the pool and the
+  limit of 10 full evaluations per problem bound the total.
+- **Your answer (14 Dec 2026):** option (a).
+
+**Q4. How does a refined version become the reference?** (answered: option (a))
+- (a) **If its mean log score (Eq. (1)) is lower than the current version's in the
+  comparison batch, it replaces it, with no acceptance test and no candidate number.**
+  Reason (my reasoning): a stronger reference can only make the lab reject more, never
+  accept a false improvement; the reference is re-run in every acceptance test (plan
+  Sec. 6, step 1), so a lucky comparison does not carry over; and refinements do not use
+  up the stricter levels of later candidates. The claim "beat the previous best by delta"
+  stays with the original candidate.
+- (b) It must pass the acceptance rule like any candidate. Small tuning gains below delta
+  would then be lost, and each refinement takes a candidate number.
+- *Recommendation:* (a).
+- **Answered 14 Dec 2026:** "option a" (your reply to the question on Figure 1, whose only
+  open choice was Q4). A tuned version replaces the current version if its mean log score is
+  lower in the comparison batch, with no acceptance test and no candidate number (spec gate
+  8a, R5-26; log D-045).
+
+**Q5. Which cases is refinement judged on?**
+- (a) **Rounds compare on the working evaluation; the final tuned version then gets one
+  hidden full evaluation on the selection cases, in the same batch as the current version,
+  counted against `budget.problem.full_evals`. Under your answer to Q4, it becomes the
+  reference if its mean there is better.**
+- (b) Every round is a hidden full evaluation: up to 3 of the problem's 10 full evaluations
+  per refinement.
+- *Recommendation:* (a).
+- *Corrected 14 Dec 2026:* an earlier version of (a) said the rounds compare on the
+  "selection cases", which are hidden (Plan L232).
+- **Your answer (14 Dec 2026):** option (a).
+
+**Q6. Do other students' candidates wait while an approach is refined?**
+- (a) **No. A candidate sent during a refinement is tested against the current best's
+  version at that moment; the leaderboard records which version it was compared with.**
+- (b) Yes, candidates on the problem wait until the refinement ends. Fairer comparisons,
+  but students stall, against the lab's asynchronous design.
+- *Recommendation:* (a).
+- **Your answer (14 Dec 2026):** option (a).
+
+**Q7. Is the baseline refined under the same rule?** The plan tunes the baseline with the
+same trial budget as a new approach and tunes it again the first time an approach beats
+it (Plan L223; the spec makes the tuned baseline the first current best, item C-08).
+- (a) **Treat the baseline as the first accepted approach: it is refined at the start,
+  under the same limits (3 rounds, 20%), by a student the postdoc assigns, and the "tune
+  again when first beaten" rule is dropped.** One rule for every current best.
+- (b) Keep the plan's two baseline rules beside refinement.
+- *Recommendation:* (a).
+- **Your answer (14 Dec 2026):** option (a).
+
+**Q8. The safety net for a missed direction change.** The old cap also limited the damage
+if the direction-change test misses a change (Plan L288); two of that test's rows rest on
+the postdoc judging its own work. Limiting the cap to refinement removed that.
+- (a) **A cap on unseen new approaches:** approaches agreed since the last digest you
+  marked read, other than refinements and the baseline, may spend at most 20% of the pool
+  (10% when you are away); then only they wait for your next digest read. Work you have
+  seen never waits. One counter (spec gate 8b, provisional).
+- (b) A first look per approach: a new approach runs only its first decisive test until
+  you have seen it. The agent sizes that test itself, and nothing bounds the total.
+- (c) A fresh-context skeptic checks every new approach against the direction-change test
+  before its first trial. Still an agent's judgement, which the plan warns drifts
+  (Plan L107), and it costs skeptic time on every approach.
+- *Recommendation:* (a).
+- **Your answer (14 Dec 2026):** "Explain this more clearly, what is happening and what is the old cap?" Rewritten and kept open in `open.md` (Q-PLAN-2, Q8).
+
+**Q9. When is the revisit list screened again?** The plan screens the best Bad approaches
+again "at a longer budget each round" (Plan L226), but there are no rounds.
+- (a) **A student may choose a revisit item as its next approach (Q1), with a larger
+  agreed budget than its first attempt had.**
+- (b) Every revisit item is screened again at each daily digest.
+- *Recommendation:* (a).
+- **Your answer (14 Dec 2026):** option (a).
+
+## Q-PLAN-13. Who runs an accepted approach's ablation, and from which budget?
+
+- **Asked by:** lead agent, 2026-12-14, after your question "Give me more detail about where
+  the ablation comes into play. Do students run ablations on approaches?"
+- **What an ablation is.** Once an approach is accepted (and refined, if needed), the lab
+  learns which of its parts carry the gain by removing or replacing them one at a time and
+  comparing each version with the full approach (Plan L298-304, Stage 4). Example: a new
+  optimizer that comes with a warm-up schedule and a new weight decay gives three
+  ablations: without the warm-up, with the old weight decay, and with the old optimizer but
+  the rest kept. ScientistTwo produced 5 to 6 ablations per paper (Nam et al., 2026,
+  arXiv:2609.19644, Appendix B, Table 15, as cited in Plan L300). The output is which parts
+  matter and a simplified approach.
+- **Where it comes in** (Plan L298-309):
+  1. *Plan:* the developing student and the postdoc agree which parts to ablate.
+  2. *Run:* a different student from the developer runs the ablations, so that the
+     developer does not confirm its own result (the plan marks this **Proposed**).
+  3. *Verdict:* Good or Refine. A Refine happens at most once and is kept only if a
+     comparison judges it better; it counts as one of the 3 refinement rounds if any are
+     left (Q2).
+  4. *Close:* a result card; four checks (the scores are re-derived, the task specification
+     was followed, the references are verified, the written method is compared with the
+     code; ScientistTwo Section 4.2, Table 7, as cited in Plan L307); and the final number
+     from a locked test set that agents cannot read.
+- **So yes, students run ablations.** With only one student, a fresh agent runs them
+  (consistency item C-51, settled in the spec).
+- **What is open.** The plan was written before your rule that a fresh agent starts at
+  every approach end (D-049). "A different student" then meant another student who would
+  interrupt its own approach. Now any fresh agent has none of the developer's conversation,
+  so it is already independent. Two more points are not settled. The plan does not say whose
+  budget pays for ablations. It also does not say whether an approach that changes a single
+  part needs one: if its branch changes nothing else, its acceptance test already compared
+  it with the current best without that part.
+- **Options:**
+  - (a) **The ablation is its own piece of work on the problem.** After refinement (or a
+    skip), the developer and the postdoc agree the ablation plan. The developer then
+    updates the handoff note and its approach ends. The next fresh agent on the problem
+    that the postdoc assigns (in any slot, the developer's own included) runs the
+    ablations, the one Refine if any, and the close. Its budget is agreed with the postdoc
+    from the pool, as for an approach. For an approach that changes a single part, the
+    postdoc may record that no ablation is needed.
+  - (b) As the plan reads: a student busy with another approach pauses it, runs the
+    ablations and returns. Its conversation grows, and its own approach stalls.
+  - (c) The developer runs its own ablations before its approach ends. The four checks and
+    the code reviewer are the independent checks. Fewer handovers, but this drops the
+    plan's guard against self-confirmation.
+- **Recommendation:** (a). It keeps the plan's independence at no extra cost and fits your
+  replacement rule. It is also where readable code and the handoff note get tested: if the
+  fresh agent cannot run the ablations from the code and the note, that is a finding. This
+  is my reasoning, not a measurement.
+- **Your answer (14 Dec 2026, verbatim):** "Q-PLAN-13: option a. For ablation, there should be
+  at most 3 rounds on the working evaluation. This number should be set in the lab
+  configuration."
+- **Recorded as:** (a), with `ablation.max_rounds` = 3 in `lab.yaml`; ablations run on the
+  working evaluation (spec R5-33, D-052). What one ablation round is: Q-PLAN-14.
+
 ## Q-PLAN-2. What counts as a "refinement", and should its 20% cap stay? (Q8, rewritten; answered 14 Dec 2026)
 
 - **Asked by:** consistency-pass agent (item C-03), filed by the lead coding agent,
