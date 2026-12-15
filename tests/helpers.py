@@ -255,6 +255,7 @@ class Lab:
             "lab": {"instance": "test-lab", "site": "test"},
             "paths": {"site_file": str(site), "scratch": str(self.scratch), "notebook": str(self.root / "notebook"),
                       "library": str(self.root / "library"), "the_lab_python": str(self.bin / "the_lab_python"),
+                      "backup_dir": str(self.private / "backups"),
                       "role_dir": str(self.root / "roles"), "hooks_dir": str(self.root / "hooks")},
             "agents": {"image": "localhost/autoresearch-agent:test", "profiles": {"testing": {
                 role: {"model": "claude-haiku-5-5", "effort": "low"} for role in ROLES}}},

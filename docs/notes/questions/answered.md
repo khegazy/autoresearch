@@ -1270,3 +1270,59 @@ what is the old cap?")
   exact but adds a reading at a busy moment.
 - **Your answer (14 Dec 2026, verbatim):** "Option b"
 - **Recorded as:** `usage.pause_at` stays 95%.
+
+## Q-SPEC-2. Failed seeds: three details of your rule
+
+- **Asked by:** lead agent, 2026-12-14, after your answer on "Failed seeds" (Q-SPEC-1): "If a
+  seed fails (e.g. get's unexpected NaNs) then the trail is a failure and the test should
+  end."
+- **What I built into the spec:** a challenger seed that fails because of its own code ends
+  the test at once, with no rerun.
+- **What your rule does not settle**, each with what the build does until you answer:
+  1. *A failure that is not the code's fault:* a node crash, a Slurm preemption, a lab
+     error. **Rerun once, as before**, because the candidate did nothing wrong. Otherwise:
+     end the test too.
+  2. *A seed of the current best fails:* the current best is the reference, re-run in the
+     same batch. **Rerun once; if it fails again, the candidate is `not_judged`** and the
+     owner is pinged, since the reference itself may be broken.
+  3. *What the student sees and what it costs:* **`not_judged`, counted against the
+     problem's 10 full evaluations, with no alpha spent** (no test was performed, so no
+     false acceptance is possible). The student is not told which seed failed or why,
+     because the failure pattern could carry hidden information (spec Section 3.4).
+     Otherwise: shown as `rejected`, or told "a seed failed" so it can fix its code.
+- **Recommendation:** as stated in bold. On item 3, telling the student "a seed failed"
+  (one fact, no detail) would help it fix NaNs and leaks at most one bit; I would accept
+  that if you want it.
+- **Your answer (14 Dec 2026, verbatim):** "As stated"
+- **Recorded as:** a failure that is not the code's fault, and any failure of a current-best
+  seed, is rerun once; a candidate ended by a failed seed is `not_judged`, counts against
+  `budget.problem.full_evals`, spends no alpha, and the student is not told which seed failed
+  or why (spec Section 4, R5-37; D-059).
+
+## Q-CTRL-7. The temporary interactive session for an agent short of memory
+
+- **Asked by:** lead agent, 2026-12-14, after your answer to Q-CTRL-2: "If the login node
+  memory is too low for the agent to work, it can create a temporary interactive session
+  with the minimal GPUs needed. Students cannot run jobs on the interactive sessions."
+- **My reading:** an agent whose own work (running tests, building, debugging) runs out of
+  memory on the login node may ask the lab for a short Slurm allocation on a compute node,
+  and do that work there. It is not for trials: trials still go through `submit_trial`.
+  Please correct this if you meant something else.
+- **What it would take** (my proposal, not built):
+  1. A lab tool `request_workspace(minutes, gpus=1)`: `serve` asks Slurm for an interactive
+     allocation in the shared QOS with the fewest GPUs (one GPU is a quarter node), charged
+     to the agent's allocation and counted in `jobs.total_max`.
+  2. The agent's commands run there in a container like a trial's (no network, read-only
+     image), with its clone mounted. Agents cannot run Slurm themselves, so the lab starts
+     and ends the allocation; it ends at the time asked or when the agent releases it.
+  3. "Students cannot run jobs": the session runs the agent's commands only, never
+     `submit_trial`, and nothing it produces counts as a trial result.
+- **Questions:** (a) build it as above, after Phase 1; (b) build it only if Phase 1 shows
+  agents running short of memory; (c) a different design (please describe).
+- **Recommendation:** (b). With two students the estimate stays under the 30 GiB limit, and
+  this is a large piece (a new tool, a Slurm allocation the lab manages, a remote container).
+  This is my reasoning.
+- **Your answer (14 Dec 2026, verbatim):** "Option A"
+- **Recorded as:** built after Phase 1 as described: a lab tool `request_workspace`, an
+  interactive allocation in the shared QOS with the fewest GPUs, the agent's commands in a
+  trial-like container there, never trials (build order, after package 11; D-059).

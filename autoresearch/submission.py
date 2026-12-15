@@ -1320,12 +1320,29 @@ def write_lab_files(root: Path, instance: str, preamble: str) -> None:
     Both files must exist in a server's repository before it submits a job (the_lab.api audit
     Sec. 3). They are the lab's, written before the servers start; a ``.the_lab`` entry in an
     agent's branch is refused at gate 3, so nothing an agent commits can replace them.
+
+    The ids are ``<lab>--visible`` and ``<lab>--hidden`` (spec Sec. 1.5, R5-36). Slurm job names
+    are ``thelab-<id>-<label>`` and labels restart at 1.1 in each server, so equal ids would let
+    one server adopt the other's job; and since a lab name cannot hold ``--``, the prefix
+    ``thelab-<lab>--`` tags exactly this lab's jobs.
+
+    Raises
+    ------
+    ValueError
+        If a clone already holds a different id: the id names that server's job folders, so
+        changing it would lose track of the lab's jobs.
     """
-    for folder in ("project", "project-hidden"):
+    for folder, server in (("project", "visible"), ("project-hidden", "hidden")):
         lab_dir = root / folder / ".the_lab"
         lab_dir.mkdir(exist_ok=True)
         write_durable(lab_dir / "preamble.sh", preamble + "\n")
-        write_durable(lab_dir / "instance.id", instance + "\n")
+        path, wanted = lab_dir / "instance.id", f"{instance}--{server}\n"
+        if path.exists() and path.read_text() != wanted:
+            raise ValueError(
+                f"{path} holds {path.read_text().strip()!r}, not {wanted.strip()!r}; it names the "
+                "server's job folders, so remove it only when the lab has no jobs in flight"
+            )
+        write_durable(path, wanted)
 
 
 def provenance(lab: Settings, private: Path, site_file: Path) -> dict[str, Any]:

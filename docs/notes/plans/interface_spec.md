@@ -397,7 +397,7 @@ default shown. A blank "From phase" means Phase 1.
 | `paths.library` | absolute path | — | |
 | `paths.the_lab_python` | absolute path | — (required) | The Python of the pinned the_lab.api, which runs both servers (Section 1.1). Proposed by package 9a (`docs/design/sessions.qmd` Section 9; D-029) |
 | `paths.hooks_dir` | absolute path | `<pa>/autoresearch/hooks` | Folder mounted at `/opt/lab/hooks` (Section 1.3); same source |
-| `paths.backup_dir` | absolute path | — (required) | Where `serve` writes the nightly backups (Q-ENV-7, owner, 14 Dec): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, set in the private `lab.yaml` so no allocation name reaches the public repository. `serve` refuses to start unless the folder and its `khegazy/` parent are owned by the owner with mode 700, because backups hold credentials |
+| `paths.backup_dir` | absolute path | — (required) | Where `serve` writes the nightly backups (Q-ENV-7, owner, 14 Dec): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, set in the private `lab.yaml` so no allocation name reaches the public repository. `start` makes the folder with mode 700 if it is missing and refuses one that is a link, not the owner's, or open to group or others, because backups hold credentials (a private folder is enough: nothing inside it can be reached, whatever its parents allow) |
 | `paths.role_dir` | absolute path | `<pa>/autoresearch/roles` | Role pack: one `<role>.md` per role, mounted at `/opt/lab/role.md` (Section 1.3); same source |
 
 The sockets folder is not a setting; it is chosen at start (Section 1.2).
@@ -1120,7 +1120,7 @@ non-positive scores and masked arrays ("a missing score is a failure",
    that is not the code's fault (node failure, preemption, a lab error), and any failure of a
    **current-best** seed, is rerun once, as a new hidden run with `retry_of` (recorded in the
    candidate's `seed_reruns`; its `H-` id is never shown, Section 3.4). These two cases
-   follow the lead agent's recommendation until the owner answers Q-SPEC-2.
+   are the owner's answer to Q-SPEC-2 (14 Dec, "As stated"; R5-37).
 2. If the rerun also fails, the candidate is **not judged**: `verdict: not_judged`, with the
    reason kept lab-side. It cannot be accepted, its full evaluation counts against
    `budget.problem.full_evals`, and no test is run, so its alpha-spending number is not used
@@ -2132,7 +2132,7 @@ Items 27 to 34 are new in revision 5.
    can therefore wait behind lab jobs under `jobs.total_max` = 4 (D-020).
 8. **Failed seeds** (Section 4; owner, 14 Dec): a challenger seed that fails through its
    own code ends the test and leaves the candidate not judged; other failures are rerun once
-   (Q-SPEC-2). Phase 1 nominations pass the review check as a recorded
+   (owner's Q-SPEC-2). Phase 1 nominations pass the review check as a recorded
    placeholder.
 9. **Hidden results are released at fixed times, without run ids** (Section 3.4), with the
    remaining leak estimated at about 8 bits per candidate beyond the rounded score
@@ -2640,6 +2640,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-34 (owner, 14 Dec) | No cap on new approaches the professor has not seen: gate 8b, `budget.unseen_new_share` and `away.unseen_new_share` removed; a `digest_read` decision no longer releases held work (Q-PLAN-2 Q8 (d)). An ablation round is one batch, and `ablation.max_rounds` defaults to 2 (Q-PLAN-14 (a)) (D-053) | 1.4, 3.3, 5.3, Section 11 |
 | R5-35 (owner, 14 Dec) | C-12 (d): `professor_present` only from quoted `professor_words`, checked against tmux input in the last 30 minutes and the transcript (Section 3.2, Section 11). C-14 (a) and C-34 (a) recorded in Section 11. `budget.project.perlmutter` 50 for the test lab (Q-PLAN-5 (4)). Trial memory limit per trial (Q-ENV-6 (a)). Q-PLAN-12 (a) keeps the move exception (D-055) | 1.4, 3.2, 7, 11 |
 | R5-36 (owner, 14 Dec) | Q-SPEC-1's items: copy-not-mount approved; a challenger seed failing through its own code ends the test (Q-SPEC-2 for the rest); `jobs.total_max` covers every job, agents cannot read any job, server ids `<lab>--visible` and `<lab>--hidden` give each lab a job-name tag; `evaluation.verdict_release_minutes` (default `null`, released on completion) replaces `verdict_release_hours`, and reservations are held to the walltime only when it is set; peer-code risk accepted. Also: `paths.backup_dir` on CFS (Q-ENV-7), `per_batch` bounds the money (Q-BUDGET-1), `replace` students only and refused on a socket failure (Q-SESS-1, Q-CTRL-5), lab-wide `resume` skips `crash_loop` (Q-CTRL-4), free memory in `lab_state` (Q-CTRL-2) (D-056) | 1.2, 1.3, 1.4, 1.5, 3.4, 4, 5.4, 9, 11 |
+| R5-37 (owner, 14 Dec) | Q-SPEC-2 as recommended: non-code failures and current-best failures rerun once; a failed candidate is `not_judged`, counted in `full_evals`, no alpha, no reason shown. Q-CTRL-7 (a): `request_workspace`, a lab-managed interactive allocation for an agent short of login-node memory, after Phase 1 (D-059) | 4, build order |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

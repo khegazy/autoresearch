@@ -826,3 +826,45 @@ free memory in `lab_state`, the owner's interactive-session idea asked as Q-CTRL
 the owner did not address it); Q-CTRL-5 (b); Q-CTRL-6 (b) 95%. Found while answering: the
 cold start wrote the same instance id to both servers, against the spec's distinct ids, so
 visible and hidden jobs could share a Slurm job name; fixed on a code branch.
+
+**D-057. The two servers get distinct instance ids (lead agent, 14 Dec 2026; bug fix).**
+`write_lab_files` wrote `<lab>` into both server clones, although the spec (Section 1.5) gave
+the hidden server its own id and patch 14 of the_lab.api names Slurm jobs
+`thelab-<id>-<label>` precisely so that two servers with labels restarting at 1.1 cannot
+adopt each other's jobs. Two tests asserted the shared id. The ids are now `<lab>--visible`
+and `<lab>--hidden` (not the spec's earlier `<lab>-hidden`, which a lab named `<x>-hidden`
+could collide with); since lab names cannot hold `--`, `thelab-<lab>--` is the per-lab job
+tag the owner asked for (Q-SPEC-1). A clone whose id differs on a restart stops the start
+rather than being rewritten, since the id names the server's job folders. *Reverse if:*
+never; a lab started before this fix must have no jobs in flight when its id files are
+removed.
+
+**D-058. The backup folder is a required `lab.yaml` setting (owner, 14 Dec 2026, Q-ENV-7).**
+"For Q-ENV-7, make the backup directory another parameter in the lab configuration folder."
+Built as `paths.backup_dir`, required with no default so no lab falls back to the small home
+folder; the restore command, the interrupted-restore check and the self-check read it too.
+`start` makes it with mode 700 if missing and refuses a folder that is a link, not the
+owner's, or open to group or others (the existing `agent.check_private`), and `backup()`
+checks it again before each write. Only the folder itself must be private: nothing inside a
+mode-700 folder can be reached whatever its parents allow, so the spec's earlier check of the
+`khegazy/` parent is dropped. Test labs set it to `private/<lab>/backups`.
+
+**D-059. Q-SPEC-2 and Q-CTRL-7 answered (owner, 14 Dec 2026).** Q-SPEC-2, "As stated": a
+failure that is not the code's fault, and any failure of a current-best seed, is rerun once; a
+candidate ended by a failed seed is `not_judged`, counts against `budget.problem.full_evals`,
+spends no alpha, and its student is not told which seed failed or why. Q-CTRL-7, "Option A":
+`request_workspace`, a lab-managed interactive Slurm allocation with the fewest GPUs for an
+agent whose own work runs short of login-node memory, built after Phase 1; it never runs
+trials. Spec R5-37. Q-SEC-1 is now the only open question.
+
+**D-060. Restore and self-check check the backup folder too (14 Dec 2026).** An automated
+security review of the `paths.backup_dir` change found that only `start` and `backup()` checked
+the folder. A restore copies files from it into the lab, so `restore()` now refuses a folder
+that is a link, not yours, or open to others before it reads a backup, and the self-check does
+the same before listing backups. The review also proposed checking every parent folder and
+opening the folder once by descriptor, to stop someone with write access to a parent from
+swapping the folder between the check and the writes. Not done: on the two locations in use
+(the owner's scratch folder and the CFS project folder) no parent can be written by anyone but
+its owner (checked with `stat` on 14 Dec 2026), and a swapped-in folder would belong to its
+creator, which the check refuses. This would be reversed if a lab places backups under a
+folder that others can write to.

@@ -40,6 +40,7 @@ from autoresearch.lab_manager import (
     start_server,
 )
 from autoresearch.sessions import ResumeRecord, Sessions
+from pydantic import ValidationError
 
 from helpers import (
     ADMIN,
@@ -964,6 +965,7 @@ def test_serve_refuses_a_bad_claude_token_file_before_it_takes_the_lock(lab, pro
 
 
 def write_restore_record(lab, stamp, **fields):
+    (lab.private / "backups").mkdir(mode=0o700, exist_ok=True)  # as backup() makes it
     folder = lab.private / "backups" / "lost" / stamp
     folder.mkdir(parents=True)
     record = {
@@ -1276,3 +1278,24 @@ def test_the_watchdog_and_the_usage_rule_start_only_after_the_agents_are_resumed
         asyncio.run(lab_manager.serve(lab.private, lab.sockets, after_step=after_step))
     assert order == ["resume_all"]
     assert not (lab.state / "serve.lock").exists()
+
+
+def test_start_refuses_a_backup_folder_that_others_can_open(lab):
+    # Q-ENV-7: backups hold credentials and live in the group's CFS folder, so start checks the
+    # folder named by paths.backup_dir before anything runs, not at the first nightly backup.
+    make_lab(lab, "postdoc")
+    folder = lab.private / "backups"
+    folder.mkdir(mode=0o700)
+    folder.chmod(0o750)
+    with pytest.raises(ValueError, match="mode 700"):
+        start(lab.private)
+
+
+def test_lab_yaml_without_a_backup_dir_is_refused(lab):
+    # No default: a lab must not silently put its backups on the small home folder.
+    make_lab(lab, "postdoc")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    del config["paths"]["backup_dir"]
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    with pytest.raises(ValidationError, match="backup_dir"):
+        load_config(lab.private)
