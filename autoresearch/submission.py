@@ -68,6 +68,7 @@ from pydantic import (
 
 from autoresearch import rread, scoring
 from autoresearch.agent import podman_env
+from autoresearch.backup import _zone
 from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.git_fetch import FetchRefused, lab_git, tree_entries
@@ -308,7 +309,7 @@ class Digest(Keys):
     time: Annotated[
         str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
     ] = "07:00"
-    timezone: str = "America/Los_Angeles"
+    timezone: Annotated[str, AfterValidator(_zone)] = "America/Los_Angeles"
 
 
 class Settings(Keys):
