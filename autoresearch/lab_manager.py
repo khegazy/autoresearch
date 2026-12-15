@@ -50,6 +50,7 @@ from autoresearch.agent import (
     check_private,
     lab_name,
     podman_env,
+    read_claude_token,
     write_managed_settings,
 )
 from autoresearch.backup import (
@@ -65,6 +66,7 @@ from autoresearch.control import (
     Control,
     UsageConfig,
     console_command,
+    end_probe,
     progress_times,
     serve_control,
 )
@@ -599,24 +601,32 @@ async def serve(
     Notes
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
-    (step 2), after the Claude token file has been checked, so a bad token stops ``serve``
-    before it holds the lock; a takeover of another host's record is a decision-log entry and the
+    (step 2), after the Claude token file has been checked against ``lab_manager.agent_command`` (the placeholder
+    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``), so a bad
+    token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
     what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
     (the postdoc, ``students.count`` students and, when ``lab.professor`` is ``stand_in``, the
     stand-in) is created if it has no records, and step 12 starts it; an agent that was not
-    resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 11 also
+    resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 10 also ends the probe
+    session (``<lab>--usage-probe``) a crash left. After step 12 a task finishes the wind-downs a crash
+    interrupted (:meth:`~autoresearch.control.Control.finish_wind_downs`). Step 11 also
     starts the owner's control socket and the :class:`~autoresearch.control.Control` loop (usage
     rule, watchdog; WP9c) and, in a lab with templates, the console (:func:`~autoresearch.console.serve_console`;
     in a stand-in lab ``serve`` has drawn the stand-in's password and copied its materials before). The pinger, the digest and the backup run from the end of step 13. On SIGTERM,
-    SIGINT or SIGHUP the proxy and the servers stop and the lock is released; agent sessions
+    SIGINT or SIGHUP the probe session ends, the proxy and the servers stop and the lock is released; agent sessions
     are left running in tmux (the owner's ``stop`` command winds them down), and the next
     cold start ends and resumes them.
     """
     lab, site = load_config(private)
     state, root = private / "state", lab.paths.scratch
     standin = lab.lab.get("professor", "professor") == "stand_in"
-    claude_token = check_private(private.parent / "secrets" / "claude_token")
+    claude_token = private.parent / "secrets" / "claude_token"
+    read_claude_token(
+        claude_token, real_claude=lab.lab_manager.agent_command is None
+    )  # refuses a scripted command with a real token, and the reverse
+    if lab.lab_manager.agent_command is not None:
+        logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
         read_admin(
             private
@@ -640,6 +650,7 @@ async def serve(
     control_socket: asyncio.Task[None] | None = None
     control_loop: asyncio.Task[None] | None = None
     console_task: asyncio.Task[None] | None = None
+    wind_downs: asyncio.Task[list[str]] | None = None
     try:
         # The one writer objects of the journal and the decision log: a second would repeat sequence numbers.
         # The decision log is opened after step 3: a refused configuration must not leave a notebook folder behind.
@@ -785,6 +796,7 @@ async def serve(
         ):  # the dead serve's scorer and fetch containers and folders
             await asyncio.to_thread(submission.clean_after_crash)
         shutil.rmtree(sockets / "env", ignore_errors=True)
+        end_probe(sessions)  # the dead serve's probe session, if it left one
         after_step(10)
         live = [
             sessions.proxy_agent(a)
@@ -840,11 +852,17 @@ async def serve(
         # Rewritten at every start (spec Section 1.4).
         write_managed_settings(root / "claude-code", site.site_hook)
         problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
+        wind_downs = asyncio.create_task(
+            asyncio.to_thread(control.finish_wind_downs)
+        )  # a wind-down a crash interrupted waits for its agent: not in the cold start's way
         for agent_id, error in problems.items():
             logger.error("agent %s was not resumed: %s", agent_id, error)
             emit(events, "agent.died", agent_id, f"{agent_id} was not resumed: {error}", data={"agent": agent_id, "cause": "not_resumed"})  # fmt: skip
         after_step(12)
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed")  # fmt: skip
+        rehearsal = (
+            lab.lab_manager.agent_command is not None
+        )  # the owner is told in the one event of every start
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
@@ -881,12 +899,23 @@ async def serve(
         for task in (control_socket, submission_task, console_task):
             if task is not None:
                 task.cancel()
-        for task in (control_socket, control_loop, submission_task, console_task):
+        for task in (
+            control_socket,
+            control_loop,
+            submission_task,
+            console_task,
+            wind_downs,
+        ):
             if (
                 task is not None
             ):  # an error of the task was raised above; the clean-up goes on
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+        if (
+            sessions is not None
+        ):  # after the control loop: nothing starts the probe again
+            with contextlib.suppress(Exception):
+                end_probe(sessions)
         for task in (
             backups,
             pinger_task,
@@ -939,7 +968,7 @@ def reload_config(
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
     the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
-    existing agent without a model. The files are compared as ``serve`` read them (``raw``,
+    existing agent without a model, and a change of ``lab_manager.agent_command`` (the start checked the token file against it). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
     new file. Nothing is applied unless every check passes, the first of which is that both
@@ -963,6 +992,10 @@ def reload_config(
     check_config_repos(private, new.paths.site_file)
     reloadable = {"agents", "lab_manager", "usage"}
     new_raw = yaml.safe_load((private / "lab.yaml").read_text())
+    if (
+        new.lab_manager.agent_command != sessions.config.agent_command
+    ):  # the token file was checked against it at the start
+        raise ValueError("lab_manager.agent_command cannot change while the lab runs (the token file was checked against it); stop and start the lab")  # fmt: skip
 
     def fixed(
         file: dict[str, Any],

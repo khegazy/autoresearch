@@ -19,6 +19,7 @@ from pathlib import Path
 
 import autoresearch.sessions as sessions_module
 import pytest
+from autoresearch.agent import REHEARSAL_TOKEN
 from autoresearch.proxy import ROLE_SETS
 from autoresearch.sessions import (
     ADMISSION_RANK,
@@ -947,6 +948,9 @@ def test_nothing_secret_is_on_any_command_line(lab, spy):
 
 
 def test_the_command_replaces_claude_and_nothing_else(lab):
+    lab.token_file.write_text(
+        REHEARSAL_TOKEN + "\n"
+    )  # a scripted command goes with the placeholder only
     sessions = lab.sessions(
         config=sessions_module.LabManagerConfig(
             stop_grace_minutes=0.02,

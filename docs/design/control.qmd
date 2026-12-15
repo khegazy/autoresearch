@@ -44,7 +44,7 @@ or a state the agent is not in, is refused with a reason that says which.
 | `pause [agent] [--hold-queue]` | Ends the container of the agent, or of every agent, and records `paused` with the reason `owner_pause`. With no agent it writes `state/pause.json` first, so a crash half-way still shows a paused lab. `--hold-queue` also keeps trials from being submitted (package 9b reads `queue_held`); with an agent it is refused. |
 | `stop [agent] [--hold-queue]` | As `pause`, but first winds each agent down (Section 3) and records `stopped` with the reason `owner_stop`. Agents are wound down in parallel. |
 | `resume [agent]` | Starts the paused and stopped agents again in admission order (postdoc first, as at a cold start), waits while free memory is short, and clears `pause.json`. A `security`, `usage_dispute` or `crash_loop` pause or stop is ended only by `resume <agent>` (spec Section 7; Q-CTRL-4); a lab-wide `pause`, `stop` or `resume` leaves it as it is, and no pause but the owner's `pause <agent>` or `stop <agent>` replaces it (not the usage rule, the security monitor or the folder backstop). A later owner `pause <agent>` replaces a held or `disk` reason with `owner_pause`, and then a lab-wide `resume` ends it. A `disk` pause (Section 5) is *not* held: a lab-wide `resume` starts that agent, and it is told to clean up again. A successor that a refused `replace` left unstarted (`stopped` as `created`, and named as the successor by the old agent's `replaced` record) is skipped by a lab-wide `resume`, and `resume <successor>` is refused with "run replace <old> again", naming the real old agent. Any other agent that never started (a cold-start student whose start failed early) is resumed as usual. |
-| `replace <student>` | Students only. Winds the student down, deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. If the socket cannot be made (a folder of the wrong mode, a bind error) only this command fails: the owner gets `agent.died` about the successor and the command answers `ok: false`, the successor stays `stopped` as `created`, and `replace <old>` again retries it (`Sessions.replace` is repeatable while the successor has never started; the proxy's `add_agent` is repeatable too). One `replace` runs at a time (a lock in `Control`), so a retry sent while the first still waits for the socket waits for it, and the successor is started only while its record still says `created`: it is never started twice. A retry after a finished `replace` is refused with "already replaced by <new>". |
+| `replace <student>` | Students only. Winds the student down (Section 3; the lab's own replacement at an approach end is this command, Section 3.1), deregisters it, creates `student<k>-g<n+1>`, gives it a proxy socket, and starts it. If the socket cannot be made (a folder of the wrong mode, a bind error) only this command fails: the owner gets `agent.died` about the successor and the command answers `ok: false`, the successor stays `stopped` as `created`, and `replace <old>` again retries it (`Sessions.replace` is repeatable while the successor has never started; the proxy's `add_agent` is repeatable too). One `replace` runs at a time (a lock in `Control`), so a retry sent while the first still waits for the socket waits for it, and the successor is started only while its record still says `created`: it is never started twice. A retry after a finished `replace` is refused with "already replaced by <new>". |
 | `reload` | Re-reads `lab.yaml`; only `agents`, `lab_manager` and `usage` may change while the lab runs. |
 | `away` | Phase 3; refused with that reason. |
 | `status` | Plain text: the lab's pause, every agent with its state and reason, who waits to start, free memory, and the console's `ssh -L` line if a console socket exists. |
@@ -69,14 +69,19 @@ this site was not measured, and a stopped container frees its memory, which a fr
    says why. The stand-in has no lab tools, so it is not asked.
 
 Only a call made while the question is registered answers it, so a call made earlier, or for another
-stop, changes nothing (the property the nonce gave). The event is in memory: a restart of `serve` ends
-a stop in progress anyway. A lab without `templates` offers no tools, so its agents cannot answer and
+stop, changes nothing (the property the nonce gave). The event is in memory, but the wind-down is not:
+`Sessions.stop` keeps its deadline in `state/agents/<id>/wind_down` while it is under way, and after a crash of `serve`
+the cold start finishes it (`Control.finish_wind_downs`, `docs/design/sessions.qmd` Section 2.4): the agent is asked
+again for the time that is left, its `wound_down` call is accepted, and the stop or the replace is done once. A graceful
+shutdown of `serve` is not covered; it cuts the wait short. A lab without `templates` offers no tools, so its agents cannot answer and
 every stop waits the whole grace.
 
 A pause has no wind-down: it is used when usage is near the limit, where waiting costs usage.
 
 **Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have
-news (`docs/design/sessions.qmd` Section 2.6).
+news (`docs/design/sessions.qmd` Section 2.6). It nudges an agent at most three times in a row with no progress in
+between (`NUDGES_WITHOUT_PROGRESS`); then it raises `agent.no_progress` and nudges that agent no more until it makes
+progress.
 
 ### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))
 
@@ -85,12 +90,30 @@ names the student. Each pass of `Control.cycle` runs `Control.retire`, which ask
 (passed to `Control` as `finished`) for the students that wrote a note and calls `Control.replace(student,
 note=...)` for each one that still runs, or whose replacement a crash left unfinished (record `replaced`,
 successor missing or `stopped` as `created`); a student already replaced with its successor started is skipped,
-so the replacement happens once. It does not run while the lab is paused. Because the student has written
-its note and gone idle, it is **not** asked to wind down; its successor starts with the first prompt "Read the
+so the replacement happens once. It does not run while the lab is paused.
+
+**One code path with the owner's `replace`.** The student is asked to wind down first, as the owner's `replace` asks
+it (Section 3; message `REPLACE_TEXT`: its approach has ended and a fresh student takes its slot), and has
+`stop_grace_minutes` to call `wound_down`; then it is ended, deregistered and replaced. Before this change a retired student was
+ended within one cycle of `write_handoff`, mid-turn. The wait is up to `stop_grace_minutes`, so `retire` only begins the
+replacement in a worker thread and returns (`Control._retire_pool`; a student whose replacement is under way is not begun again): the
+cycle also holds the usage rule and the watchdog. The replacements run one at a time (`_replace_lock`), so students that end
+together wind down one after the other. The successor starts with the first prompt "Read the
 handoff note /lab/notebook/<path>, then call lab_state and continue." (`agent.HANDOFF_PROMPT`). A successor
 started by the queue (memory short) or by `resume_all` after a crash gets the ordinary first prompt; `roles/student.md` tells every student to read
 the note first, so the note is read either way. A student that ends its approach and never writes the note
-is not replaced (no one writes it for it). *Not tested with a real Claude*: that a student calls `write_handoff` when told.
+is not replaced (no one writes it for it). *Not tested with a real Claude*: that a student calls `write_handoff` when told,
+and that a student that has gone idle after its handoff reads the wind-down message (it arrives through the_lab.api;
+an idle session does not look, so such a student waits out the whole grace and is then ended).
+
+**What becomes of the old student's trials, open requests and open questions: nothing is done, on either path.**
+D-049 and D-050 say only that a fresh agent takes the slot and reads the problem's handoff note; they do not say. The
+owner's `replace` (`Sessions.replace`, `Control.replace`) never touched them, and the lab's replacement is that same
+code, so the two behave alike: the student's queued and running trials go on and keep its id (a student may stop with a
+trial in flight, Stop rule, so this is the usual case); its open requests and questions stay open, addressed to an agent that
+no longer exists; the successor has none of them in its `lab_state`. **Open point for the owner**: whether the lab should
+cancel them, close them as stale, or hand them to the successor. Until then the successor learns of the old student's
+trials only from the handoff note (`open_items`).
 
 ## 4. The usage rule
 
@@ -129,7 +152,9 @@ reply and not on the timer.
    the token file by the shell that starts it (it is never in an argument). Each reading sends the
    one-word message `ok`, then waits until the status line has written a `.lab/usage.json` dated by the new
    reply (`hooks/status_line`, Section 4), up to `PROBE_TIMEOUT_S` (120 s). The session is kept between
-   readings and ended when the pause ends. Every good own reading is kept in `state/lab_reading.json`.
+   readings and ended whenever a usage pause ends, for any reason (`control.end_probe`: the lab's own reading, the owner's `resume`,
+`pause` or `stop` of the whole lab), at `serve`'s shutdown, and at a cold start (step 10) if a crash left one; only the session
+of exactly that name is ended. Every good own reading is kept in `state/lab_reading.json`.
    **Fallback** (usage_reading.md Section 4): when the own reading fails, the agents are restarted (one
    every `resume_stagger_minutes`) once the reset time of the window that caused the pause has passed,
    where that reset time is the one the *lab* last read (`Window.resets_at`) and only if it lies after the
@@ -158,7 +183,8 @@ Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usa
   agent within six hours stop it with the reason `crash_loop`, because a fourth start would
   repeat the failure.
 - **No progress.** A student with no new trial, checkpoint, finding or report for
-  `no_progress_hours` gets one `agent.no_progress` event.
+  `no_progress_hours` gets one `agent.no_progress` event. The clock runs from its newest progress, its first start or its last
+  stop, and a nudge is not a stop for it (`stop_reason` `nudge`), so an agent that is nudged again and again is still reported.
 - **Folders** (Q-ENV-5 (a), Q-CTRL-8). Each running agent's clone and home are measured *together*
   in a child process (`rread.Child`, operation `usage`, killed after `rread.READ_TIMEOUT_S`; the
   walk is `trial.tree_usage`, which counts links and does not follow them, and stops just past

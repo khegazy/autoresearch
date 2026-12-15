@@ -269,8 +269,8 @@ class LabView:
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
         ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial is
-        in flight, a request or an approval waits for an answer, a budget extension it asked for is not
-        closed (a ``more_budget`` request that is open, held or answered), the lab is paused for usage or its
+        in flight, a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
+        waits for an answer, the lab is paused for usage or its
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
         with an extension requested ... usage pause, an approval pending, queue held"), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
@@ -297,7 +297,7 @@ class LabView:
 
         holds = (
             any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
-            or any(r.student == me and (r.status in ("open", "held") or (r.reason == "more_budget" and r.status != "closed")) for r in list_records(sub.notebook, Request))
+            or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)

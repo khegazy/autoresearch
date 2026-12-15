@@ -934,6 +934,13 @@ class Sessions:
         control package (WP9c): typing into Claude's terminal could answer a permission
         prompt, so this module does not.
 
+        **A crash in the middle.** With a ``wind_down``, its deadline (seconds since the epoch) is
+        written to ``state/agents/<id>/wind_down`` before the record and removed after the container is
+        ended. A call that finds the file and a record already in ``state`` is the finish of a call
+        that a crash of the lab manager interrupted: it does not write the record again and asks for
+        the time that is left (none, if the deadline has passed). The cold start finds such agents with
+        :meth:`pending_wind_downs`; :meth:`autoresearch.control.Control.finish_wind_downs` calls ``stop`` for them.
+
         Raises
         ------
         ValueError
@@ -942,21 +949,51 @@ class Sessions:
         if state not in ("stopped", "paused", "replaced"):
             raise ValueError(f"stop records stopped, paused or replaced, not {state!r}")
         with self._lock(agent_id):
-            record = self._write(
-                agent_id, self.read_record(agent_id), state=state, stop_reason=reason,
-                stopped_at=utc_now(), stopped_mid_turn=True,
-            )  # fmt: skip
+            marker, record = self.wind_down_file(agent_id), self.read_record(agent_id)
+            if (
+                marker.exists() and record.state == state
+            ):  # a crash left this call half done: its record is written
+                grace = max(float(marker.read_text()) - time.time(), 0.0)
+            else:
+                grace = self.config.stop_grace_minutes * 60
+                if wind_down is not None:
+                    write_durable(marker, str(time.time() + grace))
+                record = self._write(
+                    agent_id, record, state=state, stop_reason=reason, stopped_at=utc_now(), stopped_mid_turn=True,
+                )  # fmt: skip
             finished = False
             try:
-                if wind_down is not None and self.is_running(agent_id):
-                    finished = wind_down(agent_id, self.config.stop_grace_minutes * 60)
+                if wind_down is not None and grace > 0 and self.is_running(agent_id):
+                    finished = wind_down(agent_id, grace)
             finally:  # a failing hook must not leave the session running under a ``stopped`` record
                 self.end(agent_id)
+                marker.unlink(missing_ok=True)
             return (
                 self._write(agent_id, record, stopped_mid_turn=not finished)
                 if finished
                 else record
             )
+
+    def wind_down_file(self, agent_id: str) -> Path:
+        """Return ``state/agents/<id>/wind_down``: its deadline while a wind-down of the agent is under way (it survives a crash of the lab manager)."""
+        return self.state / "agents" / agent_id / "wind_down"
+
+    def pending_wind_downs(self) -> list[str]:
+        """Return the agents whose wind-down a crash interrupted: a ``wind_down`` file and a record that is not ``running``.
+
+        A file beside a ``running`` record is the crash before the record was written: nothing was begun, so it is removed.
+        """
+        found = []
+        for file in sorted((self.state / "agents").glob("*/wind_down")):
+            try:
+                state = self.read_record(file.parent.name).state
+            except ResumeRecordError:  # not resumed, and reported by :meth:`load`
+                continue
+            if state == "running":
+                file.unlink()
+            else:
+                found.append(file.parent.name)
+        return found
 
     @staticmethod
     def successor(agent_id: str) -> str:
@@ -999,7 +1036,9 @@ class Sessions:
             return new_id  # made, never started: the socket failed, so the owner tries again
         with self._lock(agent_id):
             record = self.read_record(agent_id)
-            if record.state != "replaced":
+            if (
+                record.state != "replaced" or self.wind_down_file(agent_id).exists()
+            ):  # not yet, or a crash left the wind-down pending
                 record = self.stop(agent_id, reason="replaced", state="replaced", wind_down=wind_down)  # fmt: skip
             reply = self.api.delete(f"/api/v1/agents/{record.lab_api_agent_id}")
             if reply.status_code != 404:  # already gone is fine
@@ -1066,8 +1105,11 @@ class Sessions:
 
         ``records`` were read before the control socket came up, so the owner may have
         resumed an agent since. A leftover is ended under the agent's lock, after its record
-        is read again, and only if that record still says it should not run.
+        is read again, and only if that record still says it should not run. An agent whose
+        wind-down a crash interrupted (:meth:`pending_wind_downs`) is left as it is: the control
+        finishes it (:meth:`autoresearch.control.Control.finish_wind_downs`).
         """
+        pending = self.pending_wind_downs()
 
         def should_run(record: ResumeRecord) -> bool:
             return record.state == "running" or (
@@ -1076,7 +1118,7 @@ class Sessions:
             )
 
         wanted = [a for a, r in records.items() if should_run(r)]
-        for agent_id in records.keys() - set(wanted):
+        for agent_id in records.keys() - set(wanted) - set(pending):
             with self._lock(agent_id):
                 if not should_run(self.read_record(agent_id)):
                     self.end(agent_id)

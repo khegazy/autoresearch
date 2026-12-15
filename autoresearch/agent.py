@@ -217,21 +217,27 @@ def check_private(path: Path, folder: bool = False) -> Path:
 
 
 def read_claude_token(path: Path, *, real_claude: bool = True) -> str:
-    """Return the Claude token in the private file ``path``; refuse the rehearsal placeholder if a real ``claude`` will use it (G40).
+    """Return the Claude token in the private file ``path``; the placeholder goes with a scripted command only, a real token with ``claude`` only (G40).
 
     A lab rehearsed without a token has a token file holding :data:`REHEARSAL_TOKEN` and a scripted agent command
-    (``lab_manager.agent_command``); the one place every launch of ``claude`` reads the token (the agents' start,
-    the lab's own usage reading) goes through here, so that no real ``claude`` is ever started with it.
+    (``lab_manager.agent_command``). The one place every launch reads the token (the agents' start, the lab's own
+    usage reading, ``serve``'s start) goes through here, so that no real ``claude`` is ever started with the
+    placeholder, and no scripted command, which runs with the agents' mounts, ever receives a real token.
 
     Raises
     ------
     ValueError
-        If the file is not private (:func:`check_private`), or holds the placeholder and ``real_claude`` is true.
+        If the file is not private (:func:`check_private`), holds the placeholder and ``real_claude`` is true, or
+        holds anything else and ``real_claude`` is false.
     """
     token = check_private(path).read_text().strip()
     if real_claude and token == REHEARSAL_TOKEN:
         raise ValueError(
             f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command or put a real token there"
+        )
+    if not real_claude and token != REHEARSAL_TOKEN:
+        raise ValueError(
+            f"lab_manager.agent_command replaces claude, so {path} must hold the rehearsal placeholder {REHEARSAL_TOKEN}, not a real token: a scripted command must never receive a real token"
         )
     return token
 

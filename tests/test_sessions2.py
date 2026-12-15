@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import wait
 from pathlib import Path
 
 import autoresearch.sessions as sessions_module
@@ -222,7 +223,7 @@ def stop_answer(lab, view=None):
     return (view or lab.view).stop(lab.agent)["decision"]
 
 
-def test_the_stop_gate_holds_for_an_extension_that_was_asked_for_and_is_not_closed(
+def test_the_stop_gate_holds_for_an_extension_that_awaits_an_answer_and_not_once_it_is_answered(
     tmp_path,
 ):
     from autoresearch.records import Request, write_record
@@ -230,19 +231,14 @@ def test_the_stop_gate_holds_for_an_extension_that_was_asked_for_and_is_not_clos
     lab = make_phase1(tmp_path)
     assert stop_answer(lab) == "block"
     fields = dict(originator="student1-g1", created_at=NOW, reason="more_budget", problem="P-001", fields={}, student="student1-g1", judged=True, round_cap=2)  # fmt: skip
-    write_record(lab.notebook, Request(id="R-0001", status="answered", **fields))
-    assert (
-        stop_answer(lab) == "allow"
-    )  # answered, not closed: the extension is not yet given
-    write_record(lab.notebook, Request(id="R-0001", status="closed", **fields))
-    assert stop_answer(lab) == "block"
-    write_record(
-        lab.notebook,
-        Request(id="R-0002", status="answered", **{**fields, "reason": "blocked"}),
-    )
-    assert (
-        stop_answer(lab) == "block"
-    )  # an answered request of another reason holds nothing
+    for status, answer in (
+        ("open", "allow"),
+        ("held", "allow"),
+        ("answered", "block"),
+        ("closed", "block"),
+    ):  # spec Sec. 5.4: "one of its requests awaits an answer"
+        write_record(lab.notebook, Request(id="R-0001", status=status, **fields))
+        assert stop_answer(lab) == answer, status
 
 
 @pytest.mark.parametrize(
@@ -582,8 +578,14 @@ def ending(lab, monkeypatch):
     """A running postdoc and student whose approach ended and who wrote its handoff note (the control's ``finished`` says so)."""
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
-    monkeypatch.setattr(rig.control, "wind_down", lambda *a: pytest.fail("a finished student is not asked to wind down"))  # fmt: skip
+    rig.asked = []  # the wind-downs the control asked for: (agent, seconds); the agent answers at once
+    monkeypatch.setattr(rig.control, "wind_down", lambda agent, seconds: rig.asked.append((agent, seconds)) or True)  # fmt: skip
     return rig
+
+
+def retire(rig):
+    """Run ``Control.retire`` and wait for the replacements it began (they run in worker threads)."""
+    wait(rig.control.retire(), timeout=60)
 
 
 def states_of(rig):
@@ -593,7 +595,7 @@ def states_of(rig):
 def test_a_student_that_wrote_its_handoff_is_replaced_once_and_its_successor_is_pointed_at_the_note(
     lab, ending
 ):
-    ending.control.retire()
+    retire(ending)
     assert states_of(ending) == {POSTDOC: ("running", None), S1: ("replaced", "replaced"), "student1-g2": ("running", None)}  # fmt: skip
     argv = lab.container("test-lab--student1-g2")["command"]
     assert (
@@ -604,7 +606,7 @@ def test_a_student_that_wrote_its_handoff_is_replaced_once_and_its_successor_is_
     for _ in range(
         3
     ):  # the next passes find the successor started: no second replacement
-        ending.control.retire()
+        retire(ending)
     assert run_calls(lab) == runs and len(ending.added) == 1
 
 
@@ -619,13 +621,13 @@ def test_a_crash_between_the_steps_of_the_replacement_is_finished_by_the_next_pa
             )  # after the record was replaced and the successor made, before it started
 
     monkeypatch.setattr(ending.control, "add_agent", add_agent)
-    ending.control.retire()
+    retire(ending)
     assert states_of(ending)[S1] == ("replaced", "replaced") and states_of(ending)["student1-g2"] == ("stopped", "created")  # fmt: skip
-    ending.control.retire()
+    retire(ending)
     assert states_of(ending)["student1-g2"] == ("running", None)
     assert lab.container("test-lab--student1-g2")["command"][-1].endswith(f"{NOTE_PATH}, then call lab_state and continue.")  # fmt: skip
     runs = run_calls(lab)
-    ending.control.retire()
+    retire(ending)
     assert calls == ["student1-g2", "student1-g2"] and run_calls(lab) == runs and len(states_of(ending)) == 3  # fmt: skip
 
 
@@ -633,14 +635,14 @@ def test_nobody_is_replaced_while_the_lab_is_paused_or_when_the_student_is_not_t
     lab, ending
 ):
     ending.control.pause()
-    ending.control.retire()
+    retire(ending)
     assert states_of(ending)[S1][0] == "paused"
     ending.control.finished = lambda: {
         S1: NOTE_PATH,
         "student9-g1": NOTE_PATH,
     }  # and a note of a student the lab does not have
     ending.control.command("resume", {})
-    ending.control.retire()
+    retire(ending)
     assert states_of(ending)[S1] == ("replaced", "replaced") and "student9-g2" not in states_of(ending)  # fmt: skip
 
 

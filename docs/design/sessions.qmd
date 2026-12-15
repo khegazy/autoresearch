@@ -147,6 +147,18 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
    hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
 
+**A bound** (`Control.wake`, `NUDGES_WITHOUT_PROGRESS` = 3, provisional; my reasoning, not the spec). `nudge`
+only spaces nudges, so an agent that went idle again after each one would be nudged every `nudge_min_minutes` for
+ever, each time reading its whole context again, and the cycle "Stop gate exhausted, nudge" would never end. `wake`
+counts the nudges of an agent with **no progress in between**, where progress is the watchdog's own definition
+(`control.progress_times`: a trial, checkpoint, finding or report newer than the last nudge), and after three it nudges
+that agent no more and raises `agent.no_progress` once (not again if the watchdog raised it already). Progress starts the
+count again. The count and the time of the last nudge are `state/agents/<id>/nudges` (a JSON pair, written durably at
+each nudge), so a restart of `serve` keeps them; a damaged file counts as zero. A nudge is also **not a start for the
+no-progress clock**: the watchdog does not read the `stopped_at` of a record whose `stop_reason` is `nudge`, so a nudged agent
+is still reported after `no_progress_hours` (the earlier `stopped_at` is lost with the nudge's, so the clock then runs from the
+first start of the agent or its last progress).
+
 The record stays `running` through the restart (`start` with `restart_reason="nudge"`: `stop_reason`
 `nudge`, `stopped_mid_turn` false, `restarts` one more), so a crash in the middle is resumed by the next
 cold start like any other. **UNVERIFIED with a real Claude**: that the Stop hook marks the end of a turn,
@@ -200,6 +212,16 @@ words come after `--` where tmux accepts it. The fake tmux asserts the form of e
    session, even if the callback raised.
 4. Write `stopped_mid_turn: false` if the callback returned `True`.
 
+**A crash in the middle of a wind-down.** With a callback, the deadline (seconds since the epoch) is written to
+`state/agents/<id>/wind_down` before step 1 and removed after step 3. A cold start that finds the file with a record
+that is not `running` (`Sessions.pending_wind_downs`) leaves that agent's session alone in `resume_all`, and
+`Control.finish_wind_downs` (a task of `serve` after step 12) calls `stop` or `replace` for it again: `stop` finds the
+file and a record already in the wanted state, does not write the record again, and asks (again) for the time that is
+left (none, if the deadline has passed), then ends the container and removes the file. A file beside a `running` record is the crash
+before step 1 and is removed: nothing was begun. What follows is read from the record (`replaced`: the replace is repeated,
+with the student's handoff note if it wrote one; otherwise the stop is finished), so the file holds only the deadline. A
+graceful shutdown of `serve` is not covered: it cuts the wait short (`stopping`) and the stop goes on to its end.
+
 The callback is a seam. Typing into Claude Code's terminal to ask for a wind-down could answer
 a permission prompt (Enter selects the default, "Yes"), so asking the agent is the job of the
 control package ([Control](control.qmd), Section 3), which has the message channel. The
@@ -218,9 +240,9 @@ says anything else is left alone, so a stop or pause that happens at the same ti
 `paused` may now move to `paused` (the cause can change, for example when the owner pauses an
 agent the usage rule had paused).
 
-A student that finished its approach is replaced without a wind-down, because it has already written its
-handoff note (G30; `Control.retire`, `docs/design/control.qmd` Section 3.1). `Sessions.successor` names the next
-generation of a slot, for `replace` and for that check.
+A student that finished its approach is replaced by the same `Control.replace` as the owner's, which winds it down first
+(G30; `Control.retire`, `docs/design/control.qmd` Section 3.1). `Sessions.successor` names the next
+generation of a slot, for `replace`, for that check and for `Control.resume`.
 
 ### 2.7 A rehearsal without a token (G40)
 
@@ -235,6 +257,14 @@ container). The lab's own usage reading (`probe_session`, `sdk_usage`) also refu
 `Control.cycle` logs (a wrong configuration, like a token file others can read); set `usage.lab_reading: none`
 in such a lab. With the placeholder and a scripted command no real `claude` is ever run. *Tested* with the fake
 `claude` on the containers' PATH (`tests/test_sessions2.py`, G40), including `serve`.
+
+**Loud and safe.** The rule runs both ways and is one function, `read_claude_token(path, real_claude=...)`: a scripted
+`agent_command` is allowed only with the placeholder in the token file, so a scripted command, which runs with the
+agents' mounts, never receives a real token; any other token value with `agent_command` set is a `ValueError`. `serve` calls
+it at the start, before it takes the lock, so it refuses to start with that message; `Sessions.start` calls it too. At the
+start `serve` logs a warning and adds the words "REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" to
+the summary of the owner event `lab_manager.restarted` (with `data.rehearsal` true); there is no event of its own. A `reload`
+that changes `agent_command` is refused ("cannot change while the lab runs"): the token file was checked against the old value.
 
 ## 3. The lock record and the sockets folder
 
@@ -301,9 +331,9 @@ which is how the S16 test kills the process at every point.
 | 7 | Reconcile submissions | hook (WP9b) |
 | 8 | Budget counters from run records | hook (WP9b, WP9c) |
 | 9 | Register the `lab_manager` identity; register again any agent the server lost | here |
-| 10 | Remove leftover env files; clean up scorer and fetch containers and folders | here; hook (WP9b) |
+| 10 | Remove leftover env files; clean up scorer and fetch containers and folders; end the probe session `<lab>--usage-probe` a crash left | here; hook (WP9b) |
 | 11 | Start the proxy, one socket per live agent; start the control socket and the control loop | here; the console is a hook (WP10) |
-| 12 | Create the cast (after `sessions.load()`), rewrite the managed settings, resume the agents; an agent that was not resumed is an `agent.died` event with cause `not_resumed` | here |
+| 12 | Create the cast (after `sessions.load()`), rewrite the managed settings, resume the agents; an agent that was not resumed is an `agent.died` event with cause `not_resumed`; then a task finishes the wind-downs a crash interrupted (Section 2.4) | here |
 | 13 | Emit `lab_manager.restarted` | here |
 
 The cast is `postdoc`, `student<n>-g1` for `n` up to `students.count` of `lab.yaml`, and
@@ -322,7 +352,7 @@ with a built environment (Section 1.5: no inherited variables; git told to ignor
 global configuration). It is told to die with the lab manager (`prctl(PR_SET_PDEATHSIG,
 SIGTERM)`, `prctl(2)`), so a killed `serve` leaves no server; a leftover socket file is removed, but
 a socket something still listens on is refused. On SIGTERM, SIGINT or SIGHUP `serve` stops the
-proxy and the servers and releases the lock; the agents' sessions are left running in tmux, and
+probe session, the proxy and the servers and releases the lock; the agents' sessions are left running in tmux, and
 the next cold start ends and resumes them.
 
 ### 5.1 After a crash (S16)
