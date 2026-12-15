@@ -1716,6 +1716,11 @@ class Submission:
                 "qos": qos,
                 "share": str(self.node_share(len(trials))),
             }  # what the job asked for: its charge depends on it (Sec. 2.5); kept as asked if the site file changes
+            # The results first: a crash before the event repeats this step (the experiment is found by its
+            # batch id), while an event without the results would leave them without the label that the
+            # job's measured charge is matched by.
+            for trial in trials:
+                write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, server=server, experiment_label=label, charge_node_hours=self.runs[trial].reserved_node_hours))  # fmt: skip
             emit(
                 self.events,
                 "trial.experiment",
@@ -1724,8 +1729,6 @@ class Submission:
                 data=asked,
             )
             self.experiment[batch] = {**asked, "ended": False}
-            for trial in trials:
-                write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, server=server, experiment_label=label, charge_node_hours=self.runs[trial].reserved_node_hours))  # fmt: skip
 
     def dump_result(self, trial: str, **facts: object) -> str:
         """Update a trial's ``result.json`` with facts and return its text (the file is rewritten as facts arrive, Sec. 3.4)."""
