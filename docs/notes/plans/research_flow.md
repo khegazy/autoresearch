@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q-PLAN-2 items 1 to 9
+status: draft; open points are the questions listed under Open points
 opened: 2026-12-14
 ---
 
@@ -25,9 +25,9 @@ opened: 2026-12-14
   your ranking system, and marks the current best (Plan L234).
 - An accepted approach is then **refined** (tuned) so that later approaches are compared
   against what it can really do, ablated, and closed.
-- In the figures, solid boxes are decided (in the plan or by your answers). Dashed boxes
-  are proposals still waiting for your answer; their labels Q1 to Q9 are the items of
-  Q-PLAN-2, in `docs/notes/questions/open.md`, copied with their options under "Open points" at the end.
+- Everything in the figures is decided, in the plan or by your answers of 14 Dec 2026
+  (Q-PLAN-2, Q-PLAN-13, Q-PLAN-14). The open questions that still change this flow are
+  listed under "Open points" at the end.
 
 ## The units
 
@@ -87,12 +87,21 @@ flowchart TB
 - **Postdoc.** One agent with one conversation for the whole lab. It plans and agrees
   approaches with the students on every problem, rules on verdicts and writes the digest.
 - **Students.** A fixed number of slots, `students.count` (1 to 8). Each student session
-  works on one problem, for all its approaches to that problem, which can take days to
-  weeks; several students may share a problem. When a student has finished its problem,
-  the lab manager ends that session and starts a **fresh agent** in the slot for the next
-  problem (Plan L757, your decision of 13 Dec 2026). Only written material carries over:
-  reports, findings, idea notes, code, the library and a handoff note; the conversation
-  does not (Plan L769).
+  works on one problem at a time, for one or more approaches, which can take days to
+  weeks; several students may share a problem, since a problem can be broad and hard. A
+  student may **move to another problem between approaches** (your rule of 14 Dec: the
+  postdoc proposes, the student agrees or declines, and if they disagree the student's
+  choice stands; see "When problems depend on each other", item 6). **When a student
+  finishes an approach** (closed, Bad or rejected), it writes a handoff note with what it
+  has learned and what the next agent should know; the lab manager then ends that session
+  and starts a **fresh agent** in the slot (your rule of 14 Dec 2026, which replaces the
+  plan's "at the end of a problem", Plan L757). The one exception: a student moving to the
+  problem its own problem waits on keeps its conversation (Q-PLAN-10 (c), confirmed in
+  Q-PLAN-11 and Q-PLAN-12). Only written material carries over: reports, findings, idea notes, code, the
+  library and the problem's **running handoff note**, which each departing student updates
+  (what it learned, next ideas, traps in the code, open items); the conversation does not
+  (Plan L769). This keeps each conversation short. Students must write code the next agent
+  can understand, and document any trick it depends on (`plans/role_pack.md`).
 - **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
   context for each report, capability or study.
 - How the students are spread over the open problems is agreed in the planning discussion
@@ -114,15 +123,20 @@ flowchart LR
   A -- "candidate (a commit)" --> S
   B -- "candidate" --> S
   C -- "candidate" --> S
-  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test"]
+  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test<br/>(a tuned version needs only<br/>a better mean)"]
   S --> L["Leaderboard<br/>every candidate, ranked,<br/>marks the current best"]
   L -.->|rank and rounded score only| A & B & C
-  S -- "accepted" --> R["Refinement of the accepted<br/>approach (Q2 to Q7)"]
-  R -- "tuned version becomes<br/>the reference" --> L
-  classDef open stroke-dasharray: 6 4
-  class R open
+  S -- "accepted" --> R["Refinement of the accepted<br/>approach, if it needs it:<br/>at most 3 rounds or 20% of the pool"]
+  R -.->|"final tuned version:<br/>one hidden full evaluation"| S
 ```
 
+- **Every** candidate the scorer judges goes straight to the leaderboard, accepted or not
+  (Plan L234): a rejected candidate is never refined, and an accepted one appears at once as
+  the current best. Only an accepted one also goes on to refinement.
+- Refinement ends by sending its final tuned version back to the scorer for one hidden full
+  evaluation; that result reaches the leaderboard by the same arrow, as the current
+  best's new version, and does not start another refinement. The tuned version needs only a
+  better mean there, not the acceptance test (your answer to Q4).
 - Students see the leaderboard's order and each candidate's overall score rounded to
   delta, never the hidden cases or how the rank is computed (Plan L234, L1015-1024).
 - A result well above the current best is a **key finding** and is pushed to every
@@ -136,49 +150,94 @@ flowchart TD
   idea["Idea: seeded by you, the student's own,<br/>built on others' results, or from the revisit list"]
   note["Approach note: claim, first decisive test,<br/>kill criterion, budget share"]
   agree{"Postdoc agrees?<br/>(after 4 rounds the<br/>student's choice stands)"}
-  trials["Trials: as many as the student's<br/>allocation allows, reported to no one"]
-  screen["Screen: cheap version, 3 seeds,<br/>working evaluation"]
+  trials["Trials: as many as the approach's<br/>agreed budget allows; a checkpoint on the<br/>board every quarter of the budget"]
+  screen["Screen: cheap version, 3 seeds,<br/>working evaluation, when the student<br/>judges it ready, at the latest at<br/>half of the approach's budget"]
   verdict{"Verdict: student proposes,<br/>skeptic audits, postdoc decides"}
-  bad["Bad: stops, failure log kept,<br/>best ones go on the revisit list (Q9)"]
+  bad["Bad: stops, failure log kept,<br/>best ones go on the revisit list"]
   cand["Candidate: the student names a commit,<br/>it gets number i on the problem"]
   full["Hidden full evaluation and<br/>acceptance test at the level for candidate i"]
   rej["Rejected: listed and ranked<br/>on the leaderboard"]
   best["Accepted: the new current best"]
-  refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first (Q2 to Q7)"]
-  abl["Ablation, by a different student:<br/>which parts carry the gain"]
+  refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first"]
+  refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference"]
+  abl["Ablation, by the next fresh agent the<br/>postdoc assigns: at most 2 rounds on the<br/>working evaluation"]
   close["Close: result card, four checks,<br/>locked test set"]
-  next["Next approach (Stage 3, Q1):<br/>read the Good results and Bad logs<br/>on the problem, choose the next idea"]
+  next["Running handoff note updated, then<br/>a fresh agent in the slot. Next approach (Stage 3):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
 
   idea --> note --> agree --> trials --> screen --> verdict
-  verdict -- "Engineer (at most 2 more tries)" --> trials
+  verdict -- "Engineer: fix or tune, screen again<br/>(within the budget, at most 5 times)" --> trials
   verdict -- "Bad" --> bad
   verdict -- "Good" --> cand --> full
   full -- "rejected" --> rej
-  full -- "accepted" --> best --> refine --> abl --> close
+  full -- "accepted" --> best -- "needs tuning" --> refine --> refull --> abl --> close
+  best -- "no refinement needed:<br/>student proposes,<br/>postdoc decides" --> abl
   bad --> next
   rej --> next
   close --> next
   next --> idea
-  classDef open stroke-dasharray: 6 4
-  class refine,next,bad open
 ```
 
 - **Agreement** (Plan L190-198): a new approach needs a posted intent, a pre-flight check
   and a note; the student proceeds unless the postdoc objects within its next two turns. A
-  change of direction (Plan L277-286) waits for you; nothing else does.
+  change of direction (Plan L277-286) waits for you; nothing else does. There is no
+  spending limit on new work you have not seen yet: agents explore freely, and you catch a
+  missed direction change when you check the project (your answer to Q8).
 - **Screen and verdict** (Plan L219-232): *Good* means it beats the baseline's mean by
   more than delta in every screening seed; *Engineer* means it needs tuning or a fix and
-  gets at most two more tries; *Bad* means it stops.
+  goes back to trials and is screened again, within the approach's agreed budget and at
+  most 5 times (your answer to Q-PLAN-8: the count counts screening verdicts, not trials,
+  and is only a backstop); *Bad* means it stops. The student decides when to screen, but a
+  screening report is due once the approach has spent half of its agreed budget; its next
+  trial waits until the report is in (your answer to Q-PLAN-9).
 - **Candidate and acceptance** (Plan L236-262; `nominate_candidate`, spec Section 5.2): the
   lab launches the challenger's and the current best's seeds on the hidden cases. The test
   is Welch's at the level `alpha * 6 / (pi^2 i^2)` for candidate i (D-038). The baseline
-  is the first current best, tuned before any candidate (consistency item C-08).
-- **Refinement** (your answers of 14 Dec, Q-PLAN-2): only an accepted approach is refined,
-  to show what it can really do, so that a later approach is not judged better only
-  because the current best was under-tuned.
-- **Ablation and closing** (Plan L298-307).
-- **Next approach** is what the plan calls Stage 3 (Plan L265-275). It happens to one
-  student when its approach ends, not to the whole lab at once.
+  is the first current best: it is refined at the start under the same limits as any
+  accepted approach, by a student the postdoc assigns, and is not tuned again later (your
+  answer to Q7).
+- **Refinement** (your answers of 14 Dec 2026, Q-PLAN-2 Q2 to Q7): only an accepted approach
+  is refined, to show what it can really do, so that a later approach is not judged better
+  only because the current best was under-tuned. Your example: a new optimizer wins, but its
+  hyperparameters still need tuning.
+  - *Skipping:* some approaches need none, such as adding a weighting or a term to the
+    loss. After acceptance the student proposes "refine" or "skip" with a reason, and the
+    postdoc decides (the lead agent's rule for your "can be skipped if it is not
+    necessary"; D-051).
+  - *One round:* trials of variants on the working evaluation (for example a learning-rate
+    sweep), then one comparison batch there: the chosen version against the current
+    version, `acceptance.seeds` seeds each, run together. The approach's own student runs
+    it.
+  - *Limits:* at most 3 rounds or 20% of the pool, whichever comes first, for each accepted
+    candidate; reading a digest does not renew it.
+  - *The end:* the final tuned version gets one hidden full evaluation, in the same batch as
+    the current version, counted against `budget.problem.full_evals`. It becomes the
+    reference if its mean is better, with no acceptance test (Q4, Q5).
+  - *Other students:* their candidates do not wait; each is tested against the current
+    best's version at that moment, and the leaderboard records which (Q6).
+- **Ablation and closing** (Plan L298-309). Once the approach is accepted and refined (or
+  the refinement skipped), its parts are removed or replaced one at a time, each version
+  compared with the full approach, to find which parts carry the gain. Example: a new
+  optimizer that comes with a warm-up schedule and a new weight decay gives three
+  ablations. The developer and the postdoc agree what to ablate; a different agent from the
+  developer runs it, so that the developer does not confirm its own result (Plan L301).
+  The result is Good or Refine (at most one Refine, kept only if better). Then the approach
+  closes with a result card, four checks and a locked test set.
+  - *Who and which budget* (your answer to Q-PLAN-13, option (a)): the ablation is its own
+    piece of work on the problem. The developer and the postdoc agree the plan, then the
+    developer updates the handoff note and its approach ends. The next fresh agent the
+    postdoc assigns on the problem (in any slot, the developer's own included) runs the
+    ablations, the one Refine if any, and the close, with a budget agreed with the postdoc
+    from the pool. For an approach that changes a single part, the postdoc may record that
+    no ablation is needed.
+  - *Limit* (your answers of 14 Dec 2026, Q-PLAN-13 and Q-PLAN-14): at most
+    `ablation.max_rounds` rounds, 2 by default, set in the lab configuration, all on the
+    working evaluation. One round is one batch: the planned ablated versions run together
+    with the full approach; after reading the results the agent may plan one more.
+- **Next approach** is what the plan calls Stage 3 (Plan L265-275; your answer to Q1). It
+  happens to one student slot when its approach ends, not to the whole lab at once: the fresh
+  agent reads the handoff note and everyone's Good results and Bad logs, and agrees its next
+  approach with the postdoc. A Bad approach on the revisit list can be chosen again, with a
+  larger agreed budget than its first attempt had (your answer to Q9).
 
 ## Figure 3. Two students over time
 
@@ -197,19 +256,25 @@ sequenceDiagram
   A->>S: candidate 1
   S->>S: A against the baseline, k seeds each, same batch
   S->>L: accepted: A is the current best
-  loop refinement of A: at most 3 rounds or 20% of the pool (Q2 to Q5)
-    A->>S: tuned version against the current version
-    S->>L: if better, the tuned version is the reference (Q4)
+  loop refinement of A, if it needs it: at most 3 rounds or 20% of the pool
+    A->>A: tune, compare with the current version on the working evaluation
   end
-  B->>S: candidate 2, possibly while A is still refining (Q6)
+  A->>S: final tuned version: one hidden full evaluation with the current version
+  S->>L: if its mean is better, it is the current best's reference
+  B->>S: candidate 2, possibly while A is still refining
   S->>S: B against the current best at that moment
   S->>L: rejected: B is listed and ranked, A stays best
-  B->>B: next approach (Q1)
+  B->>B: handoff note, fresh agent, next approach
+  Note over A: ablation by a fresh agent (at most 2 rounds), then closing
+  A->>A: handoff note, fresh agent, next approach
 ```
 
 - Candidate numbers count candidates on the problem from every student, so B's candidate
   is number 2 and is tested at a stricter level than A's (alpha-spending, Plan L256).
-- A refinement comparison is not a candidate and takes no number (proposal, Q4).
+- A refined version is not a candidate and takes no number (your answer to Q4).
+- Both students end in "next approach": when an approach is rejected, Bad or closed, the
+  student writes its handoff note and a fresh agent takes its slot for the next idea (your
+  rule of 14 Dec).
 
 ## When problems depend on each other
 
@@ -224,8 +289,9 @@ details.
 
 ```mermaid
 flowchart LR
-  subgraph PA["Problem 1"]
+  subgraph PA["Problem 1: broad and hard, several students"]
     A["Student 1"]
+    A3["Student 3"]
   end
   subgraph PB["Problem 2"]
     B["Student 2"]
@@ -238,6 +304,7 @@ flowchart LR
   WAIT["Problem 2 waits on Problem 1:<br/>waits_on set by the postdoc or you,<br/>day clock stopped"]
   CLEAR["Postdoc asked to review:<br/>Problem 1 posts a finding, a summary<br/>or code, or a student says use<br/>Cleared at once if Problem 1 closes"]
   MEET["Meeting: a student may invite<br/>the authors of findings or<br/>reports it cites"]
+  MOVE["Student 2 moves to Problem 1<br/>after its approach ends: proposed by<br/>the postdoc, agreed with the student<br/>If they disagree, the student's choice stands"]
   XN["Candidate also judged by<br/>Problem 2's evaluator<br/>Accepted: 25% of the approach's<br/>cost given back"]
   A --> KF --> B
   A --> SUM --> B
@@ -251,6 +318,7 @@ flowchart LR
   PEND --> CLEAR
   CLEAR -->|still blocked| WAIT
   B --> MEET --> A
+  WAIT --> MOVE --> PA
   A -->|candidate that addresses Problem 2| XN
 ```
 
@@ -287,7 +355,7 @@ What your answers add:
    `waits_on` on the waiting problem, naming the problem and the issue.
    - *While it waits:* the problem's calendar-day clock stops, its students move to other
      open work on it, the digest shows what it waits on and for how long, and the postdoc
-     may move a student slot, as a fresh agent, to the blocking problem.
+     may propose that a student move to the blocking problem (item 6).
    - *Clearing it* (your addition): the lab asks the postdoc to review the entry each time
      the blocking problem posts a key finding or completion summary or puts code on the
      pending branch, and each time a student on the waiting problem answers "use it" or
@@ -314,6 +382,23 @@ What your answers add:
    reward and to cover the costs of solving a different issue as well"
    (`budget.cross_problem_refund_share`; spec R5-24, log D-041).
 
+6. **A student moves to another problem** (your rule of 14 Dec 2026). A problem can be broad
+   enough for several students, and a time can come when problem P cannot progress until
+   problem Q is solved. A student may then move to Q, only between approaches (after its
+   approach is closed, Bad or rejected).
+   - *Who starts it:* the postdoc proposes the move, with a reason (spec tool
+     `propose_move`).
+   - *Agreement:* the student accepts or declines, with a reason (`answer_move`); they may
+     discuss it first. If they still disagree, the student's choice stands, as for a
+     disagreement over an approach (Plan L196), and the decision log and the digest show it
+     to you.
+   - *Budget:* the student's unspent allocation on P returns to P's pool, and the postdoc
+     allocates it a share of Q's pool. No budget moves between problems, so you are not
+     needed (Plan L285).
+   - *Its memory:* the student writes its handoff note as at every approach end. Moving to
+     the problem its own problem waits on, it keeps its conversation; any other move brings a
+     fresh agent (your answer to Q-PLAN-10, option (c), confirmed in Q-PLAN-11 and Q-PLAN-12).
+
 ## What changed in my description
 
 - Earlier I described Stage 3 with ScientistTwo's rounds (Nam et al., 2026,
@@ -327,106 +412,10 @@ What your answers add:
 
 ## Open points
 
-These are the points of Q-PLAN-2 still waiting for your answer, copied here so they sit next
-to the figures that label them Q1 to Q9. `docs/notes/questions/open.md` is the source of
-truth: if the two differ, it wins, and your answers are recorded there. The recommended
-option is in bold, and the build follows it until you answer.
+Q-PLAN-2, Q-PLAN-13 and Q-PLAN-14 are answered; your answers are in
+`docs/notes/questions/answered.md`. These questions in `docs/notes/questions/open.md` still change this flow
+(not copied here; `open.md` is the source of truth):
 
-### Q1. What is Stage 3 in a lab with no rounds?
-
-The plan's Stage 3 (Plan L265-275) copies
-ScientistTwo's evolver (Nam et al., 2026, arXiv:2609.19644, Section 3.3): one pipeline
-runs ideas in rounds, and after each round an agent reads all Good results and Bad failure
-logs and proposes the next ideas. The lab has no rounds: students work in parallel and
-each approach ends at its own time.
-- (a) **Keep it as a checkpoint of one student, renamed "Next approach":** when a
-  student's approach ends (Bad, rejected, or closed), the student and the postdoc read the
-  Good results and Bad logs of everyone on the problem and choose its next approach, which
-  may build on others' results, be a seeded idea, or come from the revisit list.
-- (b) Drop Stage 3 as a stage and keep only the plan's "Changing course" rule (Plan L196).
-- *Recommendation:* (a). It keeps what the evolver adds (reading everyone's results before
-  choosing) without rounds.
-
-### Q2. What is one refinement round?
-
-- (a) **Screening trials of variants on the selection cases (for example a learning-rate
-  sweep), then one comparison batch: the chosen version against the current version,
-  `acceptance.seeds` seeds each, run together.** Three rounds are three comparisons. The
-  approach's own student runs it; Stage 4's one "Refine" after ablation (Plan L302) counts
-  as one of the three if any are left.
-- (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
-- *Recommendation:* (a).
-
-### Q3. Whose budget does refinement use, and does it renew?
-
-- (a) **20% of the problem's pool for each accepted candidate, spent whether or not you
-  have read a digest; a digest read does not renew it.**
-- (b) 20% of the pool in total for all refinements on the problem.
-- *Recommendation:* (a). Each new current best deserves a fair tuning; the pool and the
-  limit of 10 full evaluations per problem bound the total.
-
-### Q4. How does a refined version become the reference?
-
-- (a) **If its mean log score (Eq. (1)) is lower than the current version's in the
-  comparison batch, it replaces it, with no acceptance test and no candidate number.**
-  Reason (my reasoning): a stronger reference can only make the lab reject more, never
-  accept a false improvement; the reference is re-run in every acceptance test (plan
-  Sec. 6, step 1), so a lucky comparison does not carry over; and refinements do not use
-  up the stricter levels of later candidates. The claim "beat the previous best by delta"
-  stays with the original candidate.
-- (b) It must pass the acceptance rule like any candidate. Small tuning gains below delta
-  would then be lost, and each refinement takes a candidate number.
-- *Recommendation:* (a).
-
-### Q5. Which cases is refinement judged on?
-
-- (a) **Rounds compare on the selection cases; the final version gets one hidden full
-  evaluation, counted against `budget.problem.full_evals`, which becomes its reference
-  record.**
-- (b) Every round on the hidden cases: up to 3 of the problem's 10 full evaluations per
-  refinement.
-- *Recommendation:* (a).
-
-### Q6. Do other students' candidates wait while an approach is refined?
-
-- (a) **No. A candidate sent during a refinement is tested against the current best's
-  version at that moment; the leaderboard records which version it was compared with.**
-- (b) Yes, candidates on the problem wait until the refinement ends. Fairer comparisons,
-  but students stall, against the lab's asynchronous design.
-- *Recommendation:* (a).
-
-### Q7. Is the baseline refined under the same rule?
-
-The plan tunes the baseline with the
-same trial budget as a new approach and tunes it again the first time an approach beats
-it (Plan L223; the spec makes the tuned baseline the first current best, item C-08).
-- (a) **Treat the baseline as the first accepted approach: it is refined at the start,
-  under the same limits (3 rounds, 20%), and the "tune again when first beaten" rule is
-  dropped.** One rule for every current best.
-- (b) Keep the plan's two baseline rules beside refinement.
-- *Recommendation:* (a).
-
-### Q8. The safety net for a missed direction change.
-
-The old cap also limited the damage
-if the direction-change test misses a change (Plan L288); two of that test's rows rest on
-the postdoc judging its own work. Limiting the cap to refinement removed that.
-- (a) **A cap on unseen new approaches:** approaches agreed since the last digest you
-  marked read, other than refinements and the baseline, may spend at most 20% of the pool
-  (10% when you are away); then only they wait for your next digest read. Work you have
-  seen never waits. One counter (spec gate 8b, provisional).
-- (b) A first look per approach: a new approach runs only its first decisive test until
-  you have seen it. The agent sizes that test itself, and nothing bounds the total.
-- (c) A fresh-context skeptic checks every new approach against the direction-change test
-  before its first trial. Still an agent's judgement, which the plan warns drifts
-  (Plan L107), and it costs skeptic time on every approach.
-- *Recommendation:* (a).
-
-### Q9. When is the revisit list screened again?
-
-The plan screens the best Bad approaches
-again "at a longer budget each round" (Plan L226), but there are no rounds.
-- (a) **A student may choose a revisit item as its next approach (Q1), screened at a
-  longer budget than before.**
-- (b) Every revisit item is screened again at each daily digest.
-- *Recommendation:* (a).
+- **Q-SPEC-2.** Failed seeds: what a failure that is not the code's fault, or a failure of
+  the current best's seed, does to a candidate.
+- **Q-CTRL-7.** A temporary compute-node session for an agent short of login-node memory.

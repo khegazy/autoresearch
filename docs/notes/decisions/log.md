@@ -627,3 +627,202 @@ up to the verdict) are recorded in `answered.md` for the owner to correct. Phase
 *Reverse if:* students start answering `addresses` to collect refunds; the postdoc's
 agreement before a cross-problem nomination would then be the remedy (Q-PLAN-7 option (a)
 as first asked).
+
+**D-042. Owner's answers to Q-PLAN-4 (C-32, C-39, C-45, C-53, C-55, C-58) and Q-ENV-4 (14 Dec
+2026).** *C-55:* a lab no longer lives on one named login node. The site file's
+`login.node` is removed; `lab.site` names the machine (`perlmutter`, `frontier` or
+`local`), and `autoresearch start` writes `<pa>/private/<lab>/login_node.txt` (mode 600)
+with the node and the SSH commands for a shell and the console, so the owner can spread
+projects over nodes and find each one. The console command now has one source,
+`control.console_command`, used by `status` and `start`; test
+`test_start_records_its_login_node_for_the_owner`. The file joins the list the
+private-repository ignore check must cover (issue `private_repo_ignores_not_checked.md`).
+*C-58:* `acceptance.seeds` is required per lab, with no default; the build and test labs use
+4 seeds, so a candidate is 2 jobs and fits rule 6. *C-32:* GitHub through the owner's own
+account with `main` protected; a machine account is a possible later change. *C-39:*
+Frontier is left to a later agent. *C-45:* the two-extension cap stays. *C-53:* no remote
+copy during the build, the laptop hub before the first real project. *Q-ENV-4:* the
+3-agent limit counts only the build's subagents. Spec revision R5-25. Still open: C-12 (a
+new proposal, (d)), C-14 and C-34 (explained in
+`research/2026-12-14_acceptance_rule_explained.md`), and C-23, merged into Q-SEC-1 with
+step-by-step instructions and a proposed fallback restart from the lab's own last reading.
+*Reverse if:* a site requires a fixed node (then `login.node` returns as a site setting).
+
+**D-043. Welch's test is not level-safe for unequal spreads at 4 seeds; D-038's "held its
+level" holds only for equal spreads (lead agent, 14 Dec 2026).** The acceptance-rule
+explainer for the owner (`research/2026-12-14_acceptance_rule_explained.md`, written for
+C-14 and C-34 at 4 seeds, C-58) was reviewed adversarially. Its numbers and 20 citations
+were confirmed independently; one claim was wrong: with 4 seeds and one arm's variance 10
+to 30 times the other's, Welch accepts 1.3 to 2.9 times its level at candidates 3 to 10
+(1.09 to 1.22 alpha summed over 10 candidates). D-038's simulations had equal spreads. The
+docstring of `acceptance.py` now says so, and issue
+`welch_exceeds_level_with_unequal_spreads.md` records the defect, three possible fixes, and
+a simulation of the conservative degrees of freedom k - 1: level-safe, but the bar at
+candidate 5 rises from 5.23 to 8.18 standard deviations. The earlier C-14 table was
+computed with the pooled Student test; open.md carries the corrected Welch values. No
+change to the rule itself until the owner decides C-14. Scripts:
+`$AUTORESEARCH_SCRATCH/research/2026-12-14_acceptance_explainer/`.
+
+**D-044. The usage reading is revised from the owner's measured Frontier test T7 (14 Dec
+2026).** The Perlmutter site test took T7 from documentation; the owner's Frontier test
+measured it on his own account (a Team plan), and usage is per account, so it holds here. A
+status line receives `rate_limits.five_hour` and `.seven_day` (`used_percentage`, a whole
+number, and `resets_at`), only after the session's first reply, and the numbers change only
+when that session replies; the timer re-runs the script with old numbers. Consequences, in
+`plans/usage_reading.md`: the agents' `hooks/status_line` (still unwritten) dates its
+reading by the transcript's modification time, not the clock, or a stale reading would look
+fresh; the lab's own reading may need a small tool-less session of its own, nudged by a
+one-word message, if `claude -p /usage` (as built, unverified) returns nothing; the lab's
+own `resets_at` allows a restart without the owner when later readings fail (Q-SEC-1, step
+5); S13 now has four checks. New question Q-CTRL-6 (pause at 93% instead of 95%). The
+upstream retry loop seen in Frontier T8 is added to issue
+`slurm_limit_resubmits_without_backoff.md`. Nothing about Frontier itself is built (C-39).
+*Reverse if:* S13 shows `claude -p /usage` returns the usage with the owner's login; the
+probe session is then unnecessary.
+
+**D-045. A tuned version becomes the reference on a better mean, without an acceptance test
+(owner, 14 Dec 2026, Q-PLAN-2 Q4 (a)).** In reply to the question on Figure 1 of
+`plans/research_flow.md`, whose only open choice was Q4, the owner answered "option a". Spec
+gate 8a (R5-26): a refinement's tuned version replaces the current version if its mean log
+score (Eq. (1)) is lower in the comparison batch; it takes no candidate number and spends no
+acceptance level, and the claim "better by delta" stays with the original candidate. Reason:
+a stronger reference only makes later acceptance tests stricter, and the reference is re-run
+in every test (plan Sec. 6, step 1), so a lucky comparison does not carry over. Figures 1
+and 2 send the tuned version back through the scorer for one hidden full evaluation (Q5,
+still open). *Reverse if:* the owner reads "option a" as the answer to another question.
+
+**D-046. An *Engineer* verdict is limited by the approach's budget, with a backstop count of
+5 (owner, 14 Dec 2026, Q-PLAN-8 (c)).** The plan's "at most two more rounds" (Plan L227)
+came from ScientistTwo, which has no compute budget per idea. The owner chose both limits:
+the approach's agreed `budget_request` first, and `screen.engineer_rounds` = 5 as a backstop
+against endless reviews (the option's example value; no number was given). Spec R5-27; no
+code reads the setting yet. Figure 2 of `plans/research_flow.md` now says the count counts
+screening verdicts, not trials, and that a checkpoint goes to the board every quarter of
+the budget (it said "reported to no one", which contradicted Plan L198). New question
+Q-PLAN-9: when a screen must happen. *Reverse if:* the owner gives another number.
+
+**D-047. A screening report is due at half of the approach's budget (owner, 14 Dec 2026,
+Q-PLAN-9 (b)).** The plan let a student screen whenever it judged its approach ready and set
+no deadline, so the skeptic's and postdoc's verdict could come after most of the budget was
+spent, leaving nothing for *Engineer* returns (D-046). The student still chooses when to
+screen, but once the approach's trials have spent `screen.due_share` = 0.5 of its agreed
+`budget_request` (node-hours), gate 6 holds its next trial until a screening report is
+submitted, as it does for a late checkpoint. Spec R5-28; Phase 2 (reports and gates). No
+code yet. *Reverse if:* approaches routinely need more than half their budget to reach a
+first usable version (raise the share per lab).
+
+**D-048. Students may move between problems between approaches (owner, 14 Dec 2026).** The
+owner: "A problem may be broad and hard enough that it requires multiple students ... at
+some point problem P will get to a point where problem Q must be solved first. Therefore,
+students should be able to switch between problems after they finish an approach. This
+switching should be started by the postdoc, but the student and postdoc should agree. If
+they don't agree then use your rule of going with the student." Spec R5-29: the postdoc's
+`propose_move` and the student's `answer_move`, allowed only when the student has no
+approach in progress; a decline stands and is shown in the digest; decision kind
+`problem_move`. On a move the student's unspent allocation returns to the old problem's
+pool and the postdoc allocates from the new one, so no budget moves between pools (Plan
+L285). This replaces D-040's "the postdoc may move a student slot, as a fresh agent, to the
+blocking problem". Whether the moving student keeps its conversation is Q-PLAN-10
+(recommended: yes, with a handoff note for the problem it leaves). Phase 3; no code yet.
+
+**D-049. A fresh student agent at the end of every approach (owner, 14 Dec 2026, Q-PLAN-10
+(c) with his rule).** The owner: "I still want student agents to be replaced when they
+finish an approach. That studen agent should write down what it has learned and
+information that the following agent should have. This keeps agents from running too long
+and loosing context." This replaces the plan's replacement at the end of a problem (Plan
+L757, 13 Dec). Spec R5-30: `write_handoff` is due at every approach end (closed, Bad or
+rejected), the handoff gains `learned` and `approach`, and the lab manager then starts a
+fresh agent in the slot whose first reading is the problem's handoff notes. Q-PLAN-10 (c) is
+read as the one exception: a student moving to the problem its own problem waits on keeps
+its conversation. That reading is asked back as Q-PLAN-11. Phase 3; no code yet.
+
+**D-050. A running handoff note per problem, and code the next agent can understand (owner,
+14 Dec 2026, Q-PLAN-11 (a)).** After weighing replacement per approach against per problem,
+the owner chose: "Replace after each approach, and make the handoff a running note. Also
+make sure that student agents write code that following agents can understand so that small
+quirks/tricks are not needed or if they are then they are documented." Spec R5-31: one
+handoff note per problem (`HO-P-<n>`, `problems/<P>/handoff.md`), rewritten by each
+departing student from the current version, its history kept by the notebook's git, capped
+at `communication.handoff_max_chars` (12000, proposed); the fresh agent reads it first. The
+code reviewer fails a review on a trick the code depends on that is neither commented nor
+in the note's `traps_in_code`. The student and reviewer prompt rules are collected in the
+new `plans/role_pack.md` until the role pack is written (package 10 part 2). The exception
+of Q-PLAN-10 (c) stays: the owner's answer did not remove it. *Reverse if:* the owner meant
+no exception (Q-PLAN-11 (b)).
+
+**D-051. Refinement settled; the ablation question opened (owner, 14 Dec 2026, Q-PLAN-2).**
+The owner chose (a) for Q1, Q3, Q5, Q6, Q7 and Q9. For Q2 the owner confirmed the round
+("trials of variants on the working evaluation, then one comparison batch") and added that
+"Refinement can be skipped if it is not necessary", for example for a new loss term. The
+lead agent chose who decides a skip: the student proposes "refine" or "skip" with a reason
+and the postdoc decides, as for a verdict, recorded as a `refinement_skip` decision so the
+digest shows it. Reason: a skipped refinement leaves the current best possibly under-tuned,
+which makes later acceptances easier, so it should not rest on the developer alone. Spec
+R5-32 rewrites gate 8a and changes C-08 (the baseline is refined at the start, not re-tuned
+when first beaten). Q8 was rewritten at the owner's request and stays open. The owner's
+question on ablation opened Q-PLAN-13 (who runs it, now that a fresh agent starts at every
+approach end, and from which budget). *Reverse if:* the owner wants skips decided by the
+student alone, or never skipped.
+
+**D-052. Ablation is its own piece of work, at most 3 rounds (owner, 14 Dec 2026,
+Q-PLAN-13 (a)).** "Q-PLAN-13: option a. For ablation, there should be at most 3 rounds on
+the working evaluation. This number should be set in the lab configuration." Spec R5-33: an
+ablation is an approach with `ablates` set, run by the next fresh agent the postdoc assigns
+on the problem, with a budget agreed from the pool; it runs on the working evaluation only
+and ends after `ablation.max_rounds` (3) rounds. "Round" could mean one batch or one ablated
+version; the build reads it as one batch, like a refinement round, until the owner answers
+Q-PLAN-14. Neither kind of round is yet counted by any tool (issue
+`rounds_are_not_counted.md`). *Reverse if:* the owner answers Q-PLAN-14 with (b).
+
+**D-053. No cap on unseen new work; ablation rounds default to 2 (owner, 14 Dec 2026).**
+Q-PLAN-2 Q8, verbatim: "There should be no limit. Agents should be able to explore, I will be
+checking on the project periodically so if the postdoc fails to elevate a direction change I
+will see it. Direction changes can be good so I don't want to hinder good research." Gate 8b
+and the settings `budget.unseen_new_share` and `away.unseen_new_share` are removed; the
+`digest_read` decision stays as the owner's record of reading a digest but holds no work (no
+code had implemented the gate). Q-PLAN-14: "I like option a, but now limit the rounds to 2 by
+default": an ablation round is one batch, `ablation.max_rounds` = 2. Spec R5-34. *Reverse
+if:* a missed direction change costs a large share of a pool before the owner sees it.
+
+**D-054. answered.md and three open questions restored (lead agent, 14 Dec 2026).** A
+faulty append, `open(f, "w").write(open(f).read() + new)`, empties the file before reading
+it, so five commits (54319e6, d632b11, a0d52fd, c4f73fe, 7920c86) each left `answered.md`
+holding only its newest entry. Separately, c4f73fe cut Q-PLAN-4, Q-SEC-1 and Q-PLAN-12 out
+of `open.md` by taking the text up to the wrong heading. Restored from git: `answered.md`
+is the last complete version (3c3ca0b) followed by every entry added since, in order
+(Q-PLAN-9, -10, -11, -2, -13, the rest of -2, -14); the three questions are back in
+`open.md` exactly as they were in bc13ff7, still unanswered. Edits to notes now read a file
+into a variable before opening it for writing.
+
+**D-055. Owner's answers of 14 Dec 2026 to Q-PLAN-4, Q-PLAN-12, Q-PLAN-5, Q-ENV-6 and
+Q-SEC-1.** C-14 (a): the levels `alpha * 6 / (pi^2 i^2)` stay; the owner's "the size of 10
+seeds should be determined in the lab configuration" is already met (`acceptance.seeds` is
+required per lab, the candidate cap is `budget.problem.full_evals`); the rest of the
+explainer's choices went to Q-STAT-2. C-34 (a): the boundary test uses a pool of about 200
+baseline seeds, about 1.9 node-hours, not 75. C-12 (d): spec R5-35, an item counts as the
+professor's only if the postdoc quotes his typed words, checked against tmux input in the
+last 30 minutes and the transcript; S10 checks both assumptions first. Q-PLAN-12 (a): the
+move exception stays. Q-PLAN-5: S2 and S9 approved, but the build stops before them until
+the agents' separate account exists; S5's week asked in Q-PLAN-15; branch protection is the
+owner's; Phase 1 pings go to Slack and email; the test lab's ceiling is 50 GPU
+node-hours. Q-ENV-6 (a): a per-trial memory limit, not built yet (issue
+`trial_memory_limit.md`). Q-SEC-1: waiting for the owner's new account and keys.
+
+**D-056. Owner's answers of 14 Dec 2026 to Q-PLAN-15, Q-STAT-2, Q-SPEC-1, Q-ENV-5, Q-SESS-1,
+Q-PING-1, Q-BACKUP-1, Q-ENV-7, Q-BUDGET-1 and Q-CTRL-1 to 6.** Spec R5-36. S5 is not a
+gate; its measurements come from the first real week. Welch alone; the unequal-spreads excess
+is accepted; D7 before NeurDE. Q-SPEC-1: copy-not-mount approved; a challenger seed failing
+through its own code ends the test (details in Q-SPEC-2); `jobs.total_max` covers every job;
+agents cannot read any job; each lab's jobs carry the tag `thelab-<lab>--` (server ids
+`<lab>--visible`, `<lab>--hidden`); `evaluation.verdict_release_minutes`, default `null`
+(released on completion); the lead agent's rule that reservations are held to the walltime
+only when release times are fixed; peer-code risk accepted. Q-ENV-5 (a) lab-enforced folder
+limits; Q-SESS-1 (a) students only; Q-PING-1 (a) code spans; Q-BACKUP-1 no off-site copy;
+Q-ENV-7 backups in the group's CFS project folder under `khegazy/<project>`
+(`paths.backup_dir`, mode 700 checked; the owner's "scratch folder" read as CFS, since
+scratch is purged); Q-BUDGET-1 (a); Q-CTRL-1 (a) then (c); Q-CTRL-2 no automatic action,
+free memory in `lab_state`, the owner's interactive-session idea asked as Q-CTRL-7; Q-CTRL-3
+(a); Q-CTRL-4 (a), with `crash_loop` agents restarted only when named (the recommendation;
+the owner did not address it); Q-CTRL-5 (b); Q-CTRL-6 (b) 95%. Found while answering: the
+cold start wrote the same instance id to both servers, against the spec's distinct ids, so
+visible and hidden jobs could share a Slurm job name; fixed on a code branch.

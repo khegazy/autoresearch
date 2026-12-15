@@ -198,6 +198,14 @@ def queue_held(state: Path) -> bool:
     return pause is not None and (pause.hold_queue or pause.cause == "usage")
 
 
+def console_command(sockets: Path) -> str:
+    """Return the owner's SSH command that forwards the console to ``localhost:8765`` (spec Section 7, "Where").
+
+    Used by ``autoresearch status`` and by the ``login_node.txt`` that ``start`` writes (C-55).
+    """
+    return f"ssh -L 8765:{sockets}/console.sock {socket.gethostname()}"
+
+
 def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
     """Read the agents' ``.lab/usage.json`` in a child process and return each valid :class:`Reading` (``None`` if absent or bad).
 
@@ -725,9 +733,7 @@ class Control:
         except RuntimeError as error:
             lines.append(f"free memory unknown ({error})")
         if (self.sockets / "console.sock").exists():
-            lines.append(
-                f"console: ssh -L 8765:{self.sockets}/console.sock {socket.gethostname()}"
-            )
+            lines.append(f"console: {console_command(self.sockets)}")
         return "\n".join(lines)
 
     # -------------------------------------------------------------------------- cycles

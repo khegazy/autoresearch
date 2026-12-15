@@ -13,5 +13,6 @@ or checks the private repository's `.gitignore` (review of WP12,
 `.the_lab/env` credentials, so a `git add -A` in the private repository could commit secrets.
 
 **Fix (ruling of the lead agent, 13 Dec 2026):** the configuration package's clean-repository
-check runs `git check-ignore` on `backups/`, `state/` and `secrets/` at cold start and refuses
+check runs `git check-ignore` on `backups/`, `state/`, `secrets/` and `login_node.txt`
+(written by `start`, C-55) at cold start and refuses
 to start if any of them is not ignored, with a test for each folder.

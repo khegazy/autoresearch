@@ -563,6 +563,18 @@ def test_serve_refuses_an_admin_login_that_is_not_a_private_one_line_file(
     assert not (lab.state / "serve.lock").exists()
 
 
+def test_start_records_its_login_node_for_the_owner(lab):
+    """C-55 (owner, 14 Dec 2026): the owner finds the node of a lab in ``<private>/login_node.txt``, readable only by him."""
+    make_lab(lab)
+    lab.sockets = start(lab.private, base=lab.holder)
+    note = lab.private / "login_node.txt"
+    text = note.read_text()
+    assert f"ssh {socket.gethostname()}" in text
+    assert f"ssh -L 8765:{lab.sockets}/console.sock {socket.gethostname()}" in text
+    assert stat.S_IMODE(note.stat().st_mode) & 0o077 == 0
+    stop_serve(lab)
+
+
 def test_start_refuses_while_a_lab_manager_runs(lab):
     make_lab(lab, "postdoc")
     lab.sockets = start(lab.private, base=lab.holder)

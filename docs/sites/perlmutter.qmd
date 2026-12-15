@@ -79,6 +79,14 @@ Lab services listen on Unix sockets in a folder that only you can open, and only
 proxy's socket is ever mounted into a container. You reach a socket-served page from your
 laptop by forwarding it over SSH (OpenSSH forwards a local port to a remote Unix socket).
 
+A lab runs on the login node where you ran `autoresearch start`, so different projects can
+run on different nodes and none is tied to one busy node. `start` writes that node and the
+two SSH commands (a shell, and the console forwarding) to
+`~/projects/autoresearch/private/<lab>/login_node.txt`; `cat
+~/projects/autoresearch/private/*/login_node.txt` lists every lab. From your laptop, reach a
+node through the public address, for example `ssh -J perlmutter.nersc.gov <node>` (not yet
+tested from outside NERSC).
+
 ## 5. The trial container
 
 Trials run agent-written code, so they get no network at all:

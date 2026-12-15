@@ -28,6 +28,14 @@ could not confirm these names. Fix them from the first real reading (proof S13),
 memory: `session` would be the five-hour window, `weekly_all` the weekly one, and
 `weekly_scoped` (one model only) ignored.
 
+**New evidence (owner's Frontier test T7, 13 Dec 2026; account-level, so it holds here).** The
+status line of an interactive session with the owner's login receives
+`rate_limits.five_hour` and `.seven_day` (`used_percentage`, a whole number, and `resets_at`),
+so the meter names are `five_hour` and `seven_day`, which `sdk_usage_reading` already accepts.
+The same test's agent read that headless `-p` output has no usage fields (documentation, not
+run). A measured alternative, a small session of the lab's own nudged by a one-word
+message, is designed in `plans/usage_reading.md`.
+
 **What would settle it.** Proof S13 with the real token: does the status line receive
 `rate_limits`, and does `claude -p /usage` return a usage report? Then the owner's choice in
 Q-PLAN-4 (his own login for the reading, a separate seat, or no lab reading).

@@ -46,6 +46,7 @@ order listed. Every branch contains the whole branch before it, so no merge conf
 | [#16](https://github.com/khegazy/autoresearch/pull/16) | `build/questions-stat-plan` | Notes, plus the folder rename: Q-STAT-1 explained in full, Q-PLAN-2 redefined from how ScientistTwo uses refinement, your answers to Q-NAME-1 and Q-PLAN-3 (D-035), the folder renamed to `autoresearch/` (D-036), the consistency pass re-checked (Q-PLAN-4 rewritten, D-037, three issues) | **After #15.** All checks pass. No code changes. |
 | [#17](https://github.com/khegazy/autoresearch/pull/17) | `build/acceptance-welch` | Your answer to Q-STAT-1: the acceptance rule uses Welch's test at every seed count; the bootstrap, its two settings and its issue removed; the expected-failure tests now check that Welch holds its level; D-038. Also your answers on Q-PLAN-2 recorded: refinement of accepted approaches (3 rounds, 20%), a proposed safety net, four unused settings removed, spec gate 8 split (provisional), D-039 | **After #16.** Q-PLAN-2 still asks you to confirm four details and the safety net; they do not block it. |
 | [#18](https://github.com/khegazy/autoresearch/pull/18) | `build/research-flow` | Notes only: `docs/notes/plans/research_flow.md`, how research flows through the lab, in three figures (the lab, one approach, two students over time); Q-PLAN-2 re-asked as Q1 to Q9, labelled in the figures; who works on a problem; problems that depend on each other (Q-PLAN-6 and Q-PLAN-7 answered: spec R5-23 and R5-24, log D-040 and D-041) | **After #17.** No code changes. |
+| [#19](https://github.com/khegazy/autoresearch/pull/19) | `build/owner-answers-q-plan-4` | Your answers to Q-PLAN-4 and Q-ENV-4: `start` records the lab's login node in `private/<lab>/login_node.txt` (code and test); `acceptance.seeds` required per lab; spec R5-25, log D-042; C-23 merged into Q-SEC-1 with steps; a new proposal for C-12; the acceptance-rule explainer for C-14 and C-34 | **After #18.** |
 
 ## Repository settings
 
@@ -64,7 +65,22 @@ order listed. Every branch contains the whole branch before it, so no merge conf
   build's stray virtual environments (about 0.9 GiB) were removed. Each lab keeps its private
   repository and nightly backups on home, so please free a few GiB before the test lab runs.
 
-- **Q-SEC-1, Claude token.** Running an agent inside a container (work package 3b) needs a
-  token from `claude setup-token`, saved at `projects/autoresearch/private/secrets/claude_token`
-  (outside this repository, never committed). It also needs your approval for the first
-  supervised test turn.
+- **Q-SEC-1, the agents' Claude account.** You will create a separate account and provide
+  its keys (your answer of 14 Dec 2026). Until then S12, S13 and the short S2 wait, and so do
+  the unattended runs S2, S9 and S5 (Q-PLAN-5). The token goes in
+  `projects/autoresearch/private/secrets/claude_token` (outside this repository, never
+  committed), as in Q-SEC-1's step 2.
+
+- **Backup folder (Q-ENV-7).** Create your folder in the group's CFS project folder and make
+  it private, once:
+  ```
+  mkdir -p <CFS project folder>/khegazy
+  chmod 700 <CFS project folder>/khegazy
+  ```
+  Each lab's backups then go to `<CFS project folder>/khegazy/<project>/backups`, set as
+  `paths.backup_dir` in that lab's private `lab.yaml`. The lab refuses to start if the folder
+  is readable by anyone else.
+
+- **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
+  webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
+  your email address in the site file's `mail.owner`, before the test lab starts.
