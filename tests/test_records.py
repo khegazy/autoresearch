@@ -390,13 +390,21 @@ def test_a_crash_inside_git_add_leaves_a_stale_lock_that_recovery_removes(nb):
     assert not (nb / ".git" / "index.lock").exists()
 
 
+def _wait_until_named_git(child: subprocess.Popen) -> None:
+    """Wait until the child's ``/proc/<pid>/cmdline`` starts with ``git`` (after ``fork`` it still shows the parent's)."""
+    deadline = time.monotonic() + 30
+    while not Path(f"/proc/{child.pid}/cmdline").read_bytes().startswith(b"git\0"):
+        assert time.monotonic() < deadline, "the child never became 'git'"
+        time.sleep(0.01)
+
+
 def test_recovery_refuses_to_remove_a_lock_a_running_git_holds(nb):
     (nb / ".git" / "index.lock").write_text("")
     holder = subprocess.Popen(
         ["git", "30"], executable="/usr/bin/sleep", cwd=nb
     )  # argv[0] is "git"
     try:
-        time.sleep(0.2)
+        _wait_until_named_git(holder)
         with pytest.raises(RuntimeError, match="running git"):
             recover_notebook(nb)
         assert (nb / ".git" / "index.lock").exists()
@@ -413,7 +421,7 @@ def test_a_git_process_in_another_folder_does_not_keep_a_stale_lock(nb, tmp_path
     elsewhere.mkdir()
     holder = subprocess.Popen(["git", "30"], executable="/usr/bin/sleep", cwd=elsewhere)
     try:
-        time.sleep(0.2)
+        _wait_until_named_git(holder)
         recover_notebook(nb)
     finally:
         holder.kill()
@@ -1119,7 +1127,7 @@ def test_a_running_git_keeps_its_lock_when_the_notebook_is_reached_by_a_link(
     (nb / ".git" / "index.lock").write_text("")
     holder = subprocess.Popen(["git", "30"], executable="/usr/bin/sleep", cwd=nb)
     try:
-        time.sleep(0.2)
+        _wait_until_named_git(holder)
         with pytest.raises(RuntimeError, match="running git"):
             recover_notebook(link)
         assert (nb / ".git" / "index.lock").exists()

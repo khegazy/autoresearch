@@ -6,7 +6,7 @@ and the fake ``podman-hpc`` records its argument list and environment, then play
 the container by running the launcher on the mounted folders in a child process of its own
 session. As measured on Perlmutter, that "container" survives the death of ``srun`` and of
 podman-hpc, can be stopped only by ``podman-hpc kill <name>``, and may start late (a number
-of seconds in ``<log>/start_delay``); a kill before it exists fails. The real thing is checked on a
+of seconds in ``<log>/start_delay``, or until the test removes ``<log>/start_gate``); a kill before it exists fails. The real thing is checked on a
 GPU node by ``tests/site/test_trial_site.py``.
 """
 
@@ -81,6 +81,10 @@ for a in it:
         name, workdir = (value, None) if a == "--name" else (name, value)
 if os.path.exists(f"{{log}}/start_delay"):
     time.sleep(float(open(f"{{log}}/start_delay").read()))
+for _ in range(6000):  # the container starts only once the test removes <log>/start_gate (at most 60 s)
+    if not os.path.exists(f"{{log}}/start_gate"):
+        break
+    time.sleep(0.01)
 child = os.fork()
 if child == 0:  # the container: its own session, so killing srun or podman-hpc spares it
     os.setsid()
@@ -775,19 +779,19 @@ def test_the_logs_stay_at_most_the_tail_plus_the_reason_while_the_trial_prints_a
 def test_the_logs_are_empty_at_the_start_and_written_while_the_trial_runs(
     lab, monkeypatch
 ):
-    (lab["log"] / "start_delay").write_text(
-        "1.0"
-    )  # the container prints nothing for a second
+    (
+        lab["log"] / "start_gate"
+    ).touch()  # the container prints nothing until the gate is removed
     folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
     thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
     thread.start()
     deadline = time.monotonic() + 30
     while not (folder / "started").exists() and time.monotonic() < deadline:
         time.sleep(0.005)
-    time.sleep(0.3)
     assert (folder / "stdout.log").read_text() == "" and (
         folder / "stderr.log"
     ).read_text() == ""
+    (lab["log"] / "start_gate").unlink()
     while (
         "hello" not in (folder / "stdout.log").read_text()
         and time.monotonic() < deadline
