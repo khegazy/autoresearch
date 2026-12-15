@@ -587,3 +587,43 @@ refinement. At the owner's request every setting was checked for a reader; five 
 `agents.permission_mode` (the mode is fixed in `agent.py`) and `agents.claude_code_version`
 (the Containerfile sets the version). Nothing is built yet: gate 8 is Phase 3. *Reverse
 if:* the owner picks another safety net or rejects one of the proposals.
+
+**D-040. Problems that depend on each other (owner, 14 Dec 2026, Q-PLAN-6 (a) for P1, P2
+and P3, with two additions).** Problems in a project overlap, and one can be stalled by an
+issue another covers. The plan already shares findings, summaries, the pre-flight search
+and code across problems (Plan L325-360, L403, L439, L955-974), but had no record of a
+dependency. Spec revision R5-23 adds: `problem.waits_on`, set and cleared only through the
+postdoc's `set_waiting` (or the console), which stops the problem's day clock; the lab's
+prompts to the postdoc to review an entry when the blocking problem produces a key finding,
+a completion summary or pending-branch code, or a waiting student answers "use it" or
+"test it" to its finding, and the lab's own clearing when the blocking problem closes (the
+owner: "at some point it will become clear that a problem is no longer blocking"); a
+pre-flight that shows every other open problem, with the intent's `other_problems` answers
+`addresses`, `informs` or `unrelated` (the owner: "the approach may change to address
+multiple issues or other probems may inform the direction of the approach"), and closing
+reports tagged with those problems; meeting invitations to the authors of cited findings or
+reports on any problem. P2, re-running each current best with a shared bug fix and using it
+as the reference without an acceptance test, is recorded in `plans/research_flow.md` until
+the spec's pending-branch section is written. Whether a candidate may also be judged on a
+second problem it addresses is Q-PLAN-7. Nothing is built: these are Phase 2 and 3 items.
+*Reverse if:* the prompts to clear `waits_on` prove too frequent or too rare in Phase 3
+runs.
+
+**D-041. A candidate may be judged on a second problem it addresses, with a refund if
+accepted there (owner, 14 Dec 2026, Q-PLAN-7).** The owner: "If the student comes up with a
+solution that solves an issue in another problem, it can be benchmarked against the other
+problem's evaluator. If it succeeds then you should give the student 25% of the cost for
+the approach back as a reward and to cover the costs of solving a different issue as
+well." Spec revision R5-24: `nominate_candidate` takes an optional `problem`, allowed only
+for a problem the approach's intent answered `addresses` (D-040); that problem's evaluator,
+acceptance rule, current best, candidate numbering, full-evaluation count and pool apply,
+so its level sequence alpha·6/(π²i²) is not loosened. When that problem's acceptance rule
+accepts the candidate, the lab credits `budget.cross_problem_refund_share` = 0.25 of the
+node-hours and trials charged to the approach back to the student's allocation and the
+approach's own pool, once per other problem, as a lab-written `budget_allocation` decision.
+No budget moves from one problem's pool to another's, so Plan L285 still holds. The lead
+agent's readings of "succeeds" (accepted there) and "the cost for the approach" (charged
+up to the verdict) are recorded in `answered.md` for the owner to correct. Phase 3.
+*Reverse if:* students start answering `addresses` to collect refunds; the postdoc's
+agreement before a cross-problem nomination would then be the remedy (Q-PLAN-7 option (a)
+as first asked).

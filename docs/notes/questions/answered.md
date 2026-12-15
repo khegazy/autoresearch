@@ -151,3 +151,100 @@
   tests now check that Welch holds its level in the same settings (measured 0.021 to 0.0305
   at level 0.0304 at candidate 1; spec row R5-21; log D-038). The related findings C-14 and
   C-34 stay open under Q-PLAN-4.
+
+## Q-PLAN-6. How should the lab handle problems that depend on each other?
+
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's remark that problems overlap
+  and one can be stalled by an issue another covers. Figure and details:
+  `plans/research_flow.md`, "When problems depend on each other".
+- **Explanation:** Information already crosses problems: key findings go to every student,
+  completion summaries reach every student whose tags match, the pre-flight search covers
+  the project, and shared code reaches everyone through the pending branch. Three things are
+  missing.
+- **P1. A problem that waits on another.**
+  - (a) **A `waits_on: [P-id]` field on a problem, set by the postdoc through a lab tool
+    (or by you), shown in the console and the digest.** While it is set, the waiting
+    problem's calendar-day clock stops, its students move to other open work on it (as for
+    a waiting direction change, Plan L275), and the postdoc may move a student slot, as a
+    fresh agent, to the blocking problem.
+  - (b) No new record: the *Blocked* request, key findings and postdoc meetings handle it,
+    and the digest lists open Blocked requests.
+  - (c) Merge problems that overlap this much into one problem with a wider question.
+  - *Recommendation:* (a). One field, and the dependency becomes visible to you; (c) when
+    you write the problems, for overlaps you can foresee.
+- **P2. A fix from one problem changes another's comparisons.**
+  - (a) **When a capability or bug fix that changes results reaches the pending branch,
+    the lab re-runs each affected problem's current best with it, and that version becomes
+    the reference without an acceptance test** (the same reasoning as Q-PLAN-2, Q4: a
+    stronger reference only makes the lab stricter). "Affected" means problems whose
+    students' trials used the capability, or every problem for a bug fix.
+  - (b) Leave it to the challenger's report, which must name the pending capabilities its
+    results used (Plan L966), and to the skeptic.
+  - *Recommendation:* (a) for bug fixes; (b) is enough for optional capabilities, which
+    stay off unless a run turns them on (Plan L968).
+- **P3. Meetings across problems.**
+  - (a) **A student may also invite the authors of findings or reports it cites, whatever
+    their problem.**
+  - (b) Keep the rule: only the postdoc calls meetings across problems.
+  - *Recommendation:* (a); it saves a postdoc round trip and stays within the student's
+    meeting allowance.
+- **Your answer:**
+- **Answered 2026-12-14:** "I agree with option in in P1, P2, and P3. When creating a new
+  approach other problems should be looked at the approach may change to address multiple
+  issues or other probems may inform the direction of the approach. Also, at some point it
+  will become clear that a problem is no longer blocking and the waiting boolean should be
+  changed." Recorded in spec revision R5-23 and log D-040, and drawn in
+  `plans/research_flow.md`:
+  - P1: `problem.waits_on` (a list; empty means not waiting) is set and cleared through
+    the postdoc's tool `set_waiting` or by you in the console. The lab asks the postdoc to
+    review an entry whenever the blocking problem posts a key finding or completion summary
+    or puts code on the pending branch, and whenever a student on the waiting problem
+    answers "use it" or "test it" to a finding from it. The lab removes the entry itself
+    when the blocking problem closes. The day clock stops while the list is not empty.
+  - Other problems before a new approach: the pre-flight returns every other open problem,
+    and the intent answers each one `addresses`, `informs` or `unrelated` with a reason.
+    The first two notify that problem's students and the postdoc, and require the closing
+    report to tag that problem. Whether a candidate may also be judged on a problem it
+    addresses is asked as Q-PLAN-7.
+  - P2: recorded; the spec carries it with the pending-branch section, not yet written.
+  - P3: `call_meeting` and spec Decisions row 3 changed.
+
+## Q-PLAN-7. May a candidate also be judged on a second problem it addresses?
+
+- **Asked by:** lead coding agent, 2026-12-14, from the owner's answer to Q-PLAN-6 ("the
+  approach may change to address multiple issues"). Figure: `plans/research_flow.md`, "When
+  problems depend on each other" (dashed box).
+- **Explanation:** Before a new approach, its student now answers, for every other open
+  problem, whether the approach `addresses` it, `informs` it or is `unrelated` (spec R5-23).
+  An approach still belongs to one problem: that problem's pool pays for its trials, and its
+  candidates are judged on that problem's leaderboard. If the approach also solves a second
+  problem, nothing yet lets its candidate be judged there, because each problem has its own
+  evaluator, current best and pool.
+- **Options:**
+  - (a) **The student may also nominate the same commit on a problem its intent answered
+    `addresses`, once the postdoc agrees.** That problem's evaluator and acceptance rule
+    judge it against that problem's current best, and that problem's pool pays the hidden
+    run. No trials move between pools.
+  - (b) No cross nomination. A student on the second problem who answers "use it" to the
+    finding or summary takes the commit up as its own approach there, and nominates it.
+  - (c) An approach may belong to several problems, with its budget split between their
+    pools.
+- **Recommendation:** (a). It costs one hidden run on the second problem and no new agent
+  work. (b) is slower and spends a second student's budget re-running the same commit.
+  (c) moves budget between problems, which the plan reserves for you (Plan L285).
+- **Your answer:**
+- **Answered 2026-12-14:** "If the student comes up with a solution that solves an issue in
+  another problem, it can be benchmarked against the other problem's evaluator. If it
+  succeeds then you should give the student 25% of the cost for the approach back as a
+  reward and to cover the costs of solving a different issue as well." Close to option (a),
+  without the postdoc's agreement, and with a refund (spec R5-24, log D-041):
+  `nominate_candidate` takes an optional `problem`, which must be one the approach's intent
+  answered `addresses`; that problem's evaluator, acceptance rule, candidate numbering and
+  full-evaluation count apply. If that problem's acceptance rule accepts the candidate, the
+  lab credits `budget.cross_problem_refund_share` = 0.25 of the node-hours and trials
+  charged to the approach back to the student's allocation and the approach's own pool,
+  once per other problem. The lead agent's readings, to be corrected if wrong: "succeeds"
+  means accepted by that problem's acceptance rule; "the cost for the approach" is what
+  was charged to the approach up to the verdict; the refund comes from no other problem's
+  pool; the hidden run on the other problem is paid by that problem's pool, as I had
+  recommended.
