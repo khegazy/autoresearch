@@ -1,0 +1,992 @@
+"""The console (Track B): login, CSRF, cross-origin refusals, the Phase 1 pages and actions, the stand-in's routes, the relay.
+
+The console runs in process on its ASGI application (Starlette's ``TestClient``), over the lab of
+``make_phase1``; ``Control`` is a recording fake (``test_control.py`` tests the real one), and
+``tmux`` is a fake program that records its arguments. ``every`` checks, on every response of a test,
+the cookie attributes and the Content-Security-Policy of spec Section 7.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import yaml
+from autoresearch import console
+from autoresearch.console import (
+    Console,
+    console_key,
+    draw_standin_password,
+    password_hash,
+    password_ok,
+    relay_app,
+    serve_console,
+)
+from autoresearch.durable import read_jsonl
+from autoresearch.lab_manager import main, process_start
+from autoresearch.records import (
+    Alert,
+    Approach,
+    Candidate,
+    Question,
+    Report,
+    Subject,
+    append_decision,
+    find_record,
+    read_decisions,
+    record_sha256,
+    write_record,
+)
+from autoresearch.show import CONSOLE_CSP
+
+from helpers import PROXY_AGENTS, SUBMISSION_LAB, init_project, make_phase1
+
+POSTDOC = PROXY_AGENTS["postdoc"]
+PASSWORD = "correct horse battery"  # noqa: S105
+NOW = "2026-12-14T10:00:00Z"
+EVIL = "<script>alert(1)</script> <img src=x onerror=alert(2)> [x](javascript:alert(3)) ![i](http://e.example/p.png) ‮\x1b[31m"  # fmt: skip
+
+
+class TestClient:
+    """A synchronous client over an ASGI app (Starlette's own ``TestClient`` raises a deprecation warning, which these tests treat as an error); it keeps its cookies."""
+
+    __test__ = False
+
+    def __init__(self, app, base_url="http://localhost", follow_redirects=False):
+        self.app, self.base_url, self.cookies = app, base_url, httpx.Cookies()
+
+    def request(self, method, url, **kw):
+        async def send():
+            transport = httpx.ASGITransport(app=self.app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url=self.base_url
+            ) as client:
+                client.cookies = self.cookies
+                response = await client.request(method, url, **kw)
+                self.cookies = client.cookies
+                return response
+
+        return asyncio.run(send())
+
+    def get(self, url, **kw):
+        return self.request("GET", url, **kw)
+
+    def post(self, url, **kw):
+        return self.request("POST", url, **kw)
+
+
+class FakeControl:
+    """Records the commands the console sends; ``reload`` answers ``reload_answer``."""
+
+    def __init__(self, lab):
+        self.commands, self.reload_answer = [], {"ok": True, "reason": "reloaded"}
+        self.state = lab.private / "state"
+        records = {
+            "postdoc": SimpleNamespace(state="running", stop_reason=None),
+            "student1-g1": SimpleNamespace(state="paused", stop_reason="owner_pause"),
+        }
+        self.sessions = SimpleNamespace(
+            load=lambda: (records, {}),
+            api=lab.api.client,
+            lab_manager_api_id=lambda: "api-lab-manager",
+            read_record=lambda agent: SimpleNamespace(lab_api_agent_id="api-" + agent),
+        )
+
+    def command(self, name, args):
+        self.commands.append((name, args))
+        return (
+            self.reload_answer
+            if name == "reload"
+            else {"ok": True, "reason": f"{name} done"}
+        )
+
+
+class Rig:
+    """A lab, a console of one kind, a client and the helpers the tests share."""
+
+    def __init__(self, tmp_path, who="professor", lab=None):
+        self.lab = lab or make_phase1(tmp_path)
+        self.now = 1_800_000_000.0
+        self.control, self.lock = FakeControl(self.lab), asyncio.Lock()
+        private = self.lab.private
+        (private / "secrets").mkdir(mode=0o700, exist_ok=True)
+        self.key = console_key(private / "secrets")
+        for name in ("console_password.scrypt", "standin_console_password.scrypt"):
+            (private / "secrets" / name).write_text(password_hash(PASSWORD))
+            # The console refuses a hash file others can read.
+            (private / "secrets" / name).chmod(0o600)
+        self.console = Console(who, self.lab.flow, self.control, self.lock, private, self.key, lambda: self.now)  # fmt: skip
+        self.client = TestClient(self.console.app(), base_url="http://localhost", follow_redirects=False)  # fmt: skip
+
+    def every(self, response):
+        """Check the headers every response must carry; return it."""
+        assert response.headers["content-security-policy"] == CONSOLE_CSP
+        for cookie in response.headers.get_list("set-cookie"):
+            assert "HttpOnly" in cookie and "SameSite=strict" in cookie, cookie
+        return response
+
+    def get(self, path, **kw):
+        return self.every(self.client.get(path, **kw))
+
+    def post(self, path, data=None, **kw):
+        return self.every(self.client.post(path, data=data, **kw))
+
+    def login(self, password=PASSWORD, **kw):
+        token = re.search(
+            r'name="csrf" value="([0-9a-f]+)"', self.get("/login").text
+        ).group(1)
+        return self.post("/login", {"csrf": token, "password": password}, **kw)
+
+    def csrf(self):
+        return re.search(r'name="csrf" value="([0-9a-f]+)"', self.get("/").text).group(
+            1
+        )
+
+    def act(self, path, **fields):
+        """POST a form with the session's CSRF token."""
+        return self.post(path, {"csrf": self.csrf(), **fields})
+
+    def events(self, name):
+        return [e for e in read_jsonl(self.lab.sub.events.path) if e["event"] == name]
+
+    def decisions(self, kind):
+        return [d for d in read_decisions(self.lab.decisions.path) if d.kind == kind]
+
+
+@pytest.fixture
+def rig(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.login().status_code == 303
+    return rig
+
+
+def approval(lab, note="a note", change=None):
+    """File a ``beyond_ceiling`` request through the postdoc's tool; return its id."""
+    got = lab.call(POSTDOC, "extend_pool", problem="P-001", node_hours=30, trials=2000, days=7, reason=note)  # fmt: skip
+    return got["approval"]
+
+
+def form_hash(rig, ident):
+    return re.search(rf"{ident}.*?request hash <code>([0-9a-f]{{64}})", rig.get("/").text, re.S).group(1)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------- login
+
+
+def test_the_pages_need_a_session_and_a_login_gives_one(tmp_path):
+    rig = Rig(tmp_path)
+    assert (
+        rig.get("/").status_code == 303 and rig.get("/").headers["location"] == "/login"
+    )
+    assert rig.login("wrong password").status_code == 401
+    assert rig.get("/").status_code == 303
+    assert rig.login().status_code == 303
+    for page in ("/", "/agents", "/leaderboard", "/digest", "/message"):
+        assert rig.get(page).status_code == 200, page
+    assert rig.get("/settings").status_code == 404  # the stand-in's page only
+    assert rig.get("/nowhere").status_code == 404
+    assert (
+        rig.client.request("PUT", "/", headers={"host": "localhost"}).status_code == 405
+    )
+    assert rig.act("/logout").status_code == 303 and rig.get("/").status_code == 303
+
+
+def test_the_password_hash_uses_the_specified_scrypt_and_is_salted():
+    one, two = password_hash("pw"), password_hash("pw")
+    assert one != two and len(bytes.fromhex(one.partition("$")[2])) == 64 and len(bytes.fromhex(one.partition("$")[0])) == 16  # fmt: skip
+    assert password_ok("pw", one) and not password_ok("px", one)
+
+
+def test_five_wrong_passwords_lock_one_socket_for_ten_minutes_and_the_other_is_not_locked(
+    tmp_path,
+):
+    rig = Rig(tmp_path)
+    other = Rig(
+        tmp_path / "other", "stand_in", lab=rig.lab
+    )  # one lab, a second console
+    for _ in range(5):
+        assert rig.login("wrong password").status_code == 401
+    assert (
+        rig.login().status_code == 429
+    )  # even the right password is refused while locked
+    assert len(rig.events("security.console_login")) == 1
+    assert other.login().status_code == 303  # the stand-in's socket counts alone
+    rig.now += 601
+    assert rig.login().status_code == 303
+
+
+def test_failures_older_than_ten_minutes_do_not_count(tmp_path):
+    rig = Rig(tmp_path)
+    for _ in range(4):
+        rig.login("wrong password")
+    rig.now += 601
+    assert rig.login("wrong password").status_code == 401 and rig.events("security.console_login") == []  # fmt: skip
+    assert rig.login().status_code == 303
+
+
+def test_the_login_form_needs_its_own_csrf_token_and_a_password_file(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.post("/login", {"password": PASSWORD}).status_code == 403
+    assert rig.get("/login").status_code == 200
+    assert (
+        rig.post("/login", {"csrf": "0" * 32, "password": PASSWORD}).status_code == 403
+    )
+    (rig.lab.private / "secrets" / "console_password.scrypt").unlink()
+    assert rig.login().status_code == 503
+
+
+# ------------------------------------------------------------------------ the session
+
+
+def test_the_cookie_is_refused_after_12_hours_when_forged_and_on_the_other_console(
+    tmp_path,
+):
+    rig = Rig(tmp_path)
+    assert rig.login().status_code == 303
+    cookie = rig.client.cookies["session_professor"]
+    rig.now += 12 * 3600 - 1
+    assert rig.get("/").status_code == 200
+    rig.now += 2
+    assert rig.get("/").status_code == 303  # 12 hours are over
+    rig.now -= 3600
+    assert rig.get("/").status_code == 200
+    for forged in (cookie[:-1] + ("0" if cookie[-1] != "0" else "1"), "x" + cookie, "professor:aa:99999999999.deadbeef", ""):  # fmt: skip
+        rig.client.cookies.set("session_professor", forged)
+        assert rig.get("/").status_code == 303, forged
+    other = Console("stand_in", rig.lab.flow, rig.control, rig.lock, rig.lab.private, rig.key, lambda: rig.now)  # fmt: skip
+    taken = TestClient(other.app(), base_url="http://localhost", follow_redirects=False)
+    taken.cookies.set("session_stand_in", cookie)
+    assert taken.get("/").status_code == 303
+
+
+def test_a_cookie_signed_with_another_key_is_refused(tmp_path):
+    rig = Rig(tmp_path)
+    rig.login()
+    cookie = rig.client.cookies["session_professor"]
+    rig.console.key = b"another key of 32 bytes.........."
+    assert rig.get("/").status_code == 303
+    rig.client.cookies.set("session_professor", cookie)
+    assert rig.get("/").status_code == 303
+
+
+def test_every_post_needs_the_sessions_csrf_token(rig):
+    ident = approval(rig.lab)
+    sha = form_hash(rig, ident)
+    fields = {"request": ident, "sha256": sha, "button": "approve"}
+    assert rig.post("/approval", fields).status_code == 403
+    assert rig.post("/approval", {**fields, "csrf": "0" * 64}).status_code == 403
+    assert rig.decisions("approval") == []
+    assert rig.act("/approval", **fields).status_code == 200 and len(rig.decisions("approval")) == 1  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"origin": "http://evil.example"},
+        {"origin": "null"},
+        {"origin": "http://localhost:9999"},
+        {"sec-fetch-site": "cross-site"},
+        {"sec-fetch-site": "same-site"},
+    ],
+)
+def test_a_post_from_another_origin_is_refused_before_anything_else(rig, headers):
+    ident = approval(rig.lab)
+    fields = {"csrf": rig.csrf(), "request": ident, "sha256": form_hash(rig, ident), "button": "approve"}  # fmt: skip
+    assert rig.post("/approval", fields, headers=headers).status_code == 403
+    assert rig.decisions("approval") == []
+    # Posted logins from another site neither check a password nor count: five of them lock nothing.
+    fresh = Rig(rig.lab.private.parent / "fresh", lab=rig.lab)
+    for _ in range(6):
+        assert fresh.post("/login", {"csrf": "x", "password": "wrong password"}, headers=headers).status_code == 403  # fmt: skip
+    assert (
+        fresh.events("security.console_login") == []
+        and fresh.login().status_code == 303
+    )
+    # The console's own origin is accepted.
+    assert rig.post("/approval", fields, headers={"origin": "http://localhost", "sec-fetch-site": "same-origin"}).status_code == 200  # fmt: skip
+
+
+def test_a_host_header_other_than_localhost_is_refused(rig):
+    for host in (
+        "evil.example",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example",
+        "[::1]",
+    ):
+        assert rig.get("/", headers={"host": host}).status_code == 403, host
+    assert rig.get("/", headers={"host": "127.0.0.1:8765"}).status_code == 200
+    assert rig.get("/", headers={"host": "localhost:8765"}).status_code == 200
+
+
+def test_every_response_has_the_csp_and_no_cookie_lacks_httponly_and_samesite_strict(
+    rig,
+):
+    for response in (rig.get("/"), rig.get("/login"), rig.get("/nowhere"), rig.get("/style.css"), rig.get("/", headers={"host": "x"}), rig.post("/login", {})):  # fmt: skip
+        assert response.headers["x-content-type-options"] == "nosniff"
+    assert rig.get("/style.css").headers["content-type"].startswith("text/css")
+    assert (
+        "script" not in rig.get("/").text.lower()
+    )  # the pages carry no script (the CSP says none may run)
+
+
+# --------------------------------------------------------------------------- approvals
+
+
+def test_an_approval_with_a_stale_hash_is_refused_and_with_the_current_hash_is_applied(
+    rig,
+):
+    lab = rig.lab
+    ident = approval(lab)
+    sha = form_hash(rig, ident)
+    page = rig.get("/").text
+    assert "beyond_ceiling" in page and "node_hours_milli" in page
+    stale = rig.act("/approval", request=ident, sha256="f" * 64, button="approve")
+    assert stale.status_code == 409 and rig.decisions("approval") == []
+    assert rig.act("/approval", request=ident, sha256=sha, button="reject").status_code == 400  # a reason is needed  # fmt: skip
+    assert rig.decisions("approval") == []
+    assert (
+        rig.act("/approval", request=ident, sha256=sha, button="approve").status_code
+        == 200
+    )
+    [decision] = rig.decisions("approval")
+    assert (decision.target, decision.value, decision.by, decision.request_sha256) == (ident, "approve", "professor", sha)  # fmt: skip
+    assert (
+        rig.act("/approval", request=ident, sha256=sha, button="approve").status_code
+        == 409
+    )  # closed
+    lab.flow.step()
+    [applied] = rig.decisions("pool_extension")
+    assert applied.value["approval"] == ident and applied.by == "lab_manager"
+    [event] = rig.events("approval.decided")
+    assert event["data"]["agent"] == "postdoc" and event["subject"] == ident
+
+
+def test_a_rejection_and_a_send_back_carry_their_reason_to_the_requester(rig):
+    ident = approval(rig.lab)
+    sha = form_hash(rig, ident)
+    assert rig.act("/approval", request=ident, sha256=sha, button="send_back", reason="smaller pool").status_code == 200  # fmt: skip
+    [decision] = rig.decisions("approval")
+    assert (decision.value, decision.reason) == ("send_back", "smaller pool")
+    text = rig.lab.route(POSTDOC, "GET", "/lab/v1/hooks/post_tool")[1]["text"]
+    assert f"approval.decided {ident}" in text and "smaller pool" in text
+    rig.lab.flow.step()
+    assert rig.decisions("pool_extension") == []
+
+
+# ------------------------------------------------------------------------------ marks
+
+
+def reported(lab, **fields):
+    lab.write_report("RP-001", **fields)
+    report, body = find_record(lab.notebook, Report, "RP-001")
+    append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(report, body))  # fmt: skip
+    return report, body
+
+
+def test_a_mark_is_checked_against_the_records_hash(rig):
+    report, body = reported(rig.lab)
+    page = rig.get("/").text
+    assert "RP-001" in page and record_sha256(report, body) in page
+    assert (
+        rig.act("/mark", report="RP-001", sha256="0" * 64, button="approve").status_code
+        == 409
+    )
+    assert rig.act("/mark", report="RP-001", sha256=record_sha256(report, body), button="reject").status_code == 400  # fmt: skip
+    assert rig.act("/mark", report="RP-001", sha256=record_sha256(report, body), button="approve").status_code == 200  # fmt: skip
+    [mark] = [d for d in rig.decisions("mark") if d.by == "professor"]
+    assert (mark.value, mark.record_sha256) == (
+        "approved_by_professor",
+        record_sha256(report, body),
+    )
+    assert rig.act("/mark", report="RP-001", sha256=record_sha256(report, body), button="approve").status_code == 409  # fmt: skip
+    text = rig.lab.route(rig.lab.agent, "GET", "/lab/v1/hooks/post_tool")[1]["text"]
+    assert "report.marked RP-001" in text and "approved_by_professor" in text
+
+
+def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
+    reported(rig.lab)
+    sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/").text).group(1)
+    path = next(rig.lab.notebook.rglob("RP-001.md"))
+    path.write_text(path.read_text().replace("it works", "it works differently").replace("claim: c", "claim: changed"))  # fmt: skip
+    assert (
+        rig.act("/mark", report="RP-001", sha256=sha, button="approve").status_code
+        == 409
+    )
+    assert [d for d in rig.decisions("mark") if d.by == "professor"] == []
+
+
+# ---------------------------------------------------------------------------- questions
+
+
+def question(lab, text="Which direction?"):
+    return lab.call(POSTDOC, "ask_professor", text=text)["question"]
+
+
+def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_it(rig):
+    q = question(rig.lab)
+    assert q in rig.get("/").text
+    assert rig.act("/answer", question=q, text="").status_code == 400
+    assert (
+        rig.act("/answer", question=q, text="Take the second one.").status_code == 200
+    )
+    path, agent, body = rig.lab.posts[-1]
+    assert path == "/api/v1/messages" and agent == "api-lab-manager"
+    assert body == {"thread_id": 101, "text": "[professor] Take the second one."}
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "answered"
+    [event] = rig.events("question.answered")
+    assert event["data"]["agent"] == "postdoc"
+    assert (
+        f"question.answered {q}"
+        in rig.lab.route(POSTDOC, "GET", "/lab/v1/hooks/post_tool")[1]["text"]
+    )
+    assert "question.answered" not in rig.lab.route(rig.lab.agent, "GET", "/lab/v1/hooks/post_tool")[1]["text"]  # fmt: skip
+    assert rig.act("/close", question=q).status_code == 200
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "closed" and q not in rig.get("/").text  # fmt: skip
+
+
+def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
+    assert rig.act("/message", text="Please look at P-001.").status_code == 200
+    assert rig.act("/message", text="And thanks.").status_code == 200
+    (first, _, body1), (second, _, body2) = rig.lab.posts
+    assert first == "/api/v1/threads" and body1["members"] == ["api-postdoc"] and body1["text"] == "[professor] Please look at P-001."  # fmt: skip
+    assert second == "/api/v1/messages" and body2["thread_id"] == 101
+    assert json.loads((rig.lab.private / "state" / "professor_thread.json").read_text()) == {"thread_id": 101}  # fmt: skip
+    assert rig.act("/message", text="x" * 5000).status_code == 400
+
+
+# ----------------------------------------------------------------------------- alerts
+
+
+def test_alerts_are_raised_and_cleared_with_the_professor_as_the_actor(tmp_path):
+    template = {**SUBMISSION_LAB["templates"]["poisson"], "data": ["/data/poisson"]}
+    lab = make_phase1(tmp_path, lab_changes={"templates": {"poisson": template}})
+    init_project(lab, {"src/loss.py": "y"})
+    rig = Rig(tmp_path, lab=lab)
+    rig.login()
+    assert (
+        rig.act("/raise", paths="src/*.py", data="", reason="bad loss").status_code
+        == 200
+    )
+    alert, _ = find_record(lab.notebook, Alert, "AL-0001")
+    assert alert.originator == "professor" and "AL-0001" in rig.get("/").text
+    assert (
+        rig.act("/raise", paths="nothing/*", reason="r").status_code == 409
+    )  # matches no file
+    assert rig.act("/raise", paths="src/*.py").status_code == 400  # a reason is needed
+    assert rig.act("/clear", alert="AL-0001", reason="").status_code == 400
+    assert rig.act("/clear", alert="AL-0001", reason="fixed").status_code == 200
+    assert rig.act("/clear", alert="AL-0001", reason="again").status_code == 409
+    [cleared] = rig.decisions("alert_cleared")
+    assert (cleared.by, cleared.reason) == ("professor", "fixed") and rig.events(
+        "alert.cleared"
+    )
+    assert "AL-0001" not in rig.get("/").text
+
+
+# ---------------------------------------------------------------------------- the rest
+
+
+def test_agent_buttons_go_through_control_and_only_students_can_be_replaced(rig):
+    page = rig.get("/agents").text
+    assert "student1-g1" in page and "owner_pause" in page
+    assert page.count('value="replace"') == 1  # the student's row only
+    assert rig.act("/agent", agent="student1-g1", button="resume").status_code == 200
+    assert rig.act("/agent", agent="postdoc", button="pause").status_code == 200
+    assert (
+        rig.act("/agent", agent="postdoc", button="reload").status_code == 409
+    )  # not a button
+    assert rig.control.commands == [
+        ("resume", {"agent": "student1-g1"}),
+        ("pause", {"agent": "postdoc"}),
+    ]
+
+
+def test_the_agents_page_shows_the_last_activity_and_refusal_counts_only(rig):
+    log = rig.lab.private / "state" / "proxy" / "requests.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("\n".join(json.dumps(e) for e in (
+        {"at": "2026-12-14T09:00:00Z", "agent": "postdoc", "method": "GET", "path": "/x", "status": 200, "body_sha256": "a", "refused_rule": None},
+        {"at": "2026-12-14T09:30:00Z", "agent": "postdoc", "method": "POST", "path": "/secret", "status": 403, "body_sha256": "a", "refused_rule": "message_size"},
+    )) + "\n{not json\n")  # fmt: skip
+    page = rig.get("/agents").text
+    assert (
+        "2026-12-14T09:30:00Z" in page
+        and "message_size 1" in page
+        and "/secret" not in page
+    )
+
+
+def test_the_digest_page_marks_read_and_disowns_items(rig):
+    assert "No digest" in rig.get("/digest").text
+    from autoresearch.records import Digest
+
+    digest = Digest(id="D-2026-12-14", originator="lab_manager", created_at=NOW, period={"start": NOW, "end": NOW}, facts={})  # fmt: skip
+    write_record(rig.lab.notebook, digest, "Digest body line.\n")
+    approach = Approach.model_validate({**find_record(rig.lab.notebook, Approach, "A-001")[0].model_dump(), "id": "A-002", "originator": "professor_present"})  # fmt: skip
+    write_record(rig.lab.notebook, approach, "body")
+    page = rig.get("/digest").text
+    assert "Digest body line." in page and "A-002" in page
+    assert rig.act("/digest_read", digest="D-2026-12-14").status_code == 200
+    assert rig.decisions("digest_read")[0].target == "D-2026-12-14"
+    assert (
+        rig.act("/disown", item="A-001").status_code == 404
+    )  # not made from his words
+    assert rig.act("/disown", item="A-002").status_code == 200
+    assert rig.decisions("originator_disowned")[0].target == "A-002" and "A-002" not in rig.get("/digest").text  # fmt: skip
+
+
+def candidate(lab, number=1, released=None):
+    record = Candidate(id=f"C-P-001-{number:02d}", problem="P-001", number=number, nominated_at=NOW, level=0.01, commit="e" * 40, approach="A-001", trials=[], best_trials=[], review="placeholder", challenger_runs=["H-000123"], best_runs=["H-000124"], rounded_full_score=0.123456789)  # fmt: skip
+    path = lab.tools.candidate_dir / "P-001" / f"{record.id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record.model_dump_json())
+    if released:
+        append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=record.id, value={"verdict": released, "rounded_full_score": 0.123456789})  # fmt: skip
+    return record.id
+
+
+def test_the_leaderboard_shows_rounded_scores_and_rank_only(rig):
+    candidate(rig.lab, 1, "accepted")
+    candidate(rig.lab, 2)
+    page = rig.get("/leaderboard").text
+    assert "C-P-001-01" in page and "accepted" in page and "under_evaluation" in page
+    assert "0.1<" in page and "0.123456789" not in page and "H-0001" not in page
+
+
+# ------------------------------------------------------------------------------ R-SHOW
+
+
+def test_agent_text_is_inert_on_every_page(rig):
+    lab = rig.lab
+    question(lab, EVIL)
+    approval(lab, EVIL)
+    write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=NOW, scope={"paths": [], "data": []}, reason=EVIL, main_commit="e" * 40), "")  # fmt: skip
+    reported(lab, claim=EVIL, summary=EVIL)
+    write_record(lab.notebook, Approach.model_validate({**find_record(lab.notebook, Approach, "A-001")[0].model_dump(), "id": "A-002", "originator": "professor_present", "claim": EVIL}), "b")  # fmt: skip
+    for page in ("/", "/agents", "/leaderboard", "/digest", "/message"):
+        text = rig.get(page).text
+        assert "<script" not in text and "<img" not in text and "onerror=" not in text.replace("&lt;img src=x onerror", "")  # fmt: skip
+        assert "‮" not in text and "\x1b" not in text, page
+        assert 'href="javascript' not in text and "<a " not in text.replace("<a href=", "").split("<h1>")[1]  # fmt: skip
+    text = rig.get("/").text
+    assert "&lt;script&gt;" in text and "&lt;U+202E&gt;" in text.replace(
+        "<U+202E>", "&lt;U+202E&gt;"
+    )
+    assert "<U+202E>" not in text  # shown as text, escaped
+    assert (
+        "http://e.example/p.png" in text
+    )  # an image is shown as the text typed, never loaded
+
+
+# ------------------------------------------------------------------ the stand-in's pages
+
+
+def standin_rig(tmp_path):
+    rig = Rig(tmp_path, "stand_in")
+    assert rig.login().status_code == 303
+    return rig
+
+
+def test_the_standins_pages_hold_no_hidden_id_no_unrounded_score_and_no_ranking_key(
+    tmp_path,
+):
+    rig = settings_rig(tmp_path)
+    lab = rig.lab
+    candidate(lab, 1, "accepted")
+    candidate(lab, 2)
+    question(lab, "Run H-000123 and L-000456 and HB-000007 again?")
+    lab.sub.file_approval("postdoc", Subject(type="ranking_change", target="P-001", base="0" * 64, change={"proposal": "keys: [secret_ranking_key]"}), "see H-000999")  # fmt: skip
+    approval(lab, "the H-000555 run")
+    seen = ""
+    for page in ("/", "/agents", "/leaderboard", "/digest", "/message", "/settings"):
+        response = rig.get(page)
+        assert response.status_code == 200, page
+        seen += response.text
+    assert not re.search(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}", seen)
+    assert "0.123456789" not in seen and "0.12345" not in seen
+    assert "secret_ranking_key" not in seen and "full_rounded, working_mean" not in seen
+    assert "&lt;hidden&gt;" in seen and "(not shown to the stand-in)" in seen
+
+
+def test_a_standin_decision_is_by_stand_in(tmp_path):
+    rig = standin_rig(tmp_path)
+    ident = approval(rig.lab)
+    rig.act("/approval", request=ident, sha256=form_hash(rig, ident), button="approve")
+    assert rig.decisions("approval")[0].by == "stand_in"
+    rig.act("/message", text="hello")
+    assert rig.lab.posts[-1][2]["text"] == "[stand-in] hello"
+
+
+# ---------------------------------------------------------------------- test settings
+
+
+def settings_rig(tmp_path):
+    rig = standin_rig(tmp_path)
+    private = rig.lab.private
+    (private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["add", "lab.yaml"],
+        ["commit", "-q", "-m", "base"],
+    ):
+        subprocess.run(
+            ["git", "-C", private, *args], check=True, env={**os.environ, **env}
+        )
+    return rig
+
+
+def lab_yaml(rig):
+    return yaml.safe_load((rig.lab.private / "lab.yaml").read_text())
+
+
+def test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits(
+    tmp_path,
+):
+    rig = settings_rig(tmp_path)
+    got = rig.act("/settings", **{"acceptance.delta": "0.2", "acceptance.alpha": "0.1", "acceptance.seeds": "6", "evaluation.overfit_gap": "0.5", "ranking.keys": "working_mean, full_rounded", "rule_text": "Accept when better."})  # fmt: skip
+    assert got.status_code == 200, got.text
+    raw = lab_yaml(rig)
+    assert (raw["acceptance"]["delta"], raw["acceptance"]["alpha"], raw["acceptance"]["seeds"], raw["evaluation"]["overfit_gap"], raw["ranking"]["keys"]) == (0.2, 0.1, 6, 0.5, ["working_mean", "full_rounded"])  # fmt: skip
+    assert rig.control.commands == [("reload", {})]
+    assert (
+        rig.lab.private / "acceptance" / "rule.md"
+    ).read_text() == "Accept when better.\n"
+    log = subprocess.run(["git", "-C", rig.lab.private, "log", "--format=%s"], capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert "test settings set by stand_in" in log
+    status = subprocess.run(["git", "-C", rig.lab.private, "status", "--porcelain", "--", "lab.yaml", "acceptance"], capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert status == ""
+    [entry] = rig.decisions("config_reload")
+    assert entry.by == "stand_in" and "working_mean" not in json.dumps(
+        entry.model_dump()
+    )  # key names only
+    assert "ranking.keys" in entry.value and "0.2" in rig.get("/settings").text
+    assert "working_mean" not in rig.get("/settings").text and "Accept when better" not in rig.get("/settings").text  # fmt: skip
+
+
+@pytest.mark.parametrize("key", ["lab.phase", "acceptance.primary_score", "budget.lab_checks", "evaluation.scorer_timeout_minutes", "paths.scratch", "ranking", "csrf2"])  # fmt: skip
+def test_the_settings_form_refuses_every_key_outside_its_six(tmp_path, key):
+    rig = settings_rig(tmp_path)
+    before = (rig.lab.private / "lab.yaml").read_text()
+    assert (
+        rig.act("/settings", **{"acceptance.delta": "0.2", key: "5"}).status_code == 400
+    )
+    assert (
+        rig.lab.private / "lab.yaml"
+    ).read_text() == before and rig.control.commands == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"acceptance.delta": "0"},
+        {"acceptance.delta": "nan"},
+        {"acceptance.delta": "inf"},
+        {"acceptance.alpha": "1.5"},
+        {"acceptance.seeds": "1"},
+        {"acceptance.seeds": "2.5"},
+        {"evaluation.overfit_gap": "-1"},
+        {"ranking.keys": "secret"},
+        {"ranking.keys": ","},
+        {},
+    ],
+)
+def test_the_settings_form_refuses_invalid_values(tmp_path, fields):
+    rig = settings_rig(tmp_path)
+    before = (rig.lab.private / "lab.yaml").read_text()
+    assert rig.act("/settings", **fields).status_code == 400
+    assert (rig.lab.private / "lab.yaml").read_text() == before and rig.decisions(
+        "config_reload"
+    ) == []
+
+
+def test_the_settings_form_is_refused_while_a_candidate_has_no_verdict(tmp_path):
+    rig = settings_rig(tmp_path)
+    candidate(rig.lab, 1)
+    before = (rig.lab.private / "lab.yaml").read_text()
+    got = rig.act("/settings", **{"acceptance.delta": "0.2"})
+    assert got.status_code == 409 and "C-P-001-01" in got.text
+    assert (
+        rig.lab.private / "lab.yaml"
+    ).read_text() == before and rig.control.commands == []
+    append_decision(rig.lab.decisions, kind="acceptance", by="lab_manager", target="C-P-001-01", value={"verdict": "rejected", "rounded_full_score": 0.1})  # fmt: skip
+    assert rig.act("/settings", **{"acceptance.delta": "0.2"}).status_code == 200
+
+
+def test_a_reload_that_refuses_puts_lab_yaml_back(tmp_path):
+    rig = settings_rig(tmp_path)
+    before = (rig.lab.private / "lab.yaml").read_text()
+    rig.control.reload_answer = {
+        "ok": False,
+        "reason": "only agents, lab_manager and usage can change",
+    }
+    got = rig.act("/settings", **{"acceptance.delta": "0.2", "rule_text": "x"})
+    assert got.status_code == 409 and "not applied" in got.text
+    assert (rig.lab.private / "lab.yaml").read_text() == before
+    assert (
+        not (rig.lab.private / "acceptance").exists()
+        and rig.decisions("config_reload") == []
+    )
+
+
+# ----------------------------------------------------------------------------- relay
+
+
+@pytest.fixture
+def fake_tmux(tmp_path, monkeypatch):
+    """A ``tmux`` that records its arguments (one JSON line per call) and prints ``screen.txt`` for ``capture-pane``."""
+    folder = tmp_path / "fakebin"
+    folder.mkdir()
+    program = folder / "tmux"
+    program.write_text(f"""#!{shutil.which("python3") or "/usr/bin/python3"}
+import json, sys
+open({str(tmp_path / "tmux.log")!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')
+if 'capture-pane' in sys.argv:
+    sys.stdout.write(open({str(tmp_path / "screen.txt")!r}).read())
+sys.exit(int(open({str(tmp_path / "rc")!r}).read()) if 'send-keys' in sys.argv else 0)
+""")
+    program.chmod(0o755)
+    (tmp_path / "rc").write_text("0")
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    return SimpleNamespace(calls=lambda: [json.loads(x) for x in (tmp_path / "tmux.log").read_text().splitlines()] if (tmp_path / "tmux.log").exists() else [], screen=tmp_path / "screen.txt", rc=tmp_path / "rc")  # fmt: skip
+
+
+def relay(tmp_path):
+    lab = make_phase1(tmp_path)
+    sockets = tmp_path / "sockets"
+    sockets.mkdir()
+    return lab, TestClient(relay_app(lab.private, sockets, lab.sub.events)), sockets
+
+
+def test_the_relay_types_printable_text_into_the_postdocs_session_and_logs_it(
+    tmp_path, fake_tmux
+):
+    lab, client, sockets = relay(tmp_path)
+    got = client.post(
+        "/send", json={"text": "  Please start the baseline run -- now. Ünïcode ok"}
+    )
+    assert got.status_code == 200 and got.json()["ok"] is True
+    target = f"={lab.private.name}--postdoc:"
+    assert fake_tmux.calls() == [
+        ["-S", f"{sockets}/tmux.sock", "send-keys", "-l", "-t", target, "--", "  Please start the baseline run -- now. Ünïcode ok"],
+        ["-S", f"{sockets}/tmux.sock", "send-keys", "-t", target, "Enter"],
+    ]  # fmt: skip
+    [event] = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "relay.sent"]
+    assert (
+        event["data"]["text"].startswith("  Please")
+        and "Please" not in event["summary"]
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "line\nbreak",
+        "tab\there",
+        "esc\x1b[31m",
+        "bell\x07",
+        "nul\x00",
+        "bidi‮",
+        "zero​width",
+        "!ls",
+        "  !ls",
+        "/clear",
+        "   /compact",
+        "x" * 2001,
+        5,
+        None,
+        ["a"],
+    ],
+)
+def test_the_relay_refuses_control_characters_a_leading_bang_or_slash_and_long_text(
+    tmp_path, fake_tmux, text
+):
+    lab, client, _ = relay(tmp_path)
+    assert client.post("/send", json={"text": text}).status_code == 400
+    assert fake_tmux.calls() == [] and not [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "relay.sent"]  # fmt: skip
+
+
+def test_the_relay_accepts_2000_characters_and_text_that_only_contains_a_bang_or_slash(
+    tmp_path, fake_tmux
+):
+    _, client, _ = relay(tmp_path)
+    for text in ("x" * 2000, "go! then /clear later", "a/b"):
+        assert client.post("/send", json={"text": text}).status_code == 200, text
+    assert client.post("/send", content=b"not json").status_code == 400
+    assert client.post("/send", json={"other": 1}).status_code == 400
+    assert (
+        client.get("/send").status_code == 405
+        and client.post("/screen").status_code == 405
+    )
+
+
+def test_the_relay_keeps_a_final_semicolon_from_ending_the_tmux_command(
+    tmp_path, fake_tmux
+):
+    _, client, _ = relay(tmp_path)
+    for text in ("done;", ";", "a\\;"):
+        assert client.post("/send", json={"text": text}).status_code == 200
+    sent = [c[c.index("--") + 1] for c in fake_tmux.calls() if "-l" in c]
+    assert sent == [
+        "done\\;",
+        "\\;",
+        "a\\\\;",
+    ]  # tmux 3.3a turns ``\;`` at the end of an argument into ``;``
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="needs a real tmux")
+def test_the_relay_reaches_a_real_tmux_pane_with_the_text_unchanged(tmp_path):
+    lab = make_phase1(tmp_path)
+    sockets = tmp_path / "s"
+    sockets.mkdir()
+    out = tmp_path / "out.txt"
+    subprocess.run(["tmux", "-S", f"{sockets}/tmux.sock", "new-session", "-d", "-s", f"{lab.private.name}--postdoc", f"cat > {out}"], check=True)  # fmt: skip
+    try:
+        client = TestClient(relay_app(lab.private, sockets, lab.sub.events))
+        texts = ["plain words", "ends with semicolon;", "back\\;", "-x -y", "a;b"]
+        for text in texts:
+            assert client.post("/send", json={"text": text}).status_code == 200
+        deadline = time.time() + 5
+        while time.time() < deadline and len(out.read_text().splitlines()) < len(texts):
+            time.sleep(0.05)
+        assert out.read_text().splitlines() == texts
+    finally:
+        subprocess.run(
+            ["tmux", "-S", f"{sockets}/tmux.sock", "kill-server"], check=False
+        )
+
+
+def test_the_relay_reports_a_missing_session_and_reads_the_screen_without_controls(
+    tmp_path, fake_tmux
+):
+    lab, client, _ = relay(tmp_path)
+    fake_tmux.screen.write_text("hello \x1b[31mred\x1b[0m‮\nsecond\x07 line\n")
+    got = client.get("/screen")
+    assert (
+        got.status_code == 200
+        and got.json()["screen"] == "hello [31mred[0m<U+202E>\nsecond line\n"
+    )
+    fake_tmux.rc.write_text("1")
+    assert client.post("/send", json={"text": "hi"}).status_code == 502
+    assert not [
+        e for e in read_jsonl(lab.sub.events.path) if e["event"] == "relay.sent"
+    ]
+
+
+# ----------------------------------------------------------------------- the commands
+
+
+def test_console_password_writes_a_mode_600_hash_and_the_key_and_a_login_works(
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "private" / "lab"
+    private.mkdir(parents=True)
+    answers = iter([PASSWORD, PASSWORD])
+    monkeypatch.setattr(console.getpass, "getpass", lambda prompt: next(answers))
+    main(["console-password", str(private)])
+    for name in ("console_password.scrypt", "console_key"):
+        assert stat.S_IMODE((private / "secrets" / name).stat().st_mode) == 0o600
+    assert password_ok(
+        PASSWORD, (private / "secrets" / "console_password.scrypt").read_text()
+    )
+    key = (private / "secrets" / "console_key").read_text()
+    assert len(bytes.fromhex(key.strip())) == 32 and console_key(private / "secrets") == bytes.fromhex(key.strip())  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "answers", [["a long enough pw", "another long pw!!"], ["short", "short"]]
+)
+def test_console_password_refuses_two_different_or_a_short_password(
+    tmp_path, monkeypatch, answers
+):
+    private = tmp_path / "lab"
+    private.mkdir()
+    it = iter(answers)
+    monkeypatch.setattr(console.getpass, "getpass", lambda prompt: next(it))
+    with pytest.raises(SystemExit):
+        main(["console-password", str(private)])
+    assert not (private / "secrets" / "console_password.scrypt").exists()
+
+
+def test_the_key_is_not_made_twice_and_a_loose_key_file_is_refused(tmp_path):
+    first = console_key(tmp_path / "secrets")
+    assert console_key(tmp_path / "secrets") == first
+    (tmp_path / "secrets" / "console_key").chmod(0o644)
+    with pytest.raises(ValueError, match="mode 600"):
+        console_key(tmp_path / "secrets")
+
+
+def test_the_standins_password_is_drawn_hashed_and_different_each_time(tmp_path):
+    one, two = (
+        draw_standin_password(tmp_path / "secrets"),
+        draw_standin_password(tmp_path / "secrets"),
+    )
+    stored = (tmp_path / "secrets" / "standin_console_password.scrypt").read_text()
+    assert one != two and password_ok(two, stored) and not password_ok(one, stored) and one not in stored  # fmt: skip
+    assert (
+        stat.S_IMODE(
+            (tmp_path / "secrets" / "standin_console_password.scrypt").stat().st_mode
+        )
+        == 0o600
+    )
+
+
+def test_attach_postdoc_runs_tmux_attach_on_the_labs_socket(tmp_path, fake_tmux):
+    private = tmp_path / "lab"
+    (private / "state").mkdir(parents=True)
+    record = {"host": socket.gethostname(), "pid": os.getpid(), "process_start": process_start(os.getpid()), "sockets": "/tmp/ar-test"}  # fmt: skip
+    (private / "state" / "serve.lock").write_text(json.dumps(record))
+    with pytest.raises(SystemExit) as done:
+        main(["attach", str(private), "postdoc"])
+    assert done.value.code == 0
+    assert fake_tmux.calls() == [
+        ["-S", "/tmp/ar-test/tmux.sock", "attach", "-t", "=lab--postdoc"]
+    ]
+    with pytest.raises(SystemExit):  # only the postdoc can be attached
+        main(["attach", str(private), "student1-g1"])
+    (private / "state" / "serve.lock").unlink()
+    with pytest.raises(SystemExit, match="no lab of this host"):
+        main(["attach", str(private), "postdoc"])
+
+
+# -------------------------------------------------------------------------- the sockets
+
+
+def test_serve_console_serves_the_professors_socket_and_in_a_standin_lab_the_two_more(
+    tmp_path,
+):
+    lab = make_phase1(tmp_path)
+    sockets = tmp_path / "s"
+    sockets.mkdir(mode=0o700)
+    (lab.private / "secrets").mkdir(mode=0o700)
+    for name in ("console_password.scrypt", "standin_console_password.scrypt"):
+        (lab.private / "secrets" / name).write_text(password_hash(PASSWORD))
+
+    async def run(standin):
+        task = asyncio.create_task(serve_console(lab.flow, FakeControl(lab), asyncio.Lock(), lab.private, sockets, standin=standin))  # fmt: skip
+        wanted = [sockets / "console.sock"] + ([sockets / "standin" / "console.sock", sockets / "standin" / "postdoc.sock"] if standin else [])  # fmt: skip
+        while not all(p.is_socket() for p in wanted):
+            assert not task.done() or task.result()
+            await asyncio.sleep(0.05)
+        modes = [stat.S_IMODE(p.stat().st_mode) for p in wanted]
+        async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(wanted[-1 if not standin else 1])), base_url="http://localhost") as client:  # fmt: skip
+            reply = await client.get("/login")
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return modes, reply.status_code, reply.headers["content-security-policy"], [p.exists() for p in wanted]  # fmt: skip
+
+    assert asyncio.run(run(False)) == ([0o600], 200, CONSOLE_CSP, [False])
+    assert asyncio.run(run(True)) == ([0o600] * 3, 200, CONSOLE_CSP, [False] * 3)
+    assert not (sockets / "standin" / "postdoc.sock").exists()

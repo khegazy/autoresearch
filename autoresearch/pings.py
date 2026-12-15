@@ -96,6 +96,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.stop_gate_exhausted": ("professor", False, "research"),
     "pr.opened": ("professor", False, "research"),
     "pr.conflict": ("professor", False, "research"),
+    # Journal only, never a ping (audience "journal"; Pinger.route returns None). The console writes them
+    # (spec Section 7): the first two reach the agent in ``data.agent`` through its PostToolUse hook
+    # (lab_view.ADDRESSED); ``relay.sent`` marks the stand-in present (spec Section 3.2).
+    "question.answered": ("journal", False, "research"),
+    "approval.decided": ("journal", False, "research"),
+    "relay.sent": ("journal", False, "research"),
 }  # fmt: skip
 OWNER_CLASSES = {
     "usage",
@@ -493,7 +499,7 @@ class Pinger:
     def route(self, event: Event) -> Routing | None:
         """Decide where an event goes (module docstring, step 1); None if it does not ping."""
         entry = EVENTS.get(event.event)
-        if entry is None:
+        if entry is None or entry[0] == "journal":
             return None
         audience, urgent, _ = entry
         override = self._config.routes.get(event.event)
