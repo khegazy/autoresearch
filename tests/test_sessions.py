@@ -947,7 +947,13 @@ def test_nothing_secret_is_on_any_command_line(lab, spy):
 
 
 def test_the_command_replaces_claude_and_nothing_else(lab):
-    sessions = lab.sessions(command=["claude", "--version"])
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(
+            stop_grace_minutes=0.02,
+            admission_min_free_gib=0,
+            agent_command=["claude", "--version"],
+        )
+    )
     sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
     assert claude_args(lab) == ["claude", "--version"]

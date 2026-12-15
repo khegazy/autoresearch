@@ -1,0 +1,94 @@
+#!/usr/bin/python3 -I
+"""The agents' status line: write the session's rate limits to ``~/.lab/usage.json`` (spec Section 5.4, "Status line").
+
+Claude Code runs this script as its status line with a JSON object on standard input and shows what it
+prints. Of that object only ``rate_limits`` and ``transcript_path`` are used. The lab reads the file in a
+child process (``control.read_usage_files``) and may *pause* on it, never unpause: the agent owns the file
+and could lie.
+
+* **The reading's time.** ``at`` is the modification time of ``transcript_path``, not the time the script
+  ran. The status line's timer runs the script again with the numbers of the last reply, so stamping "now"
+  would make an old reading look fresh, and the lab's age limit (``usage.max_reading_age_minutes``) would never
+  discard it. Ref: ``docs/notes/plans/usage_reading.md`` Section 2 (the lead agent's design; the owner's
+  measurement of 13 Dec 2026, Section 1: the numbers change only at the session's own reply).
+* **Before the first reply** there is no ``rate_limits`` and nothing is written.
+* **What it prints**, for the owner who attaches to the session: ``5h <n>% | 7d <n>%``.
+
+The file has the shape of ``control.Reading``: ``at``, and per window ``used_percentage`` and ``resets_at``
+(Unix seconds; the lab uses ``resets_at`` only of readings it took itself). It is written beside and renamed,
+so a reader never sees half of it.
+
+UNVERIFIED with a real session (proof S13): that a ``setup-token`` session receives ``rate_limits``, and that
+the transcript's time changes at each reply and not on the timer. Standard library only. On any problem the
+script prints nothing, writes one line to standard error and exits 0: the status line must never break a session.
+"""
+
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+WINDOWS = ("five_hour", "seven_day")
+
+
+def reading(event: dict) -> dict | None:
+    """Return the usage file's content for this status-line input, or ``None`` if it carries no limits yet.
+
+    Raises
+    ------
+    ValueError
+        If ``rate_limits`` is there but a window is not a pair of finite numbers (a percentage from 0 to 100).
+    """
+    limits = event.get("rate_limits")
+    if not isinstance(limits, dict):
+        return None
+    out = {}
+    for name in WINDOWS:
+        window = limits.get(name)
+        if not isinstance(window, dict):
+            raise ValueError(f"rate_limits has no {name}")
+        used, resets = window.get("used_percentage"), window.get("resets_at")
+        for value in (used, resets):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                raise ValueError(
+                    f"{name}: used_percentage and resets_at must be finite numbers"
+                )
+        if not 0 <= used <= 100:
+            raise ValueError(f"{name}: used_percentage {used} is not from 0 to 100")
+        out[name] = {"used_percentage": used, "resets_at": resets}
+    stamp = time.gmtime(Path(event["transcript_path"]).stat().st_mtime)
+    return {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp), **out}
+
+
+def main() -> None:
+    """Read the input, write ``~/.lab/usage.json`` if there are limits, and print the two percentages."""
+    event = json.load(sys.stdin)
+    if not isinstance(event, dict):
+        raise ValueError("the input is not a JSON object")
+    content = reading(event)
+    if content is None:
+        return
+    folder = Path.home() / ".lab"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    temporary = folder / f".usage.json.tmp.{os.getpid()}"
+    temporary.unlink(missing_ok=True)
+    with os.fdopen(
+        os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+    ) as handle:
+        handle.write(json.dumps(content))
+    temporary.replace(folder / "usage.json")
+    print(
+        f"5h {content['five_hour']['used_percentage']:g}% | 7d {content['seven_day']['used_percentage']:g}%"
+    )
+
+
+try:
+    main()
+except Exception as error:
+    print(f"status_line: {error}", file=sys.stderr)

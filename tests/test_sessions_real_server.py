@@ -63,13 +63,13 @@ def test_the_lab_manager_identity_is_registered_once(lab, api):
 def test_the_wind_down_message_of_the_lab_manager_reaches_the_agent_on_the_real_server(
     lab, api
 ):
-    """Package 9c: ``Control.wind_down`` posts as ``lab_manager`` (``X-Agent-Id``); the agent finds the message and its nonce file name."""
+    """Package 9c: ``Control.wind_down`` posts as ``lab_manager`` (``X-Agent-Id``); the agent finds the message and the name of the tool to call."""
     rig = make_control(lab, STUDENT, start=False, api=api)
     student = rig.sessions.read_record(STUDENT).lab_api_agent_id
-    assert rig.control.wind_down(STUDENT, 0.2) is False  # nobody touches the file
+    assert rig.control.wind_down(STUDENT, 0.2) is False  # nobody calls the tool
     seen = api.get("/api/v1/messages", headers={"X-Agent-Id": student})
     assert (
         seen.status_code == 200
-        and "wound_down." in seen.text
+        and "the lab tool wound_down" in seen.text
         and "[lab] The owner is stopping the lab" in seen.text
     )

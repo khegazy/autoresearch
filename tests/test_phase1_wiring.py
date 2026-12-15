@@ -25,13 +25,13 @@ STUDENT = PROXY_AGENTS["student"]
 POSTDOC = PROXY_AGENTS["postdoc"]
 STUDENT_TOOLS = {
     "submit_trial", "cancel_trial", "get_trial", "leaderboard", "read_rules", "nominate_candidate", "lab_state",
-    "write_approach_note", "amend_approach", "request_postdoc", "reply_request", "submit_report",
+    "wound_down", "write_approach_note", "amend_approach", "write_handoff", "request_postdoc", "reply_request", "submit_report",
 }  # fmt: skip
 POSTDOC_TOOLS = {
-    "get_trial", "leaderboard", "read_rules", "lab_state", "agree_approach", "reply_request", "record_verdict", "ask_professor",
+    "get_trial", "leaderboard", "read_rules", "lab_state", "wound_down", "agree_approach", "reply_request", "record_verdict", "ask_professor",
     "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "write_digest_commentary",
 }  # fmt: skip
-OTHERS = {"get_trial", "leaderboard", "read_rules", "lab_state"}
+OTHERS = {"get_trial", "leaderboard", "read_rules", "lab_state", "wound_down"}
 APPROACH = {
     "problem": "P-001", "claim": "c", "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
     "method_family": "m", "component_changed": "c", "data_used": "none", "builds_on": [], "template": "poisson", "trial_steps": 100, "body": "b",
@@ -39,10 +39,10 @@ APPROACH = {
 
 
 class Sessions:
-    """What ``_lab_tools`` asks of ``Sessions``: ids, the catch-up text and the event cursor."""
+    """What ``_lab_tools`` asks of ``Sessions``: ids, the catch-up text, the event cursor, and the idle and wind-down marks."""
 
     def __init__(self):
-        self.cursor = {}
+        self.cursor, self.idle_since, self.winding_down = {}, {}, {}
 
     def catch_up_text(self, agent_id):
         return f"hello {agent_id}"

@@ -53,25 +53,61 @@ Pause ends the container and keeps the Claude session's transcript, so a resumed
 the same session. It does not use `podman pause`: whether that works for a rootless container on
 this site was not measured, and a stopped container frees its memory, which a frozen one does not.
 
-## 3. Winding an agent down (proposed, unverified with a real agent)
+## 3. Winding an agent down (proposed, unverified with a real agent; by a lab tool since G25)
 
 1. **Ask.** The lab manager's identity (`lab_manager`) posts a message to `agent:<id>` through
    the_lab.api's `POST /api/v1/messages` (the sender is the `X-Agent-Id` header). The text asks the
-   agent to finish its step, write a short note, and run `touch ~/.lab/wound_down.<nonce>`.
-2. **Wait.** The lab looks for that file every two seconds for `stop_grace_minutes`. It checks
-   existence through `scorer.open_regular`, which refuses a link, because the agent owns the
-   folder and could make the name a link to something else.
-3. **End.** The container is ended either way; a note that arrived sets `stopped_mid_turn` to
-   false, a timeout leaves it true. If the message cannot be sent at all, the agent is ended at
-   once and the event log says why.
+   agent to finish its step, write a short note, and call the lab tool `wound_down`. Before posting, the
+   lab registers the question (`Sessions.winding_down[<id>]`, an event).
+2. **Wait.** The lab waits on that event for `stop_grace_minutes`, looking up every two seconds to see
+   whether the lab manager is shutting down. The tool `wound_down` (`LabView.wound_down`, offered to every
+   proxied role, Q-CTRL-1 (c): "a tool call is logged and cannot be confused with an ordinary file")
+   sets the event of the caller, if one is registered, and answers `acknowledged`. This replaced the nonce
+   file `~/.lab/wound_down.<nonce>` of Q-CTRL-1 (a); there is one mechanism only.
+3. **End.** The container is ended either way; an answer sets `stopped_mid_turn` to false, a timeout
+   leaves it true. If the message cannot be sent at all, the agent is ended at once and the event log
+   says why. The stand-in has no lab tools, so it is not asked.
 
-The nonce is new each time, so an old file never answers a new request. A pause has no wind-down:
-it is used when usage is near the limit, where waiting costs usage.
+Only a call made while the question is registered answers it, so a call made earlier, or for another
+stop, changes nothing (the property the nonce gave). The event is in memory: a restart of `serve` ends
+a stop in progress anyway. A lab without `templates` offers no tools, so its agents cannot answer and
+every stop waits the whole grace.
+
+A pause has no wind-down: it is used when usage is near the limit, where waiting costs usage.
+
+**Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have
+news (`docs/design/sessions.qmd` Section 2.6).
+
+### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))
+
+`FlowTools.write_handoff` (a student tool) is refused until the caller's approach has ended; the note it writes
+names the student. Each pass of `Control.cycle` runs `Control.retire`, which asks `FlowTools.finished_students`
+(passed to `Control` as `finished`) for the students that wrote a note and calls `Control.replace(student,
+note=...)` for each one that still runs, or whose replacement a crash left unfinished (record `replaced`,
+successor missing or `stopped` as `created`); a student already replaced with its successor started is skipped,
+so the replacement happens once. It does not run while the lab is paused. Because the student has written
+its note and gone idle, it is **not** asked to wind down; its successor starts with the first prompt "Read the
+handoff note /lab/notebook/<path>, then call lab_state and continue." (`agent.HANDOFF_PROMPT`). A successor
+started by the queue (memory short) or by `resume_all` after a crash gets the ordinary first prompt; `roles/student.md` tells every student to read
+the note first, so the note is read either way. A student that ends its approach and never writes the note
+is not replaced (no one writes it for it). *Not tested with a real Claude*: that a student calls `write_handoff` when told.
 
 ## 4. The usage rule
 
 Agents write `~/.lab/usage.json` (the status line's `rate_limits`); they may lie or be wrong, so
 that file can only *pause*.
+
+**The writer, `hooks/status_line` (G27; standard library only, named by the managed settings).** Claude
+Code runs it as the session's status line with a JSON object on standard input. It writes `at`, and for
+each window `used_percentage` and `resets_at`, atomically and with mode 600, and prints `5h <n>% | 7d <n>%`.
+`at` is the **modification time of `transcript_path`**, not the clock: the status line's timer runs the
+script again with the numbers of the last reply, so "now" would make an old reading look fresh and the age
+limit below would never discard it (`docs/notes/plans/usage_reading.md` Section 2). With no `rate_limits`
+(before the session's first reply), a malformed window, or no readable transcript it writes nothing, says
+one line on standard error and exits 0. *Tested here* with fake input: the file, its time, its refusals and
+that the lab's age limit discards a two-hour-old one. *Needs the real session (S13)*: that a session started
+with the `setup-token` token receives `rate_limits` at all, and that the transcript's time changes at each
+reply and not on the timer.
 
 1. **Pause.** Every 30 seconds the lab reads the running agents' files. A reading younger than
    `max_reading_age_minutes` (30) with either window at or above `pause_at` (95) pauses every
@@ -86,6 +122,25 @@ that file can only *pause*.
    below 95 end the pause, and the agents start again one every `resume_stagger_minutes` (5). A
    failed reading leaves everyone paused and raises `usage.reading_missing` once. **This
    command and its output format are unverified (S13).**
+
+   `usage.lab_reading: probe_session` (G28, `control.probe_session_reading`) reads the limits the way the
+   agents do: one extra tmux session `<lab>--usage-probe` runs `claude` with `--tools ""` and the
+   managed status line, in its own home (`<sessions root>/usage-reader`), with the agents' token read from
+   the token file by the shell that starts it (it is never in an argument). Each reading sends the
+   one-word message `ok`, then waits until the status line has written a `.lab/usage.json` dated by the new
+   reply (`hooks/status_line`, Section 4), up to `PROBE_TIMEOUT_S` (120 s). The session is kept between
+   readings and ended when the pause ends. Every good own reading is kept in `state/lab_reading.json`.
+   **Fallback** (usage_reading.md Section 4): when the own reading fails, the agents are restarted (one
+   every `resume_stagger_minutes`) once the reset time of the window that caused the pause has passed,
+   where that reset time is the one the *lab* last read (`Window.resets_at`) and only if it lies after the
+   pause began; an agent's file never schedules a restart. Without a reading of the lab's own with a
+   reset time (always so with `sdk_usage`, which reports none) there is no fallback and the agents stay
+   paused until a reading succeeds or the owner resumes them. The fallback is tried at each own reading
+   (every 15 minutes), so a restart may come up to 15 minutes after the reset. Not applied: usage_reading.md
+   Section 4's "tell the owner only after a day"; `usage.reading_missing` is raised at the first failure,
+   as before. *Tested* with the fake `claude` and `tmux` (a fake status line writer, `send-keys`);
+   *needs the real session (S13)*: that an interactive `claude` with no tools accepts the typed message
+   and the status line runs in it, and that the `setup-token` token is accepted.
 4. **Dispute.** If the lab's reading is more than 10 points below the reading that caused the
    pause, the agent that wrote it stays paused as `usage_dispute`, its file is ignored until the
    owner runs `resume <agent>`, and `usage.reading_disputed` goes to the owner.
@@ -167,7 +222,7 @@ Each item is a choice I made, with its reason, for the owner to overrule.
 - **`paused` may move to `paused`.** The owner pausing an agent the usage rule had paused changes
   the reason without a start between, so the transition table of `sessions.py` gained that edge.
 - **Pause ends the container; it does not freeze it** (Section 2).
-- **The wind-down is a nonce file** (Section 3), because the specification gives no channel.
+- **The wind-down is a message answered by a lab tool** (Section 3), because the specification gives no channel (Q-CTRL-1 (c); it was a nonce file until G25).
 - **`state/pause.json` is new.** The specification has `lab_manager.paused` in the state file's
   list but no record that survives a restart of `serve` and that package 9b can read; `queue_held`
   reads it.
@@ -232,9 +287,8 @@ limit, and `reload` against a lab with running agents.
 - **Q-SESS-1, replace for the postdoc.** Options: students only (now); also the postdoc, with a new
   id and the old transcript kept. Recommendation: students only until the owner says what a replaced
   postdoc's notebook ownership should be.
-- **Q-CTRL-1, the wind-down protocol.** Options: the nonce file (now); typing into the terminal
-  (rejected: Enter can answer a permission prompt); a lab tool the agent calls (needs WP14).
-  Recommendation: keep the file until the lab tools exist.
+- **Q-CTRL-1, the wind-down protocol.** Answered 14 Dec 2026: the nonce file first, then the lab tool
+  `wound_down`; built (G25), so the file is gone.
 - **Q-CTRL-2, memory pressure.** Options: only an event (now); pause the newest student; stop it.
   Recommendation: an event now, and automatic pausing of students once the event has been seen in
   real use.

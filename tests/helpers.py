@@ -86,11 +86,11 @@ def make_lab(lab, *agent_ids):
     lab.sync_registry()
 
 
-def run_serve(lab, kill_after: int = 0, *command: str) -> subprocess.Popen:
+def run_serve(lab, kill_after: int = 0) -> subprocess.Popen:
     """``serve`` in its own process, killed (SIGKILL) after step ``kill_after`` (0: never); its errors go to ``lab.root/driver.err``."""
     with (lab.root / "driver.err").open("wb") as errors:
         return subprocess.Popen(
-            [sys.executable, str(HERE / "serve_driver.py"), str(lab.private), str(lab.sockets), str(kill_after), *command],
+            [sys.executable, str(HERE / "serve_driver.py"), str(lab.private), str(lab.sockets), str(kill_after)],
             stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True,
         )  # fmt: skip
 
@@ -624,6 +624,8 @@ def make_phase1(tmp_path: Path, **kwargs):
     lab.cursors = {}  # the event cursor of each agent, as ``Sessions`` keeps it in the resume record
     lab.sessions = SimpleNamespace(
         folder_over={},  # agent -> the text of its folder mark (Sessions.folder_over)
+        idle_since={},  # agent -> time of its last Stop-hook allow (Sessions.idle_since)
+        winding_down={},  # agent -> the event of the wind-down that asked it (Sessions.winding_down)
         read_record=lambda agent: SimpleNamespace(
             last_event_seq=lab.cursors.get(agent, 0)
         ),

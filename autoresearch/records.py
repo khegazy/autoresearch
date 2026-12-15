@@ -550,13 +550,20 @@ class Digest(Record):
 
 
 class Handoff(Record):
-    """Handoff note (Plan L769)."""
+    """The running handoff note of a problem (spec Sec. 3.3, R5-31; D-050): one per problem, rewritten by each departing student.
 
-    KIND, PREFIX, PATH = "handoff", "HO", "problems/{problem}/handoffs/{id}.md"
+    The id is ``HO-<problem id>`` (``HO-P-001``) and the path ``problems/P-001/handoff.md``; the
+    notebook's git history keeps every version. ``student`` and ``approach`` are those of the latest update.
+    """
+
+    KIND, PREFIX, PATH = "handoff", "HO", "problems/{problem}/handoff.md"
+    ID_RE = r"HO-P-[0-9]{3,}"
+    learned: list[str] = own("A", [])
     next_ideas: list[str] = own("A", [])
     traps_in_code: list[str] = own("A", [])
     open_items: list[str] = own("A", [])
     student: Agent = own("L")
+    approach: ident("A") = own("L")
     problem: ident("P") = own("L")
 
 
@@ -804,7 +811,9 @@ def glob_records(
     The one place that turns a kind's ``PATH`` template into a glob, for :func:`next_id`,
     :func:`find_record` and :func:`list_records`.
     """
-    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH).replace(
+    # A handoff note's path has no ``{id}``: it is named by its problem (HO-P-001 is problems/P-001/handoff.md).
+    path = cls.PATH.replace("{problem}", ident_.removeprefix(f"{cls.PREFIX}-")) if ident_ and "{id}" not in cls.PATH else cls.PATH  # fmt: skip
+    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", path).replace(
         "{id}", ident_ or f"{cls.PREFIX}-*"
     )
     # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.
@@ -961,7 +970,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
         raise ValueError(f"{relative}: unknown record kind")
     record = KINDS[fields["kind"]].model_validate(fields)
     # The id is a whole path part: A-001 is not in .../A-0012.md.
-    if not re.search(rf"(?:^|[/_]){re.escape(record.id)}[/_.]", relative):
+    name = record.id.removeprefix(
+        "HO-"
+    )  # a handoff note is named by its problem: HO-P-001 is problems/P-001/handoff.md
+    if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):
         raise ValueError(f"{relative}: its id is {record.id}")
     return record, body
 
