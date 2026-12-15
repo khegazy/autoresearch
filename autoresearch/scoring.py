@@ -258,7 +258,9 @@ def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
 
     Spec Sec. 1.3, Scorer: "copy of the working evaluator at its pinned commit (``git archive``
     from the lab clone)". ``dest`` is made whole or not at all (extracted beside it, then renamed),
-    and an existing ``dest`` is left alone: a commit's tree never changes.
+    and an existing ``dest`` is left alone: a commit's tree never changes. Partial folders and
+    archives of this commit (``<commit>.tmp.*``) that a killed child left beside ``dest`` are
+    removed first; one scorer runs at a time, so none of them is in use.
 
     Parameters
     ----------
@@ -285,8 +287,11 @@ def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
         raise ValueError(f"{commit!r} is not a full commit hash")
     if dest.is_dir():
         return dest
+    for stale in dest.parent.glob(
+        f"{dest.name}.tmp.*"
+    ):  # what a child killed in the middle left: the lab's own folders and archive, never agent-written
+        shutil.rmtree(stale) if stale.is_dir() else stale.unlink()
     partial = dest.with_name(f"{dest.name}.tmp.{os.getpid()}")
-    shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(mode=0o700, parents=True)
     archive = partial.with_suffix(".tar")
     lab_git(repo, "archive", "--format=tar", f"--output={archive}", commit)

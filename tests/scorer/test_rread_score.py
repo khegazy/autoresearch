@@ -71,6 +71,23 @@ def test_stage_evaluator_exports_the_commit_once_and_whole(tmp_path, repo):
     ]  # no partial folder or archive is left behind
 
 
+def test_stage_evaluator_removes_what_a_killed_child_left_of_this_commit_only(
+    tmp_path, repo
+):
+    path, commit = repo
+    dest = tmp_path / "evaluator" / commit
+    other = (
+        tmp_path / "evaluator" / ("b" * 40 + ".tmp.7")
+    )  # another commit's partial folder is not touched
+    stale = [dest.with_name(f"{commit}.tmp.12345"), dest.with_name(f"{commit}.tmp.tar")]
+    other.mkdir(parents=True)
+    stale[0].mkdir()
+    (stale[0] / "half.py").write_text("x")
+    stale[1].write_text("half an archive")
+    scoring.stage_evaluator(path, commit, dest)
+    assert sorted(p.name for p in dest.parent.iterdir()) == sorted([commit, other.name])
+
+
 @pytest.mark.parametrize(
     "commit", ["main", "abc", "g" * 40, "A" * 40, "a" * 41, "../" + "a" * 37]
 )
