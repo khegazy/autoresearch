@@ -1,0 +1,587 @@
+"""What ``serve`` wires beside the agents (Track C1): the pinger, the digest, the cold-start events, the cast, the lab's folders, the configuration check, the reload of the test settings and the stand-in's container.
+
+The cold starts run ``serve`` for real as a process (fake tmux, podman-hpc, claude and the_lab.api of
+``tests/fakes``), with a fake Slack on loopback, a fake ``sendmail`` and no network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import os
+import shutil
+import signal
+import subprocess
+import threading
+from pathlib import Path
+
+import autoresearch.digest as digest_module
+import autoresearch.lab_manager as lab_manager
+import pytest
+import yaml
+from autoresearch.digest import DigestConfig, run_digests
+from autoresearch.durable import read_jsonl
+from autoresearch.lab_manager import (
+    check_config_repos,
+    choose_sockets,
+    reload_config,
+    start,
+)
+from autoresearch.pings import emit
+from autoresearch.records import Digest, list_records
+from autoresearch.sessions import AgentsConfig, ModelEffort
+
+from helpers import (
+    GIT_IDENTITY,
+    ROLES,
+    SUBMISSION_LAB,
+    commit_config,
+    make_agent,
+    make_control,
+    make_lab,
+    make_phase1,
+    records,
+    running_ok,
+    stop_serve,
+    wait_for,
+)
+from test_pings import FAKE_SENDMAIL, FakeSlack
+from test_trial_tools import nominate, release, submit
+
+# ---------------------------------------------------------------------------- helpers
+
+
+def edit(path: Path, change) -> None:
+    data = yaml.safe_load(path.read_text())
+    change(data)
+    path.write_text(yaml.safe_dump(data))
+
+
+def site_file(lab) -> Path:
+    return lab.private.parent / "sites" / "test.yaml"
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, env={**os.environ, **GIT_IDENTITY})  # fmt: skip
+    return done.stdout.strip()
+
+
+def events(lab) -> list[tuple[str, str]]:
+    return [(e["event"], e["subject"]) for e in read_jsonl(lab.state / "events.jsonl")]
+
+
+def an_empty_lab(lab, tmp_path: Path, **sections) -> Path:
+    """A lab on which nothing a first start makes exists: no mirror, clones, library, notebook, admin login or agents. Returns the project's source repository."""
+    source = tmp_path / "project_source"
+    source.mkdir()
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["commit", "-q", "--allow-empty", "-m", "initial"],
+    ):
+        git(source, *args)
+    lab.write_config()
+    for name in ("mirror.git", "project", "project-hidden"):
+        shutil.rmtree(lab.scratch / name)
+    for folder in ("notebook", "library"):
+        shutil.rmtree(lab.root / folder)
+    (lab.private / "secrets" / "thelab_admin").unlink()
+    edit(
+        lab.private / "lab.yaml",
+        lambda d: d.update(
+            {"project": {"repo": str(source)}, "students": {"count": 2}, **sections}
+        ),
+    )
+    commit_config(lab)
+    return source
+
+
+# --------------------------------------------------------------- G21, G22: the cast and the folders
+
+
+def test_a_first_serve_on_an_empty_lab_creates_the_folders_repositories_and_cast_once_and_a_second_start_changes_nothing(
+    lab, tmp_path
+):
+    source = an_empty_lab(lab, tmp_path)
+    cast = ["postdoc", "student1-g1", "student2-g1"]
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, *cast)
+    head = git(source, "rev-parse", "main")
+    assert git(lab.scratch / "mirror.git", "rev-parse", "main") == head
+    assert (
+        git(lab.scratch / "mirror.git", "rev-parse", "--is-bare-repository") == "true"
+    )
+    for clone in ("project", "project-hidden"):
+        assert git(lab.scratch / clone, "rev-parse", "HEAD") == head
+    assert (lab.root / "library" / ".git").is_dir() and (
+        lab.root / "notebook" / ".git"
+    ).is_dir()
+    admin = lab.private / "secrets" / "thelab_admin"
+    assert (
+        admin.read_text().startswith("admin:") and admin.stat().st_mode & 0o777 == 0o600
+    )
+    assert sorted(p.name for p in (lab.state / "agents").iterdir()) == cast
+
+    def fingerprint():
+        registers = [r for r in read_jsonl(lab.scratch / "servers" / "thelab" / "requests.jsonl") if r["path"].endswith("/agents/register")]  # fmt: skip
+        return (admin.read_text(), {a: (r["session_id"], r["lab_api_agent_id"]) for a, r in records(lab).items()}, len(registers), git(lab.scratch / "mirror.git", "rev-parse", "main"))  # fmt: skip
+
+    before = fingerprint()
+    assert (
+        before[2] == 4
+    )  # the lab_manager identity and the three agents, registered once
+    marker = lab.scratch / "project" / "marker.txt"
+    marker.write_text("a clone that was made again would lose this")
+    stop_serve(lab)
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, *cast)
+    assert fingerprint() == before and marker.exists()
+    stop_serve(lab)
+
+
+def test_a_missing_clone_needs_a_source_to_make_it_from(lab, tmp_path):
+    an_empty_lab(lab, tmp_path)
+    edit(lab.private / "lab.yaml", lambda d: d.pop("project"))
+    commit_config(lab)
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError, match=r"project\.repo"):
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert (
+        not (lab.scratch / "mirror.git").exists()
+        and not (lab.state / "serve.lock").exists()
+    )
+
+
+# -------------------------------------------------------------- G23: the configuration check
+
+
+@pytest.mark.parametrize("folder", ["backups", "state", "secrets", "login_node.txt"])
+def test_a_private_repository_that_does_not_ignore_a_folder_refuses_to_start(
+    lab, folder
+):
+    make_lab(lab)
+    check_config_repos(lab.private, site_file(lab))  # the committed test lab passes
+    ignore = lab.private / ".gitignore"
+    ignore.write_text("".join(line for line in ignore.read_text().splitlines(keepends=True) if not line.startswith(folder)))  # fmt: skip
+    commit_config(lab)
+    with pytest.raises(ValueError, match=f"lists {folder}"):
+        check_config_repos(lab.private, site_file(lab))
+
+
+def test_a_private_repository_that_is_not_a_git_repository_refuses_to_start(
+    lab, tmp_path
+):
+    make_lab(lab)
+    with pytest.raises(ValueError, match="git repository"):
+        check_config_repos(tmp_path, site_file(lab))  # tmp_path is no repository
+
+
+@pytest.mark.parametrize("which", ["private", "site"])
+def test_a_configuration_repository_with_uncommitted_changes_refuses_to_start(
+    lab, which
+):
+    make_lab(lab)
+    path = lab.private / "lab.yaml" if which == "private" else site_file(lab)
+    path.write_text(path.read_text() + "\n# edited\n")
+    with pytest.raises(ValueError, match="uncommitted changes"):
+        check_config_repos(lab.private, site_file(lab))
+    commit_config(lab)
+    check_config_repos(lab.private, site_file(lab))
+
+
+def test_serve_refuses_a_private_repository_that_does_not_ignore_state_before_it_does_anything(
+    lab,
+):
+    make_lab(lab, "postdoc")
+    (lab.private / ".gitignore").write_text("backups/\nsecrets/\nlogin_node.txt\n")
+    commit_config(lab)
+    sockets, _ = choose_sockets(None, lab.holder)
+    with pytest.raises(ValueError, match="lists state"):
+        asyncio.run(lab_manager.serve(lab.private, sockets))
+    assert (
+        not (lab.state / "serve.lock").exists()
+        and not lab.tmux_sessions()
+        and not lab.containers()
+    )
+
+
+# ------------------------------------------------------------------- G20: the cold-start events
+
+
+def test_the_cold_start_events_are_emitted_once_each_and_a_takeover_is_a_decision(lab):
+    make_lab(lab, "postdoc", "student1-g1")
+    (lab.state / "agents" / "student1-g1" / "resume.json").write_text(
+        "{"
+    )  # its record is damaged: it is not resumed
+    old = {"host": "some-other-node", "pid": 1, "process_start": 1, "started_at": "2026-01-01T00:00:00Z", "sockets": "/tmp/not-ours"}  # fmt: skip
+    (lab.state / "serve.lock").write_text(json.dumps(old))
+    lab.sockets = start(lab.private, force_takeover=True, base=lab.holder)
+    wait_for(
+        lambda: ("lab_manager.restarted", "test-lab") in events(lab),
+        "the restart event",
+    )
+    assert events(lab).count(("lab_manager.takeover", "test-lab")) == 1
+    assert events(lab).count(("lab_manager.restarted", "test-lab")) == 1
+    assert events(lab).count(("agent.died", "student1-g1")) == 1
+    summary = {e["event"]: e["summary"] for e in read_jsonl(lab.state / "events.jsonl")}
+    assert "some-other-node" in summary["lab_manager.takeover"]
+    (entry,) = read_jsonl(lab.root / "notebook" / "decisions.jsonl")
+    assert (entry["kind"], entry["by"], entry["target"]) == (
+        "takeover",
+        "owner",
+        "test-lab",
+    )
+    assert "some-other-node" not in json.dumps(
+        entry
+    )  # the notebook is readable by agents
+    stop_serve(lab)
+    lab.sockets = start(
+        lab.private, base=lab.holder
+    )  # a stale record of this host: no takeover
+    wait_for(
+        lambda: events(lab).count(("lab_manager.restarted", "test-lab")) == 2,
+        "the second restart event",
+    )
+    assert events(lab).count(("lab_manager.takeover", "test-lab")) == 1
+    assert events(lab).count(("agent.died", "student1-g1")) == 2
+    stop_serve(lab)
+
+
+def test_a_failed_backup_is_an_event(lab, monkeypatch):
+    from autoresearch import backup
+    from autoresearch.backup import BackupConfig, run_backups
+    from autoresearch.durable import JsonlLog
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(backup, "backup", broken)
+    log = JsonlLog(lab.state / "events.jsonl")
+
+    async def run():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            run_backups({}, lab.root / "b", BackupConfig(time=dt.time(0, 0)), stop, log)
+        )
+        await asyncio.sleep(0.3)
+        stop.set()
+        await task
+
+    asyncio.run(run())
+    (event,) = [e for e in read_jsonl(log.path) if e["event"] == "backup.failed"]
+    assert "OSError" in event["summary"] and event["severity"] == "urgent"
+
+
+# ------------------------------------------------------------------------ G18: the pinger in serve
+
+
+@pytest.fixture
+def channels(lab, monkeypatch):
+    """A fake Slack on loopback and a fake ``sendmail`` (``wire`` puts them in a lab's files; the environment is what ``serve`` inherits)."""
+    slack = FakeSlack()
+    mail = lab.root / "mail"
+    mail.mkdir()
+    program = lab.root / "sendmail"
+    program.write_text(FAKE_SENDMAIL)
+    program.chmod(0o700)
+    monkeypatch.setenv("FAKE_SENDMAIL_DIR", str(mail))
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, "*")
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def wire(**changes):
+        make_lab(lab, "postdoc")
+        (lab.private / "secrets" / "slack_webhook").write_text(slack.url + "\n")
+        (lab.private / "secrets" / "slack_webhook").chmod(0o600)
+        edit(
+            site_file(lab),
+            lambda d: d.update(
+                mail={"sendmail": str(program), "owner": "owner@example.org"}
+            ),
+        )
+        edit(
+            lab.private / "lab.yaml",
+            lambda d: (d["lab"].update(changes.pop("lab", {})), d.update(changes)),
+        )
+        commit_config(lab)
+
+    yield slack, mail, wire
+    slack.shutdown()
+    slack.server_close()
+
+
+def test_serve_delivers_the_restart_event_to_slack_and_sendmail(lab, channels):
+    slack, mail, wire = channels
+    both = {"normal": ["slack"], "urgent": ["slack", "email"]}
+    wire(pings={"slack": True, "audiences": {"professor": both, "owner": both}})
+    lab.sockets = start(lab.private, base=lab.holder)
+    wait_for(
+        lambda: any(
+            "lab_manager.restarted" in body["text"] for _, body in slack.bodies
+        ),
+        "the Slack message",
+    )
+    wait_for(lambda: list(mail.glob("mail-*.eml")), "the e-mail")
+    assert json.loads(next(mail.glob("mail-*.json")).read_text())["argv"] == [
+        "-i",
+        "--",
+        "owner@example.org",
+    ]
+    assert "lab_manager.restarted" in next(mail.glob("mail-*.eml")).read_text()
+    wait_for(
+        lambda: (lab.state / "pings_sent.json").exists(), "the cursors"
+    )  # kept after the delivery
+    stop_serve(lab)
+
+
+def test_serve_in_a_stand_in_lab_delivers_operations_events_to_the_inbox_and_not_to_slack(
+    lab, channels
+):
+    slack, _, wire = channels
+    inbox, owner = (
+        {"normal": ["inbox"], "urgent": ["inbox"]},
+        {"normal": ["slack"], "urgent": ["slack"]},
+    )
+    wire(
+        lab={"professor": "stand_in"},
+        pings={"slack": True, "audiences": {"professor": inbox, "owner": owner}},
+    )
+    lab.sockets = start(lab.private, base=lab.holder)
+    found = wait_for(lambda: list((lab.scratch / "standin" / "inbox").glob("*lab_manager.restarted.json")), "the inbox file")  # fmt: skip
+    assert (
+        json.loads(found[0].read_text())["event"] == "lab_manager.restarted"
+        and not slack.bodies
+    )
+    stop_serve(lab)
+
+
+# ----------------------------------------------------------------------------- G19: the digest
+
+
+def test_a_digest_is_written_at_digest_time_with_no_hidden_fact(tmp_path, monkeypatch):
+    monkeypatch.setattr(digest_module, "POLL_S", 0.05)
+    lab = make_phase1(tmp_path)
+    zone = dt.timezone(dt.timedelta(hours=-8))
+    now = {
+        "t": dt.datetime(2026, 12, 15, 6, 0, tzinfo=zone)
+    }  # before 07:00: the slot of the 14th is the newest
+    emit(lab.sub.events, "agent.paused", "student1-g1", "visible pause", data={"agent": "student1-g1", "cause": "security"}, at="2026-12-14T10:00:00Z")  # fmt: skip
+    emit(lab.sub.events, "agent.paused", "student2-g1", "SECRETHIDDEN", data={"agent": "student2-g1", "cause": "security", "hidden": True}, at="2026-12-14T10:00:00Z")  # fmt: skip
+    emit(
+        lab.sub.events,
+        "budget.lab_checks",
+        "P-001",
+        "SECRETHIDDEN lab checks used up",
+        at="2026-12-14T10:00:00Z",
+    )
+    config = DigestConfig(time=dt.time(7, 0), timezone="America/Los_Angeles")
+
+    async def run():
+        stop, lock = asyncio.Event(), asyncio.Lock()
+        task = asyncio.create_task(
+            run_digests(
+                lab.sub, lab.tools.candidates, config, lock, stop, lambda: now["t"]
+            )
+        )
+        await asyncio.sleep(0.5)
+        first = sorted((lab.sub.notebook / "digests").glob("D-*.md"))
+        now["t"] = dt.datetime(2026, 12, 15, 7, 1, tzinfo=zone)
+        await asyncio.sleep(0.5)
+        stop.set()
+        await task
+        return first
+
+    first = asyncio.run(run())
+    assert [p.name for p in first] == [
+        "D-2026-12-14.md"
+    ]  # nothing earlier than the newest passed slot
+    written = sorted((lab.sub.notebook / "digests").glob("D-*.md"))
+    assert [p.name for p in written] == ["D-2026-12-14.md", "D-2026-12-15.md"]
+    for path in written:
+        text = path.read_text()
+        assert "SECRETHIDDEN" not in text and "student2-g1" not in text
+    assert "student1-g1: agent.paused 1" in written[0].read_text()
+    digests = {d.id: d for d in list_records(lab.sub.notebook, Digest)}
+    assert (
+        digests["D-2026-12-15"].period.start
+        == digests["D-2026-12-14"].period.end
+        == "2026-12-14T15:00:00Z"
+    )
+    ready = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "digest.ready"]
+    assert [e["subject"] for e in ready] == ["D-2026-12-14", "D-2026-12-15"]
+    assert git(lab.sub.notebook, "status", "--porcelain") == ""  # committed
+    assert (lab.sub.notebook / "digests" / "D-2026-12-14.md").name in git(
+        lab.sub.notebook, "ls-files"
+    )
+
+
+def test_the_postdoc_is_told_a_digest_waits_for_its_commentary(tmp_path):
+    lab = make_phase1(tmp_path)
+    agent = make_agent("postdoc", "postdoc")
+
+    def postdoc():
+        return lab.call(agent, "lab_state")
+
+    assert postdoc()["digest_due"] is None
+    from autoresearch.digest import write_digest
+
+    write_digest(
+        lab.sub, lab.tools.candidates, dt.datetime(2026, 12, 14, 15, 0, tzinfo=dt.UTC)
+    )
+    assert postdoc()["digest_due"] == "D-2026-12-14"
+    lab.call(agent, "write_digest_commentary", digest="D-2026-12-14", text="A quiet day.")  # fmt: skip
+    assert (
+        postdoc()["digest_due"] is None and postdoc()["latest_digest"] == "D-2026-12-14"
+    )
+
+
+# --------------------------------------------------------------------- G39: reload of test settings
+
+
+def test_a_reload_of_delta_reaches_nominate_candidate_and_is_refused_while_a_candidate_has_no_verdict(
+    lab, tmp_path
+):
+    full = {
+        k: v for k, v in SUBMISSION_LAB.items() if k not in ("lab", "communication")
+    }
+    full["acceptance"] = {**SUBMISSION_LAB["acceptance"], "delta": None}
+    (tmp_path / "p1").mkdir()
+    phase1 = make_phase1(
+        tmp_path / "p1",
+        problem={"baseline_commit": "f" * 40},
+        lab_changes={"acceptance": full["acceptance"]},
+    )
+    submit(phase1)
+    lab.write_config()
+    edit(lab.private / "lab.yaml", lambda d: d.update(full, communication={"message_max_chars": 4000, **SUBMISSION_LAB["communication"]}))  # fmt: skip
+    commit_config(lab)
+    rig = make_control(lab, "postdoc", start=False)
+    raw = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    site_raw = yaml.safe_load(site_file(lab).read_text())
+
+    def reload():
+        return reload_config(
+            lab.private,
+            raw,
+            site_raw,
+            rig.sessions,
+            rig.control,
+            phase1.sub,
+            phase1.tools.candidates,
+        )
+
+    assert "acceptance.delta is not measured yet" in nominate(phase1)["reason"]
+    edit(lab.private / "lab.yaml", lambda d: d["acceptance"].update(delta=0.1))
+    assert "acceptance.delta" in reload() and phase1.sub.lab.acceptance.delta == 0.1
+    assert raw["acceptance"]["delta"] == 0.1
+    assert (
+        nominate(phase1)["ok"] is True
+    )  # the check now passes; the candidate has no verdict yet
+    edit(
+        lab.private / "lab.yaml",
+        lambda d: d["acceptance"].update(delta=0.2, alpha=0.01),
+    )
+    with pytest.raises(ValueError, match=r"C-P-001-01 has no verdict"):
+        reload()
+    assert phase1.sub.lab.acceptance.delta == 0.1 and raw["acceptance"]["delta"] == 0.1
+    release(phase1, "C-P-001-01", "rejected", 0.5)
+    assert "acceptance.alpha" in reload()
+    assert (phase1.sub.lab.acceptance.delta, phase1.sub.lab.acceptance.alpha) == (
+        0.2,
+        0.01,
+    )
+    edit(
+        lab.private / "lab.yaml", lambda d: d["budget"]["approval"].update(per_trial=1)
+    )  # any other key: still refused
+    with pytest.raises(ValueError, match="stop and start"):
+        reload()
+
+
+# ---------------------------------------------------------------------- G29: the stand-in's container
+
+
+def standin_sessions(lab, monkeypatch):
+    (lab.private / "secrets").mkdir(mode=0o700, exist_ok=True)
+    (lab.root / "roles").mkdir(exist_ok=True)
+    password = lab.private / "secrets" / "standin_console_password"
+    password.write_text("pw-of-the-standin\n")
+    password.chmod(0o600)
+    (lab.root / "roles" / "standin.md").write_text("role standin\n")
+    profile = {
+        role: ModelEffort(model="claude-haiku-5-5", effort="low")
+        for role in (*ROLES, "stand_in")
+    }
+    sessions = lab.sessions(agents=AgentsConfig(image=lab.image, profiles={"testing": profile}), standin_password=password)  # fmt: skip
+    launched = []
+
+    def spy(self, name, argv):  # the env file exists while the container starts
+        launched.append((argv, Path(argv[argv.index("--env-file") + 1]).read_text()))
+
+    monkeypatch.setattr(type(sessions), "_launch", spy)
+    return sessions, launched
+
+
+def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
+    lab, monkeypatch
+):
+    sessions, launched = standin_sessions(lab, monkeypatch)
+    sessions.create("standin")
+    assert (lab.scratch / "standin" / "home").is_dir() and (
+        lab.scratch / "standin" / "inbox"
+    ).is_dir()
+    assert (
+        not (lab.scratch / "standin" / "clone").exists()
+        and not (lab.scratch / "agents" / "standin").exists()
+    )
+    assert not (lab.state / "agents" / "standin" / "proxy_token").exists()
+    with pytest.raises(ValueError, match="no proxy socket"):
+        sessions.proxy_agent("standin")
+    sessions.start("standin")
+    ((argv, env),) = launched
+    volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    assert sorted(v.split(":", 1)[1] for v in volumes) == sorted([
+        "/home/agent:rw", "/lab/notebook:ro", "/run/lab/standin:ro", "/lab/inbox:ro", "/opt/lab/role.md:ro",
+    ])  # fmt: skip
+    assert f"{lab.scratch / 'standin' / 'home'}:/home/agent:rw" in volumes
+    assert f"{lab.sockets / 'standin'}:/run/lab/standin:ro" in volumes
+    assert f"{lab.scratch / 'standin' / 'inbox'}:/lab/inbox:ro" in volumes
+    text = " ".join(argv)
+    for absent in ("/work", "/run/lab/sock", "/etc/claude-code", "/lab/mirror.git", "/opt/lab/hooks", "--mcp-config", "socat", "THE_LAB_", "proxy.sock"):  # fmt: skip
+        assert absent not in text, absent
+    assert dict(line.split("=", 1) for line in env.splitlines()).keys() == {"CLAUDE_CODE_OAUTH_TOKEN", "STANDIN_CONSOLE_PASSWORD"}  # fmt: skip
+    assert "pw-of-the-standin" in env and "pw-of-the-standin" not in text
+    assert argv[argv.index("-w") + 1] == "/home/agent" and "claude" in argv
+
+
+def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):
+    sessions, launched = standin_sessions(lab, monkeypatch)
+    sessions.create("standin")
+    sessions.standin_password = None
+    with pytest.raises(ValueError, match="standin_password"):
+        sessions.start("standin")
+    assert not launched and sessions.read_record("standin").state == "stopped"
+
+
+# --------------------------------------------------------------------------- G31: the lab_threads
+
+
+def test_the_cache_of_lab_threads_is_filled_in_a_worker_thread_before_the_proxy_serves(
+    lab, monkeypatch
+):
+    make_lab(lab, "postdoc")
+    seen = []
+    real = lab_manager._lab_tools
+
+    def spying(*args, **kwargs):
+        parts = real(*args, **kwargs)
+        return parts._replace(
+            lab_threads=lambda: seen.append(threading.current_thread()) or set()
+        )
+
+    monkeypatch.setattr(lab_manager, "_lab_tools", spying)
+    sockets, _ = choose_sockets(None, lab.holder)
+    lab.sockets = sockets
+    stop_at_13 = lambda step: step == 13 and os.kill(os.getpid(), signal.SIGTERM)  # noqa: E731
+    asyncio.run(lab_manager.serve(lab.private, sockets, after_step=stop_at_13))
+    assert seen and seen[0] is not threading.main_thread()

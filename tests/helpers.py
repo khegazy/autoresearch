@@ -292,6 +292,26 @@ class Lab:
             (self.scratch / name / ".the_lab").mkdir(
                 parents=True, exist_ok=True
             )  # the servers make it
+        commit_config(self)
+
+
+def commit_config(lab: Lab) -> None:
+    """Make the private repository (with the ``.gitignore`` of spec Section 1.2, unless a test wrote its own) and the site file's repository, and commit what they hold: the state step 3 of ``serve`` wants. Call it again after a test edits a configuration file."""
+    if not (lab.private / ".gitignore").exists():
+        (lab.private / ".gitignore").write_text(
+            "backups/\nstate/\nsecrets/\nlogin_node.txt\n"
+        )
+    for repo in (lab.private, lab.private.parent / "sites"):
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "-A"],
+            ["commit", "-qm", "config", "--allow-empty"],
+        ):
+            subprocess.run(
+                ["git", "-C", repo, *args],
+                check=True,
+                env={**os.environ, **GIT_IDENTITY},
+            )
 
 
 def build_lab(tmp_path: Path, bin: Path) -> Lab:

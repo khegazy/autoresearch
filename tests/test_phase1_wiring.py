@@ -8,7 +8,6 @@ refusal reaches the monitor under its rule name, and five attacks pause the agen
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from types import SimpleNamespace
 
@@ -294,9 +293,7 @@ def test_the_monitor_is_built_from_the_pings_section_and_pauses_only_a_running_s
     )
     states, stopped = {"student1-g1": "running", "student2-g1": "paused"}, []
     lab = make_submission(tmp_path)
-    monitor = _refusal_monitor(
-        {"pings": json.loads(pings().model_dump_json())}, lab.sub.events, sessions
-    )
+    monitor = _refusal_monitor(pings(), lab.sub.events, sessions)
     assert isinstance(monitor, RefusalMonitor)
     for agent in ("student1-g1", "student2-g1"):
         for _ in range(5):
@@ -309,5 +306,5 @@ def test_a_lab_without_a_pings_section_warns_that_nothing_counts_refusals(
 ):
     lab = make_submission(tmp_path)
     with caplog.at_level(logging.WARNING):
-        assert _refusal_monitor({}, lab.sub.events, None) is None
+        assert _refusal_monitor(None, lab.sub.events, None) is None
     assert "no pings section" in caplog.text

@@ -7,7 +7,8 @@ claims the lock record and runs the cold-start steps of Section 9 in order, then
 agents' proxy sockets until it is told to stop. Steps whose components do not exist yet are
 marked ``HOOK`` below, each with the package that owns it; :func:`serve` calls ``after_step``
 after every step, which is how the cold-start proof S16 kills the process between any two
-steps.
+steps. ``serve`` also runs the timers beside the agents: the submission's step loop, the
+pinger, the daily digest and the nightly backup.
 
 What the lock record is for: the lab has one writer, on one login node (Section 9, "Lock
 record"). The record names the host, the process and its start time; a second ``start``
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import fcntl
 import json
 import logging
@@ -64,20 +66,28 @@ from autoresearch.control import (
     progress_times,
     serve_control,
 )
+from autoresearch.digest import DigestConfig, run_digests
 from autoresearch.durable import JsonlLog
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
-from autoresearch.pings import PingConfig, RefusalMonitor
+from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
-from autoresearch.records import Approach, recover_notebook
+from autoresearch.records import (
+    Approach,
+    Candidate,
+    append_decision,
+    read_decisions,
+    recover_notebook,
+)
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
     LabManagerConfig,
     Sessions,
     pane_dead,
+    role_of,
     run_tmux,
 )
 from autoresearch.submission import (
@@ -100,6 +110,15 @@ COMMAND_NAMES = (
     "status",
 )  # the owner's commands (spec Section 7)
 PUBLIC_REPO = Path(__file__).resolve().parents[1]
+# The test settings the stand-in's form may set (spec Section 7, "Stand-in (2)"); they can be reloaded while the lab runs.
+# The form's sixth item, the acceptance rule's text in ``acceptance/``, is a file of the private repository, not a ``lab.yaml`` key.
+TEST_KEYS = (
+    "acceptance.delta",
+    "acceptance.alpha",
+    "acceptance.seeds",
+    "evaluation.overfit_gap",
+    "ranking.keys",
+)
 _SUN_PATH_BYTES = 107  # spec Section 1.2, "Length"
 _LONGEST_SOCKET = "agents/investigator-IV-001/proxy.sock"  # spec Section 1.2, rule 4
 STEP_PERIOD_S = (
@@ -147,6 +166,12 @@ class LabPaths(_Keys):
     role_dir: AbsPath = PUBLIC_REPO / "roles"
 
 
+class StudentsConfig(_Keys):
+    """``students`` of ``lab.yaml`` (spec Section 2.3): how many students the lab's cast has."""
+
+    count: int = Field(2, ge=1, le=8)
+
+
 class LabYaml(_Keys):
     """The part of ``lab.yaml`` the lab manager reads (spec Section 2.3)."""
 
@@ -160,6 +185,11 @@ class LabYaml(_Keys):
     )
     # PROPOSED keys (WP12, docs/design/backup.qmd): time, timezone, keep.
     backup: BackupConfig = BackupConfig()
+    digest: DigestConfig = DigestConfig()
+    # None: no ``pings`` section, so nothing is delivered and refusals are not counted (see ``serve``).
+    pings: PingConfig | None = None
+    # None: no ``students`` section, so ``serve`` creates no postdoc, students or stand-in.
+    students: StudentsConfig | None = None
 
 
 class Containers(_Keys):
@@ -172,10 +202,18 @@ class Containers(_Keys):
     ]  # also the fetch container's flags (spec Section 2.2)
 
 
+class Mail(_Keys):
+    """``mail`` of the site file (spec Section 2.2): the one place an e-mail recipient comes from."""
+
+    sendmail: AbsPath
+    owner: str
+
+
 class SiteYaml(_Keys):
     """The part of the site file the lab manager reads."""
 
     containers: Containers
+    mail: Mail | None = None
     site_hook: AbsPath | None = None
     slurm_rate: str = "10/300"
 
@@ -203,6 +241,83 @@ def load_config(private: Path) -> tuple[LabYaml, SiteYaml]:
     if not LAB_NAME.fullmatch(private.name):
         raise ValueError(f"lab.instance {private.name!r} must match {LAB_NAME.pattern}")
     return lab, SiteYaml.model_validate(yaml.safe_load(lab.paths.site_file.read_text()))
+
+
+def check_config_repos(private: Path, site_file: Path) -> None:
+    """Cold-start step 3, minimum part: the private repository ignores what must stay out of git, and both configuration repositories are committed.
+
+    The private repository must ignore ``backups/``, ``state/``, ``secrets/`` and
+    ``login_node.txt`` (spec Section 1.2): backups hold proxy tokens and the servers' admin
+    login, so a ``git add -A`` there must not take them. Both it and the site file's repository
+    must have no uncommitted change, because every run record names their commits (spec Section 2.1,
+    "Committed only"). Checked with ``git check-ignore -q`` (git documentation: exit status 0 if a
+    path is ignored, 1 if none is) and ``git status --porcelain``.
+
+    Raises
+    ------
+    ValueError
+        Naming the folder that is not ignored, or the repository with changes.
+    """
+    for name in ("backups/x", "state/x", "secrets/x", "login_node.txt"):
+        try:
+            lab_git(private, "check-ignore", "-q", "--", name)
+        except RuntimeError as error:
+            raise ValueError(
+                f"{private} must be a git repository whose .gitignore lists {name.split('/')[0]}; "
+                f"refusing to start ({error})"
+            ) from error
+    for repo in (private, site_file.parent):
+        if changes := lab_git(repo, "status", "--porcelain"):
+            raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
+
+
+def read_admin(private: Path) -> tuple[str, str]:
+    """Return the ``(user, password)`` of ``secrets/thelab_admin`` (one line ``user:password``, mode 600, not a link)."""
+    login = check_private(private / "secrets" / "thelab_admin").read_text().strip()
+    user, _, password = login.partition(":")
+    if not (user and password) or "\n" in login:
+        raise ValueError("secrets/thelab_admin must be one line user:password")
+    return user, password
+
+
+def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
+    """Create what a first start needs and leave what exists alone (cold-start step 5; spec Section 1.2).
+
+    Made when absent: ``secrets/thelab_admin`` (a random login for both the_lab.api servers,
+    mode 600), the library repository, ``mirror.git`` (a bare clone of the project's main
+    branch), and the ``project/`` clone, from which ``project-hidden/`` is cloned (it takes
+    commits from ``project/`` only). The notebook repository is made by
+    :func:`~autoresearch.records.recover_notebook`. Each clone is made beside its name and
+    renamed, so a crash leaves no half clone, and every folder has mode 0700. Nothing that
+    exists is changed.
+
+    Raises
+    ------
+    ValueError
+        If a clone is needed and ``project.repo`` is not an absolute path or a URL.
+    """
+    (private / "secrets").mkdir(mode=0o700, exist_ok=True)
+    if not os.path.lexists(admin := private / "secrets" / "thelab_admin"):
+        write_durable(admin, f"admin:{secrets.token_urlsafe(24)}\n", 0o600)
+    library, root = lab.paths.library, lab.paths.scratch
+    library.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not (library / ".git").exists():
+        lab_git(library, "init", "-q", "-b", "main")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source, main = (
+        raw.get("project", {}).get("repo"),
+        raw.get("project", {}).get("main_branch", "main"),
+    )
+    for target, origin, bare in (("mirror.git", source, True), ("project", source, False), ("project-hidden", root / "project", False)):  # fmt: skip
+        if (root / target).exists():
+            continue
+        if origin is None or not ("://" in str(origin) or Path(origin).is_absolute()):
+            raise ValueError(f"{root / target} is missing and project.repo is not an absolute path or a URL to make it from")  # fmt: skip
+        partial = root / f"{target}.partial"
+        shutil.rmtree(partial, ignore_errors=True)
+        lab_git(root, "-c", "protocol.allow=always", "clone", "-q", *(["--bare"] if bare else []), "--single-branch", "--branch", main, str(origin), partial.name)  # fmt: skip
+        partial.chmod(0o700)
+        partial.rename(root / target)
 
 
 # ------------------------------------------------------------------------------ lock record
@@ -481,22 +596,27 @@ async def serve(
     Notes
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
-    (step 2), after the two secret files have been checked, so a bad secret stops ``serve``
-    before it holds the lock. Step 11 also starts the owner's control socket and the
-    :class:`~autoresearch.control.Control` loop (usage rule, watchdog; WP9c). On SIGTERM,
+    (step 2), after the Claude token file has been checked, so a bad token stops ``serve``
+    before it holds the lock; a takeover of another host's record is a decision-log entry and the
+    event ``lab_manager.takeover``. Step 3 is :func:`check_config_repos`. Step 5 first makes
+    what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
+    (the postdoc, ``students.count`` students and, when ``lab.professor`` is ``stand_in``, the
+    stand-in) is created if it has no records, and step 12 starts it; an agent that was not
+    resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 11 also
+    starts the owner's control socket and the :class:`~autoresearch.control.Control` loop (usage
+    rule, watchdog; WP9c). The pinger, the digest and the backup run from the end of step 13. On SIGTERM,
     SIGINT or SIGHUP the proxy and the servers stop and the lock is released; agent sessions
     are left running in tmux (the owner's ``stop`` command winds them down), and the next
     cold start ends and resumes them.
     """
-    # HOOK (WP2a config package, step 3): validity and clean repositories
     lab, site = load_config(private)
     state, root = private / "state", lab.paths.scratch
-    login = check_private(private / "secrets" / "thelab_admin").read_text().strip()
-    user, _, password = login.partition(":")
-    if not (user and password) or "\n" in login:
-        raise ValueError("secrets/thelab_admin must be one line user:password")
-    admin = (user, password)
+    standin = lab.lab.get("professor", "professor") == "stand_in"
     claude_token = check_private(private.parent / "secrets" / "claude_token")
+    if os.path.lexists(private / "secrets" / "thelab_admin"):
+        read_admin(
+            private
+        )  # refuse a bad login before the lock; a missing one is made at step 5
     loop, stop, lock = asyncio.get_running_loop(), asyncio.Event(), asyncio.Lock()
     for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(name, stop.set)
@@ -507,6 +627,8 @@ async def serve(
     proxy_task: asyncio.Task[None] | None = None
     sessions: Sessions | None = None
     backups: asyncio.Task[None] | None = None
+    pinger_task: asyncio.Task[None] | None = None
+    digest_task: asyncio.Task[None] | None = None
     submission: Submission | None = None
     submission_task: asyncio.Task[None] | None = None
     events: JsonlLog | None = None
@@ -514,10 +636,35 @@ async def serve(
     control_socket: asyncio.Task[None] | None = None
     control_loop: asyncio.Task[None] | None = None
     try:
-        # HOOK (WP10): a takeover is a decision-log entry (kind takeover) and the event
-        # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
+        # The one writer objects of the journal and the decision log: a second would repeat sequence numbers.
+        events, decisions = (
+            JsonlLog(state / "events.jsonl"),
+            JsonlLog(lab.paths.notebook / "decisions.jsonl"),
+        )
+        if (
+            "took_over_from" in record
+        ):  # spec Section 9, "Lock record" 3. The other node crashed, so its notebook may hold a stale lock.
+            recover_notebook(lab.paths.notebook)
+            old = record["took_over_from"]
+            append_decision(decisions, kind="takeover", by="owner", target=private.name, value={"pid": old["pid"], "started_at": old["started_at"]}, reason="start --force-takeover")  # fmt: skip
+            emit(events, "lab_manager.takeover", private.name, f"took over the lab from the lab manager of {old['host']} (pid {old['pid']})")  # fmt: skip
         after_step(2)
-        after_step(3)  # HOOK (config package): both repositories clean and valid
+        check_config_repos(
+            private, lab.paths.site_file
+        )  # step 3; HOOK (config package): the full models with extra="forbid"
+        pinger = None  # built now, so a bad ``pings`` section or site file stops the start before any agent runs
+        if lab.pings is not None:
+            webhook = (
+                check_private(private / "secrets" / "slack_webhook").read_text().strip()
+                if lab.pings.slack
+                else None
+            )
+            pinger = Pinger(
+                lab.pings, private.name, events, standin=standin, slack_webhook=webhook,
+                sendmail=str(site.mail.sendmail) if site.mail else None, mail_owner=site.mail.owner if site.mail else None,
+                inbox=root / "standin" / "inbox" if standin else None,
+            )  # fmt: skip
+        after_step(3)
         # Step 4: repair the notebook (a stale .git/index.lock, temporary files, records written but
         # not committed); JsonlLog repairs its own tail on open. Git's default `core.fsync` leaves loose
         # objects unsynced (`git help config`, core.fsync: the default is committed,-loose-object), so an
@@ -525,12 +672,11 @@ async def serve(
         # Ref: https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsync (git 2.51).
         recover_notebook(lab.paths.notebook)
         lab_git(lab.paths.notebook, "config", "core.fsync", "all")
-        events = JsonlLog(
-            state / "events.jsonl"
-        )  # the one writer object of the journal: a second would repeat sequence numbers
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
         raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip
+        make_lab_folders(private, lab, raw)
+        admin = read_admin(private)
         if "templates" not in raw:
             logger.error(
                 "lab.yaml has no `templates`: this lab offers no trial tools and runs no trials"
@@ -574,7 +720,6 @@ async def serve(
                     main_branch=settings.project.main_branch, bundle=made,
                 )  # fmt: skip
 
-            decisions = JsonlLog(lab.paths.notebook / "decisions.jsonl")
             submission = Submission(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
                 events=events, decisions=decisions,
@@ -591,10 +736,22 @@ async def serve(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
             command=agent_command, claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            standin_password=private / "secrets" / "standin_console_password" if standin else None,
         )  # fmt: skip
         records, found = sessions.load()
         problems: dict[str, Exception] = dict(found)  # agents that will not be resumed
         sessions.lab_manager_api_id()
+        if lab.students is None:
+            logger.warning(
+                "lab.yaml has no students section: no postdoc, students or stand-in are created"
+            )
+        else:  # the cast (spec Section 9, step 12: agents created but never started are started)
+            cast = ["postdoc", *(f"student{n}-g1" for n in range(1, lab.students.count + 1)), *(["standin"] if standin else [])]  # fmt: skip
+            records |= {
+                a: sessions.create(a)
+                for a in cast
+                if a not in records and a not in problems
+            }
         # Step 9: an agent the server lost is registered again.
         for agent_id in list(records):
             try:
@@ -604,20 +761,25 @@ async def serve(
                 problems[agent_id] = error
         after_step(9)
         # Step 10. An env file that a crash left holds both secrets; no start runs yet.
-        # HOOK (WP9b): clean up scorer and fetch containers and folders after the crash.
+        # HOOK(Track A): the crash clean-up of scorer and fetch containers and folders goes here (one call).
         shutil.rmtree(sockets / "env", ignore_errors=True)
         after_step(10)
         live = [
-            sessions.proxy_agent(a) for a, r in records.items() if r.state != "replaced"
+            sessions.proxy_agent(a)
+            for a, r in records.items()
+            if r.state != "replaced" and role_of(a) != "standin"  # no proxy socket
         ]
         # A Proxy needs an agent; later agents need a proxy that can grow
         # (docs/notes/issues/replaced_student_has_no_proxy_socket.md).
-        monitor = _refusal_monitor(raw, events, sessions)
+        monitor = _refusal_monitor(lab.pings, events, sessions)
         parts = _lab_tools(
             sessions, submission, lock, settings.lab.phase if settings else 1,
             on_refusal=monitor, charge=lambda agent: proxy.charge_write(agent),
             rules=lambda agent, body: proxy.text_rules(agent, body),
         )  # fmt: skip
+        # The proxy asks for the lab's threads on its event loop at every message: read them once here,
+        # in a worker thread, so it never does the blocking read (the first call fills the cache).
+        await asyncio.to_thread(parts.lab_threads)
         if live:
             proxy = Proxy(
                 live, upstream_socket=sockets / "thelab.sock", admin_login=admin,
@@ -632,15 +794,34 @@ async def serve(
                 if proxy_task.done():
                     proxy_task.result()  # raises the proxy's error
                 await asyncio.sleep(0.1)
-        # HOOK (WP10): step 11 also starts the console.
 
         def add_agent(agent: Agent) -> None:  # called from a command's thread
             if proxy is None:
                 raise RuntimeError("the proxy runs no agent socket")
             asyncio.run_coroutine_threadsafe(proxy.add_agent(agent), loop).result(60)
 
+        def reload() -> str:
+            """Re-read ``lab.yaml`` (the owner's ``reload`` and, for the test settings, the console's form); raises ``ValueError`` on a refusal.
+
+            Called from a thread. It runs under the lab's lock, so no nomination runs while the rules change.
+            """
+            return asyncio.run_coroutine_threadsafe(
+                run_locked(
+                    lock,
+                    reload_config,
+                    private,
+                    raw,
+                    site_raw,
+                    sessions,
+                    control,
+                    submission,
+                    parts.candidates,
+                ),
+                loop,
+            ).result(120)
+
         control = Control(
-            sessions, events, lab.usage, add_agent, lambda: reload_config(private, raw, site_raw, sessions, control),
+            sessions, events, lab.usage, add_agent, reload,
             partial(progress_times, lab.paths.notebook, state), sockets,
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
@@ -648,25 +829,41 @@ async def serve(
             if control_socket.done():
                 control_socket.result()  # raises its error
             await asyncio.sleep(0.05)
+        # HOOK(Track B): step 11 also starts the console: serve_console(...) goes here, with `reload` (above) as the
+        # function its stand-in test-settings form calls after it has written and committed lab.yaml.
         after_step(11)
         # Rewritten at every start (spec Section 1.4).
         write_managed_settings(root / "claude-code", site.site_hook)
         problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
-        for agent_id, error in problems.items():  # HOOK (WP10): ping the owner as well
+        for agent_id, error in problems.items():
             logger.error("agent %s was not resumed: %s", agent_id, error)
+            emit(events, "agent.died", agent_id, f"{agent_id} was not resumed: {error}", data={"agent": agent_id, "cause": "not_resumed"})  # fmt: skip
         after_step(12)
-        # HOOK (WP10): step 13, emit lab_manager.restarted.
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed")  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
         control_loop = asyncio.create_task(control.run(stop))
         backups = asyncio.create_task(
             run_backups(
-                backup_roots(private, root), lab.paths.backup_dir, lab.backup, stop
+                backup_roots(private, root),
+                lab.paths.backup_dir,
+                lab.backup,
+                stop,
+                events,
             )
         )  # WP12
+        if (
+            pinger is not None
+        ):  # delivery needs no lab lock: it reads the journal and writes its own cursor file
+            pinger_task = asyncio.create_task(
+                run_steps(pinger.step, None, stop, "ping step")
+            )
         if submission is not None:
             submission_task = asyncio.create_task(run_steps(parts.step, lock, stop))
+            digest_task = asyncio.create_task(
+                run_digests(submission, parts.candidates, lab.digest, lock, stop)
+            )
         waiting = [asyncio.create_task(stop.wait()), control_socket, *(t for t in (proxy_task, submission_task) if t)]  # fmt: skip
         await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
         for task in (proxy_task, control_socket, submission_task):
@@ -685,8 +882,13 @@ async def serve(
             ):  # an error of the task was raised above; the clean-up goes on
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        if backups is not None:
-            await backups
+        for task in (
+            backups,
+            pinger_task,
+            digest_task,
+        ):  # they end when ``stop`` is set, after the step in hand
+            if task is not None:
+                await task
         # The proxy first: its requests and `on_refusal` threads still use the submission and
         # the journals. Cancelling `proxy_task` shuts the sockets down gracefully (serve_unix)
         # and `proxy.close` waits for the callback threads.
@@ -718,28 +920,66 @@ def reload_config(
     site_raw: dict[str, Any],
     sessions: Sessions,
     control: Control,
+    submission: Submission | None = None,
+    candidates: Callable[[], list[Candidate]] = lambda: [],
 ) -> str:
     """Re-read ``lab.yaml`` for the ``reload`` command and apply the keys that may change while the lab runs.
 
-    Only ``agents`` (image, profiles, overrides, supported models), ``lab_manager`` and ``usage``
-    can change; running agents keep their model until they are restarted. A change of any other
-    key, or of the site file, is refused (a restart picks it up), as is an ``agents`` section
-    that leaves an existing agent without a model. The files are compared as ``serve`` read
-    them at start (``raw``, ``site_raw``), not through :class:`LabYaml`, which ignores the keys
-    other parts of ``serve`` read (``budget``, ``templates``, the site's ``account``, ...).
+    Two groups of keys can change. ``agents`` (image, profiles, overrides, supported models),
+    ``lab_manager`` and ``usage`` apply to the agents' next start; running agents keep their model.
+    The test settings (:data:`TEST_KEYS`, which the stand-in's form sets) apply at once: the
+    :class:`~autoresearch.submission.Submission` and the tools read ``submission.lab`` at every
+    call. They are refused while any candidate has no released verdict (an ``acceptance`` entry
+    in the decision log), so that no candidate is nominated under one rule and judged under another
+    (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
+    the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
+    existing agent without a model. The files are compared as ``serve`` read them (``raw``,
+    ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
+    read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
+    new file. Nothing is applied unless every check passes.
 
     Raises
     ------
     ValueError
-        If the file is invalid, or another key changed, or an agent would have no valid model.
+        If the file is invalid, or another key changed, or an agent would have no valid model, or a
+        test setting changed while a candidate has no verdict.
     """
     new, _ = load_config(private)
     reloadable = {"agents", "lab_manager", "usage"}
     new_raw = yaml.safe_load((private / "lab.yaml").read_text())
-    if {k: v for k, v in new_raw.items() if k not in reloadable} != {
-        k: v for k, v in raw.items() if k not in reloadable
-    } or yaml.safe_load(new.paths.site_file.read_text()) != site_raw:
-        raise ValueError("only agents, lab_manager and usage can change while the lab runs; stop and start the lab for other changes")  # fmt: skip
+
+    def fixed(
+        file: dict[str, Any],
+    ) -> dict[str, Any]:  # what may not change while the lab runs
+        kept = copy.deepcopy({k: v for k, v in file.items() if k not in reloadable})
+        for key in TEST_KEYS:
+            section, _, name = key.partition(".")
+            if isinstance(kept.get(section), dict):
+                kept[section].pop(name, None)
+        return kept
+
+    def test_settings(file: dict[str, Any]) -> dict[str, Any]:
+        return {
+            key: (file.get(key.partition(".")[0]) or {}).get(key.partition(".")[2])
+            for key in TEST_KEYS
+        }
+
+    if (
+        fixed(new_raw) != fixed(raw)
+        or yaml.safe_load(new.paths.site_file.read_text()) != site_raw
+    ):
+        raise ValueError(f"only agents, lab_manager, usage and the test settings ({', '.join(TEST_KEYS)}) can change while the lab runs; stop and start the lab for other changes")  # fmt: skip
+    old = test_settings(raw)
+    changed = [k for k, v in test_settings(new_raw).items() if v != old[k]]
+    if changed and submission is not None:
+        released = {
+            d.target
+            for d in read_decisions(submission.decisions.path)
+            if d.kind == "acceptance"
+        }
+        if waiting := [c.id for c in candidates() if c.id not in released]:
+            raise ValueError(f"{', '.join(changed)} cannot change while {', '.join(waiting)} has no verdict (Q-TEST-3 (a)); try again when every candidate has one")  # fmt: skip
+        settings = Settings.model_validate(new_raw)  # before anything is applied
     for agent_id in sessions.load()[0]:
         new.agents.model_for(
             agent_id
@@ -749,7 +989,11 @@ def reload_config(
         new.lab_manager,
         new.usage,
     )
-    return "reloaded agents, lab_manager and usage; running agents keep their model until they restart"
+    if changed and submission is not None:
+        submission.lab = settings
+    raw.clear()
+    raw.update(new_raw)
+    return f"reloaded agents, lab_manager and usage{' and ' + ', '.join(changed) if changed else ''}; running agents keep their model until they restart"  # fmt: skip
 
 
 def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -777,41 +1021,47 @@ def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str,
 
 
 async def run_steps(
-    step: Callable[[], None], lock: asyncio.Lock, stop: asyncio.Event
+    step: Callable[[], None],
+    lock: asyncio.Lock | None,
+    stop: asyncio.Event,
+    what: str = "submission step",
 ) -> None:
-    """Run ``step`` every :data:`STEP_PERIOD_S` seconds under the lab's lock until told to stop (``Submission.step``, or all the lab's steps, :attr:`LabParts.step`).
+    """Run ``step`` every :data:`STEP_PERIOD_S` seconds in a worker thread until told to stop, under the lab's lock if ``lock`` is given.
 
-    A step that fails is logged and tried again at the next period: the experiments and files it
-    reads are the truth, so a failed pass loses nothing.
+    ``serve`` runs all the lab's steps (:attr:`LabParts.step`) under the lock and the pinger's step
+    (``Pinger.step``, which sends and may wait) without it. A step that fails is logged and tried
+    again at the next period: the experiments, files and journal it reads are the truth, so a failed
+    pass loses nothing.
     """
     while not stop.is_set():
         try:
-            await run_locked(lock, step)
-        except Exception:
-            logger.exception(
-                "a submission step failed; trying again in %s s", STEP_PERIOD_S
+            await (
+                run_locked(lock, step) if lock is not None else asyncio.to_thread(step)
             )
+        except Exception:
+            logger.exception("a %s failed; trying again in %s s", what, STEP_PERIOD_S)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), STEP_PERIOD_S)
 
 
 class LabParts(NamedTuple):
-    """What ``serve`` takes from :func:`_lab_tools`: the proxy's handler, the thread ids the proxy keeps agents out of, and one pass of every step."""
+    """What ``serve`` takes from :func:`_lab_tools`: the proxy's handler, the thread ids the proxy keeps agents out of, one pass of every step, and the reader of the candidate records (none without a submission)."""
 
     handler: LabTools
     lab_threads: Callable[[], set[int]]
     step: Callable[[], None]
+    candidates: Callable[[], list[Candidate]]
 
 
 def _refusal_monitor(
-    raw: dict[str, Any], events: JsonlLog, sessions: Sessions
+    config: PingConfig | None, events: JsonlLog, sessions: Sessions
 ) -> RefusalMonitor | None:
-    """Return the refusal monitor of spec Sec. 6 (``security.refused``, ``agent.paused``, ``agent.policy_refusals``), or ``None`` if ``lab.yaml`` has no ``pings`` section.
+    """Return the refusal monitor of spec Sec. 6 (``security.refused``, ``agent.paused``, ``agent.policy_refusals``), or ``None`` if ``lab.yaml`` has no ``pings`` section (``config`` is ``None``).
 
     An attack-class refusal from one agent, ``pings.attack_refusals_pause`` times in an hour, pauses it
     (a session that is not running is left as it is).
     """
-    if "pings" not in raw:
+    if config is None:
         logger.warning(
             "lab.yaml has no pings section: refusals are not counted and no agent is paused for attacks"
         )
@@ -821,7 +1071,7 @@ def _refusal_monitor(
         if sessions.read_record(agent).state == "running":
             sessions.stop(agent, reason="security", state="paused")
 
-    return RefusalMonitor(PingConfig.model_validate(raw["pings"]), events, pause)
+    return RefusalMonitor(config, events, pause)
 
 
 def _lab_tools(
@@ -840,12 +1090,13 @@ def _lab_tools(
     async def session_start(agent: Agent) -> Json:
         return {"text": await asyncio.to_thread(sessions.catch_up_text, agent.lab_id)}
 
-    hooks, posts, tools, steps, threads = (
+    hooks, posts, tools, steps, threads, candidates = (
         {"/lab/v1/hooks/session_start": session_start},
         {},
         [],
         [],
         lambda: set(),
+        lambda: [],
     )
     if submission is not None:
         trials = TrialTools(submission)
@@ -857,7 +1108,11 @@ def _lab_tools(
         gets, posts = view.routes(lock)
         hooks |= gets
         tools = [*submission.tools(), *trials.tools(), *view.tools(), *flow.tools()]
-        steps, threads = [submission.step, trials.step, flow.step], flow.lab_threads
+        steps, threads, candidates = (
+            [submission.step, trials.step, flow.step],
+            flow.lab_threads,
+            trials.candidates,
+        )
         sessions.catch_up_events = view.catch_up
 
     def step() -> None:
@@ -867,7 +1122,7 @@ def _lab_tools(
     handler = make_handler(
         tools, phase=phase, lock=lock, on_refusal=on_refusal, hooks=hooks, posts=posts
     )
-    return LabParts(handler, threads, step)
+    return LabParts(handler, threads, step, candidates)
 
 
 # ------------------------------------------------------------------------------- start
