@@ -700,3 +700,13 @@ code reads the setting yet. Figure 2 of `plans/research_flow.md` now says the co
 screening verdicts, not trials, and that a checkpoint goes to the board every quarter of
 the budget (it said "reported to no one", which contradicted Plan L198). New question
 Q-PLAN-9: when a screen must happen. *Reverse if:* the owner gives another number.
+
+**D-047. A screening report is due at half of the approach's budget (owner, 14 Dec 2026,
+Q-PLAN-9 (b)).** The plan let a student screen whenever it judged its approach ready and set
+no deadline, so the skeptic's and postdoc's verdict could come after most of the budget was
+spent, leaving nothing for *Engineer* returns (D-046). The student still chooses when to
+screen, but once the approach's trials have spent `screen.due_share` = 0.5 of its agreed
+`budget_request` (node-hours), gate 6 holds its next trial until a screening report is
+submitted, as it does for a late checkpoint. Spec R5-28; Phase 2 (reports and gates). No
+code yet. *Reverse if:* approaches routinely need more than half their budget to reach a
+first usable version (raise the share per lab).
