@@ -678,3 +678,132 @@ def test_run_records_of_hidden_arms_read_back_through_the_model(tmp_path):
             ).kind
             == "full_eval"
         )
+
+
+# ----------------------------------------------------------------- the walls of hidden batches (check of 15 Dec 2026)
+
+HIDDEN_BATCH = dict(template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main", problem="P-001")  # fmt: skip
+
+
+def test_batch_ids_of_visible_trials_do_not_count_hidden_batches(tmp_path):
+    lab = make_phase1(tmp_path)
+    [first] = submit(lab, seeds=(0,))
+    lab.sub.move([first], "approved")  # so the next call cannot join its batch
+    lab.sub.add_batch("full_eval", src=lab.cases, **HIDDEN_BATCH)
+    [second] = submit(lab, seeds=(1,))
+    seen = [
+        lab.call(lab.agent, "get_trial", trial=t)["run"]["batch"]
+        for t in (first, second)
+    ]
+    numbers = [int(b.split("-")[1]) for b in seen]
+    assert numbers[1] - numbers[0] == 1, seen
+    assert [lab.sub.runs[t].batch for t in lab.sub.runs if t.startswith("H-")] == [
+        "HB-000001"
+    ]
+
+
+def test_batch_and_reservation_events_of_a_hidden_evaluation_are_class_hidden(tmp_path):
+    from autoresearch.durable import read_jsonl
+    from autoresearch.pings import Event, event_class
+
+    lab = make_phase1(tmp_path)
+    lab.sub.reserve("C-P-001-01", 1, 600)
+    lab.sub.add_batch(
+        "full_eval", src=lab.cases, reservation="C-P-001-01", **HIDDEN_BATCH
+    )
+    lab.sub.release("C-P-001-01")
+    events = [Event.model_validate(e) for e in read_jsonl(lab.sub.events.path)]
+    about = [e for e in events if e.event.startswith("trial.reserv")]
+    assert {e.event for e in about} == {
+        "trial.reservation",
+        "trial.reserved",
+        "trial.reservation_released",
+    }
+    assert all(event_class(e) == "hidden" for e in about)
+    assert all(
+        e.data.get("hidden") is True for e in about
+    )  # marked by the emitter, not only found by the id search
+
+
+def test_every_event_of_a_hidden_batch_is_marked_and_the_journal_replays_with_the_mark(
+    tmp_path,
+):
+    from autoresearch.durable import read_jsonl
+    from autoresearch.pings import Event, event_class
+
+    lab = make_phase1(tmp_path)
+    lab.sub.reserve("C-P-001-01", 1, 600)
+    lab.sub.add_batch(
+        "full_eval", src=lab.cases, reservation="C-P-001-01", **HIDDEN_BATCH
+    )
+    lab.sub.step()
+    lab.hidden_api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    lab.sub.step()
+    lab.hidden_api.set(
+        "e1",
+        "completed",
+        slurm_job_id="42",
+        slurm_state="COMPLETED",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    lab.sub.step()
+    events = [Event.model_validate(e) for e in read_jsonl(lab.sub.events.path)]
+    by_name = {e.event: e for e in events if e.subject.startswith(("HB-", "C-"))}
+    assert {"trial.reservation", "trial.reserved", "trial.submit_intent", "trial.experiment", "trial.batch_ended"} <= set(by_name)  # fmt: skip
+    assert all(
+        e.data.get("hidden") is True and event_class(e) == "hidden"
+        for e in by_name.values()
+    )
+    again = (
+        lab.reopen()
+    )  # replay accepts the extra key and does not copy it into the state
+    assert (
+        again.experiment == lab.sub.experiment
+        and again.reservations == lab.sub.reservations
+    )
+    assert again.reserved_batch == lab.sub.reserved_batch == {"HB-000001": "C-P-001-01"}
+    assert (
+        "hidden" not in again.experiment["HB-000001"]
+        and again.experiment["HB-000001"]["ended"]
+    )
+
+
+def test_a_journal_with_old_b_ids_for_hidden_batches_still_loads(tmp_path):
+    from autoresearch.durable import read_jsonl
+
+    lab = make_phase1(tmp_path)
+    lab.sub.reserve("C-P-001-01", 1, 600)
+    lab.sub.add_batch(
+        "full_eval", src=lab.cases, reservation="C-P-001-01", **HIDDEN_BATCH
+    )
+    lab.sub.step()
+    for path in (lab.private / "state" / "runs").glob(
+        "H-*/run.json"
+    ):  # a lab made before HB- ids
+        path.write_text(path.read_text().replace("HB-000001", "B-000001"))
+    old = [{**e, "subject": e["subject"].replace("HB-", "B-"), "data": {k: v for k, v in e.get("data", {}).items() if k != "hidden"}} for e in read_jsonl(lab.sub.events.path)]  # fmt: skip
+    lab.sub.events.path.write_text("".join(json.dumps(e) + "\n" for e in old))
+    again = lab.reopen()
+    assert {r.batch for t, r in again.runs.items() if t.startswith("H-")} == {
+        "B-000001"
+    }
+    assert (
+        again.reserved_batch == {"B-000001": "C-P-001-01"}
+        and "B-000001" in again.experiment
+    )
+    lab.sub = again
+    [visible] = submit(lab, seeds=(0,))
+    assert (
+        again.runs[visible].batch == "B-000002"
+    )  # the old hidden batch keeps its place in the one old sequence
+    [later] = again.add_batch("full_eval", src=lab.cases, **HIDDEN_BATCH)
+    assert again.runs[later].batch == "HB-000001"
+
+
+def test_a_visible_trial_never_shows_an_hb_id(tmp_path):
+    lab = make_phase1(tmp_path)
+    lab.sub.add_batch("full_eval", src=lab.cases, **HIDDEN_BATCH)
+    ids = submit(lab, seeds=(0, 1))
+    shown = json.dumps([lab.call(lab.agent, "get_trial", trial=t) for t in ids])
+    assert "HB-" not in shown and "B-000001" in shown

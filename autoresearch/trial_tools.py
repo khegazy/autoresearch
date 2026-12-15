@@ -358,6 +358,8 @@ class TrialTools:
         cases = sub.state_dir.parent / "hidden" / lab.project.case_set
         sub.reserve(candidate_id, 2 * len(per_trial), walltime_s(template, approach.trial_steps))  # fmt: skip
         try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
+            # EXTENSION(Track A): add_batch copies the hidden case folder (src) under the lab lock, so this call lasts
+            # as long as the copy, which grows with the hidden cases and which an agent can time; copy outside the lock or link.
             made = [sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
             scored = [
                 t for t in own if sub.state(t) in ("scored", "reviewed", "counted")

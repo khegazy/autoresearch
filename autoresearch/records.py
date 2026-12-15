@@ -52,7 +52,7 @@ from autoresearch.trial import utc_now, write_durable
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
-    "H": 6, "L": 6, "B": 6, "AR": 4,
+    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target, which is a report or a finding (the audit's ``target``, Sec. 3.4).
@@ -1185,7 +1185,9 @@ class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
     ``full_eval`` and ``locked_test`` runs take ``H-`` ids, ``planted`` runs ``L-`` ids and
-    every other kind ``T-`` ids. Lab-launched kinds have no student, and may have no problem
+    every other kind ``T-`` ids. The batches of those hidden kinds take ``HB-`` ids, their own
+    sequence, so the ``B-`` ids an agent reads (``get_trial``) show nothing of when hidden
+    batches were made. Lab-launched kinds have no student, and may have no problem
     or approach (departure: the spec's example is an agent trial).
     """
 
@@ -1194,7 +1196,7 @@ class RunRecord(Strict):
         "agent", "full_eval", "locked_test", "noise", "baseline", "planted", "review_test",
         "skeptic_rerun", "boundary_test",
     ]  # fmt: skip
-    batch: ident("B")
+    batch: ident("B") | ident("HB")
     lab: str
     site: str
     problem: ident("P") | None

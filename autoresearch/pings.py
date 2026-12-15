@@ -107,10 +107,10 @@ ATTACK_RULES = frozenset({"auth", "framing", "fetch_attack"})
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
-# A hidden run's id (Section 0), searched in JSON text. No word boundaries, which an id after
-# "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
+# A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
+# word boundaries, which an id after "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
 # is excluded, so an alert id such as AL-000123 is not taken for an L- run.
-_HIDDEN_ID = re.compile(r"(?<![A-Z])[HL]-[0-9]{6,}")
+_HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
 
@@ -254,8 +254,8 @@ def event_class(event: Event) -> str | None:
     """Return an event's class; ``hidden`` by the one rule of Section 8 (review R3-18).
 
     An event is ``hidden`` whatever its name and the table's class if the table says so, or
-    if an ``H-`` or ``L-`` run id appears anywhere in it (its subject, summary, links or
-    data: failing closed, so a hidden run named only in the data is still caught), or if its
+    if an ``H-`` or ``L-`` run id or an ``HB-`` batch id appears anywhere in it (its subject,
+    summary, links or data: failing closed, so a hidden run named only in the data is still caught), or if its
     data says ``hidden: true`` (the emitter's mark for a candidate's hidden evaluation, for
     ``budget.lab_checks`` and for hidden cases). The digest never includes a hidden event.
 
