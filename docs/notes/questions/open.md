@@ -89,22 +89,19 @@ never collide.
 
 ---
 
-## Q-CTRL-8. Should an agent paused for filling its folders stay paused after a lab-wide `resume`?
+## Q-CTRL-9. A safety backstop for an agent that keeps filling its folders
 
-- **Asked by:** lead coding agent, 2026-12-15, from the plan for your answer to Q-ENV-5 (a)
-  (`docs/notes/plans/owner_decisions_code.md`, open point 8).
-- **Explanation:** Under Q-ENV-5 (a), the watchdog measures each agent's clone and home folders
-  and pauses an agent whose folders pass a size or file-count limit. The pause reason is
-  `disk`, and you get an `agent.paused` ping. Some pause reasons are "held": a lab-wide
-  `resume` leaves those agents paused, and only `resume <agent>` restarts them. Today
-  `security` and `usage_dispute` are held. Your answer to Q-CTRL-4 adds `crash_loop`.
-  The question is whether `disk` is held too.
+- **Asked by:** lead coding agent, 2026-12-15, after your answer to Q-CTRL-8.
+- **Explanation:** As you asked, an agent past its folder limit keeps running, is told to
+  free space, and cannot submit trials until it does. An agent that ignores this, or a
+  runaway process in its container, could still go on writing, toward the scratch quota that
+  the whole lab shares.
 - **Options:**
-  (a) Held. Only `resume <agent>` restarts the agent, so you decide when, usually after the
-  folder has been cleaned. A lab-wide `resume` after a usage pause leaves it alone.
-  (b) Not held. A lab-wide `resume` restarts it with the others. If its folders are still over
-  the limit, the next watchdog cycle pauses it again, up to 30 minutes later
-  (`lab_manager.watchdog_minutes`). In the meantime it keeps writing.
-- **Recommendation:** (a). An agent over its limit would otherwise get up to 30 more minutes
-  of writing each time you resume the lab. The build goes ahead on (a) until you answer.
+  (a) **Backstop pause.** At twice either limit (by default 20 GiB or 400 000 files), the
+  agent is paused as `disk` and you get an urgent ping. The pause is not held, so a lab-wide
+  `resume` restarts the agent, which is then told again to clean up.
+  (b) **No backstop.** You get only the non-urgent notice, and you decide what to do.
+- **Recommendation:** (a). It stops only a writer that has ignored the request, and it
+  follows your answer that a paused agent should be resumed to clean up. The build goes ahead
+  on (a) until you answer.
 - **Your answer:**

@@ -1326,3 +1326,31 @@ what is the old cap?")
 - **Recorded as:** built after Phase 1 as described: a lab tool `request_workspace`, an
   interactive allocation in the shared QOS with the fewest GPUs, the agent's commands in a
   trial-like container there, never trials (build order, after package 11; D-059).
+
+## Q-CTRL-8. Should an agent paused for filling its folders stay paused after a lab-wide `resume`?
+
+- **Asked by:** lead coding agent, 2026-12-15, from the plan for your answer to Q-ENV-5 (a)
+  (`docs/notes/plans/owner_decisions_code.md`, open point 8).
+- **Explanation:** Under Q-ENV-5 (a), the watchdog measures each agent's clone and home folders
+  and pauses an agent whose folders pass a size or file-count limit. The pause reason is
+  `disk`, and you get an `agent.paused` ping. Some pause reasons are "held": a lab-wide
+  `resume` leaves those agents paused, and only `resume <agent>` restarts them. Today
+  `security` and `usage_dispute` are held. Your answer to Q-CTRL-4 adds `crash_loop`.
+  The question is whether `disk` is held too.
+- **Options:**
+  (a) Held. Only `resume <agent>` restarts the agent, so you decide when, usually after the
+  folder has been cleaned. A lab-wide `resume` after a usage pause leaves it alone.
+  (b) Not held. A lab-wide `resume` restarts it with the others. If its folders are still over
+  the limit, the next watchdog cycle pauses it again, up to 30 minutes later
+  (`lab_manager.watchdog_minutes`). In the meantime it keeps writing.
+- **Recommendation:** (a). An agent over its limit would otherwise get up to 30 more minutes
+  of writing each time you resume the lab. The build goes ahead on (a) until you answer.
+- **Your answer (15 Dec 2026, verbatim):** "If an agent goes past its folder size, then the agent should clean up and remove some folders, rather than sitting idly and doing nothing. Therefore, the agent should be resumed and made to make space."
+- **Recorded as:** neither option as written. An agent whose clone and home pass a folder
+  limit keeps running and is made to free space:
+  - it is told, on its next tool call and in `lab_state`, its measured size and the limits;
+  - its `submit_trial` is refused until it is under them;
+  - it is measured again every 30 s until it is under them;
+  - you get a non-urgent notice when the limit is passed and when it is cleared.
+  A pause only as a safety backstop is asked as Q-CTRL-9. Plan
+  `owner_decisions_code.md`, revision 2.

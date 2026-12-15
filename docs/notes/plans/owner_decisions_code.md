@@ -594,3 +594,27 @@ It uses a 0.3 s reader-child timeout to make a read stall. Track B adds it to
 `timing_sensitive_tests.md` and gives it the same treatment, but only where the short timeout
 is not itself the thing being tested. A stall must still be made reliably, for example with
 the fake child's "hang" mode, not by racing a short deadline.
+
+## Revision 2, after the owner's answer to Q-CTRL-8 (15 Dec 2026)
+
+The owner's answer, verbatim: "If an agent goes past its folder size, then the agent should clean
+up and remove some folders, rather than sitting idly and doing nothing. Therefore, the agent
+should be resumed and made to make space." This replaces item 3's pause, and revision items 7
+and 8's `disk` hold:
+
+1. **Over the limit.** An agent whose clone and home pass `agent_folder_max_gib` or
+   `agent_folder_max_files`, or whose folders cannot be listed, keeps running. It is marked
+   as over its folder limit and told, through the lab's existing channel to agents, its
+   measured size and the limits, and that it must delete files until it is under them.
+   `lab_state` shows the same.
+2. **Made to make space.** While the agent is marked, its `submit_trial` is refused with that
+   reason.
+3. **Cleared quickly.** Marked agents alone are measured again on the 30 s control cycle,
+   through the same reader child and never more than one child at a time. The mark clears at
+   the first measurement under both limits.
+4. **Owner notices.** The owner gets a non-urgent notice when an agent is marked and when the
+   mark clears.
+5. **Backstop (Q-CTRL-9, built on its recommendation).** At twice either limit the agent is
+   paused as `disk`, with the urgent `agent.paused`. `disk` is not held: a lab-wide `resume`
+   restarts the agent, which is then marked and told again. `crash_loop` stays held
+   (Q-CTRL-4).
