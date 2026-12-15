@@ -81,9 +81,10 @@ CRASH_LOOP = (
 )  # this many deaths within this many seconds stop restarting an agent
 # Pauses and stops only the owner's ``resume <agent>`` ends (spec Section 7, C-29; Sections 2.3
 # rule 4 and 6; Q-CTRL-4): a lab-wide pause, stop or resume leaves them as they are. A later
-# owner ``pause <agent>`` replaces a ``security`` reason with ``owner_pause`` (and a ``disk``
-# one: that pause is not held), and then a lab-wide resume ends it (the owner has taken the
-# agent over). ``disk`` is not held: a restarted agent is told to clean up again (Q-CTRL-8).
+# owner ``pause <agent>`` or ``stop <agent>`` replaces a held reason (and a ``disk`` one: that pause
+# is not held); no other pause does, so the backstop never turns a ``security`` pause into a
+# ``disk`` one. After the owner's pause a lab-wide resume ends it (the owner has taken the agent
+# over). ``disk`` is not held: a restarted agent is told to clean up again (Q-CTRL-8).
 HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
@@ -401,6 +402,7 @@ class Control:
         self.state = sessions.state
         self.queue: list[tuple[float, str]] = []
         self._lock = threading.RLock()  # pause.json and the queue
+        self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._ignore_before = 0.0  # readings dated before the last unpause are old news
         # When a fresh reading was last seen (None: none since the start or the last unpause).
         self._last_fresh: float | None = None
@@ -416,7 +418,13 @@ class Control:
         self._folders: rread.Child | None = (
             None  # the folder measurement of the last watchdog cycle; a stuck one is not started again
         )
-        self._folders_stalled = False  # lab.io_stalled (source folders) was raised and a measurement has not succeeded since
+        self._folders_stalled = False  # lab.io_stalled (source folders) was raised and a measurement has not completed since
+        self._unsure: set[str] = (
+            set()
+        )  # agents whose last folder measurement was inconclusive
+        self._paused_for_disk: set[str] = (
+            set()
+        )  # agents the backstop paused; still marked, told again once restarted
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
         # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it.
         self._owner_resumed: dict[str, str | None] = {}
@@ -497,11 +505,13 @@ class Control:
         wanted = [agent] if agent else list(records)
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
-        # pause, and a lab-wide command never touches a HELD one.
+        # pause, and a HELD pause is replaced only by the owner's pause or stop of that one agent
+        # (not by a lab-wide command, the backstop or the security monitor).
         todo = [
             a for a in wanted
             if records[a].state == "running" or (
-                records[a].state == "paused" and reason != "usage" and (agent is not None or records[a].stop_reason not in HELD)
+                records[a].state == "paused" and reason != "usage"
+                and (records[a].stop_reason not in HELD or (agent is not None and reason in ("owner_pause", "owner_stop")))
                 and not (state == "paused" and records[a].stop_reason == reason))
         ]  # fmt: skip
         if agent is not None and not todo:
@@ -624,7 +634,7 @@ class Control:
         """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
 
         With no agent: every ``paused`` or ``stopped`` agent except a :data:`HELD` pause or a
-        successor that a refused ``replace`` left unstarted (``stop_reason`` ``created``), and
+        successor that a refused ``replace`` left unstarted (a ``created`` agent that a ``replaced`` record names as its predecessor; a student of the cold start that never started is resumed), and
         the lab-wide pause ends (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
         agent only, which also clears a usage dispute or a security pause of it (its record no
         longer says paused, so its usage file counts again). The owner's resume is the
@@ -634,9 +644,11 @@ class Control:
         Raises
         ------
         ValueError
-            If the agent is unknown, ``replaced``, or a successor never started (run ``replace`` again).
+            If the agent is unknown, ``replaced``, running, or a replace successor never started (run ``replace`` again).
         """
         records, _ = self.sessions.load()
+        # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
+        unstarted = {new: a for a, r in records.items() if r.state == "replaced" and (m := re.fullmatch(r"(student[1-8])-g([0-9]+)", a)) and (new := f"{m[1]}-g{int(m[2]) + 1}") in records and records[new].stop_reason == "created"}  # fmt: skip
         if agent is not None:
             role_of(agent)
             if agent not in records:
@@ -645,15 +657,15 @@ class Control:
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
                 raise ValueError(f"{agent} is running")
-            if records[agent].stop_reason == "created" and (made := re.fullmatch(r"(student[1-8])-g([0-9]+)", agent)):  # fmt: skip
-                raise ValueError(f"{agent} was never started (its proxy socket was refused); run replace {made[1]}-g{int(made[2]) - 1} again")  # fmt: skip
+            if agent in unstarted:
+                raise ValueError(f"{agent} is the successor of {unstarted[agent]} and was never started (its proxy socket was refused); run replace {unstarted[agent]} again")  # fmt: skip
         wanted = (
             [agent]
             if agent
             else [
                 a
                 for a, r in records.items()
-                if r.state in ("paused", "stopped") and r.stop_reason != "created"
+                if r.state in ("paused", "stopped") and a not in unstarted
             ]
         )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
         with self._lock:
@@ -680,6 +692,11 @@ class Control:
         (``agent.died`` about the successor), the successor stays ``stopped`` as ``created`` and
         ``replace <agent>`` again tries the socket again (:meth:`Sessions.replace`).
 
+        One command runs at a time (``_replace_lock``; a replace is rare and the owner's): a
+        second one, such as the owner's retry while the first waits for the socket, waits, and
+        then finds the successor started and is refused ("already replaced"). A successor that
+        has started meanwhile is not started again.
+
         Raises
         ------
         ValueError
@@ -687,20 +704,26 @@ class Control:
         RuntimeError
             If the successor's proxy socket could not be made.
         """
-        new = self.sessions.replace(agent, wind_down=self.wind_down)
-        try:
-            self.add_agent(self.sessions.proxy_agent(new))
-        except Exception as error:
-            text = f"{new} could not get its proxy socket ({type(error).__name__}: {error}); the replace was refused and {new} stays stopped; run replace {agent} again"  # fmt: skip
-            emit(self.events, "agent.died", new, text, data={"agent": new})
-            raise RuntimeError(text) from error
-        try:
-            self.sessions.start(new)
-        except AdmissionDelayed as delay:
-            with self._lock:
-                self.queue.append((self.clock(), new))
-            return f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
-        return f"{agent} was replaced by {new}, which is running"
+        with self._replace_lock:
+            new = self.sessions.replace(agent, wind_down=self.wind_down)
+            try:
+                self.add_agent(self.sessions.proxy_agent(new))
+            except Exception as error:
+                text = f"{new} could not get its proxy socket ({type(error).__name__}: {error}); the replace was refused and {new} stays stopped; run replace {agent} again"  # fmt: skip
+                emit(self.events, "agent.died", new, text, data={"agent": new})
+                raise RuntimeError(text) from error
+            try:
+                if (
+                    self.sessions.read_record(new).stop_reason == "created"
+                ):  # not started by a nested retry
+                    self.sessions.start(new)
+            except AdmissionDelayed as delay:
+                with self._lock:
+                    self.queue.append((self.clock(), new))
+                return (
+                    f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
+                )
+            return f"{agent} was replaced by {new}, which is running"
 
     def status(self) -> str:
         """Return a plain-text summary: the lab's pause, each agent, the queue, free memory, the control and console sockets."""
@@ -931,11 +954,13 @@ class Control:
            the owner) the sizes and the limits, ``lab_state`` shows them, and ``submit_trial`` is
            refused until it has deleted files (Q-CTRL-8: the agent makes the space itself). The
            marked agents alone are measured again every 30 s (:meth:`_watchdog_when_due`); the
-           mark ends, with the same event, at the first measurement under both limits. A marked
-           agent found at twice either limit is paused as ``disk`` (the backstop; ``agent.paused``,
-           urgent) and its mark is dropped: a lab-wide ``resume`` restarts it, and it is marked
-           and told again. A measurement that stalls raises ``lab.io_stalled`` (source
-           ``folders``) once and changes nothing. This runs before the memory step, which can end
+           mark ends, with the same event, at the first complete measurement under both limits.
+           A marked agent found at twice either limit, or whose folders cannot be listed twice in
+           a row, is paused as ``disk`` (the backstop; ``agent.paused``, urgent). Its mark is
+           kept: a lab-wide ``resume`` restarts it, still refused, and its next measurement tells
+           it again. A measurement that stalls raises ``lab.io_stalled`` (source ``folders``)
+           once; the agents measured before the stall are handled, the others change nothing
+           (details in :meth:`_check_folders`). This runs before the memory step, which can end
            the cycle.
         4. **Memory.** Free memory below ``admission_min_free_gib`` raises ``lab.memory_pressure``
            once until it recovers. Nothing is stopped: that is the owner's call (Q-CTRL-2).
@@ -996,49 +1021,82 @@ class Control:
         self._memory_low = low
 
     def _check_folders(self, marked_only: bool = False) -> None:
-        """Step 3 of :meth:`watchdog_cycle`: mark, clear or pause (the backstop) agents by the size of their clone and home; ``marked_only`` measures only the marked agents."""
+        """Step 3 of :meth:`watchdog_cycle`: mark, clear or pause (the backstop) agents by the size of their clone and home; ``marked_only`` measures only the marked agents.
+
+        The child measures each agent up to twice the limits (just past them), so that the
+        backstop can see an agent at twice a limit; it prints one line per agent, and an agent
+        without a line (the measurement stalled before it) keeps its mark or its lack of one.
+        Per agent:
+
+        1. **Under both limits, walk complete:** a mark ends (``agent.folder_limit``, ``over`` false).
+        2. **Over a limit, or a folder that cannot be listed** (``errno`` name): marked and told, once.
+        3. **Under the limits but entries vanished during the walk:** the counts may be too low,
+           so nothing changes, unless this is the second such walk in a row; then the agent is
+           marked as unmeasurable (as :func:`autoresearch.trial.supervise` does for ``out/``).
+        4. **Backstop:** a marked agent past twice a limit, or one whose folders cannot be listed
+           in two measurements in a row, is paused as ``disk``. Its mark is kept, so after a
+           ``resume`` it is still refused; its first measurement after that tells it again and
+           does not pause it, whatever it finds.
+        """
         config, over = self.sessions.config, self.sessions.folder_over
         running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and (a in over or not marked_only)]  # fmt: skip
         if not running or (
             self._folders is not None and self._folders.proc.poll() is None
         ):
             return  # nobody to measure, or an older measurement is stuck on the file system
-        work, limit_bytes = (
+        work, max_files, limit_bytes = (
             self.sessions.root / "agents",
+            config.agent_folder_max_files,
             int(config.agent_folder_max_gib * 2**30),
         )
-        self._folders = child = rread.Child({"op": "usage", "max_entries": config.agent_folder_max_files, "max_bytes": limit_bytes, "agents": {a: [str(work / a / "clone"), str(work / a / "home")] for a in running}}, rread.READ_TIMEOUT_S)  # fmt: skip
+        self._folders = child = rread.Child({"op": "usage", "max_entries": 2 * max_files, "max_bytes": 2 * limit_bytes, "agents": {a: [str(work / a / "clone"), str(work / a / "home")] for a in running}}, rread.READ_TIMEOUT_S)  # fmt: skip
         child.wait()
-        if child.timed_out or child.returncode != 0 or not child.lines:
-            if not child.timed_out:
+        if (
+            child.timed_out and not self._folders_stalled
+        ):  # once, until a measurement completes
+            self._folders_stalled = True
+            emit(self.events, "lab.io_stalled", "folders", "the agents' folders cannot be measured: the read took too long", data={"source": "folders"})  # fmt: skip
+        elif not child.timed_out:
+            self._folders_stalled = False
+            if child.returncode != 0:
                 logger.error("the folder measurement failed (exit code %s): %s", child.returncode, child.stderr)  # fmt: skip
-            elif not self._folders_stalled:  # once, until a measurement succeeds
-                self._folders_stalled = True
-                emit(self.events, "lab.io_stalled", "folders", "the agents' folders cannot be measured: the read took too long", data={"source": "folders"})  # fmt: skip
-            return
-        self._folders_stalled = False
-        for agent, found in child.lines[0].items():
+        for agent, found in {
+            k: v for line in child.lines for k, v in line.items()
+        }.items():
             listed = isinstance(found, list)
-            if (
-                listed
-                and found[0] <= config.agent_folder_max_files
-                and found[1] <= limit_bytes
-            ):
+            retold = (
+                agent in self._paused_for_disk
+            )  # resumed after the backstop: told again, not paused at once
+            self._paused_for_disk.discard(agent)
+            past = listed and (found[0] > max_files or found[1] > limit_bytes)
+            unsure = not listed or (
+                found[2] > 0 and not past
+            )  # unlistable, or a walk that may have missed files
+            twice = unsure and agent in self._unsure
+            self._unsure.discard(agent)
+            if unsure:
+                self._unsure.add(agent)
+                if listed and not twice:
+                    continue  # one raced walk is no evidence either way
+            elif not past:
                 if over.pop(agent, None):
                     emit(self.events, "agent.folder_limit", agent, f"{agent}: your clone and home are under the limits again ({found[0]} entries, {found[1] / 2**30:.2f} GiB); submit_trial works again", data={"agent": agent, "over": False})  # fmt: skip
                 continue
             size = (
-                f"hold at least {found[0]} entries and {found[1] / 2**30:.2f} GiB"
-                if listed
-                else f"cannot be listed ({found})"
-            )
-            text = f"your clone and home {size}; the limits are {config.agent_folder_max_files} entries and {config.agent_folder_max_gib:g} GiB. Delete files until you are under both; submit_trial is refused until then."  # fmt: skip
+                f"cannot be listed ({found})" if not listed
+                else f"hold at least {found[0]} entries and {found[1] / 2**30:.2f} GiB" if past
+                else "could not be measured (entries vanished during two walks in a row)"
+            )  # fmt: skip
+            text = f"your clone and home {size}; the limits are {max_files} entries and {config.agent_folder_max_gib:g} GiB. Delete files until you are under both; submit_trial is refused until then."  # fmt: skip
             if (
-                listed
-                and agent in over
+                agent in over
+                and not retold
                 and (
-                    found[0] > 2 * config.agent_folder_max_files
-                    or found[1] > 2 * limit_bytes
+                    (twice and not listed)
+                    or (
+                        past
+                        and (found[0] > 2 * max_files or found[1] > 2 * limit_bytes)
+                    )
                 )
             ):  # the backstop
                 if error := self._try(self.pause, agent, reason="disk"):
@@ -1046,16 +1104,25 @@ class Control:
                         "%s could not be paused for its folders: %s", agent, error
                     )
                 else:
-                    del over[agent]
-                    emit(self.events, "agent.paused", agent, f"{agent} is paused: its clone and home {size}, twice a limit, and it did not clean up", data={"agent": agent, "cause": "disk"})  # fmt: skip
+                    self._paused_for_disk.add(agent)
+                    self._unsure.discard(agent)
+                    emit(self.events, "agent.paused", agent, f"{agent} is paused: its clone and home {size}, and it did not clean up", data={"agent": agent, "cause": "disk"})  # fmt: skip
                 continue
-            if agent not in over:
+            if agent not in over or retold:
                 emit(self.events, "agent.folder_limit", agent, f"{agent}: {text}", data={"agent": agent, "over": True})  # fmt: skip
             over[agent] = text
 
     def cycle(self) -> None:
-        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others."""
-        for part in (self.usage_cycle, self._watchdog_when_due, self.drain):
+        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others.
+
+        The first pass after ``serve`` starts runs the watchdog (which measures the agents'
+        folders) before the usage rule, so that the folder marks, kept only in memory
+        (``Sessions.folder_over``), are back as soon as possible. Until then, up to the
+        duration of that measurement (at most ``rread.READ_TIMEOUT_S``), an agent that was
+        marked before the restart can still submit a trial.
+        """
+        parts = (self.usage_cycle, self._watchdog_when_due, self.drain)
+        for part in parts if self._next_watchdog else (parts[1], parts[0], parts[2]):
             try:
                 part()
             except Exception:

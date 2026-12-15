@@ -14,7 +14,7 @@ Three operations (:data:`OPS`), each a function of the request that runs *in the
   :data:`READ_TIMEOUT_S` apply to the whole batch. The watchdog reads the agents'
   ``.lab/usage.json`` the same way.
 * ``usage``: measure each running agent's clone and home together
-  (:func:`autoresearch.trial.tree_usage`); one line for the whole batch, same deadline.
+  (:func:`autoresearch.trial.tree_usage`); one line per agent, same deadline for the batch.
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
   export first. It writes the score record itself and prints nothing; the deadline is the
   caller's, because the scorer container legitimately runs for minutes.
@@ -209,32 +209,34 @@ def read_files(request: dict[str, Any]) -> None:
 
 
 def usage(request: dict[str, Any]) -> None:
-    """Child side of ``usage``: print one line ``{agent: [entries, bytes] or errno name}``.
+    """Child side of ``usage``: print one line ``{agent: [entries, bytes, vanished] or errno name}`` per agent.
 
     Each agent's folders (``request["agents"][agent]``, the clone and then the home) are
     measured together: the home gets the limits left after the clone (``max_entries``,
     ``max_bytes``), and the walk of an agent ends as soon as it is past either. A missing
-    folder is empty. A folder that cannot be listed gives the name of the error (``EACCES``),
-    never anything the agent wrote.
+    folder is empty. ``vanished`` is the number of entries that vanished during the walk
+    (:func:`autoresearch.trial.tree_usage`): the counts may then be too low. A folder that
+    cannot be listed gives the name of the error (``EACCES``), never anything the agent wrote.
+    The line of an agent is printed as soon as it is measured, so a stall leaves the agents
+    measured so far with a line and the others without.
     """
     from autoresearch import trial
 
-    out: dict[str, Any] = {}
     for agent, folders in request["agents"].items():
-        entries = size = 0
+        entries = size = vanished = 0
         try:
             for folder in folders:
                 if entries > request["max_entries"] or size > request["max_bytes"]:
                     break
-                try:  # the depth (and a later count of vanished entries, which agents cause by cleaning up) is not used
-                    more, bytes_, *_ = trial.tree_usage(folder, request["max_entries"] - entries, request["max_bytes"] - size)  # fmt: skip
+                try:  # the depth is not used
+                    more, bytes_, _, lost = trial.tree_usage(folder, request["max_entries"] - entries, request["max_bytes"] - size)  # fmt: skip
                 except FileNotFoundError:
                     continue
-                entries, size = entries + more, size + bytes_
-            out[agent] = [entries, size]
+                entries, size, vanished = entries + more, size + bytes_, vanished + lost
+            found: Any = [entries, size, vanished]
         except OSError as error:
-            out[agent] = errno.errorcode.get(error.errno or 0, "OSError")
-    print(json.dumps(out), flush=True)
+            found = errno.errorcode.get(error.errno or 0, "OSError")
+        print(json.dumps({agent: found}), flush=True)
 
 
 def score(request: dict[str, Any]) -> None:

@@ -125,7 +125,8 @@ def test_idle_connections_beyond_the_cap_are_closed_and_others_still_served(
         while len(closed := closed_ones()) < 5 and time.monotonic() < deadline:
             time.sleep(0.05)
         assert len(closed) == 5, f"{len(closed)} of {len(held)} connections were closed"
-        # exactly five closed of MAX_CONNECTIONS + 5: none of those under the cap was closed
+        time.sleep(0.5)  # a server that closes more than five does so within a moment
+        assert len(closed_ones()) == 5, "a connection under the cap was closed too"
         with stack.client("student2-g1") as client:  # another agent is not affected
             assert client.get("/api/v1/ideas").status_code == 200
     finally:

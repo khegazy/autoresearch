@@ -2080,9 +2080,12 @@ def test_too_many_files_mark_the_agent(two):
     for i in range(30):
         (folders_of(two, S1)[1] / f"f{i}").write_text("x")
     two.control.watchdog_cycle()
+    counted = int(
+        re.search(r"hold at least (\d+) entries", two.sessions.folder_over[S1])[1]
+    )
     assert (
-        "hold at least 21 entries" in two.sessions.folder_over[S1]
-    )  # the walk stops just past the limit
+        counted == 41
+    )  # the clone's files and the 30 together pass the limit (20); the walk stops just past twice it
     assert "20 entries" in two.sessions.folder_over[S1]
 
 
@@ -2151,7 +2154,9 @@ def test_a_marked_agent_at_twice_a_limit_is_paused_as_disk_and_a_lab_wide_resume
     two.control.watchdog_cycle()  # first seen: marked, not paused, however large
     assert states(two)[S1][0] == "running" and list(two.sessions.folder_over) == [S1]
     two.control.watchdog_cycle()  # marked and still at twice the limit
-    assert states(two)[S1] == ("paused", "disk") and not two.sessions.folder_over
+    assert states(two)[S1] == ("paused", "disk") and list(two.sessions.folder_over) == [
+        S1
+    ]  # the mark is kept
     (event,) = two.events("agent.paused")
     assert (
         event["data"] == {"agent": S1, "cause": "disk"}
@@ -2160,9 +2165,105 @@ def test_a_marked_agent_at_twice_a_limit_is_paused_as_disk_and_a_lab_wide_resume
     sparse(big, int(1.5 * GIB))  # the owner cleaned up some
     two.control.pause()
     two.control.resume()  # lab-wide: disk is not held
-    assert states(two)[S1][0] == "running"
-    two.control.watchdog_cycle()
+    assert states(two)[S1][0] == "running" and list(two.sessions.folder_over) == [
+        S1
+    ]  # refused at once
+    two.control.watchdog_cycle()  # measured again: told again (the first event was before the pause)
     assert list(two.sessions.folder_over) == [S1] and len(two.events("agent.folder_limit")) == 2  # fmt: skip
+
+
+def test_an_agent_resumed_still_at_twice_a_limit_is_told_again_and_paused_only_at_the_next_measurement(two):  # fmt: skip
+    limit(two)
+    sparse(folders_of(two, S1)[0] / "big.bin", int(2.5 * GIB))
+    two.control.watchdog_cycle()
+    two.control.watchdog_cycle()
+    assert states(two)[S1] == ("paused", "disk")
+    two.control.pause()
+    two.control.resume()
+    two.control.watchdog_cycle()  # the owner did not clean up, but the agent has not been told since the pause
+    assert states(two)[S1][0] == "running" and len(two.events("agent.folder_limit")) == 2  # fmt: skip
+    two.control.watchdog_cycle()
+    assert states(two)[S1] == ("paused", "disk") and len(two.events("agent.paused")) == 2  # fmt: skip
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+def test_a_folder_that_stays_unlistable_pauses_the_agent_as_disk_at_the_second_measurement(two):  # fmt: skip
+    limit(two)
+    hidden = folders_of(two, S1)[1] / "hidden"
+    hidden.mkdir()
+    hidden.chmod(0)
+    try:
+        two.control.watchdog_cycle()  # marked, told the error name
+        assert "EACCES" in two.sessions.folder_over[S1] and states(two)[S1][0] == "running"  # fmt: skip
+        two.control.watchdog_cycle()
+        assert states(two)[S1] == ("paused", "disk")
+        assert "cannot be listed (EACCES)" in two.events("agent.paused")[0]["summary"]
+    finally:
+        hidden.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+def test_an_agent_that_fixes_an_unlistable_folder_is_cleared(two):
+    limit(two)
+    hidden = folders_of(two, S1)[1] / "hidden"
+    hidden.mkdir()
+    hidden.chmod(0)
+    try:
+        two.control.watchdog_cycle()
+    finally:
+        hidden.chmod(0o700)
+    two.control.watchdog_cycle()
+    assert not two.sessions.folder_over and states(two)[S1][0] == "running"
+
+
+def test_an_agent_is_marked_unmeasurable_only_when_two_walks_in_a_row_missed_entries(
+    two,
+):
+    limit(two)
+    (folders_of(two, S1)[0] / "vanish").write_text(
+        ""
+    )  # every walk of this clone reports a vanished entry
+    two.control.watchdog_cycle()
+    assert not two.sessions.folder_over  # one inconclusive walk proves nothing
+    two.control.watchdog_cycle()
+    assert "could not be measured" in two.sessions.folder_over[S1]
+    assert states(two)[S1][0] == "running"  # marked, never paused for it
+    two.control.watchdog_cycle()
+    assert states(two)[S1][0] == "running" and len(two.events("agent.folder_limit")) == 1  # fmt: skip
+
+
+def test_a_stall_leaves_only_the_agents_not_measured_before_it_unchanged(two, monkeypatch):  # fmt: skip
+    limit(two)
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 1.0)
+    for agent in (POSTDOC, S1):
+        sparse(folders_of(two, agent)[0] / "big.bin", int(1.5 * GIB))
+    two.control.watchdog_cycle()
+    assert sorted(two.sessions.folder_over) == [POSTDOC, S1]
+    (folders_of(two, POSTDOC)[0] / "big.bin").unlink()  # the postdoc cleaned up
+    (folders_of(two, S1)[0] / "hang").write_text(
+        ""
+    )  # the student's walk stalls (it is measured after the postdoc)
+    two.control.watchdog_cycle()
+    assert list(two.sessions.folder_over) == [
+        S1
+    ]  # the postdoc's line came before the stall
+    assert len(two.events("lab.io_stalled")) == 1
+    assert [e["data"] for e in two.events("agent.folder_limit")][-1] == {"agent": POSTDOC, "over": False}  # fmt: skip
+
+
+def test_the_first_cycle_after_a_start_measures_the_folders_before_the_usage_rule(two, monkeypatch):  # fmt: skip
+    order = []
+    monkeypatch.setattr(two.control, "usage_cycle", lambda: order.append("usage"))
+    monkeypatch.setattr(two.control, "_check_folders", lambda *a, **k: order.append("folders"))  # fmt: skip
+    two.control.cycle()
+    two.clock.advance(30)
+    two.control.cycle()
+    assert order == [
+        "folders",
+        "usage",
+        "usage",
+        "folders",
+    ]  # later cycles: the usage rule first
 
 
 def test_a_stalled_folder_reader_raises_io_stalled_once_and_changes_nothing(two, monkeypatch):  # fmt: skip
