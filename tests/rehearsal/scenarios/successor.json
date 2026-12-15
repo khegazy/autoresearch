@@ -1,0 +1,9 @@
+{
+ "agent": "student2-g2",
+ "role": "student",
+ "steps": [
+  {"name": "17b-find-note", "glob": "problems/*/handoff.md", "under": "notebook", "poll_s": 10, "deadline_s": 600, "expect": {"files": {"min": 1}}, "save": {"note": "files.0"}},
+  {"name": "17b-read-note", "read": "${note}", "under": "notebook", "expect": {"text": {"has": "HANDOFF student2-g1"}}},
+  {"name": "17b-state", "tool": "lab_state", "expect": {"role": "student"}}
+ ]
+}

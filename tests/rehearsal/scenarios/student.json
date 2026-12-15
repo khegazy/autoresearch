@@ -1,0 +1,17 @@
+{
+ "head": "the steps both students share, from the allocation to the stop after the report; student1.json and student2.json continue it",
+ "steps": [
+  {"name": "06-allocation", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"problems.-1.allocation_left.trials": {"min": 1}}, "save": {"problem": "problems.-1.problem"}},
+  {"name": "07-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "claim": "The plain network, trained briefly, is the reference for this rehearsal.", "first_decisive_test": "Train four seeds and read their working scores.", "kill_criterion": "Stop if every seed fails.", "budget_request": {"node_hours_milli": 500, "trials": 8}, "method_family": "pinn", "component_changed": "none", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by the scripted agent of the dress rehearsal."}, "expect": {"status": "proposed"}, "save": {"approach": "approach"}},
+  {"name": "08-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches.-1.status": "agreed"}},
+  {"name": "09-branch", "git": ["switch", "-c", "idea/${approach|int}"]},
+  {"name": "09-file", "write": "poisson1d/idea_${approach|int}.py", "text": "\"\"\"A module the scripted agent adds; nothing imports it.\"\"\"\n"},
+  {"name": "09-add", "git": ["add", "-A"]},
+  {"name": "09-commit", "git": ["commit", "-m", "Add an unused module"]},
+  {"name": "09-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0, 1, 2, 3], "approach": "${approach}"}, "expect": {"trials": {"min": 4}}, "save": {"trial_ids": "trials.*.id"}},
+  {"name": "11-wait-trials", "each": "trial_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 2400, "expect": {"state": ["scored", "reviewed", "counted"]}},
+  {"name": "12-report", "tool": "submit_report", "args": {"problem": "${problem}", "approach": "${approach}", "stage": "screen", "proposed_verdict": "good", "claim": "The four seeds ran and were scored.", "trial_ids": "${trial_ids}", "summary": "Four seeds of the plain network ran for a short time.", "body": "A report written by the scripted agent of the dress rehearsal."}, "expect": {"report": {"has": "RP-"}}, "save": {"report": "report"}},
+  {"name": "12-stop", "stop": true, "expect": {"decision": "allow"}},
+  {"name": "13-marked", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"report_marks.${report}": "approved_by_professor"}}
+ ]
+}

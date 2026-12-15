@@ -97,8 +97,11 @@ def main(name: str) -> None:
         )
 
 
-NAME = Path(sys.argv[0]).name
-try:
-    main(NAME)
-except Exception as error:
-    print(f"{NAME} hook: {error}", file=sys.stderr)
+if (
+    __name__ == "__main__"
+):  # importable: the dress rehearsal's scripted agents reuse ``call``
+    NAME = Path(sys.argv[0]).name
+    try:
+        main(NAME)
+    except Exception as error:
+        print(f"{NAME} hook: {error}", file=sys.stderr)

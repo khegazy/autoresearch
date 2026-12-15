@@ -1,4 +1,4 @@
-"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect``, ``ps`` and ``rm``.
+"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect``, ``images``, ``ps`` and ``rm``.
 
 State lives in ``$SCRATCH/fake_podman/`` (``SCRATCH`` is the cleaned environment's, so the
 fake finds its folder the way the real one finds its image store). ``calls.jsonl`` gets one
@@ -133,9 +133,20 @@ def main(argv):
         print(info["status"])
         return 0
     if (
+        argv[0] == "images"
+    ):  # images --digests --format ...: the lines of the file ``images`` (a test writes them), one per image
+        print(
+            (ROOT / "images").read_text() if (ROOT / "images").exists() else "", end=""
+        )
+        return 0
+    if (
         argv[0] == "ps"
-    ):  # ps --all --format {{.Names}} --filter name=<regex>: the names of the live containers that match
-        pattern = argv[argv.index("--filter") + 1].removeprefix("name=")
+    ):  # ps --all --format {{.Names}} [--filter name=<regex>]: the names of the live containers that match
+        pattern = (
+            argv[argv.index("--filter") + 1].removeprefix("name=")
+            if "--filter" in argv
+            else ""
+        )
         folder = ROOT / "containers"
         for file in sorted(folder.glob("*.json")) if folder.exists() else []:
             if record(file.stem) is not None and re.search(pattern, file.stem):
