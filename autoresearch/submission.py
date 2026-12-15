@@ -344,7 +344,7 @@ class SiteContainers(Keys):
     @field_validator("trial_flags")
     @classmethod
     def lab_sets_the_memory(cls, flags: list[str]) -> list[str]:
-        """Refuse a memory flag of the site: :meth:`Submission.launch` sets ``--memory`` for every trial itself, from ``node_memory_gib``."""
+        """Refuse a memory flag of the site: :meth:`Submission.launch` caps every trial's memory itself (``srun --mem``, from ``node_memory_gib``); a podman memory flag would be ignored on a compute node (measured on Perlmutter, 15 Dec 2026) and misleading."""
         if bad := [f for f in flags if MEMORY_FLAG.match(f)]:
             raise ValueError(f"trial_flags must not set memory, the lab does: {bad}")
         return flags
@@ -1654,7 +1654,8 @@ class Submission:
                 emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials})  # fmt: skip
                 self.intended.add((batch, attempt))
             # Each trial may use an equal part of the memory the job has: a node's memory times the
-            # node fraction (``node_share``) over the trials. The flag follows the site's, so it wins.
+            # node fraction (``node_share``) over the trials. ``build_script`` gives it to each step's
+            # ``srun --mem``: podman's ``--memory`` is ignored inside a job step (measured on Perlmutter, 15 Dec 2026).
             memory_mib = (
                 self.site.node_memory_gib
                 * 1024
@@ -1664,7 +1665,7 @@ class Submission:
             script = build_script(
                 self.root / "trials", trials, batch_id=batch, job_python=str(self.site.job_python),
                 podman_scratch=self.site.containers.podman_scratch,
-                flags=[*self.site.containers.trial_flags, f"--memory={memory_mib}m"],
+                memory_mib=memory_mib, flags=self.site.containers.trial_flags,
                 gpus_per_node=self.site.gpus_per_node,
             )  # fmt: skip
             try:

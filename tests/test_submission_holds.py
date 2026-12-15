@@ -136,7 +136,7 @@ def test_a_job_of_up_to_max_gpus_trials_goes_to_the_shared_qos_with_a_fraction_o
         ([0], SHARED, 100 * 1024 // 4),  # a quarter of a node for one
     ],
 )
-def test_each_trial_gets_an_equal_part_of_the_memory_its_job_has_as_the_last_podman_flag(
+def test_each_trial_gets_an_equal_part_of_the_memory_its_job_has_to_srun_and_podman_gets_only_the_site_flags(
     tmp_path, seeds, changes, mib
 ):
     site = {**changes, "node_memory_gib": 100, "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu"]}}  # fmt: skip
@@ -146,8 +146,10 @@ def test_each_trial_gets_an_equal_part_of_the_memory_its_job_has_as_the_last_pod
     [exp] = lab.api.experiments.values()
     steps = [line.split(" >")[0].split() for line in exp["script"].splitlines() if " step " in line]  # fmt: skip
     assert len(steps) == len(seeds)
-    for words in steps:  # the lab's flag follows the site's
-        assert words[-3:] == ["--network=none", "--gpu", f"--memory={mib}m"]
+    for words in (
+        steps
+    ):  # the memory is the step's own argument; podman gets only the site's flags
+        assert words[-3:] == [str(mib), "--network=none", "--gpu"]
 
 
 @pytest.mark.parametrize(

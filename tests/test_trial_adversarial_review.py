@@ -21,6 +21,7 @@ from autoresearch import trial
 
 from helpers import make_submission, running_job, write_file
 from test_trial import (  # noqa: F401  (``lab`` is a fixture)
+    MEMORY_MIB,
     OUTPUTS,
     kill_containers,
     lab,
@@ -53,7 +54,7 @@ def write_durable(path, text, mode=0o666):
         os.kill(os.getpid(), signal.SIGTERM)
     return real(path, text, mode)
 trial.write_durable = write_durable
-trial.run_step(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:], poll_s=0.2)
+trial.run_step(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5:], poll_s=0.2)
 """
 
 
@@ -66,7 +67,7 @@ def test_a_sigterm_after_the_step_ended_still_leaves_an_exit_file(lab):  # noqa:
     """
     folder = make_trial(lab, overrides={"say": "hello"})
     done = subprocess.run(
-        [sys.executable, "-c", DRIVER.format(repo=str(REPO)), str(lab["code"]), str(folder), str(lab["scratch"]), "--network=none", "--gpu"],
+        [sys.executable, "-c", DRIVER.format(repo=str(REPO)), str(lab["code"]), str(folder), str(lab["scratch"]), str(MEMORY_MIB), "--network=none", "--gpu"],
         capture_output=True, timeout=60,
     )  # fmt: skip
     assert (folder / "exit").exists(), (
@@ -88,7 +89,7 @@ def test_a_sigterm_while_waiting_for_a_leftover_pipe_records_the_steps_own_exit_
     ).touch()  # the fake podman exits at once; its container holds the pipes
     folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
     supervisor = subprocess.Popen(
-        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), "--network=none", "--gpu"],
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), str(MEMORY_MIB), "--network=none", "--gpu"],
     )  # fmt: skip
     try:
         wait_until(lambda: (folder / "out" / "sleeping").exists())
@@ -197,7 +198,7 @@ def test_a_failed_log_write_at_a_check_does_not_stop_the_watch(lab, monkeypatch)
 
     monkeypatch.setattr(subprocess, "Popen", record_popen)
     try:  # in this thread, so the escaping error fails the test itself
-        code = trial.run_step(lab["code"], folder, lab["scratch"], ["--network=none", "--gpu"], poll_s=0.2)  # fmt: skip
+        code = trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, ["--network=none", "--gpu"], poll_s=0.2)  # fmt: skip
     finally:
         kill_containers(lab)
         for step in steps:  # the step the escaping error left behind

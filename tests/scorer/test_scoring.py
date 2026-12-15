@@ -493,6 +493,7 @@ def test_cases_and_methods_are_copied_and_mounted_read_only_for_their_kinds_only
             tmp_path / "code",
             lab.trials / trial_id,
             tmp_path / "podman",
+            2048,
             ["--network=none"],
             "n",
         )

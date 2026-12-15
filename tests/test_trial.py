@@ -39,6 +39,7 @@ OUTPUTS = {
     "max_depth": 8,
 }
 FLAGS = ["--network=none", "--gpu"]
+MEMORY_MIB = 2048  # one trial's ``srun --mem``
 USER = pwd.getpwuid(os.getuid()).pw_name
 
 FAKE_SRUN = f"""#!{sys.executable}
@@ -159,7 +160,7 @@ def make_trial(lab, trial_id="T-000001", **kw):
 def script_for(lab, ids):
     return trial.build_script(
         lab["trials"], ids, batch_id="B-000045", job_python=sys.executable,
-        podman_scratch=lab["scratch"], flags=FLAGS, gpus_per_node=4,
+        podman_scratch=lab["scratch"], memory_mib=MEMORY_MIB, flags=FLAGS, gpus_per_node=4,
     )  # fmt: skip
 
 
@@ -296,7 +297,7 @@ def test_job_script_is_exactly_one_supervised_step_per_trial(lab):
     script = script_for(lab, ["T-000001", "T-000002"])
     trials, py, mod = lab["trials"], sys.executable, Path(trial.__file__).resolve()
     step = f'{py} -I {mod} step "$code"'
-    tail = f"{lab['scratch']} --network=none --gpu"
+    tail = f"{lab['scratch']} {MEMORY_MIB} --network=none --gpu"
     assert script == textwrap.dedent(
         f"""\
         #!/bin/bash
@@ -318,7 +319,9 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
         lab, overrides={"model": "agentchoice", "note": "agent-string-42"}
     )
     script = script_for(lab, ["T-000001"])
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], FLAGS, "n")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, "n"
+    )
     for text in (script, "\n".join(argv)):
         assert "agentchoice" not in text and "agent-string-42" not in text
 
@@ -336,7 +339,7 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
 def test_build_script_refuses_what_a_shell_could_misread(lab, kwargs):
     args = {
         "trial_ids": ["T-000001"], "batch_id": "B-1", "job_python": sys.executable,
-        "podman_scratch": lab["scratch"], "flags": FLAGS,
+        "podman_scratch": lab["scratch"], "memory_mib": MEMORY_MIB, "flags": FLAGS,
     }  # fmt: skip
     with pytest.raises(ValueError):
         trial.build_script(lab["trials"], gpus_per_node=4, **{**args, **kwargs})
@@ -344,13 +347,15 @@ def test_build_script_refuses_what_a_shell_could_misread(lab, kwargs):
 
 def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
     folder = make_trial(lab, workdir="examples")
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], FLAGS, "name-1")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, "name-1"
+    )
     launcher = Path(trial.__file__).resolve()
     i = argv.index("run") - 1  # argv[i] is the podman-hpc executable
     srun, podman = argv[:i], argv[i:]
     assert srun[0].endswith("srun") and podman[0].endswith("podman-hpc")
     assert srun[1:] == [
-        "--ntasks=1", "--nodes=1", "--gpus=1", "--exact",
+        "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={MEMORY_MIB}M",
         f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER}",
     ]  # fmt: skip
     assert podman[1:] == [
@@ -387,7 +392,9 @@ def test_the_lab_walls_come_after_the_site_flags_and_keep_the_gpu_hook(lab):
         "--pids-limit=0",
         *FLAGS,
     ]  # flags the refusal list lets by
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], site, "n")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, site, "n"
+    )
     assert argv.index("--read-only") > argv.index("--read-only=false")
     assert argv.index("--pids-limit=4096") > argv.index("--pids-limit=0")
     assert not any("hook_tool" in a for a in argv)
@@ -411,7 +418,7 @@ def test_build_script_refuses_site_flags_that_weaken_the_trial_wall(lab, flags):
     with pytest.raises(ValueError):
         trial.build_script(
             lab["trials"], ["T-1"], batch_id="B-1", job_python=sys.executable,
-            podman_scratch=lab["scratch"], flags=flags, gpus_per_node=4,
+            podman_scratch=lab["scratch"], memory_mib=MEMORY_MIB, flags=flags, gpus_per_node=4,
         )  # fmt: skip
 
 
@@ -419,7 +426,7 @@ def test_the_podman_command_refuses_a_code_path_that_would_misparse_as_a_mount(l
     folder = make_trial(lab)
     for bad in (Path("/a:/global/homes"), Path("/a,b"), Path("relative")):
         with pytest.raises(ValueError):
-            trial.step_command(bad, folder, lab["scratch"], FLAGS, "n")
+            trial.step_command(bad, folder, lab["scratch"], MEMORY_MIB, FLAGS, "n")
 
 
 # --- running a batch with the fakes --------------------------------------------------------
@@ -479,40 +486,43 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
         }  # LC_CTYPE: Python's own
 
 
-def test_a_lab_made_memory_flag_reaches_podman_after_the_site_flags_and_before_the_walls(
-    lab,
-):
+def test_the_memory_cap_is_an_srun_option_and_podman_gets_no_memory_flag(lab):
+    """podman-hpc's ``--memory`` is ignored inside a job step (measured on Perlmutter, 15 Dec 2026),
+    so ``srun --mem`` is the cap; podman must hold no memory flag, which would only mislead."""
     make_trial(lab)
-    flags = [
-        *FLAGS,
-        "--memory=2048m",
-    ]  # as Submission passes it: the site's flags, then the lab's
     script = lab["code"].parent / "job.sh"
-    script.write_text(
-        trial.build_script(
-            lab["trials"],
-            ["T-000001"],
-            batch_id="B-1",
-            job_python=sys.executable,
-            podman_scratch=lab["scratch"],
-            flags=flags,
-            gpus_per_node=4,
-        )
-    )
+    script.write_text(script_for(lab, ["T-000001"]))
     subprocess.run(
         ["bash", str(script)], cwd=lab["code"], check=True, capture_output=True
     )
+    [step] = [json.loads(line) for line in (lab["log"] / "srun.log").read_text().splitlines()]  # fmt: skip
+    assert f"--mem={MEMORY_MIB}M" in step
     [call] = [c for p in lab["log"].glob("podman_*.json") if (c := json.loads(p.read_text()))["argv"][0] == "run"]  # fmt: skip
-    argv = call["argv"]
-    assert argv[argv.index("--network=none") :][:3] == [
-        "--network=none",
-        "--gpu",
-        "--memory=2048m",
-    ]
-    assert argv.index("--memory=2048m") < argv.index(trial.TRIAL_LIMITS[0])
+    assert not any(a.startswith(("--memory", "-m")) for a in call["argv"])
     assert (
-        "--tmpfs=/tmp:rw,nosuid,nodev,size=8g" in argv
-    )  # no /tmp rule of the lab's own: tmpfs pages count against --memory
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=8g" in call["argv"]
+    )  # no /tmp rule of the lab's own: tmpfs pages count against the step's memory
+
+
+@pytest.mark.parametrize("memory_mib", [0, -1, True, "2048", 2048.0])
+def test_build_script_refuses_a_memory_that_is_not_a_positive_int(lab, memory_mib):
+    with pytest.raises(ValueError, match="memory_mib"):
+        trial.build_script(
+            lab["trials"], ["T-1"], batch_id="B-1", job_python=sys.executable,
+            podman_scratch=lab["scratch"], memory_mib=memory_mib, flags=FLAGS, gpus_per_node=4,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("memory", ["0", "-5", "--gpu", "12.5", ""])
+def test_a_step_without_a_valid_memory_exits_with_the_usage_message(lab, memory):
+    """A script queued before MEMORY_MIB existed has a flag in its place: it fails loudly."""
+    folder = make_trial(lab)
+    done = subprocess.run(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), memory, *FLAGS],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.returncode != 0 and "MEMORY_MIB" in done.stderr
+    assert not (folder / "started").exists()
 
 
 def test_a_failing_trial_is_recorded_and_does_not_fail_the_batch(lab):
@@ -529,7 +539,9 @@ def test_a_failing_trial_is_recorded_and_does_not_fail_the_batch(lab):
 def test_a_trial_cancelled_before_its_step_is_skipped(lab):
     folder = make_trial(lab)
     (folder / "cancel").touch()
-    assert trial.run_step(lab["code"], folder, lab["scratch"], FLAGS) is None
+    assert (
+        trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS) is None
+    )
     assert not (folder / "started").exists() and not (folder / "exit").exists()
 
 
@@ -545,7 +557,7 @@ def test_cancelling_a_running_trial_kills_its_container_and_not_its_siblings(
     )
     results = {}
     threads = [
-        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], FLAGS, poll_s=0.2)))
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2)))
         for f in (sleeper, sibling)
     ]  # fmt: skip
     for t in threads:
@@ -594,7 +606,9 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     thread = threading.Thread(
         target=lambda: result.setdefault(
             "code",
-            trial.run_step(lab["code"], folder, lab["scratch"], FLAGS, poll_s=0.2),
+            trial.run_step(
+                lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2
+            ),
         )
     )
     thread.start()
@@ -621,7 +635,7 @@ def supervise(lab, folders, monkeypatch, poll_s=0.2):
     )
     results = {}
     threads = [
-        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], FLAGS, poll_s=poll_s)))
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=poll_s)))
         for f in folders
     ]  # fmt: skip
     for t in threads:
@@ -800,7 +814,7 @@ def test_sigterm_writes_the_logs_but_no_exit_file_while_the_step_runs(lab):
     """
     folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
     supervisor = subprocess.Popen(
-        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), *FLAGS],
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), str(MEMORY_MIB), *FLAGS],
     )  # fmt: skip
     try:
         deadline = time.monotonic() + 30

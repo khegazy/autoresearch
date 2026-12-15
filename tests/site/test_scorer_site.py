@@ -598,7 +598,7 @@ def test_s15_baseline_trial_scored(box):
     script.write_text(
         trial.build_script(
             box / "trials", ["T-000500"], batch_id="B-s15", job_python=sys.executable,
-            podman_scratch=PODMAN_SCRATCH, flags=["--network=none", "--gpu"], gpus_per_node=4,
+            podman_scratch=PODMAN_SCRATCH, memory_mib=2048, flags=["--network=none", "--gpu"], gpus_per_node=4,
         )
     )  # fmt: skip
     job = subprocess.run(

@@ -358,7 +358,7 @@ SUBMISSION_LAB = {
     "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
-    "site": "test", "account": "acct", "constraint": "gpu", "gpus_per_node": 4, "node_memory_gib": 240,
+    "site": "test", "account": "acct", "constraint": "gpu", "gpus_per_node": 4, "node_memory_gib": 224,
     "qos": {"full_node": "regular", "short": {"name": "debug", "max_minutes": 30, "max_running": 2, "max_queued": 5}},
     "query_interval": 5, "job_python": sys.executable,
     "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu"]},

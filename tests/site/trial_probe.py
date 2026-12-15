@@ -27,6 +27,7 @@ TCP_TARGETS = [
 CGROUP_LIMITS = (
     "/sys/fs/cgroup/memory.max",  # cgroups v2
     "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroups v1
+    "/sys/fs/cgroup/pids.max",  # whether ``--pids-limit`` is enforced inside a step
 )
 SKIP = (
     "/proc",
@@ -120,10 +121,10 @@ def walls() -> dict:
 
 if "probe.allocate_gib" in args or "probe.sleep" in args:
     if "probe.allocate_gib" in args:
-        # The memory limit this container sees, then 1 GiB chunks written on every page (so the
+        # The cgroup limits (memory, pids) this container sees, then 1 GiB chunks written on every page (so the
         # kernel must back them); ``allocated_gib`` holds the chunks done when a kill stops it.
         limits = {p: open(p).read().strip() for p in CGROUP_LIMITS if os.path.exists(p)}
-        json.dump(limits, open(f"{OUT}/cgroup_memory_limit.json", "w"))
+        json.dump(limits, open(f"{OUT}/cgroup_limits.json", "w"))
         chunks = []
         for gib in range(1, int(args["probe.allocate_gib"]) + 1):
             chunks.append(bytearray(2**30))

@@ -371,6 +371,7 @@ def build_script(
     batch_id: str,
     job_python: str,
     podman_scratch: Path,
+    memory_mib: int,
     flags: list[str],
     gpus_per_node: int,
 ) -> str:
@@ -396,6 +397,8 @@ def build_script(
         Absolute path of the Python that runs this file on the compute node.
     podman_scratch : pathlib.Path
         Folder that is ``HOME`` and ``SCRATCH`` for every podman-hpc call (spec. Sec. 2.2).
+    memory_mib : int
+        Memory of one trial in MiB, at least 1: each step's ``srun --mem`` (:func:`step_command`).
     flags : list of str
         ``containers.trial_flags`` of the site file (network off, GPU).
     gpus_per_node : int
@@ -404,13 +407,16 @@ def build_script(
     Raises
     ------
     ValueError
-        If a value is not plain, the ids repeat, there are more trials than GPUs, or the
+        If a value is not plain, ``memory_mib`` is not an int of at least 1 (a ``bool`` is
+        refused), the ids repeat, there are more trials than GPUs, or the
         flags lack ``--network=none`` or hold a flag :data:`WEAKENING_FLAG` refuses.
     """
     if not 1 <= len(trial_ids) <= gpus_per_node or len(set(trial_ids)) != len(
         trial_ids
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
+    if type(memory_mib) is not int or memory_mib < 1:
+        raise ValueError(f"memory_mib must be an int of at least 1, got {memory_mib!r}")
     _check(_ID, batch_id, "batch id")
     check_wall_flags(flags, "trial")
     for path in (trials_dir, job_python, podman_scratch):
@@ -427,6 +433,7 @@ def build_script(
             [
                 f"{trials_dir}/{trial_id}",
                 str(podman_scratch),
+                str(memory_mib),
                 *(_check(_FLAG, f, "flag") for f in flags),
             ]
         )
@@ -455,7 +462,12 @@ def container_env(podman_scratch: Path) -> dict[str, str]:
 
 
 def step_command(
-    code_dir: Path, trial_dir: Path, podman_scratch: Path, flags: list[str], name: str
+    code_dir: Path,
+    trial_dir: Path,
+    podman_scratch: Path,
+    memory_mib: int,
+    flags: list[str],
+    name: str,
 ) -> list[str]:
     """Return the argument list of one trial's ``srun`` step (never run through a shell).
 
@@ -466,13 +478,21 @@ def step_command(
     ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
     :data:`TRIAL_LIMITS` follow the site's flags.
 
+    The trial's memory is capped by ``srun --mem``, not by podman's ``--memory``: measured
+    on Perlmutter on 15 Dec 2026 (``docs/sites/perlmutter.qmd`` Sec. 6), podman-hpc's
+    ``--memory`` is ignored inside a job step on a compute node (a trial capped at 120 GiB
+    touched 180 GiB and exited 0; ``memory.max`` in the container read ``max``), while a step
+    with ``--mem=8G`` that touched 12 GiB was OOM-killed and its sibling step, which touched
+    4 GiB, finished. ``--mem`` is the real memory per node of the step (Slurm ``srun`` man page,
+    https://slurm.schedmd.com/srun.html#OPT_mem; ``M`` is MiB).
+
     Parameters
     ----------
     code_dir : pathlib.Path
         The batch's checkout (the agent's commit).
     trial_dir : pathlib.Path
         The trial folder holding ``inputs.json`` and ``out/``.
-    podman_scratch, flags
+    podman_scratch, memory_mib, flags
         As in :func:`build_script`.
     name : str
         Container name, so that a cancelled trial's container can be killed by name.
@@ -503,7 +523,7 @@ def step_command(
             mounts.append((trial_dir / folder, target, ":ro"))
     private = ["-e", "PYTHONPATH=/private"] if mounts[-1][1] == "/private" else []
     return [
-        shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
+        shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={memory_mib}M", f"--export={env}",
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,
         "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", *private, "--workdir", f"{WORK}/{spec['workdir']}",
         *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
@@ -615,6 +635,7 @@ def run_step(
     code_dir: Path,
     trial_dir: Path,
     podman_scratch: Path,
+    memory_mib: int,
     flags: list[str],
     poll_s: float = CANCEL_POLL_S,
 ) -> int | None:
@@ -651,6 +672,10 @@ def run_step(
     stays until the final record is written. The reader threads are given at most ``poll_s``
     seconds to finish after the step ends: a leftover process holding the pipe must not hold
     the supervisor.
+
+    A trial past its ``memory_mib`` is OOM-killed by Slurm (measured on Perlmutter on 15 Dec 2026,
+    ``docs/sites/perlmutter.qmd`` Sec. 6: ``sacct`` state ``OUT_OF_MEMORY``); ``srun`` then
+    returns a nonzero code, which is what ``exit`` records, so the trial fails alone.
 
     Returns
     -------
@@ -724,7 +749,7 @@ def run_step(
     begin = time.monotonic()
     name = f"{trial_dir.name}-{os.getpid()}"
     step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
-        step_command(code_dir, trial_dir, podman_scratch, flags, name),
+        step_command(code_dir, trial_dir, podman_scratch, memory_mib, flags, name),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )  # fmt: skip
     readers = [threading.Thread(target=drain, args=(p, n), daemon=True) for p, n in zip((step.stdout, step.stderr), logs, strict=True)]  # fmt: skip
@@ -842,12 +867,24 @@ def launch(inputs: str = INPUTS, out: str = OUT) -> None:
 
 if __name__ == "__main__":
     # ``run_trial.py`` (no arguments): the container's launcher.
-    # ``trial.py step <code> <trial dir> <podman scratch> <flags>...``: one supervised step.
+    # ``trial.py step <code> <trial dir> <podman scratch> <memory MiB> <flags>...``: one supervised step.
+    usage = f"usage: {sys.argv[0]} | {sys.argv[0]} step CODE TRIAL_DIR PODMAN_SCRATCH MEMORY_MIB [FLAG...]"
     if len(sys.argv) == 1:
         launch()
-    elif sys.argv[1] == "step" and len(sys.argv) >= 5:
-        run_step(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
-    else:
-        sys.exit(
-            f"usage: {sys.argv[0]} | {sys.argv[0]} step CODE TRIAL_DIR PODMAN_SCRATCH [FLAG...]"
+    elif (
+        sys.argv[1] == "step"
+        and len(sys.argv) >= 6
+        and re.fullmatch(r"[1-9][0-9]*", sys.argv[5])
+    ):
+        # A script queued before MEMORY_MIB existed has a flag as its 5th word: it exits here
+        # with the usage message instead of reading the flag as the memory (and ``--mem=0``,
+        # which Slurm reads as all the memory of the node, never reaches ``srun``).
+        run_step(
+            Path(sys.argv[2]),
+            Path(sys.argv[3]),
+            Path(sys.argv[4]),
+            int(sys.argv[5]),
+            sys.argv[6:],
         )
+    else:
+        sys.exit(usage)
