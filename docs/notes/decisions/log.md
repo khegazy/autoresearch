@@ -838,3 +838,13 @@ tag the owner asked for (Q-SPEC-1). A clone whose id differs on a restart stops 
 rather than being rewritten, since the id names the server's job folders. *Reverse if:*
 never; a lab started before this fix must have no jobs in flight when its id files are
 removed.
+
+**D-058. The backup folder is a required `lab.yaml` setting (owner, 14 Dec 2026, Q-ENV-7).**
+"For Q-ENV-7, make the backup directory another parameter in the lab configuration folder."
+Built as `paths.backup_dir`, required with no default so no lab falls back to the small home
+folder; the restore command, the interrupted-restore check and the self-check read it too.
+`start` makes it with mode 700 if missing and refuses a folder that is a link, not the
+owner's, or open to group or others (the existing `agent.check_private`), and `backup()`
+checks it again before each write. Only the folder itself must be private: nothing inside a
+mode-700 folder can be reached whatever its parents allow, so the spec's earlier check of the
+`khegazy/` parent is dropped. Test labs set it to `private/<lab>/backups`.

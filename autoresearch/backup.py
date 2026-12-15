@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
+from autoresearch.agent import check_private
 from autoresearch.durable import read_jsonl
 from autoresearch.trial import utc_now, write_durable
 
@@ -296,6 +297,8 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
         If ``date`` is already backed up.
     BackupError
         If a root is not a folder.
+    ValueError
+        If ``backups`` is a link, is not yours, or has a group or other permission bit.
     OSError
         If a write fails (a full disk or an exceeded quota); the partial folder is removed.
     """
@@ -305,6 +308,9 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
         raise ValueError(f"{date!r} is not YYYY-MM-DD")
     final, partial = backups / date, backups / f"{date}.partial"
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_private(
+        backups, folder=True
+    )  # backups hold credentials; the folder is the owner's alone
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
     for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:

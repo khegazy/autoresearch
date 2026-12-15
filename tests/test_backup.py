@@ -342,6 +342,7 @@ def test_a_previous_backup_that_lost_a_file_does_not_break_the_next(roots, backu
 
 
 def test_only_the_newest_keep_backups_stay_and_lost_is_never_pruned(roots, backups):
+    backups.mkdir(mode=0o700)  # private, as backup() makes it
     (backups / "lost" / "20260101T000000Z").mkdir(parents=True)
     for day in range(10, 16):
         backup(roots, backups, f"2026-12-{day}", keep=3)

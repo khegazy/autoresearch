@@ -135,6 +135,10 @@ class LabPaths(_Keys):
     # folder mounted at /opt/lab/hooks (scripts: WP14; ``session_start``: WP9a) and the role pack
     # (``<role>.md``, WP10). The last two default to folders of the public repository.
     the_lab_python: AbsPath
+    # Where serve writes the nightly backups. Required, with no default, so that no lab falls
+    # back to the small home folder: the owner keeps them in the group's CFS project folder,
+    # <CFS>/khegazy/<project>/backups (Q-ENV-7; spec Section 1.2, R5-36).
+    backup_dir: AbsPath
     hooks_dir: AbsPath = PUBLIC_REPO / "hooks"
     role_dir: AbsPath = PUBLIC_REPO / "roles"
 
@@ -625,7 +629,7 @@ async def serve(
         control_loop = asyncio.create_task(control.run(stop))
         backups = asyncio.create_task(
             run_backups(
-                backup_roots(private, root), private / "backups", lab.backup, stop
+                backup_roots(private, root), lab.paths.backup_dir, lab.backup, stop
             )
         )  # WP12
         if submission is not None:
@@ -803,10 +807,16 @@ def start(
         If a lab manager holds the lock, or ``serve`` did not claim it.
     autoresearch.backup.BackupError
         If the newest restore was interrupted (the message names the command that finishes it).
+    ValueError
+        If ``paths.backup_dir`` is a link, is not yours, or has a group or other permission bit.
     """
     # Refuse a lab that serve could not read, before anything starts.
     lab, _ = load_config(private)
-    if (lost := interrupted_restore(private / "backups")) is not None:
+    # Backups hold credentials (proxy tokens, the servers' admin login): the folder must be the
+    # owner's alone, checked now rather than at the first nightly backup.
+    lab.paths.backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_private(lab.paths.backup_dir, folder=True)
+    if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (
             "".join(f" --only {name}" for name in lost["scope"])
             if isinstance(lost["scope"], list)
@@ -917,7 +927,7 @@ def restore_lab(private: Path, date: str, only: Sequence[str] = ()) -> dict[str,
                         )
         return restore(
             backup_roots(private, lab.paths.scratch),
-            private / "backups",
+            lab.paths.backup_dir,
             date,
             only=only,
             notebook=lab.paths.notebook,
@@ -948,7 +958,7 @@ def main(argv: list[str] | None = None) -> None:
         "private", type=Path, help="the lab's private repository, <pa>/private/<lab>"
     )
     undo.add_argument(
-        "date", help="YYYY-MM-DD of a complete backup in <private>/backups/"
+        "date", help="YYYY-MM-DD of a complete backup in paths.backup_dir of lab.yaml"
     )
     undo.add_argument("--only", action="append", default=[], metavar="NAME", help="restore only this root, folder or file, e.g. visible/messages.json (repeatable)")  # fmt: skip
     check = commands.add_parser("self-check", help="the setup checklist's step A5: configuration, secrets, the_lab.api, the newest backup and the attack tests")  # fmt: skip

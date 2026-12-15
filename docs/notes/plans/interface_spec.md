@@ -397,7 +397,7 @@ default shown. A blank "From phase" means Phase 1.
 | `paths.library` | absolute path | — | |
 | `paths.the_lab_python` | absolute path | — (required) | The Python of the pinned the_lab.api, which runs both servers (Section 1.1). Proposed by package 9a (`docs/design/sessions.qmd` Section 9; D-029) |
 | `paths.hooks_dir` | absolute path | `<pa>/autoresearch/hooks` | Folder mounted at `/opt/lab/hooks` (Section 1.3); same source |
-| `paths.backup_dir` | absolute path | — (required) | Where `serve` writes the nightly backups (Q-ENV-7, owner, 14 Dec): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, set in the private `lab.yaml` so no allocation name reaches the public repository. `serve` refuses to start unless the folder and its `khegazy/` parent are owned by the owner with mode 700, because backups hold credentials |
+| `paths.backup_dir` | absolute path | — (required) | Where `serve` writes the nightly backups (Q-ENV-7, owner, 14 Dec): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, set in the private `lab.yaml` so no allocation name reaches the public repository. `start` makes the folder with mode 700 if it is missing and refuses one that is a link, not the owner's, or open to group or others, because backups hold credentials (a private folder is enough: nothing inside it can be reached, whatever its parents allow) |
 | `paths.role_dir` | absolute path | `<pa>/autoresearch/roles` | Role pack: one `<role>.md` per role, mounted at `/opt/lab/role.md` (Section 1.3); same source |
 
 The sockets folder is not a setting; it is chosen at start (Section 1.2).
