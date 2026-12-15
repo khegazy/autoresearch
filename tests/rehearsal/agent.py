@@ -475,7 +475,8 @@ def act(ctx: Context, step: dict) -> dict:
         text = path.read_text() if path.exists() else None
         return {
             "text": text,
-            "records": [json.loads(line) for line in text.splitlines()]
+            # Complete lines only: a last line without its newline is an append the lab has not finished (as durable.read_jsonl).
+            "records": [json.loads(line) for line in text.split("\n")[:-1] if line]
             if text and path.suffix == ".jsonl"
             else [],
         }

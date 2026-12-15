@@ -78,13 +78,15 @@ SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
 POLL_S = 5.0  # seconds between two looks at the lab's records
 MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
 MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
+MAX_JOBS = 9  # Slurm jobs of the whole rehearsal at most (plan Section 6.3): every wait stops past it
+MAX_NODE_HOURS = 1.0  # budget.project of the instance: gate 7 refuses a job past the plan's bound of 9 x 0.108 (Section 6.3)
 ALLOWED = [  # the whole list of what the driver may run, as regular expressions over "<program> <arguments...>"
     r"git (-C \S+ )?(-c \S+ )*(status --porcelain|init -q -b main|add \S+|commit -q -m .+|clone -q --no-hardlinks -- \S+ \S+)",
     r"squeue --me -h -o %i %j( %T)?",
     r"sacct -j [1-9][\d,]* -X -n -P -o [\w,]+",
     r"scancel [1-9]\d*",
     r"podman-hpc (images --digests --format \S+|ps -a --format \S+|rm --force --time 10 rehearsal--[\w.-]+)",
-    r"tmux -S \S+ (list-sessions -F \S+|kill-session -t =rehearsal--[\w.-]+|new-session -d -s rehearsal--s6 -- bash -c .+)",
+    r"tmux -S \S+ (list-sessions -F \S+|(kill-session|capture-pane -p -S -) -t =rehearsal--[\w.-]+|new-session -d -s rehearsal--s6 -- bash -c .+)",
     r"kill -(KILL|TERM) [1-9]\d*",
     r"busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses",
     r"\S+ -c import the_lab",
@@ -193,16 +195,26 @@ def marked(ctx: Ctx, name: str) -> dict | None:
 
 
 def check_failed(ctx: Ctx) -> None:
-    """Stop with the text of the first ``FAILED`` file of a scripted agent, if there is one (a program writes it and exits when a step does not match: ``agent.py``).
+    """Stop if the rehearsal went wrong in a way no wait can mend: a scripted agent's ``FAILED`` file (a program writes it and exits
+    when a step does not match: ``agent.py``), an agent the lab stopped because its program kept dying or did not start (it
+    died before it could write ``FAILED``), or more Slurm jobs than :data:`MAX_JOBS` (one ``trial.experiment`` per batch and attempt).
 
     Raises
     ------
     StageError
-        Naming the file and giving its content.
+        Naming the file and giving its content, giving the lab's last ``agent.died`` text of each stopped agent, or
+        counting the jobs.
     """
     if failed := [*ctx.lab.glob(f"agents/*/home/{FOLDER}/{FAILED}"), *ctx.lab.glob(f"standin/home/{FOLDER}/{FAILED}")]:  # fmt: skip
         raise StageError(
             f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
+        )
+    if stuck := [a for a, r in agents(ctx).items() if r["state"] == "stopped" and r["stop_reason"] in ("crash_loop", "start_failed")]:  # fmt: skip
+        last = {e["subject"]: e["summary"] for e in events(ctx, "agent.died")}
+        raise StageError(f"the lab stopped {stuck} (crash_loop or start_failed); its last words: {[last.get(a) for a in stuck]}")  # fmt: skip
+    if len(made := {(e["subject"], e["data"].get("attempt")) for e in events(ctx, "trial.experiment")}) > MAX_JOBS:  # fmt: skip
+        raise StageError(
+            f"the lab has submitted {len(made)} Slurm jobs, more than the plan's {MAX_JOBS}: run `cleanup` now"
         )
 
 
@@ -445,12 +457,19 @@ def preflight(ctx: Ctx) -> None:
         raise StageError(
             "logind ends the user's processes at logout (KillUserProcesses is not false) on this node"
         )
-    real = [ctx.source, Path(source["paths"]["site_file"]).parent, ctx.source.parent / "secrets", *(Path(source["paths"][k]) for k in ("scratch", "notebook", "library", "backup_dir"))]  # fmt: skip
+    real = [ctx.source, Path(source["paths"]["site_file"]).parent, ctx.source.parent / "secrets", *(Path(source["paths"][k]) for k in ("scratch", "notebook", "library", "backup_dir")),
+            ctx.worktree, Path(ctx.podman_env["HOME"])]  # the root gets a copy of the hidden case set: never in the public repository or the shared podman store  # fmt: skip
     for path in map(Path.resolve, real):
         if root == path or root in path.parents or path in root.parents:
             raise StageError(
-                f"--root {root} overlaps {path}, which belongs to the real test lab"
+                f"--root {root} overlaps {path}, which belongs to the real test lab, the code or the podman store"
             )
+    if (
+        not ctx.dry_run
+        and root.exists()
+        and any(p.name != "driver" for p in root.iterdir())
+    ):  # only a root checked here may be removed by `cleanup --remove-root`
+        raise StageError(f"--root {root} holds files: the rehearsal needs a new or empty folder, which `cleanup --remove-root` deletes whole")  # fmt: skip
     if source["lab"]["instance"] == INSTANCE:
         raise StageError(f"the source is itself an instance called {INSTANCE!r}")
     headroom = free_memory_gib()
@@ -559,6 +578,11 @@ def prepare(ctx: Ctx) -> None:
         limits = {"five_hour": {"used_percentage": 90, "resets_at": int(time.time()) + 86400}, "seven_day": {"used_percentage": 40, "resets_at": int(time.time()) + 5 * 86400}}  # fmt: skip
         (ctx.lab / "usage-reader" / "probe_limits.json").write_text(json.dumps(limits))
     settings["pings"] |= {"slack": False, "audiences": {"professor": {"normal": ["inbox"], "urgent": ["inbox"]}, "owner": {"normal": [], "urgent": []}}}  # fmt: skip
+    # The lab's own gates are the hard stop while no stage runs: 2 jobs at once (the debug QOS's limit, plan Section 4, now for any
+    # QOS), no charge past the plan's bound (gate 7, ``budget_site``) and one nomination (step 14).
+    settings["jobs"] = {"total_max": 2}
+    settings["budget"]["project"] = {settings["lab"]["site"]: MAX_NODE_HOURS}
+    settings["budget"]["problem"]["full_evals"] = 1
     settings["acceptance"]["seeds"] = SEEDS_PER_ARM
     for template in settings["templates"].values():
         template["max_steps"] = TRIAL_STEPS
@@ -632,6 +656,8 @@ def start(ctx: Ctx) -> dict:
     expect(ctx, f"containers {names} run", lambda: set(names) <= set(containers(ctx)), 3)
     expect(ctx, "lab_manager.restarted says 0 of 4 agents were not resumed", lambda: any("0 of 4" in e["summary"] for e in events(ctx, "lab_manager.restarted")), 3)
     expect(ctx, "the stand-in's home has materials/", lambda: (ctx.lab / "standin" / "home" / "materials").is_dir(), 2)
+    expect(ctx, "each scripted program began: it made its ~/.rehearsal (if not, the agent.died events and `cleanup`'s saved panes tell why)",
+           lambda: all(folder_of(ctx, a).is_dir() for a in CAST), 3)
     return {"sockets": record["sockets"]} if record else {}
 
 
@@ -642,21 +668,25 @@ def flow(ctx: Ctx) -> None:
     expect(ctx, "step 5: an approval is needed and student2's budget is allocated", lambda: events(ctx, "approval.needed") and decided(ctx, "budget_allocation", "postdoc"), 10)
     expect(ctx, "step 6: the stand-in approved", lambda: events(ctx, "approval.decided") and decided(ctx, "approval", "stand_in"), 10)
     expect(ctx, "step 7: two approach notes", lambda: len(events(ctx, "approach.proposed")) >= 2, 10)
-    expect(ctx, "step 9: two student jobs, one running", lambda: (now := jobs(ctx)) and sum("visible-" in j[1] for j in now) >= 2 and any(j[2] == "RUNNING" for j in now), 15)
-    # Case 1: kill -KILL leaves no clean-up; the servers die with their parent; a new start adopts the agents and the jobs.
-    before = {"sockets": (serve_record(ctx, required=False) or {}).get("sockets"), "jobs": [j[0] for j in jobs(ctx)],
-              "sessions": {a: r["session_id"] for a, r in agents(ctx).items()}}
-    if marker(ctx, "kill-serve", **before):
-        run(ctx, ["kill", "-KILL", str(serve_record(ctx)["pid"])])
-    before = marked(ctx, "kill-serve") or before  # with ``at``, the time of the kill
-    expect(ctx, "both the_lab.api servers are gone", lambda: not server_pids(Path(before["sockets"] or "/nonexistent")), 2)
-    if not serve_record(ctx, required=False):
-        lab_cli(ctx, "start")
-    expect(ctx, "case 1: the lock is alive on the same sockets folder", lambda: (r := serve_record(ctx, required=False)) and r["sockets"] == before["sockets"], 3)
-    expect(ctx, "case 1: 0 agents were not resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 of 4" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
-    expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn after the kill", lambda: all(  # ``started_at`` keeps the first start: the restart is ``stopped_at`` (sessions.start)
-        (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["stop_reason"] == "lab_restart"
-        and r["stopped_mid_turn"] and r["stopped_at"] >= before["at"] for a in before["sessions"]), 5)
+    # Case 1: kill -KILL leaves no clean-up; the servers die with their parent; a new start adopts the agents and the jobs. Asserted once
+    # (marker ``case-1``): a rerun of the stage finds neither the step-9 jobs nor the killed serve, and goes on from step 11.
+    if not marked(ctx, "case-1"):
+        if not marked(ctx, "kill-serve"):
+            expect(ctx, "step 9: two student jobs, one running", lambda: (now := jobs(ctx)) and sum("visible-" in j[1] for j in now) >= 2 and any(j[2] == "RUNNING" for j in now), 15)
+            record = serve_record(ctx)
+            if marker(ctx, "kill-serve", pid=record["pid"], sockets=record["sockets"], jobs=[j[0] for j in jobs(ctx)], sessions={a: r["session_id"] for a, r in agents(ctx).items()}):
+                run(ctx, ["kill", "-KILL", str(record["pid"])])
+        before = marked(ctx, "kill-serve") or {"pid": 0, "sockets": "/nonexistent", "jobs": [], "sessions": {}, "at": ""}  # with ``at``, the time of the kill (a dry run has none)
+        expect(ctx, "case 1: serve and both the_lab.api servers are gone, or serve was started again", lambda: (r["pid"] != before["pid"]) if (r := serve_record(ctx, required=False)) else not server_pids(Path(before["sockets"])), 2)
+        if not serve_record(ctx, required=False):
+            lab_cli(ctx, "start")
+        expect(ctx, "case 1: the lock is alive on the same sockets folder", lambda: (r := serve_record(ctx, required=False)) and r["sockets"] == before["sockets"], 3)
+        expect(ctx, "case 1: 0 agents were not resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 of 4" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
+        expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn after the kill", lambda: all(  # ``started_at`` keeps the first start: the restart is ``stopped_at`` (sessions.start)
+            (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["stop_reason"] == "lab_restart"
+            and r["stopped_mid_turn"] and r["stopped_at"] >= before["at"] for a in before["sessions"]), 5)
+        marker(ctx, "case-1")
+    before = marked(ctx, "kill-serve") or {"jobs": []}
     expect(ctx, "step 11: each of the 8 trials was scored once and counted once", lambda: len(done := {t: s for t, s in trial_states(ctx).items() if "counted" in s}) >= 8 and all(s.count("scored") == s.count("counted") == 1 for s in done.values()), 20)
     if before["jobs"]:
         expect(ctx, "step 11: the jobs ended COMPLETED", lambda: set(run(ctx, ["sacct", "-j", ",".join(before["jobs"]), "-X", "-n", "-P", "-o", "State"]).split()) == {"COMPLETED"}, 10)
@@ -682,20 +712,24 @@ def flow(ctx: Ctx) -> None:
 def recover(ctx: Ctx) -> None:
     """Case 2 (an agent's container killed) and case 3 (usage at 95 percent); plan Sections 5.2 and 5.3."""
     student, died = "student2-g1", len(events(ctx, "agent.died"))
-    if marker(ctx, "kill-container", died=died):
-        run(ctx, ["podman-hpc", "rm", "--force", "--time", "10", lab_name(INSTANCE, student)], env=ctx.podman_env)
-    kill = marked(ctx, "kill-container") or {"died": died, "at": ""}
-    expect(ctx, "case 2: the watchdog started the student again", lambda: any(e["subject"] == student and "started again" in e["summary"] for e in events(ctx, "agent.died")[kill["died"]:]), 4)
-    expect(ctx, "case 2: its record runs, its container exists, its program ran the resume hook (a new `resume` line in its steps.jsonl)", lambda: agents(ctx)[student]["state"] == "running" and lab_name(INSTANCE, student) in containers(ctx)
-           and any(e["step"] == "resume" and e["at"] >= kill["at"] for e in journal(ctx, student)), 3)
+    if not marked(ctx, "case-2"):  # asserted once: a rerun during or after the pause of case 3 would find the student paused
+        if marker(ctx, "kill-container", died=died):
+            run(ctx, ["podman-hpc", "rm", "--force", "--time", "10", lab_name(INSTANCE, student)], env=ctx.podman_env)
+        kill = marked(ctx, "kill-container") or {"died": died, "at": ""}
+        expect(ctx, "case 2: the watchdog started the student again", lambda: any(e["subject"] == student and "started again" in e["summary"] for e in events(ctx, "agent.died")[kill["died"]:]), 4)
+        expect(ctx, "case 2: its record runs, its container exists, its program ran the resume hook (a new `resume` line in its steps.jsonl)", lambda: agents(ctx)[student]["state"] == "running" and lab_name(INSTANCE, student) in containers(ctx)
+               and any(e["step"] == "resume" and e["at"] >= kill["at"] for e in journal(ctx, student)), 3)
+        marker(ctx, "case-2")
     probe = raw(ctx.private)["usage"]["lab_reading"] == "probe_session"
     # Case 3: the scripted student1 hands this ``rate_limits`` object to the status line (hooks/status_line needs ``resets_at`` in each window), then renames the file (plan 5.3, step 1).
     limits = {"five_hour": {"used_percentage": 95, "resets_at": int(time.time()) + 3 * 3600}, "seven_day": {"used_percentage": 40, "resets_at": int(time.time()) + 3 * 86400}}
     if marker(ctx, "usage-request") and not ctx.dry_run:
         tell(ctx, "student1-g1", USAGE_REQUEST, json.dumps(limits))
     pause = ctx.state / "pause.json"
-    expect(ctx, "case 3: the lab is paused for usage, every agent but the stand-in", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
-           and all(agents(ctx)[a]["state"] == "paused" and agents(ctx)[a]["stop_reason"] == "usage" for a in CAST[:3]) and agents(ctx)["standin"]["state"] == "running", 3)
+    if not marked(ctx, "case-3-paused"):  # asserted once: a rerun after the unpause goes on to it
+        expect(ctx, "case 3: the lab is paused for usage, every agent but the stand-in", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
+               and all(agents(ctx)[a]["state"] == "paused" and agents(ctx)[a]["stop_reason"] == "usage" for a in CAST[:3]) and agents(ctx)["standin"]["state"] == "running", 3)
+        marker(ctx, "case-3-paused")
     if not probe and pause.exists():
         lab_cli(ctx, "resume")  # option (a): the owner's resume
     expect(ctx, "case 3: the pause is gone and every agent runs", lambda: not pause.exists() and all(r["state"] == "running" for r in agents(ctx).values()), 8)
@@ -784,26 +818,28 @@ def restore(ctx: Ctx) -> None:
     """Case 4 (a damaged message file restored from the backup) and step 21; plan Section 5.6."""
     backups = Path(raw(ctx.private)["paths"]["backup_dir"])
     date = expect(ctx, "the nightly backup exists (if this times out before backup.time of lab.yaml, run the stage again)", lambda: (list_backups(backups) or [None])[-1], 20) or "0000-00-00"
-    if marker(ctx, "stop"):
-        lab_cli(ctx, "stop")
-    expect(ctx, "case 4: the agents stopped as owner_stop; only the stand-in, never asked to wind down, stopped mid-turn",
-           lambda: all(r["state"] == "stopped" and r["stop_reason"] == "owner_stop" and r["stopped_mid_turn"] == (a == "standin") for a, r in agents(ctx).items() if r["state"] != "replaced"), 4)
-    if record := serve_record(ctx, required=False):
-        run(ctx, ["kill", "-TERM", str(record["pid"])])
-    expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
-    file = backup_roots(ctx.private, ctx.lab)["visible"] / "messages.json"
-    if marker(ctx, "damage", size=file.stat().st_size if file.exists() else 0):  # the marker first: a rerun never damages the restored file
-        print(f"{'would damage' if ctx.dry_run else 'damaging'} {file}: copied aside, then cut to half")
+    if not marked(ctx, "case-4"):  # asserted once: a rerun after the restart finds the agents running and goes on to step 21
+        if marker(ctx, "stop"):
+            lab_cli(ctx, "stop")
+        expect(ctx, "case 4: the agents stopped as owner_stop; only the stand-in, never asked to wind down, stopped mid-turn",
+               lambda: all(r["state"] == "stopped" and r["stop_reason"] == "owner_stop" and r["stopped_mid_turn"] == (a == "standin") for a, r in agents(ctx).items() if r["state"] != "replaced"), 4)
+        if record := serve_record(ctx, required=False):
+            run(ctx, ["kill", "-TERM", str(record["pid"])])
+        expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
+        file = backup_roots(ctx.private, ctx.lab)["visible"] / "messages.json"
+        if marker(ctx, "damage", size=file.stat().st_size if file.exists() else 0):  # the marker first: a rerun never damages the restored file
+            print(f"{'would damage' if ctx.dry_run else 'damaging'} {file}: copied aside, then cut to half")
+            if not ctx.dry_run:
+                shutil.copy2(file, ctx.root / "driver" / "messages.before.json")
+                file.write_bytes(file.read_bytes()[: file.stat().st_size // 2])
+        if marker(ctx, "restore"):
+            lab_cli(ctx, "restore", date, "--only", "visible/messages.json")
         if not ctx.dry_run:
-            shutil.copy2(file, ctx.root / "driver" / "messages.before.json")
-            file.write_bytes(file.read_bytes()[: file.stat().st_size // 2])
-    if marker(ctx, "restore"):
-        lab_cli(ctx, "restore", date, "--only", "visible/messages.json")
-    if not ctx.dry_run:
-        lost = sorted((backups / "lost").glob("*/record.json"))
-        if not lost or not json.loads(lost[-1].read_text())["completed"] or file.read_bytes() != (backups / date / "visible" / "messages.json").read_bytes():
-            raise StageError(f"case 4: the restore record is missing or incomplete ({lost[-1:]}), or messages.json differs from the backup's copy")
-        print(f"case 4: restored {date}; the file held {marked(ctx, 'damage')['size']} bytes before the damage; messages written since the backup are lost, as designed")
+            lost = sorted((backups / "lost").glob("*/record.json"))
+            if not lost or not json.loads(lost[-1].read_text())["completed"] or file.read_bytes() != (backups / date / "visible" / "messages.json").read_bytes():
+                raise StageError(f"case 4: the restore record is missing or incomplete ({lost[-1:]}), or messages.json differs from the backup's copy")
+            print(f"case 4: restored {date}; the file held {marked(ctx, 'damage')['size']} bytes before the damage; messages written since the backup are lost, as designed")
+        marker(ctx, "case-4")
     if not serve_record(ctx, required=False):
         lab_cli(ctx, "start")
     expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
@@ -815,12 +851,21 @@ def restore(ctx: Ctx) -> None:
 
 # fmt: off
 def cleanup(ctx: Ctx) -> None:
-    """List what is left and remove only the rehearsal's own: ``serve``, the_lab.api servers, jobs ``thelab-rehearsal--*``, containers and tmux sessions ``rehearsal--*``, the sockets folder; the files only with ``--remove-root`` (plan Section 6.2)."""
+    """List what is left and remove only the rehearsal's own: ``serve``, the_lab.api servers, jobs ``thelab-rehearsal--*``, containers and tmux sessions ``rehearsal--*`` (each pane's text saved first to ``driver/panes/``), the sockets folder; the files only with ``--remove-root``, and only a root that this rehearsal's preflight checked (plan Section 6.2). Refuses on a login node other than serve's."""
+    if lock_status(ctx.state)[0] == "other_host":
+        raise StageError(f"serve runs on another login node ({ctx.state / 'serve.lock'} names it): run cleanup there, where its containers, tmux server and sockets are")  # fmt: skip
     sockets = sockets_of(ctx) or (Path("<sockets>") if ctx.dry_run else None)
     if record := serve_record(ctx, required=False):
-        lab_cli(ctx, "stop", check=False)  # winds the agents down; fails harmlessly if no control socket answers
+        try:  # winds the agents down; a lab that does not answer within run's 300 s must not keep its jobs and containers alive
+            lab_cli(ctx, "stop", check=False)
+        except StageError as error:
+            print(f"`stop` did not end ({error}); going on")
         run(ctx, ["kill", "-TERM", str(record["pid"])])
-        expect(ctx, "serve ended", lambda: lock_status(ctx.state)[0] != "alive", 3, stop_on_failed=False)
+        try:
+            expect(ctx, "serve ended", lambda: lock_status(ctx.state)[0] != "alive", 3, stop_on_failed=False)
+        except StageError:
+            if (again := serve_record(ctx, required=False)) and again["pid"] == record["pid"]:
+                run(ctx, ["kill", "-KILL", str(record["pid"])])
     for pid in server_pids(sockets) if sockets else []:
         run(ctx, ["kill", "-TERM", str(pid)])
 
@@ -836,10 +881,17 @@ def cleanup(ctx: Ctx) -> None:
     sweep("container", [(n, n) for n in containers(ctx)], f"{INSTANCE}--", ["podman-hpc", "rm", "--force", "--time", "10"])
     if sockets and ((sockets / "tmux.sock").exists() or ctx.dry_run):
         sessions = run(ctx, ["tmux", "-S", f"{sockets}/tmux.sock", "list-sessions", "-F", "#{session_name}"], check=False).split()
+        for name in (n for n in sessions if n.startswith(f"{INSTANCE}--")):  # serve logs only to its pane: keep each pane's text for the diagnosis
+            text = run(ctx, ["tmux", "-S", f"{sockets}/tmux.sock", "capture-pane", "-p", "-S", "-", "-t", f"={name}"], check=False)
+            if not ctx.dry_run:
+                (ctx.root / "driver" / "panes").mkdir(mode=0o700, parents=True, exist_ok=True)
+                (ctx.root / "driver" / "panes" / f"{name}.{utc_now()}.txt").write_text(text)
         sweep("tmux session", [(f"={n}", n) for n in sessions], f"{INSTANCE}--", ["tmux", "-S", f"{sockets}/tmux.sock", "kill-session", "-t"])
     if sockets and re.fullmatch(r"/tmp/ar-[0-9a-f]{16}", str(sockets)) and not ctx.dry_run:
         shutil.rmtree(sockets, ignore_errors=True)
     if ctx.remove_root and not ctx.dry_run:
+        if not marked(ctx, "preflight"):  # preflight checked this root: new or empty, and clear of every real folder
+            raise StageError(f"{ctx.root} has no {ctx.root / 'driver' / 'preflight.json'}: it is not a root this rehearsal made; remove it by hand after checking")  # fmt: skip
         shutil.rmtree(ctx.root)
         print(f"removed {ctx.root} (it held a copy of the hidden case set)")
     print("cleanup done")
