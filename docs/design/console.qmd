@@ -66,38 +66,53 @@ the lock because a `stop` may take minutes.
 On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.professor: stand_in`.
 
 - **Console.** A second socket with the same pages, its own password
-  (`draw_standin_password` writes the hash as `secrets/standin_console_password.scrypt` and returns the
-  plain text for the container's env file), its own lockout, and entries written `by: stand_in`.
+  (`serve` calls `draw_standin_password` at every start, before the stand-in can start: it writes the
+  plain text as `secrets/standin_console_password`, which `Sessions` reads into the container's env file,
+  and then the hash as `secrets/standin_console_password.scrypt`, both mode 600; a kill between the two
+  writes leaves a pair that nothing uses, because the next start draws a new one), its own lockout, and
+  entries written `by: stand_in`.
   Because the stand-in is an agent, `Console.t` also replaces every `H-`, `L-` or `HB-` run id with
   `<hidden>`; the proposal of an approval request of type `evaluation_change`, `criteria_change` or
-  `ranking_change` is not shown; and the page of the settings form never shows the ranking keys or the
-  rule text.
+  `ranking_change` is not shown, and its POST is refused (403), because the stand-in may not decide what
+  it may not read (the owner's console can; until he does, the request waits); and the page of the
+  settings form never shows the ranking keys or the rule text.
 - **Test settings.** A form with six fields: `acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`,
   `evaluation.overfit_gap`, `ranking.keys` and `rule_text`. Any other field is refused. The form is
   refused while any candidate has no `acceptance` decision (Q-TEST-3 (a)). It validates (`Settings`),
-  writes `lab.yaml`, asks `Control` to reload, writes `acceptance/rule.md`, commits both with
-  `notebook_commit`, and appends a `config_reload` decision `by: stand_in` that holds the key names
-  only, because the notebook is readable by every agent. If the reload refuses, `lab.yaml` is put back.
+  writes `lab.yaml` and `acceptance/rule.md`, commits both with `notebook_commit` (the reload refuses
+  files that are not committed), and then asks `Control` to reload with `{"by": "stand_in"}`. The reload
+  (`lab_manager.reload_config`) writes the lab's one `config_reload` decision, `by: stand_in`, holding
+  the two commits and the key names that changed, never values (the notebook is readable by every
+  agent). If the reload refuses, the files are put back by a second commit, so the repository is clean
+  again. A kill between the steps leaves either uncommitted files (the next start refuses, naming them:
+  `check_config_repos`) or the committed new settings (the next start reads them; no `config_reload`
+  entry was written for that change). The form does not run under the lab's lock, because the reload
+  takes it; its own lock allows one change at a time. The list of its keys is `console.TEST_KEYS`, which
+  `reload_config` imports.
 - **Relay.** `POST /send {"text": ...}` types into the postdoc's tmux session with
   `send-keys -l -t =<lab>--postdoc: -- <text>` and then `Enter`; `GET /screen` reads the pane with
   `capture-pane -p`. Text must be printable (`str.isprintable`), at most 2000 characters, and must not
-  start (after spaces) with `!` or `/`. A final `;` is sent as `\;`: tmux 3.3a ends a command at an
+  start (after spaces) with `!`, `/` or `#` (`#` is Claude Code's memory shortcut; refusing it is this
+  module's hardening, a conjecture, not in the spec). A final `;` is sent as `\;`: tmux 3.3a ends a command at an
   argument that ends in `;` and drops the backslash of `\;` (measured while building this; the test
   with a real tmux checks it). Each send is a `relay.sent` event with the text in `data.text`.
 
 ## 5. What is not built, and departures
 
-- **Not wired.** `serve` does not call `serve_console` yet, nothing calls `draw_standin_password`, and
-  `reload_config` still refuses the test-settings keys (G39, Track C1). Until then the settings form
-  answers "not applied".
+- **Wired.** `serve` starts the console at step 11 (only in a lab with templates, because the pages read
+  the submission's records) and waits for its sockets as it does for `control.sock`; the sockets of a
+  killed `serve` are replaced at the next start. `serve` also draws the stand-in's password and copies
+  `<private>/standin_materials/` into the stand-in's home once (a copy made beside and moved in; `materials`
+  is the mark of a finished copy; never overwritten, because the stand-in's reports are written there).
 - **Token use** on the Agents page ("when a lab-side reading exists") is not shown; `Control` does not keep
   the last reading in a form the console can read.
 - **The sentence a `professor_present` item quotes** is not shown: no record stores `professor_words` yet.
 - **Comments in `lab.yaml`** are lost when the settings form rewrites it (`yaml.safe_dump`).
 - **`resume`** is a button although the spec lists pause, stop and replace: a paused agent could otherwise
   only be restarted from the command line.
-- **`autoresearch start`** does not yet draw the stand-in's password or make `console_key`;
-  `serve_console` makes the key when it is absent, as `console-password` does.
+- **The stand-in's password** is drawn by `serve`, not by `autoresearch start` as the spec says; the effect
+  is the same, and `serve` is where the stand-in's container is made. `serve_console` makes `console_key`
+  when it is absent, as `console-password` does.
 - **Spec wording.** The spec writes the relay target as `=<lab>--postdoc`; the code adds the colon
   (`=<lab>--postdoc:`) because a pane is meant (`sessions.run_tmux` documents the rule).
 - **`attach`** takes the private repository as the other commands do: `autoresearch attach <private> postdoc`.

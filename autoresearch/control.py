@@ -88,7 +88,7 @@ CRASH_LOOP = (
 HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
-    "replace": {"agent"}, "reload": set(), "away": {"state"}, "status": set(),
+    "replace": {"agent"}, "reload": {"by"}, "away": {"state"}, "status": set(),
 }  # fmt: skip
 _stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
@@ -363,9 +363,10 @@ class Control:
         ``lab.yaml``'s ``usage``.
     add_agent : Callable[[Agent], None]
         Gives a new agent its proxy socket and returns when it is bound (``replace``).
-    reload : Callable[[], str]
-        Re-reads ``lab.yaml``, applies what can change while running and returns a summary
-        (raises ``ValueError`` for a change that needs a restart); ``serve`` builds it.
+    reload : Callable[[str], str]
+        Called with who asked (``owner``, or ``stand_in`` from the console's settings form); re-reads
+        ``lab.yaml``, applies what can change while running and returns a summary (raises
+        ``ValueError`` for a change that needs a restart); ``serve`` builds it.
     progress : Callable[[], Mapping[str, float]]
         Each agent's newest progress time (:func:`progress_times`).
     clock : Callable[[], float]
@@ -386,7 +387,7 @@ class Control:
         events: JsonlLog,
         usage: UsageConfig,
         add_agent: Callable[[Agent], None],
-        reload: Callable[[], str],
+        reload: Callable[[str], str],
         progress: Callable[[], Mapping[str, float]],
         sockets: Path,
         clock: Callable[[], float] = time.time,
@@ -446,16 +447,20 @@ class Control:
             if unknown := set(args) - COMMANDS[name]:
                 raise ValueError(f"{name} takes no argument {sorted(unknown)[0]!r}")
             agent = args.get("agent")
-            if not (agent is None or isinstance(agent, str)) or not isinstance(
-                args.get("hold_queue", False), bool
+            if (
+                not (agent is None or isinstance(agent, str))
+                or not isinstance(args.get("by", ""), str)
+                or not isinstance(args.get("hold_queue", False), bool)
             ):
-                raise ValueError("agent must be a string and hold_queue true or false")
+                raise ValueError(
+                    "agent must be a string, by a string and hold_queue true or false"
+                )
             if name == "replace" and agent is None:
                 raise ValueError("replace needs an agent")
             if name == "away":
                 raise ValueError("away mode is Phase 3 and is not built")
             if name == "reload":
-                return {"ok": True, "reason": self.reload()}
+                return {"ok": True, "reason": self.reload(args.get("by", "owner"))}
             if name == "status":
                 return {"ok": True, "reason": self.status()}
             if name == "replace":

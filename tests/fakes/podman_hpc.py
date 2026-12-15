@@ -85,7 +85,13 @@ def run(args):
         for v in (args[i + 1] for i, a in enumerate(args) if a == "-v")
     }
     variables = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-e")
-    command = args[args.index("agent", args.index("-c")) + 1 :]
+    # The agents' containers run a ``bash -c`` wrapper; the stand-in's (spec Section 1.3) runs the image's command directly.
+    image = next(i for i, a in enumerate(args) if a.startswith("localhost/"))
+    command = (
+        args[args.index("agent", args.index("-c")) + 1 :]
+        if "-c" in args
+        else args[image + 1 :]
+    )
     env = {
         "PATH": f"{HERE}:/usr/bin:/bin",
         **variables,
@@ -102,7 +108,9 @@ def run(args):
         "env_file_mode": oct(os.stat(env_file).st_mode & 0o777),
     }
     save(name, info)
-    child = subprocess.Popen(command, env=env, cwd=volumes["/work"])
+    child = subprocess.Popen(
+        command, env=env, cwd=volumes.get("/work", volumes["/home/agent"])
+    )
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *a: child.terminate())
     status = child.wait()

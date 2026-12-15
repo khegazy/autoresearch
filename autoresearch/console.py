@@ -61,7 +61,7 @@ from starlette.routing import Route
 from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
 from autoresearch.durable import JsonlLog
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, RaiseAlert
+from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import serve_unix
@@ -105,7 +105,11 @@ MIN_PASSWORD_CHARS = 12  # this module's rule; the spec sets none
 BODY_MAX_BYTES = 65536
 RELAY_MAX_CHARS = 2000  # spec Section 7, "Relay"
 HOST = re.compile(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
-SETTING_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys", "rule_text")  # fmt: skip  # the stand-in's six (spec Section 7, "Stand-in" (2))
+# The test settings of ``lab.yaml`` that the stand-in's form sets (spec Section 7, "Stand-in (2)") and a reload applies while
+# the lab runs (``lab_manager.reload_config`` imports this tuple). The form's sixth item, the acceptance rule's text in
+# ``acceptance/rule.md``, is a file of the private repository, not a ``lab.yaml`` key.
+TEST_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys")  # fmt: skip
+SETTING_KEYS = (*TEST_KEYS, "rule_text")
 STANDIN_HIDDEN_PROPOSALS = (
     "evaluation_change",
     "criteria_change",
@@ -199,21 +203,27 @@ def set_password(private: Path) -> None:
     )
 
 
-def draw_standin_password(secrets_dir: Path) -> str:
-    """Draw the stand-in console's password, store its hash as ``standin_console_password.scrypt`` (mode 600) and return it.
+def draw_standin_password(secrets_dir: Path) -> Path:
+    """Draw the stand-in console's password and write it twice, each mode 600: its hash as ``standin_console_password.scrypt`` (the console's check) and the plain text as ``standin_console_password``.
 
-    ``serve`` calls this before the stand-in's container is made and puts the returned text
-    in the container's env file (spec Section 7, "Stand-in" (1)); the plain password is kept
-    nowhere else.
+    ``serve`` calls this at every start, before any container is made (spec Section 7, "Stand-in"
+    (1)); :class:`~autoresearch.sessions.Sessions` reads the plain file into the stand-in's env
+    file, and nothing else reads it. The plain text is written first. A kill between the two
+    writes leaves a pair that does not match, which no console and no container uses: the next
+    start draws a new pair before the stand-in can start.
+
+    Returns
+    -------
+    pathlib.Path
+        The plain-text file (what ``Sessions(standin_password=...)`` takes).
     """
     password = secrets.token_urlsafe(24)
     secrets_dir.mkdir(mode=0o700, exist_ok=True)
     write_durable(
-        secrets_dir / "standin_console_password.scrypt",
-        password_hash(password) + "\n",
-        0o600,
+        plain := secrets_dir / "standin_console_password", password + "\n", 0o600
     )
-    return password
+    write_durable(secrets_dir / "standin_console_password.scrypt", password_hash(password) + "\n", 0o600)  # fmt: skip
+    return plain
 
 
 # ------------------------------------------------------------------------------ console
@@ -251,6 +261,7 @@ class Console:
         self.failures: list[float] = []  # times of the recent wrong passwords
         self.locked_until = 0.0
         self.login_lock = asyncio.Lock()
+        self.settings_lock = asyncio.Lock()  # one settings change at a time
 
     def app(self) -> Starlette:
         """Return the ASGI application: one route, so every path, method and error answers through :meth:`handle` with the same headers."""
@@ -299,8 +310,11 @@ class Console:
         value = self.unsign(request.cookies.get(f"session_{self.who}", ""))
         if value is None:
             return None
-        who, sid, expires = value.split(":")
-        return sid if who == self.who and float(expires) > self.clock() else None
+        try:  # a value this console did not make has another shape: not a session
+            who, sid, expires = value.split(":")
+            return sid if who == self.who and float(expires) > self.clock() else None
+        except ValueError:
+            return None
 
     # ------------------------------------------------------------------------ requests
 
@@ -377,11 +391,8 @@ class Console:
             raise Refused(404, "no such page")
         banner = ""
         if method == "POST":
-            run = (
-                asyncio.to_thread
-                if path == "/agent"
-                else partial(run_locked, self.lock)
-            )  # a stop may take minutes: not under the lab's lock
+            # Not under the lab's lock: a stop may take minutes, and the settings' reload takes that lock itself.
+            run = asyncio.to_thread if path == "/agent" else partial(run_locked, self.settings_lock if path == "/settings" else self.lock)  # fmt: skip
             banner = await run(self.act, path, form)
         body = await run_locked(self.lock, self.render, page, csrf)
         nav = "".join(
@@ -494,12 +505,12 @@ class Console:
         elif page == "/leaderboard":
             for p in list_records(sub.notebook, Problem):
                 out.append(f"<h2>{t(p.id)}</h2><table><tr><th>rank</th><th>candidate</th><th>approach</th><th>status</th><th>full score (rounded to delta)</th><th>working mean</th></tr>")  # fmt: skip
-                out += [f"<tr><td>{r['rank']}</td><td>{t(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
+                out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
                 out.append("</table>")
         elif page == "/digest":
             digests = list_records(sub.notebook, Digest)
             if digests:
-                latest = max(digests, key=lambda d: d.id)
+                latest = digests[-1]  # the records' own order (``list_records``)
                 commentary = sub.notebook / "digests" / f"{latest.id}.commentary.md"
                 out.append(f"<h2>{t(latest.id)}</h2>{t(sub.find(Digest, latest.id)[1], True)}{t(commentary.read_text(), True) if commentary.exists() else ''}{form('/digest_read', {'digest': latest.id}, '', ('mark read',))}")  # fmt: skip
             else:
@@ -571,6 +582,8 @@ class Console:
             request, decided = found.get(need("request"), (None, None))
             if request is None or decided is not None:
                 raise Refused(409, "no such open request; it may be decided already")
+            if self.standin and request.subject.type in STANDIN_HIDDEN_PROPOSALS:
+                raise Refused(403, f"the stand-in may not decide a {request.subject.type} request: its proposal is not shown to the stand-in; the owner decides it")  # fmt: skip
             if (
                 need("sha256") != request.sha256
             ):  # spec Section 7, "Issuing an approval"
@@ -615,27 +628,11 @@ class Console:
                 emit(sub.events, "question.answered", question.id, f"the professor answered {question.id}", data={"agent": question.originator})  # fmt: skip
             write_record(sub.notebook, question.model_copy(update={"status": "answered" if path == "/answer" else "closed"}), body)  # fmt: skip
             return f"{question.id}: {'answered' if path == '/answer' else 'closed'}"
-        if path == "/clear":
-            alert, _ = sub.find(Alert, need("alert"))
-            if any(
-                d.kind == "alert_cleared" and d.target == alert.id
-                for d in read_decisions(sub.decisions.path)
-            ):
-                raise Refused(409, f"{alert.id} is already cleared")
-            append_decision(
-                sub.decisions,
-                kind="alert_cleared",
-                by=who,
-                target=alert.id,
-                reason=need("reason"),
-            )
-            emit(
-                sub.events,
-                "alert.cleared",
-                alert.id,
-                f"alert {alert.id} cleared: {reason}",
-            )
-            return f"{alert.id} cleared"
+        if (
+            path == "/clear"
+        ):  # clear_alert needs only ``lab_id`` of its caller, which is the decision's ``by`` (``professor`` or ``stand_in``)
+            made = self.flow.clear_alert(SimpleNamespace(lab_id=who), ClearAlert(alert=sub.find(Alert, need("alert"))[0].id, reason=need("reason")))  # fmt: skip
+            return f"{made['alert']} cleared"
         if path == "/raise":
 
             def lines(name: str) -> list[str]:
@@ -679,12 +676,17 @@ class Console:
         return self.settings(form)  # /settings
 
     def settings(self, form: dict[str, str]) -> str:
-        """Set the stand-in's test settings: validate, write ``lab.yaml``, reload, commit (spec Section 7, "Stand-in" (2)).
+        """Set the stand-in's test settings: validate, write ``lab.yaml``, commit, reload (spec Section 7, "Stand-in" (2)).
 
         Refused for a key outside :data:`SETTING_KEYS` and while any candidate has no verdict
-        (Q-TEST-3 (a): a candidate must be judged under the rule it was nominated under). If the
-        reload refuses, ``lab.yaml`` is put back. The decision log gets the key names only,
-        because the notebook is readable by every agent and ``ranking.keys`` must not be.
+        (Q-TEST-3 (a): a candidate must be judged under the rule it was nominated under). The
+        reload refuses files that are not committed, so the commit comes first; if the reload
+        refuses, the files are put back by a second commit. A kill between the steps leaves the
+        next start with a repository that has uncommitted files (it refuses to start, naming them,
+        ``check_config_repos``) or with the new settings committed (it starts with them). The
+        decision log's ``config_reload`` entry is written by the reload (``by`` ``stand_in``), with
+        key names and commits only, because the notebook is readable by every agent and
+        ``ranking.keys`` must not be.
         """
         if extra := set(form) - {"csrf", "button", *SETTING_KEYS}:
             raise Refused(
@@ -707,8 +709,7 @@ class Console:
         if not changes:
             raise Refused(400, "no field was filled in")
         file = self.private / "lab.yaml"
-        old = file.read_text()
-        raw = yaml.safe_load(old)
+        raw = yaml.safe_load(file.read_text())
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -729,20 +730,31 @@ class Console:
             raise Refused(400, "ranking.keys names at least one key")
         if len(changes.get("rule_text", "")) > BODY_MAX_CHARS:
             raise Refused(400, f"the rule text is at most {BODY_MAX_CHARS} characters")
+        paths = [file] + (
+            [self.private / "acceptance" / "rule.md"] if "rule_text" in changes else []
+        )
+        before = {p: p.read_text() if p.exists() else None for p in paths}
         write_durable(file, yaml.safe_dump(raw, sort_keys=False), 0o600)
-        answer = self.control.command("reload", {})
-        if not answer["ok"]:
-            write_durable(file, old, 0o600)
-            raise Refused(409, f"not applied: {answer['reason']}")
-        paths = [file]
         if "rule_text" in changes:
-            paths.append(self.private / "acceptance" / "rule.md")
             paths[1].parent.mkdir(exist_ok=True)
             write_durable(paths[1], changes["rule_text"] + "\n", 0o600)
         notebook_commit(
             self.private, paths, f"test settings set by stand_in: {', '.join(changes)}"
-        )
-        append_decision(self.sub.decisions, kind="config_reload", by="stand_in", target="lab.yaml", value=", ".join(changes))  # fmt: skip
+        )  # the reload refuses files that are not committed
+        answer = self.control.command(
+            "reload", {"by": self.who}
+        )  # writes the lab's one ``config_reload`` entry
+        if not answer[
+            "ok"
+        ]:  # put the files back by a second commit, so the repository is clean again
+            for path, text in before.items():
+                path.unlink(missing_ok=True) if text is None else write_durable(
+                    path, text, 0o600
+                )
+            notebook_commit(
+                self.private, paths, "test settings of stand_in not applied: restored"
+            )
+            raise Refused(409, f"not applied: {answer['reason']}")
         return f"set {', '.join(k for k in changes if k not in ('ranking.keys', 'rule_text'))}" + (" and the hidden settings" if {"ranking.keys", "rule_text"} & set(changes) else "")  # fmt: skip
 
 
@@ -754,7 +766,7 @@ def relay_app(private: Path, sockets: Path, events: JsonlLog) -> Starlette:
 
     ``/send`` takes printable characters only, at most :data:`RELAY_MAX_CHARS`, and not text whose
     first character after leading spaces is ``!`` or ``/`` (conjecture of the spec: they run a
-    shell command or a slash command in Claude Code). Each send is a ``relay.sent`` event.
+    shell command or a slash command in Claude Code) or ``#`` (conjecture of this module: Claude Code's memory shortcut). Each send is a ``relay.sent`` event.
     Screen text has its control characters removed (``show``, medium ``text``).
     """
     target = f"={lab_name(private.name, 'postdoc')}:"  # the colon: a pane is meant (sessions.run_tmux)
@@ -776,8 +788,10 @@ def relay_app(private: Path, sockets: Path, events: JsonlLog) -> Starlette:
             problem = (
                 "printable characters only: no control characters, line breaks or tabs"
             )
-        elif text.lstrip(" ")[:1] in ("!", "/"):
-            problem = "text may not start with ! or /"
+        elif (
+            text.lstrip(" ")[:1] in ("!", "/", "#")
+        ):  # ``#`` is Claude Code's memory shortcut: this module's hardening (conjecture), not in the spec
+            problem = "text may not start with !, / or #"
         else:
             problem = None
         if problem:

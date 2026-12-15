@@ -968,7 +968,7 @@ def make_control(
     rig = Rig(None, sessions, FakeClock(), requests=lab.requests)
     rig.control = Control(
         sessions, JsonlLog(lab.state / "events.jsonl"), UsageConfig(**(usage or {})), rig.added.append,
-        lambda: "reloaded", lambda: dict(rig.progress), lab.sockets, rig.clock,
+        lambda by: "reloaded", lambda: dict(rig.progress), lab.sockets, rig.clock,
     )  # fmt: skip
     return rig
 

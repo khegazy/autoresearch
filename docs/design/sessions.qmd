@@ -131,8 +131,11 @@ container (spec Section 1.3; C1 of the Phase 1 completion):
 - `SECRET_NAMES` has `STANDIN_CONSOLE_PASSWORD`. The env file holds it and the Claude token,
   read from `secrets/standin_console_password` (mode 0600, a regular file; `Sessions` takes the
   path as `standin_password`, and `start` refuses without it). The specification keeps only the
-  scrypt hash, but the container needs the plaintext, so the console's wiring must write this
-  file (Track B).
+  scrypt hash, but the container needs the plaintext, so `serve` draws a new password at every start
+  (`console.draw_standin_password`, before the stand-in can start) and writes this file and the hash.
+- `serve` copies `<private>/standin_materials/` into `standin/home/` once, when `home/materials` is
+  absent (a copy, not a mount; later starts never overwrite it, so the stand-in's reports in
+  `home/experience_reports/` stay).
 - `proxy_agent("standin")` raises, and `serve` gives the stand-in no proxy socket. Control (WP9c)
   still counts the running stand-in as an agent; see `docs/design/control.qmd`.
 

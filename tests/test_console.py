@@ -90,6 +90,8 @@ class FakeControl:
 
     def __init__(self, lab):
         self.commands, self.reload_answer = [], {"ok": True, "reason": "reloaded"}
+        self.uncommitted_at_reload = None  # what ``git status`` showed when the reload came: the real one refuses uncommitted files
+        self.private = lab.private
         self.state = lab.private / "state"
         records = {
             "postdoc": SimpleNamespace(state="running", stop_reason=None),
@@ -104,6 +106,8 @@ class FakeControl:
 
     def command(self, name, args):
         self.commands.append((name, args))
+        if name == "reload":
+            self.uncommitted_at_reload = subprocess.run(["git", "-C", self.private, "status", "--porcelain", "--", "lab.yaml", "acceptance"], capture_output=True, text=True, check=True).stdout  # fmt: skip
         return (
             self.reload_answer
             if name == "reload"
@@ -551,7 +555,7 @@ def candidate(lab, number=1, released=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record.model_dump_json())
     if released:
-        append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=record.id, value={"verdict": released, "rounded_full_score": 0.123456789})  # fmt: skip
+        append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=record.id, value={"verdict": released, "rounded_full_score": 0.1})  # fmt: skip  # released already rounded to delta (trial_tools.step); the record's own 0.123456789 is not shown
     return record.id
 
 
@@ -658,7 +662,10 @@ def test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits
     assert got.status_code == 200, got.text
     raw = lab_yaml(rig)
     assert (raw["acceptance"]["delta"], raw["acceptance"]["alpha"], raw["acceptance"]["seeds"], raw["evaluation"]["overfit_gap"], raw["ranking"]["keys"]) == (0.2, 0.1, 6, 0.5, ["working_mean", "full_rounded"])  # fmt: skip
-    assert rig.control.commands == [("reload", {})]
+    assert rig.control.commands == [("reload", {"by": "stand_in"})]
+    assert (
+        rig.control.uncommitted_at_reload == ""
+    )  # committed first: the reload refuses uncommitted files
     assert (
         rig.lab.private / "acceptance" / "rule.md"
     ).read_text() == "Accept when better.\n"
@@ -666,11 +673,10 @@ def test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits
     assert "test settings set by stand_in" in log
     status = subprocess.run(["git", "-C", rig.lab.private, "status", "--porcelain", "--", "lab.yaml", "acceptance"], capture_output=True, text=True, check=True).stdout  # fmt: skip
     assert status == ""
-    [entry] = rig.decisions("config_reload")
-    assert entry.by == "stand_in" and "working_mean" not in json.dumps(
-        entry.model_dump()
-    )  # key names only
-    assert "ranking.keys" in entry.value and "0.2" in rig.get("/settings").text
+    assert (
+        rig.decisions("config_reload") == []
+    )  # the one entry is the reload's (``reload_config``, ``by`` ``stand_in``)
+    assert "0.2" in rig.get("/settings").text
     assert "working_mean" not in rig.get("/settings").text and "Accept when better" not in rig.get("/settings").text  # fmt: skip
 
 
@@ -734,9 +740,26 @@ def test_a_reload_that_refuses_puts_lab_yaml_back(tmp_path):
     assert got.status_code == 409 and "not applied" in got.text
     assert (rig.lab.private / "lab.yaml").read_text() == before
     assert (
-        not (rig.lab.private / "acceptance").exists()
+        not (rig.lab.private / "acceptance" / "rule.md").exists()
         and rig.decisions("config_reload") == []
     )
+
+    def git(*a):
+        return subprocess.run(
+            ["git", "-C", rig.lab.private, *a],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    assert (
+        git("status", "--porcelain", "--", "lab.yaml", "acceptance") == ""
+    )  # clean again, by a second commit
+    assert (
+        git("log", "--format=%s").splitlines()[0]
+        == "test settings of stand_in not applied: restored"
+    )
+    assert "rule.md" not in git("ls-files")
 
 
 # ----------------------------------------------------------------------------- relay
@@ -804,13 +827,15 @@ def test_the_relay_types_printable_text_into_the_postdocs_session_and_logs_it(
         "  !ls",
         "/clear",
         "   /compact",
+        "# remember this",
+        "  #x",
         "x" * 2001,
         5,
         None,
         ["a"],
     ],
 )
-def test_the_relay_refuses_control_characters_a_leading_bang_or_slash_and_long_text(
+def test_the_relay_refuses_control_characters_a_leading_bang_slash_or_hash_and_long_text(
     tmp_path, fake_tmux, text
 ):
     lab, client, _ = relay(tmp_path)
@@ -822,7 +847,7 @@ def test_the_relay_accepts_2000_characters_and_text_that_only_contains_a_bang_or
     tmp_path, fake_tmux
 ):
     _, client, _ = relay(tmp_path)
-    for text in ("x" * 2000, "go! then /clear later", "a/b"):
+    for text in ("x" * 2000, "go! then /clear later", "a/b", "issue #5"):
         assert client.post("/send", json={"text": text}).status_code == 200, text
     assert client.post("/send", content=b"not json").status_code == 400
     assert client.post("/send", json={"other": 1}).status_code == 400
@@ -929,18 +954,19 @@ def test_the_key_is_not_made_twice_and_a_loose_key_file_is_refused(tmp_path):
 
 
 def test_the_standins_password_is_drawn_hashed_and_different_each_time(tmp_path):
-    one, two = (
-        draw_standin_password(tmp_path / "secrets"),
-        draw_standin_password(tmp_path / "secrets"),
-    )
-    stored = (tmp_path / "secrets" / "standin_console_password.scrypt").read_text()
-    assert one != two and password_ok(two, stored) and not password_ok(one, stored) and one not in stored  # fmt: skip
+    secrets_dir = tmp_path / "secrets"
+    plain = draw_standin_password(secrets_dir)
+    one = plain.read_text().strip()
     assert (
-        stat.S_IMODE(
-            (tmp_path / "secrets" / "standin_console_password.scrypt").stat().st_mode
-        )
-        == 0o600
-    )
+        draw_standin_password(secrets_dir)
+        == plain
+        == secrets_dir / "standin_console_password"
+    )  # the file Sessions reads
+    two = plain.read_text().strip()
+    stored = (secrets_dir / "standin_console_password.scrypt").read_text()
+    assert one != two and password_ok(two, stored) and not password_ok(one, stored) and one not in stored  # fmt: skip
+    for path in (plain, secrets_dir / "standin_console_password.scrypt"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_attach_postdoc_runs_tmux_attach_on_the_labs_socket(tmp_path, fake_tmux):
