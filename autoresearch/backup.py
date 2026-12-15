@@ -39,7 +39,8 @@ from zoneinfo import ZoneInfo
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from autoresearch.agent import check_private
-from autoresearch.durable import read_jsonl
+from autoresearch.durable import JsonlLog, read_jsonl
+from autoresearch.pings import emit
 from autoresearch.trial import utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -616,14 +617,18 @@ def seconds_until_backup(now: dt.datetime, at: dt.time, backups: Path) -> float:
 
 
 async def run_backups(
-    roots: Mapping[str, Path], backups: Path, config: BackupConfig, stop: asyncio.Event
+    roots: Mapping[str, Path],
+    backups: Path,
+    config: BackupConfig,
+    stop: asyncio.Event,
+    events: JsonlLog | None = None,
 ) -> None:
     """Back up every night until ``stop`` is set (``serve`` runs this as a task).
 
     The copy runs in a thread, so the event loop (the proxy, the sessions) is not blocked. A
-    failed backup is logged and tried again after :data:`RETRY_S`; it never stops ``serve``.
-    HOOK (WP10): a failed backup also pings the owner. When ``stop`` is set during a backup,
-    the backup finishes first, so ``serve`` releases its lock after the last read.
+    failed backup is logged, raises ``backup.failed`` (an owner event) in ``events`` if given,
+    and is tried again after :data:`RETRY_S`; it never stops ``serve``. When ``stop`` is set
+    during a backup, the backup finishes first, so ``serve`` releases its lock after the last read.
     """
     zone = ZoneInfo(config.timezone)
     while not stop.is_set():
@@ -635,8 +640,10 @@ async def run_backups(
                     backup, roots, backups, now.date().isoformat(), config.keep
                 )
                 logger.info("backup written: %s", finished)
-        except Exception:
+        except Exception as error:
             logger.exception("backup failed; next try in %d s", RETRY_S)
             wait = RETRY_S
+            if events is not None:
+                emit(events, "backup.failed", "backup", f"the nightly backup failed ({type(error).__name__}); next try in {RETRY_S // 60} minutes")  # fmt: skip
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=min(wait, POLL_S))
