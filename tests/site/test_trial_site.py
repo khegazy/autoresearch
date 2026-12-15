@@ -147,7 +147,7 @@ def baseline(seed: int, steps: int = 40000) -> dict:
 def probe(**overrides) -> dict:
     return {
         "entry": [PYTHON, "trial_probe.py"], "workdir": ".", "seed": 0, "steps_key": "steps", "steps": 1,
-        "outputs": {"files": []}, "overrides": overrides,
+        "outputs": {**OUTPUTS, "files": []}, "overrides": overrides,
     }  # fmt: skip
 
 
