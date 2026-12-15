@@ -103,7 +103,9 @@ _RECORD_MAX_BYTES = 64 * 1024  # a record is a few hundred bytes
 _TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 # A transient failure of podman's network helper at a container start (measured, once in about
 # thirty starts, docs/sites/perlmutter.qmd section 7 item 8); the only error that is retried.
-_TRANSIENT = "pasta failed"
+# In a tmux pane podman prints only this line, without the "pasta failed" line it prints to a
+# pipe (measured 2026-12-15, exit status 126), so this is the text both forms share.
+_TRANSIENT = "netlink: Unexpected sequence number"
 
 WindDown = Callable[[str, float], bool]
 

@@ -106,7 +106,7 @@ cleared only at the agent's first start.
    '{{.State.Status}}'` (until `running`) and `list-panes` every 0.5 s for up to 120 s. It
    waits for `running`, not for the container to exist: a start that fails in pasta first
    creates the container (state `created`), which `--rm` then removes (measured), so an
-   existence check could take a failed start for a good one and skip the retry. Only the error `pasta failed` (Section 7 of
+   existence check could take a failed start for a good one and skip the retry. Only the error `netlink: Unexpected sequence number` (pasta's failure; Section 7 of
    `docs/sites/perlmutter.qmd`, item 8: once in about thirty starts) is tried again, up to three
    attempts in all; any other error fails at once with the pane's text.
 

@@ -980,7 +980,9 @@ def test_two_transient_failures_are_survived_and_three_are_not(lab):
     assert start(lab, sessions, STUDENT).state == "running"
     sessions.stop(STUDENT, reason="x")
     lab.control("fail_next", "3")
-    with pytest.raises(SessionStartError, match=r"attempt 3 of 3.*pasta failed"):
+    with pytest.raises(
+        SessionStartError, match=r"attempt 3 of 3.*netlink: Unexpected sequence number"
+    ):
         start(lab, sessions, STUDENT)
     assert (
         sessions.read_record(STUDENT).state == "stopped"

@@ -285,7 +285,11 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
    failed with `Error: pasta failed with exit code 1: netlink: Unexpected sequence number`
    (once in about thirty starts, while other containers started on the node). A retry
    succeeded. The lab manager must retry a failed agent start; the site tests retry this one
-   error up to three times.
+   error up to three times. When the container is started as the command of a tmux pane,
+   the pane shows only the line `netlink: Unexpected sequence number (0 != 35)` and the
+   command ends with status 126; the words `pasta failed` do not appear (measured
+   2026-12-15, at the first live start of the dress rehearsal). The lab manager therefore
+   matches the netlink line, which both forms share.
 
 ## 8. The scorer container
 

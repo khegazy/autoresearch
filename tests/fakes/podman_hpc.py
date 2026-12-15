@@ -26,7 +26,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ["SCRATCH"]) / "fake_podman"
 CREATED_S = 0.3  # how long a container whose start fails exists in state "created"
-TRANSIENT = "Error: pasta failed with exit code 1:\nnetlink: Unexpected sequence number"
+# The form podman prints in a tmux pane (measured 2026-12-15): the netlink line alone.
+TRANSIENT = "netlink: Unexpected sequence number (0 != 35)"
 
 
 def alive(pid):
