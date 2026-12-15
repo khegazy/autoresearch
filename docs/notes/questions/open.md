@@ -86,3 +86,25 @@ never collide.
 - **Status:** waiting for you. Read as option (b) for the token, and for the usage reading
   too: the lab should read the new account's usage, not your own. S12, S13 and the short S2
   wait until you provide the keys; no work depends on them before package 3b-2.
+
+---
+
+## Q-CTRL-8. Should an agent paused for filling its folders stay paused after a lab-wide `resume`?
+
+- **Asked by:** lead coding agent, 2026-12-15, from the plan for your answer to Q-ENV-5 (a)
+  (`docs/notes/plans/owner_decisions_code.md`, open point 8).
+- **Explanation:** Under Q-ENV-5 (a), the watchdog measures each agent's clone and home folders
+  and pauses an agent whose folders pass a size or file-count limit. The pause reason is
+  `disk`, and you get an `agent.paused` ping. Some pause reasons are "held": a lab-wide
+  `resume` leaves those agents paused, and only `resume <agent>` restarts them. Today
+  `security` and `usage_dispute` are held. Your answer to Q-CTRL-4 adds `crash_loop`.
+  The question is whether `disk` is held too.
+- **Options:**
+  (a) Held. Only `resume <agent>` restarts the agent, so you decide when, usually after the
+  folder has been cleaned. A lab-wide `resume` after a usage pause leaves it alone.
+  (b) Not held. A lab-wide `resume` restarts it with the others. If its folders are still over
+  the limit, the next watchdog cycle pauses it again, up to 30 minutes later
+  (`lab_manager.watchdog_minutes`). In the meantime it keeps writing.
+- **Recommendation:** (a). An agent over its limit would otherwise get up to 30 more minutes
+  of writing each time you resume the lab. The build goes ahead on (a) until you answer.
+- **Your answer:**

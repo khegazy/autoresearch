@@ -496,3 +496,93 @@ Text changes those rows imply:
 - autoresearch/proxy.py
 - autoresearch/submission.py
 - autoresearch/sessions.py
+
+## Revision 1, after the adversarial review (15 Dec 2026)
+
+An adversarial reviewer checked this plan against `main` and against the two branches it will
+be built on, `build/09b2-submission` and `build/14-lab-tools`. Every change below was accepted
+and overrides the text above where they differ. Line numbers are from the review.
+
+1. **Memory share follows the job's real memory (blocker).** 09b2 adds a shared QOS
+   (`SharedQos`, `qos_of`, `node_share`), so a small batch no longer has a whole node, and
+   `job_memory_gib / n` would give each trial more than the job holds. Instead:
+   - the site key is `node_memory_gib` (int, GiB, required): the memory of one node that jobs
+     may use;
+   - `Submission` computes `memory_mib = node_memory_gib * 1024 * node_share(n) // n`, where
+     `node_share` already exists;
+   - that value goes to `build_script` as one more lab-made podman flag, `--memory=<m>m`, placed
+     after the site's flags. It is not a new positional argument, so `trial.py step`'s
+     arguments, `run_step` and `__main__` stay unchanged. A job already queued with an old
+     script keeps working after an upgrade;
+   - tests cover a whole-node job and a 2-trial shared-QOS job.
+   - The test lab's value is set by the builder from NERSC's published node memory (cited) and
+     marked provisional. The site check in item 14 below measures it.
+2. **Reuse 09b2's reader child.** Drop `run_reader` and `_MEASURE`:
+   - add a `usage` operation to `rread.OPS` that calls `trial.tree_usage` for each agent;
+   - the watchdog runs it through `rread.Child(..., rread.READ_TIMEOUT_S)` and keeps the
+     `Child` so that a cycle is skipped while an older one is still alive;
+   - port `read_usage_files` to the same child and delete `control._READER` and
+     `READER_TIMEOUT_S`, so one timeout and one reader remain.
+   - Track B therefore edits `rread.py`.
+3. **`outputs` defaults in `scoring.create_run`**, the one place a run is made, not at
+   `Submission`'s call.
+4. **No `/tmp` rule.** Keep `--tmpfs=/tmp:...,size=8g` in `TRIAL_LIMITS`. tmpfs pages count
+   against the container's own `--memory`, so a trial that fills `/tmp` past its share is
+   killed alone. `TMP_MAX_MIB` and its test are dropped.
+5. **A refused successor is never started by accident.** A lab-wide `resume` skips agents with
+   `stop_reason == "created"`. `resume <agent>` of such an agent is refused with "run replace
+   <old> again". There is a test for each.
+6. **The folder step runs before the memory step** in `watchdog_cycle`. That step returns early
+   when `free_memory_gib` fails, and that must not switch the disk limit off. A test makes
+   `free_memory_gib` raise.
+7. **A separate file-count limit for agents:** `lab_manager.agent_folder_max_files` (int,
+   provisional default 200 000). git alone may keep up to 6 700 loose objects before it packs
+   them (`gc.auto`). R-READ's 10 000 bounds the reading of untrusted folders and stays the
+   limit for trial `out/`. The walk time on Lustre is measured in the test lab.
+8. **Logs survive the supervisor's end.**
+   - Empty `stdout.log` and `stderr.log` are written when the step starts.
+   - A `SIGTERM` handler does a final rewrite and writes the `exit` file (Slurm sends `SIGTERM`
+     at walltime and waits `KillWait` before `SIGKILL`).
+   - A rewrite is skipped when nothing new has arrived.
+9. **No change in place to the proxy's maps.** `_register` and its undo build new dicts and
+   sets and assign them. 14's lab-tool threads iterate `_api_ids` (`text_rules`), and a change
+   in place could raise "dictionary changed size during iteration" there.
+10. **`Proxy.add_agent` is idempotent.** It returns at once when the same agent is already
+    registered and its socket is bound, so a retry after `lab_manager`'s 60 s timeout and a
+    late bind succeeds.
+11. **Smaller `serve_proxy` change.** No `added` dict. Inside `one()`, a `bound` future that
+    failed before the socket was bound is logged and the function returns. `exception()` is
+    never called on a cancelled future.
+12. **The folder stall has its own once-flag.** `self._stalled` is reset by `usage_cycle` every
+    30 s.
+13. **Stronger tests:**
+    - while the trial prints, its logs stay at most the tail plus the reason line;
+    - the supervisor finishes when a leftover process still holds the pipe after `srun`
+      returns (the fake podman exits while its container keeps running);
+    - the folder walk runs out of process (`trial.tree_usage` made to raise in the parent);
+    - the `[lab] the trial was stopped` line appears in `get_trial`'s tail once 14 lands;
+    - `"disk"` is added only to the pause test, and `crash_loop` keeps its own test.
+14. **One site check before merge.** One short debug-QOS job on the GPU allocation, within the
+    4-job limit: a 2-trial batch where one trial allocates past its share. It passes if that
+    trial is killed alone and the other finishes. This checks that podman-hpc enforces
+    `--memory` inside a Slurm step. S17 measures the rest.
+15. **References updated after the merges.** `read_trial_files` becomes `read_files` /
+    `apply_files` in 09b2. The spec revision and decision ids are the next free ones when the
+    docs commit is written.
+16. **`tree_usage`'s docstring says why it does not reuse `scorer.list_tree`:** `scorer.py`
+    imports NumPy and is mounted alone in its container, and `trial.py` must stay
+    standard-library only. A trial whose `out/` is deeper than `scorer.MAX_DEPTH` is also
+    killed, because the scorer would refuse it.
+17. **Documented:** a later owner `pause <agent>` replaces a `disk` or `security` reason with
+    `owner_pause`.
+18. **The bounded join's reason is corrected.** On a node, Slurm forwards `srun`'s output, so
+    nothing outside holds the pipe. The bound is there for the test fake and for safety.
+
+**Open points after the review.** Only open point 8 needs the owner: whether a `disk` pause
+should outlast a lab-wide `resume`. It is asked as Q-CTRL-8, and the build goes ahead on the
+recommendation (held). Open points 1 to 4, 7 and 9 to 12 are settled by the changes above.
+Open point 5 is settled by change 7, and the owner is told. Open point 6 was already the
+owner's choice.
+
+**Build order.** Coding starts after `build/09b2-submission` and `build/14-lab-tools` have
+`main` merged in, and builds on top of them.
