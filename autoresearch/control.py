@@ -911,6 +911,13 @@ class Control:
                     )
             elif own.peak[0] < config.pause_at:
                 self._missing = False
+                # The reading took seconds, in which the owner may have paused, stopped or resumed:
+                # only a usage pause that still stands is ended, and only for agents still paused for it.
+                records, _ = self.sessions.load()
+                pause = read_pause(self.state)
+                if pause is None or pause.cause != "usage":
+                    return
+                paused_for_usage = [a for a in paused_for_usage if a in records and (records[a].state, records[a].stop_reason) == ("paused", "usage")]  # fmt: skip
                 trigger = pause.trigger or {}
                 if trigger.get("agent") in records and trigger.get("percent", 0) - getattr(own, trigger.get("window", "five_hour")).used_percentage > DISPUTE_POINTS:  # fmt: skip
                     agent = trigger["agent"]
@@ -923,6 +930,8 @@ class Control:
                     emit(self.events, "usage.reading_disputed", agent, f"{agent}'s usage file said {trigger['percent']:g}%, the lab's reading is lower", data={"agent": agent})  # fmt: skip
                     paused_for_usage = [a for a in paused_for_usage if a != agent]
                 with self._lock:
+                    if (now_pause := read_pause(self.state)) is None or now_pause.cause != "usage":  # fmt: skip
+                        return  # pause.json is written under this lock: the owner's pause came first
                     # No agent has replied since.
                     self._ignore_before, self._last_fresh = now, None
                     (self.state / "pause.json").unlink(missing_ok=True)

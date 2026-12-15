@@ -2332,3 +2332,31 @@ def test_a_cycle_is_skipped_while_an_older_folder_measurement_still_runs(
     (clone / "hang").unlink()
     two.control.watchdog_cycle()  # the older child is gone: measured now
     assert made and list(two.sessions.folder_over) == [S1]
+
+
+@pytest.mark.parametrize("command", ["pause", "stop"])
+def test_an_owners_pause_during_the_labs_own_reading_is_not_undone_by_the_unpause(
+    lab, monkeypatch, command
+):
+    """The usage rule reads ``pause.json`` and the records, then takes its own reading (a
+    ``claude`` run of seconds). An owner's lab-wide ``pause --hold-queue`` or ``stop`` in that
+    time must stand: the rule may end only a usage pause that still stands (found by the
+    adversarial check of 15 Dec 2026)."""
+    rig = make_control(lab, POSTDOC, S1)
+    rig.write_usage(S1, 97, 5)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state).cause == "usage"
+
+    def reading_while_the_owner_acts(*_):
+        answer = rig.control.command(command, {"hold_queue": True})
+        assert answer["ok"], answer
+        return Reading(at="2026-12-14T10:00:00Z", five_hour=control_module.Window(used_percentage=90), seven_day=control_module.Window(used_percentage=10))  # fmt: skip
+
+    monkeypatch.setattr(control_module, "sdk_usage_reading", reading_while_the_owner_acts)  # fmt: skip
+    rig.control.usage_cycle()
+    rig.control.drain()
+    pause = read_pause(rig.sessions.state)
+    assert pause is not None and pause.cause == "command"
+    assert queue_held(rig.sessions.state)
+    assert {s for s, _ in states(rig).values()} == {"paused" if command == "pause" else "stopped"}  # fmt: skip
+    assert not rig.control.queue
