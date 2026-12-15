@@ -299,8 +299,12 @@ against the short QOS's limits. Not measured on Perlmutter.
 **Memory of a trial.** The site file's required `node_memory_gib` (int >= 1, GiB: the memory of one node
 that jobs may use) has no default, so a guessed number never reaches a real lab. `launch` gives each of
 the `n` trials of a job `node_memory_gib x 1024 x f // n` MiB, with `f` from `node_share(n)` (so two
-trials in the shared QOS get a quarter of a node each), and passes it to `build_script` as the last
-podman flag, `--memory=<m>m`, after the site's flags (`docs/design/trials.qmd` Section 3).
+trials in the shared QOS get a quarter of a node each), and passes it to `build_script` as
+`memory_mib`, which each trial's step gets as `srun --mem=<m>M` (`docs/design/trials.qmd` Section 3).
+It is not a podman flag: podman-hpc's `--memory` is ignored inside a Slurm job on Perlmutter, while
+Slurm's per-step limit is enforced (measured on 15 Dec 2026, `docs/sites/perlmutter.qmd` Section 6).
+The steps' values add up to at most the job's memory, so `node_memory_gib` must not exceed what
+Slurm gives a whole-node job (224 on Perlmutter): otherwise `srun` waits for memory that never frees.
 
 ## 10. Candidate slots and alert holds (items 3 and 4)
 

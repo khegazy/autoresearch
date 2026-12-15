@@ -50,6 +50,9 @@ shared input run in parallel. Revised after the adversarial review
 | 2c | Interface specification revision 5 (as built after 3b-1 to 10, the lead's rulings); reviewed | PR #12 |
 | 12 | Nightly backup, restore, self-check; reviewed | PR #13 |
 | 9b (part 1) | Lab tools transport, `submit_trial` gates, budgets, caps, approvals, `cancel_trial`, following and charging; reviewed. Part 2 in `plans/wp9b_part2.md` | PR #14 |
+| 9b (part 2) | The rest of the submission layer: scoring, candidate slots, alert holds, packing, retries, the shared QOS; reviewed. What is left is in `plans/wp9b_part2.md` | PR #21 |
+| 14 (part 1) | Phase 1 lab tools, `lab_state`, the hooks, the flow tools, security events; reviewed. What is left is in `plans/wp14_part2.md` | PR #22 |
+| Owner decisions | Trial memory (`srun --mem`) and output limits, agent folder limits (Q-CTRL-8, Q-CTRL-9), held crash loops, a retried `replace`; reviewed (D-064) | PR #24 |
 | 9c | Owner commands, usage pause, watchdog, lab-wide names, cgroup free memory, queue hold; reviewed | PR #15 |
 | 1 | Acceptance rule (`autoresearch/acceptance.py`) | PR #1. Reviewed. Welch's test at every seed count since the owner's answer to Q-STAT-1 (D-038; PR #17) |
 | 3a | Container wall on a login node, measured; guide and site tests | `docs/sites/perlmutter.qmd`, `tests/site/` |

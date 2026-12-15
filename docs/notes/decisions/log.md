@@ -946,3 +946,57 @@ skeptic or reviewer is offered no `submit_trial` (the submission side's decision
   - *Reverse if* the owner wants a student held after a rejection, for example to write up what
     it learned before it is replaced.
 - **Left for later.** Six points are listed at the end of `plans/wp14_part2.md`.
+
+**D-064. The owner's decided limits: trial memory and output, agent folders, held crash loops
+and a retried replace (15 Dec 2026).** The plan is `plans/owner_decisions_code.md` with its two
+revisions; the spec rows are R5-38 to R5-41.
+- **Trial output (Q-ENV-5 (a)).** The step's supervisor reads the trial's output through pipes
+  and keeps the last 1 MiB of each log. At every check it measures `out/` with
+  `trial.tree_usage`, which counts the larger of each file's size and its allocated blocks. It
+  stops the trial past `outputs.max_bytes`, `max_entries` or `max_depth`, or when `out/` cannot
+  be measured because of the trial. Two inconclusive checks in a row (entries that vanished
+  during the walk, or an error the trial did not obviously cause) also stop it. A stopped trial's
+  `out/` is emptied.
+- **Trial memory (Q-ENV-6 (a)): `srun --mem`, not podman's `--memory`.** The plan gave each
+  trial podman's `--memory`. S17 showed that podman-hpc ignores it inside a Slurm step: a trial
+  capped at 120 GiB touched 180 GiB and exited 0, and its container saw `memory.max` = `max`. A
+  second debug job showed that a step's `srun --mem=8G` is enforced (the container past it was
+  killed, `OUT_OF_MEMORY`, and its sibling step finished), and that a whole-node job has
+  229 802 MiB. Each trial's step therefore gets `--mem`, `trial.py step` takes the share as its
+  fourth argument, and Perlmutter's `node_memory_gib` is 224 instead of the provisional 240
+  (`sites/perlmutter.qmd` Section 6). Agent and scorer containers keep podman's `--memory`: they
+  run on the login node, where it is enforced.
+  - *Reverse if* podman-hpc gains delegated cgroups inside Slurm steps. `--pids-limit` probably
+    has the same problem (same mechanism; S17 now records `pids.max`).
+- **Agent folders (Q-ENV-5 (a), Q-CTRL-8, Q-CTRL-9 (a)).** An agent over its folder limits keeps
+  running so that it can clean up, as the owner asked. It is marked, told by `agent.folder_limit`,
+  and refused `submit_trial`; a backstop pauses it as `disk` at twice a limit
+  (`design/control.qmd` Section 5).
+- **Track B review fixes.** A fresh adversarial review found seven defects, each now fixed with a
+  test:
+  - The backstop could not fire unless a single file passed the limit, because the walk stopped
+    at the limit. It now walks to twice the limit.
+  - A walk that lost entries to renames cleared the mark. Such a walk is now inconclusive.
+  - The backstop could replace a `security` pause made during the walk. No pause but the owner's
+    pause or stop of that agent now replaces a held one.
+  - The mark was dropped at the `disk` pause, so a resumed agent could submit until the next
+    watchdog. The mark is now kept.
+  - `resume` refused every never-started agent. It now refuses only a replace successor.
+  - A `replace` retried during the first could start the successor twice. Two concurrent
+    `replace` commands could also both create it. One lock now covers both.
+- **Calls by the lead agent:**
+  - A folder that cannot be listed marks the agent with the error name, and pauses it as `disk`
+    if it is still unlistable at the next measurement.
+  - The measuring child reports one line per agent, so a stall leaves only the agents it had not
+    reached unchanged.
+  - The first cycle after `serve` starts measures folders before the usage rule. Marks are not
+    kept on disk.
+  - The first measurement after a resume tells the agent again but does not pause it. This gives
+    it one 30-second interval, so the owner's resume is not undone at once.
+  - *Reverse if* agents use the grace interval to keep writing.
+- **Held pauses.** `crash_loop` is held like `security` and `usage_dispute` (Q-CTRL-4); `disk` is
+  not.
+- **Left open.** A deleted file that is still open is invisible to every walk
+  (`issues/trial_disk_use_outside_names.md`). Only `submit_trial` is gated: a marked student's
+  queued trials still launch. Whether a job of part of a node gets the same fraction of
+  `node_memory_gib` is not measured.

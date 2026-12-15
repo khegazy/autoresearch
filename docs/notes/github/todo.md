@@ -9,11 +9,17 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-14.
+updated 2026-12-15.
 
 ## Pull requests
 
-None open: #1 to #20 were merged on 14 Dec 2026. New ones are listed here.
+#1 to #22 were merged by 15 Dec 2026. Open:
+
+1. **#23**: a one-file fix of a timing-sensitive test (the scorer's link-swap race) that failed
+   on `main`'s Python 3.13 job after #22.
+2. **#24**: the owner's decided changes: trial memory (`srun --mem`) and output limits, agent
+   folder limits (Q-CTRL-8, Q-CTRL-9), `crash_loop` held, a refused `replace` that can be
+   retried. The two touch different files, so either can be merged first.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
@@ -21,14 +27,7 @@ merge it, use "Create a merge commit", and click "Delete branch" afterwards.
 
 ## Repository settings
 
-1. **Turn on GitHub Pages from Actions.** Go to Settings, then Pages, then set Source to
-   "GitHub Actions". Until then the docs site builds on every pull request but is not
-   published when you merge into `main`. (Left over from Q-GH-1; the license part is answered.)
-
-2. **Protect `main`.** Settings, then Branches (or Rules), then add a rule for `main` that
-   requires a pull request and the CI checks (Lint, Tests on Python 3.12 and 3.13,
-   docs build). The setup checklist (Step A3) asks for this before any agent starts.
-   (Q-PLAN-5, item 2.)
+None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026).
 
 ## Outside the repository
 

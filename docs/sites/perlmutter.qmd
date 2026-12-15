@@ -163,7 +163,10 @@ and by `tests/site/test_trial_site.py`.
   default capabilities, and can create a nested user namespace (`unshare -Ur` works). With
   `--security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all
   --security-opt=no-new-privileges` it has `Seccomp: 2`, no capabilities, `NoNewPrivs: 1`, and
-  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` and `--pids-limit` also work.
+  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` also works. `--pids-limit` was
+  accepted (the container started and ran), but whether it is *enforced* inside a Slurm step was
+  not measured. It uses the same cgroup mechanism as `--memory`, which is ignored in a step
+  (below), so it is probably ignored too (**reasoning**; S17 now records `pids.max`).
   PyTorch still ran a matrix product on the GPU with all of these.
 - `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
   the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
@@ -174,21 +177,40 @@ and by `tests/site/test_trial_site.py`.
 
 **Memory of a node and the site key `node_memory_gib`**
 
-- The site file's required key `node_memory_gib` is the memory, in GiB, of one node that jobs
-  may use. Submission gives each trial an equal part of the memory its job has, as the flag
-  `--memory=<m>m`, placed after the site's own flags (`docs/design/submission.qmd`,
-  `docs/design/trials.qmd`). A job of `n` trials gets `node_memory_gib x f` GiB, where `f` is the
-  node fraction of Section 12 (1 for a whole node), so each trial gets `node_memory_gib x 1024 x f // n` MiB.
-- **Provisional value for Perlmutter: 240.** Evidence: NERSC, "Perlmutter Architecture",
-  <https://docs.nersc.gov/systems/perlmutter/architecture/> lists 256 GB of DDR4 DRAM for a GPU
-  node; and `sinfo -o "%P %m"` on 15 December 2026 showed a `RealMemory` of 257100 MB (about 251
-  GiB) for each of the 1792 nodes of the standard GPU partition. The 240 leaves about 11 GiB for
-  the operating system, the supervisors and `srun` (**reasoning, not measured**; S17 measures
-  it). Whether podman-hpc enforces `--memory` inside a Slurm step on a compute node is also
-  **not measured** (it was enforced on a login node, Section 7, item 7).
+- **podman-hpc's `--memory` is ignored inside a Slurm job.** Measured on 15 December 2026
+  (one debug job, whole GPU node). A trial started with `--memory=122880m` touched 180 GiB and
+  ended with exit code 0. In a second job, a container started with `--memory=8g` touched 12 GiB
+  and ended with exit code 0. Inside both containers `/proc/self/cgroup` read `0::/` and
+  `/sys/fs/cgroup/memory.max` read `max`. Rootless podman cannot make its own cgroup under
+  Slurm's step cgroup, so it runs in the step's cgroup without a limit (**reasoning**: the
+  same flag is enforced on a login node, Section 7, item 7, where the user's systemd session
+  delegates the memory controller).
+- **Slurm's per-step limit works.** Perlmutter's Slurm constrains memory with cgroups
+  (`scontrol show config`: `TaskPlugin=task/cgroup,task/affinity`, `ConstrainRAMSpace=yes`,
+  `SelectTypeParameters=CR_CORE_MEMORY`). `srun --mem=8G` set `memory.max` to 8589934592 on the
+  step's `step_<n>/user` cgroup (the `task_0` cgroup below it reads `max`). Two containers, each
+  in its own `srun --ntasks=1 --gpus=1 --exact --mem=8G` step, ran side by side. The one that
+  touched 12 GiB was killed (`srun: error: ... task 0: Out Of Memory`; `sacct` state
+  `OUT_OF_MEMORY`, exit code `0:125`). The one that touched 4 GiB finished. The lab therefore
+  sets each trial's memory with `srun --mem`, not with podman's flag, and still refuses a memory
+  flag in `containers.trial_flags`.
+- **A whole-node job has 229 802 MiB, not the node's 256 GB.** `sacct` gave `ReqMem` 229802M
+  for a job with `--exclusive --gpus-per-node=4`, and the job's cgroup had `memory.max`
+  240964861952 bytes (224.4 GiB). The node's `RealMemory` is 257100 MB in `sinfo`; Slurm keeps
+  the rest for the system. The steps' `--mem` values of a job must add up to no more than this,
+  or `srun` waits for memory that never frees.
+- The site file's required key `node_memory_gib` is the memory, in GiB, of one node that a job
+  may use. Submission gives each trial an equal part of the memory its job has, as
+  `srun --mem=<m>M` (`docs/design/submission.qmd`, `docs/design/trials.qmd`). A job of `n`
+  trials gets `node_memory_gib x f` GiB, where `f` is the node fraction of Section 12 (1 for a
+  whole node), so each trial gets `node_memory_gib x 1024 x f // n` MiB.
+- **Value for Perlmutter: 224**, the whole GiB below the 224.4 GiB measured above. NERSC,
+  "Perlmutter Architecture", <https://docs.nersc.gov/systems/perlmutter/architecture/>, lists
+  256 GB of DDR4 DRAM for a GPU node. Whether a job of part of a node gets `f` times this memory
+  is **not measured**.
 - `/tmp` in a trial container stays a 8 GiB `tmpfs`. The kernel charges the pages of a `tmpfs` to
   the memory cgroup of the process that writes them, so a trial that fills `/tmp` uses its own
-  `--memory` share and is killed alone (**reasoning from the kernel's cgroup v2 documentation,
+  step's share and is killed alone (**reasoning from the kernel's cgroup v2 documentation,
   not measured with podman-hpc**).
 
 ## 7. Building images with podman-hpc and making them visible
