@@ -7,6 +7,7 @@ positional prompt, with a resume that carries one, with the Stop hook and with a
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -401,3 +402,233 @@ def test_the_managed_settings_name_the_script_that_exists():
     folder = Path(tempfile.mkdtemp())
     write_managed_settings(folder)
     assert json.loads((folder / "managed-settings.json").read_text())["statusLine"]["command"] == f"/opt/lab/hooks/{STATUS_LINE.name}"  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------ G28
+
+import autoresearch.control as control_module  # noqa: E402
+from autoresearch.control import (  # noqa: E402
+    FUTURE_SKEW_S,
+    OWN_READING_S,
+    probe_session_reading,
+)
+
+from helpers import DUMMY_TOKEN  # noqa: E402
+
+
+@pytest.fixture
+def probe(lab, monkeypatch):
+    """The probe's home with the status-line script in the hooks folder, and a probe that answers in a fraction of a second."""
+    shutil.copy(STATUS_LINE, lab.root / "hooks" / "status_line")
+    monkeypatch.setattr(control_module, "PROBE_POLL_S", 0.05)
+    monkeypatch.setattr(control_module, "PROBE_TIMEOUT_S", 5.0)
+    sessions = lab.sessions()
+    home = sessions.root / "usage-reader"
+    home.mkdir(parents=True, mode=0o700)
+    (home / "probe_limits.json").write_text(
+        json.dumps(LIMITS)
+    )  # what the fake session's status line is told
+    return sessions, home
+
+
+def test_the_probe_session_reads_the_limits_with_the_agents_token_and_is_kept(
+    lab, probe
+):
+    sessions, home = probe
+    reading = probe_session_reading(sessions)
+    assert (reading.five_hour.used_percentage, reading.five_hour.resets_at, reading.seven_day.resets_at) == (45, 1_800_000_000, 1_800_400_000)  # fmt: skip
+    run = json.loads((home / "probe_run.json").read_text())
+    assert (
+        run["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == DUMMY_TOKEN
+    )  # the agents' token file, read by the shell
+    assert run["env"]["HOME"] == str(home) and run["args"][:2] == ["--tools", ""] and DUMMY_TOKEN not in " ".join(run["args"])  # fmt: skip
+    assert lab.tmux_sessions() == ["test-lab--usage-probe"]
+    time.sleep(
+        1.1
+    )  # "at" has whole seconds: the second request must not be satisfied by the first reply
+    probe_session_reading(sessions)
+    transcript = (home / ".claude" / "projects" / "-probe" / "probe.jsonl").read_text()
+    assert transcript.count('"reply"') == 2 and lab.tmux_sessions() == [
+        "test-lab--usage-probe"
+    ]  # one session, two requests
+    assert (
+        DUMMY_TOKEN
+        not in (lab.sockets / "fake_tmux" / "test-lab--usage-probe.json").read_text()
+    )
+
+
+def test_a_probe_session_that_does_not_answer_is_no_reading(lab, probe, monkeypatch):
+    sessions, home = probe
+    (home / "probe_limits.json").unlink()  # the fake session stays silent
+    monkeypatch.setattr(control_module, "PROBE_TIMEOUT_S", 1.0)
+    assert probe_session_reading(sessions) is None
+
+
+def lab_reading(rig, five=96.0, five_resets=None, seven=10.0, age=0.0):
+    """The lab's last good reading, as ``usage_cycle`` keeps it in ``state/lab_reading.json``."""
+    when = rig.clock.now - age
+    reading = control_module.Reading(at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), five_hour={"used_percentage": five, "resets_at": five_resets}, seven_day={"used_percentage": seven, "resets_at": when + 9e5})  # fmt: skip
+    (rig.sessions.state / "lab_reading.json").write_text(reading.model_dump_json())
+    return reading
+
+
+@pytest.fixture
+def paused(lab, monkeypatch):
+    """A lab paused for usage (the postdoc's and a student's files said 96%), with the lab's own reading faked."""
+    rig = make_control(lab, POSTDOC, S1, usage={"lab_reading": "probe_session"})
+    rig.write_usage(S1, 96.0, 10)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state).trigger["window"] == "five_hour"
+    rig.answers = []  # what the next own readings will be: Reading objects or None
+    monkeypatch.setattr(
+        control_module, "probe_session_reading", lambda sessions: rig.answers.pop(0)
+    )
+    return rig
+
+
+def cycle_after(rig, seconds):
+    rig.clock.advance(seconds)
+    rig.control.usage_cycle()
+
+
+def test_a_probe_reading_below_the_limit_ends_a_usage_pause_and_the_probe_is_ended(
+    lab, probe
+):
+    _, home = (
+        probe  # the fixture's probe home is that of every ``Sessions`` of this lab
+    )
+    rig = make_control(lab, S1, usage={"lab_reading": "probe_session"})
+    rig.write_usage(S1, 96.0, 10)
+    rig.control.usage_cycle()
+    assert read_pause(rig.sessions.state) is not None
+    (home / "probe_limits.json").write_text(json.dumps({**LIMITS, "five_hour": {"used_percentage": 40, "resets_at": 1_800_000_000}}))  # fmt: skip
+    cycle_after(rig, 1)
+    assert (
+        read_pause(rig.sessions.state) is None
+    )  # the lab's own reading, 40%, ended it
+    assert "test-lab--usage-probe" not in lab.tmux_sessions()
+    assert json.loads((rig.sessions.state / "lab_reading.json").read_text())["five_hour"]["resets_at"] == 1_800_000_000  # fmt: skip
+
+
+def test_the_fallback_restarts_the_agents_one_at_a_time_after_the_labs_own_last_reset_time(
+    paused,
+):
+    rig = paused
+    reset = rig.clock.now + 3600
+    rig.answers += [
+        lab_reading(rig, 96.0, five_resets=reset)
+    ]  # still above the limit: stays paused, but the lab has read a reset time
+    cycle_after(rig, 1)
+    assert read_pause(rig.sessions.state) is not None
+    rig.answers += [None, None, None]  # then the reading fails
+    cycle_after(rig, OWN_READING_S + 1)
+    assert (
+        read_pause(rig.sessions.state) is not None
+        and len(rig.events("usage.reading_missing")) == 1
+    )
+    cycle_after(
+        rig, reset - rig.clock.now + FUTURE_SKEW_S - 10
+    )  # not yet: the reset plus the tolerance of clocks
+    assert read_pause(rig.sessions.state) is not None
+    cycle_after(
+        rig, OWN_READING_S
+    )  # the next reading of the lab's own, which fails again
+    assert read_pause(rig.sessions.state) is None
+    times = sorted(t for t, _ in rig.control.queue)
+    assert [a for _, a in sorted(rig.control.queue)] == [POSTDOC, S1] and times[1] - times[0] == 300  # one every resume_stagger_minutes  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "last", ["none", "ended_before_the_pause", "only_the_other_window"]
+)
+def test_the_fallback_trusts_only_a_reset_time_the_lab_read_that_lies_after_the_pause_began(
+    paused, last
+):
+    rig = paused
+    if (
+        last == "ended_before_the_pause"
+    ):  # a window that had ended before the agents hit the limit
+        lab_reading(rig, five_resets=rig.clock.now - 7200)
+    elif (
+        last == "only_the_other_window"
+    ):  # the five-hour window caused the pause; the weekly reset says nothing of it
+        lab_reading(rig, five_resets=None)
+    rig.write_usage(S1, 99.0, 10)
+    rig.answers += [None] * 3
+    for _ in range(3):
+        cycle_after(rig, 10 * 3600)
+    assert (
+        read_pause(rig.sessions.state) is not None
+    )  # an agent's file (its resets_at was 1) never restarts anyone
+
+
+# ------------------------------------------------------------------------------------ G30
+
+NOTE_PATH = "problems/P-001/handoff.md"
+
+
+@pytest.fixture
+def ending(lab, monkeypatch):
+    """A running postdoc and student whose approach ended and who wrote its handoff note (the control's ``finished`` says so)."""
+    rig = make_control(lab, POSTDOC, S1)
+    rig.control.finished = lambda: {S1: NOTE_PATH}
+    monkeypatch.setattr(rig.control, "wind_down", lambda *a: pytest.fail("a finished student is not asked to wind down"))  # fmt: skip
+    return rig
+
+
+def states_of(rig):
+    return {a: (r.state, r.stop_reason) for a, r in rig.sessions.load()[0].items()}
+
+
+def test_a_student_that_wrote_its_handoff_is_replaced_once_and_its_successor_is_pointed_at_the_note(
+    lab, ending
+):
+    ending.control.retire()
+    assert states_of(ending) == {POSTDOC: ("running", None), S1: ("replaced", "replaced"), "student1-g2": ("running", None)}  # fmt: skip
+    argv = lab.container("test-lab--student1-g2")["command"]
+    assert (
+        argv[-1]
+        == f"Read the handoff note /lab/notebook/{NOTE_PATH}, then call lab_state and continue."
+    )
+    runs = run_calls(lab)
+    for _ in range(
+        3
+    ):  # the next passes find the successor started: no second replacement
+        ending.control.retire()
+    assert run_calls(lab) == runs and len(ending.added) == 1
+
+
+def test_a_crash_between_the_steps_of_the_replacement_is_finished_by_the_next_pass_and_not_repeated(lab, ending, monkeypatch):  # fmt: skip
+    calls = []
+
+    def add_agent(agent):
+        calls.append(agent.lab_id)
+        if len(calls) == 1:
+            raise OSError(
+                "killed here"
+            )  # after the record was replaced and the successor made, before it started
+
+    monkeypatch.setattr(ending.control, "add_agent", add_agent)
+    ending.control.retire()
+    assert states_of(ending)[S1] == ("replaced", "replaced") and states_of(ending)["student1-g2"] == ("stopped", "created")  # fmt: skip
+    ending.control.retire()
+    assert states_of(ending)["student1-g2"] == ("running", None)
+    assert lab.container("test-lab--student1-g2")["command"][-1].endswith(f"{NOTE_PATH}, then call lab_state and continue.")  # fmt: skip
+    runs = run_calls(lab)
+    ending.control.retire()
+    assert calls == ["student1-g2", "student1-g2"] and run_calls(lab) == runs and len(states_of(ending)) == 3  # fmt: skip
+
+
+def test_nobody_is_replaced_while_the_lab_is_paused_or_when_the_student_is_not_there(
+    lab, ending
+):
+    ending.control.pause()
+    ending.control.retire()
+    assert states_of(ending)[S1][0] == "paused"
+    ending.control.finished = lambda: {
+        S1: NOTE_PATH,
+        "student9-g1": NOTE_PATH,
+    }  # and a note of a student the lab does not have
+    ending.control.command("resume", {})
+    ending.control.retire()
+    assert states_of(ending)[S1] == ("replaced", "replaced") and "student9-g2" not in states_of(ending)  # fmt: skip

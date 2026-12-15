@@ -51,7 +51,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from autoresearch import rread
-from autoresearch.agent import FIRST_PROMPT, check_private
+from autoresearch.agent import FIRST_PROMPT, HANDOFF_PROMPT, check_private, lab_name
 from autoresearch.durable import JsonlLog
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
@@ -61,7 +61,9 @@ from autoresearch.sessions import (
     Sessions,
     admission_order,
     free_memory_gib,
+    pane_dead,
     role_of,
+    run_tmux,
 )
 from autoresearch.trial import utc_now, write_durable
 
@@ -73,6 +75,13 @@ DISPUTE_POINTS = 10.0  # spec Section 2.3, rule 4: the lab's reading this far be
 FUTURE_SKEW_S = 300.0  # a reading dated further ahead than this is not believed
 WIND_DOWN_POLL_S = 2.0  # how often a wind-down waiting for an answer checks whether the lab manager is shutting down
 SDK_TIMEOUT_S = 120.0  # the lab's own usage reading (one short `claude -p`)
+PROBE_TIMEOUT_S = 120.0  # the probe session: to draw something at its start, and to answer a request (PROVISIONAL, S13)
+PROBE_POLL_S = 2.0  # how often the probe session is looked at
+WINDOWS = (
+    "five_hour",
+    "seven_day",
+)  # the two limits of a reading (usage_reading.md Section 1)
+PROBE_MESSAGE = "ok"  # the one word typed into it
 USAGE_FILE_BYTES = 4096  # a usage file is a few hundred bytes
 CRASH_LOOP = (
     3,
@@ -98,26 +107,34 @@ WIND_DOWN_TEXT = (
 
 
 class UsageConfig(BaseModel):
-    """The ``usage`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults."""
+    """The ``usage`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults.
+
+    ``lab_reading`` is how the lab takes its own reading: ``sdk_usage`` (:func:`sdk_usage_reading`),
+    ``probe_session`` (:func:`probe_session_reading`; ``docs/notes/plans/usage_reading.md`` Section 3) or ``none``.
+    Which of the two works is for proof S13 to show; the default stays ``sdk_usage`` until then.
+    """
 
     model_config = ConfigDict(extra="forbid")
     pause_at: float = Field(95, gt=0, le=100)
     max_reading_age_minutes: float = Field(30, gt=0)
     resume_stagger_minutes: float = Field(5, ge=0)
-    lab_reading: Literal["sdk_usage", "none"] = "sdk_usage"
+    lab_reading: Literal["sdk_usage", "probe_session", "none"] = "sdk_usage"
 
 
 class Window(BaseModel):
-    """One rate-limit window of a reading: the share of the limit used, in percent."""
+    """One rate-limit window of a reading: the share of the limit used, in percent, and when it resets (Unix seconds)."""
 
     model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
     used_percentage: float = Field(ge=0, le=100, allow_inf_nan=False)
+    resets_at: float | None = Field(None, gt=0, allow_inf_nan=False)
 
 
 class Reading(BaseModel):
     """A usage reading: ``~/.lab/usage.json`` of an agent (untrusted) or the lab's own (spec Section 3.4).
 
-    ``resets_at`` and any other field are ignored: the lab never schedules by them.
+    Any other field is ignored. ``resets_at`` is ignored too, except in a reading the lab took itself, which the
+    restart without the owner may schedule by (``usage_reading.md`` Section 4; Q-SEC-1 step 5): an agent's
+    ``resets_at`` never schedules anything.
     """
 
     model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
@@ -307,6 +324,84 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
     return Reading(at=utc_now(), five_hour=Window(used_percentage=percent["five_hour"]), seven_day=Window(used_percentage=percent["seven_day"]))  # fmt: skip
 
 
+def probe_session_reading(sessions: Sessions) -> Reading | None:
+    """Take the lab's own usage reading through a small Claude session of the lab's own (``usage.lab_reading: probe_session``).
+
+    The method ``docs/notes/plans/usage_reading.md`` Section 3 proposes, because the owner's measurement
+    (Section 1) found ``rate_limits`` only in the status line of a running interactive session, and only
+    after that session's own reply. ``serve`` keeps one such session in tmux, outside every container, named
+    ``<lab>--usage-probe``: every tool off, the status line of the agents (``hooks/status_line``, so one writer of the file), a made-up
+    home, and the *agents'* token (Q-SEC-1: the account whose usage the agents spend), read by the shell from the
+    token file, never on a command line. It is started when absent or dead and left running between readings
+    (:meth:`Control.usage_cycle` ends it when the pause ends). A reading is: type one word and Enter into it with
+    ``tmux send-keys``, then wait until the status line writes a file whose time (the transcript's, hence the
+    reply's) is not older than the request. The reading is trusted, being the lab's own process's, and carries
+    ``resets_at``, which the fallback restart uses.
+
+    UNVERIFIED (proof S13; no real token was available): that the session starts without a trust or theme
+    dialog in a fresh home, that typed keys reach it once it has drawn anything, and that a ``setup-token``
+    session gets ``rate_limits``. Tested with the fake ``claude`` and ``tmux`` only.
+
+    Returns
+    -------
+    Reading or None
+        The reading, or ``None`` (logged) if the session could not start or did not answer within
+        :data:`PROBE_TIMEOUT_S`; the lab then keeps the agents paused, as for a failed ``sdk_usage`` reading.
+    """
+    name, home = lab_name(sessions.lab, "usage-probe"), sessions.root / "usage-reader"
+    claude, status_line = (
+        shutil.which("claude"),
+        sessions.mounts["/opt/lab/hooks"] / "status_line",
+    )
+    if claude is None:
+        logger.error("claude is not on PATH: no lab-side usage reading")
+        return None
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    usage = home / ".lab" / "usage.json"
+    try:
+        if (
+            pane_dead(sessions.sockets, name) is not False
+        ):  # no session, or its command has ended
+            run_tmux(sessions.sockets, "kill-session", "-t", f"={name}", check=False)
+            settings = json.dumps(
+                {"statusLine": {"type": "command", "command": str(status_line)}}
+            )
+            run_tmux(
+                sessions.sockets, "new-session", "-d", "-s", name, "--", "/usr/bin/env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
+                "DISABLE_AUTOUPDATER=1", "sh", "-c", 'CLAUDE_CODE_OAUTH_TOKEN="$(cat "$1")"; export CLAUDE_CODE_OAUTH_TOKEN; shift; exec "$@"',
+                "sh", str(check_private(sessions.claude_token)), claude, "--tools", "", "--settings", settings,
+            )  # fmt: skip
+            deadline = time.monotonic() + PROBE_TIMEOUT_S
+            while not run_tmux(
+                sessions.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False
+            ).stdout.strip():  # drawn nothing yet
+                if time.monotonic() > deadline:
+                    raise TimeoutError("the probe session drew nothing")
+                time.sleep(PROBE_POLL_S)
+        sent = time.time()
+        for keys in (["-l", PROBE_MESSAGE], ["Enter"]):
+            run_tmux(sessions.sockets, "send-keys", "-t", f"={name}:", *keys)
+        deadline = time.monotonic() + PROBE_TIMEOUT_S
+        while time.monotonic() < deadline:
+            try:
+                reading = Reading.model_validate_json(
+                    usage.read_bytes()[:USAGE_FILE_BYTES]
+                )
+                if reading.epoch >= sent - 1:  # "at" is whole seconds
+                    return reading
+            except (OSError, ValueError):  # no file yet, or half of one
+                pass
+            time.sleep(PROBE_POLL_S)
+        raise TimeoutError("the probe session did not answer")
+    except (subprocess.SubprocessError, OSError, TimeoutError) as error:
+        logger.error(
+            "the lab's own usage reading (probe session) failed: %s: %s",
+            type(error).__name__,
+            error,
+        )
+        return None
+
+
 def progress_times(notebook: Path, state: Path) -> dict[str, float]:
     """Return each agent's newest trial, checkpoint, finding or report, in seconds since the epoch (Plan L1088).
 
@@ -390,8 +485,14 @@ class Control:
         progress: Callable[[], Mapping[str, float]],
         sockets: Path,
         clock: Callable[[], float] = time.time,
+        finished: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
-        self.sessions, self.events, self.usage = sessions, events, usage
+        self.sessions, self.events, self.usage, self.finished = (
+            sessions,
+            events,
+            usage,
+            finished,
+        )
         self.add_agent, self.reload, self.progress, self.sockets, self.clock = (
             add_agent,
             reload,
@@ -689,8 +790,12 @@ class Control:
             f"; waiting for memory: {', '.join(waiting)}" if waiting else ""
         )
 
-    def replace(self, agent: str) -> str:
+    def replace(self, agent: str, *, note: str | None = None) -> str:
         """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
+
+        With ``note`` (the path of the problem's handoff note in the notebook; :meth:`retire`, G30) the student has
+        finished its approach and written its handoff, so it is not asked to wind down, and its successor's first
+        prompt points at the note (:data:`~autoresearch.agent.HANDOFF_PROMPT`).
 
         If the successor's socket cannot be made, only this command fails: the owner is told
         (``agent.died`` about the successor), the successor stays ``stopped`` as ``created`` and
@@ -709,7 +814,9 @@ class Control:
             If the successor's proxy socket could not be made.
         """
         with self._replace_lock:
-            new = self.sessions.replace(agent, wind_down=self.wind_down)
+            new = self.sessions.replace(
+                agent, wind_down=None if note else self.wind_down
+            )
             try:
                 self.add_agent(self.sessions.proxy_agent(new))
             except Exception as error:
@@ -720,7 +827,7 @@ class Control:
                 if (
                     self.sessions.read_record(new).stop_reason == "created"
                 ):  # not started by a nested retry
-                    self.sessions.start(new)
+                    self.sessions.start(new, note and HANDOFF_PROMPT.format(note=note))
             except AdmissionDelayed as delay:
                 with self._lock:
                     self.queue.append((self.clock(), new))
@@ -905,9 +1012,8 @@ class Control:
             and now >= self._next_own
         ):
             self._next_own = now + OWN_READING_S
-            own = sdk_usage_reading(
-                self.sessions.claude_token, self.sessions.root / "usage-reader"
-            )
+            own = (probe_session_reading(self.sessions) if config.lab_reading == "probe_session" else sdk_usage_reading(self.sessions.claude_token, self.sessions.root / "usage-reader"))  # fmt: skip
+            fallback = False
             if own is None:
                 if not self._missing:
                     self._missing = True
@@ -917,8 +1023,35 @@ class Control:
                         "usage",
                         "the lab's own usage reading failed; the agents stay paused",
                     )
-            elif own.peak[0] < config.pause_at:
-                self._missing = False
+                # Fallback (usage_reading.md Section 4; Q-SEC-1 step 5): restart after the reset time of the window that
+                # caused the pause, as the lab itself last read it, if that reset lay after the pause began (an older
+                # reading names a window that has ended). Trusts no agent's file; an agent's file only pauses.
+                try:
+                    last = Reading.model_validate_json((self.state / "lab_reading.json").read_bytes()[:USAGE_FILE_BYTES])  # fmt: skip
+                except (OSError, ValueError):  # none yet, or damaged: no fallback
+                    last = None
+                window = (pause.trigger or {}).get("window")
+                windows = [window] if window in WINDOWS else WINDOWS
+                began = (
+                    datetime.strptime(pause.since, "%Y-%m-%dT%H:%M:%SZ")
+                    .replace(tzinfo=UTC)
+                    .timestamp()
+                )
+                resets = [
+                    r
+                    for w in windows
+                    if last and (r := getattr(last, w).resets_at) and r > began
+                ]
+                fallback = (
+                    bool(resets) and now >= max(resets) + FUTURE_SKEW_S
+                )  # the same tolerance of clocks
+            else:
+                write_durable(
+                    self.state / "lab_reading.json", own.model_dump_json() + "\n"
+                )
+            if fallback or (own is not None and own.peak[0] < config.pause_at):
+                if own is not None:
+                    self._missing = False
                 # The reading took seconds, in which the owner may have paused, stopped or resumed:
                 # only a usage pause that still stands is ended, and only for agents still paused for it.
                 records, _ = self.sessions.load()
@@ -927,7 +1060,7 @@ class Control:
                     return
                 paused_for_usage = [a for a in paused_for_usage if a in records and (records[a].state, records[a].stop_reason) == ("paused", "usage")]  # fmt: skip
                 trigger = pause.trigger or {}
-                if trigger.get("agent") in records and trigger.get("percent", 0) - getattr(own, trigger.get("window", "five_hour")).used_percentage > DISPUTE_POINTS:  # fmt: skip
+                if own is not None and trigger.get("agent") in records and trigger.get("percent", 0) - getattr(own, trigger.get("window", "five_hour")).used_percentage > DISPUTE_POINTS:  # fmt: skip
                     agent = trigger["agent"]
                     # Not if the owner stopped or replaced it since.
                     if records[agent].state == "paused":
@@ -944,6 +1077,10 @@ class Control:
                     self._ignore_before, self._last_fresh = now, None
                     (self.state / "pause.json").unlink(missing_ok=True)
                     self._queue_staggered(paused_for_usage, now)
+                if (
+                    config.lab_reading == "probe_session"
+                ):  # the probe is needed during a pause only
+                    run_tmux(self.sessions.sockets, "kill-session", "-t", f"={lab_name(self.sessions.lab, 'usage-probe')}", check=False)  # fmt: skip
 
     def wake(self) -> None:
         """Nudge each idle agent that has news (G24, Q-WAKE-1 (a)): wake an agent whose turn ended when something addressed to it happened.
@@ -958,6 +1095,28 @@ class Control:
         for agent, record in self.sessions.load()[0].items():
             if agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq):  # fmt: skip
                 self._try(self.sessions.nudge, agent, FIRST_PROMPT)
+
+    def retire(self) -> None:
+        """Replace each student whose approach has ended and whose handoff note is written by a fresh one (G30, D-049, D-050, Q-FLOW-1 (a)).
+
+        ``finished`` names the students that wrote a handoff note at an approach end
+        (:meth:`~autoresearch.flow_tools.FlowTools.finished_students`). One is replaced when it still runs, or when a
+        crash left its replacement unfinished (the record says ``replaced`` and the successor is missing or
+        ``stopped`` as ``created``); a student already replaced and its successor started is left alone, so the
+        replacement happens once. Not while the lab is paused: a successor would start through the pause. Runs here,
+        outside the lab's lock, because :meth:`replace` waits for sockets and memory.
+        """
+        if read_pause(self.state) is not None:
+            return
+        records, _ = self.sessions.load()
+        for student, note in self.finished().items():
+            record = records.get(student)
+            if record is None or record.state not in ("running", "replaced"):
+                continue
+            successor = records.get(self.sessions.successor(student))
+            if record.state == "replaced" and successor and (successor.state, successor.stop_reason) != ("stopped", "created"):  # fmt: skip
+                continue
+            self._try(self.replace, student, note=note)
 
     def _queue_staggered(self, agents: list[str], now: float) -> None:
         """Queue ``agents`` in admission order, one every ``resume_stagger_minutes`` from now (spec Section 2.3, rule 2)."""
@@ -1152,7 +1311,13 @@ class Control:
         duration of that measurement (at most ``rread.READ_TIMEOUT_S``), an agent that was
         marked before the restart can still submit a trial.
         """
-        parts = (self.usage_cycle, self._watchdog_when_due, self.drain, self.wake)
+        parts = (
+            self.usage_cycle,
+            self._watchdog_when_due,
+            self.drain,
+            self.wake,
+            self.retire,
+        )
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             try:
                 part()

@@ -571,7 +571,10 @@ def test_the_proxy_learns_the_successor_before_it_starts(lab, two, monkeypatch):
     monkeypatch.setattr(
         two.sessions,
         "start",
-        lambda agent_id: (order.append(f"start {agent_id}"), real(agent_id))[1],
+        lambda agent_id, prompt=None: (
+            order.append(f"start {agent_id}"),
+            real(agent_id, prompt),
+        )[1],
     )
     two.control.replace(S1)
     assert order == ["add_agent", "start student1-g2"]

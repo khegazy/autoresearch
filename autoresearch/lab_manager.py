@@ -830,6 +830,7 @@ async def serve(
         control = Control(
             sessions, events, lab.usage, add_agent, reload,
             partial(progress_times, lab.paths.notebook, state), sockets,
+            finished=parts.flow.finished_students if parts.flow is not None else dict,
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])

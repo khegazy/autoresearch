@@ -78,6 +78,20 @@ A pause has no wind-down: it is used when usage is near the limit, where waiting
 **Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have
 news (`docs/design/sessions.qmd` Section 2.6).
 
+### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))
+
+`FlowTools.write_handoff` (a student tool) is refused until the caller's approach has ended; the note it writes
+names the student. Each pass of `Control.cycle` runs `Control.retire`, which asks `FlowTools.finished_students`
+(passed to `Control` as `finished`) for the students that wrote a note and calls `Control.replace(student,
+note=...)` for each one that still runs, or whose replacement a crash left unfinished (record `replaced`,
+successor missing or `stopped` as `created`); a student already replaced with its successor started is skipped,
+so the replacement happens once. It does not run while the lab is paused. Because the student has written
+its note and gone idle, it is **not** asked to wind down; its successor starts with the first prompt "Read the
+handoff note /lab/notebook/<path>, then call lab_state and continue." (`agent.HANDOFF_PROMPT`). A successor
+started by the queue (memory short) or by `resume_all` after a crash gets the ordinary first prompt; `roles/student.md` tells every student to read
+the note first, so the note is read either way. A student that ends its approach and never writes the note
+is not replaced (no one writes it for it). *Not tested with a real Claude*: that a student calls `write_handoff` when told.
+
 ## 4. The usage rule
 
 Agents write `~/.lab/usage.json` (the status line's `rate_limits`); they may lie or be wrong, so
@@ -108,6 +122,25 @@ reply and not on the timer.
    below 95 end the pause, and the agents start again one every `resume_stagger_minutes` (5). A
    failed reading leaves everyone paused and raises `usage.reading_missing` once. **This
    command and its output format are unverified (S13).**
+
+   `usage.lab_reading: probe_session` (G28, `control.probe_session_reading`) reads the limits the way the
+   agents do: one extra tmux session `<lab>--usage-probe` runs `claude` with `--tools ""` and the
+   managed status line, in its own home (`<sessions root>/usage-reader`), with the agents' token read from
+   the token file by the shell that starts it (it is never in an argument). Each reading sends the
+   one-word message `ok`, then waits until the status line has written a `.lab/usage.json` dated by the new
+   reply (`hooks/status_line`, Section 4), up to `PROBE_TIMEOUT_S` (120 s). The session is kept between
+   readings and ended when the pause ends. Every good own reading is kept in `state/lab_reading.json`.
+   **Fallback** (usage_reading.md Section 4): when the own reading fails, the agents are restarted (one
+   every `resume_stagger_minutes`) once the reset time of the window that caused the pause has passed,
+   where that reset time is the one the *lab* last read (`Window.resets_at`) and only if it lies after the
+   pause began; an agent's file never schedules a restart. Without a reading of the lab's own with a
+   reset time (always so with `sdk_usage`, which reports none) there is no fallback and the agents stay
+   paused until a reading succeeds or the owner resumes them. The fallback is tried at each own reading
+   (every 15 minutes), so a restart may come up to 15 minutes after the reset. Not applied: usage_reading.md
+   Section 4's "tell the owner only after a day"; `usage.reading_missing` is raised at the first failure,
+   as before. *Tested* with the fake `claude` and `tmux` (a fake status line writer, `send-keys`);
+   *needs the real session (S13)*: that an interactive `claude` with no tools accepts the typed message
+   and the status line runs in it, and that the `setup-token` token is accepted.
 4. **Dispute.** If the lab's reading is more than 10 points below the reading that caused the
    pause, the agent that wrote it stays paused as `usage_dispute`, its file is ignored until the
    owner runs `resume <agent>`, and `usage.reading_disputed` goes to the owner.

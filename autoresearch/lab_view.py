@@ -90,6 +90,16 @@ STUDENT_BLOCK = (
 )
 
 
+def approach_ended(report: Report, mark: Decision) -> bool:
+    """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
+
+    The one rule of the Stop gate (:meth:`LabView.stop`) and of ``FlowTools.write_handoff``.
+    """
+    return mark.value == "rejected_by_professor" or (
+        mark.value == "approved_by_professor" and report.stage == "close"
+    )
+
+
 class LabView:
     """``lab_state`` and the hooks, over the lab's records.
 
@@ -279,7 +289,11 @@ class LabView:
 
         def waiting(report: Report, mark: Decision | None) -> bool:
             """Say whether a report is in: it has no mark yet, accepted by the postdoc (the professor is next), or one that ended the approach (rejected, or a closing report approved). A student replaced at the approach end (D-050) may stop; one whose report was returned, sent back or approved to go on has work to do."""
-            return mark is None or mark.value in ("accepted_by_postdoc", "rejected_by_professor") or (mark.value == "approved_by_professor" and report.stage == "close")  # fmt: skip
+            return (
+                mark is None
+                or mark.value == "accepted_by_postdoc"
+                or approach_ended(report, mark)
+            )
 
         holds = (
             any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)

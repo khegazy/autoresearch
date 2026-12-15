@@ -69,7 +69,7 @@ SAMPLES = {
     "meeting": ("M-0001", {"type": "general", "convener": "postdoc"}, {"slug": "first-meeting"}),
     "request": ("R-0001", {"reason": "blocked", "problem": "P-001", "student": "student1-g1", "judged": False, "round_cap": 2}, {}),
     "digest": ("D-2026-12-14", {"period": {"start": "2026-12-13T00:00:00Z", "end": "2026-12-14T00:00:00Z"}, "facts": {}}, {}),
-    "handoff": ("HO-001", {"student": "student1-g1", "problem": "P-001"}, {}),
+    "handoff": ("HO-P-001", {"student": "student1-g1", "approach": "A-001", "problem": "P-001"}, {}),
     "alert": ("AL-0001", {"scope": {"paths": ["src/*.py"]}, "reason": "r", "main_commit": COMMIT}, {}),
     "question": ("Q-0001", {"text": "why?"}, {}),
     "direction": ("DIR-01", {"title": "t", "goal": "g"}, {}),
@@ -221,7 +221,7 @@ def test_every_kind_round_trips_through_its_file_and_is_committed(nb, kind):
         ("investigation", "investigations/IV-001.md"), ("memo", "memos/MEMO-0001.md"),
         ("meeting", "meetings/2026-12-14_M-0001_first-meeting.md"), ("request", "requests/R-0001.md"),
         ("question", "questions/Q-0001.md"), ("digest", "digests/D-2026-12-14.md"),
-        ("handoff", "problems/P-001/handoffs/HO-001.md"), ("alert", "alerts/AL-0001.md"), ("direction", "directions/DIR-01.md"),
+        ("handoff", "problems/P-001/handoff.md"), ("alert", "alerts/AL-0001.md"), ("direction", "directions/DIR-01.md"),
     ],
 )  # fmt: skip
 def test_notebook_paths_are_those_of_section_3_2(kind, expected):

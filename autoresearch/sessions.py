@@ -947,6 +947,20 @@ class Sessions:
                 else record
             )
 
+    @staticmethod
+    def successor(agent_id: str) -> str:
+        """Return the id of a student's successor, the next generation on the same slot (``student1-g1`` gives ``student1-g2``).
+
+        Raises
+        ------
+        ValueError
+            If the agent is not a student.
+        """
+        match = re.fullmatch(r"(student[1-8])-g([0-9]+)", agent_id)
+        if match is None:
+            raise ValueError(f"only students can be replaced, not {agent_id!r}")
+        return f"{match[1]}-g{int(match[2]) + 1}"
+
     def replace(self, agent_id: str, *, wind_down: WindDown | None = None) -> str:
         """Stop a student for good, deregister it, and create its successor; return the new id.
 
@@ -966,10 +980,7 @@ class Sessions:
         ValueError
             If the agent is not a student, or its successor has started.
         """
-        match = re.fullmatch(r"(student[1-8])-g([0-9]+)", agent_id)
-        if match is None:
-            raise ValueError(f"only students can be replaced, not {agent_id!r}")
-        new_id = f"{match[1]}-g{int(match[2]) + 1}"
+        new_id = self.successor(agent_id)
         if (self.state / "agents" / new_id / "resume.json").exists():
             successor = self.read_record(new_id)
             if (successor.state, successor.stop_reason) != ("stopped", "created"):

@@ -86,6 +86,7 @@ FORWARD_THEN_EXEC = (
 # stand-in has no ``lab_state`` tool, so it is told to follow its role file instead.
 FIRST_PROMPT = "Call lab_state and continue."
 STANDIN_PROMPT = "Read your role file and continue."
+HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single

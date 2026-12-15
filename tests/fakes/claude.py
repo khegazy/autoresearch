@@ -10,11 +10,14 @@ argument list and the variables of its environment) and then waits to be signall
 ``claude -p /usage ...`` (the lab's own usage reading, WP9c; format UNVERIFIED, no real token was
 available) prints ``$HOME/usage_output.txt`` and exits 0, or exits 1 if the file is missing; it
 writes ``$HOME/usage_run.json`` (argument list, environment, working folder) first, atomically.
+
+Started with ``--settings`` and neither ``--session-id`` nor ``--resume`` it is the lab's usage probe (see below).
 """
 
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -51,6 +54,35 @@ if new and exists(new):
 if old and not exists(old):
     print(f"No conversation found with session ID: {old}", file=sys.stderr)
     sys.exit(1)
+if not (new or old) and "--settings" in args:
+    # The lab's usage probe (``control.probe_session_reading``): an interactive session with no session flag. It
+    # answers every line typed into it by appending to a transcript and running the status line of ``--settings``
+    # with the ``rate_limits`` of ``$HOME/probe_limits.json`` (a test writes it; without it the session stays silent).
+    # ``$HOME/probe_run.json`` holds its arguments and environment.
+    write_atomically(
+        home / "probe_run.json", json.dumps({"args": args, "env": dict(os.environ)})
+    )
+    status_line = json.loads(args[args.index("--settings") + 1])["statusLine"][
+        "command"
+    ]
+    transcript = home / ".claude" / "projects" / "-probe" / "probe.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    print("fake claude ready", flush=True)
+    for line in sys.stdin:
+        with transcript.open("a") as session:
+            session.write(json.dumps({"type": "reply", "to": line.strip()}) + "\n")
+        if (home / "probe_limits.json").exists():
+            event = {
+                "transcript_path": str(transcript),
+                "rate_limits": json.loads((home / "probe_limits.json").read_text()),
+            }
+            subprocess.run(
+                [sys.executable, "-I", status_line],
+                input=json.dumps(event),
+                text=True,
+                check=False,
+            )
+    sys.exit(0)
 (projects / "-work").mkdir(parents=True, exist_ok=True)
 with (projects / "-work" / f"{new or old}.jsonl").open("a") as session:
     session.write(json.dumps({"type": "start", "resumed": bool(old)}) + "\n")
