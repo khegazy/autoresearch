@@ -68,7 +68,12 @@ CONTAINER_LIMITS = (
 )  # fmt: skip
 # The only names an env file may hold (interface specification, Section 1.3). The host's
 # podman-hpc hook reads the container's environment, so no other name may get in.
-SECRET_NAMES = ("CLAUDE_CODE_OAUTH_TOKEN", "THE_LAB_PASSWORD")
+# ``STANDIN_CONSOLE_PASSWORD`` is the stand-in professor's console login (spec Section 1.3, stand-in row).
+SECRET_NAMES = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "THE_LAB_PASSWORD",
+    "STANDIN_CONSOLE_PASSWORD",
+)
 
 # Starts the forwarder, checks it survived its own start (a port in use would make it exit
 # at once), then replaces the shell with the real command, "$@".
@@ -341,10 +346,10 @@ def agent_run_command(
     resume: bool,
     agent_flags: Sequence[str],
     env_file: Path,
-    clone: Path,
+    clone: Path | None,
     home: Path,
-    socket_dir: Path,
-    managed_dir: Path,
+    socket_dir: Path | None,
+    managed_dir: Path | None,
     role_file: Path,
     read_only_mounts: Mapping[str, Path] | None = None,
     command: Sequence[str] | None = None,
@@ -367,6 +372,11 @@ def agent_run_command(
       ``--privileged``, ``--cap-add`` and host namespaces are refused.
     - Only the mounts below, all read-only except the clone and home.
     - Secrets only through ``--env-file``, which must be a mode-600 file owned by you.
+    - **The stand-in professor** (test labs; spec Section 1.3, stand-in row) is the call with
+      ``clone``, ``socket_dir`` and ``managed_dir`` all ``None``: no clone, no proxy socket, no
+      forwarder and no MCP configuration, so it reaches the lab only as the professor would; its
+      working folder is its home, and ``read_only_mounts`` are its own (notebook, inbox, console
+      sockets). Giving some of the three and not the others is refused.
 
     Parameters
     ----------
@@ -389,10 +399,10 @@ def agent_run_command(
     env_file : Path
         Mode-600 file with the secrets (see :func:`write_env_file`).
     clone, home : Path
-        The agent's own clone (``/work``) and home (``/home/agent``, holds ``.claude``), read-write.
-    socket_dir : Path
+        The agent's own clone (``/work``; ``None`` for the stand-in) and home (``/home/agent``, holds ``.claude``), read-write.
+    socket_dir : Path or None
         Folder holding only this agent's ``proxy.sock``; mounted read-only at ``/run/lab/sock``.
-    managed_dir : Path
+    managed_dir : Path or None
         Folder written by :func:`write_managed_settings`; read-only at ``/etc/claude-code``.
     role_file : Path
         The role prompt, read-only at ``/opt/lab/role.md``.
@@ -411,8 +421,9 @@ def agent_run_command(
     ------
     ValueError
         On a bad name, effort, session id, mount path, or env file (not a regular file of
-        yours with mode 600), or if ``agent_flags`` sets no network (in the ``--network=``
-        form) or a flag that weakens the wall.
+        yours with mode 600), if ``agent_flags`` sets no network (in the ``--network=``
+        form) or a flag that weakens the wall, or if ``clone``, ``socket_dir`` and
+        ``managed_dir`` are not all given or all ``None``.
     FileNotFoundError
         If a host path does not exist.
     """
@@ -428,9 +439,17 @@ def agent_run_command(
         raise ValueError(f"agent_flags must set the agent network and nothing that "
                          f"weakens the wall: {agent_flags}")  # fmt: skip
     check_private(env_file)
+    standin = clone is None
+    if (socket_dir is None, managed_dir is None) != (standin, standin):
+        raise ValueError("clone, socket_dir and managed_dir are all given (an agent) or all None (the stand-in)")  # fmt: skip
 
-    mounts = [(clone, WORK_DIR, "rw"), (home, AGENT_HOME, "rw")]
-    mounts += [(socket_dir, SOCKET_DIR, "ro"), (managed_dir, MANAGED_DIR, "ro")]
+    mounts = [] if standin else [(clone, WORK_DIR, "rw")]
+    mounts += [(home, AGENT_HOME, "rw")]
+    mounts += (
+        []
+        if standin
+        else [(socket_dir, SOCKET_DIR, "ro"), (managed_dir, MANAGED_DIR, "ro")]
+    )
     mounts += [(role_file, ROLE_FILE, "ro")]
     mounts += [
         (host, target, "ro") for target, host in (read_only_mounts or {}).items()
@@ -448,7 +467,7 @@ def agent_run_command(
     }}}  # fmt: skip
     claude = [
         "claude", "--permission-mode=auto", f"--model={model}", f"--effort={effort}",
-        f"--append-system-prompt-file={ROLE_FILE}", f"--mcp-config={json.dumps(mcp)}",
+        f"--append-system-prompt-file={ROLE_FILE}", *([] if standin else [f"--mcp-config={json.dumps(mcp)}"]),
         "--strict-mcp-config", "--setting-sources=user",
         *([f"--resume={session_id}", "--system-prompt-snapshot=off"] if resume
           else [f"--session-id={session_id}"]),
@@ -459,8 +478,9 @@ def agent_run_command(
         f"--userns=keep-id:uid={AGENT_UID},gid={AGENT_UID}",
         "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS,
         "--env-file", str(env_file),
-        "-e", f"HOME={AGENT_HOME}", "-e", f"THE_LAB_API_URL={API_URL}",
-        "-e", f"THE_LAB_USER={agent_id}", "-e", "DISABLE_AUTOUPDATER=1",
-        *volume_flags, "-w", WORK_DIR, image,
-        "sh", "-c", FORWARD_THEN_EXEC, "agent", *(command or claude),
+        "-e", f"HOME={AGENT_HOME}",
+        *([] if standin else ["-e", f"THE_LAB_API_URL={API_URL}", "-e", f"THE_LAB_USER={agent_id}"]),
+        "-e", "DISABLE_AUTOUPDATER=1",
+        *volume_flags, "-w", AGENT_HOME if standin else WORK_DIR, image,
+        *((command or claude) if standin else ("sh", "-c", FORWARD_THEN_EXEC, "agent", *(command or claude))),
     ]  # fmt: skip

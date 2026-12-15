@@ -847,7 +847,11 @@ class Control:
             orphans := [a for a in paused_for_usage if a not in waiting]
         ):
             self._queue_staggered(orphans, now)
-        running = [a for a, r in records.items() if r.state == "running"]
+        running = [
+            a
+            for a, r in records.items()
+            if r.state == "running" and role_of(a) != "standin"
+        ]  # the stand-in has no usage file here
         if running and pause is None:
             try:
                 files = read_usage_files(
@@ -1048,7 +1052,7 @@ class Control:
            does not pause it, whatever it finds.
         """
         config, over = self.sessions.config, self.sessions.folder_over
-        running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and (a in over or not marked_only)]  # fmt: skip
+        running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and role_of(a) != "standin" and (a in over or not marked_only)]  # fmt: skip  # the stand-in has no clone
         if not running or (
             self._folders is not None and self._folders.proc.poll() is None
         ):
