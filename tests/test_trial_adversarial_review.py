@@ -142,11 +142,17 @@ def test_an_io_error_of_the_file_system_while_measuring_out_does_not_kill_and_ch
     Lustre ``EIO``/``ESTALE`` at one check kills a healthy trial, which is then charged as
     ``nonzero_exit``.
     """
-    monkeypatch.setattr(
-        trial,
-        "tree_usage",
-        lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error")),
-    )
+    calls = iter(
+        [OSError(errno.EIO, "Input/output error")]
+    )  # one transient error, then fine
+
+    def measure(*args, **kwargs):
+        error = next(calls, None)
+        if error:
+            raise error
+        return (1, 0, 1, 0)
+
+    monkeypatch.setattr(trial, "tree_usage", measure)
     folder = make_trial(lab, overrides={"sleep": 1})
     try:
         assert supervise(lab, [folder], monkeypatch) == {"T-000001": 0}

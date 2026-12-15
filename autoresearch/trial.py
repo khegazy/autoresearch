@@ -632,10 +632,11 @@ def run_step(
        ``max_depth``). Once ``cancel`` exists or a limit is passed, or ``out/`` cannot be
        measured because of something the trial did (fail closed: it may have made it
        unreadable; see :data:`TRIAL_FAULT_ERRNOS`), or two checks in a row lost entries that
-       vanished during the walk (a trial that keeps renaming folders), it kills the trial's
-       container by name at every check until the step ends (the other steps keep running).
-       A file-system error that is not the trial's fault is printed to the supervisor's own
-       stderr and the check is tried again at the next interval. A limit or a failure adds
+       vanished during the walk or failed with an error that is not in that set (a trial
+       that keeps renaming folders, or provokes errors such as ``ESTALE``), it kills the
+       trial's container by name at every check until the step ends (the other steps keep
+       running). One such inconclusive check is printed to the supervisor's own stderr and
+       the check is tried again at the next interval. A limit or a failure adds
        ``[lab] the trial was stopped: <reason>`` as the last line of ``stderr.log``; the step
        then ends with a nonzero code, which is how the lab sees it, and the contents of
        ``out/`` are removed once the container is gone (the trial is failed and nothing in it
@@ -730,7 +731,9 @@ def run_step(
     for reader in readers:
         reader.start()
     reason = previous = None
-    unsure = 0  # checks in a row with vanished entries
+    unsure = (
+        0  # inconclusive checks in a row: entries vanished, or the file system failed
+    )
     if threading.current_thread() is threading.main_thread():
 
         def on_sigterm(signum: int, frame: object) -> NoReturn:
@@ -749,8 +752,9 @@ def run_step(
                 except OSError as error:
                     if error.errno in TRIAL_FAULT_ERRNOS:
                         reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
-                    else:  # the file system's fault: try again at the next check
+                    else:  # maybe the file system's fault: try again at the next check
                         print(f"[lab] cannot measure {trial_dir}/out: {error}", file=sys.stderr, flush=True)  # fmt: skip
+                        unsure += 1
                 else:
                     reason = (
                         f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
@@ -758,12 +762,14 @@ def run_step(
                         else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
                         else None
                     )  # fmt: skip
-                    # A walk that lost entries may have missed files; a trial that keeps renaming
-                    # folders could hide them at every check, a checkpoint rotation rarely
-                    # collides twice in a row (reasoning, not measured).
                     unsure = unsure + 1 if vanished else 0
-                    if unsure >= 2 and not reason:
-                        reason = "out/ cannot be measured (entries vanished during two checks in a row)"
+                # Fail closed after two inconclusive checks in a row. A walk that lost entries may
+                # have missed files, and a trial that keeps renaming folders could hide them, or
+                # provoke errors such as ESTALE, at every check; a checkpoint rotation or a real
+                # file-system fault rarely spans two checks (reasoning, not measured). A real fault
+                # that lasts that long stops the trial as its own failure, which is accepted.
+                if unsure >= 2 and not reason:
+                    reason = "out/ cannot be measured (two checks in a row were inconclusive)"
             if cancel.exists() or reason:
                 # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
                 # container running, so the container is killed by name; ``--rm`` then

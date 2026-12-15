@@ -12,6 +12,7 @@ GPU node by ``tests/site/test_trial_site.py``.
 
 import ast
 import contextlib
+import errno
 import itertools
 import json
 import math
@@ -843,10 +844,32 @@ def test_two_checks_in_a_row_with_vanished_entries_stop_the_trial(
     if code:
         assert stopped_line(folder) == (
             "[lab] the trial was stopped: out/ cannot be measured "
-            "(entries vanished during two checks in a row)"
+            "(two checks in a row were inconclusive)"
         )
     else:
         assert "stopped" not in (folder / "stderr.log").read_text()
+
+
+@pytest.mark.parametrize("errno_", [errno.ESTALE, errno.EIO])
+def test_two_checks_in_a_row_that_fail_with_a_file_system_error_stop_the_trial(
+    lab, monkeypatch, errno_
+):
+    """One file-system error is retried, but a trial that can provoke one at every check (a
+    rename racing the walk can give ``ESTALE``) must not escape the limits: fail closed."""
+
+    def measure(*args, **kwargs):
+        raise OSError(errno_, os.strerror(errno_))
+
+    monkeypatch.setattr(trial, "tree_usage", measure)
+    folder = make_trial(lab, overrides={"sleep": 60})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    finally:
+        kill_containers(lab)
+    assert stopped_line(folder) == (
+        "[lab] the trial was stopped: out/ cannot be measured "
+        "(two checks in a row were inconclusive)"
+    )
 
 
 def test_a_trial_stopped_for_a_limit_leaves_nothing_in_out_and_keeps_its_logs(
