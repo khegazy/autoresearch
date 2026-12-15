@@ -494,6 +494,13 @@ def test_a_reload_of_delta_reaches_nominate_candidate_and_is_refused_while_a_can
         0.2,
         0.01,
     )
+    edit(lab.private / "lab.yaml", lambda d: d["acceptance"].update(delta=1e-300))
+    with pytest.raises(
+        ValueError, match="delta"
+    ):  # DELTA_MIN: a rounding step this fine would show the unrounded score
+        reload()
+    assert phase1.sub.lab.acceptance.delta == 0.2
+    edit(lab.private / "lab.yaml", lambda d: d["acceptance"].update(delta=0.2))
     edit(
         lab.private / "lab.yaml", lambda d: d["budget"]["approval"].update(per_trial=1)
     )  # any other key: still refused

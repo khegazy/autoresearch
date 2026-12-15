@@ -59,7 +59,13 @@ from autoresearch.records import (
 from autoresearch.scorer import read_file
 from autoresearch.scoring import VISIBLE_KINDS, agent_view
 from autoresearch.show import show
-from autoresearch.submission import CANCELLABLE, PoolSize, Submission
+from autoresearch.submission import (
+    CANCELLABLE,
+    RERUNS_PER_ARM,
+    TERMINAL,
+    PoolSize,
+    Submission,
+)
 from autoresearch.trial import utc_now
 
 logger = logging.getLogger(__name__)
@@ -321,7 +327,10 @@ class TrialTools:
         written. The case set is ``<private>/hidden/<case_set>``: ``cases.yaml`` (a mapping of case
         name to the case's Hydra overrides, which become the run's ``overrides``), ``inputs/`` (copied
         into each run as ``/cases``) and ``refs/`` (only the scorer's ``/refs``, never a trial's folder).
-        The two jobs hold a reservation (:meth:`Submission.reserve`) and go to Slurm together. No run
+        The two jobs hold a reservation (:meth:`Submission.reserve`) and go to Slurm together. The
+        reservation also covers one rerun job per arm (:data:`~autoresearch.submission.RERUNS_PER_ARM`,
+        :meth:`judge`): the project's budget is checked for the two arms and the reruns, the pool and
+        the counters agents see only for the two arms at their reserved size (Q-BUDGET-2 (a)). No run
         id comes back.
 
         Returns
@@ -379,6 +388,7 @@ class TrialTools:
         )  # one run per (case, seed), case-major
         _, total = sub.quote(template, approach.trial_steps, seeds, one_job=True)
         sub.check_budgets("full_eval", problem, None, 2 * total, 2 * len(seeds))
+        sub.check_budgets("seed_rerun", problem, None, (2 + 2 * RERUNS_PER_ARM) * total, 0)  # the reruns the reservation allows: the project's budget only; the pool agents see charges the reserved size once (Q-BUDGET-2 (a))  # fmt: skip
         number = len(existing) + 1
         candidate_id = f"C-{problem.id}-{number:02d}"
         best = self.current_best(problem)
@@ -513,9 +523,13 @@ class TrialTools:
            ``not_judged``, the other hidden runs are cancelled and nothing is rerun.
         2. Any other failed run (a lab fault, a refused submission, any run of the current best) gets one
            rerun: a new ``full_eval`` run with ``retry_of`` and the failed run's case, seed and commit; the
-           pair is recorded in ``seed_reruns``. The failed runs of one arm found in one pass are made by one
-           ``add_batch`` call (jobs of at most ``gpus_per_node`` runs each). A rerun made by another part of
-           the lab is recorded, not repeated.
+           pair is recorded in ``seed_reruns``. The rerun waits until every run of its arm has ended (its job
+           has ended and its slot is free), then all the failed runs of the arm are made by one ``add_batch``
+           call under the candidate's reservation: one job per arm, however many runs (they take turns), in
+           the arm's slot, so it takes no slot of ``jobs.total_max`` that a student could see and costs the
+           agents' counters nothing (Q-BUDGET-2 (a)). The reservation allows :data:`~autoresearch.submission.RERUNS_PER_ARM`
+           such job per arm; a rerun beyond it makes the candidate ``not_judged``. A rerun made by another
+           part of the lab is recorded, not repeated.
         3. A rerun that itself ended ``failed`` or ``invalid`` makes the candidate ``not_judged``.
         4. When every run of both arms, or its rerun, is scored, the two ``(cases, seeds)`` grids of
            ``acceptance.primary_score`` are tested with :func:`autoresearch.acceptance.acceptance_test` at
@@ -544,14 +558,18 @@ class TrialTools:
                     else:
                         todo[arm].append(run)
         changed = False
-        for failed in todo.values():
+        for arm, failed in todo.items():
             fresh = [r for r in failed if r not in retried]
-            if fresh and reason is None:
+            if fresh and reason is None and all(sub.state(t) in TERMINAL | {"scored"} for t in arms[arm]):  # the arm's job has ended: its slot is free for the rerun  # fmt: skip
                 first = sub.runs[fresh[0]]
                 # The case as the failed run got it (``inputs.json``): re-parsing its ``key=value`` text could change it ("1e-3" -> 0.001).
-                made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh)  # fmt: skip
-                retried |= dict(zip(fresh, made, strict=True))
-            for r in failed if reason is None else []:
+                try:
+                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh, reservation=c.id)  # fmt: skip
+                except ValueError as error:  # more reruns than the reservation made at the nomination allows
+                    reason = f"no seed rerun left: {error}"
+                else:
+                    retried |= dict(zip(fresh, made, strict=True))
+            for r in [r for r in failed if r in retried] if reason is None else []:
                 c.seed_reruns.append(SeedRerun(failed=r, retry=retried[r]))
                 changed = True
         if reason is None:

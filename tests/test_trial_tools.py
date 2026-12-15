@@ -635,6 +635,11 @@ def test_a_failed_hidden_seed_is_rerun_once_and_two_failures_make_it_not_judged(
     assert record().seed_reruns == [] and record().verdict is None  # nothing failed yet
     end_run(lab, failed)
     lab.tools.step()
+    assert record().seed_reruns == []  # the rerun waits until the arm's job has ended
+    for t in record().challenger_runs:
+        if t != failed:
+            end_run(lab, t, "scored")
+    lab.tools.step()
     lab.tools.step()  # idempotent
     rerun = record().seed_reruns
     assert len(rerun) == 1 and rerun[0].failed == failed

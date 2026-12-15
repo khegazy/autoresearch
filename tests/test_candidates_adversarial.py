@@ -12,12 +12,13 @@ import json
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from autoresearch.submission import Digest
+from autoresearch.submission import DELTA_MIN, POOLED, Acceptance, Digest
 from pydantic import ValidationError
 
-from helpers import Clock, make_phase1
+from helpers import PROXY_AGENTS, Clock, make_phase1, submit
 from test_candidates import (  # noqa: F401  (crafted_child is an autouse fixture)
     BEST,
     CASES,
@@ -109,6 +110,10 @@ def test_a_challenger_run_its_job_never_reached_is_rerun_not_counted_against_the
         "state": "failed",
         "failure": "walltime",
     }
+    for t in record(lab).challenger_runs[
+        :-1
+    ]:  # the job has ended: the others were scored
+        lab.sub.last[t] = {**lab.sub.last[t], "state": "scored"}
     lab.tools.step()
     got = record(lab)
     assert got.verdict is None and [s.failed for s in got.seed_reruns] == [late]
@@ -133,6 +138,29 @@ def test_a_verdict_is_released_only_at_a_release_time_also_across_midnight(tmp_p
     assert not lab.tools.released(evaluated)
     clock.advance(hours=3)  # 03:01: the 03:00 release time has passed
     assert lab.tools.released(evaluated)
+
+
+@pytest.mark.parametrize(
+    ("delta", "ok"),
+    [
+        (None, True),
+        (DELTA_MIN, True),
+        (1e-300, False),
+        (DELTA_MIN / 2, False),
+        (0, False),
+    ],
+)
+def test_acceptance_delta_has_a_lower_bound_so_the_rounded_score_hides_the_unrounded_one(
+    delta, ok
+):
+    """Scores agents see are rounded to ``delta`` (log units): ``delta = 1e-300`` would defeat the rounding. A
+    non-null ``delta`` below ``DELTA_MIN`` is refused when the settings are read (a reload reads them again)."""
+    make = lambda: Acceptance(primary_score={"name": "rel_l2"}, delta=delta)  # noqa: E731
+    if ok:
+        assert make().delta == delta
+    else:
+        with pytest.raises(ValidationError, match="delta"):
+            make()
 
 
 def test_an_unknown_digest_timezone_is_refused_when_the_settings_are_read():
@@ -170,6 +198,162 @@ def test_the_post_tool_cursor_does_not_move_when_only_hidden_events_are_written(
         len(record(lab).seed_reruns) == 1 and lab.sub.events.seq > seq
     )  # the journal moved
     assert cursor() == before
+
+
+def view_of(lab) -> str:
+    """What the student can see: ``lab_state`` (budgets, trials in flight, why they wait) and the pool counters."""
+    return json.dumps([lab.call(lab.agent, "lab_state"), lab.sub.spent(kinds=POOLED, agent_view=True)], sort_keys=True)  # fmt: skip
+
+
+def test_a_rerun_of_a_hidden_seed_changes_nothing_a_student_sees_at_any_step(tmp_path):
+    """Spec Sec. 4, rule 6: "Seed reruns of a candidate use the same rule", and Sec. 3.4 (R-VIEW): an agent must not
+    learn whether a hidden seed was rerun. Two labs run the same nomination with a second student job that waits for
+    ``jobs.total_max``; in one a current-best run fails and is rerun (in its arm's reserved slot, one job), in the other
+    nothing fails. After every step the student's view must be the same: the rerun takes no slot outside the reservation."""
+    views = {}
+    for name, fails in (("rerun", True), ("plain", False)):
+        clock = Clock()
+        lab = make_lab(tmp_path / name, clock=clock, jobs={"total_max": 3}, evaluation={"verdict_release_minutes": 60})  # fmt: skip
+        nominate(lab)
+        submit(
+            lab, seeds=[1]
+        )  # a second student job: it waits, the reservation holds two slots
+        failed = record(lab).best_runs[0]
+        seen = []
+
+        def look(seen=seen, lab=lab):
+            seen.append(view_of(lab))
+
+        for step in (
+            lab.sub.step,
+            lab.tools.step,
+        ):  # a snapshot after every step of the lab, whatever phase plays
+            real = step
+            setattr(
+                step.__self__,
+                step.__name__,
+                lambda real=real, look=look: (real(), look())[0],
+            )
+        advance(
+            lab,
+            scores(),
+            code=lambda lab, t, fails=fails, failed=failed: 1
+            if fails and t == failed
+            else 0,
+        )
+        lab.tools.step()
+        advance(lab, scores())  # the rerun, if any, ends and is scored
+        lab.tools.step()
+        assert verdict_of(lab) is not None
+        assert (len(record(lab).seed_reruns) == 1) == fails
+        waiting = json.loads(seen[-1])[0]["approaches"][0]["trials_in_flight"]
+        assert any(
+            t["waiting_for"] == ["total_jobs"] for t in waiting
+        )  # the second job waited throughout
+        views[name] = [
+            v for i, v in enumerate(seen) if i == 0 or v != seen[i - 1]
+        ]  # the changes, not the repeats
+    assert views["rerun"] == views["plain"]
+
+
+def test_a_rerun_runs_in_its_arms_slot_as_one_job_and_is_bounded_by_the_reservation(
+    tmp_path,
+):
+    """The rerun of several failed runs of an arm is one job in the reservation (``RERUNS_PER_ARM`` per arm), made once the
+    arm's job has ended; a second rerun job of the same arm gets no room and the candidate is ``not_judged``."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    failed = record(lab).best_runs[:2]
+    advance(lab, scores(), code=lambda lab, t: 1 if t in failed else 0)
+    lab.tools.step()
+    retries = [s.retry for s in record(lab).seed_reruns]
+    assert len(retries) == 2 and len({lab.sub.runs[t].batch for t in retries}) == 1
+    assert lab.sub.reserved_batch[lab.sub.runs[retries[0]].batch] == record(lab).id
+    with pytest.raises(
+        ValueError, match="no room"
+    ):  # a second rerun job of the pair's reservation: only one per arm
+        for _ in range(2):
+            lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit=BEST, branch="main", problem="P-001", src=lab.cases, retry_of=[failed[0]], reservation=record(lab).id)  # fmt: skip
+
+
+# ------------------------------------------------- hidden runs' outputs are unreadable to agents
+
+
+def test_no_agent_facing_read_path_shows_anything_a_hidden_run_wrote(tmp_path):
+    """Spec Sec. 3.4 and Sec. 18 of ``submission.qmd``: a hidden run's own code sees its case (its overrides are in
+    ``inputs.json``); the protection is that no agent can read anything it wrote. A ``full_eval`` and a ``locked_test``
+    run write a marker to their output, logs and score record; ``get_trial`` (the one tool that reads a trial's files),
+    ``leaderboard``, ``lab_state`` and ``read_rules`` must show neither the marker, nor a hidden id, nor an unrounded
+    hidden score, and ``get_trial`` answers a hidden id as it answers an unknown one."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    [locked] = lab.sub.add_batch("locked_test", template="poisson", overrides=CASES["c1"], seeds=[0], steps=100, commit=BEST, branch="main", problem="P-001", src=lab.cases)  # fmt: skip
+    advance(
+        lab, scores(challenger=0.37, best=0.83)
+    )  # scores no setting or rounding of the lab can show by chance
+    verdict_of(lab)
+    mark, hidden = "HIDDEN-MARKER-7f3a", [*hidden_runs(lab), locked]
+    for t in hidden:
+        folder = lab.root / "trials" / t
+        (folder / "out").mkdir(exist_ok=True)
+        (folder / "out" / "train_log.jsonl").write_text(
+            json.dumps({"note": mark}) + "\n"
+        )
+        (folder / "stderr.log").write_text(mark + "\n")
+    raw = {str(v) for t in hidden for r in [lab.tools.score(t, raw=True)] for c in (r or {}).get("cases", {}).values() for v in c.values()}  # fmt: skip
+    assert raw and len(hidden) > 6
+    for agent in (lab.agent, PROXY_AGENTS["postdoc"]):
+        seen = {t: lab.call(agent, "get_trial", trial=t) for t in hidden}
+        unknown = lab.call(agent, "get_trial", trial="H-999999")
+        for t, got in seen.items():
+            assert got["ok"] is False and got["code"] == "not_found"
+            assert got["reason"].replace(t, "X") == unknown["reason"].replace(
+                "H-999999", "X"
+            )
+        views = json.dumps([lab.call(agent, "leaderboard", problem="P-001"), lab.call(agent, "lab_state"), lab.call(agent, "read_rules")])  # fmt: skip
+        text = (
+            json.dumps(seen) + views
+        )  # ``get_trial`` repeats the id the caller typed, so the ids are looked for in the other views only
+        assert (
+            mark not in text
+            and not any(t in views for t in hidden)
+            and not [v for v in raw if v in text]
+        )
+
+
+def test_no_folder_mounted_into_an_agent_container_holds_or_contains_a_trial_folder(
+    lab,
+):
+    """Spec Sec. 1.3: nothing under ``trials/`` (where every hidden run's folder lives) is mounted into an agent,
+    and no mount is a folder above it (``root`` holds ``trials/``)."""
+    from test_sessions import STUDENT, start
+
+    sessions = lab.sessions()
+    for agent_id in ("postdoc", STUDENT):
+        sessions.create(agent_id)
+        start(lab, sessions, agent_id)
+    trials = lab.scratch / "trials"
+    for agent_id in ("postdoc", STUDENT):
+        for target, host in lab.container(f"test-lab--{agent_id}")["volumes"].items():
+            host = Path(host).resolve()
+            assert trials != host and trials not in host.parents and host not in trials.parents, (target, host)  # fmt: skip
+
+
+def test_a_hidden_run_and_a_visible_run_share_no_writable_folder(trial_lab):  # noqa: F811
+    """A method's hidden run could write what it saw to a cache or scratch folder that its later visible runs read. The
+    container's writable paths are its own ``out/`` and the ``/tmp`` and ``/dev/shm`` it starts with (``tmpfs``, gone with the container)."""
+    from autoresearch import trial
+
+    writable = {}
+    for t in ("T-000001", "H-000001"):
+        folder = make_trial(trial_lab, t, entry=[sys.executable, "stub.py"])
+        if t.startswith("H-"):
+            (folder / "cases").mkdir()
+        argv = trial.step_command(trial_lab["code"], folder, trial_lab["scratch"], 1024, ["--network=none"], f"{t}-1")  # fmt: skip
+        volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        writable[t] = {v.split(":")[0] for v in volumes if v.count(":") == 1}
+        assert [a for a in argv if a.startswith("--tmpfs")] and "--read-only" in argv and "--ipc=host" not in argv  # fmt: skip
+    assert writable == {"T-000001": {str(trial_lab["trials"] / "T-000001" / "out")}, "H-000001": {str(trial_lab["trials"] / "H-000001" / "out")}}  # fmt: skip
 
 
 # ------------------------------------------------------------------------------- the lanes
