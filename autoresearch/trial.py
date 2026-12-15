@@ -30,6 +30,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -104,9 +105,10 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
     Temporary file in the same folder, flush, ``fsync``, ``os.replace``, ``fsync`` of the
     folder (interface specification Sec. 9, write rules). ``mode`` is the file's mode before
     the umask applies; a secret passes ``0o600``, so it is never readable by others, not even
-    briefly.
+    briefly. The temporary name holds the process and thread ids, so threads of one process
+    that write the same file at once (a parallel ``stop``) never share it.
     """
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_native_id()}")
     tmp.unlink(
         missing_ok=True
     )  # a leftover of a crashed write, whose mode or link is unknown

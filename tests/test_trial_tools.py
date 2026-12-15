@@ -20,7 +20,7 @@ from autoresearch.records import (
 from autoresearch.submission import SubmitTrial
 from autoresearch.trial_tools import round_to
 
-from helpers import BIG_BUDGET, PROXY_AGENTS, make_agent, make_phase1
+from helpers import BIG_BUDGET, PROXY_AGENTS, ROOMY, make_agent, make_phase1
 
 PEER = make_agent("student2-g1")
 POSTDOC = make_agent("postdoc", "postdoc")
@@ -429,7 +429,7 @@ def test_the_second_arm_is_the_best_accepted_candidate_when_there_is_one(tmp_pat
 
 def test_the_level_of_candidate_i_is_alpha_6_over_pi_squared_i_squared(tmp_path):
     commit = {"now": "e" * 40}
-    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40}, lab_changes={"budget": BIG_BUDGET}, fetch=lambda agent, approach: commit["now"])  # fmt: skip
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40}, lab_changes={"budget": BIG_BUDGET}, fetch=lambda agent, approach, bundle: commit["now"])  # fmt: skip
     for number in (1, 2, 3):
         commit["now"] = str(number) * 40
         submit(lab)
@@ -537,10 +537,21 @@ def test_a_failed_second_arm_cancels_the_first_and_leaves_no_candidate(
     made = [t for t in lab.sub.runs if t.startswith("H-")]
     assert len(made) == 4 and {lab.sub.state(t) for t in made} == {"cancelled"}
     assert list(lab.tools.candidate_dir.glob("*/*")) == []
+    assert lab.sub.reservations["C-P-001-01"]["released"] is True  # no slot stays held
+
+
+def test_nominating_reserves_one_job_slot_per_arm_and_tags_both_batches(tmp_path):
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
+    submit(lab)
+    nominate(lab)
+    held = lab.sub.reservations["C-P-001-01"]
+    assert held["jobs"] == 2 and not held["released"] and lab.sub.holding("C-P-001-01")
+    assert set(lab.sub.reserved_batch.values()) == {"C-P-001-01"}
+    assert len(lab.sub.reserved_batch) == 2
 
 
 def test_hidden_runs_go_to_the_hidden_server_and_cost_no_student_job(tmp_path):
-    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40}, site_changes=ROOMY)  # the student's job and the candidate's two must fit the QOS limit  # fmt: skip
     submit(lab)
     nominate(lab)
     for _ in range(3):
@@ -605,7 +616,7 @@ def test_a_retry_made_elsewhere_is_recorded_not_repeated(tmp_path):
     )
     failed = c.best_runs[0]
     end_run(lab, failed)
-    other = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="f" * 40, branch="main", problem="P-001", src=lab.cases, retry_of=failed)[0]  # fmt: skip
+    other = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="f" * 40, branch="main", problem="P-001", src=lab.cases, retry_of=[failed])[0]  # fmt: skip
     before = len(lab.sub.runs)
     lab.tools.step()
     after = Candidate.model_validate_json(

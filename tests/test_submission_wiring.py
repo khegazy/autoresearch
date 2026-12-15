@@ -22,6 +22,7 @@ from helpers import (
     make_agent,
     make_lab,
     make_submission,
+    run_serve,
     stop_serve,
     wait_for,
 )
@@ -245,10 +246,10 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
         assert {"submit_trial", "cancel_trial", "lab_state", "write_approach_note"} <= {
             t["name"] for t in reply.json()["tools"]
         }
-    for folder in ("project", "project-hidden"):
+    for folder, server in (("project", "visible"), ("project-hidden", "hidden")):
         assert (
             lab.scratch / folder / ".the_lab" / "instance.id"
-        ).read_text() == "test-lab\n"
+        ).read_text() == f"test-lab--{server}\n"
         assert (lab.scratch / folder / ".the_lab" / "preamble.sh").is_file()
     for server in (
         "thelab",
@@ -257,3 +258,20 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
         log = (lab.scratch / "servers" / server / "requests.jsonl").read_text()
         assert '"PUT", "path": "/api/v1/resources/test"' in log
     stop_serve(lab)
+
+
+def test_serve_logs_an_error_when_lab_yaml_has_no_templates_and_still_starts_without_trial_tools(
+    lab,
+):
+    """Item 19: a lab.yaml without ``templates`` runs no trials; ``serve`` says so in its log, not only by offering no tools."""
+    make_lab(lab, "student1-g1")
+    process = run_serve(lab)
+    try:
+        wait_for(
+            lambda: (lab.sockets / "agents" / "student1-g1" / "proxy.sock").is_socket(),
+            "the proxy",
+        )
+        assert "has no `templates`" in (lab.root / "driver.err").read_text()
+    finally:
+        stop_serve(lab)
+        process.wait(30)

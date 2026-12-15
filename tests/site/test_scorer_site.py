@@ -184,7 +184,7 @@ def containers() -> list[str]:
         env={"PATH": "/usr/bin:/bin", "HOME": str(PODMAN_SCRATCH), "SCRATCH": str(PODMAN_SCRATCH)},
         capture_output=True, text=True, check=True,
     )  # fmt: skip
-    return [n for n in done.stdout.split() if "-scorer-" in n]
+    return [n for n in done.stdout.split() if "--scorer-" in n]
 
 
 # --- what the scorer container can reach ----------------------------------------------------
@@ -393,7 +393,7 @@ def test_a_leftover_container_of_the_same_name_does_not_fail_the_scoring(box):
         "SCRATCH": str(PODMAN_SCRATCH),
     }
     subprocess.run(
-        [shutil.which("podman-hpc"), "run", "-d", "--rm", "--name", "wp8site-scorer-T-000204",
+        [shutil.which("podman-hpc"), "run", "-d", "--rm", "--name", "wp8site--scorer-T-000204",
          "--network=none", IMAGE, PYTHON, "-c", "import time; time.sleep(600)"],
         env=env, capture_output=True, check=True,
     )  # fmt: skip

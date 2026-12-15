@@ -8,7 +8,7 @@ test environment, not in the server's: only the server's Python is used. Skipped
 
 import pytest
 
-from helpers import THE_LAB_PYTHON
+from helpers import THE_LAB_PYTHON, make_control
 
 STUDENT = "student1-g1"
 pytestmark = [
@@ -58,3 +58,18 @@ def test_the_lab_manager_identity_is_registered_once(lab, api):
     assert api.get(f"/api/v1/agents/{first}").json()["role"] == "lab_manager"
     api.delete(f"/api/v1/agents/{first}")
     assert api.get(f"/api/v1/agents/{sessions.lab_manager_api_id()}").status_code == 200
+
+
+def test_the_wind_down_message_of_the_lab_manager_reaches_the_agent_on_the_real_server(
+    lab, api
+):
+    """Package 9c: ``Control.wind_down`` posts as ``lab_manager`` (``X-Agent-Id``); the agent finds the message and its nonce file name."""
+    rig = make_control(lab, STUDENT, start=False, api=api)
+    student = rig.sessions.read_record(STUDENT).lab_api_agent_id
+    assert rig.control.wind_down(STUDENT, 0.2) is False  # nobody touches the file
+    seen = api.get("/api/v1/messages", headers={"X-Agent-Id": student})
+    assert (
+        seen.status_code == 200
+        and "wound_down." in seen.text
+        and "[lab] The owner is stopping the lab" in seen.text
+    )

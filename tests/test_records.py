@@ -510,7 +510,8 @@ VALID_DECISIONS = [
     {"kind": "originator_disowned", "by": "professor", "target": "I-0001"},
     {"kind": "takeover", "by": "owner", "target": "lab"},
     {"kind": "config_reload", "by": "owner", "target": "lab"},
-    {"kind": "budget_allocation", "by": "postdoc", "value": "x", "target": "student1-g1"},
+    {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},
+    {"kind": "pool_extension", "by": "professor", "value": {"node_hours_milli": 0, "trials": 5, "days": 3}, "target": "P-001"},
 ]  # fmt: skip
 INVALID_DECISIONS = [
     {"kind": "approval", "by": "professor", "value": "maybe", "target": "AR-0001", "request_sha256": SHA},
@@ -543,6 +544,14 @@ INVALID_DECISIONS = [
     {"kind": "digest_read", "by": "professor", "target": "../etc"},
     {"kind": "digest_read", "by": "professor", "target": "D-2026-12-14", "surprise": 1},
     {"kind": "mark", "by": "professor", "value": "approved_by_professor", "record_sha256": "xyz"},
+    {"kind": "budget_allocation", "by": "postdoc", "value": "x", "target": "student1-g1"},  # a value that is not a model
+    {"kind": "budget_allocation", "by": "postdoc", "target": "student1-g1"},  # no value
+    {"kind": "budget_allocation", "by": "postdoc", "value": {"node_hours_milli": 5000, "trials": 50}, "target": "student1-g1"},  # no problem
+    {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": -1, "trials": 50}, "target": "student1-g1"},
+    {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": 1.5, "trials": 50}, "target": "student1-g1"},  # a float, Sec. 3.4
+    {"kind": "budget_allocation", "by": "postdoc", "value": {"problem": "P-001", "node_hours_milli": 1, "trials": 5, "days": 1}, "target": "student1-g1"},  # a key the model lacks
+    {"kind": "pool_extension", "by": "professor", "value": {"node_hours_milli": 1, "trials": 5}, "target": "P-001"},  # no days
+    {"kind": "pool_extension", "by": "professor", "value": "more", "target": "P-001"},
 ]  # fmt: skip
 
 

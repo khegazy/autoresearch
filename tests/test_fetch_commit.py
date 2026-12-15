@@ -6,10 +6,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from autoresearch.git_fetch import FetchRefused, fetch_commit
+from autoresearch.git_fetch import FetchRefused, bundle_branch, fetch_commit
 
 from helpers import GIT_IDENTITY
 
@@ -32,7 +33,7 @@ if mode == "hang":
 if mode == "nobundle":
     sys.exit(0)
 if mode == "symlink":
-    os.symlink("/etc/passwd", os.path.join(mounts["/out"], "branch.bundle")); sys.exit(0)
+    os.symlink("/etc/passwd", next(c for c in command if c.endswith(".bundle"))); sys.exit(0)
 sys.exit(subprocess.run(command).returncode)
 """
 
@@ -98,11 +99,14 @@ class Fixture:
 
     def fetch(self, mode: str = "run", timeout_s: int = 60) -> str:
         (self.bin / "mode").write_text(mode)
+        made = bundle_branch(
+            fetch_root=self.fetch_root, clone=self.clone, agent_id="student1-g1", branch="idea/1", podman=str(self.bin / "podman"),
+            podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img", flags=["--network=none"],
+            container_args=("--memory=4g",), name="test-fetch-student1-g1", timeout_s=timeout_s,
+        )  # fmt: skip
         return fetch_commit(
-            lab_repo=self.lab, mirror=self.mirror, hidden=self.hidden, fetch_root=self.fetch_root, clone=self.clone,
-            agent_id="student1-g1", branch="idea/1", protected=["evaluate.py", "data/*"], main_branch="main",
-            podman=str(self.bin / "podman"), podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img",
-            flags=["--network=none"], container_args=("--memory=4g",), name="test-fetch-student1-g1", timeout_s=timeout_s,
+            lab_repo=self.lab, mirror=self.mirror, hidden=self.hidden, fetch_root=self.fetch_root, agent_id="student1-g1",
+            branch="idea/1", protected=["evaluate.py", "data/*"], main_branch="main", bundle=made,
         )  # fmt: skip
 
     def calls(self) -> list[list[str]]:
@@ -130,7 +134,9 @@ def test_a_clean_branch_is_bundled_checked_and_published_as_exact_refs_only(fx):
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.hidden)
     assert "refs/heads/idea/1" not in refs(fx.hidden)
     assert f"refs/lab/incoming/student1-g1 {commit}" in refs(fx.lab)
-    assert not (fx.fetch_root / "student1-g1").exists()  # the bundle's folder is gone
+    assert (
+        list((fx.fetch_root / "student1-g1").glob("*.bundle")) == []
+    )  # the bundle is gone
 
 
 def test_the_container_gets_only_the_clone_read_only_and_an_empty_out_folder_with_no_network(
@@ -238,7 +244,13 @@ def test_a_hanging_bundle_step_times_out_and_the_container_is_removed_by_name(fx
     fx.commit(model="x = 2\n")
     with pytest.raises(FetchRefused, match="longer than 1 s"):
         fx.fetch("hang", timeout_s=1)
-    assert ["rm", "--force", "--time=0", "test-fetch-student1-g1"] in fx.calls()
+    [removed] = [c for c in fx.calls() if c[0] == "rm"]
+    run = fx.calls()[0]
+    assert (
+        removed[:3] == ["rm", "--force", "--time=0"]
+        and removed[3] == run[run.index("--name") + 1]
+    )
+    assert removed[3].startswith("test-fetch-student1-g1-")
 
 
 @pytest.mark.parametrize(
@@ -258,11 +270,10 @@ def test_site_flags_that_would_open_the_fetch_container_are_refused_before_it_ru
     fx.commit(model="x = 2\n")
     (fx.bin / "mode").write_text("run")
     with pytest.raises(ValueError, match="weakens the wall"):
-        fetch_commit(
-            lab_repo=fx.lab, mirror=fx.mirror, hidden=fx.hidden, fetch_root=fx.fetch_root, clone=fx.clone,
-            agent_id="student1-g1", branch="idea/1", protected=[], main_branch="main",
-            podman=str(fx.bin / "podman"), podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img",
-            flags=flags, container_args=(), name="test-fetch-student1-g1",
+        bundle_branch(
+            fetch_root=fx.fetch_root, clone=fx.clone, agent_id="student1-g1", branch="idea/1", podman=str(fx.bin / "podman"),
+            podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img", flags=flags, container_args=(),
+            name="test-fetch-student1-g1",
         )  # fmt: skip
     assert not (fx.bin / "calls.jsonl").exists()
 
@@ -272,3 +283,29 @@ def test_a_container_that_leaves_no_bundle_is_a_refusal_not_a_crash(fx):
     with pytest.raises(FetchRefused) as caught:
         fx.fetch("nobundle")
     assert caught.value.attack is False and "refs/heads/idea/1" not in refs(fx.mirror)
+
+
+def test_two_fetches_of_one_agent_do_not_share_a_bundle_or_a_container_name_and_a_stale_bundle_is_removed(
+    fx,
+):
+    fx.commit(model="x = 2\n")
+    (fx.bin / "mode").write_text("run")
+    out = fx.fetch_root / "student1-g1"
+    out.mkdir(parents=True)
+    stale, young = out / "old.bundle", out / "young.bundle"
+    stale.write_text("x")
+    young.write_text("x")
+    os.utime(stale, (time.time() - 7200,) * 2)
+    kwargs = dict(
+        fetch_root=fx.fetch_root, clone=fx.clone, agent_id="student1-g1", branch="idea/1", podman=str(fx.bin / "podman"),
+        podman_env={"PATH": os.environ["PATH"], **GIT_IDENTITY}, image="img", flags=["--network=none"], container_args=(),
+        name="test-fetch-student1-g1",
+    )  # fmt: skip
+    first, second = bundle_branch(**kwargs), bundle_branch(**kwargs)
+    names = [c[c.index("--name") + 1] for c in fx.calls()]
+    assert (
+        first != second and first.exists() and second.exists() and len(set(names)) == 2
+    )
+    assert (
+        not stale.exists() and young.exists()
+    )  # only a bundle over an hour old is stale

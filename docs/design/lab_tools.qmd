@@ -29,8 +29,8 @@ submission. The longest path from a tool to a change is `request_postdoc` -> `op
 
 ## 2. Transport, refusals and security events
 
-`lab_tools.make_handler` is unchanged in shape (see the submission page); this package adds
-four things.
+`lab_tools.make_handler` keeps the shape described on the submission page, including its `prepare` and
+`release` steps for a call that needs a container outside the lock; this package adds four things.
 
 1. **`NoArguments`**, the input model of a tool that takes none (`lab_state`, `read_rules`).
 2. **POST hook routes.** A hook may answer a POST (the delivery acknowledgement of Section 4).
@@ -50,7 +50,7 @@ four things.
 | `get_trial` | every role | One trial of the visible server: state, run record, result, working scores, the last log line and the error tail. A hidden run (`H-`, `L-`) is answered exactly like an id that does not exist (`not_found`, one sentence); the pattern refuses those ids before the lab looks, so there is no oracle |
 | `leaderboard` | every role | A problem's candidates in rank order, scores rounded to multiples of `delta`, a verdict only once released |
 | `read_rules` | every role | The acceptance rule's text and settings and the budgets that concern the caller; never `ranking.keys` or `budget.lab_checks` |
-| `nominate_candidate` | student | Gate checks, a `Candidate` record, and 2k hidden runs through `Submission.add_batch("full_eval", ..., src=...)`; the answer has no run id |
+| `nominate_candidate` | student | Gate checks, a `Candidate` record, and 2k hidden runs: `Submission.reserve` holds one job slot per batch of the two arms, and `Submission.add_batch("full_eval", ..., src=..., reservation=...)` makes each arm; the answer has no run id |
 
 A candidate has the id `C-P-001-01`, the level `alpha x 6 / (pi^2 n^2)` (Section 3.3), and
 `required_effect`, which is `acceptance.delta`. Both arms (the challenger and the current best)
@@ -209,7 +209,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 
 ## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
 
-The alert hold in `promote` (gate 10), the writer of the acceptance verdict, the stop gate's
+The writer of the acceptance verdict, the stop gate's
 "resume with a message", the digest scheduler, the Phase 2 and 3 tools and the rule parts that
 belong to them, and the events the console must emit.
 
@@ -226,7 +226,7 @@ belong to them, and the events the console must emit.
 
 ## Connections
 
-- [Submitting trials](submission.qmd) is the transport and the gates; `nominate_candidate` calls its `add_batch`.
+- [Submitting trials](submission.qmd) is the transport and the gates; `nominate_candidate` calls its `quote`, `reserve` and `add_batch`.
 - [The proxy](proxy.qmd) owns the message rules and the write counter that the tools now share.
 - [Records and pings](records.qmd) defines the records, decisions and events used here.
 - [Sessions](sessions.qmd) owns the resume record whose cursor the hooks move.

@@ -97,13 +97,13 @@ def self_check(
         step("the_lab.api is the patched copy", the_lab)
 
         def newest_backup() -> str:
-            dates = list_backups(private / "backups")
+            dates = list_backups(check_private(lab.paths.backup_dir, folder=True))
             if not dates:
                 raise FileNotFoundError(
-                    f"no complete backup in {private / 'backups'} yet; serve writes one after backup.time"
+                    f"no complete backup in {lab.paths.backup_dir} yet; serve writes one after backup.time"
                 )
             manifest = read_backup(
-                private / "backups" / dates[-1]
+                lab.paths.backup_dir / dates[-1]
             )  # verifies every file
             age = (
                 dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(manifest.created_at)

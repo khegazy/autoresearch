@@ -46,7 +46,7 @@ from autoresearch.records import (
 from autoresearch.scorer import read_file
 from autoresearch.scoring import VISIBLE_KINDS, agent_view
 from autoresearch.show import show
-from autoresearch.submission import PoolSize, Submission
+from autoresearch.submission import PoolSize, Submission, walltime_s
 from autoresearch.trial import utc_now
 
 logger = logging.getLogger(__name__)
@@ -296,7 +296,8 @@ class TrialTools:
         at their reserved size. Then the challenger and the current best (the best accepted
         candidate, else the problem's baseline commit) each run ``acceptance.seeds`` seeds as
         ``full_eval`` runs on the hidden server, with the hidden case inputs of
-        ``<private>/hidden/<case_set>``, and the candidate record is written. No run id comes back.
+        ``<private>/hidden/<case_set>``, and the candidate record is written. The two arms' jobs hold a
+        reservation (:meth:`Submission.reserve`) and go to Slurm together. No run id comes back.
 
         Returns
         -------
@@ -335,8 +336,10 @@ class TrialTools:
         if len(existing) >= lab.budget.problem.full_evals:
             raise Refusal("full_evals_exhausted", f"{problem.id} has used its {lab.budget.problem.full_evals} full evaluations")  # fmt: skip
         k, template = lab.acceptance.seeds, lab.templates[approach.template]
-        _, total = sub.quote(template, approach.trial_steps, k)
+        per_trial, total = sub.quote(template, approach.trial_steps, list(range(k)))
         sub.check_budgets("full_eval", problem, None, 2 * total, 2 * k)
+        number = len(existing) + 1
+        candidate_id = f"C-{problem.id}-{number:02d}"
         best = self.current_best(problem)
         arms = (
             (arguments.commit, approach.branch, approach.id),
@@ -354,18 +357,19 @@ class TrialTools:
             )
         cases = sub.state_dir.parent / "hidden" / lab.project.case_set
         made: list[list[str]] = []
-        try:
+        sub.reserve(candidate_id, 2 * len(per_trial), walltime_s(template, approach.trial_steps))  # fmt: skip
+        try:  # the arms' batches wait until all exist, then go to Slurm together (rule 6)
             for commit, branch, arm_approach in arms:
-                made.append(sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases))  # fmt: skip
+                made.append(sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id))  # fmt: skip
         except BaseException:
             for runs in made:  # nothing has started: cancelling charges nothing
                 sub.move(runs, "cancelled")
+            sub.release(candidate_id)
             raise
-        number = len(existing) + 1
         scored = [t for t in own if sub.state(t) in ("scored", "reviewed", "counted")]
         by_score = sorted((t for t in scored if self.working_mean([t]) is not None), key=lambda t: self.working_mean([t]))  # fmt: skip
         candidate = Candidate(
-            id=f"C-{problem.id}-{number:02d}", problem=problem.id, number=number, nominated_at=utc_now(),
+            id=candidate_id, problem=problem.id, number=number, nominated_at=utc_now(),
             level=lab.acceptance.alpha * 6 / (math.pi**2 * number**2), commit=arguments.commit, approach=approach.id,
             trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
         )  # fmt: skip
@@ -418,7 +422,7 @@ class TrialTools:
                     c.verdict, c.not_judged_reason, changed = "not_judged", f"seed rerun {run} ended {sub.state(run)}", True  # fmt: skip
                 elif run not in {s.failed for s in reruns}:
                     r = sub.runs[run]
-                    retry = retried.get(run) or sub.add_batch("full_eval", template=r.template, overrides={}, seeds=[r.seed], steps=r.steps, commit=r.commit, branch=r.branch, problem=r.problem, approach=r.approach, src=self.sub.state_dir.parent / "hidden" / sub.lab.project.case_set, retry_of=run)[0]  # fmt: skip
+                    retry = retried.get(run) or sub.add_batch("full_eval", template=r.template, overrides={}, seeds=[r.seed], steps=r.steps, commit=r.commit, branch=r.branch, problem=r.problem, approach=r.approach, src=self.sub.state_dir.parent / "hidden" / sub.lab.project.case_set, retry_of=[run])[0]  # fmt: skip
                     c.seed_reruns.append(SeedRerun(failed=run, retry=retry))
                     changed = True
             if changed:

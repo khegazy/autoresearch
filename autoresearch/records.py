@@ -32,6 +32,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     create_model,
     model_validator,
 )
@@ -53,11 +54,15 @@ WIDTH = {
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
     "H": 6, "L": 6, "B": 6, "AR": 4,
 }  # fmt: skip
-# Agent ids (spec Sec. 0): the one pattern every field that names an agent uses.
-AGENT_RE = (
-    r"postdoc|standin|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
+# Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
+# id names its audit target, which is a report or a finding (the audit's ``target``, Sec. 3.4).
+# ``SESSION_AGENT_RE`` is the agents the lab manager starts in containers; the stand-in
+# professor is not one of them (no proxy socket, other mounts; Sec. 1.3).
+SESSION_AGENT_RE = (
+    r"postdoc|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
     r"|reviewer-RV-[0-9]{3,}|investigator-IV-[0-9]{3,}"
 )
+AGENT_RE = f"{SESSION_AGENT_RE}|standin"
 TIME_RE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # spec Sec. 0: UTC, seconds, Z
 Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -109,6 +114,19 @@ class Pool(Budget):
     """A problem's pool: a budget and a number of days."""
 
     days: int = Field(ge=0)
+
+
+class PoolExtension(Pool):
+    """The ``value`` of a ``pool_extension`` decision; ``approval`` is the ``AR`` id of the professor's decision that it applies."""
+
+    approval: ident("AR") | None = None
+
+
+class BudgetAllocation(Budget):
+    """The ``value`` of a ``budget_allocation`` decision (target: the student): its share of one problem's pool; ``approval`` as in :class:`PoolExtension`."""
+
+    problem: ident("P")
+    approval: ident("AR") | None = None
 
 
 # ---------------------------------------------------------------------------------------
@@ -797,9 +815,9 @@ def find_record[R: Record](root: Path, cls: type[R], ident_: str) -> tuple[R, st
     ------
     FileNotFoundError
         If there is none. ``ident_`` is matched as a glob after a check that it is a plain id,
-        so ``*`` or ``/`` in an agent's argument finds nothing.
+        so ``*`` or ``/`` in an agent's argument finds nothing (nor does ``None``).
     """
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", ident_):
+    if not isinstance(ident_, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", ident_):  # a run with no problem (a lab batch) has no id to look up  # fmt: skip
         raise FileNotFoundError(ident_)
     for path in glob_records(root, cls, ident_):
         return read_record(root, path.relative_to(root).as_posix())  # type: ignore[return-value]
@@ -964,7 +982,7 @@ def recover_notebook(root: Path) -> list[str]:
 
     1. Make the repository if there is none.
     2. Remove a ``.git/index.lock`` if no ``git`` process runs in the notebook.
-    3. Remove temporary files a crash left (``<name>.tmp.<pid>``).
+    3. Remove temporary files a crash left (``<name>.tmp.<pid>.<thread id>``).
     4. Cut a torn last line off ``decisions.jsonl`` (opening it does that).
     5. Commit every record written but not committed, as "cold-start recovery". This departs
        from Plan L800 ("a half-made commit is discarded"): a record on disk may already have
@@ -1018,6 +1036,7 @@ _MARKS = {  # mark -> who may set it, and the field it requires (spec Sec. 3.2)
     "rejected_by_professor": ({"professor", "stand_in"}, "reason"),
     "sent_back_by_professor": ({"professor", "stand_in"}, "reason"),
 }
+_VALUE_MODELS = {"budget_allocation": BudgetAllocation, "pool_extension": PoolExtension}
 _HUMAN = {"professor", "stand_in"}
 _BY = {  # decision kinds whose writer the spec names; others are not restricted here
     "digest_read": _HUMAN,
@@ -1093,6 +1112,11 @@ class Decision(Strict):
                 )
         elif self.kind == "alert_cleared" and not self.reason:
             problems.append("alert_cleared needs a reason")
+        elif self.kind in _VALUE_MODELS:
+            try:  # gate 7 reads these values; a malformed one must never reach the log (WP9b review, open point 4)
+                _VALUE_MODELS[self.kind].model_validate(self.value)
+            except ValidationError as error:
+                problems.append(f"{self.kind} value: {error.errors()[0]['msg']} at {error.errors()[0]['loc']}")  # fmt: skip
         if self.kind in _BY and self.by not in _BY[self.kind]:
             problems.append(f"{self.kind} is not written by {self.by}")
         for name, kind in (("request_sha256", "approval"), ("record_sha256", "mark")):

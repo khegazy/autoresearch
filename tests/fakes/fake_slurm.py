@@ -18,6 +18,7 @@ echo "SLURM_CONF=${SLURM_CONF:-unset}" >> @DIR@/slurm_conf.log
 case "$(cat @DIR@/sbatch.mode)" in
   ok) echo 4242 ;;
   fail) echo "sbatch: error: Batch job submission failed" >&2; exit 1 ;;
+  limit) echo "sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit" >&2; exit 1 ;;
   timed_out) echo "sbatch: error: Batch job submission failed: Socket timed out on send/recv operation" >&2; exit 1 ;;
   no_id) echo "sbatch: unexpected banner" ;;
   hang) exec sleep 60 ;;
@@ -46,7 +47,11 @@ class Scheduler:
     def set(self, **files: str) -> None:
         """Write answer files, e.g. ``set(**{"sbatch.mode": "fail", "squeue.out": "..."})``."""
         for name, text in files.items():
-            (self.dir / name).write_text(text)
+            tmp = self.dir / f".{name}.tmp"
+            tmp.write_text(text)
+            tmp.replace(
+                self.dir / name
+            )  # atomic: a fake that reads it at this moment sees the old or the new answer
 
     def calls(self, tool: str) -> list[str]:
         """Command lines received by ``tool``, in order."""

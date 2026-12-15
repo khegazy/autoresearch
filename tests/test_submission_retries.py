@@ -1,0 +1,286 @@
+"""Tests of automatic retries (spec Sec. 4, rule 2): a trial that failed for the lab's fault gets one new run of the same inputs, ``retry_of`` naming it."""
+
+from __future__ import annotations
+
+import pytest
+from autoresearch.records import append_decision
+from autoresearch.submission import LAB_FAULTS
+
+from helpers import (
+    cap_config,
+    events,
+    make_submission,
+    running_job,
+    submit,
+    write_file,
+)
+
+
+def fail_job(lab, label, slurm_state, job="42"):
+    """End the job of ``label`` with a Slurm state and no exit files (``node_fault`` for NODE_FAIL)."""
+    lab.api.set(
+        label,
+        "failed",
+        slurm_job_id=job,
+        slurm_state=slurm_state,
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+
+
+def retries_of(lab, trial):
+    return [i for i, r in lab.sub.runs.items() if r.retry_of == trial]
+
+
+def test_a_node_fault_gets_one_new_run_of_the_same_inputs_that_goes_through_the_holds_again(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[7])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()  # follow sees the failure, then the retry is made, promoted and launched in the same pass
+    assert lab.sub.last[ids[0]]["failure"] == "node_fault"
+    [retry] = retries_of(lab, ids[0])
+    old, new = lab.sub.runs[ids[0]], lab.sub.runs[retry]
+    assert (new.template, new.overrides, new.seed, new.steps, new.commit, new.branch) == (old.template, old.overrides, old.seed, old.steps, old.commit, old.branch)  # fmt: skip
+    assert (new.problem, new.approach, new.student, new.kind) == (
+        old.problem,
+        old.approach,
+        old.student,
+        "agent",
+    )
+    assert new.batch != old.batch and new.retry_of == ids[0]
+    assert lab.sub.state(retry) == "approved" and list(lab.api.experiments) == [
+        "e1",
+        "e2",
+    ]  # a new batch, a new job
+    assert lab.api.experiments["e2"]["meta"]["lab_batch_id"] == new.batch
+
+
+def test_a_retry_is_charged_to_the_student_once_and_both_to_the_pool(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    [retry] = retries_of(lab, ids[0])
+    # The failed original is the lab's: it is left out of the student's counter. The retry counts as the student's trial.
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (121, 1)
+    assert (
+        lab.sub.spent(problem="P-001")[1] == 2
+        and lab.sub.runs[retry].student == "student1-g1"
+    )
+
+
+def test_a_retry_that_fails_again_is_not_retried_and_the_student_resubmits(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    [retry] = retries_of(lab, ids[0])
+    lab.api.set("e2", "running", slurm_job_id="43", slurm_state="RUNNING")
+    lab.sub.step()
+    fail_job(lab, "e2", "NODE_FAIL", job="43")
+    for _ in range(3):
+        lab.sub.step()
+    assert (
+        lab.sub.last[retry]["failure"] == "node_fault"
+        and retries_of(lab, retry) == []
+        and len(lab.sub.runs) == 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("slurm_state", "failure"), [("TIMEOUT", "walltime"), ("FAILED", "no_exit")]
+)
+def test_a_failure_that_is_the_trials_own_is_not_retried(
+    tmp_path, slurm_state, failure
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, slurm_state)
+    for _ in range(3):
+        lab.sub.step()
+    assert (
+        lab.sub.last[ids[0]]["failure"] == failure
+        and failure not in LAB_FAULTS
+        and len(lab.sub.runs) == 1
+    )
+
+
+def test_a_nonzero_exit_and_a_refused_submission_are_not_retried(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, _label = running_job(lab, seeds=[0])
+    write_file(lab, ids[0], "started")
+    write_file(lab, ids[0], "exit", exit_code=3)
+    lab.sub.step()
+    other = submit(lab, seeds=[1])["trials"][0]["id"]
+    lab.sub.step()
+    lab.api.set(
+        "e2", "failed", error="slurm submit failed: sbatch: error: invalid account"
+    )
+    for _ in range(3):
+        lab.sub.step()
+    assert (lab.sub.last[ids[0]]["failure"], lab.sub.last[other]["failure"]) == ("nonzero_exit", "submit_error") and len(lab.sub.runs) == 2  # fmt: skip
+
+
+def test_the_trials_of_one_batch_that_failed_together_are_retried_together_with_their_own_seeds(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[3, 5, 9])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    retried = {i: r for i, r in lab.sub.runs.items() if r.retry_of}
+    assert sorted(r.seed for r in retried.values()) == [3, 5, 9]
+    assert {r.batch for r in retried.values()} == {"B-000002"}  # one batch, so one job
+    assert {r.retry_of: r.seed for r in retried.values()} == {
+        ids[0]: 3,
+        ids[1]: 5,
+        ids[2]: 9,
+    }  # each retry names its own original
+
+
+def test_only_the_failed_trial_of_a_batch_is_retried(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    write_file(lab, ids[0], "started")
+    write_file(lab, ids[0], "exit", exit_code=0)
+    lab.api.set(
+        label,
+        "failed",
+        slurm_job_id="42",
+        slurm_state="NODE_FAIL",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    for _ in range(2):
+        lab.sub.step()
+    assert lab.sub.state(ids[0]) in ("finished", "scored", "reviewed", "counted") and len(retries_of(lab, ids[1])) == 1 and retries_of(lab, ids[0]) == []  # fmt: skip
+
+
+def test_a_hidden_kind_is_left_to_the_candidates_own_rule(tmp_path):
+    lab = make_submission(tmp_path)
+    [h] = lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+    lab.sub.step()
+    lab.hidden_api.set("e1", "running", slurm_job_id="9", slurm_state="RUNNING")
+    lab.sub.step()
+    lab.hidden_api.set(
+        "e1",
+        "failed",
+        slurm_job_id="9",
+        slurm_state="NODE_FAIL",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    for _ in range(3):
+        lab.sub.step()
+    assert lab.sub.last[h]["failure"] == "node_fault" and len(lab.sub.runs) == 1
+
+
+def test_a_retry_cut_off_by_a_crash_before_its_first_event_is_announced_and_not_made_twice(
+    tmp_path, monkeypatch
+):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    original = type(lab.sub).move
+
+    def crash_on_pending(self, trials, state, **data):
+        if state == "pending":
+            raise RuntimeError(
+                "serve was killed here"
+            )  # after create_run wrote run.json, before the first event
+        original(self, trials, state, **data)
+
+    monkeypatch.setattr(type(lab.sub), "move", crash_on_pending)
+    with pytest.raises(RuntimeError, match="killed here"):
+        lab.sub.step()
+    monkeypatch.undo()
+    again = lab.reopen()
+    [orphan] = [i for i, r in again.runs.items() if r.retry_of == ids[0]]
+    assert again.state(orphan) == "pending"  # announced, not cancelled: it is a retry
+    again.step()
+    again.step()
+    assert [i for i, r in again.runs.items() if r.retry_of == ids[0]] == [orphan] and again.state(orphan) == "approved"  # fmt: skip
+
+
+def test_a_restart_after_the_retry_was_made_does_not_make_another(tmp_path):
+    lab = make_submission(tmp_path)
+    _ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    again = lab.reopen()
+    for _ in range(3):
+        again.step()
+    assert len([r for r in again.runs.values() if r.retry_of]) == 1
+
+
+def test_a_retry_obeys_the_job_caps_like_any_batch(tmp_path):
+    lab = make_submission(
+        tmp_path, lab_changes=cap_config(students__max_jobs=1, jobs__total_max=None)
+    )
+    ids, label = running_job(lab, seeds=[0])
+    other = submit(lab, seeds=[1])["trials"][0][
+        "id"
+    ]  # waits: the student's one job is running
+    assert lab.sub.last[other]["waiting_for"] == ["student_jobs"]
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    [retry] = retries_of(lab, ids[0])
+    # Two pending batches now compete for one slot: the older one (the student's own new call) goes first, oldest first.
+    assert {lab.sub.state(other), lab.sub.state(retry)} == {
+        "approved",
+        "pending",
+    } and lab.sub.state(other) == "approved"
+
+
+def test_the_failed_original_stays_failed_and_a_retry_event_is_in_the_journal(tmp_path):
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.sub.step()
+    lab.sub.step()
+    assert lab.sub.state(ids[0]) == "failed"
+    [retry] = retries_of(lab, ids[0])
+    assert (
+        next(e["data"]["state"] for e in events(lab) if e["subject"] == retry)
+        == "pending"
+    )
+    assert lab.sub.runs[retry].retry_of == ids[0]
+
+
+def test_a_paused_student_gets_no_retry_until_resumed(tmp_path):
+    # Security review: a retry went through add_batch without gate 4.
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.agent_states["student1-g1"] = "paused"
+    for _ in range(3):
+        lab.sub.step()
+    assert retries_of(lab, ids[0]) == []
+    lab.agent_states["student1-g1"] = "running"
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1
+
+
+def test_a_retry_the_problem_pool_cannot_fund_waits_and_is_made_when_the_pool_grows(
+    tmp_path, caplog
+):
+    # Security review: a retry skipped gate 7. The failed original still counts for the pool, so a pool
+    # of one trial has no room for its retry.
+    lab = make_submission(tmp_path, lab_changes=cap_config(budget__problem={"default": {"node_hours": 10, "trials": 1, "days": 7}, "ceiling": {"node_hours": 20, "trials": 5, "days": 14}}))  # fmt: skip
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    with caplog.at_level("WARNING"):
+        for _ in range(4):
+            lab.sub.step()
+    assert retries_of(lab, ids[0]) == [] and len(lab.sub.runs) == 1
+    assert [r.getMessage() for r in caplog.records].count(f"no retry of {ids[0]} yet: budget_problem: the pool of P-001 has 9.983 node-hours and 0 trials left, and is open for 7 days; this call needs 0.121 node-hours and 1 trials") == 1  # fmt: skip
+    append_decision(lab.decisions, kind="pool_extension", by="postdoc", target="P-001", value={"node_hours_milli": 10000, "trials": 2, "days": 7})  # fmt: skip
+    lab.sub.step()
+    assert len(retries_of(lab, ids[0])) == 1

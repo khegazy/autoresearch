@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import socket
 import stat
@@ -432,3 +433,123 @@ class TestRefusalEvents:
             json.loads(stack.log_path.read_text().splitlines()[-1])["refused_rule"]
             == rule
         )
+
+
+# --------------------------------------------------------------------------- agents added while serving
+class TestAddAgent:
+    """``Proxy.add_agent``: the socket of a student made by ``replace`` (package 9c)."""
+
+    @pytest.fixture
+    def served(self, stack):
+        folder = socket_folder()
+        harness = Harness(stack.fake.path, folder, make_agents())
+        yield harness
+        harness.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def add(self, harness, agent):
+        """Run ``add_agent`` on the proxy's loop and wait for the answer."""
+        return asyncio.run_coroutine_threadsafe(
+            harness.proxy.add_agent(agent), harness.loop
+        ).result(30)
+
+    def test_the_new_agent_gets_a_private_socket_and_is_reachable(self, served, stack):
+        new = Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx")
+        self.add(served, new)
+        sock = served.path(new)
+        assert (
+            stat.S_ISSOCK(sock.stat().st_mode)
+            and stat.S_IMODE(sock.stat().st_mode) == 0o600
+        )
+        assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o700
+        served.agents[new.lab_id] = new  # the client helper looks agents up here
+        with served.client(new) as client:
+            assert client.get("/api/v1/ideas").status_code == 200
+        assert stack.fake.forwarded()[-1]["headers"]["x-agent-id"] == "bold_lynx"
+
+    def test_the_agents_that_were_there_still_work(self, served):
+        self.add(
+            served, Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx")
+        )
+        with served.client("student1-g1") as client:
+            assert client.get("/api/v1/ideas").status_code == 200
+
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            ("student1-g1", "fresh_api_id"),  # a lab id that is taken
+            ("student9-g1", "calm_fox"),  # a the_lab.api id that is taken
+            (
+                "student9-g1",
+                "student1-g1",
+            ),  # a the_lab.api id equal to another's lab id
+        ],
+    )
+    def test_an_id_that_belongs_to_another_agent_is_refused_and_nothing_is_bound(
+        self, served, ids
+    ):
+        before = sorted(p.name for p in (served.folder / "agents").iterdir())
+        with pytest.raises(ValueError, match="belongs to two agents"):
+            self.add(served, Agent(ids[0], "student", os.urandom(32).hex(), ids[1]))
+        assert sorted(p.name for p in (served.folder / "agents").iterdir()) == before
+
+    def test_a_socket_folder_that_cannot_be_made_fails_the_waiting_call_and_the_proxy_stops(
+        self, served
+    ):
+        (served.folder / "agents" / "student3-g1").mkdir(mode=0o755)
+        (served.folder / "agents" / "student3-g1").chmod(0o755)
+        with pytest.raises(PermissionError, match="0700"):
+            self.add(
+                served,
+                Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx"),
+            )
+        with pytest.raises(
+            PermissionError
+        ):  # an agent's server that ends ends serve_proxy, as at start
+            served.task.result(30)
+
+    def test_a_proxy_that_is_not_serving_cannot_add_an_agent(self, tmp_path):
+        proxy = Proxy(
+            [Agent("a", "student", TOKEN, "x")],
+            upstream_socket=tmp_path / "up.sock",
+            admin_login=ADMIN,
+            request_log=tmp_path / "log.jsonl",
+            message_max_chars=10,
+        )
+        with pytest.raises(RuntimeError, match="not serving"):
+            asyncio.run(proxy.add_agent(Agent("b", "student", TOKEN[::-1], "y")))
+        proxy._log.close()
+
+    def test_a_call_still_waiting_when_the_proxy_stops_is_failed_not_left_hanging(
+        self, stack
+    ):
+        folder = socket_folder()
+        try:
+            proxy = Proxy(
+                make_agents().values(),
+                upstream_socket=stack.fake.path,
+                admin_login=ADMIN,
+                request_log=folder / "log.jsonl",
+                message_max_chars=10,
+            )
+
+            async def run():
+                task = asyncio.create_task(serve_proxy(proxy, folder))
+                while proxy._pending is None:  # serving has begun
+                    await asyncio.sleep(0.01)
+                proxy._pending.put_nowait(
+                    (
+                        Agent("student9-g1", "student", TOKEN, "late_owl"),
+                        future := asyncio.get_running_loop().create_future(),
+                    )
+                )
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await proxy.close()
+                return future
+
+            future = asyncio.run(run())
+            with pytest.raises((RuntimeError, asyncio.CancelledError)):
+                future.result()
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)

@@ -6,8 +6,10 @@ processes surviving a crash) is checked in ``tests/site/test_sessions_site.py``.
 """
 
 import json
+import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -37,8 +39,8 @@ from helpers import DUMMY_TOKEN
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
-    "postdoc", "student1-g1", "student8-g12", "skeptic-T-000001", "reviewer-RV-001",
-    "investigator-IV-001", "skeptic-C-3-17",
+    "postdoc", "student1-g1", "student8-g12", "skeptic-RP-001", "skeptic-RP-1234", "skeptic-F-0001",
+    "reviewer-RV-001", "investigator-IV-001",
 ]  # fmt: skip
 BAD_IDS = [
     "", "postdoc\n", "postdoc ", " postdoc", "Postdoc", "student", "student0-g1", "student9-g1",
@@ -46,6 +48,9 @@ BAD_IDS = [
     "skeptic--x", "skeptic-x-", "reviewer-RV 001", "investigator-IV-001;ls", "../postdoc",
     "postdoc/../x", "a:b", "a.b", "standin", "lab_manager", "x" * 65, "reviewer-" + "A" * 60,
     "postdoc\x00", "pøstdoc", "student1-g1\r",
+    # records.py's one pattern (issue: the agent id had two patterns): a skeptic's id names its audit target, a report or a finding
+    "skeptic-T-000001", "skeptic-C-3-17", "skeptic-postdoc", "skeptic-RP-01", "skeptic-F-001", "skeptic-AU-001",
+    "reviewer-X", "reviewer-RV-", "reviewer-RV-001-2", "investigator-IV-1", "skeptic-RP-\uff10\uff10\uff11",  # the last: full-width digits
 ]  # fmt: skip
 
 
@@ -65,7 +70,7 @@ def tamper(lab, agent_id: str = STUDENT, **fields: object) -> None:
 
 def claude_args(lab, agent_id: str = STUDENT) -> list[str]:
     """The Claude command the (fake) container is running."""
-    return lab.container(f"test-lab-{agent_id}")["command"]
+    return lab.container(f"test-lab--{agent_id}")["command"]
 
 
 def start(lab, sessions, agent_id=STUDENT):
@@ -121,12 +126,12 @@ def test_admission_order_is_postdoc_reviewers_skeptics_and_investigators_then_st
         "student2-g1",
         "investigator-IV-001",
         "student1-g1",
-        "skeptic-T-000001",
+        "skeptic-RP-001",
         "reviewer-RV-001",
         "postdoc",
     ]
     assert admission_order(ids) == [
-        "postdoc", "reviewer-RV-001", "investigator-IV-001", "skeptic-T-000001", "student1-g1", "student2-g1",
+        "postdoc", "reviewer-RV-001", "investigator-IV-001", "skeptic-RP-001", "student1-g1", "student2-g1",
     ]  # fmt: skip
     assert admission_order(reversed(ids)) == admission_order(ids)  # deterministic
 
@@ -141,35 +146,105 @@ def meminfo(tmp_path, available_kib, *, text=None):
     return path
 
 
-def cgroup(tmp_path, *, limit, current, inactive=0):
-    folder = tmp_path / "cg"
-    folder.mkdir(exist_ok=True)
-    (folder / "memory.max").write_text(f"{limit}\n")
-    (folder / "memory.current").write_text(f"{current}\n")
-    (folder / "memory.stat").write_text(
-        f"anon 1\ninactive_file {inactive}\nactive_file 5\n"
-    )
-    return folder
+GIB = 2**30
+
+
+def cgroup_tree(tmp_path, entry, levels):
+    """Make a cgroup tree below ``tmp_path/root`` and a ``/proc/self/cgroup`` naming ``entry``.
+
+    ``levels`` maps a path below the root ("" is the root itself) to ``(memory.max, memory.current,
+    inactive_file)``; a level not listed has no memory files. Returns ``(proc_cgroup, root)``.
+    """
+    root = tmp_path / "root"
+    root.mkdir(exist_ok=True)
+    for where, (limit, current, inactive) in levels.items():
+        folder = root / where
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "memory.max").write_text(f"{limit}\n")
+        (folder / "memory.current").write_text(f"{current}\n")
+        (folder / "memory.stat").write_text(
+            f"anon 1\ninactive_file {inactive}\nactive_file 5\n"
+        )
+    (root / entry.strip("/")).mkdir(parents=True, exist_ok=True)
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text(f"0::{entry}\n")
+    return proc, root
+
+
+USER = "user.slice/user-1.slice"
+
+
+def free(tmp_path, available_gib, levels, entry=f"/{USER}/session-3.scope"):
+    proc, root = cgroup_tree(tmp_path, entry, levels)
+    return free_memory_gib(meminfo(tmp_path, available_gib * 2**20), proc, root)
 
 
 def test_free_memory_reads_memavailable_in_gib(tmp_path):
     assert free_memory_gib(
-        meminfo(tmp_path, 8 * 2**20), tmp_path / "no-cgroup"
+        meminfo(tmp_path, 8 * 2**20), tmp_path / "no-file", tmp_path
     ) == pytest.approx(8.0)
 
 
-def test_free_memory_is_limited_by_the_users_cgroup_headroom(tmp_path):
-    # Node: 400 GiB available. User limit 30 GiB, 10 GiB used of which 2 GiB is inactive cache.
-    gib = 2**30
-    group = cgroup(tmp_path, limit=30 * gib, current=10 * gib, inactive=2 * gib)
-    assert free_memory_gib(meminfo(tmp_path, 400 * 2**20), group) == pytest.approx(22.0)
+def test_a_cgroup_v1_file_leaves_only_memavailable(tmp_path):
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("12:memory:/user.slice\n1:name=systemd:/user.slice\n")
+    assert free_memory_gib(
+        meminfo(tmp_path, 8 * 2**20), proc, tmp_path
+    ) == pytest.approx(8.0)
+
+
+def test_the_limit_on_the_users_slice_binds_though_the_scope_has_none(tmp_path):
+    # Node: 400 GiB available. The scope below has no limit, the user's slice 30 GiB, 10 used
+    # of which 2 is inactive cache: the limit is found by walking up from /proc/self/cgroup.
+    levels = {
+        f"{USER}/session-3.scope": ("max", 1, 0),
+        USER: (30 * GIB, 10 * GIB, 2 * GIB),
+        "user.slice": ("max", 1, 0),
+    }
+    assert free(tmp_path, 400, levels) == pytest.approx(22.0)
     # The node is the tighter limit when little memory is available there.
-    assert free_memory_gib(meminfo(tmp_path, 3 * 2**20), group) == pytest.approx(3.0)
+    assert free(tmp_path, 3, levels) == pytest.approx(3.0)
 
 
-def test_free_memory_ignores_an_unlimited_cgroup(tmp_path):
-    group = cgroup(tmp_path, limit="max", current=1)
-    assert free_memory_gib(meminfo(tmp_path, 5 * 2**20), group) == pytest.approx(5.0)
+def test_the_tightest_headroom_of_nested_limits_counts(tmp_path):
+    levels = {
+        f"{USER}/session-3.scope": (5 * GIB, 1 * GIB, 0),  # 4 GiB left
+        USER: (30 * GIB, 10 * GIB, 0),  # 20 GiB left
+        "user.slice": (100 * GIB, 99 * GIB, 0),  # 1 GiB left: all users together
+        "": (500 * GIB, 1 * GIB, 0),
+    }
+    assert free(tmp_path, 400, levels) == pytest.approx(1.0)
+    levels["user.slice"] = ("max", 0, 0)
+    assert free(tmp_path, 400, levels) == pytest.approx(4.0)
+
+
+def test_a_limit_above_the_cgroup_the_process_is_in_is_found_not_a_fixed_folder(
+    tmp_path,
+):
+    # A service cgroup, nothing like user-<uid>.slice, with the limit on its parent.
+    levels = {"system.slice": (8 * GIB, 6 * GIB, 0)}
+    assert free(
+        tmp_path, 400, levels, entry="/system.slice/lab.service"
+    ) == pytest.approx(2.0)
+
+
+def test_unlimited_levels_and_levels_without_the_memory_controller_count_for_nothing(
+    tmp_path,
+):
+    assert free(tmp_path, 5, {USER: ("max", 1, 0)}) == pytest.approx(5.0)
+    assert free(tmp_path, 5, {}) == pytest.approx(5.0)  # no memory file anywhere
+    assert free(tmp_path, 5, {}, entry="/") == pytest.approx(
+        5.0
+    )  # the root cgroup, as in some containers
+
+
+def test_a_cgroup_path_that_is_not_under_the_mount_is_not_followed_out_of_it(tmp_path):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "memory.max").write_text("1\n")
+    proc, root = cgroup_tree(tmp_path, "/a/../../outside", {"a": ("max", 0, 0)})
+    assert free_memory_gib(meminfo(tmp_path, 5 * 2**20), proc, root) == pytest.approx(
+        5.0
+    )
 
 
 @pytest.mark.parametrize(
@@ -177,22 +252,53 @@ def test_free_memory_ignores_an_unlimited_cgroup(tmp_path):
 )
 def test_free_memory_fails_loudly_when_memavailable_is_unreadable(tmp_path, text):
     with pytest.raises(RuntimeError, match="MemAvailable"):
-        free_memory_gib(meminfo(tmp_path, 0, text=text), tmp_path / "none")
+        free_memory_gib(meminfo(tmp_path, 0, text=text), tmp_path / "none", tmp_path)
 
 
 @pytest.mark.parametrize("missing", ["memory.current", "memory.stat"])
 def test_a_cgroup_limit_whose_usage_cannot_be_read_fails_loudly(tmp_path, missing):
     """A finite limit must never be silently dropped because a usage file is unreadable."""
-    group = cgroup(tmp_path, limit=2**30, current=2**29)
-    (group / missing).unlink()
-    with pytest.raises(FileNotFoundError):
-        free_memory_gib(meminfo(tmp_path, 400 * 2**20), group)
+    proc, root = cgroup_tree(tmp_path, f"/{USER}", {USER: (2**30, 2**29, 0)})
+    (root / USER / missing).unlink()
+    with pytest.raises(RuntimeError, match="cannot be read"):
+        free_memory_gib(meminfo(tmp_path, 400 * 2**20), proc, root)
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("memory.max", "lots\n"),
+        ("memory.current", "x\n"),
+        ("memory.current", ""),
+        ("memory.stat", "inactive_file x\n"),
+    ],
+)
+def test_garbled_cgroup_files_fail_loudly(tmp_path, name, content):
+    proc, root = cgroup_tree(tmp_path, f"/{USER}", {USER: (2**30, 2**29, 0)})
+    (root / USER / name).write_text(content)
+    if (
+        name == "memory.stat"
+    ):  # no such field is the same as no inactive cache, not an error
+        assert free_memory_gib(
+            meminfo(tmp_path, 400 * 2**20), proc, root
+        ) == pytest.approx(0.5)
+        return
+    with pytest.raises(RuntimeError):
+        free_memory_gib(meminfo(tmp_path, 400 * 2**20), proc, root)
+
+
+def test_an_unreadable_memory_max_fails_loudly_not_as_unlimited(tmp_path):
+    proc, root = cgroup_tree(tmp_path, f"/{USER}", {USER: (2**30, 2**29, 0)})
+    (root / USER / "memory.max").unlink()
+    (
+        root / USER / "memory.max"
+    ).mkdir()  # reading a folder: IsADirectoryError, an OSError that is not "missing"
+    with pytest.raises(RuntimeError, match=r"memory\.max cannot be read"):
+        free_memory_gib(meminfo(tmp_path, 400 * 2**20), proc, root)
 
 
 def test_a_full_cgroup_gives_negative_headroom_and_delays_the_start(tmp_path):
-    gib = 2**30
-    group = cgroup(tmp_path, limit=30 * gib, current=31 * gib)
-    assert free_memory_gib(meminfo(tmp_path, 400 * 2**20), group) == pytest.approx(-1.0)
+    assert free(tmp_path, 400, {USER: (30 * GIB, 31 * GIB, 0)}) == pytest.approx(-1.0)
 
 
 def test_this_nodes_free_memory_is_a_positive_number():
@@ -458,7 +564,12 @@ REACH = {
 # The moves the spec's four states allow (Section 3.4), written out here independently of the code.
 LEGAL = {
     "stopped": {"running", "replaced"},
-    "paused": {"running", "stopped", "replaced"},
+    "paused": {
+        "running",
+        "stopped",
+        "paused",
+        "replaced",
+    },  # paused again: the owner's pause replaces the usage reason
     "running": {"running", "stopped", "paused", "replaced"},
     "replaced": set(),
 }
@@ -479,7 +590,7 @@ def test_every_state_transition(lab, old, new):
     before = sessions.read_record(STUDENT)
     assert before.state == old
     pid_before = (
-        lab.container(f"test-lab-{STUDENT}")["pid"] if lab.containers() else None
+        lab.container(f"test-lab--{STUDENT}")["pid"] if lab.containers() else None
     )
     attempt = (
         (lambda: sessions.start(STUDENT))
@@ -492,12 +603,12 @@ def test_every_state_transition(lab, old, new):
         assert (
             bool(lab.containers()) == (new == "running") == sessions.is_running(STUDENT)
         )
-        assert (lab.tmux_sessions() == [f"test-lab-{STUDENT}"]) == (new == "running")
+        assert (lab.tmux_sessions() == [f"test-lab--{STUDENT}"]) == (new == "running")
         if (
             old == new == "running"
         ):  # a restart: a new container, the session resumed once more
             assert (
-                lab.container(f"test-lab-{STUDENT}")["pid"] != pid_before
+                lab.container(f"test-lab--{STUDENT}")["pid"] != pid_before
                 and after.restarts == before.restarts + 1
             )
     else:
@@ -582,16 +693,16 @@ def test_a_crash_after_the_container_but_before_stop_is_recorded_resumes_the_ses
     sessions = lab.sessions()
     record = sessions.create(STUDENT)
     start(lab, sessions, STUDENT)  # the container runs and Claude wrote its session ...
-    leftover = lab.container(f"test-lab-{STUDENT}")["pid"]
+    leftover = lab.container(f"test-lab--{STUDENT}")["pid"]
     again = (
         lab.sessions()
     )  # ... then the lab manager died; a new one starts the agent again
     start(lab, again, STUDENT)
     assert (
-        lab.container(f"test-lab-{STUDENT}")["pid"] != leftover
+        lab.container(f"test-lab--{STUDENT}")["pid"] != leftover
     )  # the leftover was ended
-    assert lab.containers() == [f"test-lab-{STUDENT}"] and lab.tmux_sessions() == [
-        f"test-lab-{STUDENT}"
+    assert lab.containers() == [f"test-lab--{STUDENT}"] and lab.tmux_sessions() == [
+        f"test-lab--{STUDENT}"
     ]
     assert f"--resume={record.session_id}" in claude_args(lab)
     assert again.read_record(STUDENT).restarts == 1
@@ -658,7 +769,7 @@ def test_stop_does_not_ask_an_agent_that_is_not_running(lab):
     sessions = lab.sessions()
     sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
-    lab.container(f"test-lab-{STUDENT}")  # exists
+    lab.container(f"test-lab--{STUDENT}")  # exists
     sessions.end(STUDENT)
     asked = []
     sessions.stop(
@@ -708,7 +819,7 @@ def test_a_session_whose_container_died_is_not_running_and_can_be_started_again(
             "--time",
             "1",
             "--ignore",
-            f"test-lab-{STUDENT}",
+            f"test-lab--{STUDENT}",
         ],
         env={"SCRATCH": str(lab.podman)},
         check=True,
@@ -718,13 +829,13 @@ def test_a_session_whose_container_died_is_not_running_and_can_be_started_again(
         time.sleep(0.05)
     assert not sessions.is_running(STUDENT)
     assert lab.tmux_sessions() == [
-        f"test-lab-{STUDENT}"
+        f"test-lab--{STUDENT}"
     ]  # the dead pane stays (remain-on-exit) for its text
     pane = run_tmux(
         lab.sockets,
         "list-panes",
         "-t",
-        f"=test-lab-{STUDENT}:",
+        f"=test-lab--{STUDENT}:",
         "-F",
         "#{pane_dead} #{pane_dead_status}",
     ).stdout.split()
@@ -740,7 +851,7 @@ def test_tmux_targets_are_exact_matches(lab):
     assert sessions.is_running("student1-g1") and not sessions.is_running(
         "student1-g10"
     )
-    assert sessions.session_name("postdoc") == "test-lab-postdoc"
+    assert sessions.session_name("postdoc") == "test-lab--postdoc"
     ten = lab.sessions()
     ten.create("student1-g10")
     start(lab, ten, "student1-g10")
@@ -776,12 +887,13 @@ def test_start_runs_the_container_in_a_tmux_session_with_a_cleaned_environment(
         "-i",
     ]  # tmux never hands over its own environment
     assert (
-        tmux_new[tmux_new.index("-s") + 1] == f"test-lab-{STUDENT}" and "-d" in tmux_new
+        tmux_new[tmux_new.index("-s") + 1] == f"test-lab--{STUDENT}"
+        and "-d" in tmux_new
     )
     assert (
         ";" in tmux_new and "remain-on-exit" in tmux_new
     )  # the dead pane is kept for its text
-    container = lab.container(f"test-lab-{STUDENT}")
+    container = lab.container(f"test-lab--{STUDENT}")
     assert container["env_file_mode"] == "0o600"
     assert container["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == DUMMY_TOKEN
     assert (
@@ -800,7 +912,7 @@ def test_start_gives_every_agent_its_own_clone_home_and_socket_folder(lab):
         sessions.create(agent_id)
         start(lab, sessions, agent_id)
     mounts = {
-        a: lab.container(f"test-lab-{a}")["volumes"] for a in ("postdoc", STUDENT)
+        a: lab.container(f"test-lab--{a}")["volumes"] for a in ("postdoc", STUDENT)
     }
     for agent_id, volumes in mounts.items():
         assert volumes["/work"].endswith(f"agents/{agent_id}/clone") and volumes[
@@ -828,7 +940,7 @@ def test_nothing_secret_is_on_any_command_line(lab, spy):
     assert (
         DUMMY_TOKEN
         not in run_tmux(
-            lab.sockets, "capture-pane", "-p", "-t", f"=test-lab-{STUDENT}:"
+            lab.sockets, "capture-pane", "-p", "-t", f"=test-lab--{STUDENT}:"
         ).stdout
     )
 
@@ -1014,7 +1126,7 @@ def test_waiting_agents_start_in_admission_order_and_none_jumps_ahead(lab, monke
     ids = [
         "student1-g1",
         "student2-g1",
-        "skeptic-T-000001",
+        "skeptic-RP-001",
         "postdoc",
         "reviewer-RV-001",
     ]
@@ -1037,7 +1149,7 @@ def test_waiting_agents_start_in_admission_order_and_none_jumps_ahead(lab, monke
     assert started == [
         "postdoc",
         "reviewer-RV-001",
-        "skeptic-T-000001",
+        "skeptic-RP-001",
         "student1-g1",
         "student2-g1",
     ]
@@ -1063,7 +1175,7 @@ def test_one_agent_that_cannot_start_does_not_keep_the_others_down(lab):
     (lab.root / "roles" / "postdoc.md").unlink()
     failures = sessions.start_in_order(["postdoc", STUDENT])
     assert list(failures) == ["postdoc"] and isinstance(failures["postdoc"], ValueError)
-    assert lab.containers() == [f"test-lab-{STUDENT}"]
+    assert lab.containers() == [f"test-lab--{STUDENT}"]
 
 
 # --------------------------------------------------------------- registration, catch-up
@@ -1260,11 +1372,11 @@ def test_resume_all_starts_running_and_never_started_agents_only(lab):
     start(lab, sessions, "student4-g1")
     sessions.stop("student4-g1", reason="replaced", state="replaced")
     # student1-g1 was created and never started.
-    assert "test-lab-student2-g1" in lab.containers()
+    assert "test-lab--student2-g1" in lab.containers()
     again = lab.sessions()
     records, errors = again.load()
     assert not errors and again.resume_all(records) == {}
-    assert sorted(lab.containers()) == ["test-lab-postdoc", "test-lab-student1-g1"]
+    assert sorted(lab.containers()) == ["test-lab--postdoc", "test-lab--student1-g1"]
     assert again.read_record("postdoc").restarts == 1  # resumed
     assert again.read_record("student1-g1").restarts == 0  # started new
     assert f"--session-id={again.read_record('student1-g1').session_id}" in claude_args(
@@ -1283,7 +1395,7 @@ def test_resume_all_retries_an_agent_whose_container_did_not_start(lab):
     (lab.podman / "fake_podman" / "fail_always").unlink()
     records, _ = sessions.load()
     assert sessions.resume_all(records) == {}
-    assert lab.containers() == [f"test-lab-{STUDENT}"]
+    assert lab.containers() == [f"test-lab--{STUDENT}"]
     assert sessions.read_record(STUDENT).state == "running"
 
 
@@ -1336,7 +1448,7 @@ def test_two_threads_starting_the_same_agent_do_not_race(lab):
         thread.start()
     for thread in threads:
         thread.join()
-    assert results == ["running"] * 4 and lab.containers() == [f"test-lab-{STUDENT}"]
+    assert results == ["running"] * 4 and lab.containers() == [f"test-lab--{STUDENT}"]
     assert (
         sessions.read_record(STUDENT).restarts == 3
     )  # started once, resumed three times
@@ -1359,3 +1471,92 @@ def test_advance_events_moves_the_cursor_forward_only_and_keeps_the_rest_of_the_
     assert sessions.read_record(STUDENT).last_event_seq == 9
     with pytest.raises(ValueError):
         sessions.advance_events("not an agent", 1)
+
+
+# ------------------------------------------------------------------------------ revive
+
+
+def kill_the_container(lab, sessions, agent_id=STUDENT):
+    """End the agent's (fake) container and wait until its pane is dead; return the container's old pid."""
+    pid = lab.container(f"test-lab--{agent_id}")["pid"]
+    os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while sessions.is_running(agent_id) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not sessions.is_running(agent_id)
+    return pid
+
+
+def test_revive_does_nothing_for_a_healthy_agent(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions)
+    calls = len(lab.podman_calls())
+    assert sessions.revive(STUDENT) is None
+    assert len(lab.podman_calls()) == calls
+
+
+@pytest.mark.parametrize("how", ["stopped", "paused"])
+def test_revive_leaves_an_agent_whose_record_says_it_is_not_running(lab, how):
+    """A stop or pause writes its record before it ends the container, so a dead pane under it is not a death."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions)
+    sessions.stop(
+        STUDENT, reason="owner_pause" if how == "paused" else "owner_stop", state=how
+    )
+    calls = len(lab.podman_calls())
+    assert sessions.revive(STUDENT) is None
+    assert (
+        sessions.read_record(STUDENT).state == how and len(lab.podman_calls()) == calls
+    )
+
+
+def test_revive_starts_a_dead_agent_again_with_its_session_and_returns_the_pane_text(
+    lab,
+):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions)
+    old = kill_the_container(lab, sessions)
+    text = sessions.revive(STUDENT)
+    assert (
+        text is not None and "missing" not in text
+    )  # a killed fake container leaves no text; the pane was read
+    assert lab.container(f"test-lab--{STUDENT}")["pid"] != old and sessions.is_running(
+        STUDENT
+    )
+    assert (
+        sessions.read_record(STUDENT).state == "running"
+        and sessions.read_record(STUDENT).restarts >= 1
+    )
+
+
+def test_revive_says_so_when_the_tmux_session_is_gone_altogether(lab):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions)
+    kill_the_container(lab, sessions)
+    run_tmux(
+        sessions.sockets, "kill-session", "-t", f"={sessions.session_name(STUDENT)}"
+    )
+    assert sessions.revive(STUDENT) == "the tmux session was missing"
+    assert sessions.is_running(STUDENT)
+
+
+def test_revive_leaves_a_dead_agent_for_the_next_check_when_memory_is_short(
+    lab, monkeypatch
+):
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(admission_min_free_gib=4)
+    )
+    sessions.create(STUDENT)
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: 100.0)
+    start(lab, sessions)
+    kill_the_container(lab, sessions)
+    monkeypatch.setattr(sessions_module, "free_memory_gib", lambda: 3.0)
+    with pytest.raises(AdmissionDelayed):
+        sessions.revive(STUDENT)
+    assert sessions.read_record(STUDENT).state == "running" and not sessions.is_running(
+        STUDENT
+    )

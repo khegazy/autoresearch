@@ -180,10 +180,11 @@ SPEC_EVENTS = {
     "planted.failed", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
     "budget.80_percent", "agent.no_progress", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
+    "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
 }  # fmt: skip
 
 
-def test_the_event_table_has_exactly_the_events_of_section_8():
+def test_the_event_table_has_exactly_the_events_of_section_8_and_the_watchdogs():
     assert set(EVENTS) == SPEC_EVENTS
 
 
@@ -197,6 +198,7 @@ def test_the_event_table_has_exactly_the_events_of_section_8():
         ("budget.lab_checks", "owner", True, "hidden"), ("evaluation.cases_exhausted", "owner", True, "hidden"),
         ("digest.ready", "professor", False, "research"), ("scorer.failed", "owner", True, "operations"),
         ("claude_token.expiring", "owner", True, "usage"), ("agent.paused", "owner", True, "security"),
+        ("agent.died", "owner", True, "operations"), ("lab.memory_pressure", "owner", True, "operations"),
     ],
 )  # fmt: skip
 def test_table_rows(name, audience, urgent, klass):

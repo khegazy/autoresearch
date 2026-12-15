@@ -6,11 +6,14 @@ runs the same path against the pinned server.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from autoresearch.lab_tools import Refusal
+from autoresearch.lab_tools import TOOLS_PATH, Refusal, make_handler
 from autoresearch.records import (
     RunResult,
     append_decision,
@@ -30,52 +33,24 @@ from autoresearch.submission import (
     write_lab_files,
 )
 
-from helpers import SUBMISSION_LAB, make_agent, make_submission
+from helpers import (
+    ROOMY,
+    SUBMISSION_LAB,
+    Clock,
+    cancel,
+    cap_config,
+    end_job,
+    events,
+    make_agent,
+    make_submission,
+    refusal,
+    running_job,
+    states,
+    submit,
+    write_file,
+)
 
 TEMPLATE = Template.model_validate(SUBMISSION_LAB["templates"]["poisson"])
-
-
-def submit(
-    lab, seeds=(0,), overrides=(), approach="A-001", template="poisson", agent=None
-):
-    """Call ``submit_trial`` as the lab's student; return the result."""
-    return lab.sub.submit_trial(
-        agent or lab.agent,
-        SubmitTrial(
-            template=template,
-            overrides=list(overrides),
-            seeds=list(seeds),
-            approach=approach,
-        ),
-    )
-
-
-def refusal(lab, **kwargs) -> Refusal:
-    """The refusal a ``submit`` raises (fails the test if it does not)."""
-    with pytest.raises(Refusal) as caught:
-        submit(lab, **kwargs)
-    return caught.value
-
-
-def states(lab) -> dict[str, str]:
-    return {t: lab.sub.state(t) for t in sorted(lab.sub.runs)}
-
-
-def events(lab, name="trial.state") -> list[dict]:
-    return [
-        json.loads(line)
-        for line in lab.events.path.read_text().splitlines()
-        if json.loads(line)["event"] == name
-    ]
-
-
-def cap_config(**changes):
-    """``lab_changes`` that replace one limit of the test lab."""
-    lab = {k: dict(v) if isinstance(v, dict) else v for k, v in SUBMISSION_LAB.items()}
-    for path, value in changes.items():
-        top, _, key = path.partition("__")
-        lab[top] = {**lab[top], key: value}
-    return lab
 
 
 # --- arithmetic ----------------------------------------------------------------------------
@@ -222,10 +197,19 @@ def test_seeds_beyond_gpus_per_node_make_further_batches(tmp_path):
 
 
 @pytest.mark.parametrize("who", ["postdoc", "skeptic", "reviewer"])
-def test_only_a_student_submits_and_a_phase_two_role_is_not_offered(tmp_path, who):
+def test_only_a_student_submits_and_a_phase_two_role_is_neither_offered_nor_let_through(
+    tmp_path, who
+):
     lab = make_submission(tmp_path)
-    caught = refusal(lab, agent=make_agent("x-" + who, who))
-    assert caught.code == "not_offered"
+    handler = make_handler(lab.sub.tools(), phase=1, lock=asyncio.Lock())
+    other = make_agent("x-" + who, who)
+    body = {"template": "poisson", "seeds": [0], "approach": "A-001"}
+    status, listed = asyncio.run(handler(other, "GET", TOOLS_PATH, None))
+    status_call, answer = asyncio.run(
+        handler(other, "POST", f"{TOOLS_PATH}/submit_trial", body)
+    )
+    assert (status, listed["tools"], status_call) == (200, [], 200)
+    assert (answer["ok"], answer["code"]) == (False, "role")
     assert lab.sub.runs == {}
 
 
@@ -335,7 +319,7 @@ def test_more_than_64_overrides_or_a_key_given_twice_is_invalid(tmp_path):
 def test_gates_report_the_first_failure_in_spec_order(tmp_path):
     calls = []
 
-    def fetch(agent, approach):
+    def fetch(agent, approach, bundle):
         calls.append(approach.id)
         raise Refusal("fetch_refused", "no")
 
@@ -494,32 +478,6 @@ def launch_all(lab):
     lab.sub.step()
 
 
-def end_job(lab, label, elapsed_s=60, nodes=1, status="completed", **meta):
-    """Make the fake executor report an experiment as finished."""
-    lab.api.set(
-        label,
-        status,
-        slurm_job_id="42",
-        slurm_state="COMPLETED",
-        slurm_elapsed_s=elapsed_s,
-        slurm_nodes=nodes,
-        **meta,
-    )
-
-
-ROOMY = {
-    "qos": {
-        "full_node": "regular",
-        "short": {
-            "name": "debug",
-            "max_minutes": 30,
-            "max_running": 9,
-            "max_queued": 9,
-        },
-    }
-}
-
-
 def test_a_student_has_at_most_max_jobs_jobs_and_the_third_waits_until_one_ends(
     tmp_path,
 ):
@@ -594,6 +552,40 @@ def test_with_no_total_cap_only_the_student_cap_applies(tmp_path):
     assert all(lab.sub.state(t) == "approved" for t in lab.sub.runs)
 
 
+@pytest.mark.parametrize(
+    "pause",
+    [
+        {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": True},
+        {"cause": "usage", "since": "2026-12-13T00:00:00Z", "hold_queue": False},
+        "not json",  # an unreadable record holds the queue: pausing too much is the safe error
+    ],
+)
+def test_a_held_queue_keeps_new_trials_pending_until_the_hold_is_lifted(
+    tmp_path, pause
+):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    record = lab.private / "state" / "pause.json"
+    record.write_text(pause if isinstance(pause, str) else json.dumps(pause))
+    trial = submit(lab)["trials"][0]
+    assert (trial["state"], trial["waiting_for"]) == ("pending", ["queue_hold"])
+    record.unlink()  # the owner's resume, or the lab's own reading below the limit
+    lab.sub.promote()
+    assert (lab.sub.state(trial["id"]), lab.sub.last[trial["id"]]["waiting_for"]) == (
+        "approved",
+        [],
+    )
+
+
+def test_a_lab_paused_without_hold_queue_lets_trials_go_on(tmp_path):
+    lab = make_submission(tmp_path, site_changes=ROOMY)
+    (lab.private / "state" / "pause.json").write_text(
+        json.dumps(
+            {"cause": "command", "since": "2026-12-13T00:00:00Z", "hold_queue": False}
+        )
+    )
+    assert submit(lab)["trials"][0]["state"] == "approved"
+
+
 def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_path):
     site = {
         "qos": {
@@ -628,8 +620,8 @@ def test_the_short_qos_limits_hold_a_job_but_a_long_job_uses_the_other_qos(tmp_p
     a, b = (submit(long_lab, seeds=[i])["trials"][0] for i in range(2))
     assert (a["state"], b["state"]) == ("approved", "approved")
     assert (
-        long_lab.sub.qos_of(a["id"]) == "regular"
-        and lab.sub.qos_of(one["id"]) == "debug"
+        long_lab.sub.qos_of(long_lab.sub.walltime(a["id"]), 1) == "regular"
+        and lab.sub.qos_of(lab.sub.walltime(one["id"]), 1) == "debug"
     )
 
 
@@ -902,22 +894,6 @@ def test_a_request_whose_trials_are_all_gone_closes_as_stale_on_the_next_step(bi
 # --- launch and follow ----------------------------------------------------------------------
 
 
-def write_file(lab, trial, name, **fields):
-    """Write a job script's ``started`` or ``exit`` file in a trial's folder."""
-    (lab.root / "trials" / trial / name).write_text(
-        json.dumps({"at": "2026-12-14T10:00:00Z", **fields})
-    )
-
-
-def running_job(lab, seeds=(0, 1, 2, 3)):
-    """Submit a batch, launch it and make the fake executor report its job running; return trial ids and the label."""
-    ids = [t["id"] for t in submit(lab, seeds=seeds)["trials"]]
-    lab.sub.step()
-    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
-    lab.sub.step()
-    return ids, "e1"
-
-
 def test_an_approved_batch_gets_one_experiment_pinned_at_its_commit_with_the_job_script_and_limits(
     tmp_path,
 ):
@@ -935,7 +911,7 @@ def test_an_approved_batch_gets_one_experiment_pinned_at_its_commit_with_the_job
     assert all(t in exp["script"] for t in ids) and "lab_batch" in exp["script"]
     assert [e["subject"] for e in events(lab, "trial.submit_intent")] == ["B-000001"]
     assert [e["data"] for e in events(lab, "trial.experiment")] == [
-        {"attempt": 1, "label": "e1"}
+        {"attempt": 1, "label": "e1", "qos": "debug", "share": "1"}
     ]
     assert (
         read_state_json(
@@ -1071,13 +1047,21 @@ def test_an_unsettled_submission_that_fails_makes_the_trial_fail_as_lost_and_cos
         "failed",
         "submit_lost",
     )
-    assert lab.sub.spent(problem="P-001") == (0, 0)
+    [retry] = [i for i, r in lab.sub.runs.items() if r.retry_of == t["id"]]
+    assert (
+        lab.sub.state(retry) == "approved"
+    )  # made, promoted and launched in the same pass
+    assert lab.sub.spent(problem="P-001") == (
+        121,
+        1,
+    )  # only the retry's reservation: the lost original costs nothing
 
 
-def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then_the_batch_tries_again_as_attempt_two(
+def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then_the_batch_waits_and_tries_again_as_attempt_two(
     tmp_path,
 ):
-    lab = make_submission(tmp_path)
+    clock = Clock()
+    lab = make_submission(tmp_path, clock=clock)  # the site's query_interval is 5 s
     [a] = submit(lab)["trials"]
     lab.sub.step()
     lab.api.set(
@@ -1087,9 +1071,14 @@ def test_a_failed_submission_is_submit_error_unless_slurm_names_a_limit_and_then
     )
     lab.sub.step()
     assert (lab.sub.state(a["id"]), lab.sub.last[a["id"]]["waiting_for"]) == (
-        "approved",
-        [],
-    )  # held, promoted and relaunched in the same pass
+        "pending",
+        ["qos_limit"],
+    )  # the back-off: 5 s after attempt 1
+    clock.advance(seconds=3)
+    lab.sub.step()
+    assert len(lab.api.experiments) == 1 and lab.sub.state(a["id"]) == "pending"
+    clock.advance(seconds=3)
+    lab.sub.step()
     assert [e["meta"]["lab_attempt"] for e in lab.api.experiments.values()] == [1, 2]
     lab.api.set(
         "e2", "failed", error="slurm submit failed: sbatch: error: invalid account"
@@ -1155,7 +1144,13 @@ def test_the_server_state_survives_a_restart_and_counters_are_rebuilt_from_the_r
     assert {t: again.state(t) for t in ids} == {ids[0]: "running", ids[1]: "queued"}
     assert again.spent(problem="P-001") == spent == (122, 2)
     assert again.experiment == {
-        "B-000001": {"attempt": 1, "label": "e1", "ended": False}
+        "B-000001": {
+            "attempt": 1,
+            "label": "e1",
+            "qos": "debug",
+            "share": "1",
+            "ended": False,
+        }
     }
     end_job(lab, label)
     again.step()
@@ -1186,9 +1181,9 @@ def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp
     write_lab_files(lab.root, "test-lab", "module load x")
     lab.sub.configure_servers()
     for folder, api in (("project", lab.api), ("project-hidden", lab.hidden_api)):
-        assert (
-            lab.root / folder / ".the_lab" / "instance.id"
-        ).read_text() == "test-lab\n"
+        assert (lab.root / folder / ".the_lab" / "instance.id").read_text() == (
+            "test-lab--visible\n" if folder == "project" else "test-lab--hidden\n"
+        )
         assert (
             lab.root / folder / ".the_lab" / "preamble.sh"
         ).read_text() == "module load x\n"
@@ -1205,10 +1200,6 @@ def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp
 
 
 # --- cancel_trial ---------------------------------------------------------------------------
-
-
-def cancel(lab, trial, agent=None):
-    return lab.sub.cancel_trial(agent or lab.agent, CancelTrial(trial=trial))
 
 
 def test_cancelling_a_pending_trial_removes_it_from_its_batch_and_leaves_its_siblings(
@@ -1279,21 +1270,43 @@ def test_cancelling_a_running_trial_is_charged_like_any_trial_that_started(tmp_p
     assert lab.sub.state(ids[0]) == "cancelled"
 
 
-def test_cancelling_every_trial_of_a_batch_cancels_its_experiment_through_the_api(
+def test_cancelling_every_trial_of_a_batch_cancels_its_experiment_through_the_api_only_before_slurm_has_a_job(
     tmp_path,
 ):
     lab = make_submission(tmp_path)
-    ids, _ = running_job(lab, seeds=[0, 1])
-    cancel(lab, ids[0])
+    a, b = (t["id"] for t in submit(lab, seeds=[0, 1])["trials"])
+    lab.sub.step()  # launched: no job id yet
+    cancel(lab, a)
     lab.sub.step()
     assert lab.api.cancelled == []
-    cancel(lab, ids[1])
+    cancel(lab, b)
     lab.sub.step()
     assert lab.api.cancelled == ["e1"]
     lab.sub.step()  # the server now reports it cancelled: the slot is free
     assert lab.sub.experiment["B-000001"]["ended"] and lab.sub.spent(
         problem="P-001"
     ) == (0, 0)
+
+
+def test_once_slurm_has_a_job_cancelling_every_trial_leaves_the_job_to_end_and_be_charged(
+    tmp_path,
+):
+    # Issue cancelled_experiment_has_no_slurm_evidence: the API's cancel would do one scancel
+    # and drop the accounting; the job script skips cancelled steps, so the job ends by itself.
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    for trial in ids:
+        cancel(lab, trial)
+    lab.sub.step()
+    lab.sub.step()
+    assert lab.api.cancelled == [] and not lab.sub.experiment["B-000001"]["ended"]
+    end_job(lab, label, elapsed_s=30)
+    lab.sub.step()
+    assert lab.sub.experiment["B-000001"]["ended"]
+    assert (
+        lab.sub.spent(problem="P-001")[0] == 10
+    )  # 30 s of one node is 9 milli (rounded up), shared by the 2 cancelled trials
+    assert {lab.sub.state(t) for t in ids} == {"cancelled"}
 
 
 def test_a_cancel_asked_while_the_submission_is_unsettled_waits_for_it(tmp_path):
@@ -1547,14 +1560,20 @@ def test_the_pool_closes_when_its_days_have_passed_not_a_day_later(tmp_path):
     assert refusal(lab).code == "budget_problem"  # open 7.5 days, the pool allows 7
 
 
+REACHED: Counter = Counter()  # what the random sequences did, summed over the seeds
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps(
     tmp_path, seed
 ):
-    """Random sequences of submits, cancels, lab-launched batches, steps, job events and restarts.
+    """Random sequences of submits, cancels, lab-launched batches, candidate reservations, steps, clock ticks, job events (node failures that make retries included) and restarts.
 
     After every operation, the experiments the servers have not ended (the Slurm jobs that can
     exist) number at most ``jobs.total_max`` = 4, and a student's at most ``students.max_jobs`` = 2.
+    Packing is on (3 minutes), so calls of one seed join waiting batches. No batch has more
+    trials than a node has GPUs, no trial has two retries, no retry is retried, and a candidate
+    has no more batches than it reserved jobs.
     """
     import random
 
@@ -1562,12 +1581,15 @@ def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps
     from autoresearch.trial import utc_now
 
     rng = random.Random(seed)  # noqa: S311  (a reproducible sequence, not a secret)
+    clock = Clock()
     lab = make_submission(
         tmp_path,
         site_changes=ROOMY,
-        lab_changes=tight(
-            approval={"per_trial": 100, "per_batch": 100, "per_student": 100}
-        ),
+        clock=clock,
+        lab_changes={
+            **tight(approval={"per_trial": 100, "per_batch": 100, "per_student": 100}),
+            "packing": {"wait_minutes": 3},
+        },
     )
     second = make_agent("student2-g1")
     write_record(lab.notebook, Approach(**{
@@ -1591,6 +1613,16 @@ def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps
                     live[student] += 1
         assert sum(live.values()) <= 4, live
         assert live["student1-g1"] <= 2 and live["student2-g1"] <= 2, live
+        per_batch = Counter(
+            r.batch for t, r in sub.runs.items() if sub.state(t) != "cancelled"
+        )  # a cancelled trial is left out of its job
+        retried = Counter(r.retry_of for r in sub.runs.values() if r.retry_of)
+        assert max(per_batch.values(), default=0) <= 4 and max(retried.values(), default=1) == 1, (per_batch, retried)  # fmt: skip
+        assert not any(sub.runs[o].retry_of for o in retried), retried
+        for owner, held in sub.reservations.items():
+            assert (
+                sum(o == owner for o in sub.reserved_batch.values()) <= held["jobs"]
+            ), owner
 
     for _ in range(80):
         op = rng.choice(
@@ -1604,11 +1636,14 @@ def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps
                 "event",
                 "event",
                 "restart",
+                "tick",
+                "reserve",
+                "candidate",
             ]
         )
         if op == "submit":
             agent, approach = rng.choice([(lab.agent, "A-001"), (second, "A-002")])
-            seeds = rng.sample(range(100), rng.randint(1, 8))
+            seeds = rng.sample(range(100), rng.choice([1, 1, 2, 3, 5, 8]))
             try:
                 sub.submit_trial(
                     agent,
@@ -1641,7 +1676,7 @@ def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps
                     else lab.hidden_api
                 )
                 kind = rng.choice(
-                    ["running", "completed", "failed", "limit", "unknown"]
+                    ["running", "completed", "failed", "limit", "unknown", "nodefail"]
                 )
                 if kind == "running":
                     api.set(
@@ -1667,11 +1702,38 @@ def test_no_sequence_of_calls_steps_job_events_and_restarts_exceeds_the_job_caps
                         api.set(
                             exp["label"], "failed", error="QOSMaxSubmitJobPerUserLimit"
                         )
+                elif kind == "nodefail":
+                    api.set(exp["label"], "failed", slurm_job_id="7", slurm_state="NODE_FAIL", slurm_elapsed_s=60, slurm_nodes=1)  # fmt: skip
                 else:
                     api.set(exp["label"], "running", slurm_submit="unknown")
-        else:
+        elif op == "tick":
+            clock.advance(minutes=rng.choice([0, 1, 2, 4]))
+        elif op == "reserve":
+            sub.reserve(f"C-P-001-{len(sub.reservations) + 1:02d}", rng.randint(1, 2), rng.choice([600, 1800, 3600]))  # fmt: skip
+        elif op == "candidate" and sub.reservations:
+            owner = rng.choice(sorted(sub.reservations))
+            if rng.random() < 0.2:
+                sub.release(owner)
+            else:
+                with contextlib.suppress(
+                    ValueError
+                ):  # no room: filled, released or all its jobs made
+                    sub.add_batch("full_eval", template="poisson", overrides={}, seeds=rng.sample(range(100), rng.randint(1, 4)), steps=100, commit="e" * 40, branch="main", reservation=owner)  # fmt: skip
+        elif op == "restart":
             sub = lab.reopen()
         check()
+    REACHED["retries"] += sum(bool(r.retry_of) for r in sub.runs.values())
+    REACHED["joined"] += sum(n > 1 for n in Counter(r.batch for r in sub.runs.values() if r.kind == "agent").values())  # fmt: skip
+    REACHED["candidate_batches"] += len(sub.reserved_batch)
+    REACHED["filled"] += sum(bool(h["filled_at"]) for h in sub.reservations.values())
+
+
+def test_the_random_sequences_reached_retries_packing_and_candidate_slots():
+    if not REACHED:
+        pytest.skip("the random sequences did not run in this session")
+    assert all(
+        REACHED[k] > 0 for k in ("retries", "joined", "candidate_batches", "filled")
+    ), REACHED
 
 
 @pytest.mark.parametrize("when", ["approved", "queued"])
@@ -1705,8 +1767,8 @@ def test_quote_prices_a_call_the_way_submit_trial_reserves_it(tmp_path):
         lab.sub.lab.templates["poisson"],
         lab.sub.find(Approach, "A-001"),
     )
-    per_trial, total = lab.sub.quote(template, approach.trial_steps, 4)
-    assert list(per_trial) == [4] and total == 4 * per_trial[4]
+    per_trial, total = lab.sub.quote(template, approach.trial_steps, [0, 1, 2, 3])
+    assert len(per_trial) == 1 and total == 4 * per_trial[0]
     got = lab.sub.submit_trial(
         lab.agent, SubmitTrial(template="poisson", seeds=[0, 1, 2, 3], approach="A-001")
     )  # fmt: skip
@@ -1719,10 +1781,10 @@ def test_quote_of_more_seeds_than_a_node_holds_prices_each_batch_by_its_own_size
     lab = make_submission(tmp_path)
     template = lab.sub.lab.templates["poisson"]
     gpus = lab.sub.site.gpus_per_node
-    per_trial, total = lab.sub.quote(template, template.max_steps, gpus + 1)
-    assert (
-        set(per_trial) == {gpus, 1} and total == per_trial[gpus] * gpus + per_trial[1]
+    per_trial, total = lab.sub.quote(
+        template, template.max_steps, list(range(gpus + 1))
     )
+    assert len(per_trial) == 2 and total == per_trial[0] * gpus + per_trial[1]
 
 
 def test_the_agents_view_of_a_pool_charges_a_hidden_run_at_its_reserved_size(tmp_path):
@@ -1782,3 +1844,23 @@ def test_filing_an_approval_writes_one_request_and_raises_one_event(tmp_path):
         event["data"] == {"agent": "postdoc"}
         and "beyond_ceiling request AR-0001 from postdoc" in event["summary"]
     )
+
+
+def test_the_two_servers_get_distinct_ids_that_a_restart_keeps_and_never_silently_changes(
+    tmp_path,
+):
+    # Spec Sec. 1.5 (R5-36): Slurm job names are thelab-<id>-<label> and labels restart at 1.1 in
+    # each server, so one shared id would let the visible server adopt a hidden job of the same
+    # label. A restart writes the same ids; an id changed under a running lab must stop the start.
+    lab = make_submission(tmp_path)
+    write_lab_files(lab.root, "test-lab", "")
+    ids = {
+        f: (lab.root / f / ".the_lab" / "instance.id").read_text()
+        for f in ("project", "project-hidden")
+    }
+    assert ids["project"] != ids["project-hidden"]
+    assert all(v.startswith("test-lab--") for v in ids.values())
+    write_lab_files(lab.root, "test-lab", "")  # a restart keeps them
+    (lab.root / "project-hidden" / ".the_lab" / "instance.id").write_text("test-lab\n")
+    with pytest.raises(ValueError, match="names the server's job folders"):
+        write_lab_files(lab.root, "test-lab", "")

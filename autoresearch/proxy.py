@@ -513,21 +513,22 @@ class Proxy:
         on_refusal: Callable[[str, str, str], None] | None = None,
     ) -> None:
         agents = list(agents)
-        owner: dict[str, int] = {}
-        for number, agent in enumerate(agents):
-            for ident in {agent.lab_id, agent.api_id}:
-                if owner.setdefault(ident, number) != number:
-                    raise ValueError(f"the id {ident!r} belongs to two agents")
-        if not owner:
+        if not agents:
             raise ValueError("the proxy needs at least one agent")
         if message_max_chars < 1:
             raise ValueError("message_max_chars must be positive")
-        self.agents = {agent.lab_id: agent for agent in agents}
-        self._api_ids = {i: agents[number].api_id for i, number in owner.items()}
-        self._roles = {agent.role for agent in self.agents.values()}
-        self._postdoc = {
-            i for i, number in owner.items() if agents[number].role == "postdoc"
-        }
+        self.agents: dict[str, Agent] = {}
+        self._api_ids: dict[
+            str, str
+        ] = {}  # every id an agent answers to -> its the_lab.api id
+        self._roles: set[str] = set()
+        self._postdoc: set[str] = set()
+        self._counters: dict[str, _Counters] = {}
+        for agent in agents:
+            self._register(agent)
+        self._pending: asyncio.Queue[tuple[Agent, asyncio.Future[None]]] | None = (
+            None  # set by serve_proxy
+        )
         self._max_chars = message_max_chars
         self._socket = str(upstream_socket)
         self._basic = (
@@ -548,12 +549,43 @@ class Proxy:
         self._log = JsonlLog(request_log)
         self._lab_threads, self._lab_tools = lab_threads, lab_tools
         self._on_refusal = on_refusal
-        self._counters = {lab_id: _Counters() for lab_id in self.agents}
         self._write_lock = threading.Lock()
         self._openapi: dict[str, tuple[bytes, str]] = {}
 
     def __repr__(self) -> str:
         return f"Proxy(agents={sorted(self.agents)}, upstream={self._socket!r})"
+
+    def _register(self, agent: Agent) -> None:
+        """Make the proxy know ``agent``: no id (lab or the_lab.api) may belong to two agents."""
+        idents = {agent.lab_id, agent.api_id}
+        if clash := idents & self._api_ids.keys():
+            raise ValueError(f"the id {sorted(clash)[0]!r} belongs to two agents")
+        self.agents[agent.lab_id] = agent
+        self._api_ids |= dict.fromkeys(idents, agent.api_id)
+        self._roles.add(agent.role)
+        if agent.role == "postdoc":
+            self._postdoc |= idents
+        self._counters[agent.lab_id] = _Counters()
+
+    async def add_agent(self, agent: Agent) -> None:
+        """Give a new agent its socket while the proxy runs (a student made by ``replace``); return when it is bound.
+
+        The agent's ids must be new (the same rule as at construction). The recipients a
+        message may name include the new agent from then on.
+
+        Raises
+        ------
+        RuntimeError
+            If :func:`serve_proxy` is not running.
+        ValueError
+            If an id of ``agent`` belongs to another agent.
+        """
+        if self._pending is None:
+            raise RuntimeError("the proxy is not serving: no socket can be added")
+        self._register(agent)
+        bound: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._pending.put_nowait((agent, bound))
+        await bound
 
     def app(self, agent: Agent) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
         """Return the ASGI application of one agent's socket."""
@@ -1269,12 +1301,56 @@ class _Server(uvicorn.Server):
         return contextlib.nullcontext()
 
 
+async def serve_unix(
+    app: Callable[[Scope, Receive, Send], Awaitable[None]],
+    path: Path,
+    bound: asyncio.Future[None] | None = None,
+) -> None:
+    """Serve an ASGI application on the Unix socket ``path`` (mode 0600) until cancelled, then remove the socket.
+
+    Used for every agent's proxy socket and for the control socket. ``bound`` is resolved
+    once the socket is bound.
+
+    Raises
+    ------
+    ValueError
+        If ``path`` is longer than a Unix socket path may be.
+    """
+    if len(os.fsencode(path)) > _SUN_PATH_BYTES:
+        raise ValueError(f"{path} is longer than {_SUN_PATH_BYTES} bytes")
+    if path.is_socket():
+        path.unlink()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server = _Server(uvicorn.Config(
+        app, http=_Connection, ws_max_size=WS_FRAME_BYTES, lifespan="off", access_log=False,
+        log_level="warning", server_header=False, timeout_graceful_shutdown=5,
+    ))  # fmt: skip
+    made = False  # a path that is not ours (bind failed) is never removed
+    try:
+        sock.bind(str(path))
+        made = True
+        path.chmod(0o600)
+        if bound is not None and not bound.done():
+            bound.set_result(None)
+        await server.serve(sockets=[sock])
+    except BaseException as error:
+        if bound is not None and not bound.done():
+            bound.set_exception(error)
+        raise
+    finally:
+        server.should_exit = True
+        sock.close()
+        if made:
+            path.unlink(missing_ok=True)
+
+
 async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
     """Serve every agent of ``proxy`` on ``<sockets>/agents/<lab id>/proxy.sock`` until cancelled.
 
     Each agent's folder is made with mode 0700 (spec Section 1.2) and must belong to this user;
     each socket gets mode 0600. The OpenAPI copies are fetched first, so a server that is not
-    up fails here and not at the first agent request.
+    up fails here and not at the first agent request. An agent added later with
+    :meth:`Proxy.add_agent` gets its socket while this runs.
 
     Parameters
     ----------
@@ -1292,10 +1368,10 @@ async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
     """
     await proxy.refresh_openapi()
     (sockets / "agents").mkdir(mode=0o700, exist_ok=True)
-    servers: list[tuple[_Server, socket.socket, Path]] = []
-    try:
-        for agent in proxy.agents.values():
-            folder = sockets / "agents" / agent.lab_id
+
+    async def one(agent: Agent, bound: asyncio.Future[None] | None = None) -> None:
+        folder = sockets / "agents" / agent.lab_id
+        try:
             folder.mkdir(mode=0o700, exist_ok=True)
             info = folder.lstat()
             if (
@@ -1306,30 +1382,36 @@ async def serve_proxy(proxy: Proxy, sockets: Path) -> None:
                 raise PermissionError(
                     f"{folder} must be a real folder of this user with mode 0700"
                 )
-            path = folder / "proxy.sock"
-            if len(os.fsencode(path)) > _SUN_PATH_BYTES:
-                raise ValueError(f"{path} is longer than {_SUN_PATH_BYTES} bytes")
-            if path.is_socket():
-                path.unlink()
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                sock.bind(str(path))
-                path.chmod(0o600)
-            except BaseException:
-                sock.close()
-                raise
-            config = uvicorn.Config(
-                proxy.app(agent), http=_Connection, ws_max_size=WS_FRAME_BYTES, lifespan="off",
-                access_log=False, log_level="warning", server_header=False,
-                timeout_graceful_shutdown=5,
-            )  # fmt: skip
-            servers.append((_Server(config), sock, path))
-        await asyncio.gather(
-            *(server.serve(sockets=[sock]) for server, sock, _ in servers)
-        )
+        except BaseException as error:
+            if bound is not None and not bound.done():
+                bound.set_exception(error)
+            raise
+        await serve_unix(proxy.app(agent), folder / "proxy.sock", bound)
+
+    proxy._pending = asyncio.Queue()
+    tasks = {asyncio.create_task(one(agent)) for agent in proxy.agents.values()}
+    new = asyncio.create_task(proxy._pending.get())
+    try:
+        while True:
+            done, _ = await asyncio.wait(
+                {new, *tasks}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                if task is new:
+                    tasks.add(asyncio.create_task(one(*task.result())))
+                    new = asyncio.create_task(proxy._pending.get())
+                else:
+                    task.result()  # an agent's server ended: raises its error
+                    tasks.discard(task)
     finally:
-        for server, sock, path in servers:
-            server.should_exit = True
-            sock.close()
-            with contextlib.suppress(FileNotFoundError):
-                path.unlink()
+        queue, proxy._pending = proxy._pending, None
+        waiting = (
+            [] if not new.done() or new.cancelled() else [new.result()]
+        )  # taken from the queue, not yet served
+        waiting += [queue.get_nowait() for _ in range(queue.qsize())]
+        for _, bound in waiting:  # an add_agent still waiting must not wait for ever
+            if not bound.done():
+                bound.set_exception(RuntimeError("the proxy stopped"))
+        for task in (new, *tasks):
+            task.cancel()
+        await asyncio.gather(new, *tasks, return_exceptions=True)

@@ -33,9 +33,6 @@ POSTDOC_TOOLS = {
     "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "write_digest_commentary",
 }  # fmt: skip
 OTHERS = {"get_trial", "leaderboard", "read_rules", "lab_state"}
-AUDITORS = (
-    OTHERS | {"submit_trial"}
-)  # listed for the skeptic and the reviewer (a skeptic rerun, a review test), refused as not offered until phase 2
 APPROACH = {
     "problem": "P-001", "claim": "c", "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4},
     "method_family": "m", "component_changed": "c", "data_used": "none", "builds_on": [], "template": "poisson", "trial_steps": 100, "body": "b",
@@ -75,7 +72,7 @@ def wired(tmp_path, **kwargs):
     return lab
 
 
-@pytest.mark.parametrize(("role", "expected"), [("student", STUDENT_TOOLS), ("postdoc", POSTDOC_TOOLS), ("skeptic", AUDITORS), ("reviewer", AUDITORS), ("investigator", OTHERS)])  # fmt: skip
+@pytest.mark.parametrize(("role", "expected"), [("student", STUDENT_TOOLS), ("postdoc", POSTDOC_TOOLS), ("skeptic", OTHERS), ("reviewer", OTHERS), ("investigator", OTHERS)])  # fmt: skip
 def test_each_role_is_offered_exactly_its_phase_one_tools(tmp_path, role, expected):
     lab = wired(tmp_path)
     status, body = lab.call(PROXY_AGENTS[role], "GET", "/lab/v1/tools")
@@ -239,7 +236,7 @@ def monitored(tmp_path, fetch):
 
 
 def refuse_fetch(attack):
-    def fetch(agent, approach):
+    def fetch(agent, approach, bundle):
         raise FetchRefused(
             "a tree entry is named .the_lab" if attack else "CLAUDE.md is a fixed path",
             attack=attack,
@@ -271,7 +268,7 @@ def test_policy_fetch_refusals_are_counted_as_policy_and_never_pause(tmp_path):
 
 
 def test_every_other_refusal_of_the_tools_is_policy(tmp_path):
-    lab = monitored(tmp_path, lambda agent, approach: "e" * 40)
+    lab = monitored(tmp_path, lambda agent, approach, bundle: "e" * 40)
     for _ in range(25):
         asyncio.run(
             lab.parts.handler(

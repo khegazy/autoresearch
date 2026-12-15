@@ -7,8 +7,10 @@ the real server keeps its in the lab repository), so it survives a restart; ever
 appended to ``$HOME/requests.jsonl``. Imported, it offers :func:`route`, the routes as a
 function, which the in-process fake of ``tests/conftest.py`` shares.
 
-Routes: ``POST /api/v1/agents/register`` (``resume_agent_id`` of an unknown id answers 404, as
-the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``, ``PUT /api/v1/resources/<name>`` (answers the body). The
+Routes: ``POST /api/v1/messages`` (answers 201 and keeps nothing; the request log has it),
+``POST /api/v1/agents/register`` (``resume_agent_id`` of an unknown id answers 404, as
+the real server does), ``GET`` and ``DELETE /api/v1/agents/<id>``, ``GET /openapi.json``,
+``PUT /api/v1/resources/<name>`` (answers the body). The
 real server and its patches are tested in ``tests/the_lab_api``; the registration route is
 checked against it in ``tests/test_sessions_real_server.py``.
 """
@@ -19,6 +21,7 @@ import json
 import os
 import socketserver
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -31,6 +34,8 @@ def route(registry, method, path, body):
         "/api/v1/resources/"
     ):  # WP9b: Submission.configure_servers
         return 200, body
+    if method == "POST" and path == "/api/v1/messages":
+        return 201, {"id": 1}
     known = path.removeprefix("/api/v1/agents/")
     if method == "POST" and path == "/api/v1/agents/register":
         wanted = body.get("resume_agent_id")
@@ -71,7 +76,13 @@ def main():
                 status, result = 401, {"detail": "unauthorized"}
             else:
                 status, result = route(registry, self.command, self.path, body)
-                file.write_text(json.dumps(registry))
+                temporary = file.with_name(
+                    f".registry.{os.getpid()}.{threading.get_ident()}.tmp"
+                )
+                temporary.write_text(json.dumps(registry))
+                os.replace(
+                    temporary, file
+                )  # whole or not at all: a reader never sees half a file
             data = json.dumps(result).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
