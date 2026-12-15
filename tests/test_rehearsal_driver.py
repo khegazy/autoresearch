@@ -629,8 +629,8 @@ def test_case_3_with_the_probe_takes_the_restart_times_from_the_programs_journal
     for agent in rr.CAST:
         rig.agent_record(agent)
 
-    def pause():  # the status line of student1 reached the lab: every agent but the stand-in is paused
-        for agent in rr.CAST[:3]:
+    def pause():  # the status line of student1 reached the lab: every agent is paused, the stand-in too
+        for agent in rr.CAST:
             rig.agent_record(agent, state="paused", stop_reason="usage")
         (ctx.state / "pause.json").write_text(json.dumps({"cause": "usage"}))
 
@@ -640,6 +640,7 @@ def test_case_3_with_the_probe_takes_the_restart_times_from_the_programs_journal
         for number, agent in enumerate(rr.CAST[:3]):
             rig.journal(agent, "resume", at=utc_now(soon + 3600 + gap * number))
             rig.agent_record(agent)
+        rig.agent_record("standin")
         (ctx.state / "pause.json").unlink()
 
     real_expect = rr.expect

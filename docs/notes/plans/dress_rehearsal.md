@@ -421,8 +421,9 @@ minutes: kill it twice more; the third death stops it as `crash_loop` (`control.
 2. Within one cycle (30 s) the usage rule reads the fresh 95 percent and pauses every agent (`control.py:968-1006`).
 
 Assert: `state/pause.json` with cause `usage` and the trigger; `lab.paused` with cause `usage` (`control.py:636`);
-the postdoc and students `paused` with `stop_reason: usage`; the stand-in is not paused by it (it has no usage file,
-`control.py:963-967`). The owner is "told" only as a journal event, because the owner audience has no channel in
+every agent `paused` with `stop_reason: usage`, the stand-in too. (Corrected after the first run, 15 Dec: this
+plan first said the stand-in is not paused. Only its usage file is not read; the spec's usage rule, item 1, "pauses
+every agent", and the code does.) The owner is "told" only as a journal event, because the owner audience has no channel in
 the rehearsal (Section 2.2).
 
 Then the unpause, which depends on Q-REH-2:

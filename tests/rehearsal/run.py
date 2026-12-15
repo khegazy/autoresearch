@@ -727,8 +727,9 @@ def recover(ctx: Ctx) -> None:
         tell(ctx, "student1-g1", USAGE_REQUEST, json.dumps(limits))
     pause = ctx.state / "pause.json"
     if not marked(ctx, "case-3-paused"):  # asserted once: a rerun after the unpause goes on to it
-        expect(ctx, "case 3: the lab is paused for usage, every agent but the stand-in", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
-               and all(agents(ctx)[a]["state"] == "paused" and agents(ctx)[a]["stop_reason"] == "usage" for a in CAST[:3]) and agents(ctx)["standin"]["state"] == "running", 3)
+        # Every agent, the stand-in too (spec, "Usage rule", item 1: a reading at pause_at "pauses every agent"; measured at the first run).
+        expect(ctx, "case 3: the lab is paused for usage, every agent", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
+               and all(r["state"] == "paused" and r["stop_reason"] == "usage" for r in agents(ctx).values()), 3)
         marker(ctx, "case-3-paused")
     if not probe and pause.exists():
         lab_cli(ctx, "resume")  # option (a): the owner's resume
