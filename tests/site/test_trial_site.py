@@ -61,7 +61,8 @@ SCRATCH = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
 IMAGE = os.environ.get("AUTORESEARCH_TRIAL_IMAGE", "localhost/autoresearch-trial:wp5")
 PODMAN_SCRATCH = SCRATCH / "podman"
 SCORER_PYTHON = os.environ.get(
-    "AUTORESEARCH_SCORER_PYTHON", str(SCRATCH / "venvs/wp5/bin/python")
+    "AUTORESEARCH_SCORER_PYTHON",
+    str(SCRATCH / "venvs/wp6/bin/python"),  # must have torch
 )
 NODE_MEMORY_GIB = 224  # node_memory_gib of the Perlmutter site file (a whole-node job has 229802 MiB, measured 15 Dec 2026)
 FLAGS = [
