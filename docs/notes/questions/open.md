@@ -575,43 +575,34 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   exact but adds a reading at a busy moment.
 - **Your answer:**
 
-## Q-PLAN-8. Should an *Engineer* verdict be limited to two more tries, when the budget already limits trials?
+## Q-PLAN-9. When must a student screen its approach?
 
-- **Asked by:** lead coding agent, 2026-12-14, from your question on Figure 2 of
-  `plans/research_flow.md`: "trails have as many as is allowed by the budget, but then there
-  is an "engineer" arrow that says "at most 2 more tries". That doesn't make sense to me, why
-  is it limited by 3 tries?"
+- **Asked by:** lead coding agent, 2026-12-14, from your question: "In the trials box, can the
+  student keep trying to improve the idea until it thinks it is worthy of a screen, or does
+  the screening happen once the first usable instance of the trail is complete?"
 - **Explanation:**
-  - *What the two limits count.* The trials box counts trials, bounded by compute. The
-    *Engineer* limit counts screening verdicts: each is a formal review in which the student
-    proposes Good, Bad or Engineer, the skeptic audits it and the postdoc decides. An
-    *Engineer* verdict sends the approach back to fix or tune and screen again, as many
-    trials as its budget allows; after two such returns, a third *Engineer* becomes *Bad*.
-    So an approach gets at most three screening verdicts, not three trials. The figure did
-    not make this clear.
-  - *Where the limit comes from.* The plan copied it (Plan L227) from ScientistTwo, where
-    an idea that "shows potential but requires hyperparameter tuning or code adjustments" is
-    revised at most two times and then marked Bad (Nam et al., 2026, arXiv:2609.19644,
-    Section 3.2 and Appendix A.2, per `research/2026-12-14_refinement_definition.md`).
-    ScientistTwo states no compute budget per idea, so that count is its only limit.
-  - *Why it is questionable here.* The lab already limits compute: each approach note states
-    a `budget_request`, which the postdoc agrees to, and the student's allocation and the
-    problem's pool cap it. A fixed count adds a second limit that can stop a cheap approach
-    with budget left after its third review.
-  - *What the count still does.* It bounds the number of skeptic audits and postdoc
-    decisions on one approach, and it forces a stop on an approach that keeps "almost
-    working". Agents tend to want "one more fix", and Bad approaches still go on the revisit
-    list (Q9), so stopping is not permanent.
+  - *What the plan says.* The student chooses. Trials inside an approach need nobody's
+    consent ("A change inside an approach needs nobody's consent", Plan L196), and the
+    screen is a cheap 3-seed test (Plan L222) that the student runs when it proposes a
+    verdict in a screening report. Nothing in the plan triggers a screen after the first
+    working version.
+  - *What keeps the work visible meanwhile.* The approach note names a "first decisive test"
+    and a kill criterion (Plan L194). A checkpoint is due at least every quarter of the
+    student's node-hours, with the best result so far (Plan L198, L321), and the lab
+    manager compares that result with the current best (Plan L392). A result well above
+    the current best is pushed to everyone as a key finding.
+  - *The gap.* No rule says when the screen must happen. A student can spend most of its
+    budget before the skeptic and the postdoc give a verdict, which leaves no budget for the
+    *Engineer* returns you just chose to allow (Q-PLAN-8 (c)).
 - **Options:**
-  - (a) **Drop the count; the approach's agreed budget is the limit.** An *Engineer*
-    approach goes on until its `budget_request` is spent, or the postdoc rules Bad; more
-    budget goes through `amend_approach`, which the postdoc sees. The setting
-    `screen.engineer_rounds` is removed.
-  - (b) Keep the count of 2, as a setting (`screen.engineer_rounds`, already in the spec),
-    and draw it as "at most 2 more screening verdicts".
-  - (c) Both: the budget, plus a larger count (for example 5) as a backstop against endless
-    reviews.
-- **Recommendation:** (a). One limit, in the unit you already manage (compute), agreed per
-  approach; the postdoc can still rule Bad at any verdict, and the kill criterion in the
-  approach note still applies. The figure now says what the count counts while you decide.
+  - (a) Keep the plan: the student screens when it judges the approach ready; checkpoints
+    and the budget bound the rest.
+  - (b) **A screening report is due by the time the approach has spent half of its agreed
+    budget** (a setting, `screen.due_share`, 0.5); at that point the lab holds its next
+    trial until the report is in, as it does for a late checkpoint.
+  - (c) The screen is the approach note's first decisive test: due as soon as that test has
+    run.
+- **Recommendation:** (b). The student still decides when its idea is ready, but the review
+  comes while half the budget is left for fixing. (c) is stricter and can judge an idea on
+  its first rough version.
 - **Your answer:**

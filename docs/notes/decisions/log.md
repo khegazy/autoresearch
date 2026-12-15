@@ -690,3 +690,13 @@ a stronger reference only makes later acceptance tests stricter, and the referen
 in every test (plan Sec. 6, step 1), so a lucky comparison does not carry over. Figures 1
 and 2 send the tuned version back through the scorer for one hidden full evaluation (Q5,
 still open). *Reverse if:* the owner reads "option a" as the answer to another question.
+
+**D-046. An *Engineer* verdict is limited by the approach's budget, with a backstop count of
+5 (owner, 14 Dec 2026, Q-PLAN-8 (c)).** The plan's "at most two more rounds" (Plan L227)
+came from ScientistTwo, which has no compute budget per idea. The owner chose both limits:
+the approach's agreed `budget_request` first, and `screen.engineer_rounds` = 5 as a backstop
+against endless reviews (the option's example value; no number was given). Spec R5-27; no
+code reads the setting yet. Figure 2 of `plans/research_flow.md` now says the count counts
+screening verdicts, not trials, and that a checkpoint goes to the board every quarter of
+the budget (it said "reported to no one", which contradicted Plan L198). New question
+Q-PLAN-9: when a screen must happen. *Reverse if:* the owner gives another number.

@@ -474,7 +474,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `evaluation.scorer_timeout_minutes` | int | 10 | A scorer run longer than this is killed and counts as a scorer error (Section 4) | |
 | `evaluation.verdict_release_hours` | int | 1 | Candidate verdicts are released to agents only at fixed times, every this many hours from `digest.time`, so how long a hidden run took is not visible (Section 3.4) | |
 | `screen.seeds` | int | 3 | Plan L225 | |
-| `screen.engineer_rounds` | int | 2 | Plan L227 | |
+| `screen.engineer_rounds` | int | 5 | A backstop: an approach may go back from an *Engineer* verdict to trials at most this many times, then becomes *Bad*; the approach's agreed `budget_request` is the main limit (owner, 14 Dec, Q-PLAN-8 (c); Plan L227 had 2, from ScientistTwo) | |
 | `refinement.max_rounds`, `refinement.budget_share` | int; share of the problem's node-hours | 3, 0.2 | The owner, 14 Dec (Q-PLAN-2): a refinement of an accepted candidate ends after this many rounds or when it has spent this share of the pool, whichever comes first; Section 5.3, gate 8a | 3 |
 
 **Usage rule** (**Proposed**, review F13; fail safe, Plan L849-851). Agents can write the
@@ -643,7 +643,7 @@ evaluation:
   scorer_timeout_minutes: 10
   verdict_release_hours: 1
   overfit_gap: null               # from phase 2; stand-in sets before graduation
-screen: {seeds: 3, engineer_rounds: 2}
+screen: {seeds: 3, engineer_rounds: 5}
 refinement: {max_rounds: 3, budget_share: 0.2}   # from phase 3
 communication:
   message_max_chars: 4000
@@ -2596,6 +2596,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-24 (owner, 14 Dec) | A candidate may also be judged on another problem its intent `addresses`, by that problem's evaluator and acceptance rule (`nominate_candidate` takes `problem`); if accepted there, `budget.cross_problem_refund_share` 0.25 of the approach's charged node-hours and trials is credited back to the student and the approach's own pool (Q-PLAN-7, D-041) | 2.3, 2.4, 3.4, 5.2 |
 | R5-25 (owner, 14 Dec) | Q-PLAN-4 answers: `login.node` removed from the site file; `start` writes `<pa>/private/<lab>/login_node.txt`, and `lab.site` names the machine (C-55); `acceptance.seeds` is required per lab, 4 in test labs (C-58); GitHub through the owner's account with `main` protected (C-32); Frontier left to a later agent (C-39) (D-042) | 1.2, 2.2, 2.3, 2.4 |
 | R5-26 (owner, 14 Dec) | Gate 8a: a tuned version replaces the current best's version on a lower mean log score in the comparison batch, with no acceptance test and no candidate number (Q-PLAN-2 Q4 (a), D-045) | 5.3 |
+| R5-27 (owner, 14 Dec) | `screen.engineer_rounds` 5, a backstop; the approach's agreed budget is the main limit on *Engineer* returns (Q-PLAN-8 (c), D-046) | 2.3, 2.4 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**
