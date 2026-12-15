@@ -125,8 +125,11 @@ class JsonlLog:
             return self.seq
 
     def close(self) -> None:
-        """Close the file."""
-        os.close(self._fd)
+        """Close the file; later appends are refused (the descriptor's number may be another file's by then). A second call does nothing."""
+        with self._lock:
+            if self._fd >= 0:
+                os.close(self._fd)
+                self._fd, self._broken = -1, OSError("the log is closed")
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
