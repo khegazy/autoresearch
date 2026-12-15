@@ -407,22 +407,25 @@ def build_script(
     flags: list[str],
     gpus_per_node: int,
 ) -> str:
-    """Return the job script of one batch: one supervised step per trial, run in parallel.
+    """Return the job script of one batch: one supervised step per trial, ``gpus_per_node`` at a time.
 
     The script is the body the patched the_lab.api wraps and submits (interface spec.
     Sec. 4.1, "Script"). It records where it started (the wrapper leaves it in the
     checkout, which is the code mounted into the containers), changes to the lab-owned
-    trials folder, starts one :func:`run_step` per trial in the background with its
-    own output in the trial's ``supervisor.log``, waits for all, prints the result line the_lab.api
-    reads and exits 0, so one failed trial never fails the batch. It has no ``export``
-    line (the_lab.api would hoist it above the preamble).
+    trials folder, starts one :func:`run_step` per trial with its own output in the trial's
+    ``supervisor.log``, waits for all, prints the result line the_lab.api reads and exits 0, so one
+    failed trial never fails the batch. Up to ``gpus_per_node`` trials run at once, one per
+    GPU; a batch of more (a candidate's hidden runs, one per case and seed) puts trial ``i`` in
+    lane ``i % gpus_per_node``, and each lane runs its trials one after the other, so the batch
+    takes ``ceil(trials / gpus_per_node)`` turns. It has no ``export`` line (the_lab.api would
+    hoist it above the preamble).
 
     Parameters
     ----------
     trials_dir : pathlib.Path
         Absolute lab-owned folder holding the trial folders; the script runs in it.
     trial_ids : list of str
-        Distinct trial ids, one trial per GPU, at most ``gpus_per_node``.
+        Distinct trial ids; more than ``gpus_per_node`` run in turn on the same GPUs.
     batch_id : str
         Batch id, printed in the result line.
     job_python : str
@@ -440,13 +443,11 @@ def build_script(
     ------
     ValueError
         If a value is not plain, ``memory_mib`` is not an int of at least 1 (a ``bool`` is
-        refused), the ids repeat, there are more trials than GPUs, or the
+        refused), there is no trial or the ids repeat, or the
         flags lack ``--network=none`` or hold a flag :data:`WEAKENING_FLAG` refuses.
     """
-    if not 1 <= len(trial_ids) <= gpus_per_node or len(set(trial_ids)) != len(
-        trial_ids
-    ):
-        raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
+    if not trial_ids or len(set(trial_ids)) != len(trial_ids):
+        raise ValueError(f"need at least 1 distinct trial, got {trial_ids}")
     _check(_ID, batch_id, "batch id")
     check_wall_flags(flags, "trial", memory_mib)
     for path in (trials_dir, job_python, podman_scratch):
@@ -457,6 +458,7 @@ def build_script(
         'code="$(pwd -P)"',
         f"cd {shlex.join([str(trials_dir)])} || exit 1",
     ]
+    commands = []
     for trial_id in trial_ids:
         _check(_ID, trial_id, "trial id")
         args = shlex.join(
@@ -467,7 +469,11 @@ def build_script(
                 *(_check(_FLAG, f, "flag") for f in flags),
             ]
         )
-        lines.append(f'{launcher} "$code" {args} > {trial_id}/supervisor.log 2>&1 &')
+        commands.append(f'{launcher} "$code" {args} > {trial_id}/supervisor.log 2>&1')
+    for lane in filter(
+        None, (commands[i::gpus_per_node] for i in range(gpus_per_node))
+    ):
+        lines.append(f"( {' ; '.join(lane)} ) &" if len(lane) > 1 else f"{lane[0]} &")
     lines += [
         "wait",
         f"echo '{json.dumps({'lab_batch': batch_id, 'trials': len(trial_ids)})}'",
