@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q-PLAN-2 items 1 to 9
+status: draft; open points are Q-PLAN-2 items 1 to 9 (Q4 answered), and the questions listed under Open points
 opened: 2026-12-14
 ---
 
@@ -375,9 +375,23 @@ What your answers add:
 ## Open points
 
 These are the points of Q-PLAN-2 still waiting for your answer, copied here so they sit next
-to the figures that label them Q1 to Q9. `docs/notes/questions/open.md` is the source of
+to the figures that label them Q1 to Q9. Q4 is answered and kept for reference; Q1, Q2, Q5,
+Q7 and Q9 were reworded on 14 Dec 2026 to fit your later answers (replacement after each
+approach, moves between problems, the working evaluation), with no change to what the
+options choose between. `docs/notes/questions/open.md` is the source of
 truth: if the two differ, it wins, and your answers are recorded there. The recommended
 option is in bold, and the build follows it until you answer.
+
+Other open questions in `open.md` that change this flow (not copied here):
+
+- **Q-PLAN-12.** Keep the one exception to replacing a student after each approach (a move
+  to the problem its own problem waits on)?
+- **Q-SESS-1.** Should the postdoc also be replaced from time to time? Updated for your
+  reason for replacing students.
+- **Q-PLAN-4.** The acceptance test: C-14 (Welch's test exceeds its level when the two
+  spreads differ; explainer in `research/2026-12-14_acceptance_rule_explained.md`), C-12
+  and C-34.
+- **Q-BUDGET-1.** What a trial's budget check compares.
 
 ### Q1. What is Stage 3 in a lab with no rounds?
 
@@ -386,27 +400,33 @@ ScientistTwo's evolver (Nam et al., 2026, arXiv:2609.19644, Section 3.3): one pi
 runs ideas in rounds, and after each round an agent reads all Good results and Bad failure
 logs and proposes the next ideas. The lab has no rounds: students work in parallel and
 each approach ends at its own time.
-- (a) **Keep it as a checkpoint of one student, renamed "Next approach":** when a
-  student's approach ends (Bad, rejected, or closed), the student and the postdoc read the
-  Good results and Bad logs of everyone on the problem and choose its next approach, which
-  may build on others' results, be a seeded idea, or come from the revisit list.
+- (a) **Keep it as a checkpoint of one student slot, renamed "Next approach":** when a
+  student's approach ends (Bad, rejected, or closed), the student updates the problem's
+  running handoff note and is replaced by a fresh agent (D-049, D-050). The fresh agent
+  reads the handoff note and the Good results and Bad logs of everyone on the problem, and
+  agrees its next approach with the postdoc; after 4 rounds of disagreement the student's
+  choice stands (Plan L196). The approach may build on others' results, be a seeded idea,
+  or come from the revisit list. At this point the postdoc may instead propose that the
+  slot move to another problem (your answer to Q-PLAN-10).
+- *Updated 14 Dec 2026* for your later answers on replacement and moves; the choice
+  between (a) and (b) is unchanged.
 - (b) Drop Stage 3 as a stage and keep only the plan's "Changing course" rule (Plan L196).
 - *Recommendation:* (a). It keeps what the evolver adds (reading everyone's results before
   choosing) without rounds.
 
 ### Q2. What is one refinement round?
 
-- (a) **Screening trials of variants on the selection cases (for example a learning-rate
-  sweep), then one comparison batch: the chosen version against the current version,
-  `acceptance.seeds` seeds each, run together.** Three rounds are three comparisons. The
-  approach's own student runs it; Stage 4's one "Refine" after ablation (Plan L302) counts
-  as one of the three if any are left.
+- (a) **Trials of variants on the working evaluation (the cases students can see and run;
+  for example a learning-rate sweep), then one comparison batch on the working evaluation:
+  the chosen version against the current version, `acceptance.seeds` seeds each, run
+  together.** Three rounds are three comparisons. The approach's own student runs it (the
+  approach has not ended, so the student is not yet replaced); Stage 4's one "Refine" after
+  ablation (Plan L302) counts as one of the three if any are left.
 - (b) One round is one configuration and one comparison. Very little tuning in 3 rounds.
 - *Recommendation:* (a).
-- **Correction, 14 Dec 2026 (lead agent):** "selection cases" above is the wrong term. In the
-  plan they are hidden cases that only the scorer runs (Plan L232). Read (a) as: variants are
-  screened, and the chosen version is compared with the current version, on the **working
-  evaluation** (the cases students can see and run).
+- *Corrected 14 Dec 2026:* an earlier version of (a) said "selection cases"; those are
+  hidden cases that only the scorer runs (Plan L232). It also said "screening trials",
+  which could be confused with the approach's screen (Stage 2).
 
 ### Q3. Whose budget does refinement use, and does it renew?
 
@@ -416,7 +436,7 @@ each approach ends at its own time.
 - *Recommendation:* (a). Each new current best deserves a fair tuning; the pool and the
   limit of 10 full evaluations per problem bound the total.
 
-### Q4. How does a refined version become the reference?
+### Q4. How does a refined version become the reference? (answered: option (a))
 
 - (a) **If its mean log score (Eq. (1)) is lower than the current version's in the
   comparison batch, it replaces it, with no acceptance test and no candidate number.**
@@ -435,18 +455,15 @@ each approach ends at its own time.
 
 ### Q5. Which cases is refinement judged on?
 
-- (a) **Rounds compare on the selection cases; the final version gets one hidden full
-  evaluation, counted against `budget.problem.full_evals`, which becomes its reference
-  record.**
-- (b) Every round on the hidden cases: up to 3 of the problem's 10 full evaluations per
-  refinement.
+- (a) **Rounds compare on the working evaluation; the final tuned version then gets one
+  hidden full evaluation on the selection cases, in the same batch as the current version,
+  counted against `budget.problem.full_evals`. Under your answer to Q4, it becomes the
+  reference if its mean there is better.**
+- (b) Every round is a hidden full evaluation: up to 3 of the problem's 10 full evaluations
+  per refinement.
 - *Recommendation:* (a).
-- **Correction, 14 Dec 2026 (lead agent):** "selection cases" in (a) is the wrong term; they
-  are hidden (Plan L232). Read (a) as: rounds compare on the **working evaluation**; the
-  final version then gets one hidden full evaluation on the selection cases, run in the same
-  batch as the current version, counted against `budget.problem.full_evals`. Under your
-  answer to Q4, it becomes the reference if its mean there is better. (b) means every round
-  is a hidden full evaluation.
+- *Corrected 14 Dec 2026:* an earlier version of (a) said the rounds compare on the
+  "selection cases", which are hidden (Plan L232).
 
 ### Q6. Do other students' candidates wait while an approach is refined?
 
@@ -462,8 +479,8 @@ The plan tunes the baseline with the
 same trial budget as a new approach and tunes it again the first time an approach beats
 it (Plan L223; the spec makes the tuned baseline the first current best, item C-08).
 - (a) **Treat the baseline as the first accepted approach: it is refined at the start,
-  under the same limits (3 rounds, 20%), and the "tune again when first beaten" rule is
-  dropped.** One rule for every current best.
+  under the same limits (3 rounds, 20%), by a student the postdoc assigns, and the "tune
+  again when first beaten" rule is dropped.** One rule for every current best.
 - (b) Keep the plan's two baseline rules beside refinement.
 - *Recommendation:* (a).
 
@@ -487,7 +504,7 @@ the postdoc judging its own work. Limiting the cap to refinement removed that.
 
 The plan screens the best Bad approaches
 again "at a longer budget each round" (Plan L226), but there are no rounds.
-- (a) **A student may choose a revisit item as its next approach (Q1), screened at a
-  longer budget than before.**
+- (a) **A student may choose a revisit item as its next approach (Q1), with a larger
+  agreed budget than its first attempt had.**
 - (b) Every revisit item is screened again at each daily digest.
 - *Recommendation:* (a).
