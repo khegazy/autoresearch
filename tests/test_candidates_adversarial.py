@@ -146,10 +146,6 @@ def test_an_unknown_digest_timezone_is_refused_when_the_settings_are_read():
 # --------------------------------------------------------------------------- the agents' view
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs the lead: lab_view.post_tool returns the journal's last seq as delivery_id, so hidden events move it",
-)
 def test_the_post_tool_cursor_does_not_move_when_only_hidden_events_are_written(
     tmp_path,
 ):
@@ -162,15 +158,17 @@ def test_the_post_tool_cursor_does_not_move_when_only_hidden_events_are_written(
     advance(lab, scores(), code=lambda lab, t: 1 if t == failed else 0)
 
     def cursor():
-        got = lab.route(lab.agent, "GET", "/lab/v1/hooks/post_tool")
+        _, got = lab.route(lab.agent, "GET", "/lab/v1/hooks/post_tool")
         lab.route(lab.agent, "POST", "/lab/v1/hooks/post_tool/ack", {"delivery_id": got["delivery_id"]})  # fmt: skip
         return got["delivery_id"]
 
     while cursor() != cursor():
         pass
-    before = cursor()
+    before, seq = cursor(), lab.sub.events.seq
     lab.tools.step()  # only hidden work: the rerun of one current-best run
-    assert len(record(lab).seed_reruns) == 1
+    assert (
+        len(record(lab).seed_reruns) == 1 and lab.sub.events.seq > seq
+    )  # the journal moved
     assert cursor() == before
 
 
