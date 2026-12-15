@@ -1051,3 +1051,40 @@ checked everything built so far. Its report is `research/2026-12-15_adversarial_
   only sampled it); site checks S3 (time limit), S5 (shared QOS), S6 to S8.
 - **The Phase 1 plan** is revised (`plans/phase1_completion.md`, Section 8): the test lab could
   not have reached a verdict, because nothing could set `delta` while the lab runs.
+
+**D-066. Phase 1, round 1: candidates, console and `serve` wiring, and how the tracks were joined
+(15 Dec 2026).** Three coding tracks built gaps G1 to G23, G29, G31, G39 and G41 to G43 of
+`plans/phase1_completion.md`; a fourth wrote the role files and the test lab. Each track was then
+reviewed by an agent with a fresh context that wrote tests meant to fail, and the lead joined them.
+- **Layout of a candidate's hidden runs (Q-TEST-2).** One run per (case, seed), and all runs of an
+  arm in one job that runs them in turns, one per GPU. *Why:* the evaluator and scorer stay as they
+  are, a failed (case, seed) is rerun alone, and the quote, reservation and charge follow from the
+  job's trials with no new stored field. The alternative (one run per seed that loops over the
+  cases) needs a new contract for the launcher and the evaluator. The owner's rule that each arm is
+  one job holds in both. *Reverse if:* a project's cases are so short that container start-up per
+  run dominates.
+- **Slots are held to the verdict, and reruns run inside the reservation.** The spec (R5-36) freed
+  the slots when the jobs ended if no release interval is set. A rerun then took an ordinary job
+  slot, so a student's `waiting_for: total_jobs` showed that a hidden seed was rerun. Now a rerun
+  is one job in its arm's reserved slot, at most one per arm (`RERUNS_PER_ARM`), and a further
+  failure gives `not_judged`. With a release interval set, the slots are held for two reserved
+  walltimes. *Cost:* students wait longer behind a candidate. *Reverse if:* the owner prefers
+  throughput over hiding reruns (one constant and the `holding` rule).
+- **What the reviews found and what was fixed** (each with a test): the console would have refused
+  every form from a real browser (`Referrer-Policy: no-referrer` makes the browser send
+  `Origin: null`; Fetch Standard, Section 3.2, not tried in a browser); the login lockout could be
+  passed by concurrent logins; a crash between a verdict and its release held two slots for ever; a
+  rerun could get a slightly different case; a verdict could be released between release times; a
+  secret committed to the private repository passed the start-up check; a takeover was lost if the
+  lab manager died right after claiming the lock; the first-start clone allowed git's `ext::`
+  transport; hidden events moved a number that every agent's hook returns; the settings form
+  deadlocked against the reload it asks for.
+- **Calls by the lead agent** (owner questions where the choice is the owner's): a lower bound on
+  `acceptance.delta` (Q-TEST-4); the stand-in cannot decide requests it may not read
+  (Q-CONSOLE-1); the site budget check keeps real charges (Q-BUDGET-3); the stand-in's reading
+  material leaves out the known fix for the test problem (Q-TEST-5); `serve` draws the stand-in's
+  password, because it makes the container, although spec Section 7 names `start`; one model
+  (`submission.DigestConfig`) for the `digest` section, whose time must be a quoted `"HH:MM"`
+  (YAML reads an unquoted `17:30` as the number 1050).
+- **Left open:** `issues/phase1_round1_leftovers.md`; the candidate site test is repaired and not
+  yet run; nothing here has run with a real agent, browser or Slurm job.

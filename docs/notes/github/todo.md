@@ -23,6 +23,9 @@ updated 2026-12-15.
 3. **#25**: the independent adversarial check (D-065): five bugs fixed by the reviewer, then the
    hidden batch ids, the lab-fault classification, the acceptance rule's two refusals, the
    shutdown order and a writable `/dev/shm` for trials. Stacked on #24: merge #24 first.
+4. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
+   `serve` wiring, the role files and the test lab's runbook, each with its adversarial
+   review. Stacked on #25: merge #25 first.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
