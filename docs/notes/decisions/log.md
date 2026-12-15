@@ -1088,3 +1088,41 @@ reviewed by an agent with a fresh context that wrote tests meant to fail, and th
   (YAML reads an unquoted `17:30` as the number 1050).
 - **Left open:** `issues/phase1_round1_leftovers.md`; the candidate site test is repaired and not
   yet run; nothing here has run with a real agent, browser or Slurm job.
+
+**D-067. Phase 1, round 2: sessions part 2, the images, the token-free wall proofs, and the plan
+of the dress rehearsal (15 Dec 2026).**
+- **Built** (gaps G24 to G28, G30, G36, G38, G40 of `plans/phase1_completion.md`; spec row R5-44):
+  a first prompt and the wake-up of an idle agent; wind-down as a lab tool; the Stop gate's
+  missing holds; the status-line hook and the lab's own usage reading through a probe session; a
+  fresh student at each approach end with a handoff note; the placeholder token; both images,
+  recorded by digest in the test lab; 16 wall-proof tests for S6, S11, S18 and S19, all passing on
+  a Perlmutter login node; the candidate site test, which passed on Perlmutter (two debug jobs of
+  about 82 s, 32 hidden runs scored in the real scorer container, a verdict written).
+- **Found by the reviews and fixed:** a wake-up could end an agent in the middle of a long tool
+  call; the usage probe's status line ran under the login node's Python 3.6 and could never
+  answer (the fake had hidden this); any id counted as a record once a handoff note existed; a
+  student whose note a peer rewrote was never replaced; wake-ups reset the no-progress clock, so
+  a stuck agent was never reported.
+- **Calls by the lead agent:**
+  - Wake-ups are capped at three without progress, then the existing `agent.no_progress` event
+    tells the professor. *Why:* each wake-up restarts the session and re-reads its whole context.
+    The numbers (300 s idle, 15 minutes between wake-ups, three) are provisional.
+  - A scripted agent command is accepted only with the placeholder token. *Why:* a scripted
+    command must never receive a real token, and a production lab must not run scripted agents
+    silently.
+  - A retiring student is asked to wind down before it is replaced, through the same path as the
+    owner's `replace`. What becomes of its trials, requests and questions is unchanged and is owner
+    question Q-FLOW-2.
+  - The Stop gate's budget hold follows the generic rule (an open request holds). The coding agent
+    showed that the narrower rule first asked for would contradict the spec's first condition.
+  - The site tests no longer get the fake scorer child, which had hidden the real scorer from the
+    candidate site test.
+- **Job use the owner should know:** the candidate site test was run five times, not once, so ten
+  debug jobs (79 to 141 s each) were used; the first four runs failed on a wrong interpreter and
+  on faults in the test, not in the lab.
+- **The dress rehearsal** is planned in `plans/dress_rehearsal.md` and was checked adversarially
+  (Revision 1 there: 23 corrections). It runs as its own instance on scratch with scripted agents;
+  at most 9 debug jobs, about 1.0 node-hour at most. Four owner questions (Q-REH-1 to 4); S5 is
+  not run without the owner's word.
+- **Left open:** `issues/phase1_round1_leftovers.md`, items 13 to 18. Everything that depends on
+  a real Claude session is marked not verified.

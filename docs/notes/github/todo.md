@@ -26,6 +26,8 @@ updated 2026-12-15.
 4. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
    `serve` wiring, the role files and the test lab's runbook, each with its adversarial
    review. Stacked on #25: merge #25 first.
+5. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
+   site test, the plan of the dress rehearsal. Stacked on #26: merge #26 first.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
