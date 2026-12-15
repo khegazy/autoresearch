@@ -93,12 +93,6 @@ CASES = {f"c{i}": {"problem.case": f"c{i}"} for i in range(1, 5)}
 SEEDS = 4
 
 
-@pytest.fixture(autouse=True)
-def real_scorer_child(fake_rread_child, monkeypatch):
-    """Score in the real scorer container: undo the fake child that ``tests/conftest.py`` puts in every test."""
-    monkeypatch.undo()
-
-
 @pytest.fixture(scope="module")
 def lab():
     """One lab on scratch with real servers, real Slurm and the real trial image; the case set is made up."""
