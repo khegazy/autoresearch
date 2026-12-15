@@ -1459,7 +1459,11 @@ relative to that stored value is not applied; it files a `direction_change` requ
       whose branch contains an accepted candidate's commit. Each accepted candidate opens one
       refinement. It ends after `refinement.max_rounds` rounds or when its trials have spent
       `refinement.budget_share` of the pool, whichever comes first; a later trial of it is
-      refused. Before the problem's first accepted candidate there are no refinements.
+      refused. Before the problem's first accepted candidate there are no refinements. A
+      tuned version replaces the accepted version as the current best's reference if its
+      mean log score (Eq. (1)) is lower than the current version's in the comparison batch,
+      with no acceptance test and no candidate number; the claim "better by delta" stays with
+      the original candidate (owner, 14 Dec, Q-PLAN-2 Q4 (a); R5-26).
    b. *Unseen new approaches (the safety net).* Trials of approaches other than refinements
       and the baseline, agreed or amended after the last digest the professor marked read,
       count in node-hours against `budget.unseen_new_share` of the pool
@@ -2591,6 +2595,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-23 (owner, 14 Dec) | Problems that depend on each other (Q-PLAN-6, all (a), D-040): `problem.waits_on` and the tool `set_waiting`, with the lab's prompts to clear it and its own clearing when the listed problem closes; the day clock stops while a problem waits; the pre-flight shows every other open problem and the intent answers `other_problems`; a closing report's tags include the problems it addresses or informs; a student may invite the authors of findings or reports it cites; the digest lists waiting problems. The re-run of a current best with a shared bug fix waits for the pending-branch section (`plans/research_flow.md`) | 3.3, 5.2, 5.3, 8, Decisions |
 | R5-24 (owner, 14 Dec) | A candidate may also be judged on another problem its intent `addresses`, by that problem's evaluator and acceptance rule (`nominate_candidate` takes `problem`); if accepted there, `budget.cross_problem_refund_share` 0.25 of the approach's charged node-hours and trials is credited back to the student and the approach's own pool (Q-PLAN-7, D-041) | 2.3, 2.4, 3.4, 5.2 |
 | R5-25 (owner, 14 Dec) | Q-PLAN-4 answers: `login.node` removed from the site file; `start` writes `<pa>/private/<lab>/login_node.txt`, and `lab.site` names the machine (C-55); `acceptance.seeds` is required per lab, 4 in test labs (C-58); GitHub through the owner's account with `main` protected (C-32); Frontier left to a later agent (C-39) (D-042) | 1.2, 2.2, 2.3, 2.4 |
+| R5-26 (owner, 14 Dec) | Gate 8a: a tuned version replaces the current best's version on a lower mean log score in the comparison batch, with no acceptance test and no candidate number (Q-PLAN-2 Q4 (a), D-045) | 5.3 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

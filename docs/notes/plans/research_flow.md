@@ -114,7 +114,7 @@ flowchart LR
   A -- "candidate (a commit)" --> S
   B -- "candidate" --> S
   C -- "candidate" --> S
-  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test<br/>(for a tuned version: Q4)"]
+  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test<br/>(a tuned version needs only<br/>a better mean, Q4)"]
   S --> L["Leaderboard<br/>every candidate, ranked,<br/>marks the current best"]
   L -.->|rank and rounded score only| A & B & C
   S -- "accepted" --> R["Refinement of the accepted<br/>approach: at most 3 rounds<br/>or its budget (Q2 to Q7)"]
@@ -128,8 +128,8 @@ flowchart LR
   the current best. Only an accepted one also goes on to refinement.
 - Refinement ends by sending its final tuned version back to the scorer for one hidden full
   evaluation (Q5); that result reaches the leaderboard by the same arrow, as the current
-  best's new version, and does not start another refinement. Whether the tuned version must
-  pass the acceptance test there, or only needs a better mean, is Q4.
+  best's new version, and does not start another refinement. The tuned version needs only a
+  better mean there, not the acceptance test (your answer to Q4).
 - Students see the leaderboard's order and each candidate's overall score rounded to
   delta, never the hidden cases or how the rank is computed (Plan L234, L1015-1024).
 - A result well above the current best is a **key finding** and is pushed to every
@@ -152,7 +152,7 @@ flowchart TD
   rej["Rejected: listed and ranked<br/>on the leaderboard"]
   best["Accepted: the new current best"]
   refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first (Q2 to Q7)"]
-  refull["Hidden full evaluation of the<br/>final tuned version, which becomes<br/>the current best's reference (Q4, Q5)"]
+  refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference (Q5)"]
   abl["Ablation, by a different student:<br/>which parts carry the gain"]
   close["Close: result card, four checks,<br/>locked test set"]
   next["Next approach (Stage 3, Q1):<br/>read the Good results and Bad logs<br/>on the problem, choose the next idea"]
@@ -385,6 +385,10 @@ each approach ends at its own time.
 - (b) It must pass the acceptance rule like any candidate. Small tuning gains below delta
   would then be lost, and each refinement takes a candidate number.
 - *Recommendation:* (a).
+- **Answered 14 Dec 2026:** "option a" (your reply to the question on Figure 1, whose only
+  open choice was Q4). A tuned version replaces the current version if its mean log score is
+  lower in the comparison batch, with no acceptance test and no candidate number (spec gate
+  8a, R5-26; log D-045).
 
 ### Q5. Which cases is refinement judged on?
 

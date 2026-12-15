@@ -679,3 +679,14 @@ upstream retry loop seen in Frontier T8 is added to issue
 `slurm_limit_resubmits_without_backoff.md`. Nothing about Frontier itself is built (C-39).
 *Reverse if:* S13 shows `claude -p /usage` returns the usage with the owner's login; the
 probe session is then unnecessary.
+
+**D-045. A tuned version becomes the reference on a better mean, without an acceptance test
+(owner, 14 Dec 2026, Q-PLAN-2 Q4 (a)).** In reply to the question on Figure 1 of
+`plans/research_flow.md`, whose only open choice was Q4, the owner answered "option a". Spec
+gate 8a (R5-26): a refinement's tuned version replaces the current version if its mean log
+score (Eq. (1)) is lower in the comparison batch; it takes no candidate number and spends no
+acceptance level, and the claim "better by delta" stays with the original candidate. Reason:
+a stronger reference only makes later acceptance tests stricter, and the reference is re-run
+in every test (plan Sec. 6, step 1), so a lucky comparison does not carry over. Figures 1
+and 2 send the tuned version back through the scorer for one hidden full evaluation (Q5,
+still open). *Reverse if:* the owner reads "option a" as the answer to another question.

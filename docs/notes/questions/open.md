@@ -96,6 +96,10 @@ each approach ends at its own time.
 - (b) It must pass the acceptance rule like any candidate. Small tuning gains below delta
   would then be lost, and each refinement takes a candidate number.
 - *Recommendation:* (a).
+- **Answered 14 Dec 2026:** "option a" (your reply to the question on Figure 1, whose only
+  open choice was Q4). A tuned version replaces the current version if its mean log score is
+  lower in the comparison batch, with no acceptance test and no candidate number (spec gate
+  8a, R5-26; log D-045).
 
 **Q5. Which cases is refinement judged on?**
 - (a) **Rounds compare on the selection cases; the final version gets one hidden full
