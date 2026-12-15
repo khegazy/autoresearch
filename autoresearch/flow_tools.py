@@ -79,9 +79,6 @@ from autoresearch.trial import utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
-# Spec Sec. 2.3 ``communication.handoff_max_chars`` (12000, proposed; R5-31): all fields of the handoff note together. The key is not yet in
-# ``Submission.Communication``; when it is, this constant is replaced by it.
-HANDOFF_MAX_CHARS = 12_000
 # Spec Sec. 3.3 and Plan L410-420: what a student supplies for each reason it may give (judged ones count against the allowance from phase 3).
 REQUEST_FIELDS = {
     "blocked": ("attempts", "searched"), "problem_change": ("change", "evidence"), "more_budget": ("used", "would_buy"),
@@ -534,7 +531,7 @@ class FlowTools:
 
         The note is refused unless the approach is the caller's and has ended: a report of it was marked
         ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close`` (the same end as the
-        Stop gate's). All fields together are at most :data:`HANDOFF_MAX_CHARS`. Writing the note is what lets
+        Stop gate's). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
         the lab replace the student (:meth:`finished_students`); the student is told so in its role file.
         """
         sub = self.sub
@@ -546,10 +543,11 @@ class FlowTools:
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
+        limit = sub.lab.communication.handoff_max_chars
         if (
             size := sum(len(item) for items in fields.values() for item in items)
-        ) > HANDOFF_MAX_CHARS:  # characters of the note, not of its encoding
-            raise Refusal("too_long", f"the note is {size} characters; the most is {HANDOFF_MAX_CHARS}: keep what the next student needs and drop the rest")  # fmt: skip
+        ) > limit:  # characters of the note, not of its encoding
+            raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
         record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
         write_record(sub.notebook, record)
         # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.

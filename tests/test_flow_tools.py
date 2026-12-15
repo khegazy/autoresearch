@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 
-import autoresearch.flow_tools as flow_tools
 import pytest
 from autoresearch.durable import read_jsonl
 from autoresearch.records import (
@@ -1750,9 +1749,9 @@ def test_a_handoff_before_the_approach_has_ended_is_refused_and_nothing_is_writt
 
 
 def test_a_handoff_of_a_peers_or_an_unknown_approach_is_not_found_and_a_long_one_is_too_long(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
-    lab = lab_with(tmp_path)
+    lab = lab_with(tmp_path, lab_changes={"communication": {"max_open_requests": 3, "handoff_max_chars": 50}})  # fmt: skip
     ended(lab)
     refused(lab, lab.agent, "write_handoff", "not_found", approach="A-009", **NOTE)
     refused(
@@ -1763,7 +1762,6 @@ def test_a_handoff_of_a_peers_or_an_unknown_approach_is_not_found_and_a_long_one
         approach="A-001",
         **NOTE,
     )
-    monkeypatch.setattr(flow_tools, "HANDOFF_MAX_CHARS", 50)
     assert "most is 50" in refused(
         lab, lab.agent, "write_handoff", "too_long", approach="A-001", **NOTE
     )

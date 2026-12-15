@@ -259,6 +259,9 @@ class Communication(Keys):
     max_open_requests: int = Field(3, ge=1)
     message_max_chars: int = Field(4000, ge=1)
     objection_turns: int = Field(2, ge=1)
+    handoff_max_chars: int = Field(
+        12000, ge=1
+    )  # PROPOSED (spec R5-31, D-050): all fields of a problem's handoff note together
 
 
 class PrimaryScore(Keys):
