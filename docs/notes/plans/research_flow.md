@@ -143,7 +143,7 @@ flowchart TD
   idea["Idea: seeded by you, the student's own,<br/>built on others' results, or from the revisit list"]
   note["Approach note: claim, first decisive test,<br/>kill criterion, budget share"]
   agree{"Postdoc agrees?<br/>(after 4 rounds the<br/>student's choice stands)"}
-  trials["Trials: as many as the student's<br/>allocation allows, reported to no one"]
+  trials["Trials: as many as the approach's<br/>agreed budget allows, reported to no one"]
   screen["Screen: cheap version, 3 seeds,<br/>working evaluation"]
   verdict{"Verdict: student proposes,<br/>skeptic audits, postdoc decides"}
   bad["Bad: stops, failure log kept,<br/>best ones go on the revisit list (Q9)"]
@@ -158,7 +158,7 @@ flowchart TD
   next["Next approach (Stage 3, Q1):<br/>read the Good results and Bad logs<br/>on the problem, choose the next idea"]
 
   idea --> note --> agree --> trials --> screen --> verdict
-  verdict -- "Engineer (at most 2 more tries)" --> trials
+  verdict -- "Engineer: fix or tune, screen again<br/>(at most 2 more verdicts, Q-PLAN-8)" --> trials
   verdict -- "Bad" --> bad
   verdict -- "Good" --> cand --> full
   full -- "rejected" --> rej
@@ -176,7 +176,9 @@ flowchart TD
   change of direction (Plan L277-286) waits for you; nothing else does.
 - **Screen and verdict** (Plan L219-232): *Good* means it beats the baseline's mean by
   more than delta in every screening seed; *Engineer* means it needs tuning or a fix and
-  gets at most two more tries; *Bad* means it stops.
+  goes back to trials, at most twice, so an approach gets at most three screening verdicts
+  (not three trials); *Bad* means it stops. Whether that count should stay, when the
+  approach's budget already limits its trials, is Q-PLAN-8 (copied below).
 - **Candidate and acceptance** (Plan L236-262; `nominate_candidate`, spec Section 5.2): the
   lab launches the challenger's and the current best's seeds on the hidden cases. The test
   is Welch's at the level `alpha * 6 / (pi^2 i^2)` for candidate i (D-038). The baseline
@@ -442,3 +444,44 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   longer budget than before.**
 - (b) Every revisit item is screened again at each daily digest.
 - *Recommendation:* (a).
+
+### Q-PLAN-8 (copy; `open.md` is the source of truth). Should an *Engineer* verdict be limited to two more tries, when the budget already limits trials?
+
+- **Asked by:** lead coding agent, 2026-12-14, from your question on Figure 2 of
+  `plans/research_flow.md`: "trails have as many as is allowed by the budget, but then there
+  is an "engineer" arrow that says "at most 2 more tries". That doesn't make sense to me, why
+  is it limited by 3 tries?"
+- **Explanation:**
+  - *What the two limits count.* The trials box counts trials, bounded by compute. The
+    *Engineer* limit counts screening verdicts: each is a formal review in which the student
+    proposes Good, Bad or Engineer, the skeptic audits it and the postdoc decides. An
+    *Engineer* verdict sends the approach back to fix or tune and screen again, as many
+    trials as its budget allows; after two such returns, a third *Engineer* becomes *Bad*.
+    So an approach gets at most three screening verdicts, not three trials. The figure did
+    not make this clear.
+  - *Where the limit comes from.* The plan copied it (Plan L227) from ScientistTwo, where
+    an idea that "shows potential but requires hyperparameter tuning or code adjustments" is
+    revised at most two times and then marked Bad (Nam et al., 2026, arXiv:2609.19644,
+    Section 3.2 and Appendix A.2, per `research/2026-12-14_refinement_definition.md`).
+    ScientistTwo states no compute budget per idea, so that count is its only limit.
+  - *Why it is questionable here.* The lab already limits compute: each approach note states
+    a `budget_request`, which the postdoc agrees to, and the student's allocation and the
+    problem's pool cap it. A fixed count adds a second limit that can stop a cheap approach
+    with budget left after its third review.
+  - *What the count still does.* It bounds the number of skeptic audits and postdoc
+    decisions on one approach, and it forces a stop on an approach that keeps "almost
+    working". Agents tend to want "one more fix", and Bad approaches still go on the revisit
+    list (Q9), so stopping is not permanent.
+- **Options:**
+  - (a) **Drop the count; the approach's agreed budget is the limit.** An *Engineer*
+    approach goes on until its `budget_request` is spent, or the postdoc rules Bad; more
+    budget goes through `amend_approach`, which the postdoc sees. The setting
+    `screen.engineer_rounds` is removed.
+  - (b) Keep the count of 2, as a setting (`screen.engineer_rounds`, already in the spec),
+    and draw it as "at most 2 more screening verdicts".
+  - (c) Both: the budget, plus a larger count (for example 5) as a backstop against endless
+    reviews.
+- **Recommendation:** (a). One limit, in the unit you already manage (compute), agreed per
+  approach; the postdoc can still rule Bad at any verdict, and the kill criterion in the
+  approach note still applies. The figure now says what the count counts while you decide.
+- **Your answer:**
