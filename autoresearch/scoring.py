@@ -253,7 +253,9 @@ def score_trial(
     return record
 
 
-def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
+def stage_evaluator(
+    repo: Path, commit: str, dest: Path, private: tuple[Path, str] | None = None
+) -> Path:
     """Export ``commit`` of the lab's clone to ``dest`` (once): the folder :func:`score_trial` takes as ``eval_src``.
 
     Spec Sec. 1.3, Scorer: "copy of the working evaluator at its pinned commit (``git archive``
@@ -270,6 +272,10 @@ def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
         Forty hexadecimal digits (``project.working_evaluator.commit``).
     dest : pathlib.Path
         Folder to make, for example ``<scratch>/evaluator/<commit>``.
+    private : tuple of (pathlib.Path, str), optional
+        The private repository and its commit, for a hidden kind: only its ``evaluator/`` folder is
+        extracted, over the export of ``commit`` (so the private evaluator finds the public package
+        it imports). Never the cases or references: those are staged apart (``refs_src``).
 
     Returns
     -------
@@ -294,12 +300,16 @@ def stage_evaluator(repo: Path, commit: str, dest: Path) -> Path:
     partial = dest.with_name(f"{dest.name}.tmp.{os.getpid()}")
     partial.mkdir(mode=0o700, parents=True)
     archive = partial.with_suffix(".tar")
-    lab_git(repo, "archive", "--format=tar", f"--output={archive}", commit)
-    with tarfile.open(archive) as tar:
-        tar.extractall(
-            partial, filter="data"
-        )  # the lab's own commit; the "data" filter refuses links out of the folder
-    archive.unlink()
+    for source, rev, paths in (
+        (repo, commit, []),
+        *([(private[0], private[1], ["evaluator"])] if private else []),
+    ):
+        lab_git(source, "archive", "--format=tar", f"--output={archive}", rev, *paths)
+        with tarfile.open(archive) as tar:
+            tar.extractall(
+                partial, filter="data"
+            )  # the lab's own commit; the "data" filter refuses links out of the folder
+        archive.unlink()
     partial.rename(dest)
     return dest
 

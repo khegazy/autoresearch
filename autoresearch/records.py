@@ -1296,7 +1296,12 @@ class Candidate(Strict):
     bound: float | None = None
     test: str | None = None
     rule_commit: Commit | None = None
-    rounded_full_score: float | None = None
+    rounded_full_score: float | None = (
+        None  # the mean log score of the challenger arm, rounded to a multiple of ``acceptance.delta`` (log units, C-11)
+    )
+    evaluated_at: Time | None = (
+        None  # when the lab reached the verdict; the decision is released at the first release time after it
+    )
 
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of

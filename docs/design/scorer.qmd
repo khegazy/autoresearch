@@ -209,6 +209,20 @@ server (`thelab-hidden.sock`, with its own clone that gets commits from `project
 following it; producing the evaluator export (`git archive` of the pinned commit, or a copy of
 `private/<lab>/evaluator`) that `score_trial` takes as `eval_src`; and the clean-up of a
 crashed scorer's container and `score/` folder at cold start (spec Section 9, step 10).
+These are built (`docs/design/submission.qmd`, Sections 12, 18 and 19): `Submission.score` scores a
+`full_eval` or `locked_test` run with the private evaluator and the case set's `refs/`, and
+`Submission.clean_after_crash` does the clean-up.
+
+**Hidden scoring, as the lab calls the scorer.** `stage_evaluator(repo, commit, dest, private=None)`
+exports the working evaluator at its commit and, when `private=(private repo, private commit)` is
+given, lays the private repository's `evaluator/` folder over it in the same folder (made whole or
+not at all), so the private `full_eval.py` can import the public package. The hidden version string is
+`<working commit>-<private commit>`, so a score record names both. `score_trial(..., refs_src=)`
+takes the case set's `refs/` (`<private>/hidden/<case_set>/refs`); nothing of `refs/` is ever
+copied into a trial folder, only into the scorer's `score/refs/` (`test_no_refs_file_reaches_a_trial_folder`).
+A hidden run is one case and one seed: the evaluator reads the case from the run's overrides
+(`trial["overrides"]`) and names it in the score record's `cases`, and the lab takes a run's value as
+the mean of the measure over the record's cases (`TrialTools.grid`).
 
 **Keeping their scores from agents** (R-VIEW, spec Section 3.4):
 
@@ -316,7 +330,9 @@ fail. The site tests were not mutation-checked.
 - Whether a symbolic link inside a W&B offline folder should make a whole trial `invalid`
   (the specification says it does) is untested against a real W&B run.
 - The test lab's hidden evaluator (`full_eval.py`) is adapted to the scorer's contract in the
-  private repository; its hidden-case file is still the placeholder, which it refuses.
+  private repository; its hidden-case file is still the placeholder, which it refuses. The case set
+  layout the lab now needs is `cases.yaml` (case name to overrides), `inputs/` and `refs/`
+  (`docs/design/submission.qmd`, Section 18); the evaluator must read its case from the run's overrides.
 
 ## Connections
 

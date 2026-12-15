@@ -95,7 +95,7 @@ def test_a_batch_joined_after_a_cancel_is_charged_as_the_shared_job_it_runs_as(
     assert (
         meta["slurm_options"]["qos"] == "shared" and meta["requirements"]["units"] == 2
     )
-    seconds = lab.sub.walltime(second)
+    seconds = lab.sub.walltime([second])
     trials = lab.sub.batches()[batch]
     assert sum(lab.sub.charges(trials).values()) <= lab.sub.job_milli(seconds, 2), (
         "a 2-GPU shared job is charged as a whole node"
