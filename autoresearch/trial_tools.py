@@ -451,7 +451,7 @@ class TrialTools:
         if minutes is None:
             return True
         digest, now = self.sub.lab.digest, self.sub.clock()
-        local = now.astimezone(ZoneInfo(digest.timezone)).replace(hour=int(digest.time[:2]), minute=int(digest.time[3:]), second=0, microsecond=0)  # fmt: skip
+        local = now.astimezone(ZoneInfo(digest.timezone)).replace(hour=digest.time.hour, minute=digest.time.minute, second=0, microsecond=0)  # fmt: skip
         # The grid starts at the latest digest time, so it does not restart at local midnight; the day is
         # subtracted on the wall clock, so the digest time stays right across a daylight-saving change.
         if local > now:

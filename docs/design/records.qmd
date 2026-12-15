@@ -160,12 +160,19 @@ the refusals counted from `state/proxy/requests.jsonl`), calls `build_digest`, w
 `digests/D-<date>.md` and commits the notebook, then emits `digest.ready`. The period starts at the
 end of the newest digest, or one day before `until` for the first. `run_digests` is the scheduler,
 a task of `serve`: the slot is the newest passed `digest.time` (default 07:00) in
-`digest.timezone` (default `America/Los_Angeles`); if `digests/D-<UTC date of the slot>.md` is
+`digest.timezone` (default `America/Los_Angeles`); if `digests/D-<local date of the slot>.md` is
 missing, it is written under the lab lock, as the backup does, so a lab that was down at the
-hour writes the digest at its next start. After a failure it tries again in 10 minutes. The
+hour writes the digest at its next start, but never one for a slot before the lab's first start
+(the earlier of its first journal event and the notebook's first commit). A digest that is
+committed but has no `digest.ready` (a kill between the two) is announced once, at the next start.
+After a failure it tries again in 10 minutes. The
 postdoc's `lab_state` has `digest_due`, the id of the newest digest that has no
-`<id>.commentary.md` yet. A brand-new lab therefore writes one empty digest at its first start.
-The id uses the UTC date of the slot, so for a zone east of UTC a 07:00 slot is dated the day before.
+`<id>.commentary.md` yet. A brand-new lab therefore waits for its first slot.
+The id uses the local date of the slot in `digest.timezone`: the UTC date would give two local days one
+name when the clocks change (a 00:30 slot in London on 29 and 30 March 2026 both fall on 29 March UTC).
+`digest` of `lab.yaml` has one model, `submission.DigestConfig` (`time` is a `datetime.time` written
+as quoted `"HH:MM"`: YAML reads an unquoted `17:30` as the number 1050, which is refused), read by
+the scheduler and by the verdict release times.
 
 ## 5. Tests
 

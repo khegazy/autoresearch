@@ -25,13 +25,11 @@ import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
-
-from autoresearch.backup import _zone
 from autoresearch.durable import read_jsonl
+from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import run_locked
 from autoresearch.pings import Event, emit, event_class
 from autoresearch.records import (
@@ -52,7 +50,7 @@ from autoresearch.records import (
     read_decisions,
     write_record,
 )
-from autoresearch.submission import POOLED, Submission
+from autoresearch.submission import POOLED, DigestConfig, Submission
 from autoresearch.trial import utc_now
 
 logger = logging.getLogger(__name__)
@@ -78,7 +76,11 @@ class DigestState:
     Parameters
     ----------
     since, until : str
-        The period, ``[since, until)``, as UTC times (Sec. 0); ``until``'s date names the digest.
+        The period, ``[since, until)``, as UTC times (Sec. 0).
+    day : str
+        ``YYYY-MM-DD``, the local date (in ``digest.timezone``) of the slot at ``until``; it names the digest.
+        The UTC date would let two local days share one name (a day's slot moves across the UTC date
+        when the clocks change).
     events : list of Event
         The journal up to ``until``, oldest first (trial states before the period matter).
     decisions : list of Decision
@@ -102,6 +104,7 @@ class DigestState:
 
     since: str
     until: str
+    day: str
     events: list[Event]
     decisions: list[Decision]
     records: list[Record]
@@ -124,7 +127,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
     Returns
     -------
     tuple of (Digest, str)
-        The record (``id`` ``D-<date of until>``, originator ``lab_manager``) whose ``facts``
+        The record (``id`` ``D-<state.day>``, originator ``lab_manager``) whose ``facts``
         are the five groups, and a markdown body that states the same facts as lines. The
         postdoc's optional commentary is added under a lab-written heading by the caller.
 
@@ -275,7 +278,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         "refusals": refusals, "security_events": security_events,
     }  # fmt: skip
     digest = Digest(
-        id=f"D-{s.until[:10]}", originator="lab_manager", created_at=s.until,
+        id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
         period={"start": s.since, "end": s.until}, facts=facts,
     )  # fmt: skip
     return digest, _text(digest)
@@ -341,20 +344,12 @@ def _text(digest: Digest) -> str:
     return "\n".join(lines) + "\n"
 
 
-class DigestConfig(BaseModel):
-    """``digest`` of ``lab.yaml`` (spec Section 2.3): the local time a day's digest is due, and its zone."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    time: dt.time = dt.time(7, 0)
-    timezone: Annotated[str, AfterValidator(_zone)] = "America/Los_Angeles"
-
-
 def write_digest(
     sub: Submission, candidates: Callable[[], list[Candidate]], until: dt.datetime
 ) -> str:
     """Load the lab's state, write the digest that ends at ``until``, and raise ``digest.ready``; return its id.
 
-    The period starts where the newest digest's ended (a day before ``until`` for the first).
+    ``until`` is the slot in ``digest.timezone``: its date names the digest (:class:`DigestState`). The period starts where the newest digest's ended (a day before ``until`` for the first).
     The state is read from the lab's own records, as :class:`DigestState` documents; hidden
     events and facts are left out by :func:`build_digest`, and the pools are the agent view
     (hidden runs at their reserved size, spec Sec. 3.4). Call under the lab's lock.
@@ -371,7 +366,7 @@ def write_digest(
         if line["refused_rule"] and since <= line["at"] < stamp
     )
     digest, body = build_digest(DigestState(
-        since=since, until=stamp,
+        since=since, until=stamp, day=until.date().isoformat(),
         events=[Event.model_validate(e) for e in read_jsonl(sub.events.path)],
         decisions=read_decisions(sub.decisions.path),
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
@@ -383,14 +378,13 @@ def write_digest(
         refusals=dict(refusals),
     ))  # fmt: skip
     write_record(sub.notebook, digest, body)
-    emit(
-        sub.events,
-        "digest.ready",
-        digest.id,
-        f"Digest {digest.id} is ready",
-        links=(f"digests/{digest.id}.md",),
-    )
+    announce(sub, digest.id)
     return digest.id
+
+
+def announce(sub: Submission, digest_id: str) -> None:
+    """Raise ``digest.ready`` for a digest that is written (a kill between the two leaves it unannounced: :func:`run_digests` announces it at the next start)."""
+    emit(sub.events, "digest.ready", digest_id, f"Digest {digest_id} is ready", links=(f"digests/{digest_id}.md",))  # fmt: skip
 
 
 async def run_digests(
@@ -400,23 +394,40 @@ async def run_digests(
     """Write the day's digest at ``digest.time`` until ``stop`` is set (``serve`` runs this as a task).
 
     The day's digest ends at the newest ``digest.time`` that has passed (in ``digest.timezone``)
-    and is named for its date in UTC. One that is missing is written, so a lab manager that was
-    down at that time writes it as soon as it runs again. A failure is logged and tried again
-    after :data:`RETRY_S`; it never stops ``serve``.
+    and is named for that slot's local date. One that is missing is written, so a lab manager that was
+    down at that time writes it as soon as it runs again; but never one for a slot before the lab's first
+    start (the earlier of its first journal event and the notebook's first commit), so a new lab waits for
+    its first slot. A digest that is written but was never announced (a kill between the commit and
+    ``digest.ready``) is announced once, at the start. A failure is logged and tried again after
+    :data:`RETRY_S`; it never stops ``serve``.
     """
-    zone = ZoneInfo(config.timezone)
+    zone, check = (
+        ZoneInfo(config.timezone),
+        True,
+    )  # check: announce the unannounced, at the start and after a failure
     while not stop.is_set():
         try:
+            if check:
+                announced = {
+                    e["subject"]
+                    for e in read_jsonl(sub.events.path)
+                    if e["event"] == "digest.ready"
+                }
+                for digest in list_records(sub.notebook, Digest):
+                    if digest.id not in announced:
+                        await run_locked(lock, announce, sub, digest.id)
+                check = False
             now = clock().astimezone(zone)
             slot = dt.datetime.combine(now.date(), config.time, zone)
             slot = slot if now >= slot else slot - dt.timedelta(days=1)
-            if not (
-                sub.notebook / "digests" / f"D-{utc_now(slot.timestamp())[:10]}.md"
-            ).exists():
-                await run_locked(lock, write_digest, sub, candidates, slot)
+            if not (sub.notebook / "digests" / f"D-{slot.date()}.md").exists():
+                journal = read_jsonl(sub.events.path)
+                first = [e["at"] for e in journal[:1]] + lab_git(sub.notebook, "log", "--max-parents=0", "--format=%cI").splitlines()  # fmt: skip
+                if slot >= min(dt.datetime.fromisoformat(t) for t in first):
+                    await run_locked(lock, write_digest, sub, candidates, slot)
             wait = (slot + dt.timedelta(days=1) - now).total_seconds()
         except Exception:
             logger.exception("the digest failed; next try in %d s", RETRY_S)
-            wait = RETRY_S
+            wait, check = RETRY_S, True
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=min(wait, POLL_S))

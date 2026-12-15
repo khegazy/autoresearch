@@ -14,7 +14,7 @@ import sys
 from datetime import UTC, datetime
 
 import pytest
-from autoresearch.submission import Digest
+from autoresearch.submission import DigestConfig
 from pydantic import ValidationError
 
 from helpers import Clock, make_phase1
@@ -140,7 +140,7 @@ def test_an_unknown_digest_timezone_is_refused_when_the_settings_are_read():
     ``digest.timezone`` was accepted and raised ``ZoneInfoNotFoundError`` inside ``TrialTools.step`` at the first
     verdict, under the lab's lock."""
     with pytest.raises(ValidationError):
-        Digest(timezone="Mars/Olympus_Mons")
+        DigestConfig(timezone="Mars/Olympus_Mons")
 
 
 # --------------------------------------------------------------------------- the agents' view

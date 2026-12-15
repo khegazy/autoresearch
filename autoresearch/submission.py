@@ -49,6 +49,7 @@ import subprocess
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from datetime import time as day_time
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -303,13 +304,24 @@ class Evaluation(Keys):
     verdict_release_minutes: int | None = Field(None, ge=1)
 
 
-class Digest(Keys):
-    """``digest.time`` and ``digest.timezone`` (Sec. 2.3): the anchor of the verdict release times (``evaluation.verdict_release_minutes``)."""
+class DigestConfig(Keys):
+    """``digest`` of ``lab.yaml`` (Sec. 2.3), the one model of it: the local time a day's digest is due, and its zone.
 
-    time: Annotated[
-        str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
-    ] = "07:00"
+    ``digest.run_digests`` writes the digests at this time, and the verdict release times
+    (``evaluation.verdict_release_minutes``) are counted from it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    time: day_time = day_time(7, 0)
     timezone: Annotated[str, AfterValidator(_zone)] = "America/Los_Angeles"
+
+    @field_validator("time", mode="before")
+    @classmethod
+    def _clock_text(cls, value: object) -> object:
+        """Take ``"HH:MM"`` (or a ``datetime.time``); refuse a number: YAML reads an unquoted ``17:30`` as 1050 seconds, which pydantic would take as 00:17:30."""
+        if not (isinstance(value, day_time) or (isinstance(value, str) and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", value))):  # fmt: skip
+            raise ValueError(f'digest.time is a quoted 24-hour time such as "07:00" (YAML reads an unquoted 17:30 as a number), not {value!r}')  # fmt: skip
+        return value
 
 
 class Settings(Keys):
@@ -326,7 +338,7 @@ class Settings(Keys):
     ranking: Ranking = Ranking()
     packing: Packing = Packing()
     evaluation: Evaluation = Evaluation()
-    digest: Digest = Digest()
+    digest: DigestConfig = DigestConfig()
 
 
 class ShortQos(Keys):

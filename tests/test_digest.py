@@ -163,6 +163,7 @@ def state(**over):
     base = dict(
         since=SINCE,
         until=UNTIL,
+        day="2026-12-14",
         events=events,
         decisions=[
             decision(
