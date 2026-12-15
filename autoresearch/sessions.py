@@ -87,6 +87,10 @@ TRANSITIONS: dict[str | None, set[str]] = {
     "running": {"running", "stopped", "paused", "replaced"},
     "replaced": set(),
 }
+# A session counts as idle when its Stop hook last allowed a stop, no tool call has followed, and neither that
+# stop nor the transcript's last write is younger than this: longer than one long model reply, which writes
+# nothing to the transcript until it ends (my reasoning, to be measured in S2; PROVISIONAL).
+IDLE_SECONDS = 300.0
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
@@ -133,6 +137,11 @@ class LabManagerConfig(BaseModel):
     agent_folder_max_files : int
         Entries (files, folders, links) the clone and home may hold together (provisional
         default; git alone keeps up to about 6 700 loose objects before it packs them).
+    nudge_min_minutes : float
+        Least minutes between two nudges of one agent (:meth:`Sessions.nudge`), so that events cannot make
+        a restart storm. PROVISIONAL, 15: an agent that ignores a nudge costs at most 4 container restarts
+        an hour, and one that answers it has the news delivered at its first tool call, so no second nudge
+        follows (my reasoning; Q-WAKE-1 (a)).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -142,6 +151,7 @@ class LabManagerConfig(BaseModel):
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)
     agent_folder_max_files: int = Field(200_000, ge=1)
+    nudge_min_minutes: float = Field(15, gt=0)
 
 
 class ModelEffort(BaseModel):
@@ -440,6 +450,9 @@ class Sessions:
     standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
+    idle_since: dict[str, float] = field(default_factory=dict)
+    nudged: dict[str, float] = field(default_factory=dict)
+    winding_down: dict[str, threading.Event] = field(default_factory=dict)
     # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
@@ -656,8 +669,14 @@ class Sessions:
         """Return whether the agent's tmux session exists and its command is still running."""
         return pane_dead(self.sockets, self.session_name(agent_id)) is False
 
-    def start(self, agent_id: str) -> ResumeRecord:
-        """Start the agent's session: new (``--session-id``) or resumed (``--resume``).
+    def start(
+        self,
+        agent_id: str,
+        prompt: str | None = None,
+        *,
+        restart_reason: str | None = None,
+    ) -> ResumeRecord:
+        """Start the agent's session: new (``--session-id``) or resumed (``--resume``), with a first message.
 
         Steps, each before the next: (1) admission: free memory must be at least
         ``admission_min_free_gib``; (2) decide new or resumed from whether Claude's transcript
@@ -674,6 +693,15 @@ class Sessions:
         The model, effort and image are the current configuration's, and are written to the
         record. A failed start leaves the record ``stopped`` with ``stop_reason``
         ``start_failed``.
+
+        Parameters
+        ----------
+        prompt : str or None
+            The first message (``claude``'s positional argument, G24); ``None``: the default of
+            :func:`autoresearch.agent.agent_run_command`.
+        restart_reason : str or None
+            Given by :meth:`nudge` for a restart of a session that ended its turn (a record that says
+            ``running`` is otherwise a crash of the lab manager: ``lab_restart``, mid-turn).
 
         Raises
         ------
@@ -724,7 +752,7 @@ class Sessions:
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,
                     effort=model.effort, session_id=record.session_id, resume=resume,
-                    agent_flags=self.agent_flags, env_file=env_file, home=work / "home",
+                    prompt=prompt, agent_flags=self.agent_flags, env_file=env_file, home=work / "home",
                     clone=None if standin else work / "clone",
                     socket_dir=None if standin else self.sockets / "agents" / agent_id,
                     managed_dir=None if standin else self.root / "claude-code",
@@ -735,7 +763,7 @@ class Sessions:
                 # that is the last stop, mid-turn, and the catch-up message must say so.
                 # Otherwise "created" is no longer true after the first start.
                 stop = (
-                    {"stop_reason": "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": True}
+                    {"stop_reason": restart_reason or "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": restart_reason is None}
                     if record.state == "running"
                     else {"stop_reason": record.stop_reason if record.started_at else None}
                 )  # fmt: skip
@@ -747,6 +775,7 @@ class Sessions:
                 )  # fmt: skip
                 # End a session or container left by a crashed lab manager, then launch. On
                 # failure the record must not claim a session that is not there.
+                self.idle_since.pop(agent_id, None)
                 try:
                     self.end(agent_id)
                     self._launch(name, argv)
@@ -835,6 +864,45 @@ class Sessions:
                 if shown.returncode == 0
                 else "the tmux session was missing"
             )
+
+    def nudge(self, agent_id: str, text: str) -> bool:
+        """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
+
+        Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
+        the session is alive (not paused, stopped or replaced); no wind-down of the agent is under way (a
+        ``stop`` holds its lock); the agent is *idle*, which is all the lab can observe of a turn that has
+        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call has followed, and both
+        that stop and the transcript's last write are at least :data:`IDLE_SECONDS` old (a turn in progress
+        writes the transcript as each message ends); and the last nudge is at least
+        ``nudge_min_minutes`` old. Ending an idle session loses no work: Claude saves the conversation as it
+        goes, and ``start`` resumes it with ``--resume``. The record stays ``running`` throughout, so a crash
+        in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
+        that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
+        """
+        lock = self._lock(agent_id)
+        if not lock.acquire(
+            blocking=False
+        ):  # a start, stop or wind-down is under way: never queue behind it
+            return False
+        try:
+            record = self.read_record(agent_id)
+            if record.state != "running" or not self.is_running(agent_id):
+                return False
+            now, home = time.time(), self.work_dir(agent_id) / "home"
+            written = [
+                p.lstat().st_mtime
+                for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl")
+            ]
+            quiet = max([self.idle_since.get(agent_id, now), *written])
+            if agent_id not in self.idle_since or now - quiet < IDLE_SECONDS or now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60:  # fmt: skip
+                return False
+            self.nudged[agent_id] = (
+                now  # before the start: a start that fails counts too, so failures cannot storm
+            )
+            self.start(agent_id, text, restart_reason="nudge")
+            return True
+        finally:
+            lock.release()
 
     def stop(
         self,

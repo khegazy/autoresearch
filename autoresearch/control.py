@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import shutil
 import socket
@@ -51,8 +50,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from autoresearch import rread, scorer
-from autoresearch.agent import check_private
+from autoresearch import rread
+from autoresearch.agent import FIRST_PROMPT, check_private
 from autoresearch.durable import JsonlLog
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
@@ -72,7 +71,7 @@ POLL_S = 30.0  # how often the usage files are read and the resume queue is look
 OWN_READING_S = 900.0  # while paused, the lab takes its own reading this often (spec Section 2.3, rule 2)
 DISPUTE_POINTS = 10.0  # spec Section 2.3, rule 4: the lab's reading this far below the pausing one is a dispute
 FUTURE_SKEW_S = 300.0  # a reading dated further ahead than this is not believed
-WIND_DOWN_POLL_S = 2.0  # how often a wind-down looks for the agent's answer
+WIND_DOWN_POLL_S = 2.0  # how often a wind-down waiting for an answer checks whether the lab manager is shutting down
 SDK_TIMEOUT_S = 120.0  # the lab's own usage reading (one short `claude -p`)
 USAGE_FILE_BYTES = 4096  # a usage file is a few hundred bytes
 CRASH_LOOP = (
@@ -93,7 +92,7 @@ COMMANDS = {  # command -> the argument names it accepts
 _stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
     "[lab] The owner is stopping the lab. Please finish your current step now and write a short note "
-    "of where you are. When you are done, run: touch ~/.lab/wound_down.{nonce}  "
+    "of where you are. When you are done, call the lab tool wound_down. "
     "You have {minutes:g} minutes; after that your session is ended and resumed later."
 )
 
@@ -601,39 +600,39 @@ class Control:
         """Ask a running agent to finish its step and wait up to ``seconds`` for its answer (``Sessions.stop``'s callback).
 
         PROPOSED protocol, untested with a real agent (the spec only says the agent is asked
-        to finish and write a note, Plan L751): a message from the ``lab_manager`` identity
-        names a file, ``~/.lab/wound_down.<nonce>``, for the agent to create when it is done.
-        The lab only checks that the file exists, through the safe-read rule R-READ (no link is
-        followed, nothing is read), so an agent that lies only makes the catch-up message
-        claim it had finished. The agent sees the message when it next calls the_lab.api
-        or while it waits there. Returns whether the file appeared.
+        to finish and write a note, Plan L751): a message from the ``lab_manager`` identity asks the
+        agent to call the lab tool ``wound_down`` (:meth:`autoresearch.lab_view.LabView.wound_down`) when it
+        is done; Q-CTRL-1 (c), which replaced the nonce file of option (a). A call is logged like any tool
+        call. The lab registers the question (``Sessions.winding_down``) *before* it posts the message, and
+        only a call made while it is registered answers it, so a call made earlier, or for another stop, has
+        no effect. The agent sees the message when it next calls the_lab.api or while it waits there. The
+        stand-in has no lab tools and is not asked. Returns whether the agent answered in time.
         """
-        nonce = os.urandom(8).hex()
-        text = WIND_DOWN_TEXT.format(nonce=nonce, minutes=seconds / 60)
-        reply = self.sessions.api.post(
-            "/api/v1/messages", json={"to": f"agent:{self.sessions.read_record(agent_id).lab_api_agent_id}", "text": text},
-            headers={"X-Agent-Id": self.sessions.lab_manager_api_id()},
-        )  # fmt: skip
-        if reply.status_code >= 300:
-            logger.error(
-                "%s: the wind-down message was refused (%s)",
-                agent_id,
-                reply.status_code,
-            )
+        if role_of(agent_id) == "standin":
             return False
-        home, deadline = (
-            self.sessions.root / "agents" / agent_id / "home",
-            time.monotonic() + seconds,
-        )
-        while time.monotonic() < deadline and not self.sessions.stopping.is_set():
-            try:
-                os.close(
-                    scorer.open_regular(home, [".lab", f"wound_down.{nonce}"], 1 << 20)
+        answered = self.sessions.winding_down.setdefault(agent_id, threading.Event())
+        answered.clear()
+        try:
+            reply = self.sessions.api.post(
+                "/api/v1/messages", json={"to": f"agent:{self.sessions.read_record(agent_id).lab_api_agent_id}", "text": WIND_DOWN_TEXT.format(minutes=seconds / 60)},
+                headers={"X-Agent-Id": self.sessions.lab_manager_api_id()},
+            )  # fmt: skip
+            if reply.status_code >= 300:
+                logger.error(
+                    "%s: the wind-down message was refused (%s)",
+                    agent_id,
+                    reply.status_code,
                 )
-                return True
-            except (OSError, ValueError):
-                time.sleep(WIND_DOWN_POLL_S)
-        return False
+                return False
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline and not self.sessions.stopping.is_set():
+                if answered.wait(
+                    min(WIND_DOWN_POLL_S, max(deadline - time.monotonic(), 0))
+                ):
+                    return True
+            return False
+        finally:
+            self.sessions.winding_down.pop(agent_id, None)
 
     def resume(self, agent: str | None = None) -> str:
         """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
@@ -946,6 +945,20 @@ class Control:
                     (self.state / "pause.json").unlink(missing_ok=True)
                     self._queue_staggered(paused_for_usage, now)
 
+    def wake(self) -> None:
+        """Nudge each idle agent that has news (G24, Q-WAKE-1 (a)): wake an agent whose turn ended when something addressed to it happened.
+
+        "Something addressed to it" is what the agent's ``PostToolUse`` hook would say at its next tool call
+        (``Sessions.catch_up_events``, the one filter of ``LabView.items``: the end of its own trial, a mark, an
+        answer, an approval, an alert, its own ``agent.stop_gate_exhausted``); an idle agent makes no tool call,
+        so the lab resumes it instead. :meth:`Sessions.nudge` decides whether the agent is idle and keeps the
+        minimum interval, so N events in a burst give one nudge. Messages through the_lab.api are not
+        journal events and are not seen here (the agent's own ``the-lab wait`` is their wake-up; S2).
+        """
+        for agent, record in self.sessions.load()[0].items():
+            if agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq):  # fmt: skip
+                self._try(self.sessions.nudge, agent, FIRST_PROMPT)
+
     def _queue_staggered(self, agents: list[str], now: float) -> None:
         """Queue ``agents`` in admission order, one every ``resume_stagger_minutes`` from now (spec Section 2.3, rule 2)."""
         with self._lock:
@@ -1131,7 +1144,7 @@ class Control:
             over[agent] = text
 
     def cycle(self) -> None:
-        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others.
+        """One pass: the usage rule, the watchdog when due, the resume queue, the nudges. A failure of one part is logged and does not stop the others.
 
         The first pass after ``serve`` starts runs the watchdog (which measures the agents'
         folders) before the usage rule, so that the folder marks, kept only in memory
@@ -1139,8 +1152,8 @@ class Control:
         duration of that measurement (at most ``rread.READ_TIMEOUT_S``), an agent that was
         marked before the restart can still submit a trial.
         """
-        parts = (self.usage_cycle, self._watchdog_when_due, self.drain)
-        for part in parts if self._next_watchdog else (parts[1], parts[0], parts[2]):
+        parts = (self.usage_cycle, self._watchdog_when_due, self.drain, self.wake)
+        for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             try:
                 part()
             except Exception:

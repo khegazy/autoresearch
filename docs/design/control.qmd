@@ -53,20 +53,30 @@ Pause ends the container and keeps the Claude session's transcript, so a resumed
 the same session. It does not use `podman pause`: whether that works for a rootless container on
 this site was not measured, and a stopped container frees its memory, which a frozen one does not.
 
-## 3. Winding an agent down (proposed, unverified with a real agent)
+## 3. Winding an agent down (proposed, unverified with a real agent; by a lab tool since G25)
 
 1. **Ask.** The lab manager's identity (`lab_manager`) posts a message to `agent:<id>` through
    the_lab.api's `POST /api/v1/messages` (the sender is the `X-Agent-Id` header). The text asks the
-   agent to finish its step, write a short note, and run `touch ~/.lab/wound_down.<nonce>`.
-2. **Wait.** The lab looks for that file every two seconds for `stop_grace_minutes`. It checks
-   existence through `scorer.open_regular`, which refuses a link, because the agent owns the
-   folder and could make the name a link to something else.
-3. **End.** The container is ended either way; a note that arrived sets `stopped_mid_turn` to
-   false, a timeout leaves it true. If the message cannot be sent at all, the agent is ended at
-   once and the event log says why.
+   agent to finish its step, write a short note, and call the lab tool `wound_down`. Before posting, the
+   lab registers the question (`Sessions.winding_down[<id>]`, an event).
+2. **Wait.** The lab waits on that event for `stop_grace_minutes`, looking up every two seconds to see
+   whether the lab manager is shutting down. The tool `wound_down` (`LabView.wound_down`, offered to every
+   proxied role, Q-CTRL-1 (c): "a tool call is logged and cannot be confused with an ordinary file")
+   sets the event of the caller, if one is registered, and answers `acknowledged`. This replaced the nonce
+   file `~/.lab/wound_down.<nonce>` of Q-CTRL-1 (a); there is one mechanism only.
+3. **End.** The container is ended either way; an answer sets `stopped_mid_turn` to false, a timeout
+   leaves it true. If the message cannot be sent at all, the agent is ended at once and the event log
+   says why. The stand-in has no lab tools, so it is not asked.
 
-The nonce is new each time, so an old file never answers a new request. A pause has no wind-down:
-it is used when usage is near the limit, where waiting costs usage.
+Only a call made while the question is registered answers it, so a call made earlier, or for another
+stop, changes nothing (the property the nonce gave). The event is in memory: a restart of `serve` ends
+a stop in progress anyway. A lab without `templates` offers no tools, so its agents cannot answer and
+every stop waits the whole grace.
+
+A pause has no wind-down: it is used when usage is near the limit, where waiting costs usage.
+
+**Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have
+news (`docs/design/sessions.qmd` Section 2.6).
 
 ## 4. The usage rule
 
@@ -167,7 +177,7 @@ Each item is a choice I made, with its reason, for the owner to overrule.
 - **`paused` may move to `paused`.** The owner pausing an agent the usage rule had paused changes
   the reason without a start between, so the transition table of `sessions.py` gained that edge.
 - **Pause ends the container; it does not freeze it** (Section 2).
-- **The wind-down is a nonce file** (Section 3), because the specification gives no channel.
+- **The wind-down is a message answered by a lab tool** (Section 3), because the specification gives no channel (Q-CTRL-1 (c); it was a nonce file until G25).
 - **`state/pause.json` is new.** The specification has `lab_manager.paused` in the state file's
   list but no record that survives a restart of `serve` and that package 9b can read; `queue_held`
   reads it.
@@ -232,9 +242,8 @@ limit, and `reload` against a lab with running agents.
 - **Q-SESS-1, replace for the postdoc.** Options: students only (now); also the postdoc, with a new
   id and the old transcript kept. Recommendation: students only until the owner says what a replaced
   postdoc's notebook ownership should be.
-- **Q-CTRL-1, the wind-down protocol.** Options: the nonce file (now); typing into the terminal
-  (rejected: Enter can answer a permission prompt); a lab tool the agent calls (needs WP14).
-  Recommendation: keep the file until the lab tools exist.
+- **Q-CTRL-1, the wind-down protocol.** Answered 14 Dec 2026: the nonce file first, then the lab tool
+  `wound_down`; built (G25), so the file is gone.
 - **Q-CTRL-2, memory pressure.** Options: only an event (now); pause the newest student; stop it.
   Recommendation: an event now, and automatic pausing of students once the event has been seen in
   real use.

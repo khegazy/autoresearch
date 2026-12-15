@@ -65,7 +65,7 @@ cleared only at the agent's first start.
 
 ### 2.2 Starting
 
-`Sessions.start(agent_id)`:
+`Sessions.start(agent_id, prompt=None)`:
 
 1. **Admission** (Section 4): refuse if free memory is below `admission_min_free_gib`.
 2. **New or resumed?** The session is resumed if `home/.claude/projects/*/<session id>.jsonl`
@@ -112,6 +112,46 @@ cleared only at the agent's first start.
 
 A failed start leaves the record `stopped` with reason `start_failed`; the next cold start
 tries it again, like a `running` one.
+
+**The first prompt (G24, Q-WAKE-1 (a)).** Every start and every resume gives `claude` one
+positional argument, the last of the command: `agent.FIRST_PROMPT`, "Call lab_state and
+continue." (`agent.STANDIN_PROMPT` for the stand-in, which has no `lab_state`). Without it an
+interactive session waits for input. The lab resumes by session id (`--resume=<id>`) and never
+uses `--continue`, which skips sessions whose first prompt was `/loop` (plan `phase1_completion.md`,
+Section 8). **UNVERIFIED with a real Claude**: that a positional query starts a turn, and that it does so
+together with `--resume` (the CLI reference lists `claude -r "<session>" "query"`, but does not say in words
+that the query starts a turn); proof S12 must confirm both.
+
+### 2.6 Waking an idle agent: `Sessions.nudge` (G24)
+
+An agent waits for a trial in the background (`the-lab wait`); its turn has ended and it makes no tool
+call, so its `PostToolUse` hook cannot deliver news. `Sessions.nudge(agent, text)` ends such a session and
+resumes it with `text`. `Control.wake` (one part of `Control.cycle`, every 30 s) calls it for each
+agent that is idle and has news. **News** is exactly what the agent's next `PostToolUse` call would say
+(`Sessions.catch_up_events`, the filter of `LabView.items`): the end of its own trial, a mark, an answer,
+an approval, an alert, its own `agent.stop_gate_exhausted` (spec 5.4: "resumes the session with a
+message"). Messages through the_lab.api are not journal events and do not wake anyone.
+
+What `nudge` requires, all of it, else it returns `False` and changes nothing:
+
+1. The record says `running` and the tmux pane is alive (so never a paused, stopped or replaced agent).
+2. The agent's lock can be taken at once: `stop`, `start` and a wind-down hold it, so an agent that is
+   winding down is never nudged, and the cycle never waits behind one.
+3. **Idle**, defined from the only two things the lab can see of a turn: the Stop hook allowed a stop
+   (`Sessions.idle_since`, set by `LabView.stop` unless it blocks, removed by the agent's next
+   `LabView.post_tool` and by every start), *and* neither that stop nor the transcript's last write
+   (`home/.claude/projects/*/<session id>.jsonl`, `lstat`) is younger than `IDLE_SECONDS` (300 s). A turn
+   in progress writes the transcript as each message ends, so a long reply without a tool call looks
+   quiet for its length; 300 s is longer than I expect one reply to be (my reasoning, to be measured in S2).
+4. The last nudge is at least `lab_manager.nudge_min_minutes` old: **15 minutes** (provisional). A burst
+   of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
+   hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
+
+The record stays `running` through the restart (`start` with `restart_reason="nudge"`: `stop_reason`
+`nudge`, `stopped_mid_turn` false, `restarts` one more), so a crash in the middle is resumed by the next
+cold start like any other. **UNVERIFIED with a real Claude**: that the Stop hook marks the end of a turn,
+that a background `the-lab wait` can wake an idle session without the lab, and what a resume does to a
+session that sits in a half-finished background task (S2 and S12).
 
 ### 2.5 The stand-in's container role
 
@@ -405,7 +445,8 @@ new one whose container is new.
 - **The proxy gives a replaced student its socket** with `Proxy.add_agent` (package 9c); `serve`
   starts the proxy only if at least one agent is live.
 - **Wind-down** is a callback (Section 2.4); [Control](control.qmd) supplies it. The way it asks
-  the agent is proposed and was not run with a real agent.
+  the agent (a message, answered by the lab tool `wound_down`) is proposed and was not run with a real agent.
+- **First prompt and nudge** (Sections 2.2 and 2.6) were tested only against the fake `claude`.
 - **A crashed `serve` loses nothing but the sessions' supervision**: the agents' tmux sessions
   survive it, and the next cold start ends and resumes them rather than adopting them. Adopting a
   live session would save the interruption of a running agent; it was not done because it

@@ -624,6 +624,8 @@ def make_phase1(tmp_path: Path, **kwargs):
     lab.cursors = {}  # the event cursor of each agent, as ``Sessions`` keeps it in the resume record
     lab.sessions = SimpleNamespace(
         folder_over={},  # agent -> the text of its folder mark (Sessions.folder_over)
+        idle_since={},  # agent -> time of its last Stop-hook allow (Sessions.idle_since)
+        winding_down={},  # agent -> the event of the wind-down that asked it (Sessions.winding_down)
         read_record=lambda agent: SimpleNamespace(
             last_event_seq=lab.cursors.get(agent, 0)
         ),

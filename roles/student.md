@@ -21,8 +21,8 @@ whom you may ask). The project's files take precedence on coding conventions.
 3. **To wait for a trial or a message, run `the-lab wait` in the background** and do nothing else until it returns.
    *Why:* waiting this way spends no tokens, and all agents share one usage limit.
 4. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
-   finish your step, write a short note of where you are, and do exactly what the message says to say you are done.
-   *Why:* the lab ends your session after the grace period, and anything not written down is lost.
+   finish your step, write a short note of where you are, and then call the lab tool `wound_down` to say you are
+   done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
 
 ## The working cycle
 

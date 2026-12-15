@@ -69,7 +69,8 @@ candidate, else the problem's `baseline_commit`.
 
 ## 4. `lab_state` and the three hooks (`lab_view.py`, `hooks/lab_hook`)
 
-`lab_state` gives a student its assignment, allocation, open requests and trials, gives the
+`wound_down` (G25, `LabView.wound_down`, every proxied role, no arguments) is the agent's answer to the
+lab manager's wind-down message (`docs/design/control.qmd` Section 3). `lab_state` gives a student its assignment, allocation, open requests and trials, gives the
 postdoc the same for every student, and gives any other role `assignment: None`.
 
 The postdoc's answer also has `digest_due`: the id of the newest digest in `digests/` that has no
@@ -102,6 +103,15 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    professor, or approved and not closing leaves the student its work, so the student is blocked. The block
    is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
    and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.
+   **Holds added by G26**, from the specification's rule table ("budget exhausted with an extension
+   requested ... usage pause, an approval pending, queue held"): a `more_budget` request of the student that
+   is not `closed` (open, held, or answered but not yet acted on: my reading of "an extension requested"),
+   and `control.queue_held` (the lab is paused for usage, or paused with `--hold-queue`). **The count of
+   blocks is a file**, `state/agents/<id>/stop_blocks`, written durably at each block and removed by a
+   tool call, an allowed stop or the exhaustion, so a restart of `serve` keeps it; a damaged file counts as
+   zero. Every Stop call also marks the agent idle (`Sessions.idle_since`) unless it blocks, and every tool
+   call clears the mark (`docs/design/sessions.qmd` Section 2.6). `agent.stop_gate_exhausted` is now
+   delivered to the agent it names (it is the news that wakes it).
 
 ## 5. Flow tools (`flow_tools.py`)
 
@@ -224,8 +234,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 
 ## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
 
-The writer of the acceptance verdict, the stop gate's
-"resume with a message", the Phase 2 and 3 tools and the rule parts that
+The writer of the acceptance verdict, the Phase 2 and 3 tools and the rule parts that
 belong to them, and the events the console must emit.
 
 ## Confidence

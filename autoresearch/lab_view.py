@@ -23,11 +23,13 @@ One class, :class:`LabView`, builds three things from the same records:
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from autoresearch.control import queue_held
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import NoArguments, Refusal, Tool, run_locked
 from autoresearch.pings import Event, emit, event_class
@@ -48,6 +50,7 @@ from autoresearch.records import (
 from autoresearch.sessions import Sessions
 from autoresearch.show import show
 from autoresearch.submission import POOLED, Submission
+from autoresearch.trial import write_durable
 from autoresearch.trial_tools import ALL_ROLES, TrialTools
 
 DELIVERY_BYTES = (
@@ -66,8 +69,14 @@ BROADCAST = frozenset({
     "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.finalized", "finding.retracted",
 })  # fmt: skip
 ADDRESSED = frozenset(
-    {"report.marked", "question.answered", "approval.decided", "agent.folder_limit"}
-)  # with ``data.agent``
+    {
+        "report.marked",
+        "question.answered",
+        "approval.decided",
+        "agent.folder_limit",
+        "agent.stop_gate_exhausted",
+    }
+)  # with ``data.agent``; the last wakes an agent that the Stop gate let go (spec 5.4: resume it with a message)
 ROLE_SUMMARY = {
     "student": "You are a student: you work on an approach to a problem, submit trials, and report to the postdoc.",
     "postdoc": "You are the postdoc: you agree to approaches, answer the students, judge reports and share the budget.",
@@ -96,16 +105,16 @@ class LabView:
 
     def __init__(self, sub: Submission, trials: TrialTools, sessions: Sessions) -> None:
         self.sub, self.trials, self.sessions = sub, trials, sessions
-        self.blocks: dict[str, int] = defaultdict(
-            int
-        )  # Stop blocks in a row, per agent
         self.counted: dict[
             str, tuple[int, int]
         ] = {}  # per agent: (journal seq, visible items at or before it)
 
     def tools(self) -> list[Tool]:
-        """Return ``lab_state`` for :func:`autoresearch.lab_tools.make_handler`."""
-        return [Tool("lab_state", ALL_ROLES, 1, NoArguments, self.lab_state)]
+        """Return ``lab_state`` and ``wound_down`` for :func:`autoresearch.lab_tools.make_handler`."""
+        return [
+            Tool("lab_state", ALL_ROLES, 1, NoArguments, self.lab_state),
+            Tool("wound_down", ALL_ROLES, 1, NoArguments, self.wound_down),
+        ]
 
     def routes(
         self, lock: asyncio.Lock
@@ -201,7 +210,12 @@ class LabView:
         text is empty, and the lab's cursor moves past what was scanned, so the journal is not read
         again for it. The cursor moves past what was said only at the ack.
         """
-        self.blocks[agent.lab_id] = 0  # a tool call ends a run of Stop blocks
+        self.blocks_file(agent.lab_id).unlink(
+            missing_ok=True
+        )  # a tool call ends a run of Stop blocks
+        self.sessions.idle_since.pop(
+            agent.lab_id, None
+        )  # and a turn: the agent is working again
         count, shown, more, scanned = self.deliverable(agent.lab_id)
         if not shown:
             self.sessions.advance_events(agent.lab_id, scanned)
@@ -236,15 +250,26 @@ class LabView:
             if e["event"] == "postdoc.turn" and e["seq"] > since_seq
         )
 
+    def blocks_file(self, agent_id: str) -> Path:
+        """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
+        return self.sub.state_dir / "agents" / agent_id / "stop_blocks"
+
     def stop(self, agent: Agent) -> Json:
         """Answer the ``Stop`` hook (spec Sec. 5.4, rule table): ``{decision: allow|block, reason}``.
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
         ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial is
-        in flight, a request or an approval waits for an answer, or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
+        in flight, a request or an approval waits for an answer, a budget extension it asked for is not
+        closed (a ``more_budget`` request that is open, held or answered), the lab is paused for usage or its
+        queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
+        with an extension requested ... usage pause, an approval pending, queue held"), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
+        The count of blocks is a file (:meth:`blocks_file`).
         """
         me, sub = agent.lab_id, self.sub
+        self.sessions.idle_since[me] = (
+            time.time()
+        )  # a turn ends here unless the answer is "block" (below)
         if agent.role == "postdoc":
             emit(sub.events, "postdoc.turn", me, "the postdoc's Stop hook fired")
         if agent.role != "student":
@@ -258,18 +283,27 @@ class LabView:
 
         holds = (
             any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
-            or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
+            or any(r.student == me and (r.status in ("open", "held") or (r.reason == "more_budget" and r.status != "closed")) for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
+            or queue_held(sub.state_dir)
         )  # fmt: skip
-        if holds:
-            self.blocks[me] = 0
+        counter = self.blocks_file(me)
+        try:
+            blocks = int(counter.read_text())
+        except (
+            FileNotFoundError,
+            ValueError,
+        ):  # no count yet, or a damaged one: start again
+            blocks = 0
+        if holds or blocks >= STOP_LIMIT:
+            counter.unlink(missing_ok=True)
+            if not holds:
+                emit(sub.events, "agent.stop_gate_exhausted", me, f"{me} was stopped {STOP_LIMIT} times in a row and is let go", data={"agent": me})  # fmt: skip
             return {"decision": "allow", "reason": ""}
-        if self.blocks[me] >= STOP_LIMIT:
-            self.blocks[me] = 0
-            emit(sub.events, "agent.stop_gate_exhausted", me, f"{me} was stopped {STOP_LIMIT} times in a row and is let go", data={"agent": me})  # fmt: skip
-            return {"decision": "allow", "reason": ""}
-        self.blocks[me] += 1
+        counter.parent.mkdir(parents=True, exist_ok=True)
+        write_durable(counter, str(blocks + 1))
+        del self.sessions.idle_since[me]  # blocked: the agent goes on working
         return {"decision": "block", "reason": STUDENT_BLOCK}
 
     # ---------------------------------------------------------------------------- state
@@ -350,6 +384,17 @@ class LabView:
                 None  # skeptics, reviewers and investigators are assigned from phase 2
             )
         return out
+
+    def wound_down(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:
+        """Tell the lab that you have finished your step and written your note, after its message asking you to wind down.
+
+        Q-CTRL-1 (c): the answer to :meth:`autoresearch.control.Control.wind_down`, which waits for it. A call
+        when the lab has not asked changes nothing and says so.
+        """
+        asked = self.sessions.winding_down.get(agent.lab_id)
+        if asked is not None:
+            asked.set()
+        return {"acknowledged": asked is not None}
 
     def problem_view(self, problem: Problem, student: str) -> dict[str, Any]:
         """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded)."""

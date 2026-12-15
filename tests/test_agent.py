@@ -74,7 +74,7 @@ def test_exact_argument_list(lab):
         "sh", "-c", argv[argv.index("-c") + 1], "agent",
         "claude", "--permission-mode=auto", "--model=claude-haiku-5-5", "--effort=low",
         "--append-system-prompt-file=/opt/lab/role.md", mcp, "--strict-mcp-config",
-        "--setting-sources=user", f"--session-id={SESSION}",
+        "--setting-sources=user", f"--session-id={SESSION}", "Call lab_state and continue.",
     ]  # fmt: skip
     assert "socat TCP-LISTEN:8000,bind=127.0.0.1" in argv[argv.index("-c") + 1]
 
