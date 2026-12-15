@@ -22,6 +22,52 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import stats
 
+# An arm whose per-seed mean log scores differ by less than SEED_SPREAD_RTOL * max(|mean|, 1)
+# is treated as having no seed-to-seed variation (the seed probably never reached the trial,
+# and what remains is rounding noise). The scale is the arm's mean log score, floored at 1 so
+# that scores near 1 (mean log score near 0) do not get a vanishing tolerance. Choice:
+# float64 rounding moves one log score by about 1e-16, and a long reduction accumulates a
+# few hundred times that, so 1e-9 lies well above any rounding noise, while the seed-to-seed
+# spread of a real training run (1e-4 and up) lies far above 1e-9. A method computed in
+# float32 has rounding noise near 1e-7, above this tolerance, so it is not refused.
+# PROVISIONAL, and an open owner question (Q-STAT-3).
+SEED_SPREAD_RTOL = 1e-9
+
+
+def candidate_level(alpha: float, candidate: int) -> float:
+    """Return the false-acceptance level spent on candidate number ``candidate``.
+
+    Candidate ``i`` is tested at level ``alpha * 6 / (pi**2 * i**2)`` (plan, Sec. 6,
+    step 5). Since ``sum_i 1/i**2 = pi**2 / 6``, the levels of all candidates add up to
+    ``alpha``, so the chance of any false acceptance on the problem stays below ``alpha``
+    however many candidates are tried.
+
+    Parameters
+    ----------
+    alpha : float
+        False-acceptance rate allowed over all candidates of one problem, in (0, 1).
+    candidate : int
+        The candidate's number on its problem, starting at 1.
+
+    Returns
+    -------
+    float
+        The level of this candidate, in (0, alpha).
+
+    Raises
+    ------
+    ValueError
+        If ``alpha`` is not in (0, 1) or ``candidate`` is not an integer >= 1.
+    """
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    # bool is an Integral subclass; a narrow numpy integer would overflow when squared.
+    if isinstance(candidate, bool) or not isinstance(candidate, numbers.Integral):
+        raise ValueError(f"candidate must be an integer >= 1, got {candidate!r}")
+    if candidate < 1:
+        raise ValueError(f"candidate must be an integer >= 1, got {candidate}")
+    return alpha * 6.0 / (np.pi**2 * float(int(candidate)) ** 2)
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -58,7 +104,7 @@ def acceptance_test(
     ----------
     new_scores, best_scores : np.ndarray
         Positive scores, lower is better, shape ``(cases, seeds)``. Both arms must have the
-        same cases in the same row order; their seed counts may differ. The two arms run in
+        same cases in the same row order and the same number of seeds. The two arms run in
         the same batch, so the current best is measured again each time (plan, Sec. 6,
         step 1).
     delta : float
@@ -77,15 +123,14 @@ def acceptance_test(
     ------
     ValueError
         If the scores are masked, not finite or not positive; the grids disagree in their
-        number of cases; an arm has fewer than 2 seeds; neither arm varies from seed to
-        seed (the seed probably never reached the trial); or a setting is out of range.
+        number of cases or of seeds; an arm has fewer than 2 seeds; neither arm varies from
+        seed to seed, meaning the spread of each arm's per-seed mean log scores is below
+        ``SEED_SPREAD_RTOL`` times the larger of that arm's mean log score and 1 (the seed
+        probably never reached the trial); or a setting is out of range.
 
     Notes
     -----
-    Candidate ``i`` is tested at level ``alpha * 6 / (pi**2 * i**2)``. Since
-    ``sum_i 1/i**2 = pi**2 / 6``, the levels of all candidates add up to ``alpha``, so the
-    chance of any false acceptance on the problem stays below ``alpha`` however many
-    candidates are tried (plan, Sec. 6, step 5).
+    Candidate ``i`` is tested at the level of :func:`candidate_level`.
 
     Welch's test (Welch 1947, Biometrika 34(1-2), 28-35, doi:10.1093/biomet/34.1-2.28)
     treats the cases as fixed: each seed's score is its log score averaged over cases, and
@@ -104,6 +149,22 @@ def acceptance_test(
     10 to 30 times the other's it accepts 1.3 to 2.9 times its level at candidates 3 to 10
     (``docs/notes/research/2026-12-14_acceptance_rule_explained.md``, Sec. 2.6; issue
     ``welch_exceeds_level_with_unequal_spreads.md``).
+
+    Unequal seed counts are refused (provisional; open owner question Q-STAT-4). Measured
+    in the adversarial check of 2026-12-15 (400 000 simulated draws per row, normal noise,
+    candidate 1, challenger better by exactly ``delta``, report Section 3 item 3): with 2
+    seeds in the challenger arm and 8 in the best arm, the acceptance rate divided by the
+    level is 1.68 at equal spreads, 1.71 when the best arm's variance is 0.03 times the
+    challenger's, and 0.90 when it is 30 times as large. The standard error of each ratio
+    is about 0.01. The excess therefore needs no difference in spread. The caller must
+    rerun a failed seed before asking for a verdict.
+
+    Few seeds make the rule more conservative, not less. Measured in the same simulations
+    (equal counts, equal spreads, boundary case, candidate 1), rate / level is 0.49 at 2
+    seeds, 0.71 at 3 and 0.84 at 4: with 2 seeds the bound is very wide, so a real
+    improvement is rarely accepted, but a false acceptance is not made more likely. For this
+    reason no minimum above 2 seeds is enforced.
+
     Because the cases are fixed, the test asks whether the challenger is better on these
     cases; whether that carries over to new cases is checked by the hidden full evaluation.
     """
@@ -116,27 +177,31 @@ def acceptance_test(
         )
     if not (np.isfinite(delta) and delta >= 0):
         raise ValueError(f"delta must be finite and >= 0, got {delta}")
-    if not 0 < alpha < 1:
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    # bool is an Integral subclass; a narrow numpy integer would overflow when squared.
-    if isinstance(candidate, bool) or not isinstance(candidate, numbers.Integral):
-        raise ValueError(f"candidate must be an integer >= 1, got {candidate!r}")
-    if candidate < 1:
-        raise ValueError(f"candidate must be an integer >= 1, got {candidate}")
-    if np.ptp(new_log.mean(axis=0)) == 0 and np.ptp(best_log.mean(axis=0)) == 0:
+    level = candidate_level(alpha, candidate)
+    if new_log.shape[1] != best_log.shape[1]:
+        raise ValueError(
+            f"both arms must have the same number of seeds: new has {new_log.shape[1]}, "
+            f"best has {best_log.shape[1]} (the rule accepts about 1.7 times its level at "
+            "2 seeds against 8; rerun the failed seeds)"
+        )
+    # Per-seed log scores averaged over cases.
+    new_seeds, best_seeds = new_log.mean(axis=0), best_log.mean(axis=0)
+    if all(
+        np.ptp(arm) < SEED_SPREAD_RTOL * max(abs(arm.mean()), 1.0)
+        for arm in (new_seeds, best_seeds)
+    ):
         raise ValueError(
             "no seed-to-seed variation in either arm: check that the seed reaches the "
             "trial; a truly deterministic method needs a rule without seed noise"
         )
 
-    level = alpha * 6.0 / (np.pi**2 * float(int(candidate)) ** 2)
     statistic = float(new_log.mean() - best_log.mean())  # Eq. (1): equal seeds per case
 
-    # Per-seed log scores averaged over cases. The one-sided ("less") interval's upper end
-    # is the Welch upper bound on mean(new) - mean(best).
+    # The one-sided ("less") interval's upper end is the Welch upper bound on
+    # mean(new) - mean(best).
     test = stats.ttest_ind(
-        new_log.mean(axis=0),
-        best_log.mean(axis=0),
+        new_seeds,
+        best_seeds,
         equal_var=False,
         alternative="less",
     )
