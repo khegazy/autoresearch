@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: autoresearch patches <noreply@localhost>
+Date: Tue, 15 Dec 2026 06:57:39 -0800
+Subject: [PATCH 15/15] Slurm: no requeue, and a failed scancel is reported
+
+- The job script says #SBATCH --no-requeue. A restart would run a lab job's
+  trials again under the same ids; the lab handles a lost job itself.
+- SlurmExecutor.cancel raises when scancel fails instead of logging a warning.
+- ExperimentRunner.cancel raises CancelFailed in that case and leaves the
+  experiment running, and POST /experiments/<label>/cancel answers 502 for it,
+  so the caller can try again instead of believing the job is gone.
+- A cancel that finds its experiment already settled during a submission
+  settle only logs a failed scancel.
+---
+ tests/test_slurm_native_requeue.py |  2 +-
+ the_lab/executors/slurm.py         | 18 ++++++++----------
+ the_lab/routes/experiments.py      |  3 +++
+ the_lab/runner.py                  | 11 ++++++++++-
+ 4 files changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/tests/test_slurm_native_requeue.py b/tests/test_slurm_native_requeue.py
+index 2738aa1..70acefe 100644
+--- a/tests/test_slurm_native_requeue.py
++++ b/tests/test_slurm_native_requeue.py
+@@ -115,7 +115,7 @@ class NativeRequeueWrapperTests(unittest.TestCase):
+ 
+     def test_wrapper_leaves_requeue_to_slurm_and_fences_generations(self):
+         wrapper = self._executor()._build_wrapper("7.1", "/tmp/jobs/7.1", "/tmp/jobs/7.1/worktree")
+-        self.assertIn("#SBATCH --requeue", wrapper)
++        self.assertIn("#SBATCH --no-requeue", wrapper)
+         self.assertIn("SLURM_RESTART_COUNT", wrapper)
+         # attempts/<n>/ is keyed by 1-based ATTEMPT NUMBER, not the raw
+         # zero-based Slurm restart-count generation (see
+diff --git a/the_lab/executors/slurm.py b/the_lab/executors/slurm.py
+index 3deb46b..785d17c 100644
+--- a/the_lab/executors/slurm.py
++++ b/the_lab/executors/slurm.py
+@@ -761,7 +761,7 @@ fi
+ {account_line}
+ {qos_line}
+ #SBATCH --export=ALL
+-#SBATCH --requeue
++#SBATCH --no-requeue
+ 
+ # Inject env vars that must survive the sbatch → compute node hop.
+ {env_exports}
+@@ -1076,15 +1076,13 @@ exit $_EXIT
+         return None
+ 
+     def cancel(self, job_id: str) -> None:
+-        try:
+-            # Normal scancel is terminal; disable requeue defensively so an
+-            # unusual site policy cannot turn an operator cancellation into a
+-            # restart.
+-            self._ssh(f"scontrol update JobId={job_id} Requeue=0 2>/dev/null || true",
+-                      check=False)
+-            self._ssh(f"scancel {job_id}")
+-        except Exception as e:
+-            logger.warning("scancel %s failed: %s", job_id, e)
++        """Cancel the job. A failed ``scancel`` raises: the caller must not report the job cancelled."""
++        # Normal scancel is terminal; disable requeue defensively so an
++        # unusual site policy cannot turn an operator cancellation into a
++        # restart.
++        self._ssh(f"scontrol update JobId={job_id} Requeue=0 2>/dev/null || true",
++                  check=False)
++        self._ssh(f"scancel {job_id}")
+ 
+     def _shared_query(self, tool: str, job_id: str) -> str:
+         """Output of the one squeue or sacct query shared by all jobs (P4).
+diff --git a/the_lab/routes/experiments.py b/the_lab/routes/experiments.py
+index 8d1b677..e157a3b 100644
+--- a/the_lab/routes/experiments.py
++++ b/the_lab/routes/experiments.py
+@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
+ from fastapi.responses import FileResponse, Response, StreamingResponse
+ 
+ from .. import jsonio
++from ..runner import CancelFailed
+ from ..local_credentials import is_local_credential_file
+ from ..response_views import FIELDS_HELP, field_names, key_catalog, select, conditional_json
+ from ..git_ops import GitError, resolve_commit
+@@ -1838,6 +1839,8 @@ async def cancel_experiment(exp_ref: str):
+     exp = _resolve_exp(exp_ref)
+     try:
+         result = await bindings.runner.cancel(exp["id"])
++    except CancelFailed as e:  # the scheduler did not cancel the job: say so (502), do not claim "cancelled"
++        raise HTTPException(502, str(e))
+     except Exception:
+         result = None
+     # If runner.cancel returned None or raised, re-fetch the experiment.
+diff --git a/the_lab/runner.py b/the_lab/runner.py
+index db5abf1..31edbe6 100644
+--- a/the_lab/runner.py
++++ b/the_lab/runner.py
+@@ -189,6 +189,10 @@ def _clamp_experiment_timeout(requested: float | None) -> float | None:
+     return requested
+ 
+ 
++class CancelFailed(RuntimeError):
++    """The scheduler refused or could not be asked to cancel the job; the experiment is still running."""
++
++
+ class ExperimentRunner:
+     def __init__(self, store: Store, read_only: bool = False):
+         self._store = store
+@@ -1375,7 +1379,10 @@ class ExperimentRunner:
+         exp = self._store.get_experiment(exp_id)
+         if not exp or exp.get("status") != "running":  # cancelled meanwhile
+             if job_id:
+-                await asyncio.get_running_loop().run_in_executor(None, lambda: executor.cancel(job_id))
++                try:
++                    await asyncio.get_running_loop().run_in_executor(None, lambda: executor.cancel(job_id))
++                except Exception as e:
++                    print(f"[the-lab] scancel of {job_id} for {label} failed: {e}")
+             self._tasks.pop(exp_id, None)
+             return
+         meta = exp.get("meta") or {}
+@@ -1940,7 +1947,9 @@ class ExperimentRunner:
+                     executor = SlurmExecutor(ssh_host, config, instance_id=self._store.instance_id)
+                     executor.cancel(slurm_job_id)
+             except Exception as e:
++                # The job may still run: keep the experiment "running" and tell the caller.
+                 print(f"[the-lab] scancel for {label} failed: {e}")
++                raise CancelFailed(f"scancel for {label} failed: {e}") from e
+         elif exp.get("pid"):
+             self._signal_experiment(exp["pid"], signal.SIGTERM)
+             await asyncio.sleep(10)
+-- 
+2.51.0
+
