@@ -802,10 +802,12 @@ def test_a_candidates_batches_wait_until_all_are_made_and_then_go_together(tmp_p
 
 
 @pytest.mark.parametrize("release", [None, 60])
-def test_a_filled_reservation_is_freed_when_its_jobs_end_unless_verdicts_are_released_at_fixed_times(
+def test_a_filled_reservation_is_held_to_the_verdict_or_to_the_walltime_of_the_jobs_and_a_rerun(
     tmp_path, release
 ):
-    """Spec Sec. 4, rule 6: ``evaluation.verdict_release_minutes`` null frees the slots when the jobs end; set, they are held to the reserved walltime."""
+    """Spec Sec. 4, rule 6, and the rerun allowance (``RERUNS_PER_ARM``): the slots stay reserved after the jobs end, so a
+    rerun of a failed hidden seed reuses its arm's slot and no wait shows that one happened. ``evaluation.verdict_release_minutes``
+    null: until the reservation is released (the verdict); set: until the reserved walltime of the job and of its rerun has passed."""
     clock = Clock(
         datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=3)
     )  # whole seconds (the journal keeps them), 3 s ahead so no record made during the test is later than the clock
@@ -835,20 +837,23 @@ def test_a_filled_reservation_is_freed_when_its_jobs_end_unless_verdicts_are_rel
     ]  # the job ended after 10 s
     a = submit(lab)["trials"][0]["id"]
     filled = datetime.fromisoformat(lab.sub.reservations["C-P-001-01"]["filled_at"])
-    clock.frozen = filled + timedelta(seconds=599)
+    clock.frozen = filled + timedelta(seconds=1199)
     lab.sub.step()
-    if release is None:
-        assert (
-            lab.sub.state(a) == "approved"
-        )  # the job ended, so the slot is free at once
-        return
     assert (lab.sub.state(a), waiting(lab, a)) == (
         "pending",
         ["total_jobs"],
-    )  # no student sees how short the hidden job was
-    clock.frozen = filled + timedelta(
-        seconds=600
-    )  # exactly the reserved walltime: the slot is free
+    )  # no student sees how short the hidden job was, or whether a rerun was made
+    if release is None:
+        clock.frozen = filled + timedelta(
+            days=1
+        )  # no time limit: only the verdict frees the slot
+        lab.sub.step()
+        assert lab.sub.state(a) == "pending"
+        lab.sub.release("C-P-001-01")
+    else:
+        clock.frozen = filled + timedelta(
+            seconds=1200
+        )  # the walltime of the job and of one rerun: the slot is free
     lab.sub.step()
     assert lab.sub.state(a) == "approved"
 

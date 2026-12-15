@@ -453,9 +453,12 @@ def test_a_job_that_slurm_sends_back_makes_the_lab_cancel_the_other_job_of_the_p
     assert batch_events and all(e["data"].get("hidden") for e in batch_events)
 
 
-def test_a_job_the_server_refuses_outright_fails_its_runs_which_the_candidate_rule_reruns_and_does_not_cancel_the_other(
+def test_a_job_the_server_refuses_outright_is_rerun_as_one_job_and_the_accepted_job_is_cancelled_once_so_both_go_together(
     tmp_path,
 ):
+    """Spec Sec. 4, rule 6: "If one job of the pair is accepted and the other's submission fails or goes back to
+    ``pending``, ``serve`` cancels the accepted one ... and both wait again under the same reservation." The refused
+    runs are ``failed`` (they cannot go again), so their rerun (one job, however many runs) is the second member."""
     lab = make_lab(tmp_path)
     nominate(lab)
     real, made = lab.hidden_api.client.post, []
@@ -471,7 +474,7 @@ def test_a_job_the_server_refuses_outright_fails_its_runs_which_the_candidate_ru
     lab.sub.step()
     assert (
         lab.hidden_api.cancelled == []
-    )  # a failed pair member is no reason to stop the accepted job (a limit is)
+    )  # nothing is pending yet: the refused runs are failed
     failed = [t for t in hidden_runs(lab) if lab.sub.state(t) == "failed"]
     assert len(failed) == len(CASES) * K and {
         lab.sub.last[t]["failure"] for t in failed
@@ -482,8 +485,14 @@ def test_a_job_the_server_refuses_outright_fails_its_runs_which_the_candidate_ru
         failed
     )  # each failed run is rerun once
     assert (
-        len({lab.sub.runs[r.retry].batch for r in reruns}) == 2
-    )  # six runs, at most four to a job
+        len({lab.sub.runs[r.retry].batch for r in reruns}) == 1
+    )  # six runs, at most four to a job: one job, in turns
+    lab.sub.step()
+    assert lab.hidden_api.cancelled == ["e1"]  # the accepted job, once
+    lab.sub.step()
+    lab.sub.step()
+    assert lab.hidden_api.cancelled == ["e1"] and sorted(lab.hidden_api.experiments) == ["e1", "e2", "e3"]  # both relaunched, nothing cancelled again  # fmt: skip
+    assert all(lab.sub.state(t) == "approved" for t in hidden_runs(lab) if lab.sub.state(t) != "failed")  # fmt: skip
 
 
 def test_a_cancel_the_server_does_not_confirm_is_tried_again_at_the_next_step(tmp_path):
@@ -505,6 +514,51 @@ def test_a_cancel_the_server_does_not_confirm_is_tried_again_at_the_next_step(tm
     )  # the answer was 502: the job may still run, nothing is claimed
     lab.sub.step()
     assert api.cancelled == ["e1"]
+
+
+LIMIT = "slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit"
+
+
+def test_a_job_that_runs_in_slurm_but_has_written_no_started_file_yet_is_not_cancelled_for_its_pair(
+    tmp_path,
+):
+    """``cancel_unpaired`` decided "not started" from the lab's state (``queued``), so a job that Slurm had just started
+    was cancelled and its trials relaunched in the same folders. It now reads the experiment from the_lab.api first
+    and leaves a job whose status is ``running`` alone."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    api = pair_in_slurm(lab)
+    api.set(
+        "e1", "running", slurm_job_id="71", slurm_state="RUNNING"
+    )  # running in Slurm; the lab has seen no file yet
+    api.set("e2", "failed", error=LIMIT)
+    lab.sub.step()
+    lab.sub.step()
+    assert api.cancelled == [] and {lab.sub.state(t) for t in hidden_runs(lab) if lab.sub.runs[t].batch == lab.sub.runs[record(lab).challenger_runs[0]].batch} == {"queued"}  # fmt: skip
+
+
+def test_a_cancelled_job_leaves_no_stale_file_for_its_relaunch_in_the_same_folders(
+    tmp_path, monkeypatch
+):
+    """A job cancelled for its pair goes again in the same trial folders: an ``exit`` or ``started`` file left by a job that
+    ran in the moment before the cancel would settle the relaunch at once, so they are removed."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    api = pair_in_slurm(lab)
+    first = [t for t in hidden_runs(lab) if lab.sub.runs[t].batch == lab.sub.runs[record(lab).challenger_runs[0]].batch]  # fmt: skip
+    for name in ("started", "exit", "cancel"):
+        write_file(lab, first[0], name)
+    api.set("e2", "failed", error=LIMIT)
+    monkeypatch.setattr(
+        lab.sub, "read_files", lambda trials: {}
+    )  # the lab has not read the files yet: they appeared after its look
+    lab.sub.step()
+    assert api.cancelled == ["e1"]
+    assert not any(
+        (lab.root / "trials" / first[0] / name).exists()
+        for name in ("started", "exit", "cancel")
+    )
+    assert {lab.sub.state(t) for t in first} <= {"pending", "approved"} and "pending" in {lab.sub.state(t) for t in first}  # fmt: skip
 
 
 def test_a_job_whose_trials_started_is_not_cancelled_for_its_pair(tmp_path):
@@ -798,6 +852,36 @@ def test_the_clean_up_after_a_crash_removes_what_the_dead_serve_left(
         if lab.sub.state(finished) == "scored":
             break
     assert lab.sub.state(finished) == "scored"
+
+
+def test_the_clean_up_keeps_the_methods_of_a_finished_planted_run_and_a_failing_container_listing_is_a_clear_error(
+    tmp_path, fakebin, monkeypatch
+):
+    """A ``finished`` planted run waits for its own check (not built), which needs its ``methods/``; scored, failed
+    and the other settled states lose them. If ``podman-hpc ps`` fails the error names the command."""
+    lab = make_lab(tmp_path)
+    monkeypatch.setattr(scoring, "HOST_PATH", f"{fakebin}:/usr/bin:/bin")
+    methods = tmp_path / "methods"
+    methods.mkdir()
+    (methods / "known.py").write_text("x = 1\n")
+    planted = [lab.sub.add_batch("planted", template="poisson", overrides={}, seeds=[i], steps=100, commit=BEST, branch="main", problem="P-001", src=methods)[0] for i in range(3)]  # fmt: skip
+    for t, state in zip(planted, ("finished", "failed", "cancelled"), strict=True):
+        lab.sub.last[t] = {**lab.sub.last[t], "state": state}
+    lab.sub.clean_after_crash()
+    assert [(lab.root / "trials" / t / "methods").exists() for t in planted] == [
+        True,
+        False,
+        False,
+    ]
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "podman-hpc").write_text(
+        "#!/bin/sh\necho 'no storage driver' >&2\nexit 3\n"
+    )
+    (broken / "podman-hpc").chmod(0o755)
+    monkeypatch.setattr(scoring, "HOST_PATH", f"{broken}:/usr/bin:/bin")
+    with pytest.raises(RuntimeError, match=r"podman-hpc.* ps .*no storage driver"):
+        lab.sub.clean_after_crash()
 
 
 def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written(

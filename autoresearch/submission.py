@@ -43,6 +43,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -268,11 +269,14 @@ class PrimaryScore(Keys):
     positive: Literal[True] = True
 
 
+DELTA_MIN = 1e-3  # PROVISIONAL (owner question Q-TEST-4): the finest rounding step of the scores agents see (log units); a smaller delta would let the rounded score reveal the unrounded one
+
+
 class Acceptance(Keys):
-    """``acceptance`` (Sec. 2.3). ``delta`` is null until the baseline's spread is measured; it is also the rounding step of the scores agents see."""
+    """``acceptance`` (Sec. 2.3). ``delta`` is null until the baseline's spread is measured, else at least :data:`DELTA_MIN`; it is also the rounding step of the scores agents see."""
 
     primary_score: PrimaryScore
-    delta: float | None = Field(None, gt=0)
+    delta: float | None = Field(None, ge=DELTA_MIN)
     alpha: float = Field(0.05, gt=0, lt=1)
     seeds: int = Field(10, ge=2)
 
@@ -296,8 +300,8 @@ class Evaluation(Keys):
     """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed) and ``evaluation.verdict_release_minutes`` (Sec. 2.3).
 
     ``verdict_release_minutes`` is ``None``, the default, when a candidate's verdict is released
-    as soon as its evaluation is complete; then its reserved job slots are freed when its jobs end
-    (spec Sec. 4, rule 6). When it is set, they are held to the reserved walltime (:meth:`Submission.holding`).
+    as soon as its evaluation is complete; then its reserved job slots are freed with the verdict
+    (spec Sec. 4, rule 6). When it is set, they are held to the reserved walltime of the jobs and of a rerun (:meth:`Submission.holding`).
     """
 
     scorer_timeout_minutes: int = Field(10, ge=1)
@@ -435,6 +439,7 @@ HIDDEN_SCORED = (
     "full_eval",
     "locked_test",
 )  # hidden kinds the private evaluator scores (``planted`` runs are scored by their own check, later)
+RERUNS_PER_ARM = 1  # job slots a candidate's reservation keeps for reruns of failed hidden seeds, per arm (spec Sec. 4, rule 6; ``TrialTools.judge``)
 POOLED = {
     "agent",
     "full_eval",
@@ -1191,7 +1196,9 @@ class Submission:
         reservation : str, optional
             A candidate id given to :meth:`reserve`: the new batch holds every trial of the call
             (one job, which runs them in turn, :meth:`job_walltime`) and fills one of its reserved
-            slots; the batches go to Slurm together (spec Sec. 4, rule 6).
+            slots; the batches go to Slurm together (spec Sec. 4, rule 6). With ``retry_of`` it is a
+            rerun of failed hidden seeds, made after the reservation was filled: one job per arm that
+            reuses the arm's slot, at most :data:`RERUNS_PER_ARM` times for each of the reserved jobs.
 
         Returns
         -------
@@ -1201,14 +1208,15 @@ class Submission:
         Raises
         ------
         ValueError
-            If ``reservation`` is unknown, released or already filled, or the seeds need more
-            batches than it reserved jobs.
+            If ``reservation`` is unknown, released or (without ``retry_of``) already filled, or the
+            seeds need more batches than it reserved jobs (or reruns, with ``retry_of``).
         """
         tpl, made = self.lab.templates[template], []
         lanes = self.lanes((kind, student, commit, template, steps), seeds, pack, reservation is not None)  # fmt: skip
         if reservation is not None:
-            held = self.reservations.get(reservation)
-            if not held or held["released"] or held["filled_at"] or len(lanes) + sum(o == reservation for o in self.reserved_batch.values()) > held["jobs"]:  # fmt: skip
+            held, mine = self.reservations.get(reservation), [b for b, o in self.reserved_batch.items() if o == reservation]  # fmt: skip
+            used = sum(bool(self.runs[self.batches()[b][0]].retry_of) == bool(retry_of) for b in mine)  # the batches of the same sort: first jobs or reruns  # fmt: skip
+            if not held or held["released"] or (held["filled_at"] and not retry_of) or len(lanes) + used > held["jobs"] * (RERUNS_PER_ARM if retry_of else 1):  # fmt: skip
                 raise ValueError(
                     f"{reservation} has no room for {len(lanes)} more batches"
                 )
@@ -1385,9 +1393,11 @@ class Submission:
         Until the runs are made and promoted, no new student job may take a slot the reservation
         needs (:meth:`promote` counts the reserved jobs as running); the batches made with
         ``add_batch(..., reservation=owner)`` go to Slurm together when every slot is free. The
-        slots are freed when the jobs end, or, when ``evaluation.verdict_release_minutes`` is set,
-        held until ``walltime_s_`` has passed even if a job ends sooner, so no wait an agent sees
-        depends on how long a hidden run took (spec Sec. 3.4; :meth:`holding`).
+        slots are freed when the reservation is released (the verdict), or, when
+        ``evaluation.verdict_release_minutes`` is set, ``walltime_s_`` after the fill, times
+        ``1 + RERUNS_PER_ARM`` (the jobs and a rerun of each), even if a job ends sooner, so no
+        wait an agent sees depends on how long a hidden run took or on whether one was rerun (spec
+        Sec. 3.4; :meth:`holding`).
 
         Raises
         ------
@@ -1447,18 +1457,19 @@ class Submission:
     def holding(self, owner: str) -> bool:
         """Whether a reservation still holds its slots (spec Sec. 4, rule 6).
 
-        Not released, and either not filled yet, or filled and: with ``evaluation.verdict_release_minutes``
-        ``None`` (the default), one of its batches still :meth:`occupies` a slot; with it set, not filled
-        longer ago than the reserved walltime (so no wait shows when the jobs ended, Sec. 3.4).
+        The slots are held from the nomination until the verdict, so a rerun of a failed hidden seed
+        (:data:`RERUNS_PER_ARM`) reuses its arm's slot and no wait an agent sees shows that one happened: with
+        ``evaluation.verdict_release_minutes`` ``None`` (the default) until the reservation is released
+        (:meth:`release`, when the verdict is given); with it set, once filled, until the reserved walltime of
+        the job and of its reruns has passed after the fill, whether or not the verdict came sooner (Sec. 3.4).
         """
         held = self.reservations[owner]
-        if held["released"]:
-            return False
-        if held["filled_at"] is None:
-            return True
-        if self.lab.evaluation.verdict_release_minutes is None:
-            return any(self.occupies(b, ts) for b, ts in self.batches().items() if self.reserved_batch.get(b) == owner)  # fmt: skip
-        return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"])  # fmt: skip
+        if (
+            held["filled_at"]
+            and self.lab.evaluation.verdict_release_minutes is not None
+        ):
+            return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"] * (1 + RERUNS_PER_ARM))  # fmt: skip
+        return not held["released"]
 
     def open_alerts(self) -> list[Alert | None]:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
@@ -1596,12 +1607,13 @@ class Submission:
                     self.reservations[owner],
                     [b for b, o in sorted(self.reserved_batch.items()) if o == owner],
                 )
+                pair = [b for b in group if not self.runs[batches[b][0]].retry_of]  # a rerun is not one of the pair that goes together  # fmt: skip
                 if held["filled_at"]:
                     self.cancel_unpaired(group, batches)
                 made = [
                     [t for t in batches[b] if self.state(t) == "pending"] for b in group
                 ]
-                waiting = ["reservation"] if not held["filled_at"] and not (len(group) == held["jobs"] and all(made)) else []  # fmt: skip
+                waiting = ["reservation"] if not held["filled_at"] and not (len(pair) == held["jobs"] and all(made)) else []  # fmt: skip
                 waiting += holds_for(
                     None, self.qos_of(held["walltime_s"], self.site.gpus_per_node), 1
                 )
@@ -1645,15 +1657,21 @@ class Submission:
             self.move(trials, "pending" if holds else "approved", waiting_for=holds)
 
     def cancel_unpaired(self, group: list[str], batches: dict[str, list[str]]) -> None:
-        """Rule 6, last sentence (spec Sec. 4): if one job of a candidate's pair went back to ``pending``, cancel the job that was accepted.
+        """Rule 6, last sentence (spec Sec. 4): if one job of a candidate's pair, or a rerun, is ``pending``, cancel the job that was accepted.
 
-        A job goes back to ``pending`` when Slurm refuses it for a limit (D-014) after the pair was filled.
-        Each other job that has an experiment, has not ended and whose trials have not started is
-        cancelled through the_lab.api (a reply that is not ``cancelled``, such as the 502 of a failed
-        ``scancel``, leaves it, to be tried at the next step), and its trials go back to ``pending``:
-        both wait again under the same reservation (:meth:`promote` then moves them together). A job
-        that the server refused outright fails its trials (``submit_error``); that is no reason to cancel
-        the other job, and the candidate's rerun rule makes up the failed runs (``TrialTools.judge``).
+        A job is ``pending`` after the pair was filled when Slurm sent it back for a limit (D-014), or when it is
+        the rerun of runs whose submission the server refused outright (``submit_error``: those runs are
+        ``failed`` and cannot go again, so ``TrialTools.judge`` made new ones). Each other job that has an
+        experiment, has not ended and whose trials have not started in the lab's records is read from the_lab.api
+        first (``GET /api/v1/experiments/<label>``): one that is not ``pending`` or ``queued`` runs in Slurm, even
+        if its ``started`` files are not written yet, and is left to :meth:`follow`. Otherwise it is cancelled
+        through the_lab.api, the stale ``started``, ``exit`` and ``cancel`` files of its trials are removed and the
+        job is settled as any cancelled job (:meth:`settle_experiment`) (a
+        reply that is not ``cancelled``, such as the 502 of a failed ``scancel``, leaves it, to be tried at the
+        next step), and its trials go back to ``pending``: both wait under the same reservation and
+        :meth:`promote` moves them together. The loop is bounded: a refused rerun fails its runs, which
+        makes the candidate ``not_judged`` (one rerun per arm, ``RERUNS_PER_ARM``), and a job sent back for a
+        limit waits for the back-off of D-014 before it is tried again.
         """
         refused = any(self.state(t) == "pending" for b in group for t in batches[b])
         for batch in group if refused else []:
@@ -1662,11 +1680,16 @@ class Submission:
             ]
             if not live or any(self.state(t) == "running" for t in batches[batch]) or self.experiment.get(batch, {"ended": True})["ended"]:  # fmt: skip
                 continue
-            label = self.experiment[batch]["label"]
+            label, client = (
+                self.experiment[batch]["label"],
+                self.clients[self.server_of(live[0])],
+            )
             try:
-                reply = self.clients[self.server_of(live[0])].post(
-                    f"/api/v1/experiments/{label}/cancel"
-                )
+                seen = client.get(f"/api/v1/experiments/{label}")
+                seen.raise_for_status()
+                if seen.json()["status"] not in ("pending", "queued"):
+                    continue  # it runs in Slurm (its ``started`` files may not be written yet) or is over: ``follow`` settles it, it is not cancelled
+                reply = client.post(f"/api/v1/experiments/{label}/cancel")
                 reply.raise_for_status()
                 if reply.json().get("status") != "cancelled":
                     raise httpx.HTTPError(f"status {reply.json().get('status')}")
@@ -1677,9 +1700,13 @@ class Submission:
                     error,
                 )
                 continue
-            self.experiment[batch]["ended"] = True
-            emit(self.events, "trial.batch_ended", batch, f"the job of {batch} was cancelled: the other job of its pair was refused", data={"hidden": True})  # fmt: skip
             self.move(live, "pending", waiting_for=["reservation"])
+            for trial in live:  # a job that started in the moment between the read and the cancel left files that would settle the relaunch of the same folders at once
+                for name in ("started", "exit", "cancel"):
+                    (self.root / "trials" / trial / name).unlink(missing_ok=True)
+            self.settle_experiment(
+                batch, live, "cancelled", reply.json().get("meta") or {}
+            )  # ends the batch, and charges the job if its accounting is already there, as any cancelled job is
 
     # ------------------------------------------------------------------------------ cancel
 
@@ -2270,9 +2297,17 @@ class Submission:
         2. **Containers:** every ``<lab>--scorer-*`` and ``<lab>--fetch-*`` container is removed
            (``podman-hpc rm --force``).
         3. **Folders:** each trial's ``score/`` (the scorer's copies, references included) and, for a trial
-           that is not waiting for a job or running, its ``cases/`` and ``methods/``; every ``fetch/<agent>/``.
+           that is not waiting for a job or running, its ``cases/`` and ``methods/``, except that a ``finished``
+           trial keeps its ``methods/``: a planted run waits in that state for its own check, which is not built
+           yet and will need them (the states that are safe are ``scored``, ``failed``, ``invalid``,
+           ``cancelled``, ``rejected``, ``reviewed`` and ``counted``); every ``fetch/<agent>/``.
         4. **Scoring is queued again** by itself: a trial the scorer was working on is still ``finished``
            (no scorer child is known at start), so :meth:`score` starts it again.
+
+        Raises
+        ------
+        RuntimeError
+            If ``podman-hpc ps`` fails: the message names the command and its error text.
         """
         for proc in Path("/proc").glob("[0-9]*"):
             try:
@@ -2283,14 +2318,22 @@ class Submission:
             except (OSError, ValueError):  # gone, not ours, or not readable
                 continue
         podman, env = shutil.which("podman-hpc", path=scoring.HOST_PATH) or "podman-hpc", podman_env(self.site.containers.podman_scratch)  # fmt: skip
-        listed = subprocess.run([podman, "ps", "--all", "--format", "{{.Names}}", "--filter", f"name=^{re.escape(self.lab.lab.instance)}--(scorer|fetch)-"], env=env, capture_output=True, text=True, check=True, timeout=300)  # noqa: S603  # fmt: skip
+        command = [podman, "ps", "--all", "--format", "{{.Names}}", "--filter", f"name=^{re.escape(self.lab.lab.instance)}--(scorer|fetch)-"]  # fmt: skip
+        try:  # without the list, leftover scorer and fetch containers would stay and the clean-up would be wrong
+            listed = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=300)  # noqa: S603  # fmt: skip
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"the clean-up after a crash could not list containers: `{shlex.join(command)}` failed: {getattr(error, 'stderr', None) or error}") from error  # fmt: skip
         for name in listed.stdout.split():
             subprocess.run([podman, "rm", "--force", "--time", "0", name], env=env, capture_output=True, check=False, timeout=300)  # noqa: S603  # fmt: skip
         for trial in self.last:
             folder = self.root / "trials" / trial
             shutil.rmtree(folder / "score", ignore_errors=True)
-            if self.state(trial) not in ("pending", *IN_JOB):
-                for copy in ("cases", "methods"):
+            state = self.state(trial)
+            if state not in ("pending", *IN_JOB):
+                for copy in (
+                    "cases",
+                    *(() if state == "finished" else ("methods",)),
+                ):  # a finished planted run awaits its check (not built), which needs its methods/
                     shutil.rmtree(folder / copy, ignore_errors=True)
         for folder in (self.root / "fetch").glob("*"):
             shutil.rmtree(folder, ignore_errors=True)
