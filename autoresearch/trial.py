@@ -62,6 +62,13 @@ WORK, INPUTS, LAUNCHER, OUT = (
 # one trial that forks without end makes its siblings' forks fail too, but the lab's supervisor
 # and srun keep the user's own, much higher limit. ``--pids-limit`` stays for hosts that
 # delegate the pids controller. Ref: Linux man-pages, getrlimit(2), RLIMIT_NPROC.
+# Measured in a later job (15 Dec 2026, docs/sites/perlmutter.qmd Sec. 6): two containers started
+# with ``--ulimit=nproc=200:200`` share one count (the first forked 150, the second then only 11;
+# one container alone forked 180), while 300 processes started outside any container in the same
+# job were not limited. So the count is shared by the user's containers on the node (reasoning:
+# rootless podman's user namespace, where RLIMIT_NPROC is counted per user namespace since Linux
+# 5.14, user_namespaces(7)), about 20 of it is used per container by podman itself, and the
+# supervisors and srun are not counted.
 TRIAL_NPROC = (
     16384  # 4 trials of a node x podman's former per-container 4096; provisional
 )
@@ -69,6 +76,12 @@ TRIAL_LIMITS = (
     "--security-opt=seccomp=/etc/containers/seccomp.json",
     "--cap-drop=all", "--security-opt=no-new-privileges",
     "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=8g",
+    # Measured read-only without this entry (``--read-only`` with ``--read-only-tmpfs=false``:
+    # ``shm on /dev/shm type tmpfs (ro,nosuid,nodev,noexec,size=64000k)``, ``touch`` gives "Read-only file
+    # system"), and PyTorch DataLoader workers pass batches through /dev/shm. tmpfs pages are charged to
+    # the step's memory (measured in the same job: 6000 MiB written into /tmp under ``srun --mem=4G`` was
+    # OOM-killed), so the size only bounds it below the step's share. docs/sites/perlmutter.qmd Sec. 6.
+    "--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=8g",
     "--pids-limit=4096", f"--ulimit=nproc={TRIAL_NPROC}:{TRIAL_NPROC}",
 )  # fmt: skip
 # Site flags that would weaken a container's wall (privileges, host namespaces, the
@@ -651,6 +664,27 @@ def tree_usage(
             os.close(frame[0])
 
 
+def exit_record(code: int, elapsed_s: float, lab_fault: str | None = None) -> str:
+    """Return the text of an ``exit`` file: ``at``, ``exit_code``, ``elapsed_s`` and, for a step that could not run, ``lab_fault``.
+
+    Parameters
+    ----------
+    code : int
+        The step's exit code (negative: killed by that signal).
+    elapsed_s : float
+        Seconds from the start of the supervisor's step to its end.
+    lab_fault : str, optional
+        A short reason the step never ran (a refused flag, no ``srun``, an unreadable
+        ``inputs.json``, a job script of an older version). The lab then retries the trial and
+        does not charge it to the student (:meth:`autoresearch.submission.Submission.apply_files`).
+        Only the supervisor writes ``exit``: a trial's container never mounts it.
+    """
+    record = {"at": utc_now(), "exit_code": code, "elapsed_s": elapsed_s}
+    return (
+        json.dumps({**record, **({"lab_fault": lab_fault} if lab_fault else {})}) + "\n"
+    )
+
+
 def run_step(
     code_dir: Path,
     trial_dir: Path,
@@ -664,11 +698,18 @@ def run_step(
     Skips the trial if its ``cancel`` file exists. Otherwise:
 
     1. Writes ``started`` (time and host) and empty ``stdout.log`` and ``stderr.log``.
-    2. Runs the step with its output in pipes. Two threads keep the last
+    2. Reads ``inputs.json`` and starts the step with its output in pipes. If that fails (a
+       refused flag, no ``srun``, an unreadable ``inputs.json``) the trial never ran: ``exit``
+       records code 1 with a ``lab_fault`` reason (:func:`exit_record`), the error goes to the
+       supervisor's stderr, and the lab retries the trial without charging the student.
+       (``srun`` itself failing to create the step is not detected here: its message arrives in
+       the same pipe as the trial's own output, so a trial could print it; see
+       ``docs/notes/issues/shared_qos_step_memory.md``.) The step's output is read by threads. Two threads keep the last
        :data:`LOG_TAIL_BYTES` of each stream, so a trial that prints for hours cannot fill
        the disk. Every ``poll_s`` seconds, and at the end, the logs are rewritten (with
        :func:`write_durable`) if something new arrived.
-    3. At every check it looks for ``cancel`` and measures ``out/`` with :func:`tree_usage`
+    3. At every check, and once more after the step ended (so what the trial wrote in its last
+       interval counts), it looks for ``cancel`` and measures ``out/`` with :func:`tree_usage`
        against the ``outputs`` limits of ``inputs.json`` (``max_bytes``, ``max_entries``,
        ``max_depth``). Once ``cancel`` exists or a limit is passed, or ``out/`` cannot be
        measured because of something the trial did (fail closed: it may have made it
@@ -676,7 +717,8 @@ def run_step(
        vanished during the walk or failed with an error that is not in that set (a trial
        that keeps renaming folders, or provokes errors such as ``ESTALE``), it kills the
        trial's container by name at every check until the step ends (the other steps keep
-       running). One such inconclusive check is printed to the supervisor's own stderr and
+       running; a kill that takes longer than ``poll_s`` is abandoned, printed to the
+       supervisor's stderr and tried again at the next check). One such inconclusive check is printed to the supervisor's own stderr and
        the check is tried again at the next interval. A limit or a failure adds
        ``[lab] the trial was stopped: <reason>`` as the last line of ``stderr.log``; the step
        then ends with a nonzero code, which is how the lab sees it (``exit`` records 1 if the
@@ -701,17 +743,12 @@ def run_step(
     Returns
     -------
     int or None
-        The step's exit code (negative: killed by that signal), or ``None`` if skipped.
+        The step's exit code (negative: killed by that signal), 1 if the step could not be
+        started, or ``None`` if skipped.
     """
     cancel = trial_dir / "cancel"
     if cancel.exists():
         return None
-    # An ``inputs.json`` written before these limits existed (a job queued over an upgrade) has no
-    # such key: that limit is then off.
-    outputs = json.loads((trial_dir / "inputs.json").read_text())["outputs"]
-    limits = {
-        k: outputs.get(k, math.inf) for k in ("max_bytes", "max_entries", "max_depth")
-    }
     write_durable(
         trial_dir / "started",
         json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
@@ -736,8 +773,10 @@ def run_step(
                     del tails[log][:-LOG_TAIL_BYTES]
                     received[log] += len(chunk)
 
-    def record(code: int | None = None, reason: str | None = None) -> None:
-        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit``.
+    def record(
+        code: int | None = None, reason: str | None = None, lab_fault: str | None = None
+    ) -> None:
+        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit`` (with the ``lab_fault`` if there is one).
 
         A file that cannot be written (disk quota, I/O error) is reported on the supervisor's
         stderr and the others are still written; a log is tried again at the next call.
@@ -756,9 +795,7 @@ def run_step(
         if reason and code == 0:
             code = 1  # stopped for a limit just as the trial ended by itself: the kill found no container, yet it failed
         if code is not None:
-            elapsed = round(time.monotonic() - begin, 3)
-            exit_text = json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n"  # fmt: skip
-            writes.append((trial_dir / "exit", exit_text, None))
+            writes.append((trial_dir / "exit", exit_record(code, round(time.monotonic() - begin, 3), lab_fault), None))  # fmt: skip
         for path, data, count in writes:
             try:
                 write_durable(path, data)
@@ -771,10 +808,20 @@ def run_step(
 
     begin = time.monotonic()
     name = f"{trial_dir.name}-{os.getpid()}"
-    step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
-        step_command(code_dir, trial_dir, podman_scratch, memory_mib, flags, name),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )  # fmt: skip
+    try:
+        # An ``inputs.json`` written before these limits existed (a job queued over an upgrade) has
+        # no such key: that limit is then off.
+        outputs = json.loads((trial_dir / "inputs.json").read_text())["outputs"]
+        limits = {k: outputs.get(k, math.inf) for k in ("max_bytes", "max_entries", "max_depth")}  # fmt: skip
+        step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
+            step_command(code_dir, trial_dir, podman_scratch, memory_mib, flags, name),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )  # fmt: skip
+    except Exception as error:
+        # The trial never ran, so the lab retries it and does not charge the student.
+        print(f"[lab] cannot start the step of {trial_dir.name}: {error!r}", file=sys.stderr, flush=True)  # fmt: skip
+        record(1, lab_fault=f"{type(error).__name__}: {error}"[:200])
+        return 1
     readers = [threading.Thread(target=drain, args=(p, n), daemon=True) for p, n in zip((step.stdout, step.stderr), logs, strict=True)]  # fmt: skip
     for reader in readers:
         reader.start()
@@ -791,47 +838,57 @@ def run_step(
         previous = signal.signal(signal.SIGTERM, on_sigterm)
     while True:
         try:
-            code = step.wait(timeout=poll_s)
-            break
+            code, ended = step.wait(timeout=poll_s), True
         except subprocess.TimeoutExpired:
-            if not reason:
-                try:
-                    entries, size, depth, vanished = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
-                except OSError as error:
-                    if error.errno in TRIAL_FAULT_ERRNOS:
-                        reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
-                    else:  # maybe the file system's fault: try again at the next check
-                        print(f"[lab] cannot measure {trial_dir}/out: {error}", file=sys.stderr, flush=True)  # fmt: skip
-                        unsure += 1
-                else:
-                    reason = (
-                        f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
-                        else f"out/ holds more than {limits['max_entries']} entries (outputs.max_entries)" if entries > limits["max_entries"]
-                        else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
-                        else None
-                    )  # fmt: skip
-                    unsure = unsure + 1 if vanished else 0
-                # Fail closed after two inconclusive checks in a row. A walk that lost entries may
-                # have missed files, and a trial that keeps renaming folders could hide them, or
-                # provoke errors such as ESTALE, at every check; a checkpoint rotation or a real
-                # file-system fault rarely spans two checks (reasoning, not measured). A real fault
-                # that lasts that long stops the trial as its own failure, which is accepted.
-                if unsure >= 2 and not reason:
-                    reason = "out/ cannot be measured (two checks in a row were inconclusive)"
-            if cancel.exists() or reason:
-                # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
-                # container running, so the container is killed by name; ``--rm`` then
-                # removes it and srun returns. The kill is repeated at every poll until the
-                # step ends: a container is created seconds after its step starts (up to
-                # ~30 s with four), and a kill before that fails with "no such container"
-                # (measured, review of WP5 finding H1).
-                podman = shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc"
+            code, ended = None, False
+        if not reason:  # at every check, and once more after the step ended: what the trial wrote in its last interval counts too
+            try:
+                entries, size, depth, vanished = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
+            except OSError as error:
+                if error.errno in TRIAL_FAULT_ERRNOS:
+                    reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
+                else:  # maybe the file system's fault: try again at the next check
+                    print(f"[lab] cannot measure {trial_dir}/out: {error}", file=sys.stderr, flush=True)  # fmt: skip
+                    unsure += 1
+            else:
+                reason = (
+                    f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
+                    else f"out/ holds more than {limits['max_entries']} entries (outputs.max_entries)" if entries > limits["max_entries"]
+                    else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
+                    else None
+                )  # fmt: skip
+                unsure = unsure + 1 if vanished else 0
+            # Fail closed after two inconclusive checks in a row. A walk that lost entries may
+            # have missed files, and a trial that keeps renaming folders could hide them, or
+            # provoke errors such as ESTALE, at every check; a checkpoint rotation or a real
+            # file-system fault rarely spans two checks (reasoning, not measured). A real fault
+            # that lasts that long stops the trial as its own failure, which is accepted.
+            if unsure >= 2 and not reason:
+                reason = (
+                    "out/ cannot be measured (two checks in a row were inconclusive)"
+                )
+        if ended:
+            break
+        if cancel.exists() or reason:
+            # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
+            # container running, so the container is killed by name; ``--rm`` then
+            # removes it and srun returns. The kill is repeated at every poll until the
+            # step ends: a container is created seconds after its step starts (up to
+            # ~30 s with four), and a kill before that fails with "no such container"
+            # (measured, review of WP5 finding H1). A hung podman-hpc must not hold the
+            # watch (logs, cancel, the step's end): the kill gets one interval, then it is
+            # killed and tried again at the next check. Its output goes nowhere, so a
+            # process it left behind holds no pipe that ``run`` would wait for.
+            podman = shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc"
+            try:
                 subprocess.run(  # noqa: S603
                     [podman, "kill", name],
                     env=container_env(podman_scratch),
-                    capture_output=True,
-                )
-            record()
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=poll_s,
+                )  # fmt: skip
+            except subprocess.TimeoutExpired:
+                print(f"[lab] podman-hpc kill {name} took more than {poll_s} s: tried again at the next check", file=sys.stderr, flush=True)  # fmt: skip
+        record()
     # Slurm forwards srun's output, so on a node nothing outside holds the pipes; the bound
     # is for a process that does (a test's fake container) and for safety.
     deadline = time.monotonic() + poll_s
@@ -910,4 +967,7 @@ if __name__ == "__main__":
             sys.argv[6:],
         )
     else:
+        # The trial never ran: if its folder is named, the lab retries it and does not charge the student.
+        if sys.argv[1:2] == ["step"] and len(sys.argv) >= 4 and (Path(sys.argv[3]) / "inputs.json").is_file():  # fmt: skip
+            write_durable(Path(sys.argv[3]) / "exit", exit_record(1, 0.0, "job script of an older version: usage error"))  # fmt: skip
         sys.exit(usage)

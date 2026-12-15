@@ -51,16 +51,26 @@ the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
    (`{"lab_batch": ..., "trials": n}`), and exits 0. A failing trial never fails the batch.
 5. **Each supervisor** (`run_step`) skips a trial whose `cancel` file exists. Otherwise:
    1. It writes `started` (`at`, `host`) and empty `stdout.log` and `stderr.log`.
-   2. It runs `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=<cleaned environment>
+   2. It reads `inputs.json` and runs `srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=<cleaned environment>
       podman-hpc run ...` (Section 3). `--gpus=1 --exact` gives the step one GPU of the job
       and no more. The step's output goes through pipes to two reader threads, which keep only
-      the last `LOG_TAIL_BYTES` (1 MiB, provisional) of each stream.
-   3. Every 30 seconds it rewrites the logs from the tails (only if something new arrived),
+      the last `LOG_TAIL_BYTES` (1 MiB, provisional) of each stream. If the step cannot be
+      started at all (a refused flag, no `srun`, an unreadable `inputs.json`), the trial never
+      ran: `exit` holds `exit_code: 1` and `lab_fault: "<short reason>"`, the error goes to
+      `supervisor.log`, and the lab settles the trial as `failed: node_fault`, a lab fault that is
+      retried and not charged to the student. The same `exit` is written by `trial.py step` when it
+      ends with the usage message (a job queued before an upgrade) and the trial folder is valid.
+      `srun` itself failing to create the step (its `srun: error:` lines) is not detected: that text
+      arrives in the same pipe as the trial's own output, so a trial could print it and gain a free
+      retry (`docs/notes/issues/shared_qos_step_memory.md`).
+   3. Every 30 seconds, and once more when the step has ended (so what the trial wrote in its
+      last interval counts), it rewrites the logs from the tails (only if something new arrived),
       checks for a `cancel` file and measures `out/` with `tree_usage` against `outputs.max_bytes`,
       `outputs.max_entries` and `outputs.max_depth` of `inputs.json`. If a `cancel` file exists,
       a limit is passed, or `out/` cannot be measured because of something the trial did (the
       trial may have made it unreadable, so the check fails closed), it kills the trial's
-      container by name with `podman-hpc kill`; the other steps are untouched. A file-system
+      container by name with `podman-hpc kill`, which gets one check interval and is tried again at the
+      next check if it hangs (printed to `supervisor.log`); the other steps are untouched. A file-system
       error that is not the trial's fault (`EIO` and the like) is printed to the supervisor's
       own stderr (`supervisor.log`) and the check is tried again at the next interval. A walk
       that lost entries because they were renamed or removed during it is inconclusive; two
@@ -93,7 +103,8 @@ The container is started with this argument list (the order is fixed by the code
 srun --ntasks=1 --nodes=1 --gpus=1 --exact --mem=<m>M --export=PATH=/usr/bin:/bin,HOME=<podman scratch>,SCRATCH=<podman scratch>,USER=<user>
   podman-hpc run --rm --name <trial id>-<pid> --network=none --gpu
     --security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all --security-opt=no-new-privileges
-    --read-only --read-only-tmpfs=false --tmpfs=/tmp:rw,nosuid,nodev,size=8g --pids-limit=4096 --ulimit=nproc=16384:16384
+    --read-only --read-only-tmpfs=false --tmpfs=/tmp:rw,nosuid,nodev,size=8g
+    --tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=8g --pids-limit=4096 --ulimit=nproc=16384:16384
     -e HOME=/tmp -e CUDA_VISIBLE_DEVICES --workdir /work/<workdir>
     -v <checkout>:/work:ro  -v <trial>/inputs.json:/run/lab/inputs.json:ro
     -v <this file>:/opt/lab/run_trial.py:ro  -v <trial>/out:/out

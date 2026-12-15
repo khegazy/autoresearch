@@ -307,3 +307,50 @@ def test_a_lab_io_failure_is_retried_only_after_its_job_has_ended_so_no_run_is_c
     end_job(lab, label)
     lab.sub.step()
     assert len(retries_of(lab, ids[0])) == 1
+
+
+def test_a_step_that_could_not_start_is_a_lab_fault_that_is_retried_and_not_charged_to_the_student(
+    tmp_path,
+):
+    """The supervisor wrote ``exit`` with a ``lab_fault``: not ``nonzero_exit`` (adversarial check of 15 Dec 2026, Sec. 3 item 4)."""
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=[7])
+    write_file(lab, ids[0], "exit", exit_code=1, lab_fault="FileNotFoundError: srun")
+    lab.sub.step()
+    assert (lab.sub.state(ids[0]), lab.sub.last[ids[0]]["failure"]) == ("failed", "node_fault")  # fmt: skip
+    assert lab.sub.last[ids[0]]["failure"] in LAB_FAULTS
+    [retry] = retries_of(lab, ids[0])
+    assert lab.sub.state(retry) == "approved"
+
+
+@pytest.mark.parametrize(
+    ("slurm_state", "exit_at", "failure"),
+    [
+        ("TIMEOUT", "2026-12-14T10:30:05Z", "walltime"),
+        ("NODE_FAIL", "2026-12-14T10:29:50Z", "node_fault"),
+        (
+            "TIMEOUT",
+            "2026-12-14T10:10:00Z",
+            "nonzero_exit",
+        ),  # the trial's own failure, long before the end
+        (
+            "FAILED",
+            "2026-12-14T10:30:00Z",
+            "nonzero_exit",
+        ),  # not a walltime or node end
+    ],
+)
+@pytest.mark.parametrize("seen_while_running", [True, False])
+def test_a_nonzero_exit_written_at_the_end_of_a_job_that_slurm_ended_for_walltime_or_a_node_is_relabelled(
+    tmp_path, slurm_state, exit_at, failure, seen_while_running
+):
+    lab = make_submission(tmp_path)
+    [trial], label = running_job(lab, seeds=[0])
+    write_file(lab, trial, "started")  # at 10:00:00, the job ran 1800 s
+    write_file(lab, trial, "exit", exit_code=143, at=exit_at)
+    if seen_while_running:
+        lab.sub.step()
+        assert lab.sub.last[trial]["failure"] == "nonzero_exit"
+    lab.api.set(label, "failed", slurm_job_id="42", slurm_state=slurm_state, slurm_elapsed_s=1800, slurm_nodes=1)  # fmt: skip
+    lab.sub.step()
+    assert (lab.sub.state(trial), lab.sub.last[trial]["failure"]) == ("failed", failure)

@@ -255,11 +255,15 @@ job still ran to the end of its 40 s command).
    step** (Section 12), its trial folders. The experiment's status and meta map to `submit_unknown` (`meta.slurm_submit`
    `unknown`), `queued` (a `slurm_job_id`, whatever the status: a restart may first see the job ended), `pending` again (a Slurm limit), or `failed` with
    `submit_lost` or `submit_error`. The `started` and `exit` files (read under R-READ) make
-   `running`, `finished` or `failed` (`nonzero_exit`); a file the file system cannot give (`EIO`), or a read
-   that stalls twice, makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
+   `running`, `finished` or `failed` (`nonzero_exit`; `node_fault` if the `exit` holds a `lab_fault` text, which the
+   supervisor writes when it could not start the step, so the trial never ran); a file the file system cannot give (`EIO`), or a read
+   that stalls twice in a row (a read that comes back sets the count to zero), makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
    state, so an `approved` trial that stalls is also read last next time). When the experiment ends, a trial with no
    `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or
-   `no_exit`, and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
+   `no_exit`; a trial of a `TIMEOUT` or `NODE_FAIL` job whose nonzero `exit` was written within
+   `JOB_END_WINDOW_S` (120 s, provisional, site check S3) of the job's end (estimated as the first `started` plus
+   `slurm_elapsed_s`) is relabelled `walltime` or `node_fault` from `nonzero_exit`, since `srun` may end before the
+   supervisor's handler runs; and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
    by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
    command: only the patched the_lab.api does.
 2. `retry_lab_faults` (Section 11), 3. `apply_approvals`, 4. `promote`, 5. `launch`, then 6. `score` (Section 12).
@@ -354,7 +358,8 @@ student pays once; both are charged to the pool and the site. Hidden kinds are n
 
 Which failures can a trial cause? A failure the trial can cause must be `invalid` or `nonzero_exit`
 (`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the four lab faults, checked
-one by one: `node_fault` is Slurm's `NODE_FAIL`; `submit_lost` and `submit_error` come from the
+one by one: `node_fault` is Slurm's `NODE_FAIL`, or an `exit` with a `lab_fault` text (only the supervisor writes
+`exit`; the trial's container mounts only `out/`), written when the step could not be started; `submit_lost` and `submit_error` come from the
 submission settling; `lab_io` comes from a stalled or failing read of `started`, `exit` or of the
 scorer's files, which live in folders the trial container cannot write (only `out/` is mounted
 writable, `trial.step_command`); and `scorer_error` comes from the scorer crashing, timing out or writing no valid
