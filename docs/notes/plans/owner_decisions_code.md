@@ -618,3 +618,14 @@ and 8's `disk` hold:
    paused as `disk`, with the urgent `agent.paused`. `disk` is not held: a lab-wide `resume`
    restarts the agent, which is then marked and told again. `crash_loop` stays held
    (Q-CTRL-4).
+
+**Site check additions after the Track A review (15 Dec 2026).** The same short debug-QOS job
+for item 14 also answers three questions that the review of the trial supervisor left open.
+First, whether podman-hpc's `conmon` keeps a container log file that grows without bound
+when a trial prints for hours, and where that file lives (the supervisor keeps only the last
+1 MiB of each stream, but a second copy on scratch would be unbounded). Second, whether
+rootless podman-hpc enforces `--memory` at all, which needs cgroups v2 delegation of the
+memory controller to the user's slice; item 14's killed-alone result answers it, and a
+failure means the per-trial memory limit is not a wall. Third, the memory a shared-QOS job
+actually gets (read it from the job's cgroup, not from the request), compared with
+`node_memory_gib / gpus_per_node` per GPU, which is what `Submission.launch` divides.

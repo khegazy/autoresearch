@@ -18,6 +18,8 @@ list (interface specification Sec. 4.1 and review items F5 and M4).
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import fnmatch
 import json
 import math
@@ -73,6 +75,14 @@ LOG_TAIL_BYTES = (
     1 << 20
 )  # of each of a trial's logs; agents see the last 8 KiB (spec Sec. 4.2); provisional
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
+# Errors a trial can cause in its own ``out/`` (a folder made unreadable, removed or swapped
+# for a link): at a check, the trial is stopped. Any other errno (EIO, ESTALE, ...) is the
+# file system's, so the check is tried again at the next interval. ``scorer.py`` is mounted
+# alone into its container and cannot import this file: it keeps a copy of this set, and
+# ``tests/test_trial.py`` asserts the two are equal.
+TRIAL_FAULT_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.ENOENT, errno.ELOOP, errno.ENOTDIR}
+)
 
 # Ids name folders and containers: no leading "." (".." would be the parent) or "-" (an option).
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -503,12 +513,18 @@ def step_command(
 
 def tree_usage(
     root: Path | str, max_entries: int, max_bytes: int, max_depth: int | None = None
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
     """Count the entries below ``root``, add up the sizes of its regular files and find how deep its folders nest, stopping as soon as a limit is passed.
 
-    Every entry counts (files, folders, links, FIFOs, sockets, devices). The size is the sum
-    of ``st_size`` of the regular files, the same measure as the scorer's ``outputs.max_bytes``
-    check, and links are never followed: a link is one entry of no size. Folders are opened
+    Every entry counts (files, folders, links, FIFOs, sockets, devices). A regular file
+    counts ``max(st_size, st_blocks * 512)`` bytes (``st_blocks`` is in 512-byte units, ``man 2
+    stat``): the blocks it holds on disk, which can exceed its size (space reserved with
+    ``fallocate(FALLOC_FL_KEEP_SIZE)``, or the rounding up to whole blocks), and for a sparse
+    file its size. The scorer's ``outputs.max_bytes`` check adds up ``st_size`` only, so this
+    measure is the larger of the two: a trial can be stopped here that the scorer would
+    accept, never the other way round. Links are never followed: a link is one entry of no
+    size. Space held by a file the trial unlinked but keeps open has no name and is not seen
+    (``docs/notes/issues/trial_disk_use_outside_names.md``). Folders are opened
     with ``O_NOFOLLOW | O_DIRECTORY`` and listed through their descriptor
     (``os.scandir(fd)``), as in the scorer (R-READ step 5, interface specification Sec. 9),
     and the walk is iterative, so a tree nested deeper than Python's recursion limit is fine.
@@ -533,18 +549,22 @@ def tree_usage(
     Returns
     -------
     tuple of int
-        ``(entries, bytes, depth)``: the totals when the walk ended (just past a limit, if one
-        was passed, so the caller tests ``entries > max_entries``, ``bytes > max_bytes`` and
-        ``depth > max_depth``) and the deepest folder level seen.
+        ``(entries, bytes, depth, vanished)``: the totals when the walk ended (just past a
+        limit, if one was passed, so the caller tests ``entries > max_entries``,
+        ``bytes > max_bytes`` and ``depth > max_depth``), the deepest folder level seen and the
+        number of entries that vanished during the walk (renamed or removed between being
+        listed and being read). A walk with ``vanished > 0`` may have missed files, so a caller
+        that must not be fooled by a trial that keeps renaming folders treats it as
+        inconclusive.
 
     Raises
     ------
     OSError
         If ``root`` or a folder below it cannot be opened or listed (permission, a link
         swapped in for a folder, a path too long). An entry that vanishes during the walk is
-        skipped.
+        skipped and counted.
     """
-    entries = size = deepest = 0
+    entries = size = deepest = vanished = 0
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     stack = [
         [os.open(root, flags), None, 0]
@@ -560,28 +580,32 @@ def tree_usage(
                         try:
                             info = entry.stat(follow_symlinks=False)
                         except FileNotFoundError:
+                            vanished += 1
                             continue
                         entries += 1
                         if stat.S_ISDIR(info.st_mode):
                             subdirs.append(entry.name)
                         elif stat.S_ISREG(info.st_mode):
-                            size += info.st_size
+                            size += max(
+                                info.st_size, info.st_blocks * 512
+                            )  # man 2 stat
                         if entries > max_entries or size > max_bytes:
-                            return entries, size, deepest
+                            return entries, size, deepest, vanished
             if not subdirs:
                 os.close(stack.pop()[0])
                 continue
             deepest = max(deepest, depth + 1)
             if max_depth is not None and depth + 1 > max_depth:
-                return entries, size, deepest
+                return entries, size, deepest, vanished
             try:
                 child = os.open(subdirs.pop(), flags, dir_fd=fd)
             except FileNotFoundError:
+                vanished += 1
                 continue
             if not subdirs:  # nothing else to open from this folder
                 os.close(stack.pop()[0])
             stack.append([child, None, depth + 1])
-        return entries, size, deepest
+        return entries, size, deepest, vanished
     finally:
         for frame in stack:
             os.close(frame[0])
@@ -606,16 +630,27 @@ def run_step(
     3. At every check it looks for ``cancel`` and measures ``out/`` with :func:`tree_usage`
        against the ``outputs`` limits of ``inputs.json`` (``max_bytes``, ``max_entries``,
        ``max_depth``). Once ``cancel`` exists or a limit is passed, or ``out/`` cannot be
-       measured (fail closed: the trial may have made it unreadable), it kills the trial's
-       container by name at every check until the step ends (the other steps keep running).
-       A limit or a failure adds ``[lab] the trial was stopped: <reason>`` as the last line of
-       ``stderr.log``; the step then ends with a nonzero code, which is how the lab sees it.
+       measured because of something the trial did (fail closed: it may have made it
+       unreadable; see :data:`TRIAL_FAULT_ERRNOS`), or two checks in a row lost entries that
+       vanished during the walk or failed with an error that is not in that set (a trial
+       that keeps renaming folders, or provokes errors such as ``ESTALE``), it kills the
+       trial's container by name at every check until the step ends (the other steps keep
+       running). One such inconclusive check is printed to the supervisor's own stderr and
+       the check is tried again at the next interval. A limit or a failure adds
+       ``[lab] the trial was stopped: <reason>`` as the last line of ``stderr.log``; the step
+       then ends with a nonzero code, which is how the lab sees it, and the contents of
+       ``out/`` are removed once the container is gone (the trial is failed and nothing in it
+       is scored). A log that cannot be written is printed to the supervisor's stderr and
+       tried again at the next write; it never stops the watch.
     4. Writes ``exit`` (time, exit code, elapsed seconds).
 
     When run as the main thread, ``SIGTERM`` (Slurm sends it at the walltime and kills after
-    ``KillWait``) does steps 4 and the last log rewrite at once, with the code ``-15``, and
-    ends the process. The reader threads are given at most ``poll_s`` seconds to finish
-    after the step ends: a leftover process holding the pipe must not hold the supervisor.
+    ``KillWait``) rewrites the logs at once and ends the process. It writes ``exit`` only if
+    the step has already returned, with the step's own code; otherwise there is no ``exit``
+    and the lab settles the trial from Slurm's state (``walltime``, ``no_exit``). The handler
+    stays until the final record is written. The reader threads are given at most ``poll_s``
+    seconds to finish after the step ends: a leftover process holding the pipe must not hold
+    the supervisor.
 
     Returns
     -------
@@ -656,20 +691,35 @@ def run_step(
                     received[log] += len(chunk)
 
     def record(code: int | None = None, reason: str | None = None) -> None:
-        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit``."""
+        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit``.
+
+        A file that cannot be written (disk quota, I/O error) is reported on the supervisor's
+        stderr and the others are still written; a log is tried again at the next call.
+        """
         with lock:
-            if reason:
-                tails["stderr.log"] += (
-                    f"\n[lab] the trial was stopped: {reason}\n".encode()
-                )
+            line = (
+                f"\n[lab] the trial was stopped: {reason}\n".encode() if reason else b""
+            )
+            if line and not tails["stderr.log"].endswith(
+                line
+            ):  # a SIGTERM may repeat the call
+                tails["stderr.log"] += line
                 received["stderr.log"] += 1
             news = {n: (bytes(tails[n]), received[n]) for n in logs if received[n] != written.get(n, 0)}  # fmt: skip
-        for log, (data, count) in news.items():
-            write_durable(trial_dir / log, data)
-            written[log] = count
+        writes = [(trial_dir / log, data, count) for log, (data, count) in news.items()]
         if code is not None:
             elapsed = round(time.monotonic() - begin, 3)
-            write_durable(trial_dir / "exit", json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n")  # fmt: skip
+            exit_text = json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n"  # fmt: skip
+            writes.append((trial_dir / "exit", exit_text, None))
+        for path, data, count in writes:
+            try:
+                write_durable(path, data)
+            except OSError as error:
+                print(
+                    f"[lab] cannot write {path}: {error}", file=sys.stderr, flush=True
+                )
+            else:
+                written[path.name] = count
 
     begin = time.monotonic()
     name = f"{trial_dir.name}-{os.getpid()}"
@@ -680,11 +730,14 @@ def run_step(
     readers = [threading.Thread(target=drain, args=(p, n), daemon=True) for p, n in zip((step.stdout, step.stderr), logs, strict=True)]  # fmt: skip
     for reader in readers:
         reader.start()
-    reason, previous = None, None
+    reason = previous = None
+    unsure = (
+        0  # inconclusive checks in a row: entries vanished, or the file system failed
+    )
     if threading.current_thread() is threading.main_thread():
 
         def on_sigterm(signum: int, frame: object) -> NoReturn:
-            record(-signum, reason)
+            record(step.returncode, reason)  # ``exit`` only if the step has returned
             raise SystemExit(128 + signum)
 
         previous = signal.signal(signal.SIGTERM, on_sigterm)
@@ -695,9 +748,13 @@ def run_step(
         except subprocess.TimeoutExpired:
             if not reason:
                 try:
-                    entries, size, depth = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
+                    entries, size, depth, vanished = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
                 except OSError as error:
-                    reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
+                    if error.errno in TRIAL_FAULT_ERRNOS:
+                        reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
+                    else:  # maybe the file system's fault: try again at the next check
+                        print(f"[lab] cannot measure {trial_dir}/out: {error}", file=sys.stderr, flush=True)  # fmt: skip
+                        unsure += 1
                 else:
                     reason = (
                         f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
@@ -705,6 +762,14 @@ def run_step(
                         else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
                         else None
                     )  # fmt: skip
+                    unsure = unsure + 1 if vanished else 0
+                # Fail closed after two inconclusive checks in a row. A walk that lost entries may
+                # have missed files, and a trial that keeps renaming folders could hide them, or
+                # provoke errors such as ESTALE, at every check; a checkpoint rotation or a real
+                # file-system fault rarely spans two checks (reasoning, not measured). A real fault
+                # that lasts that long stops the trial as its own failure, which is accepted.
+                if unsure >= 2 and not reason:
+                    reason = "out/ cannot be measured (two checks in a row were inconclusive)"
             if cancel.exists() or reason:
                 # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
                 # container running, so the container is killed by name; ``--rm`` then
@@ -724,9 +789,35 @@ def run_step(
     deadline = time.monotonic() + poll_s
     for reader in readers:
         reader.join(max(0.0, deadline - time.monotonic()))
+    # A trial stopped for a limit is failed and nothing in it is scored: leave nothing on scratch.
+    if reason:
+        out, failed = trial_dir / "out", []
+
+        def unlock(function: object, path: str, error: BaseException) -> None:
+            """``shutil.rmtree`` handler: note the failure, free the folder (and its parent) the trial locked, for the second pass."""
+            failed.append(f"{path}: {error}")
+            for folder in (Path(path), Path(path).parent):
+                with contextlib.suppress(OSError):
+                    if folder.is_dir() and not folder.is_symlink():
+                        folder.chmod(0o700)
+
+        for _ in range(2):  # the second pass removes what the first one unlocked
+            failed.clear()
+            try:
+                out.chmod(0o700)
+                for child in out.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child, onexc=unlock)
+                    else:
+                        child.unlink()
+            except OSError as error:
+                failed.append(str(error))
+        if failed:
+            print(f"[lab] could not clear {out}: {failed[:3]}", file=sys.stderr, flush=True)  # fmt: skip
+    record(code, reason)
+    # The handler goes back last: a SIGTERM until the final record still finds it.
     if previous is not None:
         signal.signal(signal.SIGTERM, previous)
-    record(code, reason)
     return code
 
 

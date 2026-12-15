@@ -29,7 +29,7 @@ the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
 2. **Job side, on the compute node** (`job_python -I trial.py step ...`). `run_step`
    supervises one trial: it writes `started`, runs one `srun` step, keeps the tail of its
    logs, watches for a cancel request and for `out/` growing past its limits, and writes `exit`.
-   `tree_usage` is the bounded folder measure it uses (standard library only, also used for agent folders).
+   `tree_usage` is the bounded folder measure it uses (standard library only, also used for agent folders). It returns `(entries, bytes, depth, vanished)`.
 3. **Container side.** The same file is mounted read-only as `/opt/lab/run_trial.py`; `launch`
    reads `/run/lab/inputs.json` and replaces itself with the trial's command.
 
@@ -58,16 +58,28 @@ the site itself is in `docs/sites/perlmutter.qmd`, Section 6.
    3. Every 30 seconds it rewrites the logs from the tails (only if something new arrived),
       checks for a `cancel` file and measures `out/` with `tree_usage` against `outputs.max_bytes`,
       `outputs.max_entries` and `outputs.max_depth` of `inputs.json`. If a `cancel` file exists,
-      a limit is passed, or `out/` cannot be measured (the trial may have made it unreadable, so
-      the check fails closed), it kills the trial's container by name with `podman-hpc kill`;
-      the other steps are untouched.
+      a limit is passed, or `out/` cannot be measured because of something the trial did (the
+      trial may have made it unreadable, so the check fails closed), it kills the trial's
+      container by name with `podman-hpc kill`; the other steps are untouched. A file-system
+      error that is not the trial's fault (`EIO` and the like) is printed to the supervisor's
+      own stderr (`supervisor.log`) and the check is tried again at the next interval. A walk
+      that lost entries because they were renamed or removed during it is inconclusive; two
+      such checks in a row stop the trial, so a trial cannot hide files by renaming folders.
+      A log file that cannot be written (disk quota, `EIO`) is also printed to `supervisor.log`
+      and tried again at the next write; it never stops the watch.
    4. After the step it joins the reader threads for at most one check interval, writes the
       logs a last time and writes `exit` (`at`, `exit_code`, `elapsed_s`). A trial stopped for a
       limit ends with a nonzero code, so the lab records it as `failed` with `nonzero_exit`
       (spec Section 4), and the last line of `stderr.log` is
       `[lab] the trial was stopped: <reason>`; agents see it in `get_trial`'s `stderr_tail`.
+      Before the last log write the supervisor removes the contents of `out/` of a trial that
+      was stopped for a limit (it is failed and nothing in it is scored), so a stopped trial
+      leaves nothing on scratch but its logs.
    5. On `SIGTERM` (Slurm sends it at the walltime, then `SIGKILL` after `KillWait`) the
-      supervisor does the last log rewrite and writes `exit` with code `-15` at once, then ends.
+      supervisor rewrites the logs at once and ends. It writes `exit` only if the step has
+      already returned, with the step's own exit code. While the step still runs it writes no
+      `exit`, so the lab settles the trial from Slurm's state as `walltime`. The handler stays
+      installed until the final record is written.
 6. **The launcher** (`launch`, in the container) runs
    `entry + overrides + <seed_key>=<seed> + <steps_key>=<steps> + hydra.run.dir=/out` as one
    argument list.
@@ -95,7 +107,7 @@ srun --ntasks=1 --nodes=1 --gpus=1 --exact --export=PATH=/usr/bin:/bin,HOME=<pod
 | Writing | Only `/out` and the container's own `/tmp` are writable; `/work`, `inputs.json` and the launcher give `EROFS`, and so does the image itself (`--read-only`). | `test_s14_only_out_is_writable_...` |
 | Sockets | None mounted. The test creates a real Unix socket in the trials folder and finds no socket anywhere in the container. | `test_s14_no_lab_or_host_folders_are_visible` |
 | Environment | `env`-style cleaning: `srun --export` passes only `PATH`, `HOME`, `SCRATCH` and `USER` to the step, so podman-hpc sees no `MOUNT_*` or `ENABLE_*` variable and no secret. Inside the container only the image's own variables, `HOME`, `CUDA_VISIBLE_DEVICES`, and `ENABLE_GPU` and `PODMANHPC_MODULES_DIR` (set by podman-hpc itself) exist. | S14, same test |
-| Output | `out/` is measured at every check (30 s): more than `outputs.max_bytes` (the template's, else the scorer's 2 GiB), `scorer.MAX_ENTRIES` entries or `scorer.MAX_DEPTH` nested folders, or an `out/` that cannot be measured, kills the container. `create_run` fills the three values from the scorer's constants, so a trial the scorer would refuse is stopped early; the entries and depth limits are never a template's choice. A trial that passes a limit and ends before the next check is made `invalid` by the scorer, as before. Logs are bounded by the tail: a trial that prints for hours cannot fill the disk. | `tests/test_trial.py` (limits, tail, leftover pipe, `SIGTERM`), `tests/scorer/test_scoring.py` (the defaults) |
+| Output | The limits apply to `out/` **while the trial runs** (its peak use), not only to the final outputs. `out/` is measured at every check (30 s): more than `outputs.max_bytes` (the template's, else the scorer's 2 GiB), `scorer.MAX_ENTRIES` entries or `scorer.MAX_DEPTH` nested folders, or an `out/` that cannot be measured, kills the container. A template whose trials keep checkpoints or scratch files in `out/` must set `max_bytes` high enough to cover them at their peak, or those trials are stopped. `create_run` fills the three values from the scorer's constants (the entries and depth limits are never a template's choice). The byte count of a file is `max(st_size, st_blocks * 512)`, so space reserved without changing the size counts, while the scorer adds up `st_size` only: the supervisor can stop a trial that the scorer would accept, never the reverse. A trial that passes a limit and ends before the next check is made `invalid` by the scorer, as before. A stopped trial's `out/` is emptied. Known gaps: space held by a file the trial unlinked but keeps open, and writing between two checks, are not seen (`docs/notes/issues/trial_disk_use_outside_names.md`). Logs are bounded by the tail: a trial that prints for hours cannot fill the disk. | `tests/test_trial.py` (limits, tail, leftover pipe, `SIGTERM`), `tests/scorer/test_scoring.py` (the defaults) |
 | Memory | `--memory=<m>m`, made by `Submission.launch` and passed to `build_script` as one more flag, after the site's own (podman takes the last), so `trial.py step`'s arguments do not change and a job queued with an older script still runs. `m = node_memory_gib x 1024 x f // n` for a job of `n` trials with node fraction `f` (the shared QOS gives `f < 1`, `docs/design/submission.qmd` Section 9). The 8 GiB `/tmp` stays: a `tmpfs`'s pages count against the writer's own `--memory` (reasoning from the kernel's cgroup v2 documentation, not measured here), so a trial that fills it is killed alone. Whether podman-hpc enforces `--memory` inside a Slurm step is not yet measured (`docs/sites/perlmutter.qmd` Section 6). | `tests/test_trial.py` (the flag reaches podman after the site's flags), `tests/test_submission_holds.py` (the sizes); S17 |
 | GPUs | The step has one GPU. podman-hpc's `--gpu` puts all four `/dev/nvidia<n>` files into the container, but the step's device cgroup refuses to open the other three (`EPERM`), so a trial that drops `CUDA_VISIBLE_DEVICES` still sees one GPU. | `test_s14_each_trial_sees_only_its_own_gpu`, `test_s14_kernel_walls_hold_...` |
 | Kernel | `TRIAL_LIMITS`, after the site's flags so a site flag cannot undo them: podman's system-call filter (podman-hpc otherwise runs every container with `seccomp=unconfined`), no capabilities, no new privileges (no nested user namespace), a read-only image with a bounded `/tmp`, a process limit. The site's flags must hold `--network=none` and nothing `WEAKENING_FLAG` refuses (privileges, host namespaces, `--security-opt`, `--annotation`, mounts, variables, devices). podman-hpc's prestart hook stays on: it mounts the GPU (measured: without it the container has no GPU), and it reads only the variables the lab sets. | `test_s14_kernel_walls_hold_...`; review of WP5 |
@@ -178,7 +190,7 @@ What the unit tests show (`tests/test_trial.py`):
 | the argument list | Exactly the flags and four mounts of Section 3, nothing from `private/`, no socket, and one writable mount. |
 | a batch with fake `srun` and `podman-hpc` | The script runs end to end; `started` and `exit` have the specified fields; podman-hpc sees only the four cleaned variables; a failing trial is recorded and does not fail the batch. |
 | `tree_usage` | Exact counts with a link and a FIFO, links not followed, stops just past a limit, a chain deeper than the recursion limit, an unlistable folder raises. |
-| output limits and logs | A trial past `max_bytes`, `max_entries` or `max_depth`, or with an unlistable `out/`, is killed alone and ends with the reason as the last line of `stderr.log`; the logs hold only the tail while a trial prints all the time; they are empty at the start and filled while it runs; the supervisor ends when a leftover process still holds the pipes; `SIGTERM` writes the logs and `exit`. |
+| output limits and logs | A trial past `max_bytes`, `max_entries` or `max_depth`, or with an unlistable `out/`, is killed alone and ends with the reason as the last line of `stderr.log`; the logs hold only the tail while a trial prints all the time; they are empty at the start and filled while it runs; the supervisor ends when a leftover process still holds the pipes; `SIGTERM` writes the logs and no `exit` while the step runs, and `exit` with the step's own code once it has returned; a failing log write does not stop the watch; a trial stopped for a limit leaves an empty `out/`; two inconclusive checks in a row (entries vanished, or the file system failed) stop a trial, while one only retries it. |
 | cancellation | A trial cancelled before its step is skipped; a running one has its container killed by name and its sibling finishes. |
 | the launcher | One argument list with the lab's keys last; an unsafe override in `inputs.json` is refused; the real test problem runs through the launcher and writes only to `out/`. |
 | housekeeping | `trial.py` imports only the standard library; `write_durable` leaves no temporary file. |

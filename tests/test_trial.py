@@ -12,6 +12,7 @@ GPU node by ``tests/site/test_trial_site.py``.
 
 import ast
 import contextlib
+import errno
 import itertools
 import json
 import math
@@ -631,6 +632,13 @@ def supervise(lab, folders, monkeypatch, poll_s=0.2):
     return results
 
 
+def kill_containers(lab) -> None:
+    """Kill every fake container a test left running."""
+    for pid_file in lab["log"].glob("container_*"):
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
 def stopped_line(folder: Path) -> str:
     """The last line of ``stderr.log``."""
     return (folder / "stderr.log").read_text().splitlines()[-1]
@@ -668,10 +676,9 @@ def test_an_out_folder_that_cannot_be_measured_kills_the_trial(lab, monkeypatch)
     if os.geteuid() == 0:
         pytest.skip("root can list any folder")
     folder = make_trial(lab, overrides={"locked": 1, "sleep": 60})
-    try:
-        assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
-    finally:
-        (folder / "out" / "locked").chmod(0o700)
+    assert supervise(lab, [folder], monkeypatch) == {
+        "T-000001": -9
+    }  # out/ is then cleared
     assert stopped_line(folder).startswith(
         "[lab] the trial was stopped: out/ cannot be measured ("
     )
@@ -785,8 +792,12 @@ def test_the_supervisor_finishes_when_a_leftover_process_still_holds_the_pipes(
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
-def test_sigterm_writes_the_logs_and_the_exit_file_before_the_supervisor_ends(lab):
-    """Slurm sends SIGTERM at the walltime; the supervisor is a process of its own, as in a job."""
+def test_sigterm_writes_the_logs_but_no_exit_file_while_the_step_runs(lab):
+    """Slurm sends SIGTERM at the walltime; the supervisor is a process of its own, as in a job.
+
+    The step has not returned, so there is no exit code of its own to record: ``submission`` settles
+    the trial from Slurm's state (``walltime``), which an ``exit`` of ``-15`` would hide.
+    """
     folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
     supervisor = subprocess.Popen(
         [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), *FLAGS],
@@ -807,8 +818,82 @@ def test_sigterm_writes_the_logs_and_the_exit_file_before_the_supervisor_ends(la
         for pid_file in lab["log"].glob("container_T-000001-*"):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
-    assert json.loads((folder / "exit").read_text())["exit_code"] == -signal.SIGTERM
+    assert not (folder / "exit").exists()
     assert (folder / "stdout.log").read_text() == "hello\n"
+
+
+@pytest.mark.parametrize(
+    ("vanished", "code"),
+    [
+        ([1, 0, 1, 0, 1, 0, 0], 0),
+        ([0, 1, 1, 1], -9),
+    ],  # not in a row: fine; two in a row: stopped
+)
+def test_two_checks_in_a_row_with_vanished_entries_stop_the_trial(
+    lab, monkeypatch, vanished, code
+):
+    """A trial that keeps renaming folders could hide files at every check; one collision (a
+    checkpoint rotation) is no reason to stop a trial."""
+    counts = iter(vanished)
+    monkeypatch.setattr(trial, "tree_usage", lambda *a, **k: (1, 0, 1, next(counts, 0)))
+    folder = make_trial(lab, overrides={"sleep": 60 if code else 2})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": code}
+    finally:
+        kill_containers(lab)
+    if code:
+        assert stopped_line(folder) == (
+            "[lab] the trial was stopped: out/ cannot be measured "
+            "(two checks in a row were inconclusive)"
+        )
+    else:
+        assert "stopped" not in (folder / "stderr.log").read_text()
+
+
+@pytest.mark.parametrize("errno_", [errno.ESTALE, errno.EIO])
+def test_two_checks_in_a_row_that_fail_with_a_file_system_error_stop_the_trial(
+    lab, monkeypatch, errno_
+):
+    """One file-system error is retried, but a trial that can provoke one at every check (a
+    rename racing the walk can give ``ESTALE``) must not escape the limits: fail closed."""
+
+    def measure(*args, **kwargs):
+        raise OSError(errno_, os.strerror(errno_))
+
+    monkeypatch.setattr(trial, "tree_usage", measure)
+    folder = make_trial(lab, overrides={"sleep": 60})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    finally:
+        kill_containers(lab)
+    assert stopped_line(folder) == (
+        "[lab] the trial was stopped: out/ cannot be measured "
+        "(two checks in a row were inconclusive)"
+    )
+
+
+def test_a_trial_stopped_for_a_limit_leaves_nothing_in_out_and_keeps_its_logs(
+    lab, monkeypatch
+):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_bytes": 1000},
+        overrides={"say": "hello", "fill": 5000, "locked": 1, "sleep": 60},
+    )
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    assert (
+        list((folder / "out").iterdir()) == []
+    )  # also the folder the trial made unreadable
+    assert (folder / "stdout.log").read_text() == "hello\n"
+    assert stopped_line(folder).startswith("[lab] the trial was stopped: out/ ")
+
+
+def test_a_trial_that_ends_by_itself_keeps_its_out_folder(lab, monkeypatch):
+    folder = make_trial(lab, overrides={"fill": 100})
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": 0}
+    assert (folder / "out" / "big.bin").exists()
 
 
 # --- the launcher inside the container -----------------------------------------------------
@@ -948,14 +1033,27 @@ def make_tree(root: Path) -> None:
     os.mkfifo(root / "fifo")
 
 
+def held(path: Path) -> int:
+    """What ``tree_usage`` counts for one regular file: ``max(st_size, st_blocks * 512)`` (``man 2 stat``).
+
+    A file system that rounds a 10-byte file up to a block makes this more than 10, so the
+    tests below do not assume a block size.
+    """
+    info = path.stat()
+    return max(info.st_size, info.st_blocks * 512)
+
+
 def test_tree_usage_counts_entries_and_bytes_without_following_links(tmp_path):
     make_tree(tmp_path / "out")
+    used = sum(held(tmp_path / "out" / n) for n in ("a", "b", "d/c"))
+    assert used >= 60
     # a, b, d, d/c, link, link_file, fifo: links and the FIFO are entries of no size
-    assert trial.tree_usage(tmp_path / "out", 100, 10**6, 8) == (7, 60, 1)
+    assert trial.tree_usage(tmp_path / "out", 100, 10**6, 8) == (7, used, 1, 0)
     assert trial.tree_usage(tmp_path / "out", 100, 10**6) == (
         7,
-        60,
+        used,
         1,
+        0,
     )  # no depth limit
 
 
@@ -964,21 +1062,27 @@ def test_tree_usage_stops_just_past_a_limit(tmp_path):
     root.mkdir()
     for i in range(100):
         (root / f"f{i:03d}").write_bytes(b"x" * 10)
-    assert trial.tree_usage(root, 10, 10**6, 8)[:2] == (11, 110)  # one entry past
-    entries, size, _ = trial.tree_usage(
-        root, 1000, 5, 8
-    )  # the first file is past 5 bytes
-    assert (entries, size) == (1, 10)
-    assert trial.tree_usage(root, 100, 1000, 8)[:2] == (
+    one = held(root / "f000")
+    assert trial.tree_usage(root, 10, 10**6, 8)[:2] == (11, 11 * one)  # one entry past
+    entries, size, *_ = trial.tree_usage(
+        root, 1000, one - 1, 8
+    )  # the first file is past the limit
+    assert (entries, size) == (1, one)
+    assert trial.tree_usage(root, 100, 100 * one, 8)[:2] == (
         100,
-        1000,
+        100 * one,
     )  # at the limits: not past
 
 
 def test_tree_usage_stops_at_a_folder_nested_past_max_depth(tmp_path):
     chain = tmp_path / "out"
     (chain / "1" / "2" / "3").mkdir(parents=True)
-    assert trial.tree_usage(chain, 100, 100, 3) == (3, 0, 3)  # at the limit: not past
+    assert trial.tree_usage(chain, 100, 100, 3) == (
+        3,
+        0,
+        3,
+        0,
+    )  # at the limit: not past
     assert trial.tree_usage(chain, 100, 100, 2)[2] == 3  # past it
 
 
@@ -993,7 +1097,9 @@ def test_tree_usage_walks_a_chain_deeper_than_the_recursion_limit(tmp_path):
         os.close(fd)
         fd = child
     os.close(fd)
-    assert trial.tree_usage(tmp_path / "out", 10 * depth, 1, None) == (depth, 0, depth)
+    assert trial.tree_usage(tmp_path / "out", 10 * depth, 1, None) == (
+        depth, 0, depth, 0,
+    )  # fmt: skip
 
 
 def test_tree_usage_raises_on_a_folder_it_cannot_list(tmp_path):
@@ -1041,4 +1147,37 @@ def test_tree_usage_skips_an_entry_that_vanishes_during_the_walk(tmp_path, monke
 
     real_scandir = os.scandir
     monkeypatch.setattr(os, "scandir", lambda fd: Scan(real_scandir(fd)))
-    assert trial.tree_usage(root, 100, 10**6, 8) == (6, 40, 1)  # "b" is gone
+    used = held(root / "a") + held(root / "d" / "c")
+    assert trial.tree_usage(root, 100, 10**6, 8) == (
+        6,
+        used,
+        1,
+        1,
+    )  # "b" is gone, counted
+
+
+def test_tree_usage_counts_a_folder_that_vanishes_before_it_is_opened(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "out"
+    make_tree(root)
+    real_open = os.open
+
+    def open_without_d(path, flags, *, dir_fd=None):
+        if path == "d":  # renamed away between the listing and the open
+            raise FileNotFoundError(path)
+        return real_open(path, flags, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_without_d)
+    entries, _, _, vanished = trial.tree_usage(root, 100, 10**6, 8)
+    assert (entries, vanished) == (
+        6,
+        1,
+    )  # "d" was listed (and counted), "d/c" never seen
+
+
+def test_the_scorer_and_the_supervisor_agree_on_which_errors_are_the_trials(tmp_path):
+    """``scorer.py`` is mounted alone and cannot import ``trial.py``: each keeps a copy."""
+    from autoresearch import scorer
+
+    assert scorer.TRIAL_FAULT_ERRNOS == trial.TRIAL_FAULT_ERRNOS
