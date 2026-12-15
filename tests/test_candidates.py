@@ -597,6 +597,81 @@ def test_the_pool_an_agent_sees_ignores_reruns_and_failed_hidden_runs(tmp_path):
     assert seen()[1] == before[1]  # nor does the count of trials grow
 
 
+def agent_counters(lab):
+    """What an agent's pool shows of the hidden runs: milli-node-hours and trials, as the pool and ``lab_state`` count them."""
+    return lab.sub.spent(kinds={"agent", "full_eval"}, problem="P-001", agent_view=True)
+
+
+def test_the_agents_counters_are_the_same_whatever_became_of_a_candidate(tmp_path):
+    """Q-BUDGET-2 (a): accepted, rejected, not_judged (with its other runs cancelled), a rerun and a pair cancelled cost the same."""
+    seen = {}
+    for name in (
+        "accepted",
+        "rejected",
+        "rerun",
+        "not_judged_at_once",
+        "pair_cancelled",
+    ):
+        lab = make_lab(tmp_path / name)
+        nominate(lab)
+        start = agent_counters(lab)
+        failed = record(lab).best_runs[0]
+        if name == "not_judged_at_once":
+            lab.sub.step()
+            own = record(lab).challenger_runs[0]
+            lab.sub.last[own] = {**lab.sub.last[own], "state": "invalid"}
+            verdict_of(lab)
+            assert {lab.sub.state(t) for t in hidden_runs(lab)} >= {
+                "cancelled",
+                "invalid",
+            }
+        elif name == "pair_cancelled":
+            api = pair_in_slurm(lab)
+            api.set("e2", "failed", error="slurm submit failed: sbatch: error: Batch job submission failed: QOSMaxSubmitJobPerUserLimit")  # fmt: skip
+            lab.sub.step()
+            assert api.cancelled == ["e1"]
+        else:
+            advance(lab, scores(challenger=0.5 if name != "rejected" else 1.0), code=lambda lab, t, bad=failed if name == "rerun" else None: int(t == bad))  # fmt: skip
+            lab.tools.step()
+            if name == "rerun":
+                advance(lab, scores())
+            assert verdict_of(lab) in ("accepted", "rejected")
+            assert lab.sub.reservations[record(lab).id]["released"]
+        seen[name] = agent_counters(lab)
+        assert seen[name] == start, (
+            name
+        )  # a rerun, a failure or a cancel changes nothing an agent sees
+    assert len(set(seen.values())) == 1
+
+
+def test_only_a_nomination_given_up_before_its_jobs_were_accepted_costs_nothing(
+    tmp_path,
+):
+    lab = make_lab(tmp_path)
+    before = agent_counters(lab)
+    nominate(lab)
+    assert agent_counters(lab) != before
+    lab.sub.release(
+        record(lab).id
+    )  # the jobs were never accepted: every run is cancelled unrun
+    assert {lab.sub.state(t) for t in hidden_runs(lab)} == {"cancelled"}
+    assert agent_counters(lab) == before
+
+
+def test_a_hidden_run_waits_for_the_scorer_behind_every_visible_run(tmp_path):
+    """A backlog of hidden scoring must not delay an agent's own score, or an agent could time the hidden evaluation."""
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    [visible] = [t for t in lab.sub.runs if t.startswith("T-")]
+    lab.sub.step()
+    for t in (*hidden_runs(lab), visible):
+        lab.sub.last[t] = {**lab.sub.last[t], "state": "finished"}
+    lab.sub.step()
+    assert (
+        lab.sub.scorer[0] == visible
+    )  # "H-" sorts before "T-": the order of ids would have picked a hidden run
+
+
 def test_nothing_an_agent_can_read_shows_a_hidden_id_a_score_before_release_or_a_rerun(
     tmp_path,
 ):

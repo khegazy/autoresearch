@@ -582,8 +582,10 @@ one of the three. Runs are made case-major: the arm's `(case, seed)` pairs are `
    `{verdict, rounded_full_score}` (so the log's time is a release time) and release the reservation.
 
 **What an agent sees (G10, G43).** An agent's pool charge counts a hidden run at its reserved size whatever happens to it
-(`spent(agent_view=True)`; Q-BUDGET-2 (a)); reruns and failed runs add nothing to it; only a run cancelled with no failure
-(a nomination that could not be made) costs 0. Every event about a candidate, a hidden batch or a reservation carries
+(`spent(agent_view=True)`; Q-BUDGET-2 (a)): reruns add nothing, and a failed, cancelled or never-judged run costs the same as a
+scored one, so a counter cannot show how the evaluation went. Only the runs of a nomination given up before its two jobs were
+accepted (`release` marks them `unrun`) cost 0. The scorer takes visible runs first, so a backlog of hidden scoring never
+delays an agent's own score. Every event about a candidate, a hidden batch or a reservation carries
 `data.hidden: true`, so `pings.event_class` marks it hidden; the `HB-` ids, the unrounded scores and the number of reruns
 never appear in the leaderboard, `read_rules`, `lab_state`, `get_trial` or any `submit_trial` result (tests in
 `tests/test_candidates.py`).

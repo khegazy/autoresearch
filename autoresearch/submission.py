@@ -751,8 +751,8 @@ class Submission:
             Charge each hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved size, whatever
             its state or measured charge, and leave out a rerun of a failed hidden run (``retry_of``), so no
             number an agent sees depends on how long a hidden run took or on whether one failed (spec
-            Sec. 3.4, R-VIEW; Q-BUDGET-2 (a)). Only the runs of a nomination that was given up (cancelled
-            with no ``failure``, :meth:`release`) cost nothing. The pool of a problem is counted this way.
+            Sec. 3.4, R-VIEW; Q-BUDGET-2 (a)). Only the runs of a nomination given up before its jobs were
+            accepted (``unrun``, :meth:`release`) cost nothing. The pool of a problem is counted this way.
         **where
             ``problem`` or ``site``: fields of the run record that must equal the value.
         """
@@ -772,9 +772,7 @@ class Submission:
                 if agent_view and run.kind in RUN_PREFIX:
                     if run.retry_of:
                         continue
-                    if self.state(trial) != "cancelled" or self.last[trial].get(
-                        "failure"
-                    ):
+                    if not (self.state(trial) == "cancelled" and self.last[trial].get("unrun")):  # fmt: skip
                         milli_hours = round(run.reserved_node_hours * 1000)
                 total, count = total + milli_hours, count + (milli_hours > 0)
         return total, count
@@ -1409,11 +1407,17 @@ class Submission:
         }
 
     def release(self, owner: str) -> None:
-        """Give a reservation up (a failed nomination); its slots are free again at once, and every run of its batches that is still ``pending`` is cancelled (nothing has started: no charge)."""
+        """Give a reservation up; its slots are free again at once, and every run of its batches that is still ``pending`` is cancelled.
+
+        A reservation given up before its jobs were accepted (a failed nomination) marks those runs ``unrun``:
+        nothing was ever in a job, so the agents' counters do not charge them (:meth:`spent`). Any other run of
+        a candidate keeps its reserved-size charge in the agents' view whatever happens to it (Q-BUDGET-2 (a)),
+        so a counter never shows how the evaluation went.
+        """
         if owner in self.reservations and not self.reservations[owner]["released"]:
             for batch, trials in self.batches().items():
                 if self.reserved_batch.get(batch) == owner:
-                    self.move([t for t in trials if self.state(t) == "pending"], "cancelled")  # fmt: skip
+                    self.move([t for t in trials if self.state(t) == "pending"], "cancelled", **({} if self.reservations[owner]["filled_at"] else {"unrun": True}))  # fmt: skip
             emit(
                 self.events,
                 "trial.reservation_released",
@@ -2137,7 +2141,7 @@ class Submission:
            the trial is ``failed`` with ``lab_io``: both failures are lab faults, retried by :meth:`retry_lab_faults`.
         2. **Phase 1 placeholders** (spec Sec. 4.3): a ``scored`` trial becomes ``reviewed`` and ``counted`` at
            once, recorded as ``review: placeholder``. EXTENSION (Phase 2): the real review, and the blocking tags.
-        3. **Start:** the oldest ``finished`` trial gets a child that runs
+        3. **Start:** the oldest ``finished`` visible trial, else the oldest hidden one, gets a child that runs
            :func:`autoresearch.scoring.score_trial` on the login node, one at a time. A visible trial is
            scored by the working evaluator at its pinned commit. A ``full_eval`` or ``locked_test`` run
            is scored by the private evaluator (``project.private_evaluator``, the ``evaluator/`` folder
@@ -2200,15 +2204,18 @@ class Submission:
                 self.move([trial], "reviewed", review="placeholder")
             if self.state(trial) == "reviewed":
                 self.move([trial], "counted", review="placeholder")
-        queue = [
-            t
-            for t in sorted(self.last)
-            if self.state(t) == "finished"
-            and (
-                self.runs[t].kind not in RUN_PREFIX
-                or self.runs[t].kind in HIDDEN_SCORED
-            )
-        ]
+        queue = sorted(  # visible runs first: a backlog of hidden scoring never delays an agent's score (R-VIEW)
+            (
+                t
+                for t in self.last
+                if self.state(t) == "finished"
+                and (
+                    self.runs[t].kind not in RUN_PREFIX
+                    or self.runs[t].kind in HIDDEN_SCORED
+                )
+            ),
+            key=lambda t: (self.runs[t].kind in HIDDEN_SCORED, t),
+        )
         if self.scorer is None and queue:
             trial, timeout = queue[0], self.lab.evaluation.scorer_timeout_minutes * 60
             hidden = self.runs[trial].kind in HIDDEN_SCORED
