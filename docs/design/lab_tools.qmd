@@ -52,6 +52,8 @@ submission. The longest path from a tool to a change is `request_postdoc` -> `op
 | `read_rules` | every role | The acceptance rule's text and settings and the budgets that concern the caller; never `ranking.keys` or `budget.lab_checks` |
 | `nominate_candidate` | student | Gate checks, a `Candidate` record, and 2k hidden runs: `Submission.reserve` holds one job slot per batch of the two arms, and `Submission.add_batch("full_eval", ..., src=..., reservation=...)` makes each arm; the answer has no run id |
 
+A nomination is all or nothing. If anything fails after the reservation is made (a hidden run that cannot be created, or the candidate record that cannot be written), `Submission.release` gives the reservation up and cancels every run of its batches that is still `pending`, part-made arms included, so no hidden run is left without a candidate and the next nomination of the same candidate id succeeds. A crash between the arms and the record cannot run that cleanup, so `TrialTools.step` releases, once a step, any open reservation that has no candidate record (the lab's lock rules out a nomination in progress). This is the smaller of the two designs considered: the other, writing the record first, would need the run ids that exist only after the arms are made.
+
 A candidate has the id `C-P-001-01`, the level `alpha x 6 / (pi^2 n^2)` (Section 3.3), and
 `required_effect`, which is `acceptance.delta`. Both arms (the challenger and the current best)
 use hidden seeds `0..k-1`. In Phase 1 the review is a placeholder (Section 4.3): a candidate
@@ -82,8 +84,11 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    `data.hidden`) are never delivered; when a scan finds nothing to tell, the cursor moves past it
    without an acknowledgement.
 3. **Stop.** The postdoc may always stop, and each stop writes the journal event `postdoc.turn`.
-   A student is blocked while it has a trial in flight (including `submit_unknown`), an open or
-   held request, an open approval request, or a report not yet returned by the postdoc. The block
+   A student may stop while it has a trial in flight (including `submit_unknown`), an open or
+   held request, an open approval request, or a report that is in: waiting for the postdoc or the
+   professor, or one whose approach ended (rejected by the professor, or a closing report he approved;
+   the lab then replaces the student, D-050). A report returned by the postdoc, sent back by the
+   professor, or approved and not closing leaves the student its work, so the student is blocked. The block
    is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
    and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.
 
@@ -96,7 +101,7 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 | `amend_approach` | student | Appends an amendment; one that `touches` the success test, evaluation or pool is refused |
 | `request_postdoc` | student | A request of reason `blocked`, `problem_change`, `more_budget`, `early_kill`, `early_success`, `overlap` or `alert`, with that reason's fields |
 | `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks or closes |
-| `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder or id |
+| `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder that resolves or the id of an existing record. A revision of a returned report is allowed once while it waits (`duplicate_open` after that) |
 | `record_verdict` | postdoc | The mark on a report, with the effects of `send_back` and `reject` |
 | `ask_professor` | postdoc | A question for the professor in a new private thread |
 | `raise_alert`, `clear_alert` | postdoc | An alert on `scope.paths` and `scope.data` of `main` |
@@ -129,7 +134,7 @@ An automated review of `flow_tools.py` raised two problems. Both were checked be
    a human or the postdoc, in a code span too, for each tool that posts).
 2. **A typed number could slip through a table cell (real).** The old pattern missed numbers glued
    to letters or punctuation (`x0.93`, `0.93x`, `1e-3`, `0,93`, `.93`) and digits of other scripts.
-   Fix: `typed_digits` removes placeholders and lab ids and refuses any character left for which
+   Fix: `FlowTools.typed_digits` removes the placeholders that resolve (an existing trial with the metric, or a candidate with `full`) and the lab ids that name an existing record, and refuses any character left for which
    `str.isnumeric()` is true (this includes fullwidth and Arabic-Indic digits, fractions and Roman
    numerals). It is used for report table cells and digest commentary. A report's `claim`,
    `summary` and `body` stay free text, because the specification names only table cells and
@@ -161,8 +166,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 - **Events delivered** are broadcasts, addressed events and the agent's own trial states. Today only
   `report.marked` is emitted among the addressed ones; the console package must emit
   `question.answered` and `approval.decided` with `data.agent`. **Question.**
-- **Stop-rule readings.** `submit_unknown` counts as a trial in flight; "report submitted" means any
-  report not returned by the postdoc; the ninth stop is allowed after eight blocks. "Resume the
+- **Stop-rule readings.** `submit_unknown` counts as a trial in flight; "report submitted" means a report waiting for a verdict or one that ended the approach (see Section 4, item 3); the ninth stop is allowed after eight blocks. "Resume the
   session with a message" belongs to package 9c.
 - **Postdoc turns** come from the journal event `postdoc.turn`; an objection window also ends
   without objections (`student_choice_stands`); the `method_disagreement` decision and event are
@@ -184,12 +188,12 @@ Each item has a reason. Those marked **question** are listed for the owner in th
   paths must equal an entry of the template's `data` list.
 - **`lab_state` problems** are those with an allocation or one of the caller's approaches.
 - **Budget and pool approvals** are applied by `FlowTools.apply_approved` (the decision gets
-  `approval: AR-id`; the request is stale if the problem record's hash changed). `Submission.apply_approvals`
+  `approval: AR-id`). The request is marked `stale` in the decision log, with the reason, and not applied, if the professor's decision names another hash than the request has, the problem record's hash changed, or an allocation no longer fits the pool (`FlowTools.check_shares`, the check `allocate_budget` makes when it files). One open allocation request is allowed per student, problem and type. `Submission.apply_approvals`
   now skips requests that are not `large_compute` on an approach, so it does not close them as stale.
-- **Tool-post refusals of the text rules use the code `invalid`**, with the proxy's rule name in the
+- **Tool-post refusals of the text rules use the code `invalid`** (also when the list of humans cannot be read: the check fails closed), with the proxy's rule name in the
   reason (`no_humans`, `postdoc_unreachable`), except length, which is `too_long`. The codes of
   Section 5.1 are a closed list, and two more would change the specification.
-- **Table cells and digest commentary hold no digit outside a placeholder or a lab id.** The
+- **Table cells and digest commentary hold no digit outside a placeholder that resolves or the id of an existing record.** The
   specification says "numbers only as placeholders"; this is that rule applied to every digit.
 
 ## 9. Measured, and only reasoned

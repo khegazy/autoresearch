@@ -685,7 +685,7 @@ class Submission:
         student : str, optional
             Count only this student's trials, leaving out lab faults (not charged to the student, Sec. 2.5).
         agent_view : bool
-            Charge each started hidden run (``full_eval``, ``locked_test``, ``planted``) at its reserved
+            Charge each started hidden run (or one still waiting for its job) (``full_eval``, ``locked_test``, ``planted``) at its reserved
             size, not its measured one, so no number an agent sees depends on how long a hidden run took
             (spec Sec. 3.4, R-VIEW). The pool of a problem is counted this way.
         **where
@@ -704,7 +704,15 @@ class Submission:
                     or self.last[trial].get("failure") in LAB_FAULTS
                 ):
                     continue
-                if agent_view and run.kind in RUN_PREFIX and milli_hours > 0:
+                started = (
+                    (r := self.results.get(trial)) is not None
+                    and r.started_at is not None
+                )  # a started hidden run that cost nothing still counts (R-VIEW)
+                if (
+                    agent_view
+                    and run.kind in RUN_PREFIX
+                    and (milli_hours > 0 or started)
+                ):
                     milli_hours = round(run.reserved_node_hours * 1000)
                 total, count = total + milli_hours, count + (milli_hours > 0)
         return total, count
@@ -1304,8 +1312,11 @@ class Submission:
         }
 
     def release(self, owner: str) -> None:
-        """Give a reservation up (a candidate that was withdrawn); its slots are free again at once."""
+        """Give a reservation up (a failed nomination); its slots are free again at once, and every run of its batches that is still ``pending`` is cancelled (nothing has started: no charge)."""
         if owner in self.reservations and not self.reservations[owner]["released"]:
+            for batch, trials in self.batches().items():
+                if self.reserved_batch.get(batch) == owner:
+                    self.move([t for t in trials if self.state(t) == "pending"], "cancelled")  # fmt: skip
             emit(
                 self.events,
                 "trial.reservation_released",

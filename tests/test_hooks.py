@@ -194,6 +194,32 @@ def test_the_news_and_its_ack_share_the_one_time_limit(lab_url):
     assert time.monotonic() - started < 14
 
 
+def test_a_lab_that_answers_a_byte_at_a_time_cannot_hold_the_hook_past_its_total_time():
+    # Each byte comes inside the per-operation timeout, so only a deadline on the whole run ends it.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        def drip():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(4096)
+                try:
+                    for byte in (
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n" + b"x" * 400
+                    ):
+                        connection.sendall(bytes([byte]))
+                        time.sleep(0.5)
+                except OSError:  # the script gave up
+                    pass
+
+        threading.Thread(target=drip, daemon=True).start()
+        started = time.monotonic()
+        done = run_hook(f"http://127.0.0.1:{listener.getsockname()[1]}", "{}", name="stop", timeout=30)  # fmt: skip
+    assert (done.returncode, done.stdout) == (0, "") and done.stderr.strip()
+    assert time.monotonic() - started < 14
+
+
 @pytest.mark.parametrize("stdin", ["", "not json", "[]", "null", "42"])
 @pytest.mark.parametrize("name", ["post_tool", "stop", "session_start"])
 def test_bad_input_makes_no_request_and_no_output(lab_url, name, stdin):

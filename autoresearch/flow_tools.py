@@ -15,7 +15,7 @@ whose "From" is 1. One class, :class:`FlowTools`, holds them, so the rules they 
   gets the same ``unresolved_placeholder`` sentence as one that names nothing.
 * **Results are never typed.** A report's table cells, and the postdoc's digest commentary, may hold a
   result only as a placeholder (``{{T-000123:rel_l2}}``, ``{{C-P-001-01:full}}``), which the lab fills in
-  when it writes the record. Any digit outside a placeholder or a lab id is refused (:func:`typed_digits`).
+  when it writes the record. Any digit outside a placeholder that resolves or the id of an existing record is refused (:meth:`FlowTools.typed_digits`).
 * **Budgets.** ``allocate_budget`` and ``extend_pool`` write the decision directly while the amount is within
   ``budget.approval.per_student`` or ``budget.problem.ceiling``, else file an approval request that
   :meth:`FlowTools.step` applies, once, after the professor approves it.
@@ -43,6 +43,7 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import (
+    KINDS,
     WIDTH,
     Alert,
     Amendment,
@@ -59,6 +60,7 @@ from autoresearch.records import (
     Verdict,
     append_decision,
     current_mark,
+    glob_records,
     ident,
     list_records,
     next_id,
@@ -68,6 +70,7 @@ from autoresearch.records import (
     tool_input,
     write_record,
 )
+from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.show import show
 from autoresearch.submission import Submission, milli
 from autoresearch.trial import utc_now, write_durable
@@ -239,13 +242,21 @@ class Messenger:
         Refusal
             ``too_long`` (over ``message_max_chars``), or ``invalid`` for any other rule the
             proxy would refuse (a human mentioned, the postdoc mentioned by a student); the
-            reason names the proxy's rule.
+            reason names the proxy's rule. Also ``invalid`` when the list of humans cannot be read
+            (the check fails closed).
         """
         try:
             if unknown := self.rules(sender, body):
-                check_humans(unknown, self.client.get("/api/v1/humans").json())
+                humans = self.client.get("/api/v1/humans")
+                humans.raise_for_status()
+                check_humans(unknown, humans.json())
         except ProxyRefusal as refusal:
             raise Refusal("too_long" if refusal.rule == "message_size" else "invalid", str(refusal)) from None  # fmt: skip
+        except (
+            httpx.HTTPError,
+            ValueError,
+        ):  # fail closed, as the proxy's own check does (rule_check_failed)
+            raise Refusal("invalid", "the lab server could not answer the check for a mentioned human; try again later") from None  # fmt: skip
 
     def send(
         self,
@@ -285,20 +296,6 @@ class Messenger:
             )
         reply.raise_for_status()
         return reply.json()["thread"]["id"] if thread is None else thread
-
-
-def typed_digits(text: str) -> list[str]:
-    """Return every digit of ``text`` that stands outside a placeholder or a lab id.
-
-    A result may be written only as a placeholder (``{{T-000123:rel_l2}}``), which the lab fills in. Any
-    other digit is refused, so no spelling of a number gets through (``x0.93``, ``1e-3``, ``0,93``,
-    ``.93``): ``str.isnumeric`` also catches the digits of other scripts, fractions such as ``½`` and
-    Roman numerals. Words ("zero point nine") are not caught; that is a limit of the rule, not of its code.
-    """
-    rest = LAB_ID.sub(
-        " ", PLACEHOLDER.sub(" ", text)
-    )  # a space, so that the cut-out pieces do not join
-    return [char for char in rest if char.isnumeric()]
 
 
 def leaves(value: object) -> list[object]:
@@ -360,6 +357,34 @@ class FlowTools:
         return set(self._threads)
 
     # ------------------------------------------------------------------------- shared
+
+    def names(self, ident_: str, metric: str | None = None) -> bool:
+        """Whether ``ident_`` names something an author may cite, and with ``metric``, a value the lab can fill in.
+
+        A trial of the visible server (with ``metric``: one scored ``ok`` that has the metric), a
+        candidate (with ``metric``: only ``full``), or a notebook record (no metric). A hidden or
+        unknown id names nothing, so R-VIEW holds: both give the same answer.
+        """
+        if ident_.startswith("T-"):
+            run, score = self.sub.runs.get(ident_), self.trials.score(ident_)
+            return run is not None and run.kind in VISIBLE_KINDS and (metric is None or (score is not None and score["status"] == "ok" and any(metric in c for c in score["cases"].values())))  # fmt: skip
+        if ident_.startswith("C-P-"):
+            return metric in (None, "full") and any(c.id == ident_ for c in self.trials.candidates())  # fmt: skip
+        return metric is None and any(glob_records(self.sub.notebook, cls, ident_) for cls in KINDS.values())  # fmt: skip
+
+    def typed_digits(self, text: str) -> list[str]:
+        """Return every digit of ``text`` that stands outside a placeholder that resolves or the id of an existing record.
+
+        A result may be written only as a placeholder (``{{T-000123:rel_l2}}``), which the lab fills in. Any
+        other digit is refused, so no spelling of a number gets through (``x0.93``, ``1e-3``, ``0,93``,
+        ``.93``): ``str.isnumeric`` also catches the digits of other scripts, fractions such as ``½`` and
+        Roman numerals. A placeholder or an id that names nothing keeps its digits in the result (a made-up
+        ``T-000093`` or ``{{x:0_93}}`` would carry a number). Words ("zero point nine") are not caught; that is
+        a limit of the rule, not of its code.
+        """
+        rest = PLACEHOLDER.sub(lambda m: " " if self.names(*m.groups()) else m[0], text)
+        rest = LAB_ID.sub(lambda m: " " if self.names(m[0]) else m[0], rest)  # a space, so that the cut-out pieces do not join  # fmt: skip
+        return [char for char in rest if char.isnumeric()]
 
     def mine[R: Approach | Request | Report](
         self, agent: Agent, kind: type[R], ident_: str
@@ -665,20 +690,11 @@ class FlowTools:
         }
         text = json.dumps(report.tables) + report.claim + report.summary + report.body
         for what, metric in PLACEHOLDER.findall(text):
-            if what.startswith("T-"):
-                score = self.trials.score(what) if what in report.trial_ids else None
-                ok = (
-                    score is not None
-                    and score["status"] == "ok"
-                    and any(metric in c for c in score["cases"].values())
-                )
-            else:
-                ok = (
-                    what in report.candidates
-                    and what in theirs
-                    and what in released
-                    and metric == "full"
-                )
+            ok = self.names(what, metric) and (
+                what in report.trial_ids
+                if what.startswith("T-")
+                else what in report.candidates and what in theirs and what in released
+            )
             if not ok:
                 raise Refusal(
                     "unresolved_placeholder", UNRESOLVED.format(id=what, metric=metric)
@@ -688,7 +704,7 @@ class FlowTools:
         """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
 
         Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; the
-        candidates are the approach's; every placeholder resolves; no table cell is a typed number;
+        candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`);
         ``revises`` names a report of the caller's on this approach that was returned or sent back.
         """
         sub = self.sub
@@ -716,15 +732,15 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"{missing[0]} is not a candidate of {approach.id}"
             )
+        self.resolve(a, approach)
         if any(
-            isinstance(x, (int, float)) or (isinstance(x, str) and typed_digits(x))
+            isinstance(x, (int, float)) or (isinstance(x, str) and self.typed_digits(x))
             for x in leaves(a.tables)
         ):
             raise Refusal(
                 "invalid",
-                "a table cell is a placeholder such as {{T-000123:rel_l2}} or an id, with no other digit",
+                "a table cell is a placeholder such as {{T-000123:rel_l2}} or the id of an existing record, with no other digit",
             )
-        self.resolve(a, approach)
         decisions = read_decisions(sub.decisions.path)
         returned = ("returned_by_postdoc", "sent_back_by_professor")
         own = [
@@ -743,8 +759,8 @@ class FlowTools:
                     "invalid",
                     f"revises must name a report of {approach.id} that was returned or sent back",
                 )
-        elif any(
-            r.stage == a.stage
+        if any(
+            (r.revises == a.revises if a.revises else r.stage == a.stage)
             and (
                 (m := current_mark(decisions, r.id)) is None or m.value not in returned
             )
@@ -752,7 +768,9 @@ class FlowTools:
         ):
             raise Refusal(
                 "duplicate_open",
-                f"a {a.stage} report of {approach.id} is already waiting or was accepted",
+                f"a {a.stage} report of {approach.id} is already waiting or was accepted"
+                if not a.revises
+                else f"{a.revises} already has a revision that is waiting or was accepted",
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
@@ -880,6 +898,17 @@ class FlowTools:
 
     # ------------------------------------------------------------------------------ budgets
 
+    def check_shares(
+        self, problem: Problem, student: str, change: dict[str, Any]
+    ) -> None:
+        """Refuse (``budget_problem``) a share that, with the other students' shares, is more than the problem's pool; run when an allocation is filed and again when an approved one is applied."""
+        pool, others = (
+            self.sub.pool(problem),
+            {s: v for s, v in self.sub.allocations(problem.id).items() if s != student},
+        )
+        if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
+            raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
+
     def allocate_budget(self, agent: Agent, a: AllocateBudget) -> dict[str, Any]:
         """Give a student a share of a problem's pool: a decision if the shares still fit the pool and are within ``per_student``, else an approval request (``AR`` id)."""
         sub = self.sub
@@ -888,17 +917,12 @@ class FlowTools:
             node_milli = milli(a.node_hours)
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
-        pool, others = (
-            sub.pool(problem),
-            {s: v for s, v in sub.allocations(problem.id).items() if s != a.student},
-        )
-        if node_milli + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or a.trials + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
-            raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
         change = {
             "problem": problem.id,
             "node_hours_milli": node_milli,
             "trials": a.trials,
         }
+        self.check_shares(problem, a.student, change)
         if node_milli <= sub.lab.budget.approval.per_student:
             append_decision(
                 sub.decisions,
@@ -965,7 +989,7 @@ class FlowTools:
     def ask_approval(
         self, agent: Agent, subject: Subject, note: str = ""
     ) -> dict[str, Any]:
-        """File an approval request for the postdoc: one open per (requester, type, target) (``duplicate_open``), at most ``max_open_requests`` open (``too_many_open``)."""
+        """File an approval request for the postdoc: one open per (requester, type, target, problem of an allocation) (``duplicate_open``), at most ``max_open_requests`` open (``too_many_open``)."""
         sub = self.sub
         mine = [
             r
@@ -973,7 +997,8 @@ class FlowTools:
             if r.requested_by == agent.lab_id and d is None
         ]
         if any(
-            r.subject.type == subject.type and r.subject.target == subject.target
+            (r.subject.type, r.subject.target, r.subject.change.get("problem"))
+            == (subject.type, subject.target, subject.change.get("problem"))
             for r in mine
         ):
             raise Refusal(
@@ -1025,7 +1050,7 @@ class FlowTools:
     ) -> dict[str, Any]:
         """Add the postdoc's commentary to a digest; results are placeholders only (a typed number is ``invalid``)."""
         digest, _ = self.sub.find(Digest, a.digest)
-        if digits := typed_digits(a.text):
+        if digits := self.typed_digits(a.text):
             raise Refusal(
                 "invalid",
                 f"write results as placeholders such as {{{{T-000123:rel_l2}}}}; the text may hold no digit outside a placeholder or an id, and {digits[0]!r} is one",
@@ -1040,7 +1065,13 @@ class FlowTools:
     # ---------------------------------------------------------------------------------- step
 
     def apply_approved(self) -> None:
-        """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``), when the request and the professor's decision agree and the problem is as it was (else the request is ``stale``)."""
+        """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``).
+
+        The request is applied only if the professor's decision names the request as it is, the problem is as
+        it was, and an allocation still fits the pool (:meth:`check_shares`: another share may have been made
+        since it was filed). Otherwise the lab writes a ``stale`` approval entry with the reason, so the
+        request shows as closed and stale and the postdoc can file it again.
+        """
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
         done = {d.value["approval"] for d in decisions if d.kind in ("budget_allocation", "pool_extension") and isinstance(d.value, dict) and "approval" in d.value}  # fmt: skip
@@ -1048,12 +1079,20 @@ class FlowTools:
             subject = request.subject
             if decision is None or decision.value != "approve" or request.id in done or subject.type not in ("beyond_ceiling", "large_compute") or subject.target.startswith("A-"):  # fmt: skip
                 continue
-            if decision.request_sha256 != request.sha256:
-                continue
             kind, problem_id = ("pool_extension", subject.target) if subject.type == "beyond_ceiling" else ("budget_allocation", subject.change["problem"])  # fmt: skip
             problem, body = sub.find(Problem, problem_id)
-            if record_sha256(problem, body) != subject.base:
-                append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason="the problem changed before the approval was applied", request_sha256=request.sha256)  # fmt: skip
+            reason = None
+            if decision.request_sha256 != request.sha256:
+                reason = "the request changed after the professor decided"
+            elif record_sha256(problem, body) != subject.base:
+                reason = "the problem changed before the approval was applied"
+            elif kind == "budget_allocation":
+                try:
+                    self.check_shares(problem, subject.target, subject.change)
+                except Refusal as refusal:
+                    reason = refusal.reason
+            if reason:
+                append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
                 continue
             append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
 

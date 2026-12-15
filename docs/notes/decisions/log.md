@@ -911,3 +911,38 @@ calls `reserve` (one slot per batch of each arm) before it makes the arms with
 `approval` marker that `FlowTools.apply_approved` writes into an allocation or a pool extension is a
 field of the two value models (`BudgetAllocation`, `PoolExtension`), which refuse unknown keys. A
 skeptic or reviewer is offered no `submit_trial` (the submission side's decision).
+
+**D-063. The lab tools (WP14), and their adversarial review (15 Dec 2026).** Built on 13 Dec
+2026 and pushed only now:
+- **What it adds:**
+  - the trial tools: `get_trial`, `leaderboard`, `read_rules` and `nominate_candidate`;
+  - the Phase 1 tools for approaches, requests, reports and budgets (`flow_tools.py`), with
+    approvals;
+  - `lab_state` and the hooks of spec Section 5.4 (`lab_view.py`, `hooks/lab_hook`);
+  - generic record lookup;
+  - text rules for messages that a tool posts.
+- **Review fixes.** A fresh adversarial review found ten defects, each now fixed with a test:
+  - A nomination is all or nothing. A failure anywhere cancels every hidden run it made, and the
+    step releases a reservation left without a candidate record by a crash. Before, such runs
+    were launched and charged with no candidate, and later nominations on that problem were
+    blocked.
+  - An approved allocation is checked against the pool again when it is applied.
+  - A placeholder or an id is exempt from the typed-number rule only if it names an existing
+    record. Hidden and unknown ids answer alike.
+  - The mention check of tool-posted messages fails closed.
+  - One returned report has at most one open revision.
+  - A hidden run that started counts at its reserved size even when it cost nothing (R-VIEW).
+  - The `post_tool` cap is measured in bytes.
+  - An approval whose request changed after the decision is marked stale.
+  - Large allocations for one student may be open on two problems at once.
+  - The hook's timeout is a total deadline.
+- **Stop gate, a ruling by the lead agent.** The spec says a student may stop while "its report
+  is submitted" (Section 5.4), which leaves the settled cases open. As built, a student may stop
+  while a report waits for a verdict, or when its approach has ended: rejected by the
+  professor, or approved on a closing report. A student whose report was returned, sent back,
+  or approved without closing is held to work. The reason is that a fresh student replaces the
+  old one at each approach end (D-050). Holding the old student there would only exhaust the
+  Stop gate and alert the owner at every normal approach end.
+  - *Reverse if* the owner wants a student held after a rejection, for example to write up what
+    it learned before it is replaced.
+- **Left for later.** Six points are listed at the end of `plans/wp14_part2.md`.
