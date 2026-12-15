@@ -304,9 +304,9 @@ trials in the shared QOS get a quarter of a node each), and passes it to `build_
 It is not a podman flag: podman-hpc's `--memory` is ignored inside a Slurm job on Perlmutter, while
 Slurm's per-step limit is enforced (measured on 15 Dec 2026, `docs/sites/perlmutter.qmd` Section 6).
 The steps' values add up to at most the job's memory, so `node_memory_gib` must not exceed what
-Slurm gives a whole-node job (224 on Perlmutter): otherwise a step whose share does not fit fails at
-once or waits until a sibling ends (which of the two is not measured), and such a failure is charged
-to the trial (`docs/notes/issues/shared_qos_step_memory.md`).
+Slurm gives a whole-node job (224 on Perlmutter): otherwise a step whose share does not fit waits
+until a sibling ends or the walltime (measured, `docs/sites/perlmutter.qmd` Section 6;
+`docs/notes/issues/shared_qos_step_memory.md`).
 
 ## 10. Candidate slots and alert holds (items 3 and 4)
 

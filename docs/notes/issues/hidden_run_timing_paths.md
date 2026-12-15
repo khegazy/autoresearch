@@ -1,0 +1,25 @@
+---
+kind: issue
+area: visibility
+status: open
+opened: 2026-12-15
+---
+
+# Ways an agent can still time a hidden run
+
+Found by the adversarial check of 15 Dec 2026 (`research/2026-12-15_adversarial_check.md`,
+Section 3, items 1 and 6). The batch-id gap (item 1) is fixed: hidden batches have their own
+`HB-` sequence.
+
+1. **Reserved slots.** With `evaluation.verdict_release_minutes` unset, a candidate's job slots
+   are freed when its hidden jobs end. A student whose `waiting_for: total_jobs` clears at that
+   moment learns how long the hidden runs took. The owner chose release on completion as the
+   default (R5-36); the test lab should set the key so the proofs do not depend on it.
+2. **The site budget gate** shown to agents uses the measured charges of hidden and planted runs
+   (`submission.py`, the site gate), so near exhaustion it flips at a moment that depends on them.
+   Either use reserved sizes there or list it among the accepted leaks in the spec.
+3. **The length of `nominate_candidate`** grows with the size of the hidden cases while they are
+   copied under the lock (`issues/long_waits_under_the_lab_lock.md`).
+4. **Not read:** whether the visible the_lab.api server's queue and experiment routes can show a
+   hidden job (the patched executor runs `squeue --me`, which sees both servers' jobs). Site check
+   S8 of the report settles it.

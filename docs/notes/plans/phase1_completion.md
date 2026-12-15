@@ -337,6 +337,55 @@ in any other worktree's notes.
 the site file's `mail.owner` (Q-PLAN-5 (3), `github/todo.md`); and a yes to the supervised
 S12/S13 session, then to S2 and S9.
 
+## 8. Revision 1, after the adversarial check of 15 Dec 2026
+
+The check (`research/2026-12-15_adversarial_check.md`, Section 4) found the points below. They
+change the gap list and the tracks; where this section and an earlier one disagree, this one
+holds.
+
+**New or changed gaps.**
+
+| Id | Change | Track |
+| --- | --- | --- |
+| G1 | The layout of hidden runs is decided by a short prototype first (Q-TEST-2): one run per seed looping over the cases, or one run per (case, seed) packed in turn into one job per arm. Whichever is chosen, the quote, the budget check, the reservation and the charge must scale with `cases x steps`, not only the walltime (`trial_tools.py:338-356`, `submission.py:419-439`), and the record that holds the case must be named, because the evaluator reads the case from `overrides`. A hidden job must fit the debug QOS's 30 minutes | A |
+| G39 | **Setting the test thresholds while the lab runs.** The test lab starts with `delta: null`, `nominate_candidate` refuses then, and `reload_config` accepts only `agents`, `lab_manager` and `usage` (`lab_manager.py:725-731`). Add the test-settings keys to what `reload` may change, have `Submission` and the tools read them again, and refuse the form while a candidate has no verdict (Q-TEST-3 (a)) | C1 (reload), B (form) |
+| G40 | **A placeholder token file for the token-free rehearsal.** `serve` refuses to start without a token file (`lab_manager.py:499`). The rehearsal uses a file holding a value that is no token, and a test shows scripted agents never start a real `claude` | D |
+| G41 | **Cold-start leftovers:** remove the_lab.api's lifecycle lock (`lab_manager.py:535`) and scorer or reader children that outlived a killed `serve` (`lab_manager.py:610`, `rread.py`) | A (with G6) |
+| G42 | **`relay.sent`** joins a delivery table | B |
+| G43 | **Hidden batches have their own ids (`HB-`) and their events are marked hidden** (built on `build/adversarial-check`); Track A's candidate events must carry `hidden` too | A |
+| G29 | Moves from C2 to C1: the cast cannot be created before the stand-in's role exists (`sessions.py:284-292`) | C1 |
+| G20 | `recover_notebook`'s caller is built on `build/adversarial-check`; the rest of G20 stays | C1 |
+
+**One owner per shared file.** The first plan left these without an owner. Other tracks send
+their small changes to the owner as a described patch in their report, and the lead applies
+them at the merge.
+
+| File | Owner |
+| --- | --- |
+| `lab_manager.py` | C (A and B each add the one call or subcommand named in Section 5, through the lead) |
+| `records.py`, `lab_view.py`, `lab_tools.py` | C; A's and B's additions go through the lead |
+| `sessions.py`, `agent.py` | C |
+| `selfcheck.py` | D |
+| `tests/fakes/*`, `tests/helpers.py` | each track adds only new functions; the lead merges |
+| Decision log and spec revision rows | the lead only; tracks report text, they do not edit these |
+
+**Agents and jobs.** At most 3 build agents at once, so round 1 is A, B and C1 with no fourth
+helper. During the dress rehearsal no other agent may hold a Slurm job, because the rehearsal can
+use all 4.
+
+**Site checks added** (the check's Section 5): S1 `/tmp` and `/dev/shm` in a trial step, S2 what
+`nproc` counts, S4 four steps at the computed memory (these three ran on 15 Dec 2026, see
+`sites/perlmutter.qmd` Section 6); S3 the time limit and S8 hidden jobs on the visible server's
+routes (Track A's site test); S5 a part-node job's memory (job J4); S6 the scorer's limits from the
+session that runs `serve`, and S7 a job cancelled while pending (the rehearsal).
+
+**Assumptions checked.** Claude Code's command-line reference lists `claude -r "<session>"
+"query"` as an interactive form (<https://code.claude.com/docs/en/cli-reference>, read 15 Dec
+2026); it does not say in words that the query starts a turn, so S12 still confirms it. The lab
+resumes by id and must not switch to `--continue`, which skips sessions whose first prompt was
+`/loop`. The token-needing half of the wall proofs gains one check: a session cannot print or send
+out its own token.
+
 ## Confidence
 
 - **Sure** (read in the code on 15 Dec 2026, with the file and line given):

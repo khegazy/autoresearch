@@ -1,0 +1,21 @@
+---
+kind: issue
+area: lab-manager
+status: open
+opened: 2026-12-15
+---
+
+# Tool calls can wait a long time for the lab lock
+
+Found by the adversarial check of 15 Dec 2026 (`research/2026-12-15_adversarial_check.md`,
+Section 3, item 6). It is not a deadlock.
+
+- `run_steps` holds the lab lock across `Submission.step`. Inside it, a stalled read waits up to
+  30 s (`rread.READ_TIMEOUT_S`), a the_lab.api call up to 60 s, and a notebook git command up to
+  600 s. Every agent's tool call waits for that time.
+- `cancel_trial` reads files under the lock (already listed in `plans/wp9b_part2.md`).
+- `nominate_candidate` copies the hidden case folder under the lock (`trial_tools.py`, marked
+  `EXTENSION(Track A)`), so the call's length also grows with the hidden cases.
+
+**Fix options.** Lower the notebook git timeout; move reads and copies before the lock is taken;
+or answer a tool call at once and apply it at the next step.
