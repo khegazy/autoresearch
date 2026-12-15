@@ -1210,3 +1210,30 @@ def test_the_scorer_and_the_supervisor_agree_on_which_errors_are_the_trials(tmp_
     from autoresearch import scorer
 
     assert scorer.TRIAL_FAULT_ERRNOS == trial.TRIAL_FAULT_ERRNOS
+
+
+def test_a_trial_that_ends_by_itself_after_a_limit_was_passed_is_not_recorded_as_a_success(
+    lab, monkeypatch
+):
+    """The check finds ``out/`` past a limit just as the trial ends with code 0: the kill by name finds
+    no container, the step returns 0, ``out/`` is cleared, and ``exit`` must still say the trial failed
+    (found by the adversarial check of 15 Dec 2026)."""
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_bytes": 1000},
+        overrides={"fill": 5000, "sleep": 0.3},
+    )
+
+    def measure_as_the_trial_ends(root, *args):
+        deadline = time.monotonic() + 20
+        while (
+            list(lab["log"].glob("pid_*")) or not list(lab["log"].glob("container_*"))
+        ) and time.monotonic() < deadline:
+            time.sleep(0.01)  # until the container has come and gone
+        return 1, 5000, 0, 0
+
+    monkeypatch.setattr(trial, "tree_usage", measure_as_the_trial_ends)
+    supervise(lab, [folder], monkeypatch, poll_s=0.1)
+    assert stopped_line(folder) == "[lab] the trial was stopped: out/ holds more than 1000 bytes (outputs.max_bytes)"  # fmt: skip
+    assert list((folder / "out").iterdir()) == []
+    assert json.loads((folder / "exit").read_text())["exit_code"] != 0

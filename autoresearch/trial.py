@@ -679,7 +679,8 @@ def run_step(
        running). One such inconclusive check is printed to the supervisor's own stderr and
        the check is tried again at the next interval. A limit or a failure adds
        ``[lab] the trial was stopped: <reason>`` as the last line of ``stderr.log``; the step
-       then ends with a nonzero code, which is how the lab sees it, and the contents of
+       then ends with a nonzero code, which is how the lab sees it (``exit`` records 1 if the
+       trial ended by itself with 0 before the kill reached it), and the contents of
        ``out/`` are removed once the container is gone (the trial is failed and nothing in it
        is scored). A log that cannot be written is printed to the supervisor's stderr and
        tried again at the next write; it never stops the watch.
@@ -752,6 +753,8 @@ def run_step(
                 received["stderr.log"] += 1
             news = {n: (bytes(tails[n]), received[n]) for n in logs if received[n] != written.get(n, 0)}  # fmt: skip
         writes = [(trial_dir / log, data, count) for log, (data, count) in news.items()]
+        if reason and code == 0:
+            code = 1  # stopped for a limit just as the trial ended by itself: the kill found no container, yet it failed
         if code is not None:
             elapsed = round(time.monotonic() - begin, 3)
             exit_text = json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n"  # fmt: skip
