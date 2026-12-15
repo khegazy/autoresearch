@@ -5,11 +5,19 @@ positional prompt, with a resume that carries one, with the Stop hook and with a
 (proofs S2, S12 and S13 need the token); each test names the part that is the lab's own.
 """
 
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
 import time
+from pathlib import Path
 
 import autoresearch.sessions as sessions_module
 import pytest
 from autoresearch.agent import FIRST_PROMPT, STANDIN_PROMPT, agent_run_command
+from autoresearch.control import Reading, read_pause
 
 from helpers import events, make_control, make_phase1, wait_for
 from test_sessions import STUDENT, claude_args, start
@@ -280,3 +288,116 @@ def test_a_damaged_count_of_blocks_starts_again(tmp_path):
         stop_answer(lab) == "block"
         and lab.view.blocks_file("student1-g1").read_text() == "1"
     )
+
+
+# ------------------------------------------------------------------------------------ G27
+
+STATUS_LINE = Path(__file__).parents[1] / "hooks" / "status_line"
+LIMITS = {"five_hour": {"used_percentage": 45, "resets_at": 1_800_000_000}, "seven_day": {"used_percentage": 23.5, "resets_at": 1_800_400_000}}  # fmt: skip
+
+
+def status_line(home, event):
+    """Run ``hooks/status_line`` as Claude Code does, with ``home`` as ``HOME``; return the finished process."""
+    return subprocess.run([sys.executable, "-I", str(STATUS_LINE)], input=json.dumps(event), capture_output=True, text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=30)  # fmt: skip
+
+
+def transcript(home, age):
+    """A transcript file whose last write was ``age`` seconds ago; return its path and its time."""
+    path = home / ".claude" / "projects" / "-work" / "s.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    when = int(time.time() - age)
+    os.utime(path, (when, when))
+    return path, when
+
+
+def test_the_status_line_dates_its_reading_by_the_transcript_not_by_the_clock(tmp_path):
+    path, when = transcript(tmp_path, age=7200)
+    done = status_line(
+        tmp_path,
+        {"session_id": "s", "transcript_path": str(path), "rate_limits": LIMITS},
+    )
+    assert (
+        done.returncode == 0
+        and done.stdout.strip() == "5h 45% | 7d 23.5%"
+        and not done.stderr
+    )
+    written = tmp_path / ".lab" / "usage.json"
+    reading = Reading.model_validate_json(
+        written.read_text()
+    )  # the lab's own model of the file
+    assert reading.epoch == when and reading.five_hour.used_percentage == 45 and reading.seven_day.used_percentage == 23.5  # fmt: skip
+    assert (
+        json.loads(written.read_text())["five_hour"]["resets_at"] == 1_800_000_000
+    )  # kept in the file; ignored for an agent's reading
+    assert stat.S_IMODE(written.stat().st_mode) == 0o600 and [p.name for p in written.parent.iterdir()] == ["usage.json"]  # fmt: skip
+
+
+def test_an_old_reading_is_discarded_by_the_labs_age_limit_a_new_one_pauses(lab):
+    """The point of dating by the transcript: the timer re-runs the script on old numbers, and the lab must not see them as new."""
+    rig = make_control(lab, S1)
+    home = rig.sessions.root / "agents" / S1 / "home"
+    for age in (
+        7200,
+        10,
+    ):  # two hours old: no reading; ten seconds old: 99% pauses the lab
+        path, _ = transcript(home, age)
+        done = status_line(home, {"transcript_path": str(path), "rate_limits": {n: {**w, "used_percentage": 99} for n, w in LIMITS.items()}})  # fmt: skip
+        assert done.returncode == 0 and not done.stderr
+        rig.control.usage_cycle()
+        assert (read_pause(rig.sessions.state) is not None) is (age == 10)
+        path.unlink()
+
+
+def test_before_the_first_reply_nothing_is_written(tmp_path):
+    path, _ = transcript(tmp_path, age=1)
+    done = status_line(tmp_path, {"transcript_path": str(path), "session_id": "s"})
+    assert (
+        done.returncode == 0
+        and done.stdout == ""
+        and done.stderr == ""
+        and not (tmp_path / ".lab").exists()
+    )
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"five_hour": LIMITS["five_hour"]},  # a window missing
+        {**LIMITS, "five_hour": {"used_percentage": 101, "resets_at": 1}},
+        {**LIMITS, "five_hour": {"used_percentage": True, "resets_at": 1}},
+        {**LIMITS, "seven_day": {"used_percentage": "50", "resets_at": 1}},
+        {**LIMITS, "seven_day": {"used_percentage": float("nan"), "resets_at": 1}},
+        {**LIMITS, "seven_day": {"used_percentage": 5}},
+    ],
+)
+def test_a_malformed_input_writes_nothing_and_never_breaks_the_session(
+    tmp_path, limits
+):
+    path, _ = transcript(tmp_path, age=1)
+    done = status_line(tmp_path, {"transcript_path": str(path), "rate_limits": limits})
+    assert done.returncode == 0 and done.stdout == "" and done.stderr.startswith("status_line:") and not (tmp_path / ".lab").exists()  # fmt: skip
+
+
+def test_a_missing_transcript_or_a_bad_input_writes_nothing(tmp_path):
+    for event in (
+        {"rate_limits": LIMITS},
+        {"transcript_path": str(tmp_path / "none.jsonl"), "rate_limits": LIMITS},
+    ):
+        done = status_line(tmp_path, event)
+        assert (
+            done.returncode == 0
+            and done.stderr.startswith("status_line:")
+            and not (tmp_path / ".lab").exists()
+        )
+    done = subprocess.run([sys.executable, "-I", str(STATUS_LINE)], input="[1]", capture_output=True, text=True, env={"HOME": str(tmp_path)})  # fmt: skip
+    assert done.returncode == 0 and "not a JSON object" in done.stderr
+
+
+def test_the_managed_settings_name_the_script_that_exists():
+    from autoresearch.agent import write_managed_settings
+
+    assert STATUS_LINE.stat().st_mode & 0o100  # executable
+    folder = Path(tempfile.mkdtemp())
+    write_managed_settings(folder)
+    assert json.loads((folder / "managed-settings.json").read_text())["statusLine"]["command"] == f"/opt/lab/hooks/{STATUS_LINE.name}"  # fmt: skip

@@ -83,6 +83,18 @@ news (`docs/design/sessions.qmd` Section 2.6).
 Agents write `~/.lab/usage.json` (the status line's `rate_limits`); they may lie or be wrong, so
 that file can only *pause*.
 
+**The writer, `hooks/status_line` (G27; standard library only, named by the managed settings).** Claude
+Code runs it as the session's status line with a JSON object on standard input. It writes `at`, and for
+each window `used_percentage` and `resets_at`, atomically and with mode 600, and prints `5h <n>% | 7d <n>%`.
+`at` is the **modification time of `transcript_path`**, not the clock: the status line's timer runs the
+script again with the numbers of the last reply, so "now" would make an old reading look fresh and the age
+limit below would never discard it (`docs/notes/plans/usage_reading.md` Section 2). With no `rate_limits`
+(before the session's first reply), a malformed window, or no readable transcript it writes nothing, says
+one line on standard error and exits 0. *Tested here* with fake input: the file, its time, its refusals and
+that the lab's age limit discards a two-hour-old one. *Needs the real session (S13)*: that a session started
+with the `setup-token` token receives `rate_limits` at all, and that the transcript's time changes at each
+reply and not on the timer.
+
 1. **Pause.** Every 30 seconds the lab reads the running agents' files. A reading younger than
    `max_reading_age_minutes` (30) with either window at or above `pause_at` (95) pauses every
    agent with the reason `usage` and writes `pause.json`. A reading dated more than five
