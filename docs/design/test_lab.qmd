@@ -117,14 +117,16 @@ with scripted agents; run them first that way, then once with the live lab.
    `tests/test_sessions.py`). **Not verified live.**
 2. **A crashed agent.** Kill one agent's container with `podman-hpc rm -f test-lab--<agent id>` (the container is named
    `<lab>--<agent id>`, `agent.lab_name`). Expected: within one watchdog period (`lab_manager.watchdog_minutes`, 30) the
-   watchdog finds the dead pane and `Sessions.revive` restarts the agent; a fourth crash within six hours stops it
+   watchdog finds the dead pane and `Sessions.revive` restarts the agent; the third death within six hours stops it
    with the reason `crash_loop` and pings the owner (`docs/design/control.qmd`). **Not verified live.**
 3. **Usage at 95 percent.** Give the lab a usage reading of 95 percent (in the rehearsal, through a fake probe session;
    live, only the real reading can do it). Expected: every agent is paused, the owner is told, and when the reading falls
    below the limit the agents restart one at a time, `usage.resume_stagger_minutes` (5) apart
    (`docs/design/control.qmd`). **Not verified.**
-4. **A damaged message file.** Stop the lab (`autoresearch stop <pa>/private/test-lab`), damage `visible/messages.json`
-   of the server's `.the_lab/` folder, then run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
+4. **A damaged message file.** Stop the lab: `autoresearch stop <pa>/private/test-lab` only winds the agents down, so
+   also end `serve` with `kill -TERM <pid>` (the `pid` in `state/serve.lock`) and wait until the record is gone, because
+   `restore` refuses while a server socket answers. Then damage `visible/messages.json`
+   of the server's `.the_lab/` folder, run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
    visible/messages.json` with the date of a complete backup, and `autoresearch start <pa>/private/test-lab`. Read
    `backups/lost/<time>/record.json` afterwards, and cancel by hand any job submitted after the backup
    (`docs/design/backup.qmd`, Section 1). **Not verified live.**
@@ -187,6 +189,75 @@ module `evaluate.py`: the package reaches the mirror. It cannot change a score, 
 `scoring.stage_evaluator`, an export of the pinned commit from the lab's own clone, and the test asserts that
 the staged evaluator is the pinned one. The wall is therefore the pinned export, not gate 3's list of protected
 names. Reversing this decision would need gate 3 to list the package form of each protected module.
+
+## 9. Running the dress rehearsal
+
+**Not run yet.** Nothing in this section has been run: the driver is unit-tested with fakes only, and no rehearsal has
+started. It is the rehearsal of `docs/notes/plans/dress_rehearsal.md` (read it first, with its "Revision 1" at the end,
+which overrides the text above it): a real `autoresearch start` and `serve` for a separate lab instance, `rehearsal`,
+with scripted programs in place of Claude (`tests/rehearsal/agent.py`, one role file per role). The driver is
+`tests/rehearsal/run.py`. It builds the instance, starts it, kills and damages what the recovery cases need, and checks the
+lab's records and events. It sends nothing outside (Slack off, no e-mail channel, no `mail` in its site file) and
+writes only below `--root`.
+
+**Before the first command.**
+
+1. Work from a clean worktree at a named commit that holds the Phase 1 branches and `tests/rehearsal/agent.py` with its
+   function `write_role_files(folder)`. `git status --porcelain` must print nothing there. The driver runs the code of
+   that worktree (`PYTHONPATH`) and mounts its `hooks/`.
+2. No other Slurm job of yours may be queued or running until the cleanup. The preflight refuses otherwise.
+3. For case 3 with the fake probe session (`--probe`), `usage.probe_command` must exist in `autoresearch/control.py`
+   (task T3). Without `--probe`, case 3 ends the pause with the owner's `resume`.
+
+**The commands** (`<wt>` is the worktree, `<pa>` is `~/projects/autoresearch`, `<sa>` is `$SCRATCH/projects/autoresearch`).
+Run each stage in the background and wait for it to end; a stage that times out says what it waited for, and running it
+again waits on.
+
+```bash
+cd <wt> && source scripts/dev_env.sh
+export UV_PROJECT_ENVIRONMENT=$AUTORESEARCH_SCRATCH/venvs/09c PYTHONPATH=$PWD
+unset AUTORESEARCH_RUN_S15            # with it, the S6 test submits a Slurm job outside the lab
+run() { uv run --no-sync python tests/rehearsal/run.py "$1" --root <sa>/rehearsal --source <pa>/private/test-lab "${@:2}"; }
+run preflight
+run prepare [--probe] [--digest-minutes 90] [--backup-minutes 120]
+run start
+run flow
+run recover
+run site
+run digest          # waits for digest.time; run it again if it times out earlier
+run restore         # waits for backup.time; run it again if it times out earlier
+run cleanup         # at any time; add --remove-root once the findings are written
+```
+
+Add `--dry-run` to any stage to print every external command it would run, without running any and without waiting.
+
+| Stage | What it does | What it checks |
+| --- | --- | --- |
+| `preflight` | Reads the test lab's `lab.yaml` and nothing else of it. | The worktree is clean; both images are in the podman store by digest; `import the_lab` works in the_lab.api's Python; no Slurm job of yours is queued; logind does not end your processes at logout (`busctl`); `--root` does not overlap the real lab's folders; the memory headroom is above `admission_min_free_gib`. Prints what it will use. |
+| `prepare` | Clones the test lab's private repository into `<root>/private/rehearsal`; derives the site file without `mail` and `qos.shared`; writes the placeholder token; has `tests/rehearsal/agent.py` write the role files; makes one commit of settings (instance name, paths on scratch, Slack off, no e-mail channel, `agent_command`, 2 seeds per arm, 2000 steps at most, digest and backup times). | Loads everything through `load_config`, `Settings`, `SiteSettings` and `PingConfig`, and refuses if anything could leave the rehearsal or lie outside `--root`. Run it on the day, a few minutes before `start`: the digest and backup times are set from the clock. |
+| `start` | `autoresearch start` of the instance (detached: `serve` runs in the lab's own tmux server and does not depend on your terminal). | The lock is alive; four containers; `lab_manager.restarted` says 0 of 4 were not resumed; the stand-in has `materials/`. |
+| `flow` | Waits for the scripted agents through steps 2 to 15 and 13b; kills `serve` with `kill -KILL` while the student jobs run and starts it again (case 1). | Each step's events and decisions; after the restart, every agent has its old session id and `stop_reason: lab_restart`; each of the 8 trials is scored once and counted once; the jobs are `COMPLETED`; the postdoc was nudged once; the candidate's verdict is `rejected` (anything else stops the stage for investigation). |
+| `recover` | Removes `rehearsal--student2-g1` (case 2); asks student1 for a usage reading of 95 percent (case 3), then ends the pause with `resume` (or lets the fake probe end it). | The watchdog started the student again; the lab paused for `usage`, every agent but the stand-in; the pause ended and every agent runs (with `--probe`: reading 90, no dispute, starts about 60 s apart). |
+| `site` | Watches for student2's sleeping batch (S3) and for the reverted batch, which it cancels with `scancel <id>` while the job is still pending (S7, at most two tries); then runs the scorer's wall test in a tmux session `rehearsal--s6` of the lab's tmux server (S6). | S3: `sacct` says `TIMEOUT`, the trials failed with reason `walltime`, the charge equals `ElapsedRaw` times nodes. S7: `sacct` gives digits, the lab charged the job nothing. Step 17b: the close report was approved, `student2-g1` is `replaced`, `student2-g2` runs. S6: the pytest exit code is 0 and the log says passed. |
+| `digest` | Waits. | `digest.ready` and the stand-in's `digest_read`. |
+| `restore` | `autoresearch stop`; `kill -TERM` of `serve`; cuts `messages.json` to half after copying it aside; `autoresearch restore <date> --only visible/messages.json`; `start`; `resume` (case 4). | Agents `stopped` with `stop_reason: owner_stop` (the stand-in alone `stopped_mid_turn`); the restore record is `completed` and the file equals the backup's; all agents run again; the stand-in wrote an experience report (step 21). |
+| `cleanup` | Lists, then removes only the rehearsal's own: `serve`, the_lab.api servers (found by their exact `--uds` socket), jobs `thelab-rehearsal--*`, containers and tmux sessions `rehearsal--*`, the sockets folder. With `--remove-root` also `--root`, which holds a copy of the hidden case set. | Prints each leftover with "ours" or "not ours, left alone". |
+
+**Marks and reruns.** Each finished stage leaves `<root>/driver/<stage>.json`, and a rerun says "already done". An action
+that is harmful twice (the `kill -KILL`, the container removal, the usage request, each cancel, the damage, the restore)
+leaves `<root>/driver/<action>.json` first; a rerun finds it and does not act again. A stage whose predecessor has not
+finished stops and names it. If the login node is lost, run `start` on another node: that is case 1 again, unplanned.
+
+**Stopping early.** `run cleanup` at any time ends everything of the rehearsal and nothing else. It never uses `pkill`,
+`scancel -u`, `podman-hpc rm -a` or `tmux kill-server`.
+
+**The largest charge.** A debug job that asks for 2 or more GPUs gets the whole node, so each job is charged one node
+for its elapsed time. A job that Slurm ends for its walltime runs at most `KillWait` (30 s) longer, and `OverTimeLimit` is
+0 (read on 15 Dec 2026). Each job asks for 6 minutes, so each costs at most 6.5 minutes, which is 6.5 / 60 = 0.108
+node-hours. At most 9 jobs run (2 student batches, 2 hidden arms, 2 reruns of failed hidden runs, S3, and S7 with one
+repeat): 9 x 0.108 = 0.975, about **1.0 node-hour**, never more than 2 at once. The expected charge is about 0.35. The
+figures are node-hours, not allocation units: the allocation's charge factor is not in the repository.
+(Plan `dress_rehearsal.md`, Section 6.3 and Revision 1, item 15.)
 
 ## Confidence
 

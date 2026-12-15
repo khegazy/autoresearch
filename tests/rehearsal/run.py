@@ -1,0 +1,887 @@
+"""The driver of the dress rehearsal (``docs/notes/plans/dress_rehearsal.md``, Sections 4 to 6; runbook in ``docs/design/test_lab.qmd``).
+
+``python tests/rehearsal/run.py <stage> --root <scratch>/rehearsal --source <private repo of the test lab> [--probe] [--dry-run]``
+
+The rehearsal is a separate lab instance, ``rehearsal``, whose private repository is a clone of the test lab's, with
+one commit of settings. Scripted programs (``tests/rehearsal/agent.py``) play the agents; this driver builds the
+instance, starts it, does what the agents cannot (kills, damages, cancels) and checks the lab's records and events.
+Stages run in this order, each after the one before it (``cleanup`` at any time):
+``preflight``, ``prepare``, ``start``, ``flow``, ``recover``, ``site``, ``digest``, ``restore``, ``cleanup``.
+
+Rerunning is safe. A finished stage leaves ``<root>/driver/<stage>.json``; an action that is not harmless twice (a kill, a
+damage, a job to cancel) first leaves ``<root>/driver/<action>.json``, and a rerun finds it and does not act again. A
+stage whose preconditions are unmet stops with a message. ``--dry-run`` prints every external command the stage would
+run, runs none, and skips the waits and checks.
+
+Every external command goes through :func:`run`, which refuses anything not matched by :data:`ALLOWED`: destructive
+commands name one exact id or name (``scancel <id>`` of a job whose name starts with :data:`JOBS`, ``podman-hpc rm`` and
+``tmux kill-session`` of a name starting with ``rehearsal--``, ``kill`` of a pid found by its exact command line).
+Paths on the command line must hold no spaces.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import itertools
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import yaml
+from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name, podman_env
+from autoresearch.backup import backup_roots, list_backups
+from autoresearch.control import Reading, UsageConfig
+from autoresearch.durable import read_jsonl
+from autoresearch.lab_manager import (
+    PUBLIC_REPO,
+    LockHeld,
+    check_config_repos,
+    load_config,
+    lock_status,
+)
+from autoresearch.pings import PingConfig
+from autoresearch.records import read_decisions
+from autoresearch.sessions import LabManagerConfig, free_memory_gib
+from autoresearch.submission import DigestConfig, Settings, SiteSettings
+from autoresearch.trial import utc_now, write_durable
+
+HERE = Path(__file__).resolve().parent
+INSTANCE = "rehearsal"
+JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
+CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
+AGENT_COMMAND = [
+    "/usr/bin/python3",
+    "-I",
+    "/opt/lab/role.md",
+]  # plan Section 2.2: the scripted program is the role file
+ROLE_FILES = ("postdoc.md", "student.md", "standin.md")
+TRIAL_STEPS = 2000  # plan Section 4, "Notes on the choices"; the scenarios' ``trial_steps`` must match
+SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
+POLL_S = 5.0  # seconds between two looks at the lab's records
+MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
+MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
+ALLOWED = [  # the whole list of what the driver may run, as regular expressions over "<program> <arguments...>"
+    r"git (-C \S+ )?(-c \S+ )*(status --porcelain|init -q -b main|add \S+|commit -q -m .+|clone -q --no-hardlinks -- \S+ \S+)",
+    r"squeue --me -h -o %i %j( %T)?",
+    r"sacct -j [1-9][\d,]* -X -n -P -o [\w,]+",
+    r"scancel [1-9]\d*",
+    r"podman-hpc (images --digests --format \S+|ps -a --format \S+|rm --force --time 10 rehearsal--[\w.-]+)",
+    r"tmux -S \S+ (list-sessions -F \S+|kill-session -t =rehearsal--[\w.-]+|new-session -d -s rehearsal--s6 -- bash -c .+)",
+    r"kill -(KILL|TERM) [1-9]\d*",
+    r"busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses",
+    r"\S+ -c import the_lab",
+    r"\S+ -m autoresearch.lab_manager (start|stop|resume|status) \S+",
+    r"\S+ -m autoresearch.lab_manager restore \S+ \d{4}-\d\d-\d\d --only visible/messages.json",
+]  # fmt: skip
+
+
+class StageError(RuntimeError):
+    """A stage cannot go on or an assertion failed; the message says what to do."""
+
+
+@dataclass
+class Ctx:
+    """What every stage needs; paths follow plan Section 2.2 (``root`` is ``<scratch>/rehearsal``)."""
+
+    root: Path
+    source: Path  # the test lab's private repository: cloned once, never written
+    dry_run: bool = False
+    probe: bool = False  # case 3 with the fake probe session (Q-REH-2 (b)) instead of the owner's ``resume``
+    digest_minutes: int = 90
+    backup_minutes: int = 120
+    worktree: Path = PUBLIC_REPO  # the code that runs and the hooks that are mounted
+    agent_file: Path = HERE / "agent.py"  # the scripted-agent builder (task T1)
+    remove_root: bool = False  # cleanup also removes ``root``
+
+    @property
+    def private(self) -> Path:
+        return self.root / "private" / INSTANCE
+
+    @property
+    def state(self) -> Path:
+        return self.private / "state"
+
+    @property
+    def lab(self) -> Path:  # paths.scratch
+        return self.root / "lab"
+
+    @property
+    def notebook(self) -> Path:
+        return self.root / "notebook"
+
+    @property
+    def podman_env(self) -> dict[str, str]:
+        """The cleaned environment of every podman call, from the site file's ``containers.podman_scratch``."""
+        site = Path(raw(self.source)["paths"]["site_file"])
+        site = (
+            self.private.parent / "sites" / site.name
+            if (self.private.parent / "sites" / site.name).exists()
+            else site
+        )
+        return podman_env(
+            Path(yaml.safe_load(site.read_text())["containers"]["podman_scratch"])
+        )
+
+
+def raw(private: Path) -> dict:
+    """``lab.yaml`` of a private repository as a dict."""
+    return yaml.safe_load((private / "lab.yaml").read_text())
+
+
+def run(
+    ctx: Ctx, argv: list[str], *, env: dict[str, str] | None = None, check: bool = True
+) -> str:
+    """Run one external command if :data:`ALLOWED` lists it (detached from the terminal); return its output. With ``--dry-run`` print it and return ``""``."""
+    line = " ".join([Path(argv[0]).name, *argv[1:]])
+    if not any(re.fullmatch(pattern, line, re.DOTALL) for pattern in ALLOWED):
+        raise RuntimeError(f"refused: {line!r} is not a command the driver may run")
+    print(("would run: " if ctx.dry_run else "run: ") + line[:300], flush=True)
+    if ctx.dry_run:
+        return ""
+    try:
+        done = subprocess.run([shutil.which(argv[0]) or argv[0], *argv[1:]], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=300, check=False)  # fmt: skip
+    except subprocess.TimeoutExpired as error:
+        raise StageError(f"`{line[:200]}` did not end within 300 s") from error
+    if check and done.returncode:
+        raise StageError(
+            f"`{line[:200]}` failed ({done.returncode}): {(done.stderr or done.stdout)[-500:]}"
+        )
+    return done.stdout
+
+
+def lab_cli(ctx: Ctx, command: str, *args: str, check: bool = True) -> str:
+    """``autoresearch <command> <private>`` of this worktree's code (``PYTHONPATH``: plan R2; the tmux server of ``start`` keeps it)."""
+    return run(ctx, [sys.executable, "-m", "autoresearch.lab_manager", command, str(ctx.private), *args], env={**os.environ, "PYTHONPATH": str(ctx.worktree)}, check=check)  # fmt: skip
+
+
+def marker(ctx: Ctx, name: str, **info: object) -> bool:
+    """Create ``<root>/driver/<name>.json`` holding the time and ``info``; return False if it already exists (the action was done)."""
+    if ctx.dry_run:
+        return True
+    ctx.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = ctx.root / "driver"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    try:
+        with (folder / f"{name}.json").open("x") as file:
+            json.dump({"at": utc_now(), **info}, file)
+    except FileExistsError:
+        return False
+    return True
+
+
+def marked(ctx: Ctx, name: str) -> dict | None:
+    """The content of marker ``name``, or None."""
+    path = ctx.root / "driver" / f"{name}.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def expect(
+    ctx: Ctx,
+    what: str,
+    condition: Callable[[], object],
+    minutes: float = 0,
+    poll: float | None = None,
+) -> Any:
+    """Wait up to ``minutes`` for ``condition()`` to be truthy and return it; stop at once if a scripted agent wrote its ``FAILED`` file.
+
+    Raises
+    ------
+    StageError
+        On timeout, or with the text of the first ``FAILED`` file.
+    """
+    if ctx.dry_run:
+        print(f"would wait up to {minutes} min for: {what}")
+        return None
+    if minutes > MAX_WAIT_MIN:
+        raise ValueError(f"no wait is longer than {MAX_WAIT_MIN} minutes")
+    deadline, problem = time.monotonic() + minutes * MINUTE, None
+    while True:
+        if failed := [
+            *ctx.lab.glob("agents/*/home/.rehearsal/FAILED"),
+            *ctx.lab.glob("standin/home/.rehearsal/FAILED"),
+        ]:
+            raise StageError(
+                f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
+            )
+        try:
+            if value := condition():
+                print(f"ok: {what}", flush=True)
+                return value
+        except StageError as error:  # a command that fails now (a busy squeue) may work at the next look
+            problem = error
+        if time.monotonic() >= deadline:
+            raise StageError(
+                f"timed out after {minutes} min waiting for: {what}"
+                + (f" (last error: {problem})" if problem else "")
+            )
+        time.sleep(poll or POLL_S)
+
+
+# ----------------------------------------------------------------------------------------- what the lab recorded
+
+
+def events(ctx: Ctx, name: str | None = None) -> list[dict]:
+    """The journal ``state/events.jsonl``, only the events called ``name`` if given."""
+    return [
+        e for e in read_jsonl(ctx.state / "events.jsonl") if name in (None, e["event"])
+    ]
+
+
+def decided(ctx: Ctx, kind: str, by: str, value: str | None = None) -> list:
+    """The notebook's decisions of this ``kind`` by ``by`` (with the mark or outcome ``value`` if given)."""
+    return [d for d in read_decisions(ctx.notebook / "decisions.jsonl") if (d.kind, d.by) == (kind, by) and value in (None, d.value)]  # fmt: skip
+
+
+def agents(ctx: Ctx) -> dict[str, dict]:
+    """The resume record of each agent, by id."""
+    return {
+        p.parent.name: json.loads(p.read_text())
+        for p in sorted((ctx.state / "agents").glob("*/resume.json"))
+    }
+
+
+def trial_states(ctx: Ctx) -> dict[str, list[str]]:
+    """Every state each visible trial went through, in order."""
+    seen: dict[str, list[str]] = {}
+    for event in events(ctx, "trial.state"):
+        if not event["data"].get("hidden"):
+            seen.setdefault(event["subject"], []).append(event["data"]["state"])
+    return seen
+
+
+def jobs(ctx: Ctx, prefix: str = JOBS) -> list[list[str]]:
+    """``[id, name, state]`` of this user's Slurm jobs whose name starts with ``prefix`` (``""``: all of them)."""
+    rows = [
+        line.split()
+        for line in run(ctx, ["squeue", "--me", "-h", "-o", "%i %j %T"]).splitlines()
+    ]
+    return [row for row in rows if len(row) == 3 and row[1].startswith(prefix)]
+
+
+def job_charges(ctx: Ctx, job: str) -> list[float]:
+    """``charge_node_hours`` of every settled trial whose result names Slurm job ``job``."""
+    results = (
+        json.loads(p.read_text()) for p in (ctx.state / "runs").glob("*/result.json")
+    )
+    return [
+        r["charge_node_hours"] for r in results if str(r.get("slurm_job_id")) == job
+    ]
+
+
+def serve_record(ctx: Ctx, required: bool = True) -> dict | None:
+    """The lock record of a live ``serve`` of this instance, checked against ``/proc/<pid>/cmdline``; None if none runs and not ``required``."""
+    status, record = lock_status(ctx.state)
+    if status != "alive":
+        if ctx.dry_run and required:
+            return {"pid": 99999999, "sockets": "<sockets>"}
+        if required:
+            raise StageError(
+                f"no lab manager of this host runs (lock: {status}); run `start` first"
+            )
+        return None
+    words = Path(f"/proc/{record['pid']}/cmdline").read_bytes().split(b"\0")
+    if not {b"autoresearch.lab_manager", b"serve", str(ctx.private).encode()} <= set(
+        words
+    ):
+        raise StageError(
+            f"pid {record['pid']} of the lock record is not `serve` of {ctx.private}; remove the record by hand after checking"
+        )
+    return record
+
+
+def server_pids(sockets: Path) -> list[int]:
+    """Pids of the_lab.api servers listening on this lab's two sockets, found by their exact ``--uds`` argument (they leave no pid file)."""
+    ours = {f"{sockets}/{name}.sock".encode() for name in ("thelab", "thelab-hidden")}
+    found = []
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            words = cmdline.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if (
+            b"--uds" in words
+            and words[words.index(b"--uds") + 1] in ours
+            and cmdline.parent.stat().st_uid == os.getuid()
+        ):
+            found.append(int(cmdline.parent.name))
+    return found
+
+
+def containers(ctx: Ctx) -> list[str]:
+    """Names of all podman containers of the lab's podman store."""
+    return run(
+        ctx, ["podman-hpc", "ps", "-a", "--format", "{{.Names}}"], env=ctx.podman_env
+    ).split()
+
+
+def sockets_of(ctx: Ctx) -> Path | None:
+    """The lab's sockets folder: from the lock record, else from the ``start`` marker."""
+    _, record = lock_status(ctx.state)
+    start = marked(ctx, "start")
+    return (
+        Path(record["sockets"]) if record else Path(start["sockets"]) if start else None
+    )
+
+
+# ------------------------------------------------------------------------------------------------------ stages
+
+
+def git(ctx: Ctx, repo: Path, *args: str) -> str:
+    """Run ``git -C <repo> <args>`` with an identity that is no address (``commit`` needs one) and no signing."""
+    identity = [
+        "-c",
+        "user.name=rehearsal",
+        "-c",
+        "user.email=rehearsal",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    return run(ctx, ["git", "-C", str(repo), *identity, *args])
+
+
+def preflight(ctx: Ctx) -> None:
+    """Refuse to go on unless the code, images, the_lab.api, the queue, the login node and the folders are right; print what will be used (plan R2, R8, R11, Section 6.4)."""
+    source, root = raw(ctx.source), ctx.root.resolve()
+    if git(ctx, ctx.worktree, "status", "--porcelain").strip():
+        raise StageError(
+            f"{ctx.worktree} has uncommitted changes: the rehearsal runs from a clean worktree at a named commit"
+        )
+    wanted = [
+        source["agents"]["image"],
+        *(t["image"] for t in source["templates"].values()),
+    ]
+    have = run(
+        ctx,
+        [
+            "podman-hpc",
+            "images",
+            "--digests",
+            "--format",
+            "{{.Repository}}@{{.Digest}}",
+        ],
+        env=ctx.podman_env,
+    ).split()
+    if missing := [image for image in wanted if image not in have and not ctx.dry_run]:
+        raise StageError(
+            f"images not in the podman store of this login node: {missing}"
+        )
+    python = source["paths"]["the_lab_python"]
+    run(ctx, [python, "-c", "import the_lab"])
+    if queued := jobs(ctx, ""):
+        raise StageError(
+            f"{len(queued)} Slurm jobs of this user are queued or running (first: {queued[0]}); the rehearsal needs none"
+        )
+    kill = run(
+        ctx,
+        [
+            "busctl",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "KillUserProcesses",
+        ],
+    )
+    if "false" not in kill and not ctx.dry_run:
+        raise StageError(
+            "logind ends the user's processes at logout (KillUserProcesses is not false) on this node"
+        )
+    real = [ctx.source, Path(source["paths"]["site_file"]).parent, ctx.source.parent / "secrets", *(Path(source["paths"][k]) for k in ("scratch", "notebook", "library", "backup_dir"))]  # fmt: skip
+    for path in map(Path.resolve, real):
+        if root == path or root in path.parents or path in root.parents:
+            raise StageError(
+                f"--root {root} overlaps {path}, which belongs to the real test lab"
+            )
+    if source["lab"]["instance"] == INSTANCE:
+        raise StageError(f"the source is itself an instance called {INSTANCE!r}")
+    headroom = free_memory_gib()
+    if (
+        headroom
+        < LabManagerConfig(**source.get("lab_manager", {})).admission_min_free_gib
+    ):
+        raise StageError(
+            f"only {headroom:.1f} GiB of memory are free for this user; the lab starts no agent below admission_min_free_gib"
+        )
+    print(f"{'preflight dry run: nothing was checked' if ctx.dry_run else 'preflight ok'}. code: {ctx.worktree}\n  root: {root}\n  source (read once): {ctx.source}\n  images: {wanted}\n  the_lab python: {python}\n  free memory: {headroom:.1f} GiB")  # fmt: skip
+
+
+def prepare(ctx: Ctx) -> None:
+    """Build the instance (plan Section 2.2): the clone of the test lab's private repository with one settings commit, the derived site file, the placeholder token, the role files; validate all of it."""
+    if ctx.private.exists():
+        raise StageError(
+            f"{ctx.private} exists but `prepare` did not finish: remove {ctx.root} (after checking it holds nothing else) and run it again"
+        )
+    if ctx.probe and "probe_command" not in UsageConfig.model_fields:
+        raise StageError(
+            "--probe needs the setting usage.probe_command, which this lab's settings model does not have yet (task T3); run without --probe"
+        )
+    settings = raw(ctx.source)
+    site_source = Path(settings["paths"]["site_file"])
+    if not ctx.dry_run:
+        for folder in (ctx.root, ctx.private.parent):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder.chmod(0o700)
+    run(
+        ctx,
+        [
+            "git",
+            "clone",
+            "-q",
+            "--no-hardlinks",
+            "--",
+            str(ctx.source),
+            str(ctx.private),
+        ],
+    )
+    if ctx.dry_run:
+        print(
+            "would write: lab.yaml and its commit, the derived site file and its repository, the token file, the role files"
+        )
+        return
+    ctx.private.chmod(0o700)
+    # The derived site file: the real one without ``mail`` (nothing is sent) and ``qos.shared`` (S5 is not part of the rehearsal).
+    site = yaml.safe_load(site_source.read_text())
+    site.pop("mail", None)
+    site["qos"].pop("shared", None)
+    sites = ctx.private.parent / "sites"
+    sites.mkdir(mode=0o700)
+    (sites / site_source.name).write_text(yaml.safe_dump(site, sort_keys=False))
+    git(ctx, sites, "init", "-q", "-b", "main")
+    git(ctx, sites, "add", site_source.name)
+    git(
+        ctx,
+        sites,
+        "commit",
+        "-q",
+        "-m",
+        "the site file without mail and the shared QOS",
+    )
+    # The placeholder token beside the private repository (``serve`` reads ``private.parent/secrets/claude_token``).
+    secrets = ctx.private.parent / "secrets"
+    secrets.mkdir(mode=0o700)
+    write_durable(secrets / "claude_token", REHEARSAL_TOKEN + "\n", 0o600)
+    # The scripted programs, one role file each, from the builder of task T1.
+    spec = importlib.util.spec_from_file_location("rehearsal_agent", ctx.agent_file)
+    if spec is None or spec.loader is None:
+        raise StageError(f"{ctx.agent_file} (task T1) does not exist")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    if not hasattr(builder, "write_role_files"):
+        raise StageError(f"{ctx.agent_file} has no write_role_files(folder: Path)")
+    (ctx.root / "roles").mkdir(mode=0o700)
+    builder.write_role_files(ctx.root / "roles")
+    # lab.yaml: the one commit of settings.
+    zone = settings.get("digest", {}).get(
+        "timezone", DigestConfig.model_fields["timezone"].default
+    )
+    now = datetime.now(ZoneInfo(zone))
+
+    def due(
+        minutes: int,
+    ) -> str:  # "HH:MM" in ``zone``, after the planned start, on the same day
+        when = now + timedelta(minutes=minutes)
+        if when.date() != now.date():
+            raise StageError(
+                f"{minutes} minutes from now is after midnight in {zone}: run `prepare` earlier in the day"
+            )
+        return when.strftime("%H:%M")
+
+    settings["lab"]["instance"] = INSTANCE
+    settings["paths"] |= {"site_file": str(sites / site_source.name), "scratch": str(ctx.lab), "notebook": str(ctx.notebook), "library": str(ctx.root / "library"),
+                          "backup_dir": str(ctx.root / "backups"), "role_dir": str(ctx.root / "roles"), "hooks_dir": str(ctx.worktree / "hooks")}  # fmt: skip
+    settings["lab_manager"] = {
+        **settings.get("lab_manager", {}),
+        "watchdog_minutes": 2,
+        "stop_grace_minutes": 2,
+        "agent_command": AGENT_COMMAND,
+    }
+    settings["usage"] = {
+        **settings.get("usage", {}),
+        "resume_stagger_minutes": 1,
+        "lab_reading": "none",
+    }
+    if ctx.probe:  # option (b) of Q-REH-2: the fake probe session; the limits file must exist before the pause (plan 5.3, step 0)
+        settings["usage"] |= {
+            "lab_reading": "probe_session",
+            "probe_command": [
+                sys.executable,
+                str(ctx.worktree / "tests" / "fakes" / "claude.py"),
+            ],
+        }
+        (ctx.lab / "usage-reader").mkdir(mode=0o700, parents=True)
+        limits = {"five_hour": {"used_percentage": 90, "resets_at": int(time.time()) + 86400}, "seven_day": {"used_percentage": 40, "resets_at": int(time.time()) + 5 * 86400}}  # fmt: skip
+        (ctx.lab / "usage-reader" / "probe_limits.json").write_text(json.dumps(limits))
+    settings["pings"] |= {"slack": False, "audiences": {"professor": {"normal": ["inbox"], "urgent": ["inbox"]}, "owner": {"normal": [], "urgent": []}}}  # fmt: skip
+    settings["acceptance"]["seeds"] = SEEDS_PER_ARM
+    for template in settings["templates"].values():
+        template["max_steps"] = TRIAL_STEPS
+    settings["digest"] = {"time": due(ctx.digest_minutes), "timezone": zone}
+    settings["backup"] = {"time": due(ctx.backup_minutes), "timezone": zone}
+    (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+    git(ctx, ctx.private, "add", "lab.yaml")
+    git(ctx, ctx.private, "commit", "-q", "-m", "settings of the dress rehearsal")
+    validate_instance(ctx)
+
+
+def validate_instance(ctx: Ctx) -> None:
+    """Load what ``prepare`` wrote through the lab's own models and check that nothing can leave the rehearsal.
+
+    Raises
+    ------
+    StageError
+        Listing every problem: a model refuses a file, Slack or e-mail is on, the site file has ``mail`` or the shared QOS, a
+        path is outside the root, the token file is not the placeholder, a role file is missing, or a repository is not committed.
+    """
+    if ctx.dry_run:  # the lab's own repository check runs git
+        print(
+            "would validate the instance with the lab's models and check_config_repos"
+        )
+        return
+    lab, site = load_config(ctx.private)
+    settings, site_raw = (
+        raw(ctx.private),
+        yaml.safe_load(lab.paths.site_file.read_text()),
+    )
+    Settings.model_validate(settings)
+    shared = SiteSettings.model_validate(site_raw).qos.shared
+    pings, root = PingConfig.model_validate(settings["pings"]), ctx.root.resolve()
+    problems = []
+    if lab.lab_manager.agent_command != AGENT_COMMAND:
+        problems.append("lab_manager.agent_command is not the scripted program")
+    if pings.slack or any(
+        "email" in c for a in pings.audiences.values() for c in (*a.normal, *a.urgent)
+    ):
+        problems.append("Slack is on, or an audience has the email channel")
+    if site.mail is not None or shared is not None:
+        problems.append("the site file has mail or qos.shared")
+    problems += [f"paths.{k} is outside {root}" for k in ("scratch", "notebook", "library", "backup_dir", "role_dir", "site_file") if root not in getattr(lab.paths, k).resolve().parents]  # fmt: skip
+    problems += [
+        f"role file {name} is missing"
+        for name in ROLE_FILES
+        if not (lab.paths.role_dir / name).is_file()
+    ]
+    token = ctx.private.parent / "secrets" / "claude_token"
+    try:
+        if check_private(token).read_text().strip() != REHEARSAL_TOKEN:
+            problems.append(f"{token} does not hold the placeholder token")
+        check_config_repos(ctx.private, lab.paths.site_file)
+    except (ValueError, OSError) as error:
+        problems.append(str(error))
+    if problems:
+        raise StageError(
+            "the instance is not safe to start:\n- " + "\n- ".join(problems)
+        )
+
+
+# The checks below are tables of "what is true, within how many minutes": one line each, so that the order of the plan reads down the page.
+# fmt: off
+def start(ctx: Ctx) -> dict:
+    """Step 1: ``autoresearch start``, then the lock, the four containers, the restart event and the stand-in's materials."""
+    validate_instance(ctx)
+    if not serve_record(ctx, required=False):
+        lab_cli(ctx, "start")
+    record = expect(ctx, "serve holds the lock", lambda: serve_record(ctx, required=False), 2)
+    names = [lab_name(INSTANCE, agent) for agent in CAST]
+    expect(ctx, f"containers {names} run", lambda: set(names) <= set(containers(ctx)), 3)
+    expect(ctx, "lab_manager.restarted says 0 of 4 agents were not resumed", lambda: any("0 of 4" in e["summary"] for e in events(ctx, "lab_manager.restarted")), 3)
+    expect(ctx, "the stand-in's home has materials/", lambda: (ctx.lab / "standin" / "home" / "materials").is_dir(), 2)
+    return {"sockets": record["sockets"]} if record else {}
+
+
+def flow(ctx: Ctx) -> None:
+    """Steps 2 to 15 and 13b, with case 1 (``serve`` killed and started again) while the student jobs run; plan Sections 4 and 5.1."""
+    expect(ctx, "step 2: the stand-in changed the settings", lambda: decided(ctx, "config_reload", "stand_in"), 10)
+    expect(ctx, "step 3: the relay typed the stand-in's line", lambda: events(ctx, "relay.sent"), 5)
+    expect(ctx, "step 5: an approval is needed and student2's budget is allocated", lambda: events(ctx, "approval.needed") and decided(ctx, "budget_allocation", "postdoc"), 10)
+    expect(ctx, "step 6: the stand-in approved", lambda: events(ctx, "approval.decided") and decided(ctx, "approval", "stand_in"), 10)
+    expect(ctx, "step 7: two approach notes", lambda: len(events(ctx, "approach.proposed")) >= 2, 10)
+    expect(ctx, "step 9: two student jobs, one running", lambda: (now := jobs(ctx)) and sum("visible-" in j[1] for j in now) >= 2 and any(j[2] == "RUNNING" for j in now), 15)
+    # Case 1: kill -KILL leaves no clean-up; the servers die with their parent; a new start adopts the agents and the jobs.
+    records = agents(ctx)
+    before = {"sockets": (serve_record(ctx, required=False) or {}).get("sockets"), "jobs": [j[0] for j in jobs(ctx)],
+              "sessions": {a: r["session_id"] for a, r in records.items()}, "started": {a: r["started_at"] for a, r in records.items()}}
+    if marker(ctx, "kill-serve", **before):
+        run(ctx, ["kill", "-KILL", str(serve_record(ctx)["pid"])])
+    before = marked(ctx, "kill-serve") or before
+    expect(ctx, "both the_lab.api servers are gone", lambda: not server_pids(Path(before["sockets"] or "/nonexistent")), 2)
+    if not serve_record(ctx, required=False):
+        lab_cli(ctx, "start")
+    expect(ctx, "case 1: the lock is alive on the same sockets folder", lambda: (r := serve_record(ctx, required=False)) and r["sockets"] == before["sockets"], 3)
+    expect(ctx, "case 1: 0 agents were not resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 of 4" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
+    expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn", lambda: all(
+        (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["started_at"] > before["started"][a]
+        and r["stop_reason"] == "lab_restart" and r["stopped_mid_turn"] for a in before["sessions"]), 5)
+    expect(ctx, "step 11: each of the 8 trials was scored once and counted once", lambda: len(done := {t: s for t, s in trial_states(ctx).items() if "counted" in s}) >= 8 and all(s.count("scored") == s.count("counted") == 1 for s in done.values()), 20)
+    if before["jobs"]:
+        expect(ctx, "step 11: the jobs ended COMPLETED", lambda: set(run(ctx, ["sacct", "-j", ",".join(before["jobs"]), "-X", "-n", "-P", "-o", "State"]).split()) == {"COMPLETED"}, 10)
+    expect(ctx, "step 13: both reports accepted by the postdoc and approved by the stand-in", lambda: len(events(ctx, "report.accepted_by_postdoc")) >= 2 and len(decided(ctx, "mark", "stand_in", "approved_by_professor")) >= 2, 10)
+    expect(ctx, "step 13b: the postdoc was nudged", lambda: agents(ctx)["postdoc"]["stop_reason"] == "nudge", 10)
+    verdict = expect(ctx, "step 15: the candidate has a verdict", lambda: decided(ctx, "acceptance", "lab_manager"), 20)
+    if ctx.dry_run:
+        return
+    if verdict[-1].value["verdict"] != "rejected":  # plan Section 4, step 15: both arms run the baseline's code
+        raise StageError(f"verdict {verdict[-1].value['verdict']!r}, expected 'rejected': 'accepted' is a false acceptance and 'not_judged' a failure; investigate before going on")
+    if not all(e["data"].get("hidden") for e in events(ctx) if e["event"].startswith("candidate.")) or len(events(ctx, "approach.proposed")) != 2:
+        raise StageError("a candidate event lacks data.hidden, or a student wrote a second approach note")
+
+
+def recover(ctx: Ctx) -> None:
+    """Case 2 (an agent's container killed) and case 3 (usage at 95 percent); plan Sections 5.2 and 5.3."""
+    student, home = "student2-g1", ctx.lab / "agents"
+    died = len(events(ctx, "agent.died"))
+    if marker(ctx, "kill-container", died=died):
+        run(ctx, ["podman-hpc", "rm", "--force", "--time", "10", lab_name(INSTANCE, student)], env=ctx.podman_env)
+    died = (marked(ctx, "kill-container") or {"died": died})["died"]
+    expect(ctx, "case 2: the watchdog started the student again", lambda: any(e["subject"] == student and "started again" in e["summary"] for e in events(ctx, "agent.died")[died:]), 4)
+    expect(ctx, "case 2: its record runs, its container exists, its program found its progress file", lambda: agents(ctx)[student]["state"] == "running" and lab_name(INSTANCE, student) in containers(ctx) and (home / student / "home" / ".rehearsal" / "progress.json").exists(), 3)
+    probe = raw(ctx.private)["usage"]["lab_reading"] == "probe_session"
+    if probe and "probe_command" not in UsageConfig.model_fields:
+        raise StageError("case 3 with the fake probe needs usage.probe_command, which the settings model does not have yet (task T3)")
+    # Case 3: the scripted student1 runs the status line with these limits, then renames the file (plan 5.3, step 1).
+    limits = {"five_hour": {"used_percentage": 95, "resets_at": int(time.time()) + 3 * 3600}, "seven_day": {"used_percentage": 40, "resets_at": int(time.time()) + 3 * 86400}}
+    if marker(ctx, "usage-request") and not ctx.dry_run:
+        (home / "student1-g1" / "home" / ".rehearsal").mkdir(parents=True, exist_ok=True)
+        write_durable(home / "student1-g1" / "home" / ".rehearsal" / "usage_request.json", json.dumps(limits))
+    pause = ctx.state / "pause.json"
+    expect(ctx, "case 3: the lab is paused for usage, every agent but the stand-in", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
+           and all(agents(ctx)[a]["state"] == "paused" and agents(ctx)[a]["stop_reason"] == "usage" for a in CAST[:3]) and agents(ctx)["standin"]["state"] == "running", 3)
+    if not probe and pause.exists():
+        lab_cli(ctx, "resume")  # option (a): the owner's resume
+    expect(ctx, "case 3: the pause is gone and every agent runs", lambda: not pause.exists() and all(r["state"] == "running" for r in agents(ctx).values()), 8)
+    if probe:  # option (b): the lab's own reading ended the pause, one agent a minute
+        reading = Reading.model_validate_json((ctx.state / "lab_reading.json").read_text())
+        starts = sorted(datetime.strptime(agents(ctx)[a]["started_at"], "%Y-%m-%dT%H:%M:%SZ") for a in CAST[:3])
+        if reading.five_hour.used_percentage != 90 or events(ctx, "usage.reading_disputed") or any((b - a).total_seconds() < 45 for a, b in itertools.pairwise(starts)):
+            raise StageError(f"case 3: the lab's reading was {reading.five_hour.used_percentage}, a dispute was raised, or the agents did not restart about 60 s apart ({starts})")
+# fmt: on
+
+
+def catch_job(ctx: Ctx, name: str, what: str, minutes: float, cancel: bool) -> dict:
+    """Wait for a new visible-server job of this lab, write its id to marker ``name`` and, with ``cancel`` and if it is still pending, ``scancel`` it by id; return the marker."""
+    if info := marked(ctx, name):
+        return info
+    earlier = [
+        marked(ctx, n) or {} for n in ("kill-serve", "s3", "s7-1", "s7-2")
+    ]  # the jobs of step 9, S3 and the first try of S7
+    seen = {
+        *(i for m in earlier for i in m.get("jobs", [])),
+        *(m["id"] for m in earlier if "id" in m),
+    }
+    found: dict = {}
+
+    def appeared() -> bool:
+        for job_id, _, state in jobs(ctx, JOBS + "visible-"):
+            if job_id not in seen:
+                found.update(id=job_id, state=state)
+                return True
+        return False
+
+    expect(ctx, what, appeared, minutes, poll=1 if cancel else None)
+    found = found or {"id": "1", "state": "PENDING"}  # a dry run
+    marker(ctx, name, **found)  # before the cancel, so that a rerun does not act twice
+    if cancel and found["state"] == "PENDING":
+        run(ctx, ["scancel", found["id"]])
+    return found
+
+
+# fmt: off
+def site(ctx: Ctx) -> None:
+    """S3 (a trial past its limit), S7 (a job cancelled while pending), step 17b (approach end and replacement), S6 (the scorer's limits); plan Sections 4 and 5.4 to 5.5."""
+    def row(job: str) -> list[str]:  # State, ElapsedRaw, NNodes of a job from sacct ("" where it has no answer yet)
+        return [*run(ctx, ["sacct", "-j", job, "-X", "-n", "-P", "-o", "State,ElapsedRaw,NNodes"]).strip().split("|"), "", ""][:3]
+
+    s3 = catch_job(ctx, "s3", "S3: student2's sleeping batch is queued", 15, cancel=False)
+    state = expect(ctx, "S3: Slurm ended the job for its walltime", lambda: (r := row(s3["id"]))[0].startswith("TIMEOUT") and r, 20) or ["TIMEOUT", "0", "1"]
+    for attempt in (1, 2):  # the second try is the last (plan 5.5)
+        s7 = catch_job(ctx, f"s7-{attempt}", f"S7 try {attempt}: the reverted batch is queued", 20, cancel=True)
+        if s7["state"] == "PENDING":
+            break
+    else:
+        raise StageError("S7: both jobs started before they could be cancelled; no pending job was caught")
+    expect(ctx, "S3: the trials failed with reason walltime", lambda: any(e["data"].get("failure") == "walltime" for e in events(ctx, "trial.state")), 10)
+    expect(ctx, "S3: the charge equals ElapsedRaw x nodes", lambda: (c := job_charges(ctx, s3["id"])) and abs(sum(c) - int(state[1]) * int(state[2]) / 3600) <= 0.001 * len(c) + 1e-6, 10)
+    expect(ctx, "S7: sacct gives ElapsedRaw and NNodes as digits", lambda: all(x.isdigit() for x in row(s7["id"])[1:]), 5)
+    expect(ctx, "S7: the lab charged the cancelled job nothing", lambda: (c := job_charges(ctx, s7["id"])) and sum(c) == 0, 10)
+    print(f"S7: job {s7['id']} was cancelled while {s7['state']}; the failure reasons the lab gave its trials are in state/events.jsonl")
+    expect(ctx, "step 17b: student2's close report was approved, g1 replaced, g2 runs", lambda: len(decided(ctx, "mark", "stand_in", "approved_by_professor")) >= 3
+           and agents(ctx)["student2-g1"]["state"] == "replaced" and agents(ctx)["student2-g2"]["state"] == "running" and lab_name(INSTANCE, "student2-g2") in containers(ctx), 20)
+    # S6 in a session of the lab's own tmux server, so that it has the login scope of ``serve``; never with AUTORESEARCH_RUN_S15 (it submits a job).
+    if os.environ.get("AUTORESEARCH_RUN_S15"):
+        raise StageError("AUTORESEARCH_RUN_S15 is set in this shell; unset it: with it the S6 test submits a Slurm job outside the lab")
+    image, log, done, tree = next(iter(raw(ctx.private)["templates"].values()))["image"], ctx.root / "driver" / "s6.log", ctx.root / "driver" / "s6.exit", shlex.quote(str(ctx.worktree))
+    command = (f"cd {tree} && source scripts/dev_env.sh >/dev/null && unset AUTORESEARCH_RUN_S15 && PYTHONPATH={tree} AUTORESEARCH_TRIAL_IMAGE={shlex.quote(image)} "
+               f"{shlex.quote(sys.executable)} -m pytest -m site tests/site/test_scorer_site.py -k test_the_scorer_container_walls 2>&1 | tee {log}; echo ${{PIPESTATUS[0]}} > {done}")
+    if marker(ctx, "s6-start"):
+        run(ctx, ["tmux", "-S", f"{serve_record(ctx)['sockets']}/tmux.sock", "new-session", "-d", "-s", lab_name(INSTANCE, "s6"), "--", "bash", "-c", command])
+    expect(ctx, "S6: the scorer container's limits test ended", done.exists, 15)
+    if not ctx.dry_run and (done.read_text().strip() != "0" or " passed" not in log.read_text()):
+        raise StageError(f"S6 failed; see {log}")
+
+
+def digest(ctx: Ctx) -> None:
+    """Step 18: the digest is written at ``digest.time`` and the stand-in reads it. Run again if the time has not come."""
+    expect(ctx, "step 18: digest.ready reached the inbox (if this times out before digest.time of lab.yaml, run the stage again)", lambda: events(ctx, "digest.ready"), 20)
+    expect(ctx, "step 18: the stand-in marked the digest read", lambda: decided(ctx, "digest_read", "stand_in"), 10)
+
+
+def restore(ctx: Ctx) -> None:
+    """Case 4 (a damaged message file restored from the backup) and step 21; plan Section 5.6."""
+    backups = Path(raw(ctx.private)["paths"]["backup_dir"])
+    date = expect(ctx, "the nightly backup exists (if this times out before backup.time of lab.yaml, run the stage again)", lambda: (list_backups(backups) or [None])[-1], 20) or "0000-00-00"
+    if marker(ctx, "stop"):
+        lab_cli(ctx, "stop")
+    expect(ctx, "case 4: the agents stopped as owner_stop; only the stand-in, never asked to wind down, stopped mid-turn",
+           lambda: all(r["state"] == "stopped" and r["stop_reason"] == "owner_stop" and r["stopped_mid_turn"] == (a == "standin") for a, r in agents(ctx).items() if r["state"] != "replaced"), 4)
+    if record := serve_record(ctx, required=False):
+        run(ctx, ["kill", "-TERM", str(record["pid"])])
+    expect(ctx, "serve ended and released the lock", lambda: lock_status(ctx.state)[0] == "free", 3)
+    file = backup_roots(ctx.private, ctx.lab)["visible"] / "messages.json"
+    if marker(ctx, "damage", size=file.stat().st_size if file.exists() else 0):  # the marker first: a rerun never damages the restored file
+        print(f"{'would damage' if ctx.dry_run else 'damaging'} {file}: copied aside, then cut to half")
+        if not ctx.dry_run:
+            shutil.copy2(file, ctx.root / "driver" / "messages.before.json")
+            file.write_bytes(file.read_bytes()[: file.stat().st_size // 2])
+    if marker(ctx, "restore"):
+        lab_cli(ctx, "restore", date, "--only", "visible/messages.json")
+    if not ctx.dry_run:
+        lost = sorted((backups / "lost").glob("*/record.json"))
+        if not lost or not json.loads(lost[-1].read_text())["completed"] or file.read_bytes() != (backups / date / "visible" / "messages.json").read_bytes():
+            raise StageError(f"case 4: the restore record is missing or incomplete ({lost[-1:]}), or messages.json differs from the backup's copy")
+        print(f"case 4: restored {date}; the file held {marked(ctx, 'damage')['size']} bytes before the damage; messages written since the backup are lost, as designed")
+    if not serve_record(ctx, required=False):
+        lab_cli(ctx, "start")
+    expect(ctx, "serve runs again", lambda: serve_record(ctx, required=False), 2)
+    lab_cli(ctx, "resume")  # a cold start does not start stopped agents
+    expect(ctx, "case 4: every agent runs", lambda: all(r["state"] in ("running", "replaced") for r in agents(ctx).values()), 6)
+    expect(ctx, "step 21: the stand-in wrote an experience report", lambda: any((ctx.lab / "standin" / "home" / "experience_reports").glob("*")), 10)
+# fmt: on
+
+
+# fmt: off
+def cleanup(ctx: Ctx) -> None:
+    """List what is left and remove only the rehearsal's own: ``serve``, the_lab.api servers, jobs ``thelab-rehearsal--*``, containers and tmux sessions ``rehearsal--*``, the sockets folder; the files only with ``--remove-root`` (plan Section 6.2)."""
+    sockets = sockets_of(ctx) or (Path("<sockets>") if ctx.dry_run else None)
+    if record := serve_record(ctx, required=False):
+        lab_cli(ctx, "stop", check=False)  # winds the agents down; fails harmlessly if no control socket answers
+        run(ctx, ["kill", "-TERM", str(record["pid"])])
+        expect(ctx, "serve ended", lambda: lock_status(ctx.state)[0] != "alive", 3)
+    for pid in server_pids(sockets) if sockets else []:
+        run(ctx, ["kill", "-TERM", str(pid)])
+
+    def sweep(kind: str, items: list[tuple[str, str]], prefix: str, remove: list[str]) -> None:
+        """Print each ``(id to remove it by, name)``; run ``remove + [id]`` for those whose name starts with ``prefix``."""
+        for key, name in items:
+            print(f"{kind} {name}: " + ("ours" if name.startswith(prefix) else "not ours, left alone"))
+            if name.startswith(prefix):
+                run(ctx, [*remove, key], env=ctx.podman_env if remove[0] == "podman-hpc" else None)
+
+    sweep("job", [(j[0], j[1]) for j in jobs(ctx, "")], JOBS, ["scancel"])
+    # Containers before tmux: ending a pane does not end its container (plan 6.2).
+    sweep("container", [(n, n) for n in containers(ctx)], f"{INSTANCE}--", ["podman-hpc", "rm", "--force", "--time", "10"])
+    if sockets and ((sockets / "tmux.sock").exists() or ctx.dry_run):
+        sessions = run(ctx, ["tmux", "-S", f"{sockets}/tmux.sock", "list-sessions", "-F", "#{session_name}"], check=False).split()
+        sweep("tmux session", [(f"={n}", n) for n in sessions], f"{INSTANCE}--", ["tmux", "-S", f"{sockets}/tmux.sock", "kill-session", "-t"])
+    if sockets and re.fullmatch(r"/tmp/ar-[0-9a-f]{16}", str(sockets)) and not ctx.dry_run:
+        shutil.rmtree(sockets, ignore_errors=True)
+    if ctx.remove_root and not ctx.dry_run:
+        shutil.rmtree(ctx.root)
+        print(f"removed {ctx.root} (it held a copy of the hidden case set)")
+    print("cleanup done")
+# fmt: on
+
+
+STAGES = {
+    "preflight": preflight,
+    "prepare": prepare,
+    "start": start,
+    "flow": flow,
+    "recover": recover,
+    "site": site,
+    "digest": digest,
+    "restore": restore,
+    "cleanup": cleanup,
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run one stage: skip it if finished, stop if the stage before it has not finished, mark it when it ends."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("stage", choices=STAGES)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        required=True,
+        help="<scratch>/rehearsal: everything the rehearsal writes goes here",
+    )
+    parser.add_argument(
+        "--source",
+        type=Path,
+        required=True,
+        help="the test lab's private repository (read once, by git clone)",
+    )
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="prepare: case 3 with the fake probe session (needs usage.probe_command)",
+    )
+    parser.add_argument(
+        "--digest-minutes",
+        type=int,
+        default=90,
+        help="prepare: digest.time is this long after now",
+    )
+    parser.add_argument(
+        "--backup-minutes",
+        type=int,
+        default=120,
+        help="prepare: backup.time is this long after now",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the external commands, run none, skip waits and checks",
+    )
+    parser.add_argument(
+        "--remove-root",
+        action="store_true",
+        help="cleanup: also remove --root (after the findings are written)",
+    )
+    args = parser.parse_args(argv)
+    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root)  # fmt: skip
+    stage, names = args.stage, list(STAGES)
+    before = (
+        names[names.index(stage) - 1] if stage not in ("preflight", "cleanup") else None
+    )
+    try:
+        if stage != "cleanup" and marked(ctx, stage):
+            print(f"{stage}: already done ({ctx.root / 'driver' / (stage + '.json')})")
+            return
+        if before and not marked(ctx, before) and not ctx.dry_run:
+            raise StageError(
+                f"run `{before}` first (no {ctx.root / 'driver' / (before + '.json')})"
+            )
+        info = STAGES[stage](ctx) or {}
+        if stage != "cleanup":
+            marker(ctx, stage, **info)
+    except (
+        StageError,
+        LockHeld,
+        FileNotFoundError,
+    ) as error:  # a missing file means an earlier stage has not run
+        sys.exit(f"rehearsal {stage}: {error}")
+
+
+if __name__ == "__main__":
+    main()

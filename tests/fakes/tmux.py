@@ -109,6 +109,10 @@ def main(argv):
             )  # fmt: skip
             save(folder / f"{name}.json", {"dead": False, "status": None, "remain": remain, "child": None, "pid": wrapper.pid})  # fmt: skip
         return 0
+    if command == "list-sessions":  # -F '#{session_name}': one name per line
+        for state in sorted(folder.glob("*.json")):
+            print(state.stem)
+        return 0
     if command in {
         "list-panes",
         "capture-pane",
