@@ -512,6 +512,7 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | `rounds.meeting_max` | 3 | Counting the first (C-45) | 3 |
 | `communication.request_max_words` | 200 | Postdoc request form (Plan L426) | 3 |
 | `communication.claim_max_chars` | 240 | Key-finding claim (Plan L341) | 2 |
+| `communication.handoff_max_chars` | 12000 | The running handoff note of a problem, all fields together; **proposed** size, about three pages (owner's running note, 14 Dec; R5-31) | 3 |
 | `communication.message_max_chars` | 4000 | Any the_lab.api message from an agent (protects `messages.json`, audit §1) | |
 | `communication.key_finding_response_hours` | 24 | Seal deadline for responses (Plan L356) | 2 |
 | `communication.position_deadline_hours` | 12 | Meeting positions | 3 |
@@ -648,6 +649,7 @@ screen: {seeds: 3, due_share: 0.5, engineer_rounds: 5}
 refinement: {max_rounds: 3, budget_share: 0.2}   # from phase 3
 communication:
   message_max_chars: 4000
+  handoff_max_chars: 12000       # from phase 3
   objection_turns: 2
   max_open_requests: 3
   claim_max_chars: 240            # from phase 2
@@ -720,7 +722,7 @@ agent never writes the notebook directly; the mount is read-only.
 | Postdoc request | `R-0001` | `requests/R-0001.md` |
 | Question to the professor | `Q-0001` | `questions/Q-0001.md` (review R3-2) |
 | Digest | `D-<YYYY-MM-DD>` | `digests/D-2026-12-14.md` |
-| Handoff note | `HO-001` | `problems/P-001/handoffs/HO-001.md` |
+| Handoff note | `HO-P-001`, one running note per problem | `problems/P-001/handoff.md`; each update is a new commit, so the notebook's git history keeps every version (R5-31) |
 | Alert | `AL-0001` | `alerts/AL-0001.md` |
 | Direction | `DIR-01` | `directions/DIR-01.md` (Phase 3) |
 | Meeting figure | — | `meetings/figures/<M-id>_<n>.png`, made lab-side (Section 10, item 10) |
@@ -832,7 +834,7 @@ Section 6).
 | `meeting` | A: `type: planning\|result_review\|alert\|refinement\|fault\|key_finding\|general`, `problem: P-id\|null`, `invitees`, `figures: [{trials: [T-ids], measure}]` (professor meetings, Section 10, item 10). L: `convener`, `professor: none\|requested\|attending`, `thread_id`, `position_deadline`, `round`, `status: packet\|positions\|critique\|synthesis\|closed`, `outcome` (one line from the synthesis), `board` (the thread board's decisions and action items, copied once at closing; Section 10, item 9). Body: Packet (agenda, question, evidence), then for professor meetings the six request sections of Plan L522-527 (The ask, Why now, The decision, Supporting material, Disagreement, If you do not answer), then Positions, Critique, Synthesis, Minutes, appended in that order (Plan L529). Every agent-written section is written as a quoted block under a heading the lab writes; the "Professor's decision" section is written only by the lab from the console form, so agent text cannot create it (R-SHOW) |
 | `request` | A: `reason: approach_note\|report_verdict\|blocked\|problem_change\|more_budget\|early_kill\|early_success\|overlap\|alert\|fault`, `problem`, `fields` (per reason, Plan L410-420), `links: [R-ids]`. P: `mark: warranted\|unwarranted\|null`, closing through `reply_request`. L: `student`, `judged: bool` (from the reason), `status: open\|held\|answered\|closed`, `round_cap`, `extensions: [{at, reason}]`, `unresolved: bool`, `thread_id`. Rounds used are counted from the thread, not stored |
 | `digest` | L: `period`, `facts` (Section 8, "Digest"), `memo: MEMO-id\|null`. Body: the postdoc's commentary through `write_digest_commentary`, optional (Plan L1095). "Read" is a `digest_read` decision, not a field |
-| `handoff` | A: `learned` (what the student learned that the next agent should know), `next_ideas`, `traps_in_code`, `open_items`. L: `student`, `problem`, `approach` (Plan L769; owner, 14 Dec, R5-30) |
+| `handoff` | One running note per problem. A: `learned` (what the students learned that the next agent should know), `next_ideas`, `traps_in_code` (every trick the code depends on, also commented in the code), `open_items`; together at most `communication.handoff_max_chars`. L: `student` and `approach` of the latest update, `problem` (Plan L769; owner, 14 Dec, R5-30, R5-31) |
 | `alert` | A (postdoc or professor): `scope: {paths: [globs of project files], data: [data paths]}`, `reason`. L: `main_commit` (the `main` at raise time). Raiser and clearing are the `originator` and the `alert_cleared` decision (Section 3.2) |
 | `question` | A (postdoc): `text` (≤ `message_max_chars`), `links`. L: `thread_id`, `status: open\|answered\|closed` (`open` while the professor has not answered the latest message from the postdoc; `answered` after his answer; `closed` when he or the postdoc closes it). Phase 1 (review R3-2) |
 | `direction` | A (postdoc or professor): `title`, `goal`. L: `lab_api_idea_id` (the direction's node in the_lab.api's idea graph; problems and idea cards under it are its children, review W23). Body: background. `goal` is a locked field when the direction counts as the professor's (Section 10, item 1). Phase 3 |
@@ -1357,7 +1359,7 @@ call to it is refused with `not_offered`.
 | `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` with the verdict if accepted, otherwise `returned_by_postdoc` with the reason, after which the student may resubmit with `revises` (review R3-11); asks the professor to a live meeting if `affects_others` (Plan L516, Phase 3) | Audit present (from Phase 2) | 1 |
 | `write_audit` (K) | The A fields of `audit` | `AU-id` | Assigned target only | 2 |
 | `request_review` (S, P) | `commit_range`, `purpose` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946) | Author cannot send the reviewer messages | 2 |
-| `submit_review` (V) | The A fields of `review` | ok; author notified; one recheck | Assigned range only | 2 |
+| `submit_review` (V) | The A fields of `review` | ok; author notified; one recheck | Assigned range only. A trick the code depends on that is neither commented nor in the handoff's `traps_in_code` is a finding, and a review with such a finding fails (owner, 14 Dec; R5-31; `plans/role_pack.md`) | 2 |
 | `open_pull_request` (S) | `branch`, `description` | PR number | Passed review; no evaluation file touched (Plan L961) | 2 |
 | `propose_move` (P) | `student`, `to_problem`, `reason` | `MV-id`; the student is told | The student has no approach in progress (its last one is closed, Bad or rejected, and no new approach note of it is agreed); `to_problem` is open and is not the student's problem; one open proposal per student (owner, 14 Dec; R5-29) | 3 |
 | `answer_move` (S) | `move`, `decision: accept\|decline`, `reason` | ok; a `problem_move` decision either way | Answers only its own proposal. A decline stands: the student's choice wins, as for an approach (Plan L196), and the digest lists it. On accept, the student's next intent and approach belong to `to_problem`, its unspent allocation on the old problem returns to that pool, and the postdoc allocates on the new one with `allocate_budget`. Whether the conversation moves or a fresh agent takes the slot: Q-PLAN-10 (R5-29) | 3 |
@@ -1370,7 +1372,7 @@ call to it is refused with `not_offered`.
 | `write_direction`, `write_idea_card` (P) | The A fields of `direction` or `idea_card` | id | As `write_problem_statement` | 3 |
 | `write_memo` (P) | The A fields of `memo` | id | Numbers only as placeholders | 3 |
 | `write_digest_commentary` (P) | `digest`, `text` | ok | Numbers only as placeholders; optional | 1 |
-| `write_handoff` (S) | The A fields of `handoff` | `HO-id`; the lab manager then ends the session and starts a fresh agent in the slot, given the handoff notes of the problem as its first reading | Due at the end of every approach (closed, Bad or rejected) and when a problem is sent back; the student cannot go idle or start a new intent without it. A student whose accepted move (`answer_move`) is to a problem its own problem `waits_on` keeps its session instead (owner, 14 Dec, Q-PLAN-10 (c); R5-30) | 3 |
+| `write_handoff` (S) | The A fields of `handoff`: the whole updated note, written starting from the current one | `HO-id`; the lab manager then ends the session and starts a fresh agent in the slot, given the problem's handoff note as its first reading | Due at the end of every approach (closed, Bad or rejected) and when a problem is sent back; the student cannot go idle or start a new intent without it. A student whose accepted move (`answer_move`) is to a problem its own problem `waits_on` keeps its session instead (owner, 14 Dec, Q-PLAN-10 (c); R5-30) | 3 |
 | `library_add` (all) | `identifier: doi\|arxiv id\|url`, `bibtex: optional` | `key`, `verified: false` | Duplicate keys merged | 2 |
 | `library_verify` (all) | `key` | `verified`, `mismatch` | Lab-side lookup in the arXiv API or Crossref REST API; title and author surnames must match after normalization; plain URLs are verified only by the professor in the console. Results cached in the library (C-65) | 2 |
 | `add_evidence_card` (all) | `key`, `place`, `claim` | path | Key verified (Plan L542) | 2 |
@@ -2605,6 +2607,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-28 (owner, 14 Dec) | A screening report is due at `screen.due_share` 0.5 of the approach's agreed budget; gate 6 holds the next trial until it is in (Q-PLAN-9 (b), D-047) | 2.3, 2.4, 5.3 |
 | R5-29 (owner, 14 Dec) | A student may move to another problem between approaches: `propose_move` (postdoc) and `answer_move` (student), the student's choice standing on disagreement, decision kind `problem_move`; allocations follow the move within each pool (D-048; memory: Q-PLAN-10) | 3.4, 5.2 |
 | R5-30 (owner, 14 Dec) | A fresh student agent at the end of every approach, from a handoff note that gains `learned` and `approach`; the one exception is a move to the problem the student's own problem waits on (Q-PLAN-10 (c), D-049; confirm Q-PLAN-11) | 3.3, 5.2 |
+| R5-31 (owner, 14 Dec) | The handoff is one running note per problem (`HO-P-<n>`, `problems/<P>/handoff.md`), updated by each departing student, at most `communication.handoff_max_chars`; a review fails on a trick the code depends on that is neither commented nor listed in `traps_in_code` (Q-PLAN-11 (a), D-050) | 3.2, 3.3, 2.3, 5.2 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

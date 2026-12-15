@@ -96,10 +96,12 @@ flowchart TB
   has learned and what the next agent should know; the lab manager then ends that session
   and starts a **fresh agent** in the slot (your rule of 14 Dec 2026, which replaces the
   plan's "at the end of a problem", Plan L757). The one exception: a student moving to the
-  problem its own problem waits on keeps its conversation (Q-PLAN-10 (c); confirm in
+  problem its own problem waits on keeps its conversation (Q-PLAN-10 (c), confirmed in
   Q-PLAN-11). Only written material carries over: reports, findings, idea notes, code, the
-  library and the handoff notes; the conversation does not (Plan L769). This keeps each
-  conversation short.
+  library and the problem's **running handoff note**, which each departing student updates
+  (what it learned, next ideas, traps in the code, open items); the conversation does not
+  (Plan L769). This keeps each conversation short. Students must write code the next agent
+  can understand, and document any trick it depends on (`plans/role_pack.md`).
 - **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
   context for each report, capability or study.
 - How the students are spread over the open problems is agreed in the planning discussion
@@ -162,7 +164,7 @@ flowchart TD
   refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference (Q5)"]
   abl["Ablation, by a different student:<br/>which parts carry the gain"]
   close["Close: result card, four checks,<br/>locked test set"]
-  next["Handoff note, then a fresh agent<br/>in the slot. Next approach (Stage 3, Q1):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
+  next["Running handoff note updated, then<br/>a fresh agent in the slot. Next approach (Stage 3, Q1):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
 
   idea --> note --> agree --> trials --> screen --> verdict
   verdict -- "Engineer: fix or tune, screen again<br/>(within the budget, at most 5 times)" --> trials
@@ -357,7 +359,7 @@ What your answers add:
      needed (Plan L285).
    - *Its memory:* the student writes its handoff note as at every approach end. Moving to
      the problem its own problem waits on, it keeps its conversation; any other move brings a
-     fresh agent (your answer to Q-PLAN-10, option (c); confirm in Q-PLAN-11).
+     fresh agent (your answer to Q-PLAN-10, option (c), confirmed in Q-PLAN-11).
 
 ## What changed in my description
 
@@ -489,22 +491,3 @@ again "at a longer budget each round" (Plan L226), but there are no rounds.
   longer budget than before.**
 - (b) Every revisit item is screened again at each daily digest.
 - *Recommendation:* (a).
-
-### Q-PLAN-11 (copy; `open.md` is the source of truth). Confirm: a student is replaced at the end of every approach, except on a move to the problem its own problem waits on
-
-- **Asked by:** lead coding agent, 2026-12-14, to confirm how two parts of your answer to
-  Q-PLAN-10 fit together: "option C" and "I still want student agents to be replaced when
-  they finish an approach. That studen agent should write down what it has learned and
-  information that the following agent should have."
-- **Explanation:** The plan's rule of 13 Dec replaced a student when it finished its
-  *problem*, keeping one conversation for all its approaches to that problem (Plan L757).
-  Your answer replaces it at the end of each *approach*. A move happens only at the end of
-  an approach, so option (c) then reads as one exception: a student moving to the problem
-  its own problem waits on keeps its conversation; every other approach end (staying on
-  the same problem, or moving to any other problem) brings a fresh agent, which starts
-  from the handoff note the student wrote.
-- **Options:** (a) as just described (built that way now); (b) replacement at every
-  approach end with no exception, so option (c) never applies; (c) replacement at the end
-  of each problem, as on 13 Dec, plus option (c) for moves.
-- **Recommendation:** (a), which is my reading of your words.
-- **Your answer:**

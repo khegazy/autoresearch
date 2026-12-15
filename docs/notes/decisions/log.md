@@ -735,3 +735,17 @@ rejected), the handoff gains `learned` and `approach`, and the lab manager then 
 fresh agent in the slot whose first reading is the problem's handoff notes. Q-PLAN-10 (c) is
 read as the one exception: a student moving to the problem its own problem waits on keeps
 its conversation. That reading is asked back as Q-PLAN-11. Phase 3; no code yet.
+
+**D-050. A running handoff note per problem, and code the next agent can understand (owner,
+14 Dec 2026, Q-PLAN-11 (a)).** After weighing replacement per approach against per problem,
+the owner chose: "Replace after each approach, and make the handoff a running note. Also
+make sure that student agents write code that following agents can understand so that small
+quirks/tricks are not needed or if they are then they are documented." Spec R5-31: one
+handoff note per problem (`HO-P-<n>`, `problems/<P>/handoff.md`), rewritten by each
+departing student from the current version, its history kept by the notebook's git, capped
+at `communication.handoff_max_chars` (12000, proposed); the fresh agent reads it first. The
+code reviewer fails a review on a trick the code depends on that is neither commented nor
+in the note's `traps_in_code`. The student and reviewer prompt rules are collected in the
+new `plans/role_pack.md` until the role pack is written (package 10 part 2). The exception
+of Q-PLAN-10 (c) stays: the owner's answer did not remove it. *Reverse if:* the owner meant
+no exception (Q-PLAN-11 (b)).
