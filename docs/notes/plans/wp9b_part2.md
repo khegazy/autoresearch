@@ -39,3 +39,15 @@ cancel after a job id, gate 3 outside the lock, back-off, decision models, the r
     accounting, the `started` and `exit` files of a real batch from a compute node, why the `cancel`
     file did not shorten a job whose command was `sleep` (`docs/sites/perlmutter.qmd`, Section 12), and the
     dispatch time with several experiments.
+
+## Review of 15 Dec 2026: left for later
+
+An adversarial review of the submission layer found the defects fixed on this branch and the four points below, which need a decision or a change outside this package.
+
+**Retries and charges (spec Sec. 2.5).** The wording of the spec on what a retried trial costs should say plainly that the student pays once for one result, whether or not the first run was retried. The code does this by charging the retry like any trial of the student and leaving the failed original free (it is a lab fault, and it is left out of the student's counter). Both runs still count against the problem pool and the site. The spec text in Sec. 2.5 should be edited to describe exactly this.
+
+**`cancel_trial` reads files under the lab lock.** For a trial whose experiment exists, `cancel_trial` first runs `read_files`, which waits up to 30 s for the reader child. The whole call runs under the lab lock, so a stalled file system makes every other tool call wait for that time. The read is needed so that a trial that already started is charged and one that already exited is refused. Moving the read before the lock is taken, or answering at once and applying the cancel at the next step, would remove the wait; neither is built.
+
+**`launch` retries and unused ideas.** Each time `launch` tries a batch again (after a connection error or a 5xx answer), it lists all experiments on the server to look for one with its batch id and attempt, and if it creates the idea but the experiment call then fails, the next try creates a second idea that stays unused. The listing grows with the lab's history, and the unused ideas are harmless but clutter the server. A narrower query (if the pinned the_lab.api offered one) or remembering the idea id between tries would fix both.
+
+**Reserved slots and the whole-node QOS.** `promote` counts the slots of a candidate's reservation with the QOS of a whole node (`qos_of(walltime_s, gpus_per_node)`), but the batches that fill them may go to the shared QOS when they are small. The reservation can therefore count against a QOS limit that its jobs never use, and hold a short-QOS slot that stays free in practice. The count errs on the side of waiting, never of exceeding a cap, so it is left until a lab runs candidates in the shared QOS.
