@@ -729,18 +729,20 @@ def test_a_candidates_batches_wait_until_all_are_made_and_then_go_together(tmp_p
     assert len(events(lab, "trial.reservation_filled")) == 1 and [e["subject"] for e in events(lab, "trial.reserved")] == [lab.sub.runs[first].batch, lab.sub.runs[second].batch]  # fmt: skip
 
 
-def test_a_filled_reservation_keeps_its_slots_for_the_whole_reserved_walltime_even_if_its_jobs_end_sooner(
-    tmp_path,
+@pytest.mark.parametrize("release", [None, 60])
+def test_a_filled_reservation_is_freed_when_its_jobs_end_unless_verdicts_are_released_at_fixed_times(
+    tmp_path, release
 ):
+    """Spec Sec. 4, rule 6: ``evaluation.verdict_release_minutes`` null frees the slots when the jobs end; set, they are held to the reserved walltime."""
     clock = Clock(
         datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=3)
     )  # whole seconds (the journal keeps them), 3 s ahead so no record made during the test is later than the clock
     lab = make_submission(
         tmp_path,
-        lab_changes=cap_config(students__max_jobs=9, jobs__total_max=1),
+        lab_changes={**cap_config(students__max_jobs=9, jobs__total_max=1), "evaluation": {"verdict_release_minutes": release}},
         site_changes=ROOMY,
         clock=clock,
-    )
+    )  # fmt: skip
     lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
     [h] = candidate_batch(lab, "C-P-001-01")
     lab.sub.step()
@@ -763,6 +765,11 @@ def test_a_filled_reservation_keeps_its_slots_for_the_whole_reserved_walltime_ev
     filled = datetime.fromisoformat(lab.sub.reservations["C-P-001-01"]["filled_at"])
     clock.frozen = filled + timedelta(seconds=599)
     lab.sub.step()
+    if release is None:
+        assert (
+            lab.sub.state(a) == "approved"
+        )  # the job ended, so the slot is free at once
+        return
     assert (lab.sub.state(a), waiting(lab, a)) == (
         "pending",
         ["total_jobs"],

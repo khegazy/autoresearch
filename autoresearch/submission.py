@@ -231,9 +231,15 @@ class Packing(Keys):
 
 
 class Evaluation(Keys):
-    """``evaluation.scorer_timeout_minutes``: a scorer run longer than this is killed (Sec. 2.3)."""
+    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed) and ``evaluation.verdict_release_minutes`` (Sec. 2.3).
+
+    ``verdict_release_minutes`` is ``None``, the default, when a candidate's verdict is released
+    as soon as its evaluation is complete; then its reserved job slots are freed when its jobs end
+    (spec Sec. 4, rule 6). When it is set, they are held to the reserved walltime (:meth:`Submission.holding`).
+    """
 
     scorer_timeout_minutes: int = Field(10, ge=1)
+    verdict_release_minutes: int | None = Field(None, ge=1)
 
 
 class Settings(Keys):
@@ -1191,8 +1197,9 @@ class Submission:
         Until the runs are made and promoted, no new student job may take a slot the reservation
         needs (:meth:`promote` counts the reserved jobs as running); the batches made with
         ``add_batch(..., reservation=owner)`` go to Slurm together when every slot is free. The
-        slots then stay reserved until ``walltime_s_`` has passed, even if a job ends sooner, so no
-        wait an agent sees depends on how long a hidden run took (spec Sec. 3.4).
+        slots are freed when the jobs end, or, when ``evaluation.verdict_release_minutes`` is set,
+        held until ``walltime_s_`` has passed even if a job ends sooner, so no wait an agent sees
+        depends on how long a hidden run took (spec Sec. 3.4; :meth:`holding`).
 
         Raises
         ------
@@ -1222,15 +1229,25 @@ class Submission:
             )
             self.reservations[owner]["released"] = True
 
+    def occupies(self, batch: str, trials: list[str]) -> bool:
+        """Whether a batch takes a job slot: a trial of it is in its job, or its experiment has not ended."""
+        return any(self.state(t) in IN_JOB for t in trials) or (batch in self.experiment and not self.experiment[batch]["ended"])  # fmt: skip
+
     def holding(self, owner: str) -> bool:
-        """Whether a reservation still holds its slots: not released, and not filled longer ago than its reserved walltime."""
+        """Whether a reservation still holds its slots (spec Sec. 4, rule 6).
+
+        Not released, and either not filled yet, or filled and: with ``evaluation.verdict_release_minutes``
+        ``None`` (the default), one of its batches still :meth:`occupies` a slot; with it set, not filled
+        longer ago than the reserved walltime (so no wait shows when the jobs ended, Sec. 3.4).
+        """
         held = self.reservations[owner]
-        return not held["released"] and (
-            held["filled_at"] is None
-            or self.clock()
-            < datetime.fromisoformat(held["filled_at"])
-            + timedelta(seconds=held["walltime_s"])
-        )
+        if held["released"]:
+            return False
+        if held["filled_at"] is None:
+            return True
+        if self.lab.evaluation.verdict_release_minutes is None:
+            return any(self.occupies(b, ts) for b, ts in self.batches().items() if self.reserved_batch.get(b) == owner)  # fmt: skip
+        return self.clock() < datetime.fromisoformat(held["filled_at"]) + timedelta(seconds=held["walltime_s"])  # fmt: skip
 
     def open_alerts(self) -> list[Alert | None]:
         """Return the alerts nobody has cleared (spec Sec. 3.2); ``None`` stands for one that cannot be read and holds every trial (fail closed)."""
@@ -1315,7 +1332,7 @@ class Submission:
         ] = []  # (student, qos) of every job slot in use
         for batch, trials in batches.items():
             owner = self.reserved_batch.get(batch)
-            if (any(self.state(t) in IN_JOB for t in trials) or (batch in self.experiment and not self.experiment[batch]["ended"])) and not (owner and self.holding(owner)):  # fmt: skip
+            if self.occupies(batch, trials) and not (owner and self.holding(owner)):
                 n_job = sum(self.state(t) in IN_JOB for t in trials)
                 slots.append((self.runs[trials[0]].student, self.experiment.get(batch, {}).get("qos") or self.qos_of(self.walltime(trials[0]), n_job)))  # fmt: skip
         for owner, held in self.reservations.items():
