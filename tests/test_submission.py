@@ -1219,9 +1219,9 @@ def test_the_servers_resources_and_the_lab_files_are_prepared_in_both_clones(tmp
     write_lab_files(lab.root, "test-lab", "module load x")
     lab.sub.configure_servers()
     for folder, api in (("project", lab.api), ("project-hidden", lab.hidden_api)):
-        assert (
-            lab.root / folder / ".the_lab" / "instance.id"
-        ).read_text() == "test-lab\n"
+        assert (lab.root / folder / ".the_lab" / "instance.id").read_text() == (
+            "test-lab--visible\n" if folder == "project" else "test-lab--hidden\n"
+        )
         assert (
             lab.root / folder / ".the_lab" / "preamble.sh"
         ).read_text() == "module load x\n"
@@ -1725,3 +1725,23 @@ def test_cancelling_siblings_before_their_start_does_not_shrink_what_the_job_res
     for t in ids[1:]:
         cancel(lab, t)
     assert lab.sub.spent(student="student1-g1", problem="P-001") == (124, 1)
+
+
+def test_the_two_servers_get_distinct_ids_that_a_restart_keeps_and_never_silently_changes(
+    tmp_path,
+):
+    # Spec Sec. 1.5 (R5-36): Slurm job names are thelab-<id>-<label> and labels restart at 1.1 in
+    # each server, so one shared id would let the visible server adopt a hidden job of the same
+    # label. A restart writes the same ids; an id changed under a running lab must stop the start.
+    lab = make_submission(tmp_path)
+    write_lab_files(lab.root, "test-lab", "")
+    ids = {
+        f: (lab.root / f / ".the_lab" / "instance.id").read_text()
+        for f in ("project", "project-hidden")
+    }
+    assert ids["project"] != ids["project-hidden"]
+    assert all(v.startswith("test-lab--") for v in ids.values())
+    write_lab_files(lab.root, "test-lab", "")  # a restart keeps them
+    (lab.root / "project-hidden" / ".the_lab" / "instance.id").write_text("test-lab\n")
+    with pytest.raises(ValueError, match="names the server's job folders"):
+        write_lab_files(lab.root, "test-lab", "")

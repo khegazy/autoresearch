@@ -826,3 +826,15 @@ free memory in `lab_state`, the owner's interactive-session idea asked as Q-CTRL
 the owner did not address it); Q-CTRL-5 (b); Q-CTRL-6 (b) 95%. Found while answering: the
 cold start wrote the same instance id to both servers, against the spec's distinct ids, so
 visible and hidden jobs could share a Slurm job name; fixed on a code branch.
+
+**D-057. The two servers get distinct instance ids (lead agent, 14 Dec 2026; bug fix).**
+`write_lab_files` wrote `<lab>` into both server clones, although the spec (Section 1.5) gave
+the hidden server its own id and patch 14 of the_lab.api names Slurm jobs
+`thelab-<id>-<label>` precisely so that two servers with labels restarting at 1.1 cannot
+adopt each other's jobs. Two tests asserted the shared id. The ids are now `<lab>--visible`
+and `<lab>--hidden` (not the spec's earlier `<lab>-hidden`, which a lab named `<x>-hidden`
+could collide with); since lab names cannot hold `--`, `thelab-<lab>--` is the per-lab job
+tag the owner asked for (Q-SPEC-1). A clone whose id differs on a restart stops the start
+rather than being rewritten, since the id names the server's job folders. *Reverse if:*
+never; a lab started before this fix must have no jobs in flight when its id files are
+removed.

@@ -248,10 +248,10 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
             "submit_trial",
             "cancel_trial",
         ]
-    for folder in ("project", "project-hidden"):
+    for folder, server in (("project", "visible"), ("project-hidden", "hidden")):
         assert (
             lab.scratch / folder / ".the_lab" / "instance.id"
-        ).read_text() == "test-lab\n"
+        ).read_text() == f"test-lab--{server}\n"
         assert (lab.scratch / folder / ".the_lab" / "preamble.sh").is_file()
     for server in (
         "thelab",
