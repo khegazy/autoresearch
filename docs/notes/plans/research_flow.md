@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: research flow
-status: draft; open points are Q8 of Q-PLAN-2, Q-PLAN-13, and the questions listed under Open points
+status: draft; open points are Q8 of Q-PLAN-2, Q-PLAN-14, and the questions listed under Open points
 opened: 2026-12-14
 ---
 
@@ -161,7 +161,7 @@ flowchart TD
   best["Accepted: the new current best"]
   refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first"]
   refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference"]
-  abl["Ablation, by a fresh agent (Q-PLAN-13):<br/>which parts carry the gain"]
+  abl["Ablation, by the next fresh agent the<br/>postdoc assigns: at most 3 rounds on the<br/>working evaluation (Q-PLAN-14)"]
   close["Close: result card, four checks,<br/>locked test set"]
   next["Running handoff note updated, then<br/>a fresh agent in the slot. Next approach (Stage 3):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
 
@@ -223,8 +223,18 @@ flowchart TD
   ablations. The developer and the postdoc agree what to ablate; a different agent from the
   developer runs it, so that the developer does not confirm its own result (Plan L301).
   The result is Good or Refine (at most one Refine, kept only if better). Then the approach
-  closes with a result card, four checks and a locked test set. Who runs the ablation now
-  that every approach end brings a fresh agent, and from which budget, is Q-PLAN-13.
+  closes with a result card, four checks and a locked test set.
+  - *Who and which budget* (your answer to Q-PLAN-13, option (a)): the ablation is its own
+    piece of work on the problem. The developer and the postdoc agree the plan, then the
+    developer updates the handoff note and its approach ends. The next fresh agent the
+    postdoc assigns on the problem (in any slot, the developer's own included) runs the
+    ablations, the one Refine if any, and the close, with a budget agreed with the postdoc
+    from the pool. For an approach that changes a single part, the postdoc may record that
+    no ablation is needed.
+  - *Limit* (your rule of 14 Dec 2026): at most `ablation.max_rounds` rounds, 3 by default,
+    set in the lab configuration, all on the working evaluation. What one round is: Q-PLAN-14
+    (the build reads it as one batch of ablated versions run together with the full
+    approach).
 - **Next approach** is what the plan calls Stage 3 (Plan L265-275; your answer to Q1). It
   happens to one student slot when its approach ends, not to the whole lab at once: the fresh
   agent reads the handoff note and everyone's Good results and Bad logs, and agrees its next
@@ -257,7 +267,7 @@ sequenceDiagram
   S->>S: B against the current best at that moment
   S->>L: rejected: B is listed and ranked, A stays best
   B->>B: handoff note, fresh agent, next approach
-  Note over A: ablation by a fresh agent (Q-PLAN-13), then closing
+  Note over A: ablation by a fresh agent (at most 3 rounds), then closing
   A->>A: handoff note, fresh agent, next approach
 ```
 
@@ -451,55 +461,26 @@ what is the old cap?")
   for, it needs one counter, and work you have seen never waits. Its cost: if you read no
   digest for a while, new approaches stop once they reach 20%.
 
-### Q-PLAN-13. Who runs an accepted approach's ablation, and from which budget?
+### Q-PLAN-14. What is one round of ablation?
 
-- **Asked by:** lead agent, 2026-12-14, after your question "Give me more detail about where
-  the ablation comes into play. Do students run ablations on approaches?"
-- **What an ablation is.** Once an approach is accepted (and refined, if needed), the lab
-  learns which of its parts carry the gain by removing or replacing them one at a time and
-  comparing each version with the full approach (Plan L298-304, Stage 4). Example: a new
-  optimizer that comes with a warm-up schedule and a new weight decay gives three
-  ablations: without the warm-up, with the old weight decay, and with the old optimizer but
-  the rest kept. ScientistTwo produced 5 to 6 ablations per paper (Nam et al., 2026,
-  arXiv:2609.19644, Appendix B, Table 15, as cited in Plan L300). The output is which parts
-  matter and a simplified approach.
-- **Where it comes in** (Plan L298-309):
-  1. *Plan:* the developing student and the postdoc agree which parts to ablate.
-  2. *Run:* a different student from the developer runs the ablations, so that the
-     developer does not confirm its own result (the plan marks this **Proposed**).
-  3. *Verdict:* Good or Refine. A Refine happens at most once and is kept only if a
-     comparison judges it better; it counts as one of the 3 refinement rounds if any are
-     left (Q2).
-  4. *Close:* a result card; four checks (the scores are re-derived, the task specification
-     was followed, the references are verified, the written method is compared with the
-     code; ScientistTwo Section 4.2, Table 7, as cited in Plan L307); and the final number
-     from a locked test set that agents cannot read.
-- **So yes, students run ablations.** With only one student, a fresh agent runs them
-  (consistency item C-51, settled in the spec).
-- **What is open.** The plan was written before your rule that a fresh agent starts at
-  every approach end (D-049). "A different student" then meant another student who would
-  interrupt its own approach. Now any fresh agent has none of the developer's conversation,
-  so it is already independent. Two more points are not settled. The plan does not say whose
-  budget pays for ablations. It also does not say whether an approach that changes a single
-  part needs one: if its branch changes nothing else, its acceptance test already compared
-  it with the current best without that part.
+- **Asked by:** lead agent, 2026-12-14, after your answer to Q-PLAN-13.
+- **Your words:** "For ablation, there should be at most 3 rounds on the working
+  evaluation." "Round" can be read two ways here, and they allow very different amounts of
+  work.
 - **Options:**
-  - (a) **The ablation is its own piece of work on the problem.** After refinement (or a
-    skip), the developer and the postdoc agree the ablation plan. The developer then
-    updates the handoff note and its approach ends. The next fresh agent on the problem
-    that the postdoc assigns (in any slot, the developer's own included) runs the
-    ablations, the one Refine if any, and the close. Its budget is agreed with the postdoc
-    from the pool, as for an approach. For an approach that changes a single part, the
-    postdoc may record that no ablation is needed.
-  - (b) As the plan reads: a student busy with another approach pauses it, runs the
-    ablations and returns. Its conversation grows, and its own approach stalls.
-  - (c) The developer runs its own ablations before its approach ends. The four checks and
-    the code reviewer are the independent checks. Fewer handovers, but this drops the
-    plan's guard against self-confirmation.
-- **Recommendation:** (a). It keeps the plan's independence at no extra cost and fits your
-  replacement rule. It is also where readable code and the handoff note get tested: if the
-  fresh agent cannot run the ablations from the code and the note, that is a finding. This
-  is my reasoning, not a measurement.
+  - (a) **A round is one batch:** the agent runs the ablated versions it has planned (each
+    with one part removed or replaced) together with the full approach, `acceptance.seeds`
+    seeds each, on the working evaluation, in one batch. After reading the results it may
+    plan a further round, for example splitting a part that turned out to matter. At most
+    3 such batches; each may hold several ablated versions, as many as the agreed budget
+    pays for. This mirrors your definition of a refinement round (Q-PLAN-2 Q2).
+  - (b) **A round is one ablated version:** at most 3 parts can be tested, one each. An
+    approach with more than 3 parts then cannot be ablated fully (ScientistTwo ran 5 to 6
+    ablations per paper; Nam et al., 2026, arXiv:2609.19644, Appendix B, Table 15, as
+    cited in Plan L300).
+- **Recommendation:** (a). It bounds the back-and-forth while letting one round cover
+  every part, and it uses "round" the same way as refinement. The build follows (a) until
+  you answer. This is my reading of your words, not a certainty.
 
 Other open questions in `open.md` that change this flow (not copied here):
 

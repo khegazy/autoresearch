@@ -763,3 +763,13 @@ when first beaten). Q8 was rewritten at the owner's request and stays open. The 
 question on ablation opened Q-PLAN-13 (who runs it, now that a fresh agent starts at every
 approach end, and from which budget). *Reverse if:* the owner wants skips decided by the
 student alone, or never skipped.
+
+**D-052. Ablation is its own piece of work, at most 3 rounds (owner, 14 Dec 2026,
+Q-PLAN-13 (a)).** "Q-PLAN-13: option a. For ablation, there should be at most 3 rounds on
+the working evaluation. This number should be set in the lab configuration." Spec R5-33: an
+ablation is an approach with `ablates` set, run by the next fresh agent the postdoc assigns
+on the problem, with a budget agreed from the pool; it runs on the working evaluation only
+and ends after `ablation.max_rounds` (3) rounds. "Round" could mean one batch or one ablated
+version; the build reads it as one batch, like a refinement round, until the owner answers
+Q-PLAN-14. Neither kind of round is yet counted by any tool (issue
+`rounds_are_not_counted.md`). *Reverse if:* the owner answers Q-PLAN-14 with (b).
