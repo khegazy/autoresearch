@@ -17,6 +17,7 @@ import stat
 import struct
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -161,6 +162,8 @@ def test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed(tmp_path):
 
     Each read returns the plain content or is refused; it must never return the secret. (A
     reader that opens by path and follows links fails this test within a few iterations.)
+    Reads go on until the race has really happened (100 flips, both outcomes seen), up to 60 s:
+    a fixed number of reads saw only 22 flips on a slow CI runner.
     """
     secret = tmp_path / "secret"
     secret.write_bytes(b"SECRET" * 8)
@@ -181,7 +184,11 @@ def test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed(tmp_path):
     thread.start()
     plain = refused = 0
     try:
-        for _ in range(3000):
+        deadline = time.monotonic() + 60
+        while (
+            not (flips[0] > 100 and plain > 0 and refused > 0)
+            and time.monotonic() < deadline
+        ):
             try:
                 data = scorer.read_file(out, ["f"], cap=100)
             except (
