@@ -14,7 +14,7 @@ action      what it does; the answer is a dict that ``expect`` is checked agains
 ``tool``    ``POST /lab/v1/tools/<tool>`` with ``args``; the answer is the lab's JSON (``ok`` is expected true).
 ``git``     ``git <args>`` in the clone with a neutral identity; the answer is ``code``, ``out``, ``err``.
 ``write``   write ``text`` to a file of the clone, or put ``prepend`` before its content.
-``read``    read a file (``under`` a root: ``notebook`` or ``inbox``); the answer is ``text`` and, for
+``read``    read a file (``under`` a root: ``notebook``, ``inbox`` or ``folder``); the answer is ``text`` and, for
             ``.jsonl``, ``records``. ``glob`` lists files instead (``files``).
 ``typed``   the next line the stand-in typed into the terminal (``line``, empty if none yet).
 ``inbox``   how many events of each kind the stand-in's inbox holds (``counts``, dots written as ``_``).
@@ -33,12 +33,17 @@ or ``{"has": x}``, ``{"min": n}``, ``{"any": true}``; ``save`` maps a variable t
 ``each`` runs the step once per element of a list variable (``${item}``); ``when`` skips the step unless the
 variables match; ``delay_s`` waits first.
 
-Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.jsonl``, in the agent's own
-home, which survives its container. It holds one line when a step that changes state begins and one when any step
+Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.jsonl`` (:data:`STEPS`), in the agent's
+own home, which survives its container. It holds one line when a step that changes state begins and one when any step
 ends, with the variables it saved; the lab's own state decides every wait. A state-changing step that began and
-did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``,
-prints one line naming the step and exits 1; a program that finds ``FAILED`` at its start only sleeps, so a
+did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``
+(:data:`FAILED`), prints one line naming the step and exits 1; a program that finds ``FAILED`` at its start only sleeps, so a
 revived container cannot run past a failure or loop through the watchdog's crash-loop stop.
+
+The driver (``run.py``) imports the names of these files from here, and writes two files into ``~/.rehearsal``: a
+usage request (:data:`USAGE_REQUEST`, the ``rate_limits`` object of Claude Code's status-line input, that is
+``{"five_hour": {"used_percentage", "resets_at"}, "seven_day": {...}}``, which the program hands to ``hooks/status_line``
+once and renames ``.done``) and the go signal of student2 (:data:`GO`, read with ``"under": "folder"``).
 """
 
 import html
@@ -60,6 +65,13 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlencode
 
+FOLDER, STEPS, FAILED, USAGE_REQUEST, GO = (
+    ".rehearsal",
+    "steps.jsonl",
+    "FAILED",
+    "usage_request.json",
+    "go",
+)  # in the agent's home; the driver reads and writes them by these names
 GIT_IDENTITY = ["-c", "user.name=Rehearsal Agent", "-c", "user.email=agent@lab.invalid"]
 READS = frozenset({"lab_state", "get_trial", "leaderboard", "read_rules", "wound_down"})
 HIDDEN_ID = re.compile(
@@ -136,7 +148,8 @@ class Context:
     hook : callable
         ``hook(name, event) -> str``: runs a lab hook (``post_tool``, ``stop``, ``session_start``, ``status_line``).
     roots : dict of str to pathlib.Path
-        ``notebook`` and ``inbox``, the folders ``read``, ``glob`` and ``inbox`` steps look in.
+        ``notebook`` and ``inbox``, the folders ``read``, ``glob`` and ``inbox`` steps look in; ``folder`` (this agent's
+        ``~/.rehearsal``) is added.
     standin_dir : pathlib.Path
         Holds the stand-in's ``console.sock`` and ``postdoc.sock``.
     """
@@ -159,7 +172,7 @@ class Context:
     work: Path = field(
         default_factory=Path.cwd
     )  # the clone, /work (the stand-in: its home)
-    folder: Path = field(default_factory=lambda: Path.home() / ".rehearsal")
+    folder: Path = field(default_factory=lambda: Path.home() / FOLDER)
     stdin: queue.Queue = field(
         default_factory=queue.Queue
     )  # the lines typed into the terminal
@@ -181,6 +194,7 @@ class Context:
             loader.exec_module(module)
             module.TIMEOUT_S = 120  # submit_trial bundles the branch in a container, which takes about 10 s
             self.request = module.call
+        self.roots["folder"] = self.folder
 
 
 def say(ctx: Context, text: str) -> None:
@@ -196,7 +210,7 @@ def journal(ctx: Context, step: str, state: str, saved: dict | None = None) -> N
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ctx.now())),
         **({"saved": saved} if saved else {}),
     }
-    with (ctx.folder / "steps.jsonl").open("a") as handle:
+    with (ctx.folder / STEPS).open("a") as handle:
         handle.write(json.dumps(entry) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -206,7 +220,7 @@ def journal(ctx: Context, step: str, state: str, saved: dict | None = None) -> N
 def fail(ctx: Context, step: dict, problem: str, answer: object = None) -> None:
     """Write ``FAILED``, print one line naming the step, and exit 1."""
     line = f"FAILED {ctx.agent} step {step['name']}: {problem}"
-    (ctx.folder / "FAILED").write_text(
+    (ctx.folder / FAILED).write_text(
         json.dumps({"line": line, "step": step, "answer": answer}, default=str) + "\n"
     )
     raise SystemExit(line)
@@ -338,16 +352,12 @@ def tick(ctx: Context) -> None:
                     f"wind-down request {message['id']}: {lab_call(ctx, 'POST', '/lab/v1/tools/wound_down', {}, patient=False)}",
                 )
             ctx.seen_message = max(ctx.seen_message, message["id"])
-    request = ctx.folder / "usage_request.json"
-    # The driver asks for a usage reading (the 5-hour and 7-day percentages) with this file.
+    request = ctx.folder / USAGE_REQUEST
+    # The driver asks for a usage reading with this file, which holds the ``rate_limits`` of the status line's input.
     if request.exists():
-        limits, transcript = (
-            json.loads(request.read_text()),
-            ctx.folder / "transcript.jsonl",
-        )
-        transcript.touch()
-        windows = (("five_hour", 3600), ("seven_day", 3 * 86400))
-        event = {"transcript_path": str(transcript), "rate_limits": {name: {"used_percentage": limits[name], "resets_at": ctx.now() + seconds} for name, seconds in windows}}  # fmt: skip
+        transcript = ctx.folder / "transcript.jsonl"
+        transcript.touch()  # the reading is dated by the transcript's time
+        event = {"transcript_path": str(transcript), "rate_limits": json.loads(request.read_text())}  # fmt: skip
         say(ctx, f"status line: {ctx.hook('status_line', event).strip()}")
         request.rename(
             request.with_suffix(".done")
@@ -554,7 +564,7 @@ def run_step(ctx: Context, step: dict, begun: set[str]) -> None:
 def main(ctx: Context, steps: list[dict]) -> None:
     """Walk ``steps`` from where the journal says this agent is, then stay parked (taking news and answering a wind-down) until the lab ends it."""
     ctx.folder.mkdir(mode=0o700, exist_ok=True)
-    log = ctx.folder / "steps.jsonl"
+    log = ctx.folder / STEPS
     entries = []
     for line in log.read_text().splitlines() if log.exists() else []:
         try:
@@ -565,11 +575,10 @@ def main(ctx: Context, steps: list[dict]) -> None:
     begun = {e["step"] for e in entries if e["state"] == "begun"} - done
     for entry in entries:
         ctx.scope.update(entry.get("saved", {}))
-    if (ctx.folder / "FAILED").exists():
+    if (ctx.folder / FAILED).exists():
         say(
             ctx,
-            "FAILED is set; not running: "
-            + (ctx.folder / "FAILED").read_text().strip(),
+            "FAILED is set; not running: " + (ctx.folder / FAILED).read_text().strip(),
         )
         while True:
             ctx.sleep(TICK_S)

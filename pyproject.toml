@@ -45,8 +45,8 @@ include = ["autoresearch*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The example problem is importable as `poisson1d` (WP6); its tests skip without torch.
-pythonpath = ["examples"]
+# The example problem is importable as `poisson1d` (WP6); its tests skip without torch. `tests/rehearsal` is the driver's own folder (`agent`, `build_roles`).
+pythonpath = ["examples", "tests/rehearsal"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 markers = [
   "slow: long-running statistical calibration tests (deselect with -m 'not slow')",

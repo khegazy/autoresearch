@@ -15,17 +15,21 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from functools import partial
 from pathlib import Path
 
 import pytest
 import yaml
+from autoresearch.control import Reading, Window
 from autoresearch.durable import JsonlLog
 from autoresearch.lab_manager import process_start
 from autoresearch.pings import emit
 from autoresearch.records import append_decision, recover_notebook
 from autoresearch.submission import Settings, SiteSettings
+from autoresearch.trial import utc_now
 
+from agent import FAILED, GO, STEPS, USAGE_REQUEST
 from helpers import GIT_IDENTITY, ROLES, SUBMISSION_LAB, SUBMISSION_SITE, fake_slurm
 
 spec = importlib.util.spec_from_file_location(
@@ -37,11 +41,6 @@ spec.loader.exec_module(rr)
 REAL_LAB_CLI, REAL_CTX = rr.lab_cli, rr.Ctx
 
 AGENT_IMAGE = "localhost/autoresearch-agent@sha256:" + "a" * 64
-STUB_AGENT = (
-    "def write_role_files(folder):\n"
-    "    for name in ('postdoc.md', 'student.md', 'standin.md'):\n"
-    "        (folder / name).write_text('stub')\n"
-)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -112,12 +111,9 @@ class Rig:
         )
         git(self.worktree, "add", "-A")
         git(self.worktree, "commit", "-qm", "clean")
-        (tmp_path / "agent.py").write_text(STUB_AGENT)
-        self.ctx = rr.Ctx(sa / "rehearsal", self.source, worktree=self.worktree, agent_file=tmp_path / "agent.py")  # fmt: skip
+        self.ctx = rr.Ctx(sa / "rehearsal", self.source, worktree=self.worktree)
         monkeypatch.setattr(
-            rr,
-            "Ctx",
-            partial(REAL_CTX, worktree=self.worktree, agent_file=tmp_path / "agent.py"),
+            rr, "Ctx", partial(REAL_CTX, worktree=self.worktree)
         )  # `main` builds its own
         self.calls: list[list[str]] = []
         real = self.real_run = subprocess.run
@@ -192,6 +188,30 @@ class Rig:
     ) -> None:
         recover_notebook(self.ctx.notebook)
         append_decision(JsonlLog(self.ctx.notebook / "decisions.jsonl"), kind=kind, by=by, target=target, value=value, **more)  # fmt: skip
+
+    def journal(
+        self,
+        agent: str,
+        step: str,
+        state: str = "done",
+        at: str = "2026-12-15T00:00:00Z",
+        **saved: object,
+    ) -> None:
+        """Append a line of the scripted program's ``steps.jsonl`` for ``agent``, in the home the driver reads."""
+        folder = rr.folder_of(self.ctx, agent)
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / STEPS).open("a") as file:
+            file.write(
+                json.dumps(
+                    {
+                        "step": step,
+                        "state": state,
+                        "at": at,
+                        **({"saved": saved} if saved else {}),
+                    }
+                )
+                + "\n"
+            )
 
     def finish(self) -> None:
         for child in self.keep:
@@ -333,24 +353,19 @@ def test_prepare_reads_the_real_lab_and_never_writes_it(prepared):
     assert git(prepared.source, "status", "--porcelain") == ""
 
 
-def test_prepare_with_the_probe_names_its_setting_or_refuses(rig):
-    from autoresearch.control import UsageConfig
-
+def test_prepare_with_the_probe_runs_the_fake_claude_as_the_probe_with_its_limits_file_in_place_before_any_pause(
+    rig,
+):
     rig.ctx.probe = True
-    if "probe_command" in UsageConfig.model_fields:
-        rr.prepare(rig.ctx)
-        assert (rig.ctx.lab / "usage-reader" / "probe_limits.json").exists()
-        assert rr.raw(rig.ctx.private)["usage"]["lab_reading"] == "probe_session"
-    else:
-        with pytest.raises(rr.StageError, match=r"usage\.probe_command"):
-            rr.prepare(rig.ctx)
-        assert not rig.ctx.root.exists()  # it refused before it wrote anything
-
-
-def test_prepare_refuses_a_builder_it_cannot_use(rig):
-    (rig.tmp / "agent.py").write_text("x = 1\n")
-    with pytest.raises(rr.StageError, match="write_role_files"):
-        rr.prepare(rig.ctx)
+    rr.prepare(rig.ctx)
+    lab, _ = rr.load_config(
+        rig.ctx.private
+    )  # the lab's own models take usage.probe_command
+    assert lab.usage.lab_reading == "probe_session" and lab.usage.probe_command == [sys.executable, str(rig.worktree / "tests" / "fakes" / "claude.py")]  # fmt: skip
+    limits = json.loads(
+        (rig.ctx.lab / "usage-reader" / "probe_limits.json").read_text()
+    )
+    assert limits["five_hour"]["used_percentage"] == 90 and all(w["resets_at"] > 0 for w in limits.values())  # fmt: skip
 
 
 def test_validation_refuses_slack_a_mail_channel_and_a_path_outside_the_root(prepared):
@@ -571,7 +586,7 @@ def test_case_1_kills_serve_once_however_often_the_stage_runs(prepared, monkeypa
 
 
 def test_case_2_removes_the_container_once_and_case_3_writes_its_request_once(prepared):
-    rig, home = prepared, prepared.ctx.lab / "agents"
+    rig = prepared
     rig.container("rehearsal--student2-g1")
     for agent in rr.CAST:
         rig.agent_record(agent)
@@ -583,11 +598,11 @@ def test_case_2_removes_the_container_once_and_case_3_writes_its_request_once(pr
     )
     rig.event("agent.died", "student2-g1", "student2-g1 died and was started again: x")
     rig.container("rehearsal--student2-g1")
-    (home / "student2-g1" / "home" / ".rehearsal").mkdir(parents=True)
-    (home / "student2-g1" / "home" / ".rehearsal" / "progress.json").write_text("{}")
+    # the restarted program wrote its `resume` line:
+    rig.journal("student2-g1", "resume", at="2999-01-01T00:00:00Z")
     with pytest.raises(rr.StageError, match="paused for usage"):
         rr.recover(rig.ctx)
-    request = home / "student1-g1" / "home" / ".rehearsal" / "usage_request.json"
+    request = rr.folder_of(rig.ctx, "student1-g1") / USAGE_REQUEST
     assert json.loads(request.read_text())["five_hour"]["used_percentage"] == 95
     request.rename(request.with_suffix(".done"))  # the program acted
     with pytest.raises(rr.StageError, match="paused for usage"):
@@ -598,30 +613,54 @@ def test_case_2_removes_the_container_once_and_case_3_writes_its_request_once(pr
     assert rig.lab_commands == []  # the pause never began, so no `resume`
 
 
-def test_case_3_with_the_probe_refuses_when_the_settings_model_has_no_such_key(
-    prepared,
+@pytest.mark.parametrize(("gap", "problem"), [(60, None), (1, "about 60 s apart")])
+def test_case_3_with_the_probe_takes_the_restart_times_from_the_programs_journals(
+    prepared, monkeypatch, gap, problem
 ):
-    from autoresearch.control import UsageConfig
-
-    if "probe_command" in UsageConfig.model_fields:
-        pytest.skip("T3 is merged: the setting exists")
-    prepared.ctx.private.joinpath("lab.yaml").write_text(
-        yaml.safe_dump(
-            {**rr.raw(prepared.ctx.private), "usage": {"lab_reading": "probe_session"}}
-        )
-    )
+    """A record keeps the time of the *first* start (``started_at``), so the stagger can only be read from the `resume` lines."""
+    rig, ctx, soon = prepared, prepared.ctx, time.time() + 10
+    settings = rr.raw(ctx.private)
+    settings["usage"]["lab_reading"] = "probe_session"
+    (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings))
+    rr.marker(ctx, "kill-container", died=0)
+    rig.event("agent.died", "student2-g1", "student2-g1 died and was started again")
+    rig.container("rehearsal--student2-g1")
+    rig.journal("student2-g1", "resume", at=utc_now(soon))  # case 2: after the kill
     for agent in rr.CAST:
-        prepared.agent_record(agent)
-    rr.marker(prepared.ctx, "kill-container", died=0)
-    prepared.event(
-        "agent.died", "student2-g1", "student2-g1 died and was started again"
-    )
-    prepared.container("rehearsal--student2-g1")
-    home = prepared.ctx.lab / "agents" / "student2-g1" / "home" / ".rehearsal"
-    home.mkdir(parents=True)
-    (home / "progress.json").write_text("{}")
-    with pytest.raises(rr.StageError, match=r"usage\.probe_command"):
-        rr.recover(prepared.ctx)
+        rig.agent_record(agent)
+
+    def pause():  # the status line of student1 reached the lab: every agent but the stand-in is paused
+        for agent in rr.CAST[:3]:
+            rig.agent_record(agent, state="paused", stop_reason="usage")
+        (ctx.state / "pause.json").write_text(json.dumps({"cause": "usage"}))
+
+    def unpause():  # the lab's own reading: 90 percent, the pause ends, the agents start one after the other
+        reading = Reading(at=utc_now(), five_hour=Window(used_percentage=90), seven_day=Window(used_percentage=40))  # fmt: skip
+        (ctx.state / "lab_reading.json").write_text(reading.model_dump_json())
+        for number, agent in enumerate(rr.CAST[:3]):
+            rig.journal(agent, "resume", at=utc_now(soon + 3600 + gap * number))
+            rig.agent_record(agent)
+        (ctx.state / "pause.json").unlink()
+
+    real_expect = rr.expect
+
+    def expect(ctx_, what, *rest, **kwargs):
+        found = real_expect(ctx_, what, *rest, **kwargs)
+        if what.startswith("case 2: its record runs"):
+            pause()
+        if what.startswith("case 3: the lab is paused"):
+            unpause()  # the lab's cycle comes while the driver waits for the next thing
+        return found
+
+    monkeypatch.setattr(rr, "expect", expect)
+    if problem:
+        with pytest.raises(rr.StageError, match=problem):
+            rr.recover(ctx)
+    else:
+        rr.recover(ctx)
+    assert (
+        rig.lab_commands == []
+    )  # no `resume` of the owner: the lab's own reading ended the pause
 
 
 def test_s7_cancels_the_pending_job_by_id_once_and_leaves_other_jobs_alone(prepared):
@@ -701,3 +740,269 @@ def test_case_4_damages_the_message_file_once(prepared, monkeypatch):
         "restore"
     ) == 1 and live.read_bytes() == whole  # not damaged or restored again
     assert (ctx.root / "driver" / "damage.json").exists()
+
+
+# ------------------------------------------------------------------------ FAILED stops every stage
+
+
+@pytest.mark.parametrize(
+    "stage", ["start", "flow", "recover", "site", "digest", "restore"]
+)
+def test_every_stage_stops_before_it_acts_when_a_program_wrote_its_failed_file(
+    prepared, stage
+):
+    ctx = prepared.ctx
+    for earlier in list(rr.STAGES)[: list(rr.STAGES).index(stage)]:
+        rr.marker(ctx, earlier)
+    prepared.journal("standin", "00-first")
+    (rr.folder_of(ctx, "standin") / FAILED).write_text(
+        "FAILED standin step 03-relay: the console refused"
+    )
+    prepared.calls.clear()
+    with pytest.raises(SystemExit, match="step 03-relay: the console refused"):
+        rr.main(argv(prepared, stage))
+    assert prepared.calls == [] and prepared.lab_commands == []
+
+
+def test_cleanup_goes_on_when_a_program_has_failed(prepared, capsys):
+    sockets = prepared.tmp / "ar-dddddddddddddddd"
+    sockets.mkdir()
+    pid = prepared.serve(sockets)
+    (rr.folder_of(prepared.ctx, "student1-g1")).mkdir(parents=True)
+    (rr.folder_of(prepared.ctx, "student1-g1") / FAILED).write_text(
+        "FAILED student1-g1 step x: y"
+    )
+    rr.main(argv(prepared, "cleanup"))
+    assert (
+        "cleanup done" in capsys.readouterr().out
+        and prepared.run_count("kill", "-TERM", str(pid)) == 1
+    )
+
+
+# -------------------------------------------------------------------------------- the flow's records
+
+
+def lab_after_case_1(
+    rig,
+    monkeypatch,
+    *,
+    verdicts=("rejected",),
+    seen="rejected",
+    hidden=True,
+    nudged=True,
+):
+    """A made-up lab that has done steps 2 to 15 by the time the driver has killed ``serve`` and the fake ``start`` brought it back."""
+    sockets = rig.tmp / "ar-cccccccccccccccc"
+    sockets.mkdir()
+    rig.decide("config_reload", "stand_in")
+    rig.decide("budget_allocation", "postdoc", "student1-g1", {"problem": "P-001", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    rig.decide("approval", "stand_in", "AR-0001", "approve", request_sha256="a" * 64)
+    for name in ("relay.sent", "approval.needed", "approval.decided", "approach.proposed", "approach.proposed", "lab_manager.restarted"):  # fmt: skip
+        rig.event(name)
+    for agent in rr.CAST:
+        rig.agent_record(agent)
+    rig.slurm.set(**{"squeue.out": "201 thelab-rehearsal--visible-1.1 RUNNING\n202 thelab-rehearsal--visible-1.2 PENDING\n", "sacct.out": "COMPLETED\nCOMPLETED\n"})  # fmt: skip
+    rig.serve(sockets)
+
+    def start_again(ctx_, command, *args, **kwargs):  # the real `start` is replaced
+        if command == "start":
+            rig.serve(sockets)
+            rig.event("lab_manager.restarted", "rehearsal", "the lab manager restarted; 0 of 4 agents were not resumed")  # fmt: skip
+            for agent in rr.CAST:
+                rig.agent_record(agent, stop_reason="lab_restart", stopped_mid_turn=True, stopped_at="2999-01-01T00:00:00Z")  # fmt: skip
+
+    real_expect = rr.expect
+
+    def expect(ctx_, what, *rest, **kwargs):
+        found = real_expect(ctx_, what, *rest, **kwargs)
+        if what.startswith(
+            "case 1: every agent runs"
+        ):  # the lab goes on while the driver waits for what follows
+            for number in range(1, 9):
+                for state in ("scored", "counted"):
+                    rig.event("trial.state", f"T-00000{number}", state=state)
+            for report in ("RP-001", "RP-002"):
+                rig.event("report.accepted_by_postdoc", report)
+                rig.decide(
+                    "mark",
+                    "stand_in",
+                    report,
+                    "approved_by_professor",
+                    record_sha256="b" * 64,
+                )
+            if nudged:
+                rig.agent_record("postdoc", stop_reason="nudge", stopped_mid_turn=False)
+                rig.journal("postdoc", "13b-nudged")
+            for verdict in verdicts:
+                rig.decide("acceptance", "lab_manager", "C-P-001-01", {"verdict": verdict, "rounded_full_score": 0.3})  # fmt: skip
+            rig.event("candidate.evaluated", "C-P-001-01", hidden=hidden)
+            rig.event("trial.reservation_released", "C-P-001-01", hidden=True)
+            rig.journal("student1-g1", "15-verdict", verdict=seen)
+        return found
+
+    monkeypatch.setattr(rr, "lab_cli", start_again)
+    monkeypatch.setattr(rr, "expect", expect)
+
+
+@pytest.mark.parametrize("verdict", ["rejected", "accepted", "not_judged"])
+def test_the_flow_asserts_that_a_verdict_exists_was_released_and_seen_but_only_reports_which_one(
+    prepared, monkeypatch, capsys, verdict
+):
+    lab_after_case_1(prepared, monkeypatch, verdicts=(verdict,), seen=verdict)
+    rr.flow(prepared.ctx)
+    assert (
+        f"REPORT, not asserted: the verdict of C-P-001-01 is '{verdict}'"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"verdicts": ("rejected", "accepted"), "seen": "accepted"}, "exactly one acceptance decision"),
+        ({"seen": "accepted"}, "student1 saw the lab's verdict"),  # what the agent saw is not what the lab decided
+        ({"hidden": False}, "lacks data.hidden"),
+        ({"nudged": False}, "step 13b: the postdoc was nudged"),
+    ],
+)  # fmt: skip
+def test_the_flow_refuses_what_it_asserts(prepared, monkeypatch, changes, message):
+    lab_after_case_1(prepared, monkeypatch, **changes)
+    with pytest.raises(rr.StageError, match=message):
+        rr.flow(prepared.ctx)
+
+
+def test_case_1_reads_the_restart_from_stopped_at_because_started_at_stays_the_first_start(
+    prepared, monkeypatch
+):
+    lab_after_case_1(prepared, monkeypatch)
+    rr.flow(
+        prepared.ctx
+    )  # records whose started_at is the old one and whose stopped_at is after the kill pass
+    record = json.loads(
+        (prepared.ctx.state / "agents" / "student1-g1" / "resume.json").read_text()
+    )
+    assert record["started_at"] < json.loads((prepared.ctx.root / "driver" / "kill-serve.json").read_text())["at"] < record["stopped_at"]  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------- S3, S7 and the gate
+
+
+@pytest.mark.parametrize(
+    ("lab_failure", "message"),
+    [("walltime", "step 17b"), ("nonzero_exit", "S3: student2's four trials")],
+)
+def test_site_opens_student2s_gate_and_asserts_s3_and_s7_from_the_lab_records_and_the_agents_journal(
+    prepared, lab_failure, message
+):
+    rig, ctx = prepared, prepared.ctx
+    rig.slurm.set(**{"squeue.out": "301 thelab-rehearsal--visible-2.1 PENDING\n302 thelab-rehearsal--visible-2.2 PENDING\n", "sacct.out": "TIMEOUT|360|1\n"})  # fmt: skip
+    for ids, job, failure, charge in ((["T-000011", "T-000012", "T-000013", "T-000014"], "301", lab_failure, 0.025), (["T-000015", "T-000016", "T-000017", "T-000018"], "302", "no_exit", 0.0)):  # fmt: skip
+        for trial in ids:
+            rig.event("trial.state", trial, state="failed", failure=failure)
+            (ctx.state / "runs" / trial).mkdir(parents=True)
+            (ctx.state / "runs" / trial / "result.json").write_text(json.dumps({"slurm_job_id": job, "charge_node_hours": charge}))  # fmt: skip
+        key, name = ("s3", "17-s3") if job == "301" else ("s7", "17-s7")
+        rig.journal("student2-g1", f"{name}-submit", **{f"{key}_ids": ids})
+        rig.journal("student2-g1", f"{name}-wait", **{f"{key}_states": ["failed"] * 4, f"{key}_failures": ["walltime" if job == "301" else "no_exit"] * 4})  # fmt: skip
+    with pytest.raises(
+        rr.StageError, match=message
+    ):  # past S7, the stage waits for the replacement of student2, which no lab does here
+        rr.site(ctx)
+    assert (rr.folder_of(ctx, "student2-g1") / GO).read_text() == "go\n"
+    assert rig.slurm.calls("scancel") == [
+        "scancel 302"
+    ]  # the pending job of S7, by id, and nothing else
+
+
+# --------------------------------------------------------------------------- driver and agent, joined
+
+
+def test_joined_the_driver_and_the_scripted_agent_agree_on_names_files_and_formats(
+    prepared, tmp_path
+):
+    """`prepare` with the real builder, then every file the driver reads or writes for a scripted agent, used by the agent's own code."""
+    from build_roles import load_scenarios
+
+    import agent as scripted
+
+    rig, ctx = prepared, prepared.ctx
+    lab, _ = rr.load_config(
+        ctx.private
+    )  # the lab's own models read what `prepare` wrote
+    scenarios = load_scenarios()
+    cast = [
+        "postdoc",
+        *(f"student{n}-g1" for n in range(1, lab.students.count + 1)),
+        "standin",
+    ]  # lab_manager.serve, step 12
+    assert cast == list(rr.CAST) and set(scenarios) == set(cast) | {"student2-g2"}
+    assert all(
+        (lab.paths.role_dir / f"{s['role']}.md").is_file() for s in scenarios.values()
+    )
+    steps = {step["name"]: step for s in scenarios.values() for step in s["steps"]}
+    assert steps["07-approach"]["args"]["trial_steps"] == rr.TRIAL_STEPS and steps["02-settings"]["form"]["acceptance.seeds"] == str(rr.SEEDS_PER_ARM)  # fmt: skip
+
+    # The usage request: written by `recover`, read by the program's `tick`, handed to the real status line, read by the lab's `Reading`.
+    rr.marker(ctx, "kill-container", died=0)
+    rig.event("agent.died", "student2-g1", "student2-g1 died and was started again")
+    rig.container("rehearsal--student2-g1")
+    rig.journal("student2-g1", "resume", at=utc_now(time.time() + 10))
+    for agent in rr.CAST:
+        rig.agent_record(agent)
+    with pytest.raises(rr.StageError, match="paused for usage"):
+        rr.recover(ctx)
+    request = rr.folder_of(ctx, "student1-g1") / USAGE_REQUEST
+    home, hooks = tmp_path / "student1-home", Path(__file__).parent.parent / "hooks"
+    home.mkdir()
+
+    def hook(name, event):
+        if name != "status_line":
+            return ""
+        done = subprocess.run([sys.executable, "-I", str(hooks / "status_line")], input=json.dumps(event), capture_output=True, text=True, env={"HOME": str(home), "PATH": os.environ["PATH"]}, check=False)  # fmt: skip
+        assert done.stderr == "", (
+            done.stderr
+        )  # the script reports any problem there and exits 0
+        return done.stdout
+
+    scripted.tick(scripted.Context(agent="student1-g1", request=lambda *args, **kwargs: {"messages": []}, hook=hook, roots={}, folder=rr.folder_of(ctx, "student1-g1")))  # fmt: skip
+    reading = Reading.model_validate_json((home / ".lab" / "usage.json").read_text())
+    assert reading.five_hour.used_percentage == 95 and reading.five_hour.resets_at > time.time() and reading.seven_day.resets_at > time.time()  # fmt: skip
+    assert (
+        not request.exists() and request.with_suffix(".done").exists()
+    )  # consumed once
+
+    # The journal and FAILED: written by the program's `main`, read by the driver's `journal`, `scope` and `check_failed`.
+    rr.folder_of(ctx, "standin").parent.mkdir(
+        parents=True
+    )  # the container's home exists
+    standin = scripted.Context(
+        agent="standin", roots={}, folder=rr.folder_of(ctx, "standin"), work=tmp_path
+    )
+    with pytest.raises(SystemExit):
+        scripted.main(standin, [{"name": "a", "typed": True, "save": {"x": "line"}}, {"name": "b", "expect": {"nothing": 1}}])  # fmt: skip
+    assert rr.scope(ctx, "standin") == {"x": ""} and [e["step"] for e in rr.journal(ctx, "standin") if e["state"] == "done"] == ["a"]  # fmt: skip
+    with pytest.raises(rr.StageError, match="FAILED standin step b"):
+        rr.check_failed(ctx)
+
+    # The gate: student2's step waits for the file that `site` writes.
+    class Parked(BaseException):
+        """The program went to sleep."""
+
+    def park(seconds):
+        raise Parked
+
+    def student2():
+        return scripted.Context(agent="student2-g1", request=lambda *args, **kwargs: {"messages": []}, hook=lambda name, event: "", roots={}, folder=rr.folder_of(ctx, "student2-g1"), sleep=park)  # fmt: skip
+
+    wait = [steps["16-wait-go"]]
+    with pytest.raises(Parked):
+        scripted.main(student2(), wait)
+    assert not any(
+        e["step"] == "16-wait-go" and e["state"] == "done"
+        for e in rr.journal(ctx, "student2-g1")
+    )  # still waiting
+    with pytest.raises(rr.StageError):
+        rr.site(ctx)  # writes the file, finds no job and stops
+    with pytest.raises(Parked):
+        scripted.main(student2(), wait)  # parked after the scenario's end
+    assert any(e["step"] == "16-wait-go" and e["state"] == "done" for e in rr.journal(ctx, "student2-g1"))  # fmt: skip

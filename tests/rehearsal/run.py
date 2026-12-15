@@ -22,7 +22,6 @@ Paths on the command line must hold no spaces.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import itertools
 import json
 import os
@@ -42,7 +41,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name, podman_env
 from autoresearch.backup import backup_roots, list_backups
-from autoresearch.control import Reading, UsageConfig
+from autoresearch.control import Reading
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import (
     PUBLIC_REPO,
@@ -56,8 +55,16 @@ from autoresearch.records import read_decisions
 from autoresearch.sessions import LabManagerConfig, free_memory_gib
 from autoresearch.submission import DigestConfig, Settings, SiteSettings
 from autoresearch.trial import utc_now, write_durable
+from build_roles import build_role_files, load_scenarios
 
-HERE = Path(__file__).resolve().parent
+from agent import (  # tests/rehearsal is on the path: pyproject.toml, and a script's own folder
+    FAILED,
+    FOLDER,
+    GO,
+    STEPS,
+    USAGE_REQUEST,
+)
+
 INSTANCE = "rehearsal"
 JOBS = f"thelab-{INSTANCE}--"  # Slurm names are thelab-<lab>--<server>-<label> (submission.write_lab_files)
 CAST = ("postdoc", "student1-g1", "student2-g1", "standin")
@@ -66,7 +73,6 @@ AGENT_COMMAND = [
     "-I",
     "/opt/lab/role.md",
 ]  # plan Section 2.2: the scripted program is the role file
-ROLE_FILES = ("postdoc.md", "student.md", "standin.md")
 TRIAL_STEPS = 2000  # plan Section 4, "Notes on the choices"; the scenarios' ``trial_steps`` must match
 SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
 POLL_S = 5.0  # seconds between two looks at the lab's records
@@ -102,7 +108,6 @@ class Ctx:
     digest_minutes: int = 90
     backup_minutes: int = 120
     worktree: Path = PUBLIC_REPO  # the code that runs and the hooks that are mounted
-    agent_file: Path = HERE / "agent.py"  # the scripted-agent builder (task T1)
     remove_root: bool = False  # cleanup also removes ``root``
 
     @property
@@ -187,14 +192,30 @@ def marked(ctx: Ctx, name: str) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def check_failed(ctx: Ctx) -> None:
+    """Stop with the text of the first ``FAILED`` file of a scripted agent, if there is one (a program writes it and exits when a step does not match: ``agent.py``).
+
+    Raises
+    ------
+    StageError
+        Naming the file and giving its content.
+    """
+    if failed := [*ctx.lab.glob(f"agents/*/home/{FOLDER}/{FAILED}"), *ctx.lab.glob(f"standin/home/{FOLDER}/{FAILED}")]:  # fmt: skip
+        raise StageError(
+            f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
+        )
+
+
 def expect(
     ctx: Ctx,
     what: str,
     condition: Callable[[], object],
     minutes: float = 0,
     poll: float | None = None,
+    *,
+    stop_on_failed: bool = True,
 ) -> Any:
-    """Wait up to ``minutes`` for ``condition()`` to be truthy and return it; stop at once if a scripted agent wrote its ``FAILED`` file.
+    """Wait up to ``minutes`` for ``condition()`` to be truthy and return it; stop at once, before looking at the condition, if a scripted agent wrote its ``FAILED`` file (``stop_on_failed``; the clean-up is the one wait that goes on).
 
     Raises
     ------
@@ -208,13 +229,8 @@ def expect(
         raise ValueError(f"no wait is longer than {MAX_WAIT_MIN} minutes")
     deadline, problem = time.monotonic() + minutes * MINUTE, None
     while True:
-        if failed := [
-            *ctx.lab.glob("agents/*/home/.rehearsal/FAILED"),
-            *ctx.lab.glob("standin/home/.rehearsal/FAILED"),
-        ]:
-            raise StageError(
-                f"a scripted agent stopped itself ({failed[0]}):\n{failed[0].read_text()[:1500]}"
-            )
+        if stop_on_failed:
+            check_failed(ctx)
         try:
             if value := condition():
                 print(f"ok: {what}", flush=True)
@@ -252,6 +268,32 @@ def agents(ctx: Ctx) -> dict[str, dict]:
     }
 
 
+def folder_of(ctx: Ctx, agent: str) -> Path:
+    """The ``~/.rehearsal`` folder of a scripted agent (its home is ``agents/<id>/home``, the stand-in's ``standin/home``)."""
+    return (
+        ctx.lab
+        / ("standin" if agent == "standin" else f"agents/{agent}")
+        / "home"
+        / FOLDER
+    )
+
+
+def tell(ctx: Ctx, agent: str, name: str, text: str) -> None:
+    """Write file ``name`` into the agent's ``~/.rehearsal``, whole or not at all: the driver's message to a program (``agent.USAGE_REQUEST``, ``agent.GO``)."""
+    folder_of(ctx, agent).mkdir(parents=True, exist_ok=True)
+    write_durable(folder_of(ctx, agent) / name, text)
+
+
+def journal(ctx: Ctx, agent: str) -> list[dict]:
+    """The lines of an agent's ``steps.jsonl``: ``{step, state, at, saved?}``, ``state`` being ``begun``, ``done`` or ``skipped``."""
+    return read_jsonl(folder_of(ctx, agent) / STEPS)
+
+
+def scope(ctx: Ctx, agent: str) -> dict:
+    """What an agent saved in its steps (its variables, as its program rebuilds them after a restart)."""
+    return {k: v for e in journal(ctx, agent) for k, v in e.get("saved", {}).items()}
+
+
 def trial_states(ctx: Ctx) -> dict[str, list[str]]:
     """Every state each visible trial went through, in order."""
     seen: dict[str, list[str]] = {}
@@ -259,6 +301,11 @@ def trial_states(ctx: Ctx) -> dict[str, list[str]]:
         if not event["data"].get("hidden"):
             seen.setdefault(event["subject"], []).append(event["data"]["state"])
     return seen
+
+
+def trial_last(ctx: Ctx) -> dict[str, dict]:
+    """The data (``state``, ``failure``, ...) of the last ``trial.state`` event of each trial, hidden ones too."""
+    return {e["subject"]: e["data"] for e in events(ctx, "trial.state")}
 
 
 def jobs(ctx: Ctx, prefix: str = JOBS) -> list[list[str]]:
@@ -423,10 +470,6 @@ def prepare(ctx: Ctx) -> None:
         raise StageError(
             f"{ctx.private} exists but `prepare` did not finish: remove {ctx.root} (after checking it holds nothing else) and run it again"
         )
-    if ctx.probe and "probe_command" not in UsageConfig.model_fields:
-        raise StageError(
-            "--probe needs the setting usage.probe_command, which this lab's settings model does not have yet (task T3); run without --probe"
-        )
     settings = raw(ctx.source)
     site_source = Path(settings["paths"]["site_file"])
     if not ctx.dry_run:
@@ -472,16 +515,8 @@ def prepare(ctx: Ctx) -> None:
     secrets = ctx.private.parent / "secrets"
     secrets.mkdir(mode=0o700)
     write_durable(secrets / "claude_token", REHEARSAL_TOKEN + "\n", 0o600)
-    # The scripted programs, one role file each, from the builder of task T1.
-    spec = importlib.util.spec_from_file_location("rehearsal_agent", ctx.agent_file)
-    if spec is None or spec.loader is None:
-        raise StageError(f"{ctx.agent_file} (task T1) does not exist")
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
-    if not hasattr(builder, "write_role_files"):
-        raise StageError(f"{ctx.agent_file} has no write_role_files(folder: Path)")
     (ctx.root / "roles").mkdir(mode=0o700)
-    builder.write_role_files(ctx.root / "roles")
+    build_role_files(ctx.root / "roles")  # the scripted programs, one role file each
     # lab.yaml: the one commit of settings.
     zone = settings.get("digest", {}).get(
         "timezone", DigestConfig.model_fields["timezone"].default
@@ -512,7 +547,7 @@ def prepare(ctx: Ctx) -> None:
         "resume_stagger_minutes": 1,
         "lab_reading": "none",
     }
-    if ctx.probe:  # option (b) of Q-REH-2: the fake probe session; the limits file must exist before the pause (plan 5.3, step 0)
+    if ctx.probe:  # option (b) of Q-REH-2: tests/fakes/claude.py as the probe session; its limits file must exist before the pause (plan 5.3, step 0)
         settings["usage"] |= {
             "lab_reading": "probe_session",
             "probe_command": [
@@ -568,9 +603,9 @@ def validate_instance(ctx: Ctx) -> None:
         problems.append("the site file has mail or qos.shared")
     problems += [f"paths.{k} is outside {root}" for k in ("scratch", "notebook", "library", "backup_dir", "role_dir", "site_file") if root not in getattr(lab.paths, k).resolve().parents]  # fmt: skip
     problems += [
-        f"role file {name} is missing"
-        for name in ROLE_FILES
-        if not (lab.paths.role_dir / name).is_file()
+        f"role file {role}.md is missing"
+        for role in {s["role"] for s in load_scenarios().values()}
+        if not (lab.paths.role_dir / f"{role}.md").is_file()
     ]
     token = ctx.private.parent / "secrets" / "claude_token"
     try:
@@ -609,51 +644,55 @@ def flow(ctx: Ctx) -> None:
     expect(ctx, "step 7: two approach notes", lambda: len(events(ctx, "approach.proposed")) >= 2, 10)
     expect(ctx, "step 9: two student jobs, one running", lambda: (now := jobs(ctx)) and sum("visible-" in j[1] for j in now) >= 2 and any(j[2] == "RUNNING" for j in now), 15)
     # Case 1: kill -KILL leaves no clean-up; the servers die with their parent; a new start adopts the agents and the jobs.
-    records = agents(ctx)
     before = {"sockets": (serve_record(ctx, required=False) or {}).get("sockets"), "jobs": [j[0] for j in jobs(ctx)],
-              "sessions": {a: r["session_id"] for a, r in records.items()}, "started": {a: r["started_at"] for a, r in records.items()}}
+              "sessions": {a: r["session_id"] for a, r in agents(ctx).items()}}
     if marker(ctx, "kill-serve", **before):
         run(ctx, ["kill", "-KILL", str(serve_record(ctx)["pid"])])
-    before = marked(ctx, "kill-serve") or before
+    before = marked(ctx, "kill-serve") or before  # with ``at``, the time of the kill
     expect(ctx, "both the_lab.api servers are gone", lambda: not server_pids(Path(before["sockets"] or "/nonexistent")), 2)
     if not serve_record(ctx, required=False):
         lab_cli(ctx, "start")
     expect(ctx, "case 1: the lock is alive on the same sockets folder", lambda: (r := serve_record(ctx, required=False)) and r["sockets"] == before["sockets"], 3)
     expect(ctx, "case 1: 0 agents were not resumed", lambda: len(events(ctx, "lab_manager.restarted")) >= 2 and "0 of 4" in events(ctx, "lab_manager.restarted")[-1]["summary"], 5)
-    expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn", lambda: all(
-        (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["started_at"] > before["started"][a]
-        and r["stop_reason"] == "lab_restart" and r["stopped_mid_turn"] for a in before["sessions"]), 5)
+    expect(ctx, "case 1: every agent runs again with its session id, restarted mid-turn after the kill", lambda: all(  # ``started_at`` keeps the first start: the restart is ``stopped_at`` (sessions.start)
+        (r := agents(ctx).get(a, {})).get("state") == "running" and r["session_id"] == before["sessions"][a] and r["stop_reason"] == "lab_restart"
+        and r["stopped_mid_turn"] and r["stopped_at"] >= before["at"] for a in before["sessions"]), 5)
     expect(ctx, "step 11: each of the 8 trials was scored once and counted once", lambda: len(done := {t: s for t, s in trial_states(ctx).items() if "counted" in s}) >= 8 and all(s.count("scored") == s.count("counted") == 1 for s in done.values()), 20)
     if before["jobs"]:
         expect(ctx, "step 11: the jobs ended COMPLETED", lambda: set(run(ctx, ["sacct", "-j", ",".join(before["jobs"]), "-X", "-n", "-P", "-o", "State"]).split()) == {"COMPLETED"}, 10)
     expect(ctx, "step 13: both reports accepted by the postdoc and approved by the stand-in", lambda: len(events(ctx, "report.accepted_by_postdoc")) >= 2 and len(decided(ctx, "mark", "stand_in", "approved_by_professor")) >= 2, 10)
-    expect(ctx, "step 13b: the postdoc was nudged", lambda: agents(ctx)["postdoc"]["stop_reason"] == "nudge", 10)
+    # The postdoc asks, calls Stop and goes quiet; the stand-in answers after about 70 s, but the lab nudges only an agent idle for IDLE_SECONDS (300 s)
+    # at one of its 30-second cycles, so the nudge comes 300 to 330 s after the Stop, and the answer is waiting by then. One nudge, far from the cap of 3
+    # and from ``nudge_min_minutes``; the watchdog interval plays no part.
+    expect(ctx, "step 13b: the postdoc was nudged (about 5.5 min after its Stop) and its program read the nudge in the catch-up text", lambda: agents(ctx)["postdoc"]["stop_reason"] == "nudge" and any(e["step"] == "13b-nudged" and e["state"] == "done" for e in journal(ctx, "postdoc")), 10)
     verdict = expect(ctx, "step 15: the candidate has a verdict", lambda: decided(ctx, "acceptance", "lab_manager"), 20)
     if ctx.dry_run:
         return
-    if verdict[-1].value["verdict"] != "rejected":  # plan Section 4, step 15: both arms run the baseline's code
-        raise StageError(f"verdict {verdict[-1].value['verdict']!r}, expected 'rejected': 'accepted' is a false acceptance and 'not_judged' a failure; investigate before going on")
-    if not all(e["data"].get("hidden") for e in events(ctx) if e["event"].startswith("candidate.")) or len(events(ctx, "approach.proposed")) != 2:
-        raise StageError("a candidate event lacks data.hidden, or a student wrote a second approach note")
+    # What is asserted is the plumbing, not the value: the plan expects 'rejected' (both arms run the baseline's code), but 'accepted' (a false acceptance) and
+    # 'not_judged' (a failed hidden run, or the acceptance rule's refusal of arms without seed spread, acceptance.py) can happen; the value is reported.
+    given, target = verdict[-1].value["verdict"], verdict[-1].target
+    expect(ctx, "step 15: the reservation was released and student1 saw the lab's verdict on the leaderboard", lambda: scope(ctx, "student1-g1").get("verdict") == given and any(e["subject"] == target for e in events(ctx, "trial.reservation_released")), 5)
+    if len(verdict) != 1 or given not in ("accepted", "rejected", "not_judged"):
+        raise StageError(f"step 15: expected exactly one acceptance decision with a verdict, found {[d.value for d in verdict]}")
+    if not all(e["data"].get("hidden") for e in events(ctx) if e["event"].startswith(("candidate.", "trial.reservation"))) or len(events(ctx, "approach.proposed")) != 2:
+        raise StageError("a candidate or reservation event lacks data.hidden, or a student wrote a second approach note")
+    print(f"step 15: REPORT, not asserted: the verdict of {target} is {given!r} (rounded score {verdict[-1].value['rounded_full_score']}); the plan expects 'rejected'", flush=True)
 
 
 def recover(ctx: Ctx) -> None:
     """Case 2 (an agent's container killed) and case 3 (usage at 95 percent); plan Sections 5.2 and 5.3."""
-    student, home = "student2-g1", ctx.lab / "agents"
-    died = len(events(ctx, "agent.died"))
+    student, died = "student2-g1", len(events(ctx, "agent.died"))
     if marker(ctx, "kill-container", died=died):
         run(ctx, ["podman-hpc", "rm", "--force", "--time", "10", lab_name(INSTANCE, student)], env=ctx.podman_env)
-    died = (marked(ctx, "kill-container") or {"died": died})["died"]
-    expect(ctx, "case 2: the watchdog started the student again", lambda: any(e["subject"] == student and "started again" in e["summary"] for e in events(ctx, "agent.died")[died:]), 4)
-    expect(ctx, "case 2: its record runs, its container exists, its program found its progress file", lambda: agents(ctx)[student]["state"] == "running" and lab_name(INSTANCE, student) in containers(ctx) and (home / student / "home" / ".rehearsal" / "progress.json").exists(), 3)
+    kill = marked(ctx, "kill-container") or {"died": died, "at": ""}
+    expect(ctx, "case 2: the watchdog started the student again", lambda: any(e["subject"] == student and "started again" in e["summary"] for e in events(ctx, "agent.died")[kill["died"]:]), 4)
+    expect(ctx, "case 2: its record runs, its container exists, its program ran the resume hook (a new `resume` line in its steps.jsonl)", lambda: agents(ctx)[student]["state"] == "running" and lab_name(INSTANCE, student) in containers(ctx)
+           and any(e["step"] == "resume" and e["at"] >= kill["at"] for e in journal(ctx, student)), 3)
     probe = raw(ctx.private)["usage"]["lab_reading"] == "probe_session"
-    if probe and "probe_command" not in UsageConfig.model_fields:
-        raise StageError("case 3 with the fake probe needs usage.probe_command, which the settings model does not have yet (task T3)")
-    # Case 3: the scripted student1 runs the status line with these limits, then renames the file (plan 5.3, step 1).
+    # Case 3: the scripted student1 hands this ``rate_limits`` object to the status line (hooks/status_line needs ``resets_at`` in each window), then renames the file (plan 5.3, step 1).
     limits = {"five_hour": {"used_percentage": 95, "resets_at": int(time.time()) + 3 * 3600}, "seven_day": {"used_percentage": 40, "resets_at": int(time.time()) + 3 * 86400}}
     if marker(ctx, "usage-request") and not ctx.dry_run:
-        (home / "student1-g1" / "home" / ".rehearsal").mkdir(parents=True, exist_ok=True)
-        write_durable(home / "student1-g1" / "home" / ".rehearsal" / "usage_request.json", json.dumps(limits))
+        tell(ctx, "student1-g1", USAGE_REQUEST, json.dumps(limits))
     pause = ctx.state / "pause.json"
     expect(ctx, "case 3: the lab is paused for usage, every agent but the stand-in", lambda: pause.exists() and json.loads(pause.read_text())["cause"] == "usage"
            and all(agents(ctx)[a]["state"] == "paused" and agents(ctx)[a]["stop_reason"] == "usage" for a in CAST[:3]) and agents(ctx)["standin"]["state"] == "running", 3)
@@ -661,8 +700,8 @@ def recover(ctx: Ctx) -> None:
         lab_cli(ctx, "resume")  # option (a): the owner's resume
     expect(ctx, "case 3: the pause is gone and every agent runs", lambda: not pause.exists() and all(r["state"] == "running" for r in agents(ctx).values()), 8)
     if probe:  # option (b): the lab's own reading ended the pause, one agent a minute
-        reading = Reading.model_validate_json((ctx.state / "lab_reading.json").read_text())
-        starts = sorted(datetime.strptime(agents(ctx)[a]["started_at"], "%Y-%m-%dT%H:%M:%SZ") for a in CAST[:3])
+        reading = Reading.model_validate_json((ctx.state / "lab_reading.json").read_text())  # a record has no restart time (``started_at`` is the first start): the program's `resume` line has it
+        starts = sorted(datetime.strptime(max(e["at"] for e in journal(ctx, a) if e["step"] == "resume"), "%Y-%m-%dT%H:%M:%SZ") for a in CAST[:3])
         if reading.five_hour.used_percentage != 90 or events(ctx, "usage.reading_disputed") or any((b - a).total_seconds() < 45 for a, b in itertools.pairwise(starts)):
             raise StageError(f"case 3: the lab's reading was {reading.five_hour.used_percentage}, a dispute was raised, or the agents did not restart about 60 s apart ({starts})")
 # fmt: on
@@ -702,6 +741,8 @@ def site(ctx: Ctx) -> None:
     def row(job: str) -> list[str]:  # State, ElapsedRaw, NNodes of a job from sacct ("" where it has no answer yet)
         return [*run(ctx, ["sacct", "-j", job, "-X", "-n", "-P", "-o", "State,ElapsedRaw,NNodes"]).strip().split("|"), "", ""][:3]
 
+    if not ctx.dry_run:  # student2 waits for this file after the verdict: S3 and S7 must not run during the recovery cases (a container killed mid-submit would end its program, and its jobs would be gone before the driver looks)
+        tell(ctx, "student2-g1", GO, "go\n")
     s3 = catch_job(ctx, "s3", "S3: student2's sleeping batch is queued", 15, cancel=False)
     state = expect(ctx, "S3: Slurm ended the job for its walltime", lambda: (r := row(s3["id"]))[0].startswith("TIMEOUT") and r, 20) or ["TIMEOUT", "0", "1"]
     for attempt in (1, 2):  # the second try is the last (plan 5.5)
@@ -710,11 +751,14 @@ def site(ctx: Ctx) -> None:
             break
     else:
         raise StageError("S7: both jobs started before they could be cancelled; no pending job was caught")
-    expect(ctx, "S3: the trials failed with reason walltime", lambda: any(e["data"].get("failure") == "walltime" for e in events(ctx, "trial.state")), 10)
+    expect(ctx, "S3: student2's four trials failed with reason walltime, as the lab recorded them and as student2 saw them", lambda: (v := scope(ctx, "student2-g1")).get("s3_failures") == ["walltime"] * 4 == [trial_last(ctx).get(t, {}).get("failure") for t in v["s3_ids"]]
+           and v["s3_states"] == ["failed"] * 4, 10)
     expect(ctx, "S3: the charge equals ElapsedRaw x nodes", lambda: (c := job_charges(ctx, s3["id"])) and abs(sum(c) - int(state[1]) * int(state[2]) / 3600) <= 0.001 * len(c) + 1e-6, 10)
     expect(ctx, "S7: sacct gives ElapsedRaw and NNodes as digits", lambda: all(x.isdigit() for x in row(s7["id"])[1:]), 5)
     expect(ctx, "S7: the lab charged the cancelled job nothing", lambda: (c := job_charges(ctx, s7["id"])) and sum(c) == 0, 10)
-    print(f"S7: job {s7['id']} was cancelled while {s7['state']}; the failure reasons the lab gave its trials are in state/events.jsonl")
+    key = "s7" if attempt == 1 else "s7b"  # the variables of the try that caught a pending job (agent.py's scenario names them so)
+    expect(ctx, "S7: the four trials of the cancelled job failed, as the lab recorded them and as student2 saw them", lambda: (v := scope(ctx, "student2-g1")).get(f"{key}_states") == ["failed"] * 4 and all(trial_last(ctx).get(t, {}).get("state") == "failed" for t in v[f"{key}_ids"]), 10)  # fmt: skip
+    print(f"S7: job {s7['id']} was cancelled while {s7['state']}; REPORT, not asserted (Q-CHARGE-1): the lab settled its trials with failure {scope(ctx, 'student2-g1').get(f'{key}_failures')}")
     expect(ctx, "step 17b: student2's close report was approved, g1 replaced, g2 runs", lambda: len(decided(ctx, "mark", "stand_in", "approved_by_professor")) >= 3
            and agents(ctx)["student2-g1"]["state"] == "replaced" and agents(ctx)["student2-g2"]["state"] == "running" and lab_name(INSTANCE, "student2-g2") in containers(ctx), 20)
     # S6 in a session of the lab's own tmux server, so that it has the login scope of ``serve``; never with AUTORESEARCH_RUN_S15 (it submits a job).
@@ -776,7 +820,7 @@ def cleanup(ctx: Ctx) -> None:
     if record := serve_record(ctx, required=False):
         lab_cli(ctx, "stop", check=False)  # winds the agents down; fails harmlessly if no control socket answers
         run(ctx, ["kill", "-TERM", str(record["pid"])])
-        expect(ctx, "serve ended", lambda: lock_status(ctx.state)[0] != "alive", 3)
+        expect(ctx, "serve ended", lambda: lock_status(ctx.state)[0] != "alive", 3, stop_on_failed=False)
     for pid in server_pids(sockets) if sockets else []:
         run(ctx, ["kill", "-TERM", str(pid)])
 
@@ -872,6 +916,8 @@ def main(argv: list[str] | None = None) -> None:
             raise StageError(
                 f"run `{before}` first (no {ctx.root / 'driver' / (before + '.json')})"
             )
+        if stage not in ("preflight", "prepare", "cleanup"):
+            check_failed(ctx)  # before the stage acts, not only at its first wait
         info = STAGES[stage](ctx) or {}
         if stage != "cleanup":
             marker(ctx, stage, **info)

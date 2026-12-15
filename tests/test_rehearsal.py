@@ -28,7 +28,7 @@ from unittest import mock
 
 import pytest
 import yaml
-from autoresearch import rread
+from autoresearch import control, rread
 from autoresearch.console import serve_console
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import Channels, PingConfig, Pinger
@@ -365,6 +365,24 @@ def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_t
         SystemExit, match="step 13b-nudged"
     ):  # a restart that brings no nudge fails the step
         agent.main(ctx, steps)
+
+
+@pytest.mark.parametrize("text", [control.WIND_DOWN_TEXT, control.REPLACE_TEXT])
+def test_a_waiting_agent_answers_the_labs_wind_down_message_once_with_wound_down(
+    tmp_path, text
+):
+    """The owner's ``stop`` and a student's replacement ask by message (``Control.wind_down``); the program reads it in the ``tick`` of every wait."""
+    message = {"messages": [{"id": 7, "text": text.format(minutes=2)}]}
+    ctx, log = fake_context(tmp_path, {"messages": message, "wound_down": {"ok": True, "acknowledged": True}}, kill_on_sleep=False)  # fmt: skip
+    agent.tick(ctx)
+    ctx.sleep(agent.TICK_S + 1)
+    agent.tick(ctx)  # the same message again: not answered twice
+    assert [name for name, _ in log if name == "wound_down"] == ["wound_down"]
+    restarted, log2 = fake_context(tmp_path, {"messages": message, "wound_down": {"ok": True, "acknowledged": False}}, kill_on_sleep=False)  # fmt: skip
+    agent.tick(
+        restarted
+    )  # a program started by the wind-down's nudge answers at its first tick (harmless if the lab no longer asks)
+    assert [name for name, _ in log2 if name == "wound_down"] == ["wound_down"]
 
 
 # ------------------------------------------------------------------------------ the stand-in's console
@@ -765,6 +783,12 @@ class Chain:
         ):  # sessions.IDLE_SECONDS
             self.nudged = True
             self.restart("postdoc", scenario["postdoc"], "postdoc")
+        if any(d.kind == "acceptance" for d in read_decisions(self.lab.decisions.path)):
+            folder = (
+                self.tmp / "student2-g1" / agent.FOLDER
+            )  # the driver's `site` stage opens student2's gate, after the recovery cases
+            folder.mkdir(exist_ok=True)
+            (folder / agent.GO).write_text("go\n")
         if (
             "17b-handoff" in journal_of(self, "student2-g1")
             and "student2-g2" not in self.actors

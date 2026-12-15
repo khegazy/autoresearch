@@ -4,6 +4,7 @@
  "head": "student",
  "steps": [
   {"name": "16-wait-verdict", "tool": "leaderboard", "args": {"problem": "${problem}"}, "poll_s": 30, "deadline_s": 3600, "expect": {"candidates.0.status": ["accepted", "rejected", "not_judged"]}},
+  {"name": "16-wait-go", "read": "go", "under": "folder", "poll_s": 30, "deadline_s": 14400, "expect": {"text": {"min": 1}}},
   {"name": "17-s3-edit", "write": "poisson1d/train.py", "prepend": "import time\n\ntime.sleep(900)  # S3: runs past the walltime\n"},
   {"name": "17-s3-add", "git": ["add", "-A"]},
   {"name": "17-s3-commit", "git": ["commit", "-m", "S3: sleep past the walltime"]},
