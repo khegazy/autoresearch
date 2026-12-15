@@ -658,3 +658,117 @@ def test_the_trial_image_sets_no_variable_the_podman_hpc_hook_reads():
         "the trial image must start from the official Python image; check a new base for "
         "the hook's variables before changing this"
     )
+
+
+# --- tree_usage ------------------------------------------------------------------------------
+
+
+def make_tree(root: Path) -> None:
+    """Files of 10, 20 and 30 bytes (one in a folder), a link to a large outside folder, a FIFO."""
+    outside = root.parent / "outside"
+    outside.mkdir()
+    (outside / "big.bin").write_bytes(b"x" * 10_000)
+    root.mkdir()
+    (root / "a").write_bytes(b"x" * 10)
+    (root / "b").write_bytes(b"x" * 20)
+    (root / "d").mkdir()
+    (root / "d" / "c").write_bytes(b"x" * 30)
+    (root / "link").symlink_to(outside)
+    (root / "link_file").symlink_to(outside / "big.bin")
+    os.mkfifo(root / "fifo")
+
+
+def test_tree_usage_counts_entries_and_bytes_without_following_links(tmp_path):
+    make_tree(tmp_path / "out")
+    # a, b, d, d/c, link, link_file, fifo: links and the FIFO are entries of no size
+    assert trial.tree_usage(tmp_path / "out", 100, 10**6, 8) == (7, 60, 1)
+    assert trial.tree_usage(tmp_path / "out", 100, 10**6) == (
+        7,
+        60,
+        1,
+    )  # no depth limit
+
+
+def test_tree_usage_stops_just_past_a_limit(tmp_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    for i in range(100):
+        (root / f"f{i:03d}").write_bytes(b"x" * 10)
+    assert trial.tree_usage(root, 10, 10**6, 8)[:2] == (11, 110)  # one entry past
+    entries, size, _ = trial.tree_usage(
+        root, 1000, 5, 8
+    )  # the first file is past 5 bytes
+    assert (entries, size) == (1, 10)
+    assert trial.tree_usage(root, 100, 1000, 8)[:2] == (
+        100,
+        1000,
+    )  # at the limits: not past
+
+
+def test_tree_usage_stops_at_a_folder_nested_past_max_depth(tmp_path):
+    chain = tmp_path / "out"
+    (chain / "1" / "2" / "3").mkdir(parents=True)
+    assert trial.tree_usage(chain, 100, 100, 3) == (3, 0, 3)  # at the limit: not past
+    assert trial.tree_usage(chain, 100, 100, 2)[2] == 3  # past it
+
+
+def test_tree_usage_walks_a_chain_deeper_than_the_recursion_limit(tmp_path):
+    """The chain is built through descriptors: its path is longer than the system's limit."""
+    depth = sys.getrecursionlimit() + 1000
+    (tmp_path / "out").mkdir()
+    fd = os.open(tmp_path / "out", os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=fd)
+        child = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    os.close(fd)
+    assert trial.tree_usage(tmp_path / "out", 10 * depth, 1, None) == (depth, 0, depth)
+
+
+def test_tree_usage_raises_on_a_folder_it_cannot_list(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    (tmp_path / "out" / "locked").mkdir(parents=True)
+    (tmp_path / "out" / "locked").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            trial.tree_usage(tmp_path / "out", 100, 100, 8)
+    finally:
+        (tmp_path / "out" / "locked").chmod(0o700)
+
+
+def test_tree_usage_refuses_a_link_as_its_root_and_a_missing_root(tmp_path):
+    make_tree(tmp_path / "out")
+    with pytest.raises(OSError):
+        trial.tree_usage(tmp_path / "out" / "link", 100, 100, 8)
+    with pytest.raises(FileNotFoundError):
+        trial.tree_usage(tmp_path / "nope", 100, 100, 8)
+
+
+def test_tree_usage_skips_an_entry_that_vanishes_during_the_walk(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    make_tree(root)
+
+    class Vanishing:  # a DirEntry cannot be patched: wrap scandir's entries
+        def __init__(self, entry):
+            self.entry, self.name = entry, entry.name
+
+        def stat(self, follow_symlinks=True):
+            if self.name == "b":
+                raise FileNotFoundError(self.name)
+            return self.entry.stat(follow_symlinks=follow_symlinks)
+
+    class Scan:
+        def __init__(self, scan):
+            self.scan = scan
+
+        def __enter__(self):
+            return (Vanishing(e) for e in self.scan.__enter__())
+
+        def __exit__(self, *exc):
+            return self.scan.__exit__(*exc)
+
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda fd: Scan(real_scandir(fd)))
+    assert trial.tree_usage(root, 100, 10**6, 8) == (6, 40, 1)  # "b" is gone

@@ -489,6 +489,92 @@ def step_command(
     ]  # fmt: skip
 
 
+def tree_usage(
+    root: Path | str, max_entries: int, max_bytes: int, max_depth: int | None = None
+) -> tuple[int, int, int]:
+    """Count the entries below ``root``, add up the sizes of its regular files and find how deep its folders nest, stopping as soon as a limit is passed.
+
+    Every entry counts (files, folders, links, FIFOs, sockets, devices). The size is the sum
+    of ``st_size`` of the regular files, the same measure as the scorer's ``outputs.max_bytes``
+    check, and links are never followed: a link is one entry of no size. Folders are opened
+    with ``O_NOFOLLOW | O_DIRECTORY`` and listed through their descriptor
+    (``os.scandir(fd)``), as in the scorer (R-READ step 5, interface specification Sec. 9),
+    and the walk is iterative, so a tree nested deeper than Python's recursion limit is fine.
+    A folder's descriptor is closed once its last subfolder is opened, so a deep chain holds
+    two descriptors, not one per level. The walk visits at most ``max_entries + 1`` entries.
+
+    This does not reuse :func:`autoresearch.scorer.list_tree`: ``scorer.py`` imports NumPy and
+    is mounted alone into its container, and this file must stay standard-library only.
+    The two also differ on purpose: ``list_tree`` refuses a link or a hard link, while this
+    only measures.
+
+    Parameters
+    ----------
+    root : pathlib.Path or str
+        Folder to measure (a trial's ``out/``, an agent's folder). A link here is an error.
+    max_entries, max_bytes : int
+        Stop once the entry count or the byte total is larger than this.
+    max_depth : int or None
+        Stop once a folder is nested deeper than this (the folders directly in ``root`` are at
+        depth 1, as in ``list_tree``). ``None``: no limit.
+
+    Returns
+    -------
+    tuple of int
+        ``(entries, bytes, depth)``: the totals when the walk ended (just past a limit, if one
+        was passed, so the caller tests ``entries > max_entries``, ``bytes > max_bytes`` and
+        ``depth > max_depth``) and the deepest folder level seen.
+
+    Raises
+    ------
+    OSError
+        If ``root`` or a folder below it cannot be opened or listed (permission, a link
+        swapped in for a folder, a path too long). An entry that vanishes during the walk is
+        skipped.
+    """
+    entries = size = deepest = 0
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    stack = [
+        [os.open(root, flags), None, 0]
+    ]  # [descriptor, subfolders left to open, depth]
+    try:
+        while stack:
+            frame = stack[-1]
+            fd, subdirs, depth = frame
+            if subdirs is None:  # a folder not listed yet
+                subdirs = frame[1] = []
+                with os.scandir(fd) as scan:
+                    for entry in scan:
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        entries += 1
+                        if stat.S_ISDIR(info.st_mode):
+                            subdirs.append(entry.name)
+                        elif stat.S_ISREG(info.st_mode):
+                            size += info.st_size
+                        if entries > max_entries or size > max_bytes:
+                            return entries, size, deepest
+            if not subdirs:
+                os.close(stack.pop()[0])
+                continue
+            deepest = max(deepest, depth + 1)
+            if max_depth is not None and depth + 1 > max_depth:
+                return entries, size, deepest
+            try:
+                child = os.open(subdirs.pop(), flags, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            if not subdirs:  # nothing else to open from this folder
+                os.close(stack.pop()[0])
+            stack.append([child, None, depth + 1])
+        return entries, size, deepest
+    finally:
+        for frame in stack:
+            os.close(frame[0])
+
+
 def run_step(
     code_dir: Path,
     trial_dir: Path,
