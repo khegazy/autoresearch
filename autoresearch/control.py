@@ -747,8 +747,11 @@ class Control:
         is done; Q-CTRL-1 (c), which replaced the nonce file of option (a). A call is logged like any tool
         call. The lab registers the question (``Sessions.winding_down``) *before* it posts the message, and
         only a call made while it is registered answers it, so a call made earlier, or for another stop, has
-        no effect. The agent sees the message when it next calls the_lab.api or while it waits there. The
-        stand-in has no lab tools and is not asked. Returns whether the agent answered in time. The registration
+        no effect. The agent sees the message when it next calls the_lab.api or while it waits there; an agent
+        that is *idle* (its turn ended, :meth:`Sessions.nudge`) calls nothing, so it is nudged once with the
+        text as its prompt (``nudge(..., wind_down=True)``; the nudge's own definition of idle, no minimum
+        interval, not counted by :meth:`wake`; the ``wind_down`` file keeps it from being repeated after a restart
+        of ``serve``). A working agent is not nudged. The stand-in has no lab tools and is not asked. Returns whether the agent answered in time. The registration
         is in memory, the wind-down itself is not: :meth:`Sessions.stop` keeps its deadline in a file, and
         :meth:`finish_wind_downs` asks again after a crash of the lab manager.
         """
@@ -760,8 +763,9 @@ class Control:
             record = self.sessions.read_record(
                 agent_id
             )  # written before the call: ``replaced`` says what follows
+            text = (REPLACE_TEXT if record.state == "replaced" else WIND_DOWN_TEXT).format(minutes=seconds / 60)  # fmt: skip
             reply = self.sessions.api.post(
-                "/api/v1/messages", json={"to": f"agent:{record.lab_api_agent_id}", "text": (REPLACE_TEXT if record.state == "replaced" else WIND_DOWN_TEXT).format(minutes=seconds / 60)},
+                "/api/v1/messages", json={"to": f"agent:{record.lab_api_agent_id}", "text": text},
                 headers={"X-Agent-Id": self.sessions.lab_manager_api_id()},
             )  # fmt: skip
             if reply.status_code >= 300:
@@ -771,6 +775,10 @@ class Control:
                     reply.status_code,
                 )
                 return False
+            try:  # an idle agent looks at no message: resume it with the text, once per wind-down
+                self.sessions.nudge(agent_id, text, wind_down=True)
+            except Exception:
+                logger.exception("%s: the wind-down nudge failed", agent_id)
             deadline = time.monotonic() + seconds
             while time.monotonic() < deadline and not self.sessions.stopping.is_set():
                 if answered.wait(

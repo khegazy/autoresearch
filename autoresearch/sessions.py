@@ -682,6 +682,7 @@ class Sessions:
         prompt: str | None = None,
         *,
         restart_reason: str | None = None,
+        keep_record: bool = False,
     ) -> ResumeRecord:
         """Start the agent's session: new (``--session-id``) or resumed (``--resume``), with a first message.
 
@@ -709,6 +710,9 @@ class Sessions:
         restart_reason : str or None
             Given by :meth:`nudge` for a restart of a session that ended its turn (a record that says
             ``running`` is otherwise a crash of the lab manager: ``lab_restart``, mid-turn).
+        keep_record : bool
+            Launch without touching the record, whatever its state: the nudge of an agent that is being wound down
+            (:meth:`nudge`), whose ``stopped`` or ``replaced`` record already says what follows the wind-down.
 
         Raises
         ------
@@ -724,7 +728,7 @@ class Sessions:
         """
         with self._lock(agent_id):
             record = self.read_record(agent_id)
-            if "running" not in TRANSITIONS[record.state]:
+            if not keep_record and "running" not in TRANSITIONS[record.state]:
                 raise ValueError(f"{agent_id} is {record.state} and cannot start")
             free = free_memory_gib()
             if free < self.config.admission_min_free_gib:
@@ -768,20 +772,21 @@ class Sessions:
                     role_file=self.role_dir / f"{role_of(agent_id)}.md",
                     read_only_mounts=mounts, command=self.config.agent_command,
                 )  # fmt: skip
-                # A record that says ``running`` is a session the lab manager lost (a crash):
-                # that is the last stop, mid-turn, and the catch-up message must say so.
-                # Otherwise "created" is no longer true after the first start.
-                stop = (
-                    {"stop_reason": restart_reason or "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": restart_reason is None}
-                    if record.state == "running"
-                    else {"stop_reason": record.stop_reason if record.started_at else None}
-                )  # fmt: skip
-                record = self._write(
-                    agent_id, record, state="running", image=self.agents.image, model=model.model,
-                    effort=model.effort, profile=self.agents.profile,
-                    started_at=record.started_at or utc_now(), restarts=record.restarts + resume,
-                    **stop,
-                )  # fmt: skip
+                if not keep_record:
+                    # A record that says ``running`` is a session the lab manager lost (a crash):
+                    # that is the last stop, mid-turn, and the catch-up message must say so.
+                    # Otherwise "created" is no longer true after the first start.
+                    stop = (
+                        {"stop_reason": restart_reason or "lab_restart", "stopped_at": utc_now(), "stopped_mid_turn": restart_reason is None}
+                        if record.state == "running"
+                        else {"stop_reason": record.stop_reason if record.started_at else None}
+                    )  # fmt: skip
+                    record = self._write(
+                        agent_id, record, state="running", image=self.agents.image, model=model.model,
+                        effort=model.effort, profile=self.agents.profile,
+                        started_at=record.started_at or utc_now(), restarts=record.restarts + resume,
+                        **stop,
+                    )  # fmt: skip
                 # End a session or container left by a crashed lab manager, then launch. On
                 # failure the record must not claim a session that is not there.
                 self.idle_since.pop(agent_id, None)
@@ -789,7 +794,8 @@ class Sessions:
                     self.end(agent_id)
                     self._launch(name, argv)
                 except Exception:
-                    self._write(agent_id, record, state="stopped", stop_reason="start_failed", stopped_at=utc_now())  # fmt: skip
+                    if not keep_record:
+                        self._write(agent_id, record, state="stopped", stop_reason="start_failed", stopped_at=utc_now())  # fmt: skip
                     raise
             finally:
                 env_file.unlink(missing_ok=True)
@@ -874,7 +880,7 @@ class Sessions:
                 else "the tmux session was missing"
             )
 
-    def nudge(self, agent_id: str, text: str) -> bool:
+    def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
 
         Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
@@ -887,6 +893,13 @@ class Sessions:
         goes, and ``start`` resumes it with ``--resume``. The record stays ``running`` throughout, so a crash
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
         that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
+
+        **With ``wind_down``** (the one nudge of :meth:`~autoresearch.control.Control.wind_down`, called by the thread
+        of :meth:`stop`, which holds the lock): the agent must be the one that ``stop`` is winding down, which is what
+        its ``wind_down`` file says (the record is ``stopped`` or ``replaced``, never ``paused`` or ``running``), and must not have been
+        nudged for this wind-down yet; the minimum interval does not apply, and the nudge is not counted by the
+        caller's count of nudges without progress. The word ``nudged`` is added to the ``wind_down`` file before the
+        start, so a restart of ``serve`` cannot nudge for the same wind-down again. The record is left as it is.
         """
         lock = self._lock(agent_id)
         if not lock.acquire(
@@ -895,7 +908,15 @@ class Sessions:
             return False
         try:
             record = self.read_record(agent_id)
-            if record.state != "running" or not self.is_running(agent_id):
+            if (
+                wind_down
+            ):  # the agent that ``stop`` is winding down, and not nudged for it yet
+                marker = self.wind_down_file(agent_id)
+                if record.state not in ("stopped", "replaced") or not marker.exists() or "nudged" in marker.read_text():  # fmt: skip
+                    return False
+            elif record.state != "running":
+                return False
+            if not self.is_running(agent_id):
                 return False
             now, home = time.time(), self.work_dir(agent_id) / "home"
             written = [
@@ -905,12 +926,15 @@ class Sessions:
             stopped = self.idle_since.get(agent_id)
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
-            if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60:  # fmt: skip
+            if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or (not wind_down and now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60):  # fmt: skip
                 return False
-            self.nudged[agent_id] = (
-                now  # before the start: a start that fails counts too, so failures cannot storm
-            )
-            self.start(agent_id, text, restart_reason="nudge")
+            if wind_down:  # before the start, as below
+                write_durable(marker, marker.read_text().rstrip() + "\nnudged")
+            else:
+                self.nudged[agent_id] = (
+                    now  # before the start: a start that fails counts too, so failures cannot storm
+                )
+            self.start(agent_id, text, restart_reason="nudge", keep_record=wind_down)
             return True
         finally:
             lock.release()
@@ -936,7 +960,7 @@ class Sessions:
 
         **A crash in the middle.** With a ``wind_down``, its deadline (seconds since the epoch) is
         written to ``state/agents/<id>/wind_down`` before the record and removed after the container is
-        ended. A call that finds the file and a record already in ``state`` is the finish of a call
+        ended (a second word, ``nudged``, is added if the agent was nudged for the wind-down, :meth:`nudge`). A call that finds the file and a record already in ``state`` is the finish of a call
         that a crash of the lab manager interrupted: it does not write the record again and asks for
         the time that is left (none, if the deadline has passed). The cold start finds such agents with
         :meth:`pending_wind_downs`; :meth:`autoresearch.control.Control.finish_wind_downs` calls ``stop`` for them.
@@ -953,7 +977,7 @@ class Sessions:
             if (
                 marker.exists() and record.state == state
             ):  # a crash left this call half done: its record is written
-                grace = max(float(marker.read_text()) - time.time(), 0.0)
+                grace = max(float(marker.read_text().split()[0]) - time.time(), 0.0)
             else:
                 grace = self.config.stop_grace_minutes * 60
                 if wind_down is not None:

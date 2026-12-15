@@ -147,6 +147,15 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
    hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
 
+**`nudge(..., wind_down=True)`** is the one nudge `Control.wind_down` makes for an idle agent that a `stop` or `replace` is
+winding down (`control.qmd` Section 3), which would otherwise wait the whole grace for a message it cannot see. Rules 1 and 4 change:
+instead of a `running` record it requires the record of the stop (`stopped` or `replaced`) together with the `wind_down` file, so a
+paused, running or plainly stopped agent is never nudged; and the minimum interval does not apply. Rule 2 holds because the caller is
+`stop`'s own thread, which already owns the lock (it is re-entrant); rules 3 and "pane alive" are unchanged. Before the restart the
+word `nudged` is appended to the `wind_down` file (after the deadline, which is its first word), so the one nudge is never repeated,
+also after a restart of `serve`. `start(..., keep_record=True)` launches without writing the record. *Tested* with the fake `claude`;
+*not verified against a real session* (S2, S12).
+
 **A bound** (`Control.wake`, `NUDGES_WITHOUT_PROGRESS` = 3, provisional; my reasoning, not the spec). `nudge`
 only spaces nudges, so an agent that went idle again after each one would be nudged every `nudge_min_minutes` for
 ever, each time reading its whole context again, and the cycle "Stop gate exhausted, nudge" would never end. `wake`

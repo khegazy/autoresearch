@@ -76,6 +76,15 @@ again for the time that is left, its `wound_down` call is accepted, and the stop
 shutdown of `serve` is not covered; it cuts the wait short. A lab without `templates` offers no tools, so its agents cannot answer and
 every stop waits the whole grace.
 
+**An idle agent.** An agent whose turn has ended (the Stop hook allowed a stop) calls no tool and so never sees the message. After
+posting it, `Control.wind_down` therefore calls `Sessions.nudge(agent, text, wind_down=True)` with the same text as the prompt: the agent
+restarts with the request as its first message. Whether the agent is idle is the nudge's own definition (`sessions.qmd` Section 2.6);
+a working agent is not nudged and gets the message at its next tool call, as above. This nudge is made at most once per wind-down:
+the minimum interval and `Control.wake`'s count of nudges without progress do not apply to it, only a record `stopped` or `replaced`
+with a `wind_down` file qualifies (never a `paused`, `running` or plainly `stopped` agent), and the word `nudged` added to the
+`wind_down` file stops a second one after a restart of `serve`. The record is not changed by it. *Not verified against a real
+Claude session* (S2, S12): that a resumed session reads its first message as a request to finish and answer.
+
 A pause has no wind-down: it is used when usage is near the limit, where waiting costs usage.
 
 **Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have

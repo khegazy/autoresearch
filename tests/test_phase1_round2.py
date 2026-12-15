@@ -619,3 +619,96 @@ def test_the_fake_scorer_child_is_not_installed_for_a_test_marked_site(
 
 
 # Item 2, the Stop gate's budget hold, is tested in ``test_sessions2.py`` (an answered ``more_budget`` request holds nothing).
+
+
+# ------------------------------------------------------------------------------------ 7: a wind-down request reaches an idle agent
+
+
+def runs_of(lab, agent: str) -> int:
+    """How many times the agent's container was started."""
+    return len([c for c in lab.podman_calls() if c["argv"][0] == "run" and f"test-lab--{agent}" in c["argv"]])  # fmt: skip
+
+
+@pytest.fixture
+def winding(lab, quick, monkeypatch):  # noqa: F811
+    """A running student whose fake Claude has started, under a control that polls for the answer quickly (``quick``: idle at once)."""
+    monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
+    rig = make_control(lab, S1, config=GRACE)
+    wait_for(lambda: (lab.scratch / "agents" / S1 / "home" / "claude_run.json").exists(), "the fake claude")  # fmt: skip
+    return rig
+
+
+def test_an_idle_agent_is_nudged_once_with_the_wind_down_text_and_its_answer_ends_it(
+    lab, winding
+):
+    """The nudge is exempt from the minimum interval (one was made just now) and is not one of the count without progress."""
+    rig, before = winding, runs_of(lab, S1)
+    idle(rig, S1)
+    rig.sessions.nudged[S1] = time.time()
+
+    def play_agent() -> None:  # answers once the nudge has restarted it
+        wait_for(lambda: runs_of(lab, S1) == before + 1, "the nudge")
+        call_wound_down(rig, S1)
+
+    helper = threading.Thread(target=play_agent)
+    helper.start()
+    assert rig.control.command("stop", {"agent": S1})["ok"]
+    helper.join(30)
+    (message,) = [r[2]["text"] for r in rig.requests if r[1] == "/api/v1/messages"]
+    started = [c["argv"] for c in lab.podman_calls() if c["argv"][0] == "run" and f"test-lab--{S1}" in c["argv"]]  # fmt: skip
+    assert runs_of(lab, S1) == before + 1 and started[-1][-1] == message and "call the lab tool wound_down" in message  # fmt: skip
+    record = rig.sessions.read_record(S1)
+    assert (record.state, record.stop_reason, record.stopped_mid_turn) == ("stopped", "owner_stop", False)  # fmt: skip
+    assert not rig.sessions.wind_down_file(S1).exists() and not (rig.sessions.state / "agents" / S1 / "nudges").exists()  # fmt: skip
+    assert lab.containers() == []
+
+
+def test_a_working_agent_is_not_nudged_for_a_wind_down(lab, winding):
+    rig, before = (
+        winding,
+        runs_of(lab, S1),
+    )  # no Stop hook has allowed a stop: it is in a turn
+    helper = threading.Thread(target=answer, args=(rig, S1))
+    helper.start()
+    assert rig.control.command("stop", {"agent": S1})["ok"]
+    helper.join(30)
+    assert runs_of(lab, S1) == before and rig.sessions.read_record(S1).stopped_mid_turn is False  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["paused", "stopped", "not winding down"])
+def test_a_wind_down_never_nudges_an_agent_that_is_paused_stopped_or_not_being_stopped(
+    lab, winding, how
+):
+    rig, before = winding, runs_of(lab, S1)
+    if how == "paused":
+        rig.control.command("pause", {"agent": S1})
+    elif how == "stopped":
+        rig.sessions.stop(S1, reason="owner_stop")
+    idle(rig, S1)
+    assert rig.control.wind_down(S1, 0.2) is False
+    assert runs_of(lab, S1) == before and rig.sessions.read_record(S1).state == {"paused": "paused", "stopped": "stopped", "not winding down": "running"}[how]  # fmt: skip
+
+
+def test_a_restart_of_serve_in_the_middle_of_a_wind_down_does_not_nudge_again(
+    lab,
+    request,
+    monkeypatch,
+    quick,  # noqa: F811
+):
+    """The nudge is written into the ``wind_down`` file; the restarted lab, which sees the agent idle again, only waits for the rest of the grace."""
+    rig, killed = killed_rig(lab, request, monkeypatch)
+    wait_for(lambda: (lab.scratch / "agents" / S1 / "home" / "claude_run.json").exists(), "the fake claude")  # fmt: skip
+    before = runs_of(lab, S1)
+    idle(rig, S1)
+    killed.run(lambda: rig.control.command("stop", {"agent": S1}))
+    wait_for(lambda: runs_of(lab, S1) == before + 1, "the nudge")
+    assert "nudged" in rig.sessions.wind_down_file(S1).read_text()
+    new = make_control(lab, start=False, config=GRACE)
+    new.sessions.resume_all(new.sessions.load()[0])
+    idle(new, S1)
+    helper = threading.Thread(target=answer, args=(new, S1))
+    helper.start()
+    assert new.control.finish_wind_downs() == [S1]
+    helper.join(30)
+    assert runs_of(lab, S1) == before + 1 and new.sessions.read_record(S1).state == "stopped"  # fmt: skip
+    assert not new.sessions.wind_down_file(S1).exists()
