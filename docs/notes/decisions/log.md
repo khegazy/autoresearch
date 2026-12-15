@@ -856,3 +856,15 @@ spends no alpha, and its student is not told which seed failed or why. Q-CTRL-7,
 `request_workspace`, a lab-managed interactive Slurm allocation with the fewest GPUs for an
 agent whose own work runs short of login-node memory, built after Phase 1; it never runs
 trials. Spec R5-37. Q-SEC-1 is now the only open question.
+
+**D-060. Restore and self-check check the backup folder too (14 Dec 2026).** An automated
+security review of the `paths.backup_dir` change found that only `start` and `backup()` checked
+the folder. A restore copies files from it into the lab, so `restore()` now refuses a folder
+that is a link, not yours, or open to others before it reads a backup, and the self-check does
+the same before listing backups. The review also proposed checking every parent folder and
+opening the folder once by descriptor, to stop someone with write access to a parent from
+swapping the folder between the check and the writes. Not done: on the two locations in use
+(the owner's scratch folder and the CFS project folder) no parent can be written by anyone but
+its owner (checked with `stat` on 14 Dec 2026), and a swapped-in folder would belong to its
+creator, which the check refuses. This would be reversed if a lab places backups under a
+folder that others can write to.
