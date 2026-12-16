@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -219,8 +220,20 @@ class Rig:
         self.real_run(["chmod", "-R", "u+w", str(self.tmp)], check=False)
 
 
+def clock_at(monkeypatch, hour: int, minute: int) -> None:
+    """Pin the driver's clock: ``prepare`` refuses digest and backup times after midnight, so a test run late in the day must not depend on the real time."""
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 15, hour, minute, tzinfo=tz)
+
+    monkeypatch.setattr(rr, "datetime", Fixed)
+
+
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
+    clock_at(monkeypatch, 9, 0)
     built = Rig(tmp_path, monkeypatch)
     built.real_run(
         ["chmod", "-R", "a-w", str(built.source), str(built.sites)], check=True
@@ -343,6 +356,13 @@ def test_prepare_builds_an_instance_the_lab_accepts_that_sends_nothing_outside(
         git(ctx.private, "log", "--oneline").count("\n") == 2
     )  # the source's commit and one of settings
     assert git(ctx.private, "status", "--porcelain") == "" and git(ctx.private.parent / "sites", "status", "--porcelain") == ""  # fmt: skip
+
+
+def test_prepare_refuses_a_digest_or_backup_time_after_midnight(rig, monkeypatch):
+    rr.main(argv(rig, "preflight"))
+    clock_at(monkeypatch, 23, 30)
+    with pytest.raises(SystemExit, match="after midnight"):
+        rr.main(argv(rig, "prepare"))
 
 
 def test_prepare_reads_the_real_lab_and_never_writes_it(prepared):
