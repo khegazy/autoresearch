@@ -17,6 +17,7 @@ import signal
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import autoresearch.control as control_module
 import httpx
@@ -320,6 +321,59 @@ def test_stop_asks_each_agent_to_finish_and_an_agent_that_answers_is_not_mid_tur
         and "minutes" in message["text"]
     )
     assert lab.containers() == ["test-lab--postdoc"]
+
+
+@pytest.fixture
+def lab_calls(two, monkeypatch):
+    """``call(agent_id, method, path)``: the proxy's real handler (``wound_down`` and the ``post_tool`` hook, one lab lock, one event loop) over ``two``'s sessions, as ``serve`` wires it; ``call`` returns a future. The grace of a stop is 6 s."""
+    monkeypatch.setattr(two.sessions.config, "stop_grace_minutes", 0.1)
+    sub = SimpleNamespace(state_dir=two.sessions.state, events=two.control.events, runs={})  # fmt: skip
+    view, lock, loop = LabView(sub, None, two.sessions), asyncio.Lock(), asyncio.new_event_loop()  # fmt: skip
+    handler = make_handler(view.tools(), phase=1, lock=lock, hooks=view.routes(lock)[0])  # fmt: skip
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    yield lambda agent_id, method, path: asyncio.run_coroutine_threadsafe(handler(make_agent(agent_id), method, path, None), loop)  # fmt: skip
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join()
+    loop.close()
+
+
+@pytest.mark.parametrize("command", ["stop", "replace"])
+def test_an_agents_news_hook_does_not_wait_for_its_own_stop_so_its_answer_comes_in_time(
+    two, lab_calls, command
+):
+    """Dress rehearsal, 15 Dec 2026: ``post_tool`` waited for ``Sessions.stop``'s per-agent lock while holding the lab lock, so every ``wound_down`` waited for the end of the stop."""
+    answers = []
+
+    def agent():  # a session's tick: the news hook, then the messages, then the answer
+        while not answers:
+            assert lab_calls(S1, "GET", "/lab/v1/hooks/post_tool").result(30)[0] == 200
+            if any("wound_down" in body.get("text", "") for _, path, body in list(two.requests) if path == "/api/v1/messages"):  # fmt: skip
+                answers.append(
+                    lab_calls(S1, "POST", "/lab/v1/tools/wound_down").result(30)
+                )
+            time.sleep(0.02)
+
+    helper = threading.Thread(target=agent)
+    helper.start()
+    started = time.monotonic()
+    assert two.control.command(command, {"agent": S1})["ok"] is True
+    helper.join(30)
+    assert answers == [(200, {"ok": True, "acknowledged": True})]
+    assert time.monotonic() - started < 3.0  # the grace is 6 s
+    assert state_of(two, S1).stopped_mid_turn is False
+
+
+def test_a_stop_in_its_wind_down_does_not_freeze_the_tools_of_the_other_agents(two, lab_calls):  # fmt: skip
+    """The first hook of a stopping agent held the lab lock, and every other agent's tool call queued behind it."""
+    stop = threading.Thread(target=two.control.command, args=("stop", {"agent": S1}))
+    stop.start()
+    wait_for(lambda: two.sessions.wind_down_file(S1).exists() and two.sessions.winding_down, "the wind-down to begin")  # fmt: skip
+    hooks = [lab_calls(agent, "GET", "/lab/v1/hooks/post_tool") for agent in (S1, POSTDOC)]  # fmt: skip
+    assert hooks[1].result(2)[0] == 200
+    two.sessions.winding_down[S1].set()  # the agent answers: the stop ends
+    stop.join(30)
+    assert state_of(two, S1).stopped_mid_turn is False
 
 
 def test_an_agent_that_does_not_answer_is_ended_after_the_grace_and_stays_mid_turn(

@@ -643,11 +643,23 @@ class Sessions:
         return api_id
 
     def advance_events(self, agent_id: str, seq: int) -> None:
-        """Record that the agent has been told of the journal up to ``seq`` (``last_event_seq``); never moves it back."""
-        with self._lock(agent_id):
+        """Record that the agent has been told of the journal up to ``seq`` (``last_event_seq``); never moves it back.
+
+        Never waits for the agent's lock: ``stop``, ``replace`` and ``start`` hold it for the whole wind-down or
+        start, and the caller is the agent's own ``post_tool`` hook, which runs under the lab's lock. A hook that
+        waited would keep the agent from calling ``wound_down`` until the stop was over and freeze every other
+        agent's tools meanwhile (dress rehearsal, 15 Dec 2026). If the lock is busy the cursor stays and the
+        news is told again at the next tool call.
+        """
+        lock = self._lock(agent_id)
+        if not lock.acquire(blocking=False):
+            return
+        try:
             record = self.read_record(agent_id)
             if seq > record.last_event_seq:
                 self._write(agent_id, record, last_event_seq=seq)
+        finally:
+            lock.release()
 
     def catch_up_text(self, agent_id: str) -> str:
         """Return the catch-up message of a resumed agent: at most 8 KiB, plain text.
@@ -959,6 +971,9 @@ class Sessions:
         written ``False`` if the agent had finished. Asking the agent is the job of the
         control package (WP9c): typing into Claude's terminal could answer a permission
         prompt, so this module does not.
+
+        The agent's lock is held throughout, so nothing the agent calls (its hooks, ``wound_down``) may wait for
+        it: :meth:`advance_events` does not.
 
         **A crash in the middle.** With a ``wind_down``, its deadline (seconds since the epoch) is
         written to ``state/agents/<id>/wind_down`` before the record and removed after the container is
