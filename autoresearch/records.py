@@ -85,7 +85,7 @@ LAB_VOICE = re.compile(r"\s*\[(?:lab|professor|stand-in)\]", re.I)
 
 
 def prose(text: str) -> str:
-    """Refuse agent text that is blank, or that has a line starting as a message of the lab, the professor or the stand-in would (console plan R4, D-068).
+    """Refuse agent text that is blank, or that has a line starting as a message of the lab, the professor or the stand-in would (console plan, Revision 1, R4).
 
     The one check of every new agent text field (a checkpoint's prose, an idea note, a closing summary, a direction):
     a reader could take ``[lab] ...`` for the lab manager. The text is checked as a reader sees it: in NFKC form
