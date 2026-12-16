@@ -7,6 +7,7 @@ only changes ``score``; ``REAL`` is the lab's own child.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -594,6 +595,84 @@ def test_a_child_may_be_given_a_larger_output_cap_than_the_default(monkeypatch):
         not larger.timed_out and larger.returncode == 0 and len(larger.buffer) == 3000
     )
     default.close(), larger.close()
+
+
+@pytest.mark.parametrize("buckets", [1, 2, 7, rread.SERIES_MAX_BUCKETS])
+def test_the_thinning_keeps_exactly_the_first_last_lowest_and_highest_point_of_equal_buckets(
+    tmp_path, buckets
+):
+    """Compare the kept points with a NumPy reference: bucket k holds indices ``k*n//B`` to ``(k+1)*n//B`` (review of Q-UI-18)."""
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(buckets)
+    (tmp_path / "out").mkdir()
+    for n in sorted(
+        {
+            2 * buckets,
+            2 * buckets + 1,
+            2 * buckets + 2,
+            3 * buckets + 1,
+            10 * buckets + 3,
+            4567,
+        }
+    ):
+        values = rng.integers(0, 50, n).astype(
+            float
+        )  # many ties: the first lowest and highest of a bucket are kept
+        (tmp_path / "out" / "log").write_bytes(
+            jsonl(*({"step": 3 * i, "loss": v} for i, v in enumerate(values.tolist())))
+        )
+        found = rread.read_series(str(tmp_path), ["out", "log"], 1, buckets)["loss"][
+            "points"
+        ]
+        if n <= 2 * buckets:
+            assert len(found) == n
+            continue
+        bounds = np.arange(buckets + 1) * n // buckets
+        kept = {0, n - 1} | {
+            int(lo + f(values[lo:hi]))
+            for lo, hi in itertools.pairwise(bounds.tolist())
+            for f in (np.argmin, np.argmax)
+        }
+        assert found == [[3 * i, values[i]] for i in sorted(kept)], (buckets, n)
+        assert len(found) <= 2 * buckets + 2
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{"measures": True}, {"buckets": 2.5}, {"measures": "16"}, {"buckets": None}],
+)
+def test_a_limit_that_is_not_a_whole_number_is_the_callers_fault(
+    tmp_path, monkeypatch, limits
+):
+    child = read_modes(
+        tmp_path,
+        monkeypatch,
+        jsonl(*({"step": i, "loss": 1.0} for i in range(10))),
+        "series",
+        limits={"series": limits},
+        expect_fail=True,
+    )
+    assert (
+        child.returncode != 0
+        and "series limits out of range" in child.stderr
+        and not child.lines
+    )
+
+
+def test_a_larger_output_cap_still_bounds_what_an_endless_writer_leaves_in_memory(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        python("import sys\nwhile True: sys.stdout.write('x' * 1000 + '\\n')"),
+    )
+    child = rread.Child({"op": "x"}, 30, output_cap=300_000)
+    child.wait()
+    assert child.timed_out and 300_000 < len(child.buffer) <= 300_000 + (
+        1 << 16
+    )  # one read past the cap, no more
+    child.close()
 
 
 def test_a_mode_that_does_not_exist_is_the_callers_fault_and_ends_the_child_with_an_error(

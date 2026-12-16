@@ -276,7 +276,8 @@ def read_series(
     distinct names of :data:`SERIES_KEY` are kept, each if its value is a finite ``int`` or ``float``
     (not a bool), rounded to 6 significant figures. Per measure the points are sorted by step (the
     last value of a repeated step is kept) and a curve of more than ``2 * buckets`` points is
-    thinned to the lowest and highest point of each of ``buckets`` buckets, with the first and
+    thinned to the lowest and highest point (the first of equal ones) of each of ``buckets`` buckets (bucket ``k`` holds points ``k * n // buckets`` up to
+    ``(k + 1) * n // buckets`` of the ``n``), with the first and
     last point (so at most ``2 * buckets + 2`` points). ``dropped`` counts, for each measure, the lines that were refused whole and the values
     of that measure that were refused. Only ``loss`` and the first ``measures`` - 1 other
     measures are returned. A malformed line is counted, never raised.
@@ -335,9 +336,12 @@ def read_series(
     ]:  # a stable sort: ``loss`` first, the others as they first appeared
         curve = sorted(points[key].items())
         if len(curve) > 2 * buckets:
-            size, kept = len(curve) / buckets, {0, len(curve) - 1}
+            kept = {0, len(curve) - 1}
+            # Integer bounds: a float ``len / buckets`` moves some bounds by one point.
             for bucket in range(buckets):
-                span = range(int(bucket * size), int((bucket + 1) * size))
+                span = range(
+                    bucket * len(curve) // buckets, (bucket + 1) * len(curve) // buckets
+                )
                 kept |= {
                     min(span, key=lambda i: curve[i][1]),
                     max(span, key=lambda i: curve[i][1]),
@@ -374,7 +378,7 @@ def read_files(request: dict[str, Any]) -> None:
     ------
     ValueError
         If ``request["as"]`` names a mode that does not exist, or ``request["limits"]`` asks for a ``series`` of more than
-        :data:`SERIES_KEYS` measures or :data:`SERIES_MAX_BUCKETS` buckets, or for fewer than 1, or names anything else (a fault of the caller, not of a file).
+        :data:`SERIES_KEYS` measures or :data:`SERIES_MAX_BUCKETS` buckets, or for fewer than 1, or for a number that is not an ``int``, or names anything else (a fault of the caller, not of a file).
     """
     from autoresearch.scorer import (
         read_file,  # the light child imports only what an op needs
@@ -388,6 +392,7 @@ def read_files(request: dict[str, Any]) -> None:
     if (
         set(limits) - {"series"}
         or set(series) - {"measures", "buckets"}
+        or any(type(value) is not int for value in series.values())  # not a bool
         or not 1 <= series.get("measures", SERIES_MEASURES) <= SERIES_KEYS
         or not 1 <= series.get("buckets", SERIES_BUCKETS) <= SERIES_MAX_BUCKETS
     ):

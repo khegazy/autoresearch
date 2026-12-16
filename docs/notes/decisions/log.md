@@ -1332,6 +1332,16 @@ because all pages share one address and cookie. The full reasoning, the alternat
     *Not coded, documented (`docs/user/setup.qmd`):* a lab rebuilt under the same instance name, in the same project, restarts at `T-000001` and continues
     its predecessor's runs; the owner uses a new project for it.
   - *Q-UI-17, option (a)* is an owner setup step (a team-scoped service account in a team that holds only the lab's project), on the page "Your setup steps".
+- **Review of the Q-UI-18 and Q-UI-19 build (adversarial, fresh context, 16 Dec 2026).**
+  - *Fixed:* the thinning's bucket bounds were computed with a float (`int(k * len / buckets)`), which put some bounds one point off
+    from equal buckets at 1000 buckets (no point was lost: the spans stay contiguous and the last point is kept); they are now the integers
+    `k * n // buckets`, and a test compares the kept points with a NumPy reference at 1, 2, 7 and 1000 buckets. A limit that is not an `int`
+    (`True`, `2.5`, `"16"`, `null`) passed the range check or failed later with a `TypeError`; it is now refused with the range message.
+  - *Checked, no fault found:* a read cut at `UPLOAD_READ_CAP` uploads the trials read whole, each once, and the rest at later passes, with no
+    upload failure counted (test); the child's buffer stays within one 64 KiB read of a larger cap (test); only the lab's own code builds `limits`.
+  - *Measured, left as is:* parsing a full 32 MiB read takes about 1.5 s and 160 MB in the lab manager (16 measures x 2002 points x 28 trials),
+    and the series read of one hostile 8 MiB log takes about 1.5 s in the child, so with logs of 8 MiB the 30 s read deadline (about 20 trials), not the cap, ends a large
+    pass; the cut trials wait for the next fixed time.
 
 **D-075. The test lab's backups go to scratch (16 Dec 2026).**
 - **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose

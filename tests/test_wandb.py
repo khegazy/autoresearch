@@ -796,6 +796,36 @@ def test_one_pass_of_full_curves_prints_more_than_the_consoles_output_cap_and_is
     )
 
 
+def test_a_read_cut_at_the_upload_cap_uploads_the_trials_read_whole_once_and_the_rest_at_later_passes(
+    tmp_path, uploads, monkeypatch
+):
+    monkeypatch.setattr(
+        submission, "UPLOAD_READ_CAP", 800_000
+    )  # room for one of these trials' curves (about 0.56 MB), not two
+    lab = make_lab(tmp_path)
+    trials = [trial(lab, i, log=None) for i in range(4)]
+    for name in trials:
+        (lab.root / "trials" / name / "out").mkdir(parents=True, exist_ok=True)
+        rows = (json.dumps({"step": s, **{f"m{k:02d}": -123.457 - s * 1e-3 - k for k in range(16)}}) for s in range(3000))  # fmt: skip
+        (lab.root / "trials" / name / "out" / "train_log.jsonl").write_text(
+            "\n".join(rows) + "\n"
+        )
+    passes = [upload_pass(lab) for _ in range(4)]
+    assert all(len(p) == 1 for p in passes) and set().union(*passes) == set(
+        trials
+    )  # one trial a pass, each once
+    events = read_jsonl(lab.sub.events.path)
+    uploaded = [
+        t for e in events if e["event"] == "wandb.uploaded" for t in e["data"]["trials"]
+    ]
+    assert sorted(uploaded) == sorted(trials) and not [
+        e for e in events if e["event"] == "wandb.failed"
+    ]
+    assert (
+        lab.sub.upload_failures == 0 and not lab.sub.upload_stalls
+    )  # a cut read is not an upload failure
+
+
 def test_a_measure_named_like_the_labs_own_numbers_or_w_and_bs_keys_cannot_overwrite_them(
     tmp_path, uploads
 ):
