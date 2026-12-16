@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import IN_FLIGHT, LabView
+from autoresearch.lab_view import LabView
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -78,7 +78,7 @@ from autoresearch.records import (
 )
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.show import show
-from autoresearch.submission import Submission, milli
+from autoresearch.submission import CANCELLABLE, Submission, milli
 from autoresearch.trial import utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
@@ -941,7 +941,7 @@ class FlowTools:
         """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
 
         Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; a closing report
-        waits until no trial of the approach is in flight (:data:`~autoresearch.lab_view.IN_FLIGHT`); the
+        waits until no trial of the approach is in flight (:data:`~autoresearch.submission.CANCELLABLE`); the
         candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`);
         ``revises`` names a report of the caller's on this approach that was returned or sent back.
         """
@@ -963,7 +963,7 @@ class FlowTools:
             raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
         # A closing report ends the approach and the student is replaced after it (D-050): every trial must be done first (Q-FLOW-2, D-073).
         if a.stage == "close" and (
-            unsettled := [t for t in ours if sub.state(t) in IN_FLIGHT]
+            unsettled := [t for t in ours if sub.state(t) in CANCELLABLE]
         ):
             raise Refusal("invalid", f"{unsettled[0]} of {approach.id} is still {sub.state(unsettled[0])} ({len(unsettled)} trials are not done): wait for it to end or cancel it, then send the closing report")  # fmt: skip
         theirs = {

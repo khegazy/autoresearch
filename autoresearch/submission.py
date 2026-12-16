@@ -443,7 +443,10 @@ IN_JOB = (
     "queued",
     "running",
 )  # the states of a trial whose job exists or is about to
-CANCELLABLE = ("pending", *IN_JOB)
+CANCELLABLE = (
+    "pending",
+    *IN_JOB,
+)  # also the trials "in flight" (lab_view, flow_tools, console)
 LAB_FAULTS = frozenset(
     {"node_fault", "submit_lost", "scorer_error", "lab_io", "job_lost"}
 )  # not charged to the student
@@ -2249,7 +2252,7 @@ class Submission:
 
         A retry is a new run of the same inputs (``retry_of`` names the failed one) through
         :meth:`add_batch`. It passes the gates the student's own call would meet again, so a
-        failure never buys compute the caps do not allow: a paused student (gate 4) gets no retry until resumed,
+        failure never buys compute the caps do not allow: a paused student (gate 4) gets no retry until resumed, a replaced one none,
         and a retry the budgets of gate 7 would refuse (:meth:`check_budgets`: the problem pool, which counts
         the failed original too, the student's allocation and the site's budget) waits, and is made
         at a later pass if the budget allows. The approval of gate 9 is not asked again: the call was
@@ -2269,8 +2272,8 @@ class Submission:
             if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student)].append(trial)  # fmt: skip
         for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
-            if self.agent_state(student) == "paused":
-                continue  # gate 4
+            if self.agent_state(student) in ("paused", "replaced"):
+                continue  # gate 4; a replaced student's retry is never made (D-073 review)
             seconds, size = self.walltime(trials[:1]), self.site.gpus_per_node
             need = sum(self.job_milli(seconds, len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
             try:

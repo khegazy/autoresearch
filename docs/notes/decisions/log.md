@@ -1296,7 +1296,7 @@ decisions, and what would reverse each.
   - *Owner's addition (b): the automatic replacement waits.* `LabView.finished_students`, which `Control.retire` reads (the `finished` parameter),
     leaves out a student with any `agent` trial in flight, of any approach. `retire` therefore skips it this cycle and tries again at the next. No new plumbing
     into `Control` was needed for this. The owner's `replace` stays immediate.
-  - *Departure: "in flight", not "terminal".* Both checks use `lab_view.IN_FLIGHT` (`pending`, `approved`, `submit_unknown`, `queued`, `running`), the set the Stop gate and the
+  - *Departure: "in flight", not "terminal".* Both checks use `submission.CANCELLABLE` (`pending`, `approved`, `submit_unknown`, `queued`, `running`), the set the Stop gate and the
     postdoc's view already use, and not `submission.TERMINAL`. `TERMINAL` leaves out `finished`, `scored` and `reviewed`, so a trial held by a review tag (`under_review`,
     `alert_hold`) would hold the closing report and the replacement for good. A trial waiting for its score is not in flight and does not hold them. The catch is that a trial
     scored a moment after the report passes; its score then comes to a fresh student.
@@ -1329,7 +1329,8 @@ decisions, and what would reverse each.
     (`test_a_students_own_cancel_is_not_turned_into_a_lost_job_when_the_job_then_ends_cancelled`). Not measured: whether a full job memory
     can OOM-kill a process of the batch step; reasoning says the kernel then kills the largest process (a trial), and Slurm marks the job
     `OUT_OF_MEMORY`, which stays `no_exit`.
-  - *Open:* a lab-fault retry that the budgets keep refusing is not "in flight", so the closing report and the replacement can pass while it
-    waits; it is then made later for the replaced student (`agent_state` is `replaced`, not `paused`). `lab_view.IN_FLIGHT` is the same tuple as
-    `submission.CANCELLABLE` (older than D-073): two names for one value. A batch held for the professor's approval holds the replacement
-    until the professor decides.
+  - *Fixed by the lead after the review:* a lab-fault retry that the budgets kept refusing was not "in flight", so the closing report and
+    the replacement could pass while it waited, and it was then made for the replaced student. `retry_lab_faults` now skips a `replaced`
+    student as it skips a `paused` one. `lab_view.IN_FLIGHT` was the same tuple as `submission.CANCELLABLE`: it is removed, and its users
+    import `CANCELLABLE`.
+  - *Open:* a batch held for the professor's approval holds the replacement until the professor decides.

@@ -11,7 +11,6 @@ import json
 
 import pytest
 from autoresearch.durable import read_jsonl
-from autoresearch.lab_view import IN_FLIGHT
 from autoresearch.records import (
     Alert,
     Approach,
@@ -29,7 +28,7 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
-from autoresearch.submission import SubmitTrial
+from autoresearch.submission import CANCELLABLE, SubmitTrial
 
 from helpers import (
     PROXY_AGENTS,
@@ -1855,7 +1854,7 @@ def test_a_replaced_students_open_requests_are_closed_and_the_postdoc_is_told_on
     assert (
         request(lab, 2).status == "closed" and request(lab, 3).status == "open"
     )  # a peer's request is not touched
-    assert {t: lab.sub.state(t) for t in lab.sub.runs} == states and lab.sub.state(trial) in IN_FLIGHT  # fmt: skip
+    assert {t: lab.sub.state(t) for t in lab.sub.runs} == states and lab.sub.state(trial) in CANCELLABLE  # fmt: skip
     notices = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]  # fmt: skip
     assert len(notices) == 1 and notices[0]["data"] == {"agent": "postdoc"}
     assert all(x in notices[0]["summary"] for x in ("student1-g1", "student1-g2", "R-0001", "R-0002", "agent replaced"))  # fmt: skip

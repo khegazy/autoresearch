@@ -326,6 +326,17 @@ def test_a_paused_student_gets_no_retry_until_resumed(tmp_path):
     assert len(retries_of(lab, ids[0])) == 1
 
 
+def test_a_replaced_student_never_gets_its_waiting_retry(tmp_path):
+    # Review of D-073: a retry the budgets refused waited, and was made after its student was replaced.
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0])
+    fail_job(lab, label, "NODE_FAIL")
+    lab.agent_states["student1-g1"] = "replaced"
+    for _ in range(3):
+        lab.sub.step()
+    assert retries_of(lab, ids[0]) == []
+
+
 def test_a_retry_the_problem_pool_cannot_fund_waits_and_is_made_when_the_pool_grows(
     tmp_path, caplog
 ):
