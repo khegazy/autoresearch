@@ -276,7 +276,7 @@ class PrimaryScore(Keys):
     positive: Literal[True] = True
 
 
-DELTA_MIN = 1e-3  # PROVISIONAL (owner question Q-TEST-4): the finest rounding step of the scores agents see (log units); a smaller delta would let the rounded score reveal the unrounded one
+DELTA_MIN = 1e-3  # Q-TEST-4 (answered.md): the finest rounding step of the scores agents see (log units); a smaller delta would let the rounded score reveal the unrounded one
 
 
 class Acceptance(Keys):

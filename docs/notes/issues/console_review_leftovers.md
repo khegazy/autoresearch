@@ -36,3 +36,12 @@ Found by the two adversarial reviews of the console branch (Track B, and the joi
 5. **Two questions for the owner shape the pages** (`questions/open.md`): `Q-UI-15` (how many significant figures
    the tables show) and `Q-UI-16` (a configuration key that a private commit can split). The pages follow the
    recommendations until they are answered.
+6. **Agents can see the private repository's commit.** `get_trial` returns the whole run record, with
+   `config_commits` and the evaluator's `private_commit`, to every student (`trial_tools.py`, `get_trial`), and
+   each `config_reload` entry of the decision log names the commits. An agent learns only when the private
+   repository changed, not what changed. Fix if it matters: leave those fields out of what `get_trial` returns
+   and out of the log entry (found by the research for Q-UI-16, 16 Dec 2026).
+7. **A trial can make a sibling's `exit` record fail to write** by filling the scratch quota with a file it
+   deletes but keeps open (`trial_disk_use_outside_names.md`); `trial.record` only prints the error. The
+   sibling is then settled as `no_exit` and charged (Q-CHARGE-1). Not tested; reasoning from the code and from
+   NERSC's quota rule that "no new data can be written" over quota (https://docs.nersc.gov/filesystems/quotas/).
