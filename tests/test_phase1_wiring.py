@@ -39,7 +39,7 @@ APPROACH = {
 
 
 class Sessions:
-    """What ``_lab_tools`` asks of ``Sessions``: ids, the catch-up text, the event cursor, and the idle and wind-down marks."""
+    """What ``_lab_tools`` asks of ``Sessions``: ids (an agent's and the lab manager's), the catch-up text, the event cursor, and the idle and wind-down marks."""
 
     def __init__(self):
         self.cursor, self.idle_since, self.winding_down = {}, {}, {}
@@ -55,6 +55,11 @@ class Sessions:
 
     def advance_events(self, agent_id, seq):
         self.cursor[agent_id] = max(seq, self.cursor.get(agent_id, 0))
+
+    def lab_manager_api_id(self):
+        return (
+            "api-lab_manager"  # the member of every question thread (``ask_professor``)
+        )
 
 
 def wired(tmp_path, **kwargs):

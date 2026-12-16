@@ -146,8 +146,8 @@ def test_a_rerun_of_recover_after_the_pause_ended_does_not_wait_for_the_pause_ag
         found = real_expect(ctx_, what, *rest, **kwargs)
         if what.startswith(
             "case 2: its record runs"
-        ):  # student1's status line reached the lab
-            for agent in rr.CAST[:3]:
+        ):  # student1's status line reached the lab: every agent is paused, the stand-in too
+            for agent in rr.CAST:
                 rig.agent_record(agent, state="paused", stop_reason="usage")
             (ctx.state / "pause.json").write_text(json.dumps({"cause": "usage"}))
         return found
