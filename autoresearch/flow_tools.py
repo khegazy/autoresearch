@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import LabView
+from autoresearch.lab_view import IN_FLIGHT, LabView
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -90,6 +90,7 @@ REQUEST_FIELDS = {
     "alert": ("wrong", "affects"),
 }  # fmt: skip
 JUDGED = frozenset(REQUEST_FIELDS) - {"alert"}
+CLOSED_BY_REPLACE = "agent replaced"  # the reason a replaced student's open requests are closed with (Q-FLOW-2)
 PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
@@ -612,17 +613,41 @@ class FlowTools:
             ) from None
 
     def close_request(
-        self, student: str, reason: str, key: str, value: str, status: str = "closed"
-    ) -> None:
-        """Set the status of the request of ``reason`` whose ``fields[key]`` is ``value`` (the approach note or report it was filed for)."""
+        self, student: str, reason: str | None = None, key: str | None = None, value: str | None = None,
+        status: str = "closed", summary: str | None = None,
+    ) -> list[str]:  # fmt: skip
+        """Set the status (and, if given, the ``closing_summary``) of each unclosed request of ``student``; return their ids.
+
+        With ``reason``, only requests of that reason; with ``key`` and ``value`` too, only the one whose ``fields[key]`` is ``value``
+        (the approach note or report it was filed for). Without them, every unclosed request of the student (:meth:`close_replaced`).
+        """
+        closed = []
         for request in list_records(self.sub.notebook, Request):
             if (
                 request.student == student
-                and request.reason == reason
-                and request.fields.get(key) == value
+                and reason in (None, request.reason)
+                and (key is None or request.fields.get(key) == value)
                 and request.status != "closed"
             ):
-                self.rewrite(request.model_copy(update={"status": status}))
+                self.rewrite(request.model_copy(update={"status": status, **({} if summary is None else {"closing_summary": summary})}))  # fmt: skip
+                closed.append(request.id)
+        return closed
+
+    def close_replaced(self, old: str, new: str) -> str:
+        """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if nothing was open.
+
+        Every unclosed request of ``old`` is closed with the closing summary "agent replaced" (:meth:`close_request`). A
+        student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
+        what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
+        The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
+        (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. A second call for the
+        same student finds nothing open and says nothing, so a replace that is repeated after a crash tells once.
+        """
+        if not (ids := self.close_request(old, summary=CLOSED_BY_REPLACE)):
+            return ""
+        text = f"{old} was replaced by {new}; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}. Its trials run on."  # fmt: skip
+        emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
+        return text
 
     def main_commit(self) -> str:
         """Return the commit of ``main`` in the lab's project repository."""
@@ -914,7 +939,8 @@ class FlowTools:
     def submit_report(self, agent: Agent, a: SubmitReport) -> dict[str, Any]:
         """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
 
-        Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; the
+        Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; a closing report
+        waits until no trial of the approach is in flight (:data:`~autoresearch.lab_view.IN_FLIGHT`); the
         candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`);
         ``revises`` names a report of the caller's on this approach that was returned or sent back.
         """
@@ -934,6 +960,11 @@ class FlowTools:
         ours = sub.approach_trials(approach.id, frozenset({"agent"}))
         if missing := [t for t in a.trial_ids if t not in ours]:
             raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
+        # A closing report ends the approach and the student is replaced after it (D-050): every trial must be done first (Q-FLOW-2, D-073).
+        if a.stage == "close" and (
+            unsettled := [t for t in ours if sub.state(t) in IN_FLIGHT]
+        ):
+            raise Refusal("invalid", f"{unsettled[0]} of {approach.id} is still {sub.state(unsettled[0])} ({len(unsettled)} trials are not done): wait for it to end or cancel it, then send the closing report")  # fmt: skip
         theirs = {
             c.id
             for c in self.trials.candidates(approach.problem)

@@ -1239,3 +1239,71 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** A Slurm change that gives a shared job less than its share of memory, or a larger
   `node_memory_gib`; either makes a step ask for more than its job holds (not tested: the step would then most likely not start).
 - **Not explained.** In both runs the numbered steps were `.0` and `.2`, with no `.1`.
+
+**D-073. Three owner questions decided by the lead and built (16 Dec 2026).**
+Q-CHARGE-1, Q-UI-16 and Q-FLOW-2 were decided by the lead agent on the owner's delegation of 16 Dec 2026 (entries in
+`questions/answered.md`). The owner added to Q-FLOW-2 that a student should be replaced only after its approach is done
+and all its trials have ended. This entry says what was built, where the build departs from the wording of the
+decisions, and what would reverse each.
+
+- **Q-CHARGE-1: a lost job is a lab fault.**
+  - *Built.* A trial with no `exit` record whose job Slurm ended in a state starting `CANCELLED`, `FAILED`, `PREEMPTED`,
+    `BOOT_FAIL` or `DEADLINE` fails as `job_lost`. It is in `LAB_FAULTS`, so the path that exists already retries it once and does
+    not charge the student (`Submission.settle_experiment`, `JOB_LOST_STATES`; job states:
+    https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES). `COMPLETED`, `OUT_OF_MEMORY` and every other state stay `no_exit`,
+    charged to the student. `TIMEOUT` (`walltime`) and `NODE_FAIL` (`node_fault`) are unchanged.
+  - *Why a new label.* `node_fault` means a failed node (`NODE_FAIL`), or a step the supervisor could not start (spec Section 4).
+    `job_lost` names what is known: the job was ended by Slurm or an administrator and left no record. No list of labels needed
+    a change besides `LAB_FAULTS`: the failure is a free string in the records, `pings.EVENTS` has no failure labels, the console
+    prints the label as it is, and the role files name no label.
+  - *Departure.* The relabel of a nonzero `exit` written within `JOB_END_WINDOW_S` of a job's end applies only to
+    `TIMEOUT` and `NODE_FAIL`, as before; it does not apply to `job_lost`. The decision speaks of a trial with no `exit` record, and a trial
+    whose supervisor did write a nonzero `exit` in a cancelled job stays `nonzero_exit` and charged. (My reading; reversing it is one
+    word in the condition.) Three existing tests used `FAILED` as a state that stays `no_exit`; they now use `COMPLETED` or `OUT_OF_MEMORY`.
+  - *What would reverse it.* Take `job_lost` out of `LAB_FAULTS` and `JOB_LOST_STATES` out of the state test: those trials are
+    `no_exit` again. Measured evidence that a trial can end its own job in one of these states would call for the same.
+
+- **Q-UI-16: the configuration key no longer holds the private repository's commit.**
+  - *Built.* The key (`Console.configurations`) holds kind, template, overrides, commit, steps, the working evaluator's commit
+    (`evaluator.working_commit`), the case set (`evaluator.case_set`), the run record's `template_sha256` (for a record without it,
+    `config_commits.lab_yaml`, the old behaviour), the site file's commit (`config_commits.site_file`) and the data hashes. The new optional
+    field `RunRecord.template_sha256` is filled in `Submission.add_batch`: the SHA-256 of the JSON of `lab.templates[<template>]`
+    (sorted keys) together with `project.working_evaluator.path`. The evaluator's own commit is already in the key, so it is not hashed in.
+    `summarize` still refuses to mix evaluator versions.
+  - *Departure.* The decision lists the template's "workdir" and "evaluator path" among its settings. The template model in this
+    build has no workdir; the evaluator's path lives under `project.working_evaluator`, so it is added to the hash beside the template.
+    The hash covers the settings as the lab reads them at the moment the record is made, so a reload that changes a template changes the hash for later runs only.
+  - *What would reverse it.* Put `r.evaluator.model_dump_json()` and `r.config_commits.model_dump_json()` back in the key: the pages then split on every private
+    commit. The field can stay; it is optional.
+
+- **Q-FLOW-2: a replaced student's requests are closed and the postdoc is told.**
+  - *Built.* `Control.replace`, the one path of the owner's `replace` and of the automatic replacement, calls a new `Control`
+    parameter `abandon` as soon as the successor exists. `serve` passes `FlowTools.close_replaced` through `call_locked`, so it runs under the lab's lock. It
+    closes every unclosed request of the old student by `FlowTools.close_request` (now taking the reason, key and value as optional, returning the
+    ids, and able to set `closing_summary`), with the closing summary "agent replaced". It then emits one journal event, `agent.replaced`, with `data.agent: postdoc`,
+    naming the two students and the requests. That is how the lab tells an agent of a mark or an answer (`lab_view.ADDRESSED`, delivered by
+    the next tool call); the event is journal only in `pings.EVENTS`, so it does not ping the professor. A repeated `replace` says nothing more. Trials are untouched: they run on and stay charged to the approach.
+  - *Departure: no questions to close.* The decision says "requests and questions". A `Question` record is the postdoc's question to the
+    professor (`FlowTools.ask_professor` is a postdoc tool, `originator` is the postdoc), and the postdoc is never replaced. No student owns a question, so the code
+    closes requests only. What a student asks the postdoc is a request. If students are ever given questions, `close_replaced` needs three lines for them.
+  - *Departure: "closed with the reason".* A request has no field for why it was closed except `closing_summary`, which the postdoc normally writes;
+    the lab writes "agent replaced" there. All unclosed requests are closed, including `answered` and `held` ones, because the test of the existing
+    `close_request` is `status != "closed"`. An approval request of the professor that the student left (a batch waiting for gate 9) is not closed: it
+    is the professor's, and the batch's trials stay.
+  - *Owner's addition (a): a closing report waits for the trials.* `FlowTools.submit_report` refuses a report with `stage` `close` while any
+    `agent` trial of the approach (`approach_trials(..., {"agent"})`) is in flight, naming one and saying to wait or cancel it. Other reports are allowed.
+  - *Owner's addition (b): the automatic replacement waits.* `LabView.finished_students`, which `Control.retire` reads (the `finished` parameter),
+    leaves out a student with any `agent` trial in flight, of any approach. `retire` therefore skips it this cycle and tries again at the next. No new plumbing
+    into `Control` was needed for this. The owner's `replace` stays immediate.
+  - *Departure: "in flight", not "terminal".* Both checks use `lab_view.IN_FLIGHT` (`pending`, `approved`, `submit_unknown`, `queued`, `running`), the set the Stop gate and the
+    postdoc's view already use, and not `submission.TERMINAL`. `TERMINAL` leaves out `finished`, `scored` and `reviewed`, so a trial held by a review tag (`under_review`,
+    `alert_hold`) would hold the closing report and the replacement for good. A trial waiting for its score is not in flight and does not hold them. The catch is that a trial
+    scored a moment after the report passes; its score then comes to a fresh student.
+  - *Side effect.* A student that was replaced and whose successor was never made (a crash) is also left out of `finished_students` while a trial is in flight, so its
+    successor starts after the trial ends; the cold start's handoff prompt for such a student can be missing, and the successor then reads the note from its role file.
+  - *What would reverse it.* Delete the `abandon` argument and the call in `Control.replace`: nothing is closed and nobody is told. Delete the `busy` filter in
+    `finished_students` and the `close` check in `submit_report` to allow early replacement again.
+
+- **Found while building.** The commit that moved the answers (17aa60b) had emptied `questions/answered.md` of 29 entries, including
+  Q-FLOW-2; the lead repaired it in 2c9255b, merged here. A student's trials in a job that is `CANCELLED` while it runs are now `job_lost`, but a
+  student's own `cancel_trial` makes them `cancelled` first, so a student cannot reach `job_lost` by cancelling.

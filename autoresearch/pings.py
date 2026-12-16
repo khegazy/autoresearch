@@ -101,6 +101,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     # (lab_view.ADDRESSED); ``relay.sent`` marks the stand-in present (spec Section 3.2).
     "question.answered": ("journal", False, "research"),
     "approval.decided": ("journal", False, "research"),
+    "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a replaced student's open requests and questions were closed (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "relay.sent": ("journal", False, "research"),
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip

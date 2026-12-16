@@ -80,6 +80,7 @@ ADDRESSED = frozenset(
         "approval.decided",
         "agent.folder_limit",
         "agent.stop_gate_exhausted",
+        "agent.replaced",
     }
 )  # with ``data.agent``; the last wakes an agent that the Stop gate let go (spec 5.4: resume it with a message)
 ROLE_SUMMARY = {
@@ -266,8 +267,13 @@ class LabView:
         )
 
     def finished_students(self) -> dict[str, str]:
-        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
-        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff"))}  # fmt: skip
+        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
+
+        A student with a trial still ``pending`` to ``running`` (:data:`IN_FLIGHT`), of any approach (a report the professor
+        rejected while trials still run), is left out until they end: the automatic replacement waits (Q-FLOW-2, D-073).
+        """
+        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
+        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
 
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
