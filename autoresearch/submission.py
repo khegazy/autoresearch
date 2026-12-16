@@ -360,9 +360,9 @@ class Wandb(Keys):
     ]
     every_minutes: int = Field(60, ge=1)
 
-    def url(self, trial: str) -> str:
-        """Return the address of a trial's W&B run, computed from these settings and the trial id (the run id)."""
-        return f"{WANDB_APP}/{self.entity}/{self.project}/runs/{trial}"
+    def url(self, run_id: str) -> str:
+        """Return the address of a W&B run, computed from these settings and the run id (:meth:`Settings.wandb_run`)."""
+        return f"{WANDB_APP}/{self.entity}/{self.project}/runs/{run_id}"
 
 
 class Settings(Keys):
@@ -381,6 +381,16 @@ class Settings(Keys):
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
     wandb: Wandb | None = None
+
+    def wandb_run(self, trial: str) -> str:
+        """Return the W&B run id of a trial: ``<lab instance>--<trial id>`` (D-072, Q-UI-19).
+
+        Every lab instance numbers its trials from ``T-000001``, so the trial id alone would let two labs in one W&B project write
+        into each other's runs (``resume="allow"``). An instance name is lower-case letters, digits and single hyphens
+        (:data:`autoresearch.agent.LAB_NAME`, checked at the start by ``lab_manager``), so it holds none of the characters W&B refuses
+        in a run id (a slash or backslash, or any of ``# ? % : ; , '``) and ``--`` cannot occur inside it: the id names its lab and trial without doubt.
+        """
+        return f"{self.lab.instance}--{trial}"
 
 
 class ShortQos(Keys):
@@ -508,6 +518,9 @@ UPLOAD_MAX, UPLOAD_TRIAL_S = (
     100,
     120,
 )  # trials in one upload pass, and the seconds the child has for each trial, counted again from each trial it finishes (``wandb.init`` gives up after 90 s)
+UPLOAD_READ_CAP = (
+    32 << 20
+)  # bytes of curves one upload read may print (a trial's worst case is 16 measures x 2002 points x about 35 bytes = 1.1 MB, so 28 trials or more; the rest wait for the next pass)
 UPLOAD_ATTEMPTS = 4  # a pass and its retries after 1, 4 and 16 minutes; the fourth failure in a row raises ``wandb.failed`` (D-072)
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
 
@@ -662,8 +675,9 @@ class Submission:
         self.upload_stalls: dict[
             str, int
         ] = {}  # trial -> passes it was the first without a line in (not kept over a restart)
-        if lab.wandb is not None:  # refused at the start, not at the first pass
-            check_private(private / lab.wandb.key_file)
+        self.wandb_key = (
+            check_private(private / lab.wandb.key_file) if lab.wandb else None
+        )  # refused at the start, not at the first pass; checked again, and read, at each pass
         self.load()
 
     # ------------------------------------------------------------------------------ start
@@ -2143,9 +2157,16 @@ class Submission:
                     )
 
     def read_files(
-        self, trials: list[str], request: dict[str, Any] | None = None
+        self,
+        trials: list[str],
+        request: dict[str, Any] | None = None,
+        output_cap: int | None = None,
     ) -> dict[str, dict[str, Any] | None]:
-        """Read the ``started`` and ``exit`` files of trials (or the ``names`` and modes ``as`` of ``request``, :func:`autoresearch.rread.read_files`) in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
+        """Read the ``started`` and ``exit`` files of trials (or the ``names``, modes ``as`` and ``limits`` of ``request``, :func:`autoresearch.rread.read_files`) in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
+
+        ``output_cap`` is the child's output limit (:class:`autoresearch.rread.Child`); a caller that asks for more than the
+        console's curves says how much. A child killed at the cap is treated as one killed at its deadline: the trials after
+        the last complete line wait for the next read.
 
         Returns
         -------
@@ -2162,7 +2183,7 @@ class Submission:
         if not trials:
             return {}
         ordered = sorted(trials, key=lambda t: (self.io_stalls.get(t, 0), t))
-        child = rread.Child({"op": "files", "cap": FILE_CAP, "items": [{"trial": t, "folder": str(self.root / "trials" / t)} for t in ordered], **(request or {})}, rread.READ_TIMEOUT_S)  # fmt: skip
+        child = rread.Child({"op": "files", "cap": FILE_CAP, "items": [{"trial": t, "folder": str(self.root / "trials" / t)} for t in ordered], **(request or {})}, rread.READ_TIMEOUT_S, output_cap=output_cap)  # fmt: skip
         child.wait()
         found: dict[str, dict[str, Any] | None] = {
             line["trial"]: line for line in child.lines if line.get("trial") in ordered
@@ -2506,7 +2527,14 @@ class Submission:
                     {
                         "names": {"log": ["out", "train_log.jsonl"]},
                         "as": {"log": "series"},
+                        "limits": {
+                            "series": {
+                                "measures": rread.SERIES_KEYS,
+                                "buckets": rread.SERIES_MAX_BUCKETS,
+                            }
+                        },
                     },
+                    UPLOAD_READ_CAP,
                 )
                 if pending
                 else {}
@@ -2528,7 +2556,7 @@ class Submission:
                     (result.started_at, result.finished_at) if result else (None, None)
                 )
                 items.append({
-                    "trial": trial, "curves": line["found"].get("log", {}),
+                    "trial": trial, "id": self.lab.wandb_run(trial), "curves": line["found"].get("log", {}),
                     "config": {**run.model_dump(mode="json", include={"kind", "problem", "approach", "student", "template", "overrides", "seed", "steps"}), "state": self.state(trial)},
                     "summary": {
                         "scores": {"cases": score["cases"], "mean": {m: tools.working_mean([trial], m) for m in sorted({m for c in score["cases"].values() for m in c})}} if score and score["status"] == "ok" else None,
@@ -2544,7 +2572,7 @@ class Submission:
                     )  # the runs of the last pass are in W&B by now; the folder only holds the library's local copies
                     folder.mkdir(mode=0o700)
                     check_private(folder, folder=True)
-                    env = {"WANDB_API_KEY": check_private(self.state_dir.parent / cfg.key_file).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
+                    env = {"WANDB_API_KEY": check_private(self.wandb_key).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
                     env |= {
                         f"WANDB_{name}": str(folder)
                         for name in ("DIR", "CONFIG_DIR", "CACHE_DIR", "DATA_DIR")

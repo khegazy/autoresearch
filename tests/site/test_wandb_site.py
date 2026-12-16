@@ -9,7 +9,7 @@ repository root::
         uv run pytest -m site tests/site/test_wandb_site.py -s
 
 The run is made by the lab's own :meth:`autoresearch.submission.Submission.upload` with the real child (no fake, no offline mode). It
-settles what the unit tests cannot: that the key works, that the run id is accepted, what the library reports as the run's address, and
+settles what the unit tests cannot: that the key works, that the run id (the lab's instance name and the trial id) is accepted, what the library reports as the run's address, and
 what W&B holds afterwards. The run is left in the project (a deleted run's id cannot be used again); a second run of the test resumes it.
 """
 
@@ -66,10 +66,11 @@ def test_one_tiny_run_is_uploaded_and_w_and_b_holds_its_curve_scores_and_setting
     )
     assert lab.sub.uploaded == {trial}, "the upload failed: see the log of this test"
 
+    run_id = lab.sub.lab.wandb_run(trial)  # ``<lab instance>--<trial id>`` (Q-UI-19)
     run = wandb.Api(api_key=key).run(
-        f"{entity}/{project}/{trial}"
+        f"{entity}/{project}/{run_id}"
     )  # the public API, with the id the lab chose
-    assert run.id == trial and run.name == trial
+    assert run.id == run_id and run.name == trial
     assert (
         run.config["template"] == "poisson"
         and run.config["approach"] == "A-001"
@@ -83,7 +84,7 @@ def test_one_tiny_run_is_uploaded_and_w_and_b_holds_its_curve_scores_and_setting
         "train_log/loss"
     ] == pytest.approx(1 / 20, rel=1e-5)
     print(
-        f"the library reports the run at {run.url}; the lab's console links {lab.sub.lab.wandb.url(trial)}"
+        f"the library reports the run at {run.url}; the lab's console links {lab.sub.lab.wandb.url(run_id)}"
     )  # the two hosts may differ, the path must not
-    assert run.url.endswith(f"/{entity}/{project}/runs/{trial}")
+    assert run.url.endswith(f"/{entity}/{project}/runs/{run_id}")
     assert not run.metadata  # no system metadata was sent (x_disable_meta)

@@ -16,12 +16,13 @@ import socket
 import subprocess
 import sys
 import time
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from autoresearch import rread, submission
+from autoresearch import agent, rread, submission
 from autoresearch.durable import read_jsonl
 from autoresearch.pings import emit
 from pydantic import ValidationError
@@ -63,7 +64,7 @@ def uploads(monkeypatch):
     )  # the conftest's, which ends every child at the end of the test
 
     class Offline(tracked):
-        def __init__(self, request, timeout_s, env=None):
+        def __init__(self, request, timeout_s, env=None, **kwargs):
             if request["op"] == "wandb":
                 seen.requests.append(request)
                 seen.envs.append(env)
@@ -71,7 +72,7 @@ def uploads(monkeypatch):
                     {**env, "WANDB_MODE": "offline", **seen.mode},
                     seen.timeout or timeout_s,
                 )
-            super().__init__(request, timeout_s, env)
+            super().__init__(request, timeout_s, env, **kwargs)
             if request["op"] == "wandb":
                 seen.children.append(self)
 
@@ -158,9 +159,10 @@ def cmdline(pid):
 
 
 def run_file(lab, name):
-    """Return the bytes of the offline run file ``name`` (a trial id) that the library left in the lab's W&B folder."""
+    """Return the bytes of the offline run file of trial ``name`` that the library left in the lab's W&B folder (its folder carries the run id)."""
+    run_id = lab.sub.lab.wandb_run(name)
     [file] = (lab.root / "wandb" / "wandb").glob(
-        f"offline-run-*-{name}/run-{name}.wandb"
+        f"offline-run-*-{run_id}/run-{run_id}.wandb"
     )
     return file.read_bytes()
 
@@ -218,9 +220,52 @@ def test_a_pass_uploads_the_curves_scores_charge_time_and_settings_of_a_finished
         e for e in read_jsonl(lab.sub.events.path) if e["event"] == "wandb.uploaded"
     ]
     assert event["data"] == {"trials": [t]} and [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "wandb.failed"] == []  # fmt: skip
+    run_id = f"{lab.sub.lab.lab.instance}--{t}"
+    assert item["id"] == lab.sub.lab.wandb_run(t) == run_id
     assert uploads.children[0].lines == [
-        {"trial": t, "id": t}
-    ]  # the run id is the trial id
+        {"trial": t, "id": run_id}
+    ]  # the run id is the lab's instance name and the trial id (Q-UI-19)
+    assert run_id.encode() in data
+
+
+def test_the_run_id_names_the_lab_and_the_trial_so_two_labs_in_one_project_never_share_a_run_and_wandb_accepts_every_instance_name(
+    tmp_path,
+):
+    with (
+        warnings.catch_warnings()
+    ):  # the library's import warnings are errors under this project's pytest settings
+        warnings.simplefilter("ignore")
+        import wandb
+
+    first, second = make_lab(tmp_path / "a"), make_lab(tmp_path / "b")
+    second.sub.lab = second.sub.lab.model_copy(update={"lab": second.sub.lab.lab.model_copy(update={"instance": "other-lab"})})  # fmt: skip
+    ids = {lab.sub.lab.wandb_run("T-000001") for lab in (first, second)}
+    assert (
+        ids == {f"{first.sub.lab.lab.instance}--T-000001", "other-lab--T-000001"}
+        and len(ids) == 2
+    )  # the same trial id, two runs
+    for name in (
+        "a",
+        "test-lab",
+        "lab-2-x",
+        "0",
+        "a" * 63,
+    ):  # what the lab accepts as an instance name (agent.LAB_NAME)
+        assert agent.LAB_NAME.fullmatch(name) and "--" not in name
+        wandb.Settings(
+            run_id=f"{name}--T-000123"
+        )  # raises if the library refuses the id (wandb 0.31.3, Settings.validate_run_id)
+    with pytest.raises(
+        Exception, match="cannot contain"
+    ):  # the check is live: the library does refuse an id with a ``/``
+        wandb.Settings(run_id="a/b--T-000123")
+    for char in (
+        "/\\#?%:;,' _.A"
+    ):  # every character W&B refuses in an id, and the ones a name may not have
+        assert not agent.LAB_NAME.fullmatch(f"a{char}b"), char
+    assert not agent.LAB_NAME.fullmatch(
+        "a--b"
+    )  # so ``--`` splits an id into its lab and trial without doubt
 
 
 def test_a_failed_and_an_invalid_trial_are_uploaded_without_scores_and_every_other_state_waits(
@@ -701,11 +746,12 @@ def test_a_malformed_or_huge_training_log_is_cut_by_the_series_read_and_never_st
     items = {i["trial"]: i for i in uploads.requests[0]["items"]}
     curves = items[ok]["curves"]
     assert (
-        len(curves) == rread.SERIES_MEASURES and next(iter(curves)) == "loss"
-    )  # not every one of the 31 measures: loss and the first three others
+        len(curves) == rread.SERIES_KEYS and next(iter(curves)) == "loss"
+    )  # not every one of the 31 measures: loss and the first 15 others (Q-UI-18)
     assert all(
-        len(c["points"]) <= 2 * rread.SERIES_BUCKETS + 2 for c in curves.values()
-    )  # thinned from 3000 points
+        1000 < len(c["points"]) <= 2 * rread.SERIES_MAX_BUCKETS + 2
+        for c in curves.values()
+    )  # thinned from 3000 points to about 2000, not to the console's 200
     assert curves["loss"]["dropped"] == 7 and all(
         c["dropped"] == 5 for k, c in curves.items() if k != "loss"
     )  # the refused lines and values, counted
@@ -714,6 +760,40 @@ def test_a_malformed_or_huge_training_log_is_cut_by_the_series_read_and_never_st
         items[huge]["curves"]["loss"]["partial"] is True
     )  # a long file is read at its end only
     assert b"not json" not in run_file(lab, ok)
+
+
+def test_one_pass_of_full_curves_prints_more_than_the_consoles_output_cap_and_is_still_read_whole(
+    tmp_path, uploads
+):
+    lab = make_lab(tmp_path)
+    trials = [trial(lab, i, log=None) for i in range(3)]
+    for i, name in enumerate(trials):
+        (lab.root / "trials" / name / "out").mkdir(parents=True, exist_ok=True)
+        rows = (
+            json.dumps(
+                {
+                    "step": s,
+                    **{
+                        f"m{k:02d}": (s * 7919 + k * 104729 + i) % 1009 / 7 + s * 1e-3
+                        for k in range(16)
+                    },
+                }
+            )
+            for s in range(3000)
+        )
+        (lab.root / "trials" / name / "out" / "train_log.jsonl").write_text(
+            "\n".join(rows) + "\n"
+        )
+    assert upload_pass(lab) == set(trials)
+    items = uploads.requests[0]["items"]
+    assert (
+        len(json.dumps(items)) > rread.OUTPUT_CAP
+    )  # more than the console's read may print
+    assert all(
+        len(i["curves"]) == 16
+        and all(1000 < len(c["points"]) <= 2002 for c in i["curves"].values())
+        for i in items
+    )
 
 
 def test_a_measure_named_like_the_labs_own_numbers_or_w_and_bs_keys_cannot_overwrite_them(
@@ -761,7 +841,7 @@ def test_the_owners_console_links_an_uploaded_trial_and_the_stand_ins_console_sh
         "1 trials were uploaded to W&B",
         data={"trials": [x0]},
     )
-    link = f'href="https://wandb.ai/{ENTITY}/{PROJECT}/runs/{x0}"'
+    link = f'href="https://wandb.ai/{ENTITY}/{PROJECT}/runs/{lab.sub.lab.lab.instance}--{x0}"'
     owner = rig_for(tmp_path, monkeypatch, "professor", lab=lab)
     assert (
         link in owner.get(f"/trials/{x0}").text
@@ -771,7 +851,7 @@ def test_the_owners_console_links_an_uploaded_trial_and_the_stand_ins_console_sh
     assert (
         "<th>W&amp;B</th>" in experiment
         and link in experiment
-        and f"runs/{x1}" not in experiment
+        and f"--{x1}" not in experiment
     )
     assert "wandb.uploaded" in owner.get("/timeline").text
     standin = rig_for(tmp_path, monkeypatch, "stand_in", lab=lab)
