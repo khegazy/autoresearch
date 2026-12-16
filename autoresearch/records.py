@@ -1280,6 +1280,10 @@ class ConfigCommits(Strict):
 class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
+    ``template_sha256`` is the SHA-256 of the trial template's settings as the lab read them, with the working
+    evaluator's path (:meth:`autoresearch.submission.Submission.add_batch`); the console groups on it, not on the private
+    repository's commit (Q-UI-16, D-073).
+
     ``full_eval`` and ``locked_test`` runs take ``H-`` ids, ``planted`` runs ``L-`` ids and
     every other kind ``T-`` ids. The batches of those hidden kinds take ``HB-`` ids, their own
     sequence, so the ``B-`` ids an agent reads (``get_trial``) show nothing of when hidden
@@ -1307,6 +1311,9 @@ class RunRecord(Strict):
     pending_capabilities: list[str]
     evaluator: Evaluator
     config_commits: ConfigCommits
+    template_sha256: Sha256 | None = (
+        None  # None in records written before D-073; the console then keys on ``config_commits.lab_yaml``
+    )
     data_sha256: dict[str, Sha256]
     reserved_node_hours: float = Field(ge=0, allow_inf_nan=False)
     review_required: bool

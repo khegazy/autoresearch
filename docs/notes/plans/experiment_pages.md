@@ -906,7 +906,7 @@ leading `[lab]`, `[professor]` or `[stand-in]`.
   row is left out if any score is 0 or below.
 - A repeated seed counts once: the latest scored trial of that seed; the others are listed as
   "repeat, not counted".
-- The configuration key also holds `evaluator`, `config_commits` and `data_sha256`. Scores of
+- The configuration key also holds the working evaluator's commit and case set, `template_sha256` (the `lab.yaml` commit for an old record), the site file's commit and `data_sha256` (changed from `evaluator` and `config_commits` by Q-UI-16, D-073). Scores of
   different evaluator versions are never mixed in one mean: the version is a column, and rows
   that differ from the newest version are left out of the mean. Overrides are compared by key.
 - Each table says "n of m" (values used, trials listed).

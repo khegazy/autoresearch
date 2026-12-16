@@ -96,7 +96,8 @@ def test_a_retry_that_fails_again_is_not_retried_and_the_student_resubmits(tmp_p
 
 
 @pytest.mark.parametrize(
-    ("slurm_state", "failure"), [("TIMEOUT", "walltime"), ("FAILED", "no_exit")]
+    ("slurm_state", "failure"),
+    [("TIMEOUT", "walltime"), ("COMPLETED", "no_exit"), ("OUT_OF_MEMORY", "no_exit")],
 )
 def test_a_failure_that_is_the_trials_own_is_not_retried(
     tmp_path, slurm_state, failure
@@ -111,6 +112,30 @@ def test_a_failure_that_is_the_trials_own_is_not_retried(
         and failure not in LAB_FAULTS
         and len(lab.sub.runs) == 1
     )
+
+
+@pytest.mark.parametrize("slurm_state", ["PREEMPTED", "CANCELLED by 0", "BOOT_FAIL"])
+def test_a_job_lost_to_slurm_is_a_lab_fault_retried_once_and_not_charged_to_the_student(
+    tmp_path, slurm_state
+):
+    """Q-CHARGE-1 (D-073): no ``exit`` and a job Slurm ended in a state a trial cannot cause."""
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[7])
+    fail_job(lab, label, slurm_state)
+    lab.sub.step()
+    assert lab.sub.last[ids[0]]["failure"] == "job_lost" in LAB_FAULTS
+    [retry] = retries_of(lab, ids[0])
+    assert lab.sub.state(retry) == "approved"
+    assert lab.sub.spent(student="student1-g1", problem="P-001") == (
+        121,
+        1,
+    )  # only the retry
+    lab.api.set("e2", "running", slurm_job_id="43", slurm_state="RUNNING")
+    lab.sub.step()
+    fail_job(lab, "e2", slurm_state, job="43")
+    for _ in range(3):
+        lab.sub.step()
+    assert lab.sub.last[retry]["failure"] == "job_lost" and retries_of(lab, retry) == []  # fmt: skip
 
 
 def test_a_nonzero_exit_and_a_refused_submission_are_not_retried(tmp_path):

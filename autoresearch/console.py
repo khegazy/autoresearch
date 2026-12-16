@@ -925,7 +925,9 @@ class Console:
         """Group trials by configuration, newest first: ``[{"trials", "shown"}]``, ``shown`` being the trials whose curves the page reads.
 
         A configuration is the trials that share kind, template, overrides (compared by key), commit, steps,
-        evaluator, configuration commits and data hashes, so that only the seed differs (console plan R5). It is named
+        the working evaluator's commit and case set, the template's hash (``config_commits.lab_yaml`` for a record
+        that has none), the site file's commit and data hashes, so that only the seed differs (console plan R5). The
+        private repository's commit is not in the key: it would show that something private changed (Q-UI-16, D-073). It is named
         by its first trial. The first :data:`MAX_CONFIGS` configurations are shown, up to :data:`MAX_TRIALS` trials in all.
         """
         groups: dict[tuple, list[str]] = defaultdict(list)
@@ -934,7 +936,7 @@ class Console:
             overrides = tuple(
                 sorted(dict(o.partition("=")[::2] for o in r.overrides).items())
             )
-            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.model_dump_json(), r.config_commits.model_dump_json(), json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
+            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.working_commit, r.evaluator.case_set, r.template_sha256 or r.config_commits.lab_yaml, r.config_commits.site_file, json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
         out, budget = [], MAX_TRIALS
         for i, xs in enumerate(
             sorted(groups.values(), key=lambda xs: xs[-1], reverse=True)

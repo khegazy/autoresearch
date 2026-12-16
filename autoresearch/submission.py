@@ -437,8 +437,13 @@ IN_JOB = (
 )  # the states of a trial whose job exists or is about to
 CANCELLABLE = ("pending", *IN_JOB)
 LAB_FAULTS = frozenset(
-    {"node_fault", "submit_lost", "scorer_error", "lab_io"}
+    {"node_fault", "submit_lost", "scorer_error", "lab_io", "job_lost"}
 )  # not charged to the student
+# Slurm job states in which a job ended with no ``exit`` record that a trial cannot cause: the job script ends
+# ``exit 0`` and the lab's own cancels are settled earlier (``Submission.cancel_unpaired``), so these are preemption,
+# an administrator's cancel, a failed boot, a failed job or a missed deadline (D-073, Q-CHARGE-1).
+# Ref: https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES
+JOB_LOST_STATES = ("CANCELLED", "FAILED", "PREEMPTED", "BOOT_FAIL", "DEADLINE")
 # Slurm's own limits, as the patched executor's error text reports them (my reading of
 # slurm.conf and sacctmgr documentation: not measured on Perlmutter; ``approved -> pending``).
 SLURM_LIMIT = re.compile(
@@ -1289,6 +1294,7 @@ class Submission:
                     "approach": approach, "student": student, "commit": commit, "branch": branch,
                     "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
+                    "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json"), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
                     "reserved_node_hours": reserved_milli(self.job_walltime(tpl, steps, before + len(new)), before + len(new), self.node_share(before + len(new))) / 1000,
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats),
                 }  # fmt: skip
@@ -2000,8 +2006,9 @@ class Submission:
            applied once it settles.
         3. **Trial folders:** ``started`` makes a queued trial ``running``; ``exit`` makes it ``finished``
            or ``failed`` (``nonzero_exit``); a file that cannot be read makes it ``failed`` (``lab_io``).
-        4. **End of the experiment:** trials still ``queued`` or ``running`` fail (``walltime``, ``node_fault``
-           or ``no_exit``), unless a read of one of them stalled in this pass (the batch is settled at a later
+        4. **End of the experiment:** trials still ``queued`` or ``running`` fail (``walltime``, ``node_fault``,
+           ``job_lost`` for a job Slurm ended ``CANCELLED``, ``FAILED``, ``PREEMPTED``, ``BOOT_FAIL`` or ``DEADLINE``,
+           else ``no_exit``, charged to the student), unless a read of one of them stalled in this pass (the batch is settled at a later
            step, after its files were read: a stall is the lab's fault, not the trial's); the batch frees its slot; the job's charge (``slurm_elapsed_s`` x nodes x f),
            shared by the trials that started, replaces the reserved size in each ``result.json``.
         5. **A batch whose trials are all cancelled** has its experiment cancelled through the_lab.api
@@ -2176,7 +2183,7 @@ class Submission:
         before it started has no accounting and costs nothing.
         """
         slurm_state = str(meta.get("slurm_state", ""))
-        failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "no_exit"  # fmt: skip
+        failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "job_lost" if slurm_state.startswith(JOB_LOST_STATES) else "no_exit"  # fmt: skip
         for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
             self.move([trial], "failed", failure=failure)
         # At the walltime Slurm signals the job's processes: if ``srun`` ends before the supervisor's
@@ -2188,7 +2195,11 @@ class Submission:
         starts = [
             r.started_at for t in trials if (r := self.results.get(t)) and r.started_at
         ]
-        if failure != "no_exit" and starts and meta.get("slurm_elapsed_s") is not None:
+        if (
+            failure in ("walltime", "node_fault")
+            and starts
+            and meta.get("slurm_elapsed_s") is not None
+        ):
             end = datetime.fromisoformat(min(starts)) + timedelta(seconds=int(meta["slurm_elapsed_s"]))  # fmt: skip
             for trial in trials:
                 done = self.results.get(trial)

@@ -55,8 +55,9 @@ are inline SVG drawn on the server with presentation attributes and the styleshe
 of numbers.
 
 **Statistics of a configuration** (`summarize`). A configuration's key is the run's kind, template,
-sorted overrides, commit, steps, evaluator (working commit and case set), `config_commits` and
-`data_sha256`. Of its trials, one value per seed is counted: a retried trial yields to its retry, a
+sorted overrides, commit, steps, the working evaluator's commit and case set, the SHA-256 of the trial
+template's settings (`template_sha256` of the run record; the `lab.yaml` commit for a record that has none), the site file's commit and
+`data_sha256`. The private repository's commit is not in the key (Q-UI-16, D-073). Of its trials, one value per seed is counted: a retried trial yields to its retry, a
 trial scored by an older evaluator version than the newest in the configuration is not counted,
 and a repeated seed counts once. The mean is `statistics.fmean` and the sample standard deviation
 `statistics.stdev` (divisor n - 1; "not defined" for n = 1); a non-finite value or result is

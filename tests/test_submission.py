@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from autoresearch.lab_tools import TOOLS_PATH, Refusal, make_handler
 from autoresearch.records import (
+    RunRecord,
     RunResult,
     append_decision,
     read_decisions,
@@ -998,8 +1000,16 @@ def test_the_lifecycle_from_a_job_id_to_a_finished_trial_and_its_measured_charge
     [
         ("TIMEOUT", "walltime"),
         ("NODE_FAIL", "node_fault"),
-        ("FAILED", "no_exit"),
-        ("CANCELLED by 0", "no_exit"),
+        ("FAILED", "job_lost"),
+        ("CANCELLED by 0", "job_lost"),
+        ("CANCELLED+", "job_lost"),
+        ("PREEMPTED", "job_lost"),
+        ("BOOT_FAIL", "job_lost"),
+        ("DEADLINE", "job_lost"),
+        ("COMPLETED", "no_exit"),
+        ("OUT_OF_MEMORY", "no_exit"),
+        ("SUSPENDED", "no_exit"),
+        ("", "no_exit"),
     ],
 )
 def test_a_trial_without_an_exit_file_when_its_job_ended_fails_for_the_reason_slurm_gives(
@@ -1490,7 +1500,7 @@ def test_a_job_that_ran_while_the_lab_was_not_looking_is_followed_and_charged_no
         "e1",
         status,
         slurm_job_id="42",
-        slurm_state="FAILED",
+        slurm_state="COMPLETED",
         slurm_elapsed_s=1800,
         slurm_nodes=1,
     )
@@ -1906,3 +1916,21 @@ def test_a_crash_between_the_experiment_event_and_result_json_still_gets_the_mea
     results = [json.loads((lab.private / "state" / "runs" / t / "result.json").read_text()) for t in ids]  # fmt: skip
     assert {r["charge_source"] for r in results} == {"sacct"}
     assert [r["charge_node_hours"] for r in results] == [0.25, 0.25]  # 500 thousandths over 2  # fmt: skip
+
+
+def test_a_run_record_carries_the_hash_of_the_template_as_the_lab_read_it(tmp_path):
+    """Q-UI-16 (D-073): the console groups on it, so it follows the template and the working evaluator's path, not the seed or the private commit."""
+    lab = make_submission(tmp_path)
+    first, second = (t["id"] for t in submit(lab, seeds=[0, 1])["trials"])
+    hashes = {lab.sub.runs[t].template_sha256 for t in (first, second)}
+    assert len(hashes) == 1 and re.fullmatch(r"[0-9a-f]{64}", hashes.pop())
+    before = lab.sub.runs[first].template_sha256
+    template = lab.sub.lab.templates["poisson"]
+    lab.sub.lab.templates["poisson"] = template.model_copy(
+        update={"max_steps": template.max_steps + 1}
+    )  # as after a reload
+    [third] = (t["id"] for t in submit(lab, seeds=[2])["trials"])
+    assert lab.sub.runs[third].template_sha256 != before
+    old = lab.sub.runs[first].model_dump()
+    del old["template_sha256"]  # a record written before D-073
+    assert RunRecord.model_validate(old).template_sha256 is None
