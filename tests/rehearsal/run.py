@@ -795,7 +795,7 @@ def site(ctx: Ctx) -> None:
     expect(ctx, "S7: the four trials of the cancelled job failed, as the lab recorded them and as student2 saw them", lambda: (v := scope(ctx, "student2-g1")).get(f"{key}_states") == ["failed"] * 4 and all(trial_last(ctx).get(t, {}).get("state") == "failed" for t in v[f"{key}_ids"]), 10)  # fmt: skip
     print(f"S7: job {s7['id']} was cancelled while {s7['state']}; REPORT, not asserted (Q-CHARGE-1): the lab settled its trials with failure {scope(ctx, 'student2-g1').get(f'{key}_failures')}")
     expect(ctx, "step 17b: student2's close report was approved, g1 replaced, g2 runs", lambda: len(decided(ctx, "mark", "stand_in", "approved_by_professor")) >= 3
-           and agents(ctx)["student2-g1"]["state"] == "replaced" and agents(ctx)["student2-g2"]["state"] == "running" and lab_name(INSTANCE, "student2-g2") in containers(ctx), 20)
+           and agents(ctx)["student2-g1"]["state"] == "replaced" and agents(ctx).get("student2-g2", {}).get("state") == "running" and lab_name(INSTANCE, "student2-g2") in containers(ctx), 20)
     # S6 in a session of the lab's own tmux server, so that it has the login scope of ``serve``; never with AUTORESEARCH_RUN_S15 (it submits a job).
     if os.environ.get("AUTORESEARCH_RUN_S15"):
         raise StageError("AUTORESEARCH_RUN_S15 is set in this shell; unset it: with it the S6 test submits a Slurm job outside the lab")

@@ -134,7 +134,7 @@ def evaluate(arrays, trial, refs):
 def box():
     """A lab folder on scratch (job and trial folders must be visible to compute nodes)."""
     images = subprocess.run(
-        [shutil.which("podman-hpc"), "images", "--format", "{{.Repository}}:{{.Tag}}"],
+        [shutil.which("podman-hpc"), "images", "--format", "{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}"],  # an image is named by tag or by digest (docs/sites/perlmutter.qmd section 13)
         env={"PATH": "/usr/bin:/bin", "HOME": str(PODMAN_SCRATCH), "SCRATCH": str(PODMAN_SCRATCH)},
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
