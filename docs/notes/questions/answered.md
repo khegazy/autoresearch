@@ -1373,3 +1373,37 @@ what is the old cap?")
 - **Your answer (15 Dec 2026, verbatim):** "option a, add the backstop"
 - **Recorded as:** built as (a): at twice either folder limit the agent is paused as `disk`
   with an urgent ping; the pause is not held (plan `owner_decisions_code.md`, revision 2, item 5).
+
+## Q-REH-4. May the build run S5 after the rehearsal?
+
+- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026. The build order says the build
+  stops and asks before S5.
+- **Why it is asked:** S5 is one job in the shared QOS (part of a node), about 0.08 node-hours, to
+  measure the memory a step gets there.
+- **Options:** (a) yes, right after the rehearsal's cleanup. (b) Later, before the test lab is
+  started with the token.
+- **Recommendation:** (a).
+- **Meanwhile:** S5 is not run.
+- **Your answer:**
+- **Answered 2026-12-16:** "yes". S5 runs as the site test
+  `tests/site/test_submission_site.py::test_s5_a_batch_of_two_in_the_shared_qos_gets_the_memory_its_steps_ask_and_is_charged_half_a_node`
+  (one shared-QOS job of two trials); its result goes into `docs/sites/perlmutter.qmd`.
+
+## Q-UI-4. Where does the W&B key live during a sync?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Only inside the lab's own sync container, which mounts only the staged run, with a project-scoped service-account key. **Recommended.**
+- (b) On the login node, with the sync run there. The key never enters a container, but the parser of trial-written files runs with your rights next to the lab.
+- (c) A no-network container converts the run to numbers, and the login node uploads them. Safest, but more code, and it depends on W&B's undocumented file format.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+- **Answered 2026-12-16** (in chat, after the options were restated as A, B and C with their risks):
+  **C, the lab uploads its own numbers.** From the login node, with the W&B Python library, the lab uploads each
+  visible trial's curves from `out/train_log.jsonl` (through the bounded `series` read), the lab-measured scores,
+  charges and settings; the run id comes from the trial id. No trial-written W&B file is parsed, and the key enters
+  no container. A (the trial's own files synced in a lab container, the design first approved) and B (the same sync
+  on the login node) were not chosen. The run's address is computed from the settings and never stored where agents
+  read (`result.json`). Plan `plans/experiment_pages.md`, Revision 1, R11 and Track C.

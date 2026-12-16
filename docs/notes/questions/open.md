@@ -399,18 +399,6 @@ never collide.
 
 ---
 
-## Q-REH-4. May the build run S5 after the rehearsal?
-
-- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026. The build order says the build
-  stops and asks before S5.
-- **Why it is asked:** S5 is one job in the shared QOS (part of a node), about 0.08 node-hours, to
-  measure the memory a step gets there.
-- **Options:** (a) yes, right after the rehearsal's cleanup. (b) Later, before the test lab is
-  started with the token.
-- **Recommendation:** (a).
-- **Meanwhile:** S5 is not run.
-- **Your answer:**
-
 ## Q-UI-1. What is an "experiment"?
 
 - **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
@@ -448,20 +436,6 @@ never collide.
 - (a) None; released and rounded only, as today.
 - (b) Per-run and per-seed values, mean and SD, and the unreleased verdict, statistic and bound, in a collapsed block marked "never quote to the lab". **Recommended.** Risk: hidden numbers retyped into a message to the postdoc.
 - (c) Also per-case values. Shows the hidden cases' structure; not recommended.
-
-- **Meanwhile:** work proceeds on the recommended option.
-- **Your answer:**
-
----
-
-## Q-UI-4. Where does the W&B key live during a sync?
-
-- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
-- **Options, with the recommendation marked:**
-
-- (a) Only inside the lab's own sync container, which mounts only the staged run, with a project-scoped service-account key. **Recommended.**
-- (b) On the login node, with the sync run there. The key never enters a container, but the parser of trial-written files runs with your rights next to the lab.
-- (c) A no-network container converts the run to numbers, and the login node uploads them. Safest, but more code, and it depends on W&B's undocumented file format.
 
 - **Meanwhile:** work proceeds on the recommended option.
 - **Your answer:**
@@ -609,7 +583,7 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 
 ## Q-UI-4 and Q-UI-3, restated after the review
 
-- **Q-UI-4 (W&B design), restated.** The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
+- **Q-UI-4 is answered (16 Dec 2026, option C below; moved to `answered.md`).** Restated text, kept for Q-UI-3's context: The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
 - **Q-UI-3 (hidden detail on your console), restated.** Each hidden run is one case and one seed, so per-run values are per-case values. New recommendation: hidden numbers only after the verdict is released, on a separate page with no forms, and the message box refuses a number shown there. Not built until you answer.
 - **Q-UI-10 is settled** as option (a), gates only: the review showed that blocking an agent from stopping until it writes a summary can loop without end and would keep agents running during a usage pause.
 - **Your answer:**
