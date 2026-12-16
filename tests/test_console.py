@@ -52,7 +52,6 @@ from autoresearch.show import CONSOLE_CSP
 from helpers import (
     PROXY_AGENTS,
     SUBMISSION_LAB,
-    fake_track_b,
     init_project,
     make_phase1,
 )
@@ -171,15 +170,6 @@ class Rig:
 
     def decisions(self, kind):
         return [d for d in read_decisions(self.lab.decisions.path) if d.kind == kind]
-
-
-@pytest.fixture(autouse=True)
-def track_b(monkeypatch):
-    """Every page here calls Track B's functions through the dashboard; use the fakes until the join (``fake_track_b``)."""
-    fake_track_b(monkeypatch, SimpleNamespace())
-
-
-pytestmark = pytest.mark.track_b_fake
 
 
 @pytest.fixture

@@ -128,7 +128,7 @@ def test_approach_trials_filters_by_run_kind_and_never_lets_a_hidden_run_in(tmp_
         ids(lab, seeds=(0, 1)),
         ids(lab, seeds=(0,), approach="A-001"),
     )  # one student, two calls
-    hidden = plant_hidden(lab)
+    hidden = plant_hidden_every_end(lab)
     assert lab.sub.approach_trials("A-001", AGENT) == sorted([*mine, *theirs])
     assert lab.sub.approach_trials("A-001", VISIBLE_KINDS) == sorted([*mine, *theirs])
     assert lab.sub.approach_trials("A-001", frozenset({"full_eval"})) == hidden["A-001"]
@@ -139,8 +139,8 @@ def test_approach_trials_filters_by_run_kind_and_never_lets_a_hidden_run_in(tmp_
     assert lab.sub.approach_trials("A-009", AGENT) == []
 
 
-def plant_hidden(lab):
-    """Make hidden ``full_eval`` runs whose approach is A-001 (a live approach) and A-002 (the incumbent's), each ended in every way a run can end (even ``counted``, which hidden runs never reach: the worst case); return their ids by approach."""
+def plant_hidden_every_end(lab):
+    """Make hidden ``full_eval`` runs through ``add_batch`` and the state machine (``helpers.plant_hidden`` writes fixed run records into the console's planted lab instead) whose approach is A-001 (a live approach) and A-002 (the incumbent's), each ended in every way a run can end (even ``counted``, which hidden runs never reach: the worst case); return their ids by approach."""
     made = {}
     for approach, branch in (("A-001", "idea/1"), ("A-002", "idea/2")):
         made[approach] = []
@@ -440,7 +440,7 @@ def test_hidden_runs_of_a_live_and_of_the_incumbents_approach_change_nothing_an_
     clean, dirty = two_students(tmp_path / "clean"), two_students(tmp_path / "dirty")
     for lab in (clean, dirty):  # both labs run the same agent actions
         if when == "before" and lab is dirty:
-            plant_hidden(lab)
+            plant_hidden_every_end(lab)
         trials = ids(lab, seeds=(0, 1))
         settle(lab, trials)
         if (
@@ -448,7 +448,7 @@ def test_hidden_runs_of_a_live_and_of_the_incumbents_approach_change_nothing_an_
         ):  # the summary is posted, then the hidden runs end: nothing is due again
             assert checkpoint(lab)["ok"] is True
         if when != "before" and lab is dirty:
-            plant_hidden(
+            plant_hidden_every_end(
                 lab
             )  # their moves come after the batch settled: they must not move ``seq``
     assert dirty.sub.approach_trials("A-001", frozenset({"full_eval"})) and not clean.sub.approach_trials("A-001", frozenset({"full_eval"}))  # fmt: skip
@@ -564,7 +564,7 @@ def test_the_approach_and_trials_of_a_checkpoint_must_be_the_callers_and_visible
         **{**CHECKPOINT, "approach": "A-009"},
     )
     assert lab.call(POSTDOC, "post_checkpoint", **CHECKPOINT)["code"] == "role"
-    hidden = plant_hidden(lab)["A-001"][0]
+    hidden = plant_hidden_every_end(lab)["A-001"][0]
     refused(
         lab,
         lab.agent,

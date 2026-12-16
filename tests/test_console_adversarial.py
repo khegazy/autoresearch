@@ -20,7 +20,7 @@ from autoresearch import console
 from autoresearch.durable import read_jsonl
 
 from helpers import make_phase1
-from test_console import (  # noqa: F401  (fake_tmux and track_b are fixtures)
+from test_console import (  # noqa: F401  (fake_tmux is a fixture)
     PASSWORD,
     Rig,
     TestClient,
@@ -32,10 +32,7 @@ from test_console import (  # noqa: F401  (fake_tmux and track_b are fixtures)
     reported,
     rig,
     settings_rig,
-    track_b,
 )
-
-pytestmark = pytest.mark.track_b_fake
 
 # ------------------------------------------------------------------------------- login
 

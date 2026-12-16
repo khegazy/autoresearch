@@ -23,7 +23,7 @@ from test_summaries import (
     checkpoint,
     due,
     ids,
-    plant_hidden,
+    plant_hidden_every_end,
     settle,
     two_students,
 )
@@ -186,7 +186,7 @@ def test_a_restart_rebuilds_the_due_state_of_interleaved_approaches_past_a_cut_o
     lab = two_students(tmp_path)
     mine, theirs = ids(lab, seeds=(0, 1)), ids(lab, agent=PEER, approach="A-002")
     settle(lab, mine[:1])
-    plant_hidden(lab)
+    plant_hidden_every_end(lab)
     settle(lab, theirs)
     settle(lab, mine[1:])
     assert checkpoint(lab, agent=PEER, approach="A-002")["ok"] is True

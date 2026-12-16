@@ -77,7 +77,7 @@ from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.lab_view import IN_FLIGHT, approach_ended
+from autoresearch.lab_view import IN_FLIGHT
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -94,6 +94,7 @@ from autoresearch.records import (
     Report,
     Scope,
     append_decision,
+    approach_ended,
     current_mark,
     list_records,
     notebook_commit,
