@@ -430,12 +430,21 @@ class LabView:
             asked.set()
         return {"acknowledged": asked is not None}
 
-    def problem_view(self, problem: Problem, student: str) -> dict[str, Any]:
-        """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded)."""
+    def problem_view(self, problem: Problem, student: str | None) -> dict[str, Any]:
+        """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded).
+
+        With ``student=None`` (the console's dashboard) the view is the problem's own: ``allocation_left`` is ``None`` and
+        the gate is the pool's alone (:meth:`~autoresearch.submission.Submission.check_budgets` checks no allocation).
+        """
         sub = self.sub
-        pool, share = sub.pool(problem), sub.allocations(problem.id).get(student)
+        pool, share = (
+            sub.pool(problem),
+            student and sub.allocations(problem.id).get(student),
+        )
         used, count = sub.spent(kinds=POOLED, problem=problem.id, agent_view=True)
-        mine, my_count = sub.spent(student=student, problem=problem.id)
+        mine, my_count = (
+            sub.spent(student=student, problem=problem.id) if student else (0, 0)
+        )
         age = (datetime.now(UTC) - datetime.fromisoformat(problem.created_at)).days
         try:
             sub.check_budgets("agent", problem, student, 0, 1)

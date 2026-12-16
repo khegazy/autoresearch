@@ -53,6 +53,7 @@ markers = [
   "site: needs a real HPC site (podman-hpc, Slurm); skipped in CI",
   "the_lab_api: needs the pinned, patched the_lab.api (scripts/install_the_lab_api.sh); skipped without it",
   "selfcheck: an attack test that `autoresearch self-check` runs (setup checklist step A5); package 9g adds them",
+  "track_b_fake: a console test that runs on fakes of Track B's functions (tests/helpers.py fake_track_b); re-run against the real ones after the join",
 ]
 xfail_strict = true
 filterwarnings = ["error"]
