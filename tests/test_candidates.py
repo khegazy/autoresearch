@@ -32,6 +32,7 @@ from helpers import (
     Clock,
     make_phase1,
     submit,
+    wait_for,
     write_case_set,
     write_file,
 )
@@ -882,6 +883,12 @@ def test_the_clean_up_keeps_the_methods_of_a_finished_planted_run_and_a_failing_
     monkeypatch.setattr(scoring, "HOST_PATH", f"{broken}:/usr/bin:/bin")
     with pytest.raises(RuntimeError, match=r"podman-hpc.* ps .*no storage driver"):
         lab.sub.clean_after_crash()
+    # A host without the container tool (the GitHub runners) has no container to clean up:
+    # serve must still start there. Before this, every real serve in CI ended at this step.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(scoring, "HOST_PATH", str(empty))
+    lab.sub.clean_after_crash()
 
 
 def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written(
@@ -913,24 +920,24 @@ def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
         orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
         pid = int(orphan.communicate()[0])
         live = subprocess.Popen(argv, start_new_session=True)
-        for _ in range(
-            100
-        ):  # the shell has exited: the first child's parent is init (or a subreaper)
-            if Path(f"/proc/{pid}/stat").exists():
-                break
-        parent = int(
-            Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1]
-        )
+        stat = Path(f"/proc/{pid}/stat")
+        deadline = time.monotonic() + 10
+        while (
+            (  # the shell has exited: the first child's parent becomes init (or a subreaper), a moment later
+                parent := int(stat.read_text().rpartition(")")[2].split()[1])
+            )
+            != 1
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
         if parent != 1:
             os.kill(pid, signal.SIGKILL)
             pytest.skip(
                 "this machine reparents orphans to a subreaper, not to process 1"
             )
         lab.sub.clean_after_crash()
-        for _ in range(100):
-            if gone(pid):
-                break
-        assert gone(pid) and live.poll() is None
+        wait_for(lambda: gone(pid), "the orphaned child to end", 10)
+        assert live.poll() is None
     finally:
         rread.CHILD = monkeypatched
         live.kill()

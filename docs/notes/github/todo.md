@@ -9,7 +9,7 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-15.
+updated 2026-12-16.
 
 ## Pull requests
 
@@ -27,7 +27,13 @@ updated 2026-12-15.
    `serve` wiring, the role files and the test lab's runbook, each with its adversarial
    review. Stacked on #25: merge #25 first.
 5. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
-   site test, the plan of the dress rehearsal. Stacked on #26: merge #26 first.
+   site test, the dress rehearsal and the six lab bugs it found (D-069), and the fix of the CI
+   failures of tests that start a real `serve`. Stacked on #26: merge #26 first.
+6. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
+   that stop cheating. Docs only. Stacked on #27: merge #27 first.
+
+Not yet a pull request: `plan/experiment-pages` (the console pages plan, its adversarial review,
+D-068 on scripts) will go out with the console pages code, which is being built.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you

@@ -1527,6 +1527,26 @@ def test_advance_events_moves_the_cursor_forward_only_and_keeps_the_rest_of_the_
         sessions.advance_events("not an agent", 1)
 
 
+def test_advance_events_does_not_wait_for_the_lock_of_a_stop_or_a_start(lab):
+    """The cursor move is skipped while another thread holds the agent's lock (the news is told again later)."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with sessions._lock(STUDENT):
+            held.set()
+            done.wait(30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(30)
+    sessions.advance_events(STUDENT, 5)  # returns at once
+    done.set()
+    thread.join()
+    assert sessions.read_record(STUDENT).last_event_seq == 0
+
+
 # ------------------------------------------------------------------------------ revive
 
 

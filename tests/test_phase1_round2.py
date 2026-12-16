@@ -197,7 +197,9 @@ def test_a_usage_pause_ends_through_the_probe_command_of_the_lab_yaml(
     assert json.loads((rig.sessions.state / "lab_reading.json").read_text())["five_hour"]["used_percentage"] == 40  # fmt: skip
 
 
-def test_a_probe_command_goes_with_the_placeholder_token_only(lab, scripted_probe):
+def test_a_probe_command_goes_with_the_placeholder_token_only(
+    lab, scripted_probe, monkeypatch
+):
     """One rule (``read_claude_token``) for ``agent_command`` and ``probe_command``: a real token with a probe command is refused
     by the reading (no session starts) and by ``serve`` before it takes the lock; without one the placeholder is refused as before."""
     sessions, home, command = scripted_probe
@@ -213,6 +215,10 @@ def test_a_probe_command_goes_with_the_placeholder_token_only(lab, scripted_prob
         asyncio.run(lab_manager.serve(lab.private, sockets))
     assert not (lab.state / "serve.lock").exists()
     lab.token_file.write_text(REHEARSAL)
+    which = (
+        shutil.which
+    )  # a machine without claude (CI) gives None before the token is read
+    monkeypatch.setattr(shutil, "which", lambda name: "/never/run/claude" if name == "claude" else which(name))  # fmt: skip
     with pytest.raises(ValueError, match="rehearsal placeholder"):
         control_module.probe_session_reading(sessions)  # no probe_command
     assert lab.tmux_sessions() == []

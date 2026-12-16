@@ -193,8 +193,12 @@ changed to expect the refusal and has not been run since (`tests/test_phase1_rou
 
 ## 9. Running the dress rehearsal
 
-**Not run yet.** Nothing in this section has been run: the driver is unit-tested with fakes only, and no rehearsal has
-started. It is the rehearsal of `docs/notes/plans/dress_rehearsal.md` (read it first, with its "Revision 1" at the end,
+**Run on 15 December 2026.** The rehearsal was run on a Perlmutter login node, in whole and stage by stage, until it
+passed. Each failure of the lab (six bugs in all, listed in decision D-069) was fixed with a test before the next run. The last run
+passed every stage from `preflight` to `cleanup`. That last result is inferred, not read: its log was in `/tmp` of a
+login node the session then left, but Slurm shows that its trial jobs and both cancellation cases ran, and the
+instance folder was removed, which only the closing `cleanup` does after every stage has passed. All runs together
+used 22 debug jobs and 0.51 node-hours (`sacct`). Nothing here involved a real Claude session. It is the rehearsal of `docs/notes/plans/dress_rehearsal.md` (read it first, with its "Revision 1" at the end,
 which overrides the text above it): a real `autoresearch start` and `serve` for a separate lab instance, `rehearsal`,
 with scripted programs in place of Claude (`tests/rehearsal/agent.py`, one role file per role). The driver is
 `tests/rehearsal/run.py`. It builds the instance, starts it, kills and damages what the recovery cases need, and checks the

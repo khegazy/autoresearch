@@ -17,6 +17,7 @@ import stat
 import struct
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -180,8 +181,14 @@ def test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed(tmp_path):
     thread = threading.Thread(target=swapper, daemon=True)
     thread.start()
     plain = refused = 0
+    # Read until the race has clearly happened, not a fixed count: on a slow runner the
+    # swapper got only 80 flips in 3000 reads (CI, 16 Dec 2026). 60 s bounds a stuck run.
+    deadline = time.monotonic() + 60
     try:
-        for _ in range(3000):
+        while (
+            not (flips[0] > 100 and plain > 0 and refused > 0)
+            and time.monotonic() < deadline
+        ):
             try:
                 data = scorer.read_file(out, ["f"], cap=100)
             except (

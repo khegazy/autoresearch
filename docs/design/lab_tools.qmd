@@ -90,6 +90,9 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    only then acknowledges (`POST .../post_tool/ack`), which moves the agent's cursor (the resume
    record's `last_event_seq`, forward only, validated as an integer from 0 to the journal's last
    sequence number). A crash between the two repeats the delivery; it never loses one.
+   The cursor move (`Sessions.advance_events`) never waits for the agent's lock: `stop`, `replace` and `start` hold
+   it for the whole wind-down or start, and the hook runs under the lab's lock. While the lock is busy the move is
+   skipped and the same news is told again at the next tool call.
    What is delivered: broadcasts, events addressed to the agent (`data.agent`:
    `report.marked`, `question.answered`, `approval.decided`) and the agent's own trial states
    (`scored`, `invalid`, `failed`, `rejected`). Events of class `hidden` (a `H-` or `L-` id, or

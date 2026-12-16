@@ -76,6 +76,16 @@ again for the time that is left, its `wound_down` call is accepted, and the stop
 shutdown of `serve` is not covered; it cuts the wait short. A lab without `templates` offers no tools, so its agents cannot answer and
 every stop waits the whole grace.
 
+**What the answer must not wait for.** The agent's own `PostToolUse` hook runs before its next tool call
+(`hooks/lab_hook`) and under the lab's lock, and `Sessions.stop` and `Sessions.replace` hold the agent's lock for
+the whole wind-down. The hook's cursor move (`Sessions.advance_events`) therefore never waits for that lock.
+Before this was so (the dress rehearsal of 15 Dec 2026), each agent's hook waited for its own stop to end while
+holding the lab's lock, so the `wound_down` calls queued behind it, were answered in the second the grace ran
+out, and every stop ended with `stopped_mid_turn` true; the same wait froze every other agent's tools. `pause`,
+the usage pause, `replace`, `retire` and `finish_wind_downs` end sessions through the same two methods and are
+covered. `wound_down` itself still takes the lab's lock like every tool, so a long step of the submission
+holds it back (`docs/notes/issues/long_waits_under_the_lab_lock.md`).
+
 **An idle agent.** An agent whose turn has ended (the Stop hook allowed a stop) calls no tool and so never sees the message. After
 posting it, `Control.wind_down` therefore calls `Sessions.nudge(agent, text, wind_down=True)` with the same text as the prompt: the agent
 restarts with the request as its first message. Whether the agent is idle is the nudge's own definition (`sessions.qmd` Section 2.6);
