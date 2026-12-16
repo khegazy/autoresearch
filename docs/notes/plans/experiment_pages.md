@@ -324,6 +324,8 @@ The logs and their location are documented in `docs/design/trials.qmd` Section 2
 
 ### 3.6 Curves (decided by the plan, not an owner question)
 
+The owner confirmed this on 15 December 2026 (D-068): fixed server-drawn images first; scripts on the curve and experiment pages only later, if images prove limiting, under the conditions of `decisions/console_scripts.md`. Lay the pages out so that a scripted chart could later replace an image without moving anything else.
+
 - **Source:** `out/train_log.jsonl`. The spec defines it: "one line per logged step: `step`, `loss` and any training measures" [doc: spec Section 4.1, `out/` contents]. The test problem writes `step`, `loss` and `lr` [code: `examples/poisson1d/train.py`]. It is read while a trial runs too, so a running trial shows its curve so far, with "as of `<time>`" and a "reload" link (no automatic refresh).
 - **Drawing:** inline `<svg viewBox="0 0 640 240">`, one chart per measure.
   - Charts are drawn for `loss` first, then up to 3 other numeric keys, in the order of their first appearance.

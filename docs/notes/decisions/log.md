@@ -1126,3 +1126,14 @@ of the dress rehearsal (15 Dec 2026).**
   not run without the owner's word.
 - **Left open:** `issues/phase1_round1_leftovers.md`, items 13 to 18. Everything that depends on
   a real Claude session is marked not verified.
+
+**D-068. The console runs no JavaScript; scripts on read-only pages are a later option
+(15 Dec 2026).** The owner asked why the console forbids scripts and whether read-only pages could
+use them. Decided, on the lead agent's recommendation: the new console pages
+(`plans/experiment_pages.md`) are built without scripts, with curves as server-drawn images; the
+pages that can change something stay script-free for good; scripts may later be added to the curve
+and experiment pages only, under five conditions (own script files only; no requests, form
+submissions or frames from those pages; no hidden value on them; agent text never inserted as
+markup; no library fetched from the internet). A "read-only page" is not a boundary by itself,
+because all pages share one address and cookie. The full reasoning, the alternative not chosen
+(a separate address) and what would reverse this are in `decisions/console_scripts.md`.
