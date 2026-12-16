@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from autoresearch import console, rread
 from autoresearch.records import (
     Alert,
     Approach,
+    Problem,
     Question,
     Report,
     Scope,
@@ -23,7 +25,7 @@ from autoresearch.records import (
     write_record,
 )
 
-from helpers import PROXY_AGENTS, make_agent, plant_lab
+from helpers import PROXY_AGENTS, make_agent, plant_hidden, plant_lab
 from test_console_pages import crawl, rig_for
 
 # ------------------------------------------------------------------------------ agent text stays inert
@@ -188,3 +190,71 @@ def test_a_hostile_train_log_gives_a_bounded_page_that_counts_what_it_dropped(
     assert points and all(
         len(p.split()) <= 2 * rread.SERIES_BUCKETS + 2 for p in points
     )
+
+
+def test_an_approach_with_no_summary_is_not_called_current(tmp_path, monkeypatch):
+    """``summary_due`` is ``None`` both when the summary is fresh and when none was ever posted and no batch has settled.
+    The lists said "current" for ``A-002``, which has no checkpoint at all (its batch ``B-000003`` has a trial running)."""
+    rig = rig_for(tmp_path, monkeypatch)
+
+    def row(text, key):  # the table row that holds ``key``
+        return re.search(rf"<tr><td>(?:(?!</tr>).)*{key}(?:(?!</tr>).)*</tr>", text)[0]
+
+    assert rig.lab.sub.summary_due("A-002") is None
+    for path, key in (
+        ("/experiments", 'href="/experiments/A-002">A-002</a></td>'),
+        ("/", 'href="/students/student2-g1"'),
+    ):
+        assert "<td>none yet</td>" in row(rig.get(path).text, key), path
+    assert "<td>out of date</td>" in row(
+        rig.get("/experiments").text, 'href="/experiments/A-001">A-001</a></td>'
+    )
+
+
+def test_the_days_left_of_a_pool_follow_the_labs_clock_as_its_gate_does(tmp_path):
+    """``problem_view`` counted the pool's age with ``datetime.now``, the gate (``check_budgets``) with the lab's clock; with a
+    clock past the pool's days the view said "7 days" left beside a gate that refused for ``budget_problem``."""
+    lab = plant_lab(tmp_path)
+    lab.sub.clock = lambda: datetime.now(UTC) + timedelta(days=30)
+    view = lab.view.problem_view(find_record(lab.notebook, Problem, "P-001")[0], None)
+    assert (
+        view["next_trial_blocked_by"]["code"] == "budget_problem"
+        and view["pool_left"]["days"] == 0
+    )
+
+
+# ------------------------------------------------------------------------------ hidden material off the crawl
+
+
+@pytest.mark.parametrize("who", ["stand_in", "professor"])
+def test_filtered_pages_and_refusals_are_byte_for_byte_the_same_with_hidden_runs(
+    tmp_path, monkeypatch, who
+):
+    """The crawl of ``test_console_pages`` follows links only; these pages are reached by a query or a typed path. With hidden
+    runs of a live approach, of another student's approach and of the lab (reserved size 0: the pool figure, Q-BUDGET-2, is
+    not under test here), every answer keeps its status and its bytes."""
+    rig = rig_for(tmp_path, monkeypatch, who)
+    paths = ("/experiments?problem=P-001", "/experiments?problem=P-002", "/experiments?student=student1-g1", "/experiments?student=student2-g1",
+             "/timeline?kind=trial", "/timeline?kind=budget", "/timeline?kind=candidate", "/trials/T-999999", "/trials/H-000001", "/meetings/Q-9999")  # fmt: skip
+
+    def answers():
+        return {p: (r.status_code, r.text) for p in paths for r in [rig.get(p)]}
+
+    before = answers()
+    plant_hidden(rig.lab)
+    assert answers() == before
+
+
+def test_the_student_page_opens_the_approach_the_dashboard_calls_current(
+    tmp_path, monkeypatch
+):
+    """The dashboard's current approach is the newest agreed one that has not ended; the student page opened the oldest
+    that had not ended and folded the rest, so with two agreed approaches the two pages named different ones."""
+    lab = plant_lab(tmp_path)
+    a001, body = find_record(lab.notebook, Approach, "A-001")
+    write_record(lab.notebook, a001.model_copy(update={"id": "A-005", "claim": "claim of A-005", "branch": "idea/A-005"}), body)  # fmt: skip
+    rig = rig_for(tmp_path, monkeypatch, lab=lab)
+    dashboard = rig.get("/").text
+    assert re.search(r'href="/students/student1-g1">student1-g1</a></td>(?:(?!</tr>).)*href="/experiments/A-005"', dashboard)  # fmt: skip
+    page = rig.get("/students/student1-g1").text
+    assert re.search(r'<article><h3><a href="/experiments/A-005">', page), page

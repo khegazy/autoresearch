@@ -1018,6 +1018,31 @@ class Console:
 
         return f'{stale}<div class="agent"><p class="by">{t(checkpoint.id)} of {t(checkpoint.created_at)}, written by {t(checkpoint.originator)}, not checked by the lab</p><p>Tried:</p>{items(checkpoint.tried)}<p>Dead ends:</p>{items(checkpoint.dead_ends)}<p>Next step: {t(self.flow.fill(checkpoint.next_step))}</p><p>Why: {t(self.flow.fill(checkpoint.why))}</p></div>'  # fmt: skip
 
+    def current(self, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Return a student's current approach among its ``student_view`` entries (oldest first), the one the dashboard and its page show.
+
+        The newest that is agreed and has not ended, else the newest not abandoned, else the newest; ``None`` if there is none.
+        """
+        live = (e for e in reversed(entries) if e["status"] in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended"))  # fmt: skip
+        return next(live, None) or next((e for e in reversed(entries) if e["status"] != "abandoned"), entries[-1] if entries else None)  # fmt: skip
+
+    def summary_state(
+        self, entry: dict[str, Any] | None, rec: Callable[[type], list]
+    ) -> str:
+        """Return the summary column of a ``student_view`` approach entry: ``out of date``, ``current``, ``none yet`` (no checkpoint, no batch settled), or ``""`` with no entry.
+
+        ``summary_due`` is ``None`` both for a fresh summary and for one never written, so the checkpoints tell them apart.
+        """
+        if entry is None:
+            return ""
+        if entry["summary_due"]:
+            return "out of date"
+        return (
+            "current"
+            if any(c.approach == entry["approach"] for c in rec(Checkpoint))
+            else "none yet"
+        )
+
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
         """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
@@ -1102,13 +1127,7 @@ class Console:
             out.append((self.chart(chart, f"{p.id} working score over time", time_x=True) if chart else "<p>No trial is scored yet.</p>") + "</article>")  # fmt: skip
         out.append("<h2>Students</h2><table><tr><th>student</th><th>problem</th><th>task now</th><th>trying</th><th>flow status</th><th>summary</th><th>session</th></tr>")  # fmt: skip
         for s, session in students.items():
-            mine = views[s]["approaches"]
-            # The current approach: the newest that is agreed and has not ended, else the newest not abandoned, else the newest.
-            e = next((e for e in reversed(mine) if e["status"] in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended")), None)  # fmt: skip
-            e = e or next(
-                (e for e in reversed(mine) if e["status"] != "abandoned"),
-                mine[-1] if mine else None,
-            )
+            e = self.current(views[s]["approaches"])
             problem = (
                 e["problem"]
                 if e
@@ -1116,13 +1135,7 @@ class Console:
                     views[s]["problems"][0]["problem"] if views[s]["problems"] else ""
                 )
             )
-            summary = (
-                ""
-                if e is None
-                else "current"
-                if not e["summary_due"]
-                else "out of date"
-            )
+            summary = self.summary_state(e, rec)
             state = (
                 f"{session.state} {session.stop_reason or ''}"
                 if session
@@ -1183,12 +1196,10 @@ class Console:
             )
             out.append(f"<p>{self.link(pv['problem'])}: allocation left {t(budget)}; next trial blocked by {t(gate['code']) if gate else 'nothing'}.</p>")  # fmt: skip
         records = {a.id: a for a in rec(Approach)}
+        current = self.current(v["approaches"])
         entries = sorted(
-            v["approaches"],
-            key=lambda e: (
-                e["status"] == "abandoned" or e["flow_status"].startswith("ended")
-            ),
-        )
+            v["approaches"], key=lambda e: e is not current
+        )  # the dashboard's current approach first
         out.append("<h2>Approaches</h2>")
         for i, e in enumerate(entries):
             a = records[e["approach"]]
@@ -1234,7 +1245,7 @@ class Console:
                 f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else ''}</td>"
                 f"<td>{t(', '.join(f'{n} {k}' for k, n in sorted(states.items())) or 'none')}</td>"
                 f"<td>{fmt(best['mean']) + ' ± ' + fmt(best['sd']) + ' (' + str(best['n']) + ')' if best else 'none'}</td><td>{charge / 1000:g}</td>"
-                f"<td>{'' if not e else 'out of date' if e['summary_due'] else 'current'}</td><td>{t(last)}</td></tr>"
+                f"<td>{self.summary_state(e, rec)}</td><td>{t(last)}</td></tr>"
             )  # fmt: skip
         return "".join(out) + "</table>"
 

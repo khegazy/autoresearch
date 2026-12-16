@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -631,7 +631,9 @@ class LabView:
         mine, my_count = (
             sub.spent(student=student, problem=problem.id) if student else (0, 0)
         )
-        age = (datetime.now(UTC) - datetime.fromisoformat(problem.created_at)).days
+        age = (
+            sub.clock() - datetime.fromisoformat(problem.created_at)
+        ).days  # the lab's clock, as the gate (check_budgets)
         try:
             sub.check_budgets("agent", problem, student, 0, 1)
             gate = None
