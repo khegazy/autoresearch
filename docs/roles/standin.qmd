@@ -92,7 +92,10 @@ call; **instruction only** means the role file asks and no code checks.
   tested only through its argument list and with scripted programs, the console has not been opened
   in a browser, and some relay refusals have not been tried against a real tmux pane
   (`docs/notes/issues/phase1_round1_leftovers.md`, item 10; `docs/design/console.qmd` Confidence).
-  The dress rehearsal that would exercise it has not been run (`docs/design/test_lab.qmd` Section 9).
+  The dress rehearsal of 15 December 2026 exercised the relay and the console's forms on Perlmutter
+  with a scripted program in place of Claude (`docs/design/test_lab.qmd` Section 9): the relay typed
+  the stand-in's line into the postdoc's pane, and approvals, an answer and report marks went
+  through. A real Claude session as the stand-in has not been tried.
 - **The stand-in has no managed Claude Code settings** (no guard hook, no permission rules, no denied
   tools). This is by design, because it has no lab tools; it does mean the Claude-level limits of the
   other roles are absent here.

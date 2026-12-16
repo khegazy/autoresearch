@@ -99,8 +99,9 @@ the student not to, and no code checks.
   or a program in place of Claude. What Claude Code does with the managed settings, the hooks, the
   role file and a long conversation is unverified (`docs/design/agent_image.qmd` Section 6, ten
   numbered items; `docs/design/test_lab.qmd` Section 8, the four rows marked "Not run"; D-067).
-  The dress rehearsal with scripted agents has been planned but not run
-  (`docs/design/test_lab.qmd` Section 9).
+  The dress rehearsal of 15 December 2026 ran the lab on Perlmutter with scripted programs in
+  place of Claude (`docs/design/test_lab.qmd` Section 9); it shows that the lab's side works, and
+  says nothing about how a real Claude session behaves.
 - **Timing leaks remain.** `docs/notes/issues/hidden_run_timing_paths.md` lists five ways a student
   might infer how long a hidden run took (reserved job slots, the site budget check, the length of
   `nominate_candidate`, one scorer slot, and whether the visible server can show a hidden job).
