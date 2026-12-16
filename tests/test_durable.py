@@ -135,3 +135,22 @@ def test_read_jsonl_fails_loudly_on_a_complete_bad_line(tmp_path, bad):
     path.write_bytes(b'{"seq":1}\n' + bad)
     with pytest.raises(ValueError, match="line 2"):
         read_jsonl(path)
+
+
+def test_an_append_after_close_is_refused_and_never_reaches_another_file(tmp_path):
+    """``serve`` closes its journals while command and tool threads may still run (issue
+    ``control_races_at_cold_start_and_shutdown``, item 3). The descriptor's number is reused by
+    the next ``open``, so a late append must be refused, not written there (found by the
+    adversarial check of 15 Dec 2026)."""
+    log = JsonlLog(tmp_path / "events.jsonl")
+    log.append({"type": "a"})
+    log.close()
+    other = os.open(tmp_path / "other.txt", os.O_RDWR | os.O_CREAT, 0o600)  # takes the freed number  # fmt: skip
+    try:
+        with pytest.raises(OSError, match="closed"):
+            log.append({"type": "late"})
+        assert os.fstat(other).st_size == 0
+    finally:
+        os.close(other)
+    assert (tmp_path / "events.jsonl").read_text().count("\n") == 1
+    log.close()  # a second close is harmless

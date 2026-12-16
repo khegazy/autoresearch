@@ -66,12 +66,12 @@ from autoresearch.control import (
 )
 from autoresearch.durable import JsonlLog
 from autoresearch.flow_tools import FlowTools, Messenger
-from autoresearch.git_fetch import bundle_branch, fetch_commit
+from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
 from autoresearch.pings import PingConfig, RefusalMonitor
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
-from autoresearch.records import Approach
+from autoresearch.records import Approach, recover_notebook
 from autoresearch.sessions import (
     MIRROR_MOUNT,
     AgentsConfig,
@@ -510,6 +510,7 @@ async def serve(
     submission: Submission | None = None
     submission_task: asyncio.Task[None] | None = None
     events: JsonlLog | None = None
+    decisions: JsonlLog | None = None
     control_socket: asyncio.Task[None] | None = None
     control_loop: asyncio.Task[None] | None = None
     try:
@@ -517,7 +518,13 @@ async def serve(
         # lab_manager.takeover; ``record["took_over_from"]`` holds what to report.
         after_step(2)
         after_step(3)  # HOOK (config package): both repositories clean and valid
-        # HOOK (WP10): repair the notebook. JsonlLog repairs its own tail on open.
+        # Step 4: repair the notebook (a stale .git/index.lock, temporary files, records written but
+        # not committed); JsonlLog repairs its own tail on open. Git's default `core.fsync` leaves loose
+        # objects unsynced (`git help config`, core.fsync: the default is committed,-loose-object), so an
+        # acknowledged commit could lose its objects in a node crash; `all` hardens them.
+        # Ref: https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsync (git 2.51).
+        recover_notebook(lab.paths.notebook)
+        lab_git(lab.paths.notebook, "config", "core.fsync", "all")
         events = JsonlLog(
             state / "events.jsonl"
         )  # the one writer object of the journal: a second would repeat sequence numbers
@@ -567,9 +574,10 @@ async def serve(
                     main_branch=settings.project.main_branch, bundle=made,
                 )  # fmt: skip
 
+            decisions = JsonlLog(lab.paths.notebook / "decisions.jsonl")
             submission = Submission(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
-                events=events, decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
+                events=events, decisions=decisions,
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
                 folder_over=lambda agent: sessions.folder_over.get(agent), fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file), bundle=bundle,
             )  # fmt: skip
@@ -677,18 +685,22 @@ async def serve(
             ):  # an error of the task was raised above; the clean-up goes on
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        if submission is not None:
-            submission.close()  # after the step loop has ended; the scorer child dies with it
         if backups is not None:
             await backups
+        # The proxy first: its requests and `on_refusal` threads still use the submission and
+        # the journals. Cancelling `proxy_task` shuts the sockets down gracefully (serve_unix)
+        # and `proxy.close` waits for the callback threads.
         if proxy_task is not None:
             proxy_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await proxy_task
         if proxy is not None:
             await proxy.close()
-        if events is not None:
-            events.close()
+        if submission is not None:
+            submission.close()  # after the step loop and the proxy have ended; the scorer child dies with it
+        for log in (decisions, events):
+            if log is not None:
+                log.close()
         for server in servers:
             server.terminate()
         for server in servers:

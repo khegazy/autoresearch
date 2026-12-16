@@ -1866,3 +1866,43 @@ def test_the_two_servers_get_distinct_ids_that_a_restart_keeps_and_never_silentl
     (lab.root / "project-hidden" / ".the_lab" / "instance.id").write_text("test-lab\n")
     with pytest.raises(ValueError, match="names the server's job folders"):
         write_lab_files(lab.root, "test-lab", "")
+
+
+def test_a_crash_between_the_experiment_event_and_result_json_still_gets_the_measured_charge(
+    tmp_path, monkeypatch
+):
+    """``launch`` must not record ``trial.experiment`` before the trials' ``result.json`` hold the
+    experiment's label: after a crash between the two, the restarted lab knows the experiment
+    and would never replace the reserved size by the job's measured charge (found by the
+    adversarial check of 15 Dec 2026)."""
+    import autoresearch.submission as submission_module
+
+    lab = make_submission(tmp_path)
+    ids = [t["id"] for t in submit(lab, seeds=[0, 1])["trials"]]
+    real = submission_module.write_durable
+
+    def crash_at_result(path, *args, **kwargs):
+        if path.name == "result.json":
+            raise KeyboardInterrupt("serve was killed here")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(submission_module, "write_durable", crash_at_result)
+    with pytest.raises(KeyboardInterrupt):
+        lab.sub.step()
+    monkeypatch.setattr(submission_module, "write_durable", real)
+    again = lab.reopen()
+    again.step()  # finishes the launch if it had not been recorded
+    assert again.experiment["B-000001"]["label"] == "e1"
+    assert list(lab.api.experiments) == ["e1"]
+    lab.api.set("e1", "running", slurm_job_id="42", slurm_state="RUNNING")
+    again.step()
+    for trial in ids:
+        write_file(lab, trial, "started", host="nid1", gpu="0")
+        write_file(lab, trial, "exit", exit_code=0, elapsed_s=30)
+    again.step()
+    end_job(lab, "e1", elapsed_s=1800, nodes=1)
+    again.step()
+    assert again.experiment["B-000001"]["ended"] is True
+    results = [json.loads((lab.private / "state" / "runs" / t / "result.json").read_text()) for t in ids]  # fmt: skip
+    assert {r["charge_source"] for r in results} == {"sacct"}
+    assert [r["charge_node_hours"] for r in results] == [0.25, 0.25]  # 500 thousandths over 2  # fmt: skip

@@ -1006,3 +1006,48 @@ revisions; the spec rows are R5-38 to R5-41.
   (`issues/trial_disk_use_outside_names.md`). Only `submit_trial` is gated: a marked student's
   queued trials still launch. Whether a job of part of a node gets the same fraction of
   `node_memory_gib` is not measured.
+
+**D-065. The independent adversarial check of plans and code, and what was done about it
+(15 Dec 2026).** At the owner's request a reviewer with a fresh context (Fable 5.2, medium effort)
+checked everything built so far. Its report is `research/2026-12-15_adversarial_check.md`.
+- **Bugs the reviewer fixed, each with a test:** the usage rule could undo the owner's pause or
+  stop made during the lab's own usage reading; a trial stopped for an `out/` limit as it ended
+  was recorded with exit code 0; a crash at one point of `launch` lost the measured charge; an
+  event appended after a journal was closed went into another file; an event summary could hold a
+  line break and so forge a lab line in hook text.
+- **Fixed afterwards, in three tracks:**
+  - *Hidden walls.* Batches of hidden kinds have their own ids (`HB-`) and sequence, so the gaps
+    in an agent's `B-` ids no longer show when hidden batches were made. Every event of a hidden
+    batch or reservation carries `data.hidden`. Old journals with hidden `B-` ids still load.
+  - *Trial faults.* A step the lab could not start (a refused flag, a missing `srun`, an
+    unreadable `inputs.json`, a job script from before an upgrade) writes `exit` with a `lab_fault`
+    reason and is settled as a lab fault: retried once, not charged. Read stalls count toward
+    `lab_io` only when consecutive. The supervisor's kill has a timeout, and `out/` is measured
+    once more after the step ends. A `nonzero_exit` written at the end of a job that Slurm ended
+    as `TIMEOUT` or `NODE_FAIL` is relabelled `walltime` or `node_fault` (window 120 s,
+    provisional).
+  - *Acceptance, shutdown, tests.* The level formula has one source. The test refuses unequal
+    seed counts (Q-STAT-4) and seed spreads below 1e-9 relative (Q-STAT-3). `serve` ends the proxy
+    before it closes the journals; `resume_all` takes the agent's lock; the cold start repairs a
+    stale notebook lock and sets git's `core.fsync=all` for the notebook (git syncs no loose
+    objects by default). Three timing-sensitive tests wait for a state instead of sleeping.
+- **Measured on Perlmutter because the report asked** (`sites/perlmutter.qmd` Section 6):
+  `/dev/shm` is read-only in a trial container without its own flag, so the trial walls add a
+  writable 8 GiB one; `/tmp` is exactly 8 GiB and charged to the step's memory; the process limit
+  is one count shared by the user's containers; four steps at the computed memory start; a step
+  larger than its job waits.
+- **Calls by the lead agent:**
+  - The general `no_exit` rule (the student pays) is unchanged until the owner answers
+    Q-CHARGE-1, because it is the spec's rule and changing it changes who pays.
+  - A step that `srun` could not create is not yet told apart from a quick crash of the trial:
+    `srun`'s error text shares a pipe with the trial's output, so a trial could forge it. Two
+    candidate signals need a site check (`issues/shared_qos_step_memory.md`).
+  - `--pids-limit` stays in the trial walls although a Slurm step ignores it: it works on hosts
+    that delegate the pids controller, and the design page says which limit holds where.
+  - The citation for Welch's statistic and degrees of freedom is the NIST e-Handbook, Section
+    1.3.5.3. The 1947 and 1946 papers could not be read, so no equation number of theirs is given.
+- **Left open, each in an issue or the plan:** long waits under the lab lock; three remaining ways
+  to time a hidden run; `Control`'s command threads at shutdown; a code-shape audit (the reviewer
+  only sampled it); site checks S3 (time limit), S5 (shared QOS), S6 to S8.
+- **The Phase 1 plan** is revised (`plans/phase1_completion.md`, Section 8): the test lab could
+  not have reached a verdict, because nothing could set `delta` while the lab runs.

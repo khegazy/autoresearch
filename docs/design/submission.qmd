@@ -93,7 +93,10 @@ is refused before the fetch is tried, and the fetch before the pause).
 is one Slurm job on one node; with `pack` the first batch is an existing one that still waits for company, Section 9), and calls `scoring.create_run` once per trial. A kind the lab
 launches itself (`full_eval`, `locked_test`, `planted`, `noise`, `baseline`) calls
 `add_batch` directly, with no student, and takes the same states, the same caps and the same
-launch. The hidden kinds run on the hidden the_lab.api server. `create_run` validates every run
+launch. The hidden kinds run on the hidden the_lab.api server, and their batches take `HB-` ids from their own sequence (visible batches take `B-` ids), so
+the batch id of a visible trial does not show when a hidden batch was made; a lab made before this keeps its old `B-` ids, which still load.
+Every event about a hidden evaluation carries `hidden: true`, so `event_class` marks it hidden without a list of event names, and
+`Submission.load` ignores the mark on replay. `create_run` validates every run
 record with `records.RunRecord`; there is no other writer of `run.json`, so every record, agent
 or lab-launched, has one shape (a test reads back all kinds).
 
@@ -255,11 +258,15 @@ job still ran to the end of its 40 s command).
    step** (Section 12), its trial folders. The experiment's status and meta map to `submit_unknown` (`meta.slurm_submit`
    `unknown`), `queued` (a `slurm_job_id`, whatever the status: a restart may first see the job ended), `pending` again (a Slurm limit), or `failed` with
    `submit_lost` or `submit_error`. The `started` and `exit` files (read under R-READ) make
-   `running`, `finished` or `failed` (`nonzero_exit`); a file the file system cannot give (`EIO`), or a read
-   that stalls twice, makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
+   `running`, `finished` or `failed` (`nonzero_exit`; `node_fault` if the `exit` holds a `lab_fault` text, which the
+   supervisor writes when it could not start the step, so the trial never ran); a file the file system cannot give (`EIO`), or a read
+   that stalls twice in a row (a read that comes back sets the count to zero), makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
    state, so an `approved` trial that stalls is also read last next time). When the experiment ends, a trial with no
    `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or
-   `no_exit`, and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
+   `no_exit`; a trial of a `TIMEOUT` or `NODE_FAIL` job whose nonzero `exit` was written within
+   `JOB_END_WINDOW_S` (120 s, provisional, site check S3) of the job's end (estimated as the first `started` plus
+   `slurm_elapsed_s`) is relabelled `walltime` or `node_fault` from `nonzero_exit`, since `srun` may end before the
+   supervisor's handler runs; and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
    by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
    command: only the patched the_lab.api does.
 2. `retry_lab_faults` (Section 11), 3. `apply_approvals`, 4. `promote`, 5. `launch`, then 6. `score` (Section 12).
@@ -304,9 +311,9 @@ trials in the shared QOS get a quarter of a node each), and passes it to `build_
 It is not a podman flag: podman-hpc's `--memory` is ignored inside a Slurm job on Perlmutter, while
 Slurm's per-step limit is enforced (measured on 15 Dec 2026, `docs/sites/perlmutter.qmd` Section 6).
 The steps' values add up to at most the job's memory, so `node_memory_gib` must not exceed what
-Slurm gives a whole-node job (224 on Perlmutter): otherwise a step whose share does not fit fails at
-once or waits until a sibling ends (which of the two is not measured), and such a failure is charged
-to the trial (`docs/notes/issues/shared_qos_step_memory.md`).
+Slurm gives a whole-node job (224 on Perlmutter): otherwise a step whose share does not fit waits
+until a sibling ends or the walltime (measured, `docs/sites/perlmutter.qmd` Section 6;
+`docs/notes/issues/shared_qos_step_memory.md`).
 
 ## 10. Candidate slots and alert holds (items 3 and 4)
 
@@ -354,7 +361,8 @@ student pays once; both are charged to the pool and the site. Hidden kinds are n
 
 Which failures can a trial cause? A failure the trial can cause must be `invalid` or `nonzero_exit`
 (`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the four lab faults, checked
-one by one: `node_fault` is Slurm's `NODE_FAIL`; `submit_lost` and `submit_error` come from the
+one by one: `node_fault` is Slurm's `NODE_FAIL`, or an `exit` with a `lab_fault` text (only the supervisor writes
+`exit`; the trial's container mounts only `out/`), written when the step could not be started; `submit_lost` and `submit_error` come from the
 submission settling; `lab_io` comes from a stalled or failing read of `started`, `exit` or of the
 scorer's files, which live in folders the trial container cannot write (only `out/` is mounted
 writable, `trial.step_command`); and `scorer_error` comes from the scorer crashing, timing out or writing no valid

@@ -430,7 +430,7 @@ class Sessions:
     command: Sequence[str] | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
-    # HOOK (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
+    # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
     podman: str = field(init=False)
@@ -943,13 +943,23 @@ class Sessions:
         not start (``start_failed``; a transient failure must not keep it down for good). Every other agent's container and
         tmux session, if one survived a crash of the lab manager, is ended. The agents
         start in admission order (:meth:`start_in_order`).
+
+        ``records`` were read before the control socket came up, so the owner may have
+        resumed an agent since. A leftover is ended under the agent's lock, after its record
+        is read again, and only if that record still says it should not run.
         """
-        wanted = [
-            a for a, r in records.items()
-            if r.state == "running" or (r.state == "stopped" and r.stop_reason in ("created", "start_failed"))
-        ]  # fmt: skip
+
+        def should_run(record: ResumeRecord) -> bool:
+            return record.state == "running" or (
+                record.state == "stopped"
+                and record.stop_reason in ("created", "start_failed")
+            )
+
+        wanted = [a for a, r in records.items() if should_run(r)]
         for agent_id in records.keys() - set(wanted):
-            self.end(agent_id)
+            with self._lock(agent_id):
+                if not should_run(self.read_record(agent_id)):
+                    self.end(agent_id)
         return self.start_in_order(wanted)
 
     # ---------------------------------------------------------------------------- tools

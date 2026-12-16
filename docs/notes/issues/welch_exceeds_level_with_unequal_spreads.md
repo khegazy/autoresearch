@@ -67,3 +67,29 @@ adopt without the owner; fixes 2 and 3 remain.
 excess. The owner's reason: earlier leaders stay on the leaderboard and in its records, so a
 student can return to a previous approach if it has a reason, and a false acceptance does not
 shut out the methods it displaced. D7, the two-stage design, is to be built before NeurDE.
+
+## Unequal seed counts (adversarial check, 15 Dec 2026)
+
+The check of 15 Dec 2026 (`research/2026-12-15_adversarial_check.md`, Section 3 item 3,
+gap A) simulated the same boundary case with unequal seed counts, 400 000 draws per row,
+normal noise, candidate 1, alpha 0.05 (standard error of each ratio about 0.01). The excess
+appears with equal spreads, so it is not covered by the owner's decision above:
+
+| Seeds (challenger, best) | Variance ratio best / challenger | Rate / level |
+| --- | --- | --- |
+| 4, 4 | 1 | 0.84 |
+| 3, 3 | 1 | 0.71 |
+| 2, 2 | 1 | 0.49 |
+| 2, 8 | 1 | 1.68 |
+| 2, 8 | 0.03 | 1.71 |
+| 2, 8 | 30 | 0.90 |
+| 4, 4 (candidate 3) | 30 | 1.59 |
+
+What the code does about it (both provisional, reversible, open owner questions):
+
+- `acceptance_test` refuses unequal seed counts with a `ValueError` (Q-STAT-4). A failed
+  hidden seed must be rerun before a verdict.
+- Few seeds do not raise the error rate: rate / level is 0.49 at 2 seeds, 0.71 at 3 and
+  0.84 at 4 with equal spreads, so no minimum seed count is enforced. The cost of few seeds
+  is power, not a higher chance of false acceptance.
+- Near-zero seed variation in both arms is refused below `SEED_SPREAD_RTOL` (Q-STAT-3).

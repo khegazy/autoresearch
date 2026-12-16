@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from typing import Any
 
 from pydantic import Field
 
+from autoresearch.acceptance import candidate_level
 from autoresearch.lab_tools import NoArguments, Refusal, Tool
 from autoresearch.proxy import Agent
 from autoresearch.records import (
@@ -358,6 +358,8 @@ class TrialTools:
         cases = sub.state_dir.parent / "hidden" / lab.project.case_set
         sub.reserve(candidate_id, 2 * len(per_trial), walltime_s(template, approach.trial_steps))  # fmt: skip
         try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
+            # EXTENSION(Track A): add_batch copies the hidden case folder (src) under the lab lock, so this call lasts
+            # as long as the copy, which grows with the hidden cases and which an agent can time; copy outside the lock or link.
             made = [sub.add_batch("full_eval", template=approach.template, overrides={}, seeds=list(range(k)), steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=cases, reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
             scored = [
                 t for t in own if sub.state(t) in ("scored", "reviewed", "counted")
@@ -365,7 +367,7 @@ class TrialTools:
             by_score = sorted((t for t in scored if self.working_mean([t]) is not None), key=lambda t: self.working_mean([t]))  # fmt: skip
             candidate = Candidate(
                 id=candidate_id, problem=problem.id, number=number, nominated_at=utc_now(),
-                level=lab.acceptance.alpha * 6 / (math.pi**2 * number**2), commit=arguments.commit, approach=approach.id,
+                level=candidate_level(lab.acceptance.alpha, number), commit=arguments.commit, approach=approach.id,
                 trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
             )  # fmt: skip
             write_state_json(self.candidate_dir / problem.id / f"{candidate.id}.json", candidate)  # fmt: skip

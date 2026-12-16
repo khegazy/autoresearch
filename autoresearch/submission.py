@@ -411,6 +411,12 @@ POOLED = {
     "boundary_test",
 }  # pay from the problem pool
 FILE_CAP = 4096  # bytes of a started or exit file
+# PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
+# to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
+# trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
+# instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
+# the lag between the job's start and its first trial's ``started``, which the estimate of the job's end ignores.
+JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
 SCORER_SLACK_S = 60  # seconds beyond the attempts' timeouts that the scorer child gets for its copies and the staging
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
@@ -570,7 +576,9 @@ class Submission:
             kind, subject, data = (
                 entry["event"],
                 entry["subject"],
-                entry.get("data", {}),
+                {
+                    k: v for k, v in entry.get("data", {}).items() if k != "hidden"
+                },  # the mark is for event_class, not state
             )
             if kind == "trial.state":
                 self.last[subject] = data
@@ -1096,10 +1104,12 @@ class Submission:
         """Create the runs of one submission, every trial ``pending`` (the one path for agent and lab-launched kinds).
 
         Seeds are split into batches of ``gpus_per_node`` (:meth:`lanes`); each new batch gets the
-        next ``B-`` id. A kind the lab launches itself (``full_eval``, ``locked_test``,
-        ``planted``, ``noise``, ``baseline``) calls this directly with no student; its overrides
-        may set any key but the seed, the steps and ``hydra.run.dir``, and it runs on the hidden
-        server if :data:`~autoresearch.trial.RUN_PREFIX` says so.
+        next ``B-`` id, or the next ``HB-`` id (its own sequence, so an agent's batch ids do not
+        show when hidden batches were made) if the kind runs on the hidden server. A kind the lab
+        launches itself (``full_eval``, ``locked_test``, ``planted``, ``noise``, ``baseline``)
+        calls this directly with no student; its overrides may set any key but the seed, the
+        steps and ``hydra.run.dir``, and it runs on the hidden server if
+        :data:`~autoresearch.trial.RUN_PREFIX` says so.
 
         Parameters
         ----------
@@ -1157,7 +1167,10 @@ class Submission:
         )  # the lanes keep the order of the seeds
         for batch, before, new in lanes:
             if batch is None:
-                batch = next_state_id("B", (r.batch for r in self.runs.values()))
+                batch = next_state_id(
+                    "HB" if kind in RUN_PREFIX else "B",
+                    (r.batch for r in self.runs.values()),
+                )
             for seed in new:
                 record = {
                     "batch": batch, "lab": self.lab.lab.instance, "site": self.site.site, "problem": problem,
@@ -1179,7 +1192,7 @@ class Submission:
                 if (
                     reservation is not None and batch not in self.reserved_batch
                 ):  # after the run exists: a crash leaves no tag on a batch id that is free
-                    emit(self.events, "trial.reserved", batch, f"{batch} fills the slots of {reservation}", data={"owner": reservation})  # fmt: skip
+                    emit(self.events, "trial.reserved", batch, f"{batch} fills the slots of {reservation}", data={"owner": reservation, "hidden": True})  # fmt: skip
                     self.reserved_batch[batch] = reservation
                 self.move([trial], "pending")
                 made.append(trial)
@@ -1340,7 +1353,7 @@ class Submission:
         self.reserved_batch = {
             b: o for b, o in self.reserved_batch.items() if o != owner
         }
-        emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_})  # fmt: skip
+        emit(self.events, "trial.reservation", owner, f"{jobs} job slots reserved for {owner}", data={"jobs": jobs, "walltime_s": walltime_s_, "hidden": True})  # fmt: skip
         self.reservations[owner] = {
             "jobs": jobs,
             "walltime_s": walltime_s_,
@@ -1359,6 +1372,7 @@ class Submission:
                 "trial.reservation_released",
                 owner,
                 f"the slots of {owner} are released",
+                data={"hidden": True},
             )
             self.reservations[owner]["released"] = True
 
@@ -1544,7 +1558,7 @@ class Submission:
                     )
                 if not waiting and not held["filled_at"]:
                     held["filled_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-                    emit(self.events, "trial.reservation_filled", owner, f"the jobs of {owner} are accepted", data={"at": held["filled_at"]})  # fmt: skip
+                    emit(self.events, "trial.reservation_filled", owner, f"the jobs of {owner} are accepted", data={"at": held["filled_at"], "hidden": True})  # fmt: skip
                 continue
             if hold_queue:
                 holds.append("queue_hold")
@@ -1572,7 +1586,7 @@ class Submission:
         * ``pending`` or ``approved`` with no experiment yet: cancelled at once and left out of its batch.
         * ``approved`` with an experiment, ``queued`` or ``running``: a ``cancel`` file is written in the
           trial's folder, which the job script obeys within 30 s (a step not started is skipped, a
-          running step gets ``SIGTERM``), and the trial is ``cancelled``; a running trial is charged
+          running step's container is killed by name, ``podman-hpc kill``, which sends ``SIGKILL``), and the trial is ``cancelled``; a running trial is charged
           as usual. The experiment itself is cancelled through the_lab.api only when every trial
           of its batch is cancelled (:meth:`step`).
         * ``submit_unknown``: the request is recorded and applied when the submission settles.
@@ -1648,6 +1662,9 @@ class Submission:
             if old is not None and not old["ended"]:
                 continue  # the experiment exists; step() follows it
             run, server = self.runs[trials[0]], self.server_of(trials[0])
+            hide = (
+                {"hidden": True} if server == "hidden" else {}
+            )  # marks the batch's events, so none of them needs the allowlist to stay out of an agent's view
             client, seconds, qos = self.clients[server], self.walltime(trials[0]), self.qos_of(self.walltime(trials[0]), len(trials))  # fmt: skip
             meta = {
                 "lab_batch_id": batch, "lab_attempt": attempt, "EXPECTED_COMMIT": run.commit,
@@ -1655,7 +1672,7 @@ class Submission:
                 "requirements": {"kind": "gpu", "units": len(trials)},
             }  # fmt: skip
             if (batch, attempt) not in self.intended:
-                emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials})  # fmt: skip
+                emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials, **hide})  # fmt: skip
                 self.intended.add((batch, attempt))
             # Each trial may use an equal part of the memory the job has: a node's memory times the
             # node fraction (``node_share``) over the trials. ``build_script`` gives it to each step's
@@ -1716,16 +1733,19 @@ class Submission:
                 "qos": qos,
                 "share": str(self.node_share(len(trials))),
             }  # what the job asked for: its charge depends on it (Sec. 2.5); kept as asked if the site file changes
+            # The results first: a crash before the event repeats this step (the experiment is found by its
+            # batch id), while an event without the results would leave them without the label that the
+            # job's measured charge is matched by.
+            for trial in trials:
+                write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, server=server, experiment_label=label, charge_node_hours=self.runs[trial].reserved_node_hours))  # fmt: skip
             emit(
                 self.events,
                 "trial.experiment",
                 batch,
                 f"{batch} is {label}",
-                data=asked,
+                data={**asked, **hide},
             )
             self.experiment[batch] = {**asked, "ended": False}
-            for trial in trials:
-                write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, server=server, experiment_label=label, charge_node_hours=self.runs[trial].reserved_node_hours))  # fmt: skip
 
     def dump_result(self, trial: str, **facts: object) -> str:
         """Update a trial's ``result.json`` with facts and return its text (the file is rewritten as facts arrive, Sec. 3.4)."""
@@ -1845,7 +1865,9 @@ class Submission:
             had to be killed); nothing for the trials after it, which are read at the next step. The
             stall is counted in ``io_stalls`` for that trial, whatever its state (an ``approved`` one
             too), and a trial that stalled before goes last, so one stuck trial does not keep the
-            others from being read.
+            others from being read. A read that comes back (with a file, an error or nothing to find)
+            sets the trial's count to zero, so only stalls in a row (steps apart, with no read between
+            them) add up; two stalls hours apart do not.
         """
         if not trials:
             return {}
@@ -1855,6 +1877,8 @@ class Submission:
         found: dict[str, dict[str, Any] | None] = {
             line["trial"]: line for line in child.lines if line.get("trial") in ordered
         }
+        for trial in found:  # a read that came back ends the run of stalls: only consecutive stalls fail a trial
+            self.io_stalls.pop(trial, None)
         if child.timed_out and (
             stalled := next((t for t in ordered if t not in found), None)
         ):
@@ -1874,8 +1898,10 @@ class Submission:
         """Move a ``queued`` or ``running`` trial by what :meth:`read_files` found in its folder.
 
         ``started`` makes a queued trial ``running``; ``exit`` finishes it (code 0) or fails it
-        (``nonzero_exit``). A file the file system cannot give (``EIO``), or a read that stalled
-        twice, fails it as ``lab_io``: a lab fault, not charged to the student (spec Sec. 4). A
+        (``nonzero_exit``). An ``exit`` with a ``lab_fault`` text (the supervisor could not start
+        the step, :func:`autoresearch.trial.run_step`) fails it as ``node_fault``, a lab fault that
+        is retried and not charged to the student. A file the file system cannot give (``EIO``), or a
+        read that stalled twice in a row, fails it as ``lab_io``: also a lab fault (spec Sec. 4). A
         file that R-READ refuses or that is not JSON is ignored with a warning.
         """
         if trial not in files or self.state(trial) not in ("queued", "running"):
@@ -1898,7 +1924,12 @@ class Submission:
                 self.move([trial], "running")
             code = found["exit"].get("exit_code")
             code = code if isinstance(code, int) and not isinstance(code, bool) else -1
-            self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "nonzero_exit"}))  # fmt: skip
+            if fault := found["exit"].get(
+                "lab_fault"
+            ):  # only the supervisor writes it, so a trial cannot
+                logger.warning("%s: the lab could not run its step: %s", trial, fault)
+                code = code or -1
+            self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "node_fault" if fault else "nonzero_exit"}))  # fmt: skip
             write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"])))  # fmt: skip
 
     @staticmethod
@@ -1921,6 +1952,21 @@ class Submission:
         failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "no_exit"  # fmt: skip
         for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
             self.move([trial], "failed", failure=failure)
+        # At the walltime Slurm signals the job's processes: if ``srun`` ends before the supervisor's
+        # handler runs, the handler writes ``exit`` with ``srun``'s nonzero code (the same for a dying
+        # node), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
+        # written within ``JOB_END_WINDOW_S`` of the job's end gets the job's label. The meta has no end
+        # time, so the end is estimated as the first ``started`` of the job plus its elapsed time (gap: the
+        # start lag, covered by the window; the end time ``sacct`` has is not in the executor's meta).
+        starts = [
+            r.started_at for t in trials if (r := self.results.get(t)) and r.started_at
+        ]
+        if failure != "no_exit" and starts and meta.get("slurm_elapsed_s") is not None:
+            end = datetime.fromisoformat(min(starts)) + timedelta(seconds=int(meta["slurm_elapsed_s"]))  # fmt: skip
+            for trial in trials:
+                done = self.results.get(trial)
+                if self.last[trial].get("failure") == "nonzero_exit" and done.finished_at and abs(datetime.fromisoformat(done.finished_at) - end) <= timedelta(seconds=JOB_END_WINDOW_S):  # fmt: skip
+                    self.move([trial], "failed", failure=failure)
         for trial in [
             t for t in trials if self.state(t) in ("approved", "submit_unknown")
         ]:
@@ -1947,6 +1993,7 @@ class Submission:
             "trial.batch_ended",
             batch,
             f"the job of {batch} ended: {status}",
+            data={"hidden": True} if self.server_of(trials[0]) == "hidden" else None,
         )
         self.experiment[batch]["ended"] = True
 

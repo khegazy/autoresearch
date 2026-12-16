@@ -40,11 +40,15 @@ from autoresearch.lab_manager import (
     start,
     start_server,
 )
+from autoresearch.records import recover_notebook
 from autoresearch.sessions import ResumeRecord, Sessions
 from pydantic import ValidationError
 
 from helpers import (
     ADMIN,
+    GIT_IDENTITY,
+    SUBMISSION_LAB,
+    SUBMISSION_SITE,
     gone,
     make_control,
     make_lab,
@@ -203,6 +207,7 @@ def test_racing_processes_make_exactly_one_claim(folder):
         "import sys, time, pathlib\n"
         "from autoresearch.lab_manager import claim_lock, LockHeld\n"
         "state = pathlib.Path(sys.argv[1])\n"
+        "print('ready', flush=True)\n"
         "while not (state / 'go').exists(): time.sleep(0.01)\n"
         "try: claim_lock(state, pathlib.Path('/tmp/s'))\n"
         "except LockHeld: print('lost'); sys.exit()\n"
@@ -210,8 +215,10 @@ def test_racing_processes_make_exactly_one_claim(folder):
         "while not (state / 'done').exists(): time.sleep(0.05)\n"
     )  # fmt: skip
     children = [subprocess.Popen([sys.executable, "-c", code, str(folder)], stdout=subprocess.PIPE, text=True) for _ in range(6)]  # fmt: skip
+    for child in children:  # every child has imported the package before any may claim
+        assert child.stdout.readline().strip() == "ready"
     (folder / "go").touch()
-    time.sleep(3)
+    wait_for(lambda: sum(child.poll() is not None for child in children) == 5, "the five losers to exit", 30)  # fmt: skip
     (folder / "done").touch()
     outcomes = [child.communicate(timeout=30)[0].strip() for child in children]
     assert sorted(outcomes) == ["lost"] * 5 + ["won"]
@@ -1355,3 +1362,69 @@ def test_lab_yaml_without_a_backup_dir_is_refused(lab):
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
     with pytest.raises(ValidationError, match="backup_dir"):
         load_config(lab.private)
+
+
+# ----------------------------------------------------------- notebook repair and shutdown order
+
+
+def _serve_until(lab, step):
+    """Run ``serve`` in this process; its ``after_step`` raises at ``step`` so the clean-up in ``finally`` runs."""
+
+    def after_step(done):
+        if done == step:
+            raise RuntimeError(f"stopped after step {step}")
+
+    with pytest.raises(RuntimeError, match=f"after step {step}"):
+        asyncio.run(lab_manager.serve(lab.private, lab.sockets, after_step=after_step))
+
+
+def test_the_cold_start_removes_a_stale_index_lock_of_the_notebook_and_hardens_its_git(
+    lab,
+):
+    """A crash during a notebook commit leaves ``.git/index.lock``; without the cold start's repair every later commit fails."""
+    make_lab(lab)
+    notebook = lab.root / "notebook"
+    recover_notebook(notebook)
+    (notebook / ".git" / "index.lock").write_text("")
+    _serve_until(lab, 4)
+    assert not (notebook / ".git" / "index.lock").exists()
+    got = subprocess.run(["git", "-C", str(notebook), "config", "core.fsync"], capture_output=True, text=True, check=True)  # fmt: skip
+    assert got.stdout.strip() == "all"
+
+
+def test_serve_ends_the_proxy_before_it_closes_the_submission_and_the_journals(
+    lab, monkeypatch
+):
+    """Requests and ``on_refusal`` threads of the proxy still use the submission and both journals at shutdown."""
+    make_lab(lab, "postdoc")
+    _edit(lab, lambda d: d.update({k: v for k, v in SUBMISSION_LAB.items() if k != "lab"} | {"communication": SUBMISSION_LAB["communication"] | {"message_max_chars": 4000}}))  # fmt: skip
+    site_file = lab.root / "pa" / "private" / "sites" / "test.yaml"
+    site = yaml.safe_load(site_file.read_text())
+    site_file.write_text(yaml.safe_dump(SUBMISSION_SITE | {"containers": site["containers"] | {"trial_flags": ["--network=none"]}}))  # fmt: skip
+    private_repo = (
+        lab.root / "pa" / "private"
+    )  # holds lab.yaml and the site file: the provenance reads its head
+    for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(private_repo), *command], env=os.environ | GIT_IDENTITY, check=True)  # fmt: skip
+    order = []
+
+    def recording(cls, name, label=lambda self: ""):
+        real = getattr(cls, name)
+
+        def wrapper(self, *args, **kwargs):
+            order.append(f"{cls.__name__}.{name} {label(self)}".strip())
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(cls, name, wrapper)
+
+    async def proxy_close(self):
+        order.append("Proxy.close")
+        await real_proxy_close(self)
+
+    real_proxy_close = lab_manager.Proxy.close
+    monkeypatch.setattr(lab_manager.Proxy, "close", proxy_close)
+    recording(lab_manager.Submission, "close")
+    recording(lab_manager.JsonlLog, "close", lambda self: Path(self.path).name)
+    _serve_until(lab, 11)
+    closed = [o for o in order[order.index("Proxy.close") :] if o != "JsonlLog.close requests.jsonl"]  # the proxy's own log closes inside Proxy.close; the cold start's repair closed decisions.jsonl before  # fmt: skip
+    assert closed == ["Proxy.close", "Submission.close", "JsonlLog.close decisions.jsonl", "JsonlLog.close events.jsonl"], order  # fmt: skip

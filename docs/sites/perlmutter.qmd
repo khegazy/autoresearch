@@ -169,13 +169,25 @@ and by `tests/site/test_trial_site.py`.
   December 2026 (one debug job). The step's cgroups (`step_<n>`, `user`, `task_0`) list only the
   `cpuset`, `cpu` and `memory` controllers in `cgroup.controllers`, and a trial container has no
   `pids.max`. A container started with `--pids-limit=64` forked 200 processes. One started with
-  `--ulimit=nproc=64:64` (with or without `--cap-drop=all`) failed its 45th fork with `EAGAIN`:
-  `RLIMIT_NPROC` counts all of the user's processes and threads on the node (64 - 44 = 20 others;
-  by inference the job's own `srun`, podman and `conmon` processes), not the container's alone. The user's default there is
-  1 026 984. The lab therefore adds `--ulimit=nproc=16384:16384` to the trial walls (`trial.py`
-  `TRIAL_NPROC`); it bounds the whole job's processes, so one trial that forks without end makes
-  its siblings' new forks fail too, while the supervisors keep the user's higher limit. A site
-  `--ulimit` is refused.
+  `--ulimit=nproc=64:64` (with or without `--cap-drop=all`) failed its 45th fork with `EAGAIN`.
+  A second job measured what the limit counts. Two containers started with
+  `--ulimit=nproc=200:200` in two steps share one count: the first forked 150 processes, and the
+  second then only 11; one such container alone forked 180. At the same time 300 processes
+  started in the job outside any container were not limited (the user's default there is
+  1 026 984). So the count is shared by the user's containers on the node, about 20 of it is used
+  per container before the trial's own code runs, and the supervisors and `srun` are not counted.
+  The likely reason is that the kernel counts `RLIMIT_NPROC` per user namespace, and rootless
+  podman's containers share one (**reasoning**; `user_namespaces(7)`). The lab therefore adds
+  `--ulimit=nproc=16384:16384` to the trial walls (`trial.py` `TRIAL_NPROC`): it bounds the job's
+  trials together, so one trial that forks without end makes its siblings' new forks fail too.
+  A site `--ulimit` is refused.
+- **`/tmp` and `/dev/shm` in a trial step** (measured 15 December 2026, with the trial walls).
+  `/tmp` is a `tmpfs` of exactly 8 GiB: `dd` of 9000 MiB stopped at 8 589 934 592 bytes. Its pages
+  are charged to the step's memory: writing 6000 MiB into `/tmp` under `srun --mem=4G` was
+  killed (`oom_kill`, `Out Of Memory`). Without a flag of its own, `/dev/shm` is a 64 MB `tmpfs`
+  mounted **read-only** (`touch` fails with "Read-only file system"), which breaks anything that
+  shares memory through it, such as PyTorch `DataLoader` workers. The trial walls therefore add
+  `--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=8g`.
 - `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
   the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
   for trials (it is off for agents, Section 7).
@@ -205,8 +217,11 @@ and by `tests/site/test_trial_site.py`.
 - **A whole-node job has 229 802 MiB, not the node's 256 GB.** `sacct` gave `ReqMem` 229802M
   for a job with `--exclusive --gpus-per-node=4`, and the job's cgroup had `memory.max`
   240964861952 bytes (224.4 GiB). The node's `RealMemory` is 257100 MB in `sinfo`; Slurm keeps
-  the rest for the system. The steps' `--mem` values of a job must add up to no more than this,
-  or a step that does not fit fails or waits until a sibling ends (which of the two is not measured).
+  the rest for the system. Four steps at 57 344 MiB each (224 GiB in all) started side by side
+  (measured). A step that asks for more than the job has does not fail: it waits (`srun` stayed
+  pending for the 60 s it was given, then "Cancelled pending job step"). So the steps' `--mem`
+  values of a job must add up to no more than the job's memory, or a step waits until a sibling
+  ends or the walltime.
 - The site file's required key `node_memory_gib` is the memory, in GiB, of one node that a job
   may use. Submission gives each trial an equal part of the memory its job has, as
   `srun --mem=<m>M` (`docs/design/submission.qmd`, `docs/design/trials.qmd`). A job of `n`

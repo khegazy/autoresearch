@@ -163,3 +163,87 @@ never collide.
   Section 2.5, "Who pays").
 - **Meanwhile:** the build does (a).
 - **Your answer:**
+
+---
+
+## Q-CHARGE-1. Who pays when a job ends and a trial has no `exit` record?
+
+- **Asked by:** the adversarial check of 15 Dec 2026 (`research/2026-12-15_adversarial_check.md`,
+  Section 6, Q1).
+- **Why it is asked:** today a trial that started but left no `exit` record when its job ended
+  (`no_exit`) is charged to the student (spec Section 4). The trial's own code cannot remove or
+  block that record: the supervisor that writes it runs outside the container. In practice a
+  missing record means the job was preempted, cancelled by an administrator, failed to boot, or the
+  lab's supervisor failed.
+- **Options:** (a) keep charging the student. (b) Treat `no_exit` as a lab fault: retried once and
+  not charged. (c) Split by Slurm's end state: a lab fault for `PREEMPTED`, `BOOT_FAIL` and a
+  cancel by an administrator; the student's otherwise.
+- **Trade-offs:** (a) is the simplest, and the student pays for faults that are not theirs. (b)
+  is fair if a trial really cannot cause it (reasoning, not proven). (c) is the most precise and
+  needs the most code.
+- **Recommendation:** (b).
+- **Meanwhile:** the rule stays (a). One case is already fixed regardless: a step the lab could not
+  start is recorded as a lab fault and not charged.
+- **Your answer:**
+
+---
+
+## Q-STAT-3. May the acceptance rule refuse a candidate whose seeds barely differ?
+
+- **Asked by:** the adversarial check of 15 Dec 2026 (Section 6, Q2).
+- **Why it is asked:** the rule needs seed-to-seed variation to judge an improvement. It refused
+  only *exactly* identical seeds. A method that ignores its seed but has rounding noise (seeds
+  differing in the 15th digit) was accepted on any improvement above `delta`.
+- **Options:** (a) keep exact equality. (b) Refuse when an arm's seed-to-seed spread is below a
+  relative tolerance (1e-9 of its mean log score).
+- **Trade-offs:** (a) adds no setting, and rounding noise passes as real variation. (b) adds one
+  constant; a truly noise-free method is refused and needs a rule made for it.
+- **Recommendation:** (b).
+- **Meanwhile:** the build does (b); the constant is one line in `acceptance.py`.
+- **Your answer:**
+
+---
+
+## Q-STAT-4. Must both arms of the acceptance test have the same number of seeds?
+
+- **Asked by:** the adversarial check of 15 Dec 2026 (Section 6, Q5).
+- **Why it is asked:** simulation (400 000 draws per case) showed that with 2 seeds against 8 and
+  equal spreads the rule accepts a no-better candidate about 1.7 times as often as its stated
+  level. With equal counts it stays at or below the level (0.84 times at 4 against 4).
+- **Options:** (a) refuse unequal counts: a failed hidden seed must be rerun before a verdict.
+  (b) Allow them and document the excess.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a).
+- **Your answer:**
+
+---
+
+## Q-TEST-2. How are a candidate's hidden runs laid out: one run per seed, or one per case and seed?
+
+- **Asked by:** the adversarial check of 15 Dec 2026 (Section 6, Q3), about item G1 of
+  `plans/phase1_completion.md`.
+- **Why it is asked:** a candidate is judged on every hidden case with every seed. The plan makes
+  one run per seed that trains on each case in turn. The alternative is one run per (case, seed),
+  packed several to a GPU in turn inside one job per arm.
+- **Options:** (a) one run per seed looping over the cases: a new contract for the trial launcher
+  and the evaluator; if one case fails, every case of that seed is rerun. (b) One run per (case,
+  seed) in one job per arm: the evaluator and the override path stay as they are; a failed case is
+  rerun alone; the job script changes to run several trials per GPU in turn.
+- **Recommendation:** decide after a short prototype of (b); neither planner nor reviewer is
+  confident which needs less new code. Both keep your rule "each arm is one job".
+- **Meanwhile:** the candidates track starts with that prototype.
+- **Your answer:**
+
+---
+
+## Q-TEST-3. May the test settings (such as `delta`) change while a candidate is being evaluated?
+
+- **Asked by:** the adversarial check of 15 Dec 2026 (Section 6, Q4).
+- **Why it is asked:** the stand-in professor sets the test thresholds after the baseline is
+  measured, through a form. If the form may be used later too, a candidate could be nominated under
+  one rule and judged under another.
+- **Options:** (a) refuse the form until every candidate has a verdict. (b) Apply a change to
+  later nominations only, so two rules can be live at once.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a).
+- **Your answer:**

@@ -6,7 +6,7 @@ and the fake ``podman-hpc`` records its argument list and environment, then play
 the container by running the launcher on the mounted folders in a child process of its own
 session. As measured on Perlmutter, that "container" survives the death of ``srun`` and of
 podman-hpc, can be stopped only by ``podman-hpc kill <name>``, and may start late (a number
-of seconds in ``<log>/start_delay``); a kill before it exists fails. The real thing is checked on a
+of seconds in ``<log>/start_delay``, or until the test removes ``<log>/start_gate``); a kill before it exists fails. The real thing is checked on a
 GPU node by ``tests/site/test_trial_site.py``.
 """
 
@@ -81,6 +81,10 @@ for a in it:
         name, workdir = (value, None) if a == "--name" else (name, value)
 if os.path.exists(f"{{log}}/start_delay"):
     time.sleep(float(open(f"{{log}}/start_delay").read()))
+for _ in range(6000):  # the container starts only once the test removes <log>/start_gate (at most 60 s)
+    if not os.path.exists(f"{{log}}/start_gate"):
+        break
+    time.sleep(0.01)
 child = os.fork()
 if child == 0:  # the container: its own session, so killing srun or podman-hpc spares it
     os.setsid()
@@ -517,6 +521,9 @@ def test_the_memory_cap_is_an_srun_option_and_podman_gets_no_memory_flag(lab):
     assert (
         "--tmpfs=/tmp:rw,nosuid,nodev,size=8g" in call["argv"]
     )  # no /tmp rule of the lab's own: tmpfs pages count against the step's memory
+    assert (
+        "--tmpfs=/dev/shm:rw,nosuid,nodev,noexec,size=8g" in call["argv"]
+    )  # measured read-only otherwise (15 Dec 2026), and DataLoader workers need it
 
 
 @pytest.mark.parametrize("memory_mib", [0, -1, True, "2048", 2048.0])
@@ -775,19 +782,19 @@ def test_the_logs_stay_at_most_the_tail_plus_the_reason_while_the_trial_prints_a
 def test_the_logs_are_empty_at_the_start_and_written_while_the_trial_runs(
     lab, monkeypatch
 ):
-    (lab["log"] / "start_delay").write_text(
-        "1.0"
-    )  # the container prints nothing for a second
+    (
+        lab["log"] / "start_gate"
+    ).touch()  # the container prints nothing until the gate is removed
     folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
     thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
     thread.start()
     deadline = time.monotonic() + 30
     while not (folder / "started").exists() and time.monotonic() < deadline:
         time.sleep(0.005)
-    time.sleep(0.3)
     assert (folder / "stdout.log").read_text() == "" and (
         folder / "stderr.log"
     ).read_text() == ""
+    (lab["log"] / "start_gate").unlink()
     while (
         "hello" not in (folder / "stdout.log").read_text()
         and time.monotonic() < deadline
@@ -1210,3 +1217,116 @@ def test_the_scorer_and_the_supervisor_agree_on_which_errors_are_the_trials(tmp_
     from autoresearch import scorer
 
     assert scorer.TRIAL_FAULT_ERRNOS == trial.TRIAL_FAULT_ERRNOS
+
+
+def test_a_trial_that_ends_by_itself_after_a_limit_was_passed_is_not_recorded_as_a_success(
+    lab, monkeypatch
+):
+    """The check finds ``out/`` past a limit just as the trial ends with code 0: the kill by name finds
+    no container, the step returns 0, ``out/`` is cleared, and ``exit`` must still say the trial failed
+    (found by the adversarial check of 15 Dec 2026)."""
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_bytes": 1000},
+        overrides={"fill": 5000, "sleep": 0.3},
+    )
+
+    def measure_as_the_trial_ends(root, *args):
+        deadline = time.monotonic() + 20
+        while (
+            list(lab["log"].glob("pid_*")) or not list(lab["log"].glob("container_*"))
+        ) and time.monotonic() < deadline:
+            time.sleep(0.01)  # until the container has come and gone
+        return 1, 5000, 0, 0
+
+    monkeypatch.setattr(trial, "tree_usage", measure_as_the_trial_ends)
+    supervise(lab, [folder], monkeypatch, poll_s=0.1)
+    assert stopped_line(folder) == "[lab] the trial was stopped: out/ holds more than 1000 bytes (outputs.max_bytes)"  # fmt: skip
+    assert list((folder / "out").iterdir()) == []
+    assert json.loads((folder / "exit").read_text())["exit_code"] != 0
+
+
+# --- a step that cannot start is a lab fault (adversarial check of 15 Dec 2026, Sec. 3 item 4) ---
+
+
+def refused_flag(*args):
+    raise ValueError("a flag the lab refuses")
+
+
+@pytest.mark.parametrize("how", ["flag", "no_srun", "inputs"])
+def test_a_step_that_cannot_start_is_recorded_as_a_lab_fault(lab, monkeypatch, how):
+    folder = make_trial(lab)
+    if how == "flag":
+        monkeypatch.setattr(trial, "step_command", refused_flag)
+    elif how == "no_srun":
+        monkeypatch.setenv("PATH", str(lab["trials"]))  # no srun on it
+    else:
+        (folder / "inputs.json").write_text("not json")
+    assert trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS) == 1
+    written = json.loads((folder / "exit").read_text())
+    assert written["exit_code"] == 1 and written["lab_fault"]
+    assert len(written["lab_fault"]) <= 220
+
+
+def test_a_step_that_ran_has_no_lab_fault(lab, monkeypatch):
+    folder = make_trial(lab, overrides={"say": "hi"})
+    supervise(lab, [folder], monkeypatch)
+    assert "lab_fault" not in json.loads((folder / "exit").read_text())
+
+
+def test_a_job_script_of_an_older_version_leaves_a_lab_fault_exit(lab):
+    """A queued script that gives a flag where the memory now goes exits with the usage message; the student must not pay."""
+    folder = make_trial(lab)
+    done = subprocess.run(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), "--gpu"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.returncode != 0 and "MEMORY_MIB" in done.stderr
+    assert json.loads((folder / "exit").read_text())["lab_fault"]
+
+
+def test_a_usage_error_without_a_trial_folder_writes_nothing(lab):
+    done = subprocess.run(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(lab["trials"] / "T-999999"), "x", "--gpu"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.returncode != 0 and not (lab["trials"] / "T-999999").exists()
+
+
+# --- the supervisor's own calls are bounded; the last interval of out/ is measured ---------
+
+
+def test_a_podman_kill_that_hangs_is_given_up_and_tried_again_at_the_next_check(
+    lab, monkeypatch, capfd
+):
+    real = lab["code"].parent / "bin" / "podman-hpc"
+    slow = lab["code"].parent / "slow"
+    slow.mkdir()
+    (slow / "podman-hpc").write_text(
+        f'#!/bin/sh\nif [ "$1" = kill ] && [ ! -e {slow}/seen ]; then touch {slow}/seen; sleep 5; fi\nexec {real} "$@"\n'
+    )  # the first kill hangs (in a child that holds the pipes, if there are any)
+    (slow / "podman-hpc").chmod(0o755)
+    folder = make_trial(lab, overrides={"sleep": 60})
+    monkeypatch.setattr(trial, "HOST_PATH", f"{slow}:/usr/bin:/bin")
+    thread = threading.Thread(target=lambda: trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2))  # fmt: skip
+    thread.start()
+    while not (folder / "out" / "sleeping").exists():
+        time.sleep(0.01)
+    (folder / "cancel").touch()
+    began = time.monotonic()
+    thread.join(timeout=30)
+    assert not thread.is_alive() and time.monotonic() - began < 3
+    assert "took more than" in capfd.readouterr().err
+
+
+def test_what_a_trial_writes_in_its_last_interval_is_measured_after_the_step_ends(
+    lab, monkeypatch
+):
+    """The trial writes past the limit and ends by itself well before the first check."""
+    folder = make_trial(
+        lab, outputs={**OUTPUTS, "max_bytes": 1000}, overrides={"fill": 5000}
+    )
+    supervise(lab, [folder], monkeypatch, poll_s=5)
+    assert stopped_line(folder) == "[lab] the trial was stopped: out/ holds more than 1000 bytes (outputs.max_bytes)"  # fmt: skip
+    assert list((folder / "out").iterdir()) == []
+    assert json.loads((folder / "exit").read_text())["exit_code"] != 0

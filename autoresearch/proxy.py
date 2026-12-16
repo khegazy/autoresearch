@@ -552,6 +552,9 @@ class Proxy:
         self._log = JsonlLog(request_log)
         self._lab_threads, self._lab_tools = lab_threads, lab_tools
         self._on_refusal = on_refusal
+        self._refusals: set[asyncio.Future[None]] = (
+            set()
+        )  # callbacks running in worker threads
         self._write_lock = threading.Lock()
         self._openapi: dict[str, tuple[bytes, str]] = {}
 
@@ -660,7 +663,12 @@ class Proxy:
             window.append(now)
 
     async def close(self) -> None:
-        """Close the upstream client and the log."""
+        """Wait for the ``on_refusal`` callbacks still running in worker threads, then close the upstream client and the log.
+
+        A request cancelled at shutdown cannot stop its callback's thread, which writes the
+        event journal; the journal must not be closed under it.
+        """
+        await asyncio.gather(*self._refusals, return_exceptions=True)
         await self._client.aclose()
         self._log.close()
 
@@ -1283,14 +1291,18 @@ class Proxy:
 
         The callback runs in a worker thread (it writes the event journal with ``fsync`` and
         may pause an agent), so a slow one delays only this agent's refused request, never
-        the event loop that serves every other agent.
+        the event loop that serves every other agent. The thread is kept in ``_refusals``
+        until it ends, so :meth:`close` can wait for it even if this request is cancelled.
         """
         if self._on_refusal is None:
             return
+        work = asyncio.ensure_future(
+            asyncio.to_thread(self._on_refusal, lab_id, refusal.rule, refusal.detail)
+        )
+        self._refusals.add(work)
+        work.add_done_callback(self._refusals.discard)
         try:
-            await asyncio.to_thread(
-                self._on_refusal, lab_id, refusal.rule, refusal.detail
-            )
+            await asyncio.shield(work)
         except Exception:
             logger.exception("on_refusal failed")
 
@@ -1333,6 +1345,10 @@ async def serve_unix(
 ) -> None:
     """Serve an ASGI application on the Unix socket ``path`` (mode 0600) until cancelled, then remove the socket.
 
+    A cancel makes the server shut down gracefully: it stops accepting, and returns once the
+    requests in flight have ended or the graceful-shutdown timeout set below has passed, when it
+    cancels them.
+
     Used for every agent's proxy socket and for the control socket. ``bound`` is resolved
     once the socket is bound.
 
@@ -1357,7 +1373,16 @@ async def serve_unix(
         path.chmod(0o600)
         if bound is not None and not bound.done():
             bound.set_result(None)
-        await server.serve(sockets=[sock])
+        serving = asyncio.ensure_future(server.serve(sockets=[sock]))
+        try:
+            await asyncio.shield(serving)
+        except asyncio.CancelledError:
+            # uvicorn's own shutdown ends the connections and waits for the requests in
+            # flight (at most ``timeout_graceful_shutdown`` seconds); a plain cancel would
+            # leave them running beside the code that follows.
+            server.should_exit = True
+            await serving
+            raise
     except BaseException as error:
         if bound is not None and not bound.done():
             bound.set_exception(error)
