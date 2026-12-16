@@ -1246,7 +1246,7 @@ because all pages share one address and cookie. The full reasoning, the alternat
   `T-` trial of a kind in `scoring.VISIBLE_KINDS` in `scored`, `counted`, `failed` or `invalid`. A `files` child reads the trial's
   curves with the existing `series` read of `rread.py` (no other read of a trial file); a second child, the new `wandb` operation of
   `rread.py`, gets those curves and the lab's own records of the trial (settings, the score record as `TrialTools.score` chooses it,
-  charge, elapsed time) and uploads them with W&B's Python library. The run id is the trial id. Design and flow: `docs/design/submission.qmd`,
+  charge, elapsed time) and uploads them with W&B's Python library. The run id is `<lab instance>--<trial id>` (as built after the review, Q-UI-19). Design and flow: `docs/design/submission.qmd`,
   Section 20; the console link: `docs/design/console.qmd`, Section 5.
 - **Departures from the plan** (`plans/experiment_pages.md`, Section 7 and Track C, replaced by this decision).
   - No trial-written W&B file is read, so there is no sync container, no sync image, no `stage` operation, no staging folder, no
@@ -1271,7 +1271,7 @@ because all pages share one address and cookie. The full reasoning, the alternat
      stops the start, and again at every pass (a file whose mode changed counts as a failure). `key_file` must be relative and inside the
      private repository (a pattern, no `..`). `wandb` refuses unknown keys, as `digest` does.
   6. *Names.* `entity` and `project` must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`: narrower than W&B's own, so that they are safe in a link.
-  7. *Run id.* W&B's `wandb.init` says "Run IDs must not contain any of the following special characters `/ \ # ? % :`" and "must be unique
+  7. *Run id* (as first built; changed after the review to `<lab instance>--<trial id>`, see "Built after the review" below). W&B's `wandb.init` says "Run IDs must not contain any of the following special characters `/ \ # ? % :`" and "must be unique
      within the project and cannot be reused once a run is deleted" (https://docs.wandb.ai/models/ref/python/functions/init, `id`, read 16 Dec 2026). A
      trial id (`T-` and at least 6 digits) has none. `resume="allow"` makes an upload repeated after a crash continue the same run.
   8. *Machine details.* `rread.WANDB_SETTINGS` sets `x_disable_stats`, `x_disable_meta`, `x_disable_machine_info`, `x_save_requirements=False`,
@@ -1289,7 +1289,7 @@ because all pages share one address and cookie. The full reasoning, the alternat
       with a 301 to `https://forge.coreweave.com/wandb/<entity>/<project>/runs/<trial>`, and wandb 0.31.3's default API address is
       `https://api.forge.coreweave.com` (its code calls `api.wandb.ai` the API behind that host). The lab does not set `WANDB_BASE_URL`, so the library
       uses its own default; if W&B drops the redirect, change `submission.WANDB_APP` (one value).
-  11. *Curves.* The `series` read gives `loss` and three other measures and at most about 200 points each, not every logged step (Q-UI-18).
+  11. *Curves* (as first built; widened after the review, see below). The `series` read gave `loss` and three other measures and at most about 200 points each, not every logged step (Q-UI-18).
   12. *Test infrastructure.* `plant_lab` takes the keyword arguments of `make_submission`; the fake scorer's record had `cases: []` and now has `{}`,
       as a real record does; the fake child gets the modes `FAKE_WANDB=fail` and `hang`.
 - **Not verified.** A real upload (`tests/site/test_wandb_site.py` is written and skipped; it was not run, as instructed). The unit tests run the
@@ -1311,12 +1311,27 @@ because all pages share one address and cookie. The full reasoning, the alternat
     `test_a_pass_that_stops_making_progress_is_killed_after_one_trials_time_not_the_whole_pass` (failed before the fix).
   - *Corrected:* wandb 0.31.3's code (`Settings.validate_run_id`) refuses `:;,#?/'` in a run id, not the page's `/ \ # ? % :`; a trial id has
     none of either. The comments now say both.
-  - *Not fixed, asked (Q-UI-19):* the run id is the trial id, and trial ids start again at `T-000001` in every lab instance, so two
+  - *Found, then decided and built (Q-UI-19):* the run id was the trial id, and trial ids start again at `T-000001` in every lab instance, so two
     instances (or a rebuilt test lab) that upload to the same project would continue each other's runs through `resume="allow"`.
   - *Checked, no fault found:* the key in no file of the W&B folder, no error text and no traceback (an online run against a closed local
     port, a short key and an empty key); `wandb.failed` reaches the stand-in's inbox with the subject `wandb` and a fixed summary only; the
     `series` read bounds every crafted log tried; names such as `/`, `a//b`, `..` and `_wandb` do not fail an offline upload (whether
     W&B's server accepts them was not checked).
+- **Built after the review (Q-UI-18 and Q-UI-19, decided by the lead agent on the owner's delegation, 16 Dec 2026).**
+  - *Q-UI-18, option (b): fuller curves for W&B.* `rread.read_series` takes `measures` and `buckets` (defaults 4 and 100: the console's), and
+    `request["limits"]` of the `files` child passes them (`{"series": {"measures": ..., "buckets": ...}}`). `rread.read_files` refuses a
+    request above `SERIES_KEYS` (16) measures or `SERIES_MAX_BUCKETS` (1000) buckets, so a curve has at most 2002 points. The upload asks for both
+    maxima. It is one function: no second copy of the read. What the caller cannot change: the last 8 MiB read, the 4 KiB line, the 16 names, the 30 s
+    deadline. What the larger answer changes: one trial can print about 1.1 MB, over the child's 1 MiB output cap, so `rread.Child` takes an
+    `output_cap` and the upload's read has `UPLOAD_READ_CAP` (32 MiB; a trial whose line is cut by it waits for the next pass).
+    Tests: `tests/test_rread.py` (limits, refusals, hostile and dense files at the larger limits, the cap) and `tests/test_wandb.py` (16 measures and
+    about 2000 points reach the library; a pass whose curves pass the old cap; failed with the old cap).
+  - *Q-UI-19, option (b): the run id is `<lab instance>--<trial id>`* (`Settings.wandb_run`); the run name stays the trial id, and the console's
+    link and the site test use the id. An instance name matches `agent.LAB_NAME` (lower-case letters, digits, single hyphens), checked at the start by
+    `lab_manager`, so it holds none of the characters W&B refuses and `--` cannot occur inside it; a test passes such names to the library's own check.
+    *Not coded, documented (`docs/user/setup.qmd`):* a lab rebuilt under the same instance name, in the same project, restarts at `T-000001` and continues
+    its predecessor's runs; the owner uses a new project for it.
+  - *Q-UI-17, option (a)* is an owner setup step (a team-scoped service account in a team that holds only the lab's project), on the page "Your setup steps".
 
 **D-075. The test lab's backups go to scratch (16 Dec 2026).**
 - **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose

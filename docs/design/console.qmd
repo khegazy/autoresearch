@@ -160,8 +160,8 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
 - **`attach`** takes the private repository as the other commands do: `autoresearch attach <private> postdoc`.
 
 - **The W&B link (D-072).** The owner's trial page, and a column of the owner's per-seed table, link to
-  `https://wandb.ai/<entity>/<project>/runs/<trial>` once the lab has uploaded the trial (`Console.wandb_link`). The address is
-  computed from `lab.yaml` and the trial id and kept nowhere an agent reads. The stand-in's console shows no link, no column, no
+  `https://wandb.ai/<entity>/<project>/runs/<lab instance>--<trial>` once the lab has uploaded the trial (`Console.wandb_link`). The address is
+  computed from `lab.yaml`, the lab's instance name and the trial id and kept nowhere an agent reads. The stand-in's console shows no link, no column, no
   "Weights & Biases" heading and neither the entity nor the project, and its timeline lists no `wandb.*` event. With
   `wandb: null` the owner's pages have no such column or heading.
 - **Experiment pages: departures from the plan.** The meetings list shows no message counts (it is
