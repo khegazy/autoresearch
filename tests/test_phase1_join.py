@@ -347,7 +347,9 @@ def test_the_settings_form_in_a_real_serve_commits_first_reloads_without_deadloc
     sockets_up(lab, standin=True)
     client = uds(lab.sockets / "standin" / "console.sock")
     assert log_in(client, (lab.private / "secrets" / "standin_console_password").read_text().strip()).status_code == 303  # fmt: skip
-    csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/").text).group(1)
+    csrf = re.search(
+        r'name="csrf" value="([0-9a-f]+)"', client.get("/needs").text
+    ).group(1)
     got = client.post("/settings", data={"csrf": csrf, "acceptance.delta": "0.1", "ranking.keys": "working_mean, full_rounded", "rule_text": "Accept when better."})  # fmt: skip
     assert got.status_code == 200 and "set acceptance.delta" in got.text, (
         got.text
