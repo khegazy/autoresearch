@@ -1292,6 +1292,10 @@ def test_the_lab_reads_its_own_usage_from_claude_outside_every_container(lab):
         "_",
     }
     assert run["cwd"] == str(home)
+    assert (
+        json.loads((home / ".claude.json").read_text())["hasCompletedOnboarding"]
+        is True
+    )
 
 
 @pytest.mark.parametrize(

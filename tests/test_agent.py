@@ -12,6 +12,7 @@ from autoresearch.agent import (
     agent_run_command,
     podman_env,
     write_env_file,
+    write_first_run_state,
     write_managed_settings,
 )
 
@@ -74,20 +75,62 @@ def test_exact_argument_list(lab):
         "sh", "-c", argv[argv.index("-c") + 1], "agent",
         "claude", "--permission-mode=auto", "--model=claude-haiku-5-5", "--effort=low",
         "--append-system-prompt-file=/opt/lab/role.md", mcp, "--strict-mcp-config",
-        "--setting-sources=user", f"--session-id={SESSION}", "Call lab_state and continue.",
+        "--setting-sources=user", f"--session-id={SESSION}", "Call mcp__lab__lab_state and continue.",
     ]  # fmt: skip
     assert "socat TCP-LISTEN:8000,bind=127.0.0.1" in argv[argv.index("-c") + 1]
 
 
-def test_mcp_config_names_the_bridge_and_holds_no_secret(lab):
+def test_mcp_config_names_the_bridge_and_the_lab_tool_server_and_holds_no_secret(lab):
     mcp = json.loads(claude_part(command(lab))[5].removeprefix("--mcp-config="))
-    server = mcp["mcpServers"]["the_lab"]
-    assert server["command"] == "/opt/the_lab/bin/python"
+    assert set(mcp["mcpServers"]) == {"the_lab", "lab"}
+    assert mcp["mcpServers"]["the_lab"]["command"] == "/opt/the_lab/bin/python"
+    assert mcp["mcpServers"]["lab"] == {"command": "/usr/bin/python3", "args": ["-I", "/opt/lab/hooks/lab_mcp"], "env": mcp["mcpServers"]["the_lab"]["env"]}  # fmt: skip
     # Values are references that Claude Code expands from the container's environment.
-    assert server["env"] == {
-        name: f"${{{name}}}"
-        for name in ("THE_LAB_API_URL", "THE_LAB_USER", "THE_LAB_PASSWORD")
+    for server in mcp["mcpServers"].values():
+        assert server["env"] == {
+            name: f"${{{name}}}"
+            for name in ("THE_LAB_API_URL", "THE_LAB_USER", "THE_LAB_PASSWORD")
+        }
+    assert "pw" not in json.dumps(mcp) and TOKEN not in json.dumps(mcp)
+
+
+def test_the_first_prompts_name_the_tool_as_claude_code_does(lab):
+    """Claude Code names an MCP tool ``mcp__<server>__<tool>``, the server in the MCP configuration is ``lab``."""
+    from autoresearch.agent import FIRST_PROMPT, HANDOFF_PROMPT
+
+    assert (
+        "mcp__lab__lab_state" in FIRST_PROMPT
+        and "mcp__lab__lab_state" in HANDOFF_PROMPT
+    )
+    assert (
+        "lab"
+        in json.loads(claude_part(command(lab))[5].removeprefix("--mcp-config="))[
+            "mcpServers"
+        ]
+    )
+
+
+def test_the_first_run_state_has_the_answers_and_is_never_rewritten(tmp_path):
+    write_first_run_state(tmp_path, Path("/work"))
+    state = tmp_path / ".claude.json"
+    assert json.loads(state.read_text()) == {
+        "hasCompletedOnboarding": True,
+        "hasSeenAutoDefaultNotice": True,
+        "projects": {"/work": {"hasTrustDialogAccepted": True}},
     }
+    assert state.stat().st_mode & 0o777 == 0o600
+    state.write_text('{"numStartups": 3}')  # Claude Code's own later write
+    write_first_run_state(tmp_path, Path("/work"))
+    assert state.read_text() == '{"numStartups": 3}'
+
+
+def test_the_first_run_state_never_follows_a_link(tmp_path):
+    (tmp_path / "elsewhere").write_text("keep")
+    (tmp_path / ".claude.json").symlink_to(tmp_path / "elsewhere")
+    write_first_run_state(
+        tmp_path, Path("/work")
+    )  # the link exists: nothing is written through it
+    assert (tmp_path / "elsewhere").read_text() == "keep"
 
 
 def test_no_secret_in_the_argument_list(lab):
@@ -261,6 +304,9 @@ def test_managed_settings(tmp_path):
     write_managed_settings(folder, site_hook=tmp_path / "guard.py")
     settings = json.loads((folder / "managed-settings.json").read_text())
     assert settings["allowManagedHooksOnly"] is True
+    assert (
+        settings["skipAutoPermissionPrompt"] is True
+    )  # drops a notice; the walls below stay
     assert settings["crossSessionInbound"] == "refuse"
     assert settings["permissions"]["deny"] == ["SendMessage", "ListAgents"]
     # Review WP3b-1: the agent writes ~/.claude/settings.json, which is loaded.

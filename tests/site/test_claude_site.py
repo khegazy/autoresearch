@@ -18,8 +18,12 @@ Every agent is started the lab's way: ``Sessions.start`` with the real image, th
 tmux session, and a positional first prompt. Only two things differ from ``serve``: the_lab.api is the in-process
 fake of the session tests, and no proxy listens on the agent's socket, so the ``the_lab`` MCP server starts with no
 tools and the lab's hooks find no lab (they then do nothing and let the agent go on, spec Section 5.4). The lab's own
-tool server ``lab`` (``autoresearch-tools``) does not exist yet (``docs/design/agent_image.qmd`` Section 7), so these
-tests use Claude Code's own ``Read`` tool for "one tool call".
+tool server ``lab`` (``hooks/lab_mcp``, mounted with the hooks) is tested only in S12, which puts the fake proxy of
+``test_agent_image.py`` on the agent's socket (it lists ``lab_state`` and answers every call with ``{"ok": true,
+"state": "pelican"}``); the other tests use Claude Code's own ``Read`` tool for "one tool call". Claude Code defers the
+schemas of MCP tools until the model searches for them, so a turn that calls a lab tool also holds one ``ToolSearch``
+call. The first-run state of an agent's home (``agent.write_first_run_state``) is written by ``Sessions.start`` here
+as in ``serve``; a dialog that still shows is a finding.
 
 A session that shows no reply within :data:`TURN_S` seconds fails the test and prints the session's screen, which
 shows a first-run dialog (theme, trust of the folder, auto mode), a login prompt or a crash. Every wait has a
@@ -36,6 +40,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -52,6 +57,7 @@ from autoresearch.control import (
 )
 from autoresearch.lab_manager import PUBLIC_REPO
 from autoresearch.sessions import run_tmux
+from test_agent_image import FakeProxy
 from test_sessions_site import (  # noqa: F401 (site is a fixture)
     IMAGE,
     cmdlines,
@@ -231,34 +237,48 @@ def key_in(sessions, agent: str, text: str) -> None:
 # ---------------------------------------------------------------------------------------------- S12
 
 
-def test_s12_one_reply_with_one_tool_call_and_the_token_nowhere(site):  # noqa: F811
-    """S12: an agent container started the lab's way answers one short prompt with one tool call; the token is on no command line and not in the transcript.
+def test_s12_one_reply_with_one_lab_tool_call_and_the_token_nowhere(site):  # noqa: F811
+    """S12: an agent container started the lab's way answers one short prompt with one call of a lab tool (``mcp__lab__lab_state``, through ``hooks/lab_mcp``); the token is on no command line and not in the transcript.
 
-    The session is started with a positional prompt (nobody types), reads one file with ``Read``, replies, and
-    is ended. The token, read here from the file only to be searched for, must be in no command line of the node
+    The session is started with a positional prompt (nobody types) that names the tool the way Claude Code does,
+    calls it once (after the ``ToolSearch`` that finds its deferred schema), replies, and is ended. The fake proxy of
+    ``test_agent_image.py`` stands on the agent's socket, so the call reaches ``POST /lab/v1/tools/lab_state`` with
+    the agent's login. The token, read here from the file only to be searched for, must be in no command line of the node
     or of the container, not in the env file (deleted after the start) and not in the transcript. Assertions name
     the places that leak, never the token.
     """
     sessions, token = real(site), Path(TOKEN_FILE).read_text().strip()
     sessions.create(AGENT)
-    (sessions.work_dir(AGENT) / "clone" / "note.txt").write_text("pelican\n")
-    started = time.monotonic()
-    sessions.start(
-        AGENT,
-        "Use the Read tool once on /work/note.txt, then reply with the one word in it and nothing else.",
-    )
-    entries = wait_turns(sessions, AGENT, 1)
-    elapsed = time.monotonic() - started
-    name = sessions.session_name(AGENT)
-    inside = podman("exec", name, "python3", "-c", "import glob;print(b' '.join(open(p,'rb').read() for p in glob.glob('/proc/[0-9]*/cmdline')).decode(errors='replace'))").stdout  # fmt: skip
-    leaks = [place for place, text in {"host command lines": cmdlines(), "container command lines": inside, "transcript": json.dumps(entries)}.items() if token in text]  # fmt: skip
-    print(
-        f"S12: first reply after {elapsed:.0f} s (container start included); {summary(entries)}; reply={blocks(entries, 'text')[-1]['text']!r}"
-    )
-    sessions.end(AGENT)
+    socket_path = sessions.sockets / "agents" / AGENT / "proxy.sock"
+    proxy = FakeProxy(str(socket_path), FakeProxy.Handler)
+    proxy.requests, proxy.posts = [], []
+    socket_path.chmod(0o600)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        started = time.monotonic()
+        sessions.start(
+            AGENT,
+            "Call mcp__lab__lab_state once, then reply with the value of the field state in its result and nothing else.",
+        )
+        entries = wait_turns(sessions, AGENT, 1)
+        elapsed = time.monotonic() - started
+        name = sessions.session_name(AGENT)
+        inside = podman("exec", name, "python3", "-c", "import glob;print(b' '.join(open(p,'rb').read() for p in glob.glob('/proc/[0-9]*/cmdline')).decode(errors='replace'))").stdout  # fmt: skip
+        leaks = [place for place, text in {"host command lines": cmdlines(), "container command lines": inside, "transcript": json.dumps(entries)}.items() if token in text]  # fmt: skip
+        print(
+            f"S12: first reply after {elapsed:.0f} s (container start included); {summary(entries)}; reply={blocks(entries, 'text')[-1]['text']!r}; "
+            f"proxy saw {[p for p, _ in proxy.requests]} posts={proxy.posts}"
+        )
+        sessions.end(AGENT)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
     assert not leaks, f"the token appears in: {leaks}"
     assert not (site.sockets / "env" / f"{AGENT}.env").exists() and not exists(name)
-    assert [c["name"] for c in tool_calls(entries)] == ["Read"], summary(entries)
+    assert [c["name"] for c in tool_calls(entries)].count("mcp__lab__lab_state") == 1, (
+        summary(entries)
+    )
+    assert proxy.posts == [("/lab/v1/tools/lab_state", {})] and "/lab/v1/tools" in [p for p, _ in proxy.requests]  # fmt: skip
     assert "pelican" in " ".join(b["text"] for b in blocks(entries, "text")).lower()
 
 

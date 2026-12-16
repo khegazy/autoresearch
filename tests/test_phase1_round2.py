@@ -497,7 +497,7 @@ def test_a_replace_that_a_kill_interrupted_is_finished_once_by_the_cold_start(
     assert f"test-lab--{S1}" not in lab.containers()
     prompt = lab.container("test-lab--student1-g2")["command"][-1]
     # A successor made but not started is started by ``resume_all`` with the ordinary prompt (the role file tells every student to read the note).
-    assert prompt.endswith(f"{NOTE_PATH}, then call lab_state and continue.") or (point in ("before the successor gets its socket", "before the successor starts") and prompt == FIRST_PROMPT)  # fmt: skip
+    assert prompt.endswith(f"{NOTE_PATH}, then call mcp__lab__lab_state and continue.") or (point in ("before the successor gets its socket", "before the successor starts") and prompt == FIRST_PROMPT)  # fmt: skip
 
 
 STOP_POINTS = {  # point -> (gate, the student is stopped after the restart)

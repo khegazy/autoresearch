@@ -48,12 +48,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from autoresearch.agent import (
     HOOK_SECONDS,
     LAB_NAME,
+    WORK_DIR,
     agent_run_command,
     check_private,
     lab_name,
     podman_env,
     read_claude_token,
     write_env_file,
+    write_first_run_state,
 )
 from autoresearch.git_fetch import lab_git
 from autoresearch.proxy import _IDENT, Agent
@@ -683,7 +685,7 @@ class Sessions:
                 )
             )
         lines += self.catch_up_events(agent_id, record.last_event_seq)
-        lines.append("Call lab_state to see where things stand.")
+        lines.append("Call mcp__lab__lab_state to see where things stand.")
         return "\n".join(lines).encode()[:8192].decode(errors="ignore")
 
     def is_running(self, agent_id: str) -> bool:
@@ -775,6 +777,8 @@ class Sessions:
                     {"THE_LAB_PASSWORD": self.proxy_agent(agent_id).token},
                 )
             try:
+                if not standin:  # the stand-in works in its home, whose trust Claude Code never keeps
+                    write_first_run_state(work / "home", Path(WORK_DIR))
                 write_env_file(env_file, {"CLAUDE_CODE_OAUTH_TOKEN": token, **secret})
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,

@@ -339,7 +339,7 @@ class LabView:
         Phase 1 has no key findings to list (spec Sec. 5.4 adds them from phase 2).
         """
         return {
-            "text": f"[lab] {ROLE_SUMMARY[agent.role]} Your context was compacted. Call lab_state to see where things stand."
+            "text": f"[lab] {ROLE_SUMMARY[agent.role]} Your context was compacted. Call mcp__lab__lab_state to see where things stand."
         }
 
     def lab_state(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:

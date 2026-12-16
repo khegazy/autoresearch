@@ -52,7 +52,13 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from autoresearch import rread
-from autoresearch.agent import FIRST_PROMPT, HANDOFF_PROMPT, lab_name, read_claude_token
+from autoresearch.agent import (
+    FIRST_PROMPT,
+    HANDOFF_PROMPT,
+    lab_name,
+    read_claude_token,
+    write_first_run_state,
+)
 from autoresearch.durable import JsonlLog
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
@@ -285,6 +291,9 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
         logger.error("claude is not on PATH: no lab-side usage reading")
         return None
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_first_run_state(
+        home, home
+    )  # ``-p`` never asks to trust its folder; the file settles the onboarding
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": read_claude_token(claude_token), "DISABLE_AUTOUPDATER": "1"}  # fmt: skip  # a bad token file, or the rehearsal placeholder, is a ValueError: the configuration is wrong
     try:
         done = subprocess.run(  # noqa: S603
@@ -385,7 +394,11 @@ def probe_session_reading(
     if claude[0] is None:
         logger.error("claude is not on PATH: no lab-side usage reading")
         return None
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = (
+        home / "work"
+    )  # the session's folder, not the home itself: Claude Code keeps no trust of a home folder
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_first_run_state(home, folder)
     usage = home / ".lab" / "usage.json"
     try:
         if (
@@ -393,12 +406,12 @@ def probe_session_reading(
         ):  # no session, or its command has ended
             end_probe(sessions)  # a dead pane is kept by remain-on-exit
             # Run by the lab's own Python: the script's shebang names the image's, and the login node's may be too old (3.6 on Perlmutter).
-            settings = json.dumps({"statusLine": {"type": "command", "command": shlex.join([sys.executable, "-I", str(status_line)])}})  # fmt: skip
+            settings = json.dumps({"skipAutoPermissionPrompt": True, "statusLine": {"type": "command", "command": shlex.join([sys.executable, "-I", str(status_line)])}})  # fmt: skip
             read_claude_token(
                 sessions.claude_token, real_claude=probe_command is None
             )  # refuses the placeholder without a probe_command and a real token with one; the shell below reads the file itself
             run_tmux(
-                sessions.sockets, "new-session", "-d", "-s", name, "--", "/usr/bin/env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
+                sessions.sockets, "new-session", "-d", "-s", name, "-c", str(folder), "--", "/usr/bin/env", "-i", f"HOME={home}", "PATH=/usr/bin:/bin",
                 "DISABLE_AUTOUPDATER=1", "sh", "-c", 'CLAUDE_CODE_OAUTH_TOKEN="$(cat "$1")"; export CLAUDE_CODE_OAUTH_TOKEN; shift; exec "$@"',
                 "sh", str(sessions.claude_token), *claude, "--tools", "", "--settings", settings,
             )  # fmt: skip

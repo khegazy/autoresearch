@@ -463,6 +463,20 @@ def test_the_probe_session_reads_the_limits_with_the_agents_token_and_is_kept(
     )
 
 
+def test_the_probe_home_has_the_first_run_state_and_the_session_starts_in_a_folder_that_is_not_the_home(
+    lab, probe
+):
+    sessions, home = probe
+    probe_session_reading(sessions)
+    state = json.loads((home / ".claude.json").read_text())
+    assert state["hasCompletedOnboarding"] is True
+    assert state["projects"] == {str(home / "work"): {"hasTrustDialogAccepted": True}}
+    run = json.loads((home / "probe_run.json").read_text())
+    assert run["cwd"] == str(
+        home / "work"
+    ) and '"skipAutoPermissionPrompt": true' in " ".join(run["args"])
+
+
 def test_a_probe_session_that_does_not_answer_is_no_reading(lab, probe, monkeypatch):
     sessions, home = probe
     (home / "probe_limits.json").unlink()  # the fake session stays silent
@@ -602,7 +616,7 @@ def test_a_student_that_wrote_its_handoff_is_replaced_once_and_its_successor_is_
     argv = lab.container("test-lab--student1-g2")["command"]
     assert (
         argv[-1]
-        == f"Read the handoff note /lab/notebook/{NOTE_PATH}, then call lab_state and continue."
+        == f"Read the handoff note /lab/notebook/{NOTE_PATH}, then call mcp__lab__lab_state and continue."
     )
     runs = run_calls(lab)
     for _ in range(
@@ -627,7 +641,7 @@ def test_a_crash_between_the_steps_of_the_replacement_is_finished_by_the_next_pa
     assert states_of(ending)[S1] == ("replaced", "replaced") and states_of(ending)["student1-g2"] == ("stopped", "created")  # fmt: skip
     retire(ending)
     assert states_of(ending)["student1-g2"] == ("running", None)
-    assert lab.container("test-lab--student1-g2")["command"][-1].endswith(f"{NOTE_PATH}, then call lab_state and continue.")  # fmt: skip
+    assert lab.container("test-lab--student1-g2")["command"][-1].endswith(f"{NOTE_PATH}, then call mcp__lab__lab_state and continue.")  # fmt: skip
     runs = run_calls(lab)
     retire(ending)
     assert calls == ["student1-g2", "student1-g2"] and run_calls(lab) == runs and len(states_of(ending)) == 3  # fmt: skip

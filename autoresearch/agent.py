@@ -34,6 +34,7 @@ SOCKET_DIR = "/run/lab/sock"
 PROXY_SOCKET = f"{SOCKET_DIR}/proxy.sock"
 MANAGED_DIR = "/etc/claude-code"
 ROLE_FILE = "/opt/lab/role.md"
+HOOKS_DIR = "/opt/lab/hooks"  # the lab's hook scripts and, as ``lab_mcp``, its MCP tool server (``hooks/lab_hook``)
 # The_lab.api's bridge and CLI speak TCP only (audit section 4), so a forwarder inside
 # the container listens here and relays to the proxy's socket. The bridge needs no
 # ``/api/v1`` suffix (``lab_api_mcp.py`` strips it); the CLI adds it.
@@ -83,11 +84,13 @@ FORWARD_THEN_EXEC = (
     'pid=$!; sleep 0.2; kill -0 "$pid" || exit 1; exec "$@"'
 )
 # The first message of every start and resume (G24; Q-WAKE-1 (a): no ``/loop``, every start carries a prompt). The
-# stand-in has no ``lab_state`` tool, so it is told to follow its role file instead.
-FIRST_PROMPT = "Call lab_state and continue."
+# stand-in has no ``lab_state`` tool, so it is told to follow its role file instead. Claude Code names the tool of an
+# MCP server ``mcp__<server>__<tool>`` (<https://code.claude.com/docs/en/mcp>, "Tool name format"), and defers its
+# schema until the model searches for it by name, so the prompt gives the full name.
+FIRST_PROMPT = "Call mcp__lab__lab_state and continue."
 STANDIN_PROMPT = "Read your role file and continue."
 REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token file of a rehearsal without a Claude token (G40); no real claude may be started with it
-HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call lab_state and continue."  # a fresh student at an approach end (D-050)
+HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call mcp__lab__lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single
@@ -320,8 +323,7 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     FileExistsError
         If ``managed-settings.d`` holds anything; the drop-in folder must stay empty.
     """
-    hooks_dir = "/opt/lab/hooks"
-    command = lambda name: {"type": "command", "command": f"{hooks_dir}/{name}"}  # noqa: E731
+    command = lambda name: {"type": "command", "command": f"{HOOKS_DIR}/{name}"}  # noqa: E731
     hook = lambda name: command(name) | {"timeout": HOOK_SECONDS}  # noqa: E731
     hooks: dict[str, list] = {
         "PostToolUse": [{"hooks": [hook("post_tool")]}],
@@ -356,9 +358,13 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     # The agent writes its own ~/.claude/settings.json, which --setting-sources=user loads:
     # only managed permission rules count, and bypass mode is off (both names are in the
     # 2.1.336 binary; behaviour is SP-agent's to test).
+    # ``skipAutoPermissionPrompt`` only drops the one-time notice that blocks an unattended start in auto mode: it is
+    # read from managed, user and ``--settings`` files (2.1.336 binary, the function that decides to show the notice) and
+    # documented as "User or managed" (<https://code.claude.com/docs/en/settings-reference>). It grants nothing.
     settings = {
         "allowManagedHooksOnly": True,
         "allowManagedPermissionRulesOnly": True,
+        "skipAutoPermissionPrompt": True,
         "crossSessionInbound": "refuse",
         "permissions": {
             "deny": ["SendMessage", "ListAgents"],
@@ -377,6 +383,43 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
     temporary.replace(folder / "managed-settings.json")  # atomic: never half-written
     for path in (folder, dropin, folder / "managed-settings.json"):
         path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def write_first_run_state(home: Path, project: Path) -> None:
+    """Create ``home/.claude.json`` with the answers to Claude Code's first-run questions, unless the file exists.
+
+    An empty home makes Claude Code 2.1.336 stop at its welcome and theme screens and at the dialog that asks
+    whether to trust the working folder, where nobody can answer. The file holds three facts:
+
+    - ``hasCompletedOnboarding``: the onboarding is done (no theme or login screen). Not in Claude Code's
+      documentation; the key is in the 2.1.336 binary and in a used ``~/.claude.json``.
+    - ``projects[<project>].hasTrustDialogAccepted``: the folder is trusted. Documented: "set
+      ``projects["<path>"].hasTrustDialogAccepted`` to ``true`` in ``~/.claude.json``, where ``<path>`` is the
+      repository root, or the folder itself outside a repository"
+      (<https://code.claude.com/docs/en/permissions>, "What runs before you trust a folder"). The trust of the
+      home directory itself is session-only (2.1.336 binary), so ``project`` must not be ``home``.
+    - ``hasSeenAutoDefaultNotice``: the notice that auto mode is the built-in default was shown (it is a notice
+      on the first screen, which a session started by a lab does not need).
+
+    The auto-mode entry warning is not here but in the managed settings (:func:`write_managed_settings`), where the
+    agent cannot unset it. The file is created exclusively with mode 600 and never rewritten: what Claude Code
+    adds later (its own state, an account's login) stays, and a resumed agent keeps its file.
+
+    Parameters
+    ----------
+    home : Path
+        The agent's home (``/home/agent`` in the container), which must exist.
+    project : Path
+        The working folder as Claude Code sees it (``/work`` for an agent, the folder it is started in for the probe).
+    """
+    state = {"hasCompletedOnboarding": True, "hasSeenAutoDefaultNotice": True, "projects": {str(project): {"hasTrustDialogAccepted": True}}}  # fmt: skip
+    try:
+        fd = os.open(home / ".claude.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)  # fmt: skip
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w") as handle:
+        json.dump(state, handle, indent=2)
+        handle.write("\n")
 
 
 def agent_run_command(
@@ -515,11 +558,19 @@ def agent_run_command(
             raise ValueError(f"bad or missing mount {host} -> {target}")
         volume_flags += ["-v", f"{host}:{target}:{mode}"]
 
-    mcp = {"mcpServers": {"the_lab": {
-        "command": "/opt/the_lab/bin/python",
-        "args": ["/opt/the_lab/lib/python3.12/site-packages/the_lab/agent_skills/skills/lab_api_mcp.py"],
-        "env": {v: f"${{{v}}}" for v in ("THE_LAB_API_URL", "THE_LAB_USER", "THE_LAB_PASSWORD")},
-    }}}  # fmt: skip
+    # Claude Code expands ``${VAR}`` in a server's ``env`` from the container's environment, so the password is in
+    # no command line. ``lab`` is the lab's own tool server (``hooks/lab_mcp``, spec Section 5.1); ``the_lab`` is the_lab.api's bridge.
+    env = {
+        v: f"${{{v}}}" for v in ("THE_LAB_API_URL", "THE_LAB_USER", "THE_LAB_PASSWORD")
+    }
+    mcp = {"mcpServers": {
+        "the_lab": {
+            "command": "/opt/the_lab/bin/python",
+            "args": ["/opt/the_lab/lib/python3.12/site-packages/the_lab/agent_skills/skills/lab_api_mcp.py"],
+            "env": env,
+        },
+        "lab": {"command": "/usr/bin/python3", "args": ["-I", f"{HOOKS_DIR}/lab_mcp"], "env": env},
+    }}  # fmt: skip
     claude = [
         "claude", "--permission-mode=auto", f"--model={model}", f"--effort={effort}",
         f"--append-system-prompt-file={ROLE_FILE}", *([] if standin else [f"--mcp-config={json.dumps(mcp)}"]),
