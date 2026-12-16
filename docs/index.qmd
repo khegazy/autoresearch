@@ -26,6 +26,10 @@ The lab is being built. The design is Build Plan v0.1 (in `resources/` of the re
 and the evidence about the first site is the Perlmutter site test of 13 December 2026. The
 [design pages](design/index.qmd) describe what is built and why.
 
+New to the repository? Start with [How research flows through the lab](design/research_flow.qmd),
+then read about the [roles](roles/index.qmd): what each can see and do, and what stops it from
+cheating.
+
 ## References
 
 ::: {#refs}

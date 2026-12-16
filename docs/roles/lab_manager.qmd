@@ -1,0 +1,110 @@
+---
+title: "The lab manager"
+subtitle: "The program that enforces the lab's rules, and why no agent can change it"
+---
+
+The *lab manager* is not an AI agent. It is the program started by `autoresearch serve`
+(`autoresearch/lab_manager.py`), and it contains no language model (interface specification,
+`docs/notes/plans/interface_spec.md`, Section 1.1). Every rule on the other role pages is carried out by
+this program, or by code it runs. This page says what it enforces and why an agent cannot change it. The
+[roles overview](index.qmd) explains the words "wall", "gate" and "instruction only".
+
+## 1. What the lab manager is for
+
+In [How research flows through the lab](../design/research_flow.qmd) every arrow that passes between
+roles goes through the lab manager: it hands out the problems, builds the digest, releases results and
+decides when an approach has ended. It is one process (one asynchronous event loop), so it is the only
+writer of the lab's files and needs no lock between its own parts (specification Section 1.1). A lock
+record on the owner's home folder stops a second copy from starting (`start`,
+`autoresearch/lab_manager.py`, line 1243).
+
+## 2. What the lab manager does and can reach
+
+- **Runs the services.** The proxy (one socket per agent), the lab tools, the submission and scorer, the
+  console, the pinger that tells the owner about events, the digest builder and the owner's control
+  socket (`serve`, line 583).
+- **Runs outside every container,** as the owner's user, on the login node. It reads the private
+  repository (`lab.yaml`, acceptance rule, hidden cases, evaluator), and it reaches the cluster scheduler
+  and the hidden-case scoring.
+- **Starts and stops the agents,** each in a container built by `autoresearch/agent.py`.
+- **No language model.** It makes no model calls. It does read the account's token use for the usage
+  rule (`docs/design/control.qmd`, Section 4).
+
+## 3. What it enforces
+
+| Rule | Done by | Documented in |
+| --- | --- | --- |
+| Which operations each role may call, and which messages are allowed (no humans, size, 30 writes an hour) | the proxy | [The proxy](../design/proxy.qmd) |
+| The ten submission checks (budgets, overrides, protected files and others) | `submission.py`, `git_fetch.py`, `trial.py` | [Submitting trials](../design/submission.qmd) |
+| What each agent may see of results (R-VIEW) and how text is shown (R-SHOW) | `scoring.py`, `trial_tools.py`, `lab_view.py`, `show.py` | [Trials](../design/trials.qmd), [The scorer](../design/scorer.qmd) |
+| Scoring of trials, including the hidden cases | the scorer (`scorer.py`) | [The scorer](../design/scorer.qmd) |
+| The acceptance rule on candidates | `acceptance.py` | [Trials](../design/trials.qmd) |
+| Handoffs, replacement of students, the stop rule, budgets and approvals | `flow_tools.py`, `lab_view.py`, `control.py` | [Lab tools and hooks](../design/lab_tools.qmd), [Control](../design/control.qmd) |
+| A pause after five attack-class refusals from one agent in an hour | `RefusalMonitor` in `pings.py`, wired by `lab_manager.py` (line 1166) | [Records and pings](../design/records.qmd) |
+| Folder size limits, dead-pane repair and the usage rule | `control.py` | [Control](../design/control.qmd), Sections 4 and 5 |
+
+## 4. Why agents cannot change it
+
+The lab manager's own code, state and private repository are not given to any agent, and its sockets
+are not reachable from inside a container.
+
+- **What is mounted.** An agent's container has its own clone of the code and its own home folder
+  (writable), the role file, the proxy socket and the managed settings, and a short list of
+  read-only folders: the hooks, the notebook, the library and a mirror of the code. Everything else is
+  not mounted (`autoresearch/agent.py`, `agent_run_command`, lines 501 to 510; the read-only list is
+  built in `autoresearch/lab_manager.py`, line 757). The container's own file system is read-only.
+- **The only way in is the proxy.** The proxy offers each role a fixed list of operations. The
+  owner's control socket (`control.sock`, mode 0600 in a private folder) is never forwarded
+  (`docs/design/control.qmd`, Section 1; specification Section 7, "Commands").
+- **Settings reach the lab only by a reload that the lab manager does.** `lab.yaml` lives in the private
+  repository, which is never mounted. A reload applies only the `agents`, `lab_manager` and `usage`
+  sections (and, in test labs, a few settings keys), and refuses any other change and any invalid file,
+  keeping the old settings (`reload_config`, line 958).
+- **It starts only once.** A second `serve` refuses to start while one runs, and a socket that something
+  already listens on is refused.
+- **Secrets stay private.** The administrator login must be a private (mode 600) one-line file, or
+  `serve` refuses to start.
+
+## 5. Limits that prevent cheating
+
+Here the "role" is an agent trying to change or get round the rules themselves.
+
+| What the role might try | What stops it | Where it is enforced | How it is tested |
+| --- | --- | --- | --- |
+| Edit the lab's code, the rules or `lab.yaml` from its container. | **Wall.** Those files are not mounted; the container's file system is read-only except the clone and home. | `autoresearch/agent.py`, `agent_run_command` and `CONTAINER_LIMITS` (line 62); mount list built at `autoresearch/lab_manager.py` line 757. | `tests/test_agent.py::test_only_clone_and_home_are_writable_and_nothing_else_is_mounted`; `tests/test_agent.py::test_exact_argument_list`. |
+| Send commands to the lab manager as the owner (pause, stop, replace, reload). | **Wall.** `control.sock` is private and never forwarded; agents get only the proxy socket. | `autoresearch/control.py`, `serve_control`; `autoresearch/lab_manager.py` line 851. | `tests/test_lab_manager.py::test_a_new_sockets_folder_is_private_and_named_at_random` and `::test_a_server_is_reachable_on_its_socket_only` show the socket rules. I found no test that tries `control.sock` from inside a container. |
+| Start a second lab manager, or take over the lock, to bypass the first. | **Gate.** A lock record and a file lock refuse a second `serve` or `start`. | `autoresearch/lab_manager.py`, `claim_lock` (line 385) and `start` (line 1243). | `tests/test_lab_manager.py::test_start_refuses_while_a_lab_manager_runs` and `::test_a_socket_that_something_listens_on_is_refused`. |
+| Change the lab's settings through the reload path. | **Gate.** A reload applies only the listed sections and keeps the old settings if anything else changed or the file is invalid. Agents have no reload operation. | `autoresearch/lab_manager.py`, `reload_config` (line 958). | `tests/test_lab_manager.py::test_reload_refuses_a_change_of_anything_else_and_keeps_the_old_settings` and `::test_reload_refuses_an_invalid_file`. |
+| Keep attacking the lab's refusals until one gets through. | **Gate.** Each attack-class refusal is counted; the fifth in an hour pauses the agent and alerts the owner. | `autoresearch/pings.py`, `RefusalMonitor` (line 287); `autoresearch/lab_manager.py`, `_refusal_monitor` (line 1166). | `tests/test_lab_manager.py::test_five_attack_refusals_at_the_proxy_pause_the_agent_through_serves_monitor`; `tests/test_pings.py::test_attack_rules_raise_security_events_and_the_fifth_in_an_hour_pauses_the_agent`. |
+| Fill the shared disk or use more than its folder limit. | **Gate.** Each running agent's clone and home are measured on a timer; an agent over its limit is marked and told. Trial folders have separate limits. | `autoresearch/control.py`, watchdog (`docs/design/control.qmd`, Section 5). | `tests/test_control.py::test_too_many_files_mark_the_agent`, `::test_links_in_an_agent_folder_are_counted_not_followed` and `::test_a_folder_that_cannot_be_listed_marks_the_agent`. The limit values are marked provisional in the design page. |
+| Make the lab manager run code an agent planted. | **Gate.** The lab manager fetches an agent's branch with a hardened fetch that runs none of the planted code, and scores trials in a container of its own. | `autoresearch/git_fetch.py`; `docs/design/scorer.qmd`. | `tests/test_git_fetch.py::test_hardened_fetch_runs_none_of_the_planted_code`. |
+
+## 6. What is not yet proven or not yet built
+
+- **The container is the boundary.** The lab manager runs as the owner's user, and the agents' containers
+  run under the same account without extra privilege (rootless). If an agent escaped its container, it
+  would be the owner's user. The flags and the site tests are the evidence against this
+  (`docs/design/agent_image.qmd`); no test proves it cannot happen.
+- **Waits under the lab lock.** Some operations hold the single lock for a long time. See
+  `docs/notes/issues/long_waits_under_the_lab_lock.md`.
+- **Races at start and stop.** `docs/notes/issues/control_races_at_cold_start_and_shutdown.md`.
+- **Record numbers.** `docs/notes/issues/record_id_allocation_race.md`.
+- **Trial disk use outside the counted names.** `docs/notes/issues/trial_disk_use_outside_names.md`.
+- **Other known leftovers** of Phase 1 are in `docs/notes/issues/phase1_round1_leftovers.md`.
+- **Phase 2 and 3 rules** (reviews, the skeptic's audit, checkpoints, refinement and ablation checks) are
+  not built; the lab manager lets those steps pass automatically (specification Section 4.3).
+
+## Confidence
+
+- **Sure of:** that the lab manager is one program outside every container, and that the mount list
+  gives agents no lab-manager file, which I read in the code and which has a named test.
+- **Fairly sure of:** the claim that nothing inside a container can reach `control.sock` (design and
+  folder modes say so; no test tries it).
+- **Unsure of:** the residual risk of a container escape, and the behaviour under long waits and races
+  listed in section 6.
+
+## Connections
+
+- [The professor](professor.qmd), who commands the lab manager through the control socket and console.
+- Every other role page: each limit there is carried out by this program.
+- [Control](../design/control.qmd), [Sessions](../design/sessions.qmd) and [The proxy](../design/proxy.qmd).

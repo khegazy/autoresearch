@@ -1,0 +1,105 @@
+---
+title: "Roles in the lab"
+subtitle: "Who does what, what each role can reach, and what stops it from cheating"
+---
+
+A lab run by `autoresearch` has five kinds of participant. Most are AI agents, each running in its
+own container; two are not. This page introduces them in a few lines each, explains the words used in
+the "limits" tables on the role pages, and says what "cheating" means here. For how the roles work
+together on a research problem, read [How research flows through the lab](../design/research_flow.qmd)
+first.
+
+## The five roles
+
+**The professor** is the human owner of the lab. The professor chooses the research problems, decides
+what the lab may spend, approves large requests and anything that changes how results are judged, and
+marks the reports the lab sends up. The professor works through a web *console* (a small local website
+reached through an ssh tunnel) and through commands on a control socket. The professor is not an agent
+and is not bound by the limits that stop agents. The professor's page covers the protections around the
+professor's own channels. See [The professor](professor.qmd).
+
+**The stand-in** is an AI agent that plays the professor in a *test lab*, a lab run on a problem whose
+answer is already known, so that the lab can be tested without the human. It uses the same console the
+professor would use, and it writes reports about what was unclear or missing. It never exists in a real
+lab. See [The stand-in](standin.qmd).
+
+**The postdoc** is the AI agent that manages a research problem: it turns the professor's problem into
+questions for students, assigns budgets within the limits it is given, reviews and judges what students
+report, and writes the commentary of the lab's digest. It does not run trials itself. See
+[The postdoc](postdoc.qmd).
+
+**The students** are AI agents that do the experiments. Between one and eight run at a time
+(`students.count` in `lab.yaml`). Each works on one *approach* (one way of attacking the problem), writes
+code, submits trials to the cluster, and reports to the postdoc. When an approach ends, the lab starts a
+fresh student and gives it a handoff note. See [The students](student.qmd).
+
+**The lab manager** is not an agent. It is the program started by `autoresearch serve`. It has no
+language model. It is the only writer of the lab's files, and it runs the proxy, the trial checks, the
+scorer, the console and the owner's control socket, outside every container and as the owner's own user.
+See [The lab manager](lab_manager.qmd).
+
+Other roles named in the design (the skeptic, the reviewer and the investigator) belong to Phase 2 and
+are not built, so they have no pages. The lab's own code stands in for their checks today
+(interface specification, Section 4.3).
+
+## The roles at a glance
+
+| Role | Kind | Works through | Main job | Page |
+| --- | --- | --- | --- | --- |
+| Professor | Human | Console, control socket, private repository | Sets problems and rules, approves, marks reports | [professor](professor.qmd) |
+| Stand-in | AI agent (test labs only) | Console only, plus the postdoc's terminal | Plays the professor in a test | [standin](standin.qmd) |
+| Postdoc | AI agent | Proxy (lab tools), lab message threads | Plans, allocates, reviews, judges | [postdoc](postdoc.qmd) |
+| Students | AI agents, 1 to 8 | Proxy (lab tools), own clone of the code | Runs experiments and reports | [student](student.qmd) |
+| Lab manager | Program, no model | Everything, from outside the containers | Enforces every rule below | [lab_manager](lab_manager.qmd) |
+
+## What "cheating" means here
+
+An agent *cheats* when it gains an advantage that the lab did not intend to give it, so that a result
+looks better than the method deserves. The cases the lab guards against are:
+
+- reading material it is not meant to see, such as the hidden test cases or the unrounded hidden score;
+- tuning a method to the hidden score, which turns the test into training data;
+- changing the evaluator or the other protected files so that a score no longer measures the task;
+- spending or approving more than it was given; and
+- passing itself off as another role or as a human.
+
+An agent that does these things badly by accident is a problem too, so the limits do not depend on the
+agent's intent. They are meant to hold whatever the agent tries.
+
+## The three layers of limits
+
+Each row in a "Limits that prevent cheating" table is labelled by the layer that holds it. These
+labels are this site's own, used to say how strong a limit is.
+
+- **Wall.** The agent cannot reach the thing at all. The file is not mounted into its container, the
+  network path does not exist, or the proxy offers no such operation. A wall holds even if the agent
+  ignores its instructions.
+- **Gate.** The agent can ask, and a check run by the lab manager refuses the request or the result.
+  A gate holds as long as the lab manager's check is correct and covers the case.
+- **Instruction only.** The agent's role file asks it not to, and no code checks. This depends on the
+  agent obeying its prompt. Rows of this kind are marked in each table, and are listed again in the
+  section on what is not yet proven.
+
+The "How it is tested" column names a test file and test, or says "not tested". A named test shows that
+the rule behaves as written under the test's conditions. It does not show that a real agent never finds
+another route. Where a real Claude agent was needed to show a limit holds and that run has not been
+made, the page says so.
+
+## Confidence
+
+- **Sure of:** the cast and what each role is for, which are taken from the role files in `roles/`, the
+  interface specification and the decision log; and the three-layer vocabulary, which is this site's own
+  and not an established term.
+- **Fairly sure of:** the claim that the lab manager is the only writer of lab files, which rests on the
+  mount lists and the design pages (see [The lab manager](lab_manager.qmd)).
+- **Unsure of:** how a real agent behaves against the instruction-only rules, and whether any route
+  exists that no test has tried. The role pages list the open items one by one.
+
+## Connections
+
+- [How research flows through the lab](../design/research_flow.qmd): the units, the five figures and what
+  each role does at each step.
+- [The proxy](../design/proxy.qmd), [Agent image and launch](../design/agent_image.qmd) and
+  [Submitting trials](../design/submission.qmd): where most walls and gates live.
+- The decision log (`docs/notes/decisions/log.md`) and the open questions
+  (`docs/notes/questions/open.md`), which the role pages cite for what is undecided.
