@@ -124,7 +124,9 @@ class UsageConfig(BaseModel):
 
     ``lab_reading`` is how the lab takes its own reading: ``sdk_usage`` (:func:`sdk_usage_reading`),
     ``probe_session`` (:func:`probe_session_reading`; ``docs/notes/plans/usage_reading.md`` Section 3) or ``none``.
-    Which of the two works is for proof S13 to show; the default stays ``sdk_usage`` until then.
+    Proof S13 (16 Dec 2026, D-077) showed that ``claude -p /usage`` returns no limits with a ``setup-token`` token
+    (it does with the owner's interactive login), while the probe session reads both windows; so the default is
+    ``probe_session``. ``sdk_usage`` is kept for a login that does return them.
 
     ``probe_command`` (REHEARSAL ONLY; private repository only) replaces ``claude`` in the probe session, so that a
     rehearsal runs ``tests/fakes/claude.py`` as the probe. :func:`~autoresearch.agent.read_claude_token` accepts it
@@ -135,7 +137,7 @@ class UsageConfig(BaseModel):
     pause_at: float = Field(95, gt=0, le=100)
     max_reading_age_minutes: float = Field(30, gt=0)
     resume_stagger_minutes: float = Field(5, ge=0)
-    lab_reading: Literal["sdk_usage", "probe_session", "none"] = "sdk_usage"
+    lab_reading: Literal["sdk_usage", "probe_session", "none"] = "probe_session"
     probe_command: list[str] | None = Field(None, min_length=1)
 
 
@@ -271,11 +273,10 @@ def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
 def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
     """Take the lab's own usage reading: ``claude -p /usage`` outside any container, as the lab manager (``usage.lab_reading: sdk_usage``).
 
-    UNVERIFIED (proof S13; build order 3b-2): no real Claude token was available when this was
-    written, so the output format is the documented one only: the Agent SDK "returns
-    ``usage_report.rate_limits.limits[]`` (``kind``, ``percent``, ``resets_at``) when ``/usage``
-    is sent as a prompt" (site test T7, ``resources/site_test_Perlmutter_2026-12-13.md``), read
-    here from ``--output-format stream-json``. The command runs with a made-up home, the token
+    Proof S13 (16 Dec 2026, D-077) read ``rate_limits.limits[]`` (``kind``, ``percent``,
+    ``resets_at``) from ``--output-format stream-json`` with the owner's interactive login, and
+    nothing with a ``claude setup-token`` token: with such a token this reader always gives
+    ``None``, which is why ``probe_session`` is the default. The command runs with a made-up home, the token
     only in its environment (never on a command line) and nothing of the lab mounted. Any
     failure gives ``None``; the lab then keeps the agents paused and raises
     ``usage.reading_missing``.
@@ -315,8 +316,9 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
                 else None
             )
             for limit in limits if isinstance(limits, list) else ():
-                kind = str(limit.get("kind", "")).lower()
-                window = "five_hour" if "five" in kind or "5" in kind else "seven_day" if "seven" in kind or "7" in kind or "week" in kind else None  # fmt: skip
+                # the kinds S13 read (16 Dec 2026, D-077): ``session`` is the five-hour window, ``weekly_all``
+                # the weekly one; ``weekly_scoped`` (one model) is not the plan's limit and is ignored
+                window = {"session": "five_hour", "five_hour": "five_hour", "weekly_all": "seven_day", "seven_day": "seven_day"}.get(str(limit.get("kind")))  # fmt: skip
                 if (
                     window
                     and isinstance(limit.get("percent"), int | float)

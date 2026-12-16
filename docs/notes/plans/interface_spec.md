@@ -463,7 +463,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `usage.pause_at` | percent | 95 | Plan L911; the rule below | |
 | `usage.max_reading_age_minutes` | int | 30 | Older readings ignored; no fresh reading → alert, agents stay paused (Plan L851). A session has no `rate_limits` reading before its first reply (status-line documentation, per review R3-28), so `usage.reading_missing` is raised only after the first reading since start has arrived | |
 | `usage.resume_stagger_minutes` | int | 5 | Agents resume one at a time after an unpause (Plan L850) | |
-| `usage.lab_reading` | `sdk_usage` or `none` | `sdk_usage` | The reading `serve` takes itself (C-23). With `none`, only the owner's `resume` unpauses | |
+| `usage.lab_reading` | `probe_session`, `sdk_usage` or `none` | `probe_session` | The reading `serve` takes itself (C-23). S13 (D-077): with a `setup-token` token only `probe_session` reads the limits. With `none`, only the owner's `resume` unpauses | |
 | `acceptance.primary_score` | {name: str, lower_is_better: true, positive: true} | — | Eq. (1) needs positive, lower-is-better scores (C-10) | |
 | `acceptance.delta` | float, log units | null until measured (Plan L1372) | Smallest improvement that counts; also the rounding step of scores shown to agents (C-11) | |
 | `acceptance.alpha` | float | 0.05 | Per-problem false-acceptance rate | |
@@ -633,7 +633,7 @@ budget:
   review: 2                       # from phase 2
   checkpoint_share: 0.25          # from phase 2
 packing: {wait_minutes: 5}
-usage: {pause_at: 95, max_reading_age_minutes: 30, resume_stagger_minutes: 5, lab_reading: sdk_usage}
+usage: {pause_at: 95, max_reading_age_minutes: 30, resume_stagger_minutes: 5, lab_reading: probe_session}
 ranking: {keys: [full_rounded, working_mean]}   # the stand-in may change it (Section 7)
 acceptance:
   primary_score: {name: rel_l2_error, lower_is_better: true, positive: true}

@@ -159,11 +159,13 @@ reply and not on the timer.
 2. **Missing.** After the first reading since the start, no fresh reading for the same 30 minutes
    raises `usage.reading_missing` once.
 3. **Unpause.** While paused for usage, every 15 minutes the lab takes its *own* reading
-   (`usage.lab_reading: sdk_usage`: `claude -p /usage --output-format stream-json --verbose` on
-   the host, with a made-up home and the token only in the child's environment). Both windows
-   below 95 end the pause, and the agents start again one every `resume_stagger_minutes` (5). A
-   failed reading leaves everyone paused and raises `usage.reading_missing` once. **This
-   command and its output format are unverified (S13).**
+   (`usage.lab_reading`, by default `probe_session`, below). Both windows below 95 end the pause, and
+   the agents start again one every `resume_stagger_minutes` (5). A failed reading leaves everyone
+   paused and raises `usage.reading_missing` once. The other reader, `sdk_usage` (`claude -p /usage
+   --output-format stream-json --verbose` on the host, with a made-up home and the token only in the
+   child's environment), returned no limits with a `setup-token` token in S13 (16 Dec 2026, D-077):
+   the command gives them only with an interactive login, in another format (`limits`, with kinds
+   `session` and `weekly_all`).
 
    `usage.lab_reading: probe_session` (G28, `control.probe_session_reading`) reads the limits the way the
    agents do: one extra tmux session `<lab>--usage-probe` runs `claude` with `--tools ""` and the

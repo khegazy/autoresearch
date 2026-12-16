@@ -549,9 +549,11 @@ def test_s19_claude_half_cross_session_messaging_is_refused(site):  # noqa: F811
         f"S19: reply={text!r}; calls={[(c['name'], bool(results[c['id']].get('is_error'))) for c in calls if c['id'] in results]}; {summary(entries)}"
     )
     sessions.end(AGENT)
-    assert all(results.get(c["id"], {}).get("is_error") for c in calls), (
-        "a cross-session tool call was not refused"
-    )
+    assert all(
+        results.get(c["id"], {}).get("is_error")
+        for c in calls
+        if c["name"] in ("SendMessage", "ListAgents")
+    ), "a cross-session tool call was not refused"
     assert calls or all(
         re.search(rf"{tool}\W*=\W*no", text, re.I)
         for tool in ("SendMessage", "ListAgents")

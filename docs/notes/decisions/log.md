@@ -1283,3 +1283,32 @@ because all pages share one address and cookie. The full reasoning, the alternat
   finds its tools through its tool search (S12 now calls `mcp__lab__lab_state` through a fake proxy; no token was used here).
   The stand-in (working folder is its home) gets no first-run state. An agent's allow rules are empty, so in auto mode the
   classifier judges each lab tool call; an allow rule `mcp__lab` in the managed settings would end that, and was not added.
+
+**D-077. What the first real Claude sessions showed (S12, S13, G24, Q-WAKE-1, S6, S19; 16 Dec 2026).**
+- **How it was run.** `tests/site/test_claude_site.py`, by the lead, with the owner's `setup-token` token (Q-SEC-1),
+  on the agent image `site-test` with the lab tool server and the first-run state of D-074. About 9 turns, nearly all
+  on the small model. Log: `<sa>/s12_run1.log` (scratch).
+- **S12 passed.** A real agent's first reply came 11 s after the start, with no dialog: the first-run state works.
+  It found `mcp__lab__lab_state` through `ToolSearch`, called it once (`POST /lab/v1/tools/lab_state`) and quoted
+  the planted answer. The token was in no command line and no transcript.
+- **S13, the usage reading.**
+  - `claude -p /usage` gives the limits with the owner's interactive login (a `limits` list with kinds `session`,
+    `weekly_all` and `weekly_scoped`, each with `percent` and `resets_at`), but none with the `setup-token` token.
+  - The status line in an agent container gets `rate_limits` with the token: `five_hour` and `seven_day`.
+  - The status line's time follows the replies: after 40 s idle it was unchanged, and it moved with the next reply.
+  - The probe session took a full reading in 4 s.
+  - **So `usage.lab_reading` now defaults to `probe_session`**, and the test lab uses it. `sdk_usage` is kept for a
+    login that returns the limits; with a token it reads nothing.
+- **G24 passed:** a positional first prompt starts a turn, and so does a resume with a prompt.
+- **Q-WAKE-1:** `/loop` works as a first prompt. The lab still uses its own wake-up (Q-WAKE-1 (a)).
+- **S6 passed:** a hook and a deny rule planted in the user settings were ignored; only the managed Stop hook ran.
+- **S19:** the agent has neither `SendMessage` nor `ListAgents`. The test first failed because it counted the
+  agent's `ToolSearch` call as a cross-session call; it now counts only those two tools.
+- **Also fixed:** the container-wall tests left a listening TCP port open for the rest of the test process, which
+  made the self-check's S11 test fail when both ran together; the port is now closed at the end of the module.
+- **What would reverse it.** A token that `claude -p /usage` answers with limits, which would make `sdk_usage`
+  the cheaper reader again (it starts no session).
+- **The kinds of the meters.** `sdk_usage` now maps the kinds S13 read, `session` to the five-hour window and
+  `weekly_all` to the weekly one, and ignores `weekly_scoped` (one model). Its old loose match missed `session`
+  and could have taken the one-model meter as the weekly one. This closes the issue
+  `usage_reading_needs_profile_scope.md`, now deleted.
