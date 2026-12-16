@@ -395,6 +395,46 @@ class FlowTools:
         rest = LAB_ID.sub(lambda m: " " if self.names(m[0]) else m[0], rest)  # a space, so that the cut-out pieces do not join  # fmt: skip
         return [char for char in rest if char.isnumeric()]
 
+    # ------------------------------------------------------------------- ideas, direction, display
+
+    def fill(self, text: str) -> str:
+        """Return ``text`` with each placeholder the lab can resolve replaced by its value, for display.
+
+        ``{{T-...:m}}`` becomes the mean over cases of measure ``m`` of the trial's ``agent_view`` score,
+        ``{{C-...:full}}`` the released rounded score; the evaluator version of the values is shown beside
+        them. Anything else stays as typed (an unresolvable or hidden placeholder is not filled).
+
+        Raises
+        ------
+        NotImplementedError
+            Stub of the interface commit.
+        """
+        raise NotImplementedError
+
+    def post_idea_note(
+        self, originator: str, idea: str, prompted_by: list[str], belongs_to: str
+    ) -> str:
+        """Write an ``idea_note`` (``N-`` id) for ``originator`` (a student, the postdoc, ``professor`` or ``stand_in``) and return its id.
+
+        The one writer of the record: the agent tool and the console form both call it.
+
+        Raises
+        ------
+        NotImplementedError
+            Stub of the interface commit.
+        """
+        raise NotImplementedError
+
+    def write_direction(self, originator: str, title: str, goal: str) -> str:
+        """Write a new ``direction`` (``DIR-`` id) for ``originator`` (``professor`` or ``stand_in``) and return its id; the console form calls it.
+
+        Raises
+        ------
+        NotImplementedError
+            Stub of the interface commit.
+        """
+        raise NotImplementedError
+
     def mine[R: Approach | Request | Report](
         self, agent: Agent, kind: type[R], ident_: str
     ) -> R:
@@ -532,7 +572,7 @@ class FlowTools:
         The note is refused unless the approach is the caller's and has ended: a report of it was marked
         ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close`` (the same end as the
         Stop gate's). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
-        the lab replace the student (:meth:`finished_students`); the student is told so in its role file.
+        the lab replace the student (:meth:`~autoresearch.lab_view.LabView.finished_students`); the student is told so in its role file.
         """
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
@@ -555,10 +595,6 @@ class FlowTools:
         marker.parent.mkdir(parents=True, exist_ok=True)
         write_durable(marker, record_path(record))
         return {"handoff": record.id, "path": record_path(record)}
-
-    def finished_students(self) -> dict[str, str]:
-        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
-        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff"))}  # fmt: skip
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
         """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""

@@ -59,7 +59,7 @@ SAMPLES = {
     "intent": ("IN-0001", {"problem": "P-001", "text": "one line", "method_family": "m", "component_changed": "c", "data_used": "d", "author": "student1-g1"}, {}),
     "problem": ("P-001", {"question": "q", "success_test": "s", "baseline": "b", "site": "perlmutter"}, {}),
     "approach": ("A-001", {k: v for k, v in APPROACH.items() if k != "id"}, {}),
-    "checkpoint": ("CP-0001", {"approach": "A-001", "tried": ["x"], "next_step": "n"}, {"problem": "P-001"}),
+    "checkpoint": ("CP-0001", {"approach": "A-001", "tried": ["x"], "next_step": "n", "why": "w"}, {"problem": "P-001"}),
     "finding": ("F-0001", {"problems": ["P-001"], "claim": "c", "category": "other", "evidence_trial_ids": ["T-000001"]}, {}),
     "report": ("RP-001", {"problem": "P-001", "approach": "A-001", "stage": "screen", "proposed_verdict": "good", "claim": "c", "summary": "s"}, {}),
     "audit": ("AU-001", {"method_vs_code": "m", "config_check": "c", "gap_flag": False, "verdict": "pass", "target": "RP-001", "skeptic": "skeptic-RP-001"}, {}),

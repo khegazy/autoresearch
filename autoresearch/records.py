@@ -306,6 +306,9 @@ class Checkpoint(Record):
     best_trial_ids: list[ident("T")] = own("A", [])
     dead_ends: list[str] = own("A", [])
     next_step: str = own("A")
+    why: str = own(
+        "A"
+    )  # why the student does the next step (console plan R3, D-068); prose, digits allowed
     scores: dict[str, Any] = own("L", {})
     budget_used: dict[str, Any] = own("L", {})
     current_best: Any = own("L", None)
@@ -530,6 +533,9 @@ class Request(Record):
     fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
     links: list[ident("R")] = own("A", [])
     mark: Literal["warranted", "unwarranted"] | None = own("P", None)
+    closing_summary: str | None = own(
+        "P", None
+    )  # what the discussion settled; required when the postdoc closes a request or answers blocked or more_budget
     student: Agent = own("L")
     judged: bool = own("L")
     status: Literal["open", "held", "answered", "closed"] = own("L", "open")

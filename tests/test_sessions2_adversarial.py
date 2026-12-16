@@ -99,4 +99,4 @@ def test_a_student_whose_note_a_peer_rewrote_is_still_replaced(tmp_path):
     write_record(
         lab.notebook, note.model_copy(update={"student": "student2-g1"})
     )  # the peer's rewrite
-    assert lab.flow.finished_students()[lab.agent.lab_id] == "problems/P-001/handoff.md"
+    assert lab.view.finished_students()[lab.agent.lab_id] == "problems/P-001/handoff.md"

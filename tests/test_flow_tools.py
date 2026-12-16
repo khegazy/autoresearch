@@ -1726,7 +1726,7 @@ def test_a_student_writes_the_problems_one_handoff_note_when_its_approach_has_en
     assert (note.student, note.approach, note.problem, note.learned) == (lab.agent.lab_id, "A-001", "P-001", NOTE["learned"])  # fmt: skip
     assert lab.call(lab.agent, "write_handoff", approach="A-001", **{**NOTE, "learned": ["rewritten"]})["ok"]  # the one note is rewritten, not added to  # fmt: skip
     assert [h.learned for h in list_records(lab.notebook, Handoff)] == [["rewritten"]]
-    assert lab.flow.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
 
 
 @pytest.mark.parametrize(

@@ -260,6 +260,10 @@ class LabView:
             if e["event"] == "postdoc.turn" and e["seq"] > since_seq
         )
 
+    def finished_students(self) -> dict[str, str]:
+        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
+        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff"))}  # fmt: skip
+
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
         return self.sub.state_dir / "agents" / agent_id / "stop_blocks"
@@ -400,6 +404,20 @@ class LabView:
                 None  # skeptics, reviewers and investigators are assigned from phase 2
             )
         return out
+
+    def student_view(self, student: str) -> dict[str, Any]:
+        """Return the student part of :meth:`lab_state` for ``student``, which :meth:`lab_state` calls and the console calls without an ``Agent``.
+
+        ``problems`` (:meth:`problem_view`), ``approaches`` (each with ``flow_status``, ``task``,
+        ``summary_due`` and ``one_line`` besides ``approach``, ``problem``, ``status``, ``objections`` and
+        ``trials_in_flight``), ``requests``, ``approvals_waiting`` and ``report_marks``.
+
+        Raises
+        ------
+        NotImplementedError
+            Stub of the interface commit; :meth:`lab_state` still builds the part itself.
+        """
+        raise NotImplementedError
 
     def wound_down(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:
         """Tell the lab that you have finished your step and written your note, after its message asking you to wind down.

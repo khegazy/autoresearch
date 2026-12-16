@@ -1390,6 +1390,31 @@ class Submission:
             found[self.runs[trial].batch].append(trial)
         return found
 
+    def approach_trials(self, approach: str, kinds: frozenset[str]) -> list[str]:
+        """Return the ids of the trials of ``approach`` whose run kind is in ``kinds``, in id order.
+
+        The one source of "the trials of an approach" (console plan R1). Hidden runs carry approach
+        ids too (:meth:`~autoresearch.trial_tools.TrialTools.nominate_candidate` gives both arms of a
+        candidate an approach, the incumbent's among them), so every rule an agent can observe passes
+        ``frozenset({"agent"})`` and a page shown to the stand-in passes ``scoring.VISIBLE_KINDS``.
+
+        Raises
+        ------
+        NotImplementedError
+            Stub of the interface commit.
+        """
+        raise NotImplementedError
+
+    def summary_due(self, approach: str) -> dict[str, Any] | None:
+        """Return ``{"batch": "B-...", "seq": int}`` if the student of ``approach`` owes a summary, else ``None``.
+
+        Due means: the approach is ``agreed`` or ``student_choice_stands``, has not ended, its student is
+        not replaced, and a settled batch of its ``agent`` trials (``batch``, settled at journal position
+        ``seq``) is newer than its last ``checkpoint.posted`` event (console plan R2). Stub of the
+        interface commit: nothing is ever due.
+        """
+        return None
+
     def reserve(self, owner: str, jobs: int, walltime_s_: int) -> None:
         """Reserve ``jobs`` job slots for a nominated candidate's runs (spec Sec. 4, rule 6; called by ``nominate_candidate``).
 

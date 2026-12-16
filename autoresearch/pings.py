@@ -102,6 +102,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "question.answered": ("journal", False, "research"),
     "approval.decided": ("journal", False, "research"),
     "relay.sent": ("journal", False, "research"),
+    "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
 OWNER_CLASSES = {
     "usage",
