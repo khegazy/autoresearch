@@ -103,21 +103,34 @@ Opening a problem does not start a new lab or a new postdoc. One lab instance ru
 project and per site (Plan L45), with a fixed cast of agents shared by all its problems
 (Plan L114-125). The first chart shows the cast.
 
+**How to read the charts.** A box holds a few words; the lists under each chart carry the
+detail and the sources. Blue boxes are what agents do. Yellow boxes are what the lab does on
+its own side, out of the agents' reach. Green boxes are the professor's. Grey dashed boxes are
+designed and not built yet (Phases 2 and 3; see "What is built today"). A diamond is a
+decision, and a rounded box is where a chart starts, ends or hands over to another chart.
+
 ```{mermaid}
 flowchart TB
-  subgraph Lab["One lab instance (one project, one site)"]
+  PROF(["Professor<br/>the human owner"]):::human
+  subgraph LAB["One lab: one project on one site"]
     direction TB
-    PD["Postdoc: one agent, one conversation,<br/>for every direction and problem"]
+    PD["Postdoc<br/>one agent for every problem"]:::agent
     subgraph P1["Problem 1"]
-      S1["Student 1"]
-      S2["Student 2"]
+      S1["Student 1"]:::agent
+      S2["Student 2"]:::agent
     end
     subgraph P2["Problem 2"]
-      S3["Student 3"]
+      S3["Student 3"]:::agent
     end
-    SK["Skeptic, code reviewer, investigator:<br/>a fresh session for each task"]
+    SK["Skeptic, code reviewer, investigator<br/>a fresh session for each task"]:::later
   end
-  PD --- P1 & P2
+  PROF --- PD
+  PD --- P1
+  PD --- P2
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
 ```
 
 - **Postdoc.** One agent with one conversation for the whole lab. It plans and agrees
@@ -157,22 +170,26 @@ fills the leaderboard; the students see only the leaderboard.
 
 ```{mermaid}
 flowchart LR
-  seed["You and the postdoc<br/>open a problem:<br/>research question, success test,<br/>frozen evaluator, baseline,<br/>budget pool"]
-  subgraph P["One problem: students work in parallel, without waiting for each other"]
+  OPEN(["Professor and postdoc<br/>open a problem"]):::human
+  subgraph P["One problem: students work in parallel"]
     direction TB
-    A["Student A<br/>approach: new loss function"]
-    B["Student B<br/>approach: new optimizer"]
-    C["Student C<br/>approach: ..."]
+    A["Student A<br/>new loss function"]:::agent
+    B["Student B<br/>new optimizer"]:::agent
+    C["Student C<br/>another approach"]:::agent
   end
-  seed --> A & B & C
-  A -- "candidate (a commit)" --> S
-  B -- "candidate" --> S
-  C -- "candidate" --> S
-  S["Lab-side scorer<br/>hidden full evaluation:<br/>candidate and current best,<br/>k seeds each, same batch,<br/>then the acceptance test<br/>(a tuned version needs only<br/>a better mean)"]
-  S --> L["Leaderboard<br/>every candidate, ranked,<br/>marks the current best"]
-  L -.->|rank and rounded score only| A & B & C
-  S -- "accepted" --> R["Refinement of the accepted<br/>approach, if it needs it:<br/>at most 3 rounds or 20% of the pool"]
-  R -.->|"final tuned version:<br/>one hidden full evaluation"| S
+  S["Hidden full evaluation<br/>candidate against the current best"]:::lab
+  L["Leaderboard<br/>every candidate, ranked"]:::lab
+  R["Refinement of an<br/>accepted approach"]:::later
+  OPEN --> P
+  P -- "candidate: a commit" --> S
+  S -- "verdict" --> L
+  L -. "verdict and rounded score only" .-> P
+  S -- "accepted" --> R
+  R -. "final tuned version" .-> S
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
 ```
 
 - **Every** candidate the scorer judges goes straight to the leaderboard, accepted or not
@@ -191,39 +208,70 @@ flowchart LR
 
 ## Figure 2. The path of one approach
 
-Read the chart from the top. The diamonds are decisions; the boxes are steps. Every path ends
-at "Running handoff note updated", then a fresh agent, and the loop starts again from "Idea".
+The path is drawn in two parts. Figure 2a runs from an idea to a report that the postdoc and
+the professor have reviewed; it is used for the screening report and again for the closing
+report. Figure 2b runs from a candidate to the end of the approach, after which a fresh agent
+starts the next idea.
+
+**Figure 2a. From an idea to a reviewed report.**
 
 ```{mermaid}
 flowchart TD
-  idea["Idea: seeded by you, the student's own,<br/>built on others' results, or from the revisit list"]
-  note["Approach note: claim, first decisive test,<br/>kill criterion, budget share"]
-  agree{"Postdoc agrees?<br/>(after 4 rounds the<br/>student's choice stands)"}
-  trials["Trials: as many as the approach's<br/>agreed budget allows; a checkpoint on the<br/>board every quarter of the budget"]
-  screen["Screen: cheap version, 3 seeds,<br/>working evaluation, when the student<br/>judges it ready, at the latest at<br/>half of the approach's budget"]
-  verdict{"Verdict: student proposes,<br/>skeptic audits, postdoc decides"}
-  bad["Bad: stops, failure log kept,<br/>best ones go on the revisit list"]
-  cand["Candidate: the student names a commit,<br/>it gets number i on the problem"]
-  full["Hidden full evaluation and<br/>acceptance test at the level for candidate i"]
-  rej["Rejected: listed and ranked<br/>on the leaderboard"]
-  best["Accepted: the new current best"]
-  refine["Refinement: at most 3 rounds or<br/>20% of the pool, whichever first"]
-  refull["Hidden full evaluation of the<br/>final tuned version: if its mean is better,<br/>it becomes the current best's reference"]
-  abl["Ablation, by the next fresh agent the<br/>postdoc assigns: at most 2 rounds on the<br/>working evaluation"]
-  close["Close: result card, four checks,<br/>locked test set"]
-  next["Running handoff note updated, then<br/>a fresh agent in the slot. Next approach (Stage 3):<br/>read the handoff, the Good results and<br/>Bad logs, choose the next idea"]
+  idea["Idea"]:::agent
+  note["Approach note<br/>claim, first test, kill criterion, budget"]:::agent
+  window{"Postdoc objects within<br/>2 of its turns?"}:::agent
+  trials["Trials on the<br/>working evaluation"]:::agent
+  report["Report<br/>screening or closing"]:::agent
+  verdict{"Postdoc's verdict<br/>Good, Engineer or Bad"}:::agent
+  mark{"Professor's mark"}:::human
+  go(["Report approved<br/>continue in Figure 2b"]):::human
+  finished(["The approach ends<br/>see Figure 2b"]):::human
 
-  idea --> note --> agree --> trials --> screen --> verdict
-  verdict -- "Engineer: fix or tune, screen again<br/>(within the budget, at most 5 times)" --> trials
-  verdict -- "Bad" --> bad
-  verdict -- "Good" --> cand --> full
-  full -- "rejected" --> rej
-  full -- "accepted" --> best -- "needs tuning" --> refine --> refull --> abl --> close
-  best -- "no refinement needed:<br/>student proposes,<br/>postdoc decides" --> abl
-  bad --> next
-  rej --> next
-  close --> next
-  next --> idea
+  idea --> note --> window
+  window -- "yes: they discuss, the note is revised" --> note
+  window -- "no, or the postdoc agrees" --> trials
+  trials --> report --> verdict
+  verdict -- "returned: fix or tune, report again" --> trials
+  verdict -- "accepted by the postdoc" --> mark
+  mark -- "sent back: changes asked for" --> trials
+  mark -- "approved" --> go
+  mark -- "rejected, or a closing report approved" --> finished
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+**Figure 2b. From a candidate to the end of the approach.**
+
+```{mermaid}
+flowchart TD
+  go(["Screening report approved<br/>from Figure 2a"]):::human
+  cand["The student names a commit<br/>as candidate number i"]:::agent
+  full["Hidden full evaluation and acceptance test<br/>at the level for candidate i"]:::lab
+  acc["Accepted<br/>the new current best"]:::lab
+  rej["Rejected<br/>listed and ranked"]:::lab
+  nj["Not judged<br/>the candidate's own code failed"]:::lab
+  refine["Refinement, then ablation<br/>and the closing checks"]:::later
+  close["Closing report<br/>through Figure 2a"]:::agent
+  finished(["Approach ended by the professor's mark"]):::human
+  hand["Handoff note"]:::agent
+  fresh["A fresh agent takes the slot<br/>and reads the handoff"]:::lab
+  idea(["Next idea<br/>back to Figure 2a"]):::agent
+
+  go --> cand --> full
+  full --> acc
+  full --> rej
+  full --> nj
+  acc --> refine --> close
+  acc --> close
+  rej --> close
+  nj --> close
+  close --> finished --> hand --> fresh --> idea
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
 ```
 
 - **Agreement** (Plan L190-198): a new approach needs a posted intent, a pre-flight check
@@ -298,30 +346,26 @@ who work on one problem. Time runs downward.
 
 ```{mermaid}
 sequenceDiagram
-  participant A as Student A (loss function)
-  participant B as Student B (optimizer)
-  participant S as Scorer (lab side)
+  participant A as Student A
+  participant B as Student B
+  participant S as Hidden evaluation
   participant L as Leaderboard
-  Note over L: current best = tuned baseline
+  Note over L: current best = the baseline
   par each student on its own schedule
-    A->>A: trials, screen: Good
+    A->>A: trials, report approved
   and
-    B->>B: trials, screen: Engineer, then Good
+    B->>B: trials, returned once, then approved
   end
   A->>S: candidate 1
-  S->>S: A against the baseline, k seeds each, same batch
-  S->>L: accepted: A is the current best
-  loop refinement of A, if it needs it: at most 3 rounds or 20% of the pool
-    A->>A: tune, compare with the current version on the working evaluation
-  end
-  A->>S: final tuned version: one hidden full evaluation with the current version
-  S->>L: if its mean is better, it is the current best's reference
-  B->>S: candidate 2, possibly while A is still refining
-  S->>S: B against the current best at that moment
-  S->>L: rejected: B is listed and ranked, A stays best
-  B->>B: handoff note, fresh agent, next approach
-  Note over A: ablation by a fresh agent (at most 2 rounds), then closing
-  A->>A: handoff note, fresh agent, next approach
+  S->>S: A against the baseline
+  S->>L: accepted, A is the current best
+  B->>S: candidate 2
+  S->>S: B against A, at a stricter level
+  S->>L: rejected, B is listed, A stays best
+  B->>B: closing report, handoff note
+  Note over B: a fresh agent starts the next approach
+  A->>A: closing report, handoff note
+  Note over A: a fresh agent starts the next approach
 ```
 
 - Candidate numbers count candidates on the problem from every student, so B's candidate
@@ -342,39 +386,52 @@ rule for shared fixes, and meetings across problems (D-040); and a candidate can
 a second problem it addresses, with a refund if it is accepted there (D-041). Spec revisions
 R5-23 and R5-24 carry the details. None of this is built yet (Phases 2 and 3).
 
+**Figure 4a. How results travel between problems.**
+
 ```{mermaid}
 flowchart LR
-  subgraph PA["Problem 1: broad and hard, several students"]
-    A["Student 1"]
-    A3["Student 3"]
+  subgraph PA["Problem 1"]
+    A["Student 1"]:::agent
   end
   subgraph PB["Problem 2"]
-    B["Student 2"]
+    B["Student 2"]:::agent
   end
-  KF["Key finding:<br/>pushed to every student<br/>and the postdoc"]
-  SUM["Completion summary:<br/>acknowledged by every student<br/>whose tags match"]
-  PF["Pre-flight before a new approach:<br/>matches across the project, and<br/>every other open problem answered<br/>addresses, informs or unrelated"]
-  PEND["Pending branch:<br/>shared code from any problem,<br/>usable before you merge"]
-  REF["Bug fix: each problem's current<br/>best re-run with it, then<br/>used as the reference"]
-  WAIT["Problem 2 waits on Problem 1:<br/>waits_on set by the postdoc or you,<br/>day clock stopped"]
-  CLEAR["Postdoc asked to review:<br/>Problem 1 posts a finding, a summary<br/>or code, or a student says use<br/>Cleared at once if Problem 1 closes"]
-  MEET["Meeting: a student may invite<br/>the authors of findings or<br/>reports it cites"]
-  MOVE["Student 2 moves to Problem 1<br/>after its approach ends: proposed by<br/>the postdoc, agreed with the student<br/>If they disagree, the student's choice stands"]
-  XN["Candidate also judged by<br/>Problem 2's evaluator<br/>Accepted: 25% of the approach's<br/>cost given back"]
+  KF["Key finding<br/>pushed to everyone at once"]:::later
+  SUM["Completion summary<br/>acknowledged where tags match"]:::later
+  CODE["Pending branch<br/>shared code before the merge"]:::later
+  MEET["Meeting<br/>authors of cited results invited"]:::later
+  PF["Pre-flight search<br/>before a new approach"]:::later
   A --> KF --> B
   A --> SUM --> B
-  A --> PEND --> B
-  PEND --> REF
-  B --> PF
-  PF -->|addresses or informs| A
-  B -->|Blocked request| WAIT
-  KF --> CLEAR
-  SUM --> CLEAR
-  PEND --> CLEAR
-  CLEAR -->|still blocked| WAIT
+  A --> CODE --> B
   B --> MEET --> A
-  WAIT --> MOVE --> PA
-  A -->|candidate that addresses Problem 2| XN
+  B --> PF -. "looks at every open problem" .-> PA
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+**Figure 4b. When one problem waits on another.**
+
+```{mermaid}
+flowchart TD
+  blocked["Student 2 is blocked by an issue<br/>that Problem 1 covers"]:::later
+  wait["Problem 2 waits on Problem 1<br/>its day clock stops"]:::later
+  news["Problem 1 posts a finding,<br/>a summary or shared code"]:::later
+  review{"Postdoc reviews:<br/>still blocked?"}:::later
+  resume(["Problem 2 resumes"]):::later
+  move["Student 2 may move to Problem 1<br/>after its approach ends"]:::later
+  cross["A Problem 1 candidate that addresses Problem 2<br/>is also judged by Problem 2's evaluator"]:::later
+  blocked --> wait --> news --> review
+  review -- "no, or Problem 1 closed" --> resume
+  review -- "yes" --> wait
+  wait -.-> move
+  news -.-> cross
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
 ```
 
 What the Plan already provided:
@@ -458,15 +515,18 @@ What the professor's answers add:
   describe and tests check; the settings named here (`objection_turns` 2,
   `screen.engineer_rounds` 5, `screen.due_share` 0.5, refinement 3 rounds and 20%,
   `ablation.max_rounds` 2), which are in spec Section 2.3 and the decision log.
-- **Fairly sure of:** the charts as a record of the professor's decisions of 14 December 2026.
-  The charts were copied unchanged from a working note, and they differ from the code and the
-  specification in three places that are kept on purpose until the owner decides which side
-  to change. Figure 2 says that after 4 rounds the student's choice stands, while the
-  specification says after 2 postdoc turns (`communication.objection_turns`). Figure 2 shows
-  the postdoc deciding a verdict, while the code also sends an accepted report to the
-  professor for a mark, and an approach ends only on that mark. Figure 2 has no outcome "not
-  judged" for a candidate, while the code has one (a challenger that failed through its own
-  code).
+- **Fairly sure of:** the charts. They were redrawn on 15 December 2026 from the professor's
+  working note of 14 December (`docs/notes/plans/research_flow.md`, which keeps the original
+  charts) so that each box is short, and five points were changed to follow the code and the
+  specification: the objection window is 2 postdoc turns (`communication.objection_turns`), not
+  4 rounds; a report the postdoc accepts goes to the professor for a mark; an approach ends
+  only when the professor rejects a report or approves a closing report (D-063;
+  `approach_ended` in `autoresearch/lab_view.py`); a candidate can end "not judged"; and the
+  leaderboard lists and ranks candidates without marking the current best. Which report
+  stages exist beside "close", and exactly what a student may do between the professor's
+  approval and naming a candidate, were not re-read for the redraw.
+- **Not rendered:** the charts were written without a Mermaid renderer at hand; the published
+  site is their first rendering.
 - **Unsure of:** how real agents behave in this flow. Nothing here has run with a real Claude
   session (see [the test lab](../design/test_lab.qmd), Section 9). The definition of *Good*
   ("more than delta in every screening seed") comes from the Plan, which is not in the public
