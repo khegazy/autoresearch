@@ -587,6 +587,26 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 
 ---
 
+## Q-UI-15. How many significant figures do the console's tables show?
+
+- **Asked by:** the adversarial review of the console pages, 16 Dec 2026.
+- **Why:** the plan says 4 significant figures for tables (`plans/experiment_pages.md`, Sec. 3.5); Revision 1 (R6) says values are carried with 6. The pages follow the plan: tables show 4, while filled placeholders and the curves' data carry 6.
+- **Options, with the recommendation marked:** (a) Keep it: 4 in tables, 6 underneath. **Recommended:** a seed-to-seed spread is rarely known to more than 2 or 3 figures, so 4 is enough to read and compare. (b) 6 everywhere.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-16. May a change of the private repository split an experiment's configurations?
+
+- **Asked by:** the adversarial review of the console pages, 16 Dec 2026.
+- **Why:** Revision 1 (R5) makes the evaluator's version part of a configuration's key, so that means of different evaluator versions are never mixed. The key holds the private repository's commit as of the lab's start. When that commit changes between starts (for example after a change of the stand-in's test settings), the same settings show as two configurations on the experiment pages. That tells the stand-in, which reads these pages, that the private repository changed.
+- **Options, with the recommendation marked:** (a) Keep it: correctness of the means first; the stand-in learns only that something private changed, not what. (b) Key on the evaluator's own files only (their content hash), so that a change elsewhere in the private repository does not split. **Recommended:** it keeps the means correct and splits only when scoring really changed; it needs a hash of the evaluator files at start.
+- **Meanwhile:** (a) is what is built; (b) is not started until you answer.
+- **Your answer:**
+
+---
+
 ## Q-UI-4 and Q-UI-3, restated after the review
 
 - **Q-UI-4 (W&B design), restated.** The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
