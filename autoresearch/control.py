@@ -291,12 +291,12 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
     if claude is None:
         logger.error("claude is not on PATH: no lab-side usage reading")
         return None
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_first_run_state(
-        home, home
-    )  # ``-p`` never asks to trust its folder; the file settles the onboarding
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": read_claude_token(claude_token), "DISABLE_AUTOUPDATER": "1"}  # fmt: skip  # a bad token file, or the rehearsal placeholder, is a ValueError: the configuration is wrong
     try:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # ``-p`` never asks to trust its folder; the file settles the onboarding. It trusts the probe session's folder
+        # (:func:`probe_session_reading`, same home): the file is never rewritten, so either reader's must serve both.
+        write_first_run_state(home, home / "work")
         done = subprocess.run(  # noqa: S603
             [claude, "-p", "/usage", "--output-format", "stream-json", "--verbose"],
             env=env, cwd=home, capture_output=True, text=True, timeout=SDK_TIMEOUT_S, check=True,
@@ -318,10 +318,13 @@ def sdk_usage_reading(claude_token: Path, home: Path) -> Reading | None:
             for limit in limits if isinstance(limits, list) else ():
                 # the kinds S13 read (16 Dec 2026, D-077): ``session`` is the five-hour window, ``weekly_all``
                 # the weekly one; ``weekly_scoped`` (one model) is not the plan's limit and is ignored
-                window = {"session": "five_hour", "five_hour": "five_hour", "weekly_all": "seven_day", "seven_day": "seven_day"}.get(str(limit.get("kind")))  # fmt: skip
+                window = {"session": "five_hour", "five_hour": "five_hour", "weekly_all": "seven_day", "seven_day": "seven_day"}.get(str(limit.get("kind"))) if isinstance(limit, dict) else None  # fmt: skip
                 if (
                     window
                     and isinstance(limit.get("percent"), int | float)
+                    and not isinstance(
+                        limit["percent"], bool
+                    )  # JSON true is no percentage
                     and 0 <= limit["percent"] <= 100
                 ):
                     percent.setdefault(window, float(limit["percent"]))
@@ -378,9 +381,8 @@ def probe_session_reading(
     With ``probe_command`` (``usage.probe_command``, rehearsal only) that command and its arguments run instead of
     ``claude``, and the token file must hold the placeholder: everything else is as for a real probe.
 
-    UNVERIFIED (proof S13; no real token was available): that the session starts without a trust or theme
-    dialog in a fresh home, that typed keys reach it once it has drawn anything, and that a ``setup-token``
-    session gets ``rate_limits``. Tested with the fake ``claude`` and ``tmux`` only.
+    Proof S13 (16 Dec 2026, D-077) took a full reading this way with a ``setup-token`` token in 4 s, with the
+    first-run state of :func:`~autoresearch.agent.write_first_run_state` in its home.
 
     Returns
     -------
@@ -399,10 +401,12 @@ def probe_session_reading(
     folder = (
         home / "work"
     )  # the session's folder, not the home itself: Claude Code keeps no trust of a home folder
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_first_run_state(home, folder)
     usage = home / ".lab" / "usage.json"
     try:
+        folder.mkdir(
+            mode=0o700, parents=True, exist_ok=True
+        )  # a failure here is a failed reading, which the owner is told of
+        write_first_run_state(home, folder)
         if (
             pane_dead(sessions.sockets, name) is not False
         ):  # no session, or its command has ended

@@ -1283,6 +1283,16 @@ because all pages share one address and cookie. The full reasoning, the alternat
   finds its tools through its tool search (S12 now calls `mcp__lab__lab_state` through a fake proxy; no token was used here).
   The stand-in (working folder is its home) gets no first-run state. An agent's allow rules are empty, so in auto mode the
   classifier judges each lab tool call; an allow rule `mcp__lab` in the managed settings would end that, and was not added.
+- **Review (16 Dec 2026, adversarial).** The tool server reaches only the agent's own proxy socket with the agent's own
+  login, and the proxy checks the role and phase of every call, so it gives an agent nothing it could not reach before.
+  Three fixes: a message that is not a JSON object (a batch, a string) was dropped without a reply and is now answered
+  with an error; a line that is not UTF-8 ended the server and is now one bad message; a tool name must be a plain ASCII
+  word. And `sdk_usage_reading` wrote the same `.claude.json` as the probe (one home, `usage-reader`) but trusted the
+  home instead of `<home>/work`; since the file is never rewritten, a probe that ran after `sdk_usage` started without
+  its folder's trust. Both readers now trust `<home>/work`. A failure to write that file (or to make the folder) is
+  now a failed reading (`usage.reading_missing`) instead of an exception that only the log saw. Left as it is: the
+  server answers one request at a time and ignores `notifications/cancelled`, so a long `submit_trial` holds the next
+  call (up to `TOOL_TIMEOUT_S`, 600 s, per socket operation).
 
 **D-075. The test lab's backups go to scratch (16 Dec 2026).**
 - **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
@@ -1323,3 +1333,6 @@ because all pages share one address and cookie. The full reasoning, the alternat
   `weekly_all` to the weekly one, and ignores `weekly_scoped` (one model). Its old loose match missed `session`
   and could have taken the one-model meter as the weekly one. This closes the issue
   `usage_reading_needs_profile_scope.md`, now deleted.
+  The review made the mapping robust to odd input: an entry that is not an object is skipped (it raised
+  `AttributeError` before, which ended the reading without `usage.reading_missing`), and a percentage of JSON `true` is
+  no percentage.
