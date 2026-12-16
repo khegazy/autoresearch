@@ -7,7 +7,7 @@ lab's Python with ``-I`` (no ``PYTHON*`` variable, no user site, no working fold
 JSON lines back. At its deadline ``serve`` sends ``SIGKILL`` to its process group (the child leads one) and stops waiting: a child stuck in an
 uninterruptible read ends only when the read returns, and nobody joins it.
 
-Three operations (:data:`OPS`), each a function of the request that runs *in the child*:
+Four operations (:data:`OPS`), each a function of the request that runs *in the child*:
 
 * ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
   line per folder, so the one a stall interrupted is the first without a line); the 30 s of
@@ -20,6 +20,9 @@ Three operations (:data:`OPS`), each a function of the request that runs *in the
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
   export first (for a hidden kind with the private repository's ``evaluator/`` laid over it). It writes the score record itself and prints nothing; the deadline is the
   caller's, because the scorer container legitimately runs for minutes.
+* ``wandb``: upload runs to Weights & Biases with the W&B Python library (:func:`upload`). It is the only
+  operation that is given a secret, the key, and only through ``Child(env=...)``; it reads no trial file (the lab
+  passes it numbers that a ``files`` child read).
 
 The child imports :mod:`autoresearch` from the folder this file is in, so it works whether the
 package is installed or only on ``PYTHONPATH`` of its parent.
@@ -86,6 +89,9 @@ class Child:
         JSON-serializable; ``request["op"]`` names the function of :data:`OPS` the child runs.
     timeout_s : float
         Seconds from now until :meth:`poll` kills the child.
+    env : dict of str to str, optional
+        Variables added to the child's minimal environment (``PATH`` and ``LANG``), and only to this child:
+        the lab never puts a secret in its own ``os.environ``, which every other child and container would inherit.
 
     Attributes
     ----------
@@ -99,16 +105,25 @@ class Child:
         Its exit code; ``None`` while it runs, or after a kill it has not yet been reaped for.
     """
 
-    def __init__(self, request: dict[str, Any], timeout_s: float) -> None:
+    def __init__(
+        self,
+        request: dict[str, Any],
+        timeout_s: float,
+        env: dict[str, str] | None = None,
+    ) -> None:
         self.errors: IO[bytes] = tempfile.TemporaryFile()
         with (
             tempfile.TemporaryFile() as given
         ):  # a file, not a pipe: a child that never reads cannot block the write
             given.write(json.dumps(request).encode())
             given.seek(0)
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+            environment = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LANG": "C.UTF-8",
+                **(env or {}),
+            }
             self.proc = subprocess.Popen(  # noqa: S603  (the lab's own Python and code)
-                CHILD, stdin=given, stdout=subprocess.PIPE, stderr=self.errors, env=env, close_fds=True, start_new_session=True,
+                CHILD, stdin=given, stdout=subprocess.PIPE, stderr=self.errors, env=environment, close_fds=True, start_new_session=True,
             )  # fmt: skip
         self.deadline, self.timed_out, self.finished, self.buffer, self.stderr = (
             time.monotonic() + timeout_s, False, False, bytearray(), "",
@@ -174,7 +189,11 @@ class Child:
             time.sleep(0.05)
 
     def kill(self) -> None:
-        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended."""
+        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended.
+
+        The W&B library's service process (``wandb-core``) starts a session of its own (seen with wandb 0.31.3), so a group kill does not
+        reach it; it ends by itself within a second of its parent's death (measured, and ``tests/test_wandb.py`` checks it).
+        """
         # Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse"
         # (https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap04.html): "A process
         # group ID shall not be reused by the system until the process group lifetime ends." So
@@ -416,7 +435,46 @@ def score(request: dict[str, Any]) -> None:
     scoring.score_trial(**{k: Path(v) if k in PATH_KEYS and v is not None else v for k, v in request["kwargs"].items()})  # fmt: skip
 
 
-OPS = {"files": read_files, "usage": usage, "score": score}
+# What the W&B library may collect about the machine, all off. The names are those of ``wandb.Settings`` in wandb 0.31.3
+# (https://docs.wandb.ai/models/ref/python/experiments/settings: ``x_disable_stats`` "Flag to disable the collection of
+# system metrics", ``x_disable_meta`` "... of system metadata", ``disable_git``, ``disable_code``, ``save_code``, ``console``,
+# ``x_save_requirements``, ``host``; ``x_disable_machine_info`` is in the signature but has no entry on that page). The library
+# sets ``host`` to the machine's name unless told otherwise, so it gets a fixed word. What still reaches W&B: the Python and library
+# versions and the platform string (``linux-x86_64``), which the library offers no setting to drop (read from the offline run file, D-072).
+WANDB_SETTINGS = {
+    "x_disable_stats": True, "x_disable_meta": True, "x_disable_machine_info": True, "x_save_requirements": False,
+    "disable_git": True, "disable_code": True, "save_code": False, "console": "off", "host": "autoresearch", "silent": True,
+    "program": "autoresearch", "x_executable": "python",
+}  # fmt: skip
+
+
+def upload(request: dict[str, Any]) -> None:
+    """Child side of ``wandb``: upload one run per item and print ``{trial, id}`` as soon as that run is finished.
+
+    ``request`` holds ``entity``, ``project`` and ``items``, each ``{trial, config, summary, curves}``: ``curves`` is the
+    ``series`` read of the trial's training log (:func:`read_series`), ``config`` and ``summary`` are the lab's own
+    records of the trial. The run id is the trial id: W&B's run ids may not contain ``/``, a backslash, ``#``, ``?``, ``%`` or ``:``
+    (https://docs.wandb.ai/models/ref/python/functions/init, ``id``) and a trial id is ``T-`` and digits.
+    ``resume="allow"`` makes a second upload of a trial (a crash after the upload and before the lab wrote it down) continue
+    the same run. The first failure ends the child with a traceback on standard error, so the first item without a line
+    is the one that failed.
+    """
+    import wandb
+
+    settings = wandb.Settings(**WANDB_SETTINGS)
+    for item in request["items"]:
+        rows: dict[int, dict[str, float]] = {}
+        for measure, curve in item["curves"].items():
+            for step, value in curve["points"]:
+                rows.setdefault(step, {})[measure] = value
+        with wandb.init(entity=request["entity"], project=request["project"], id=item["trial"], name=item["trial"], config=item["config"], settings=settings, resume="allow") as run:  # fmt: skip
+            for step in sorted(rows):
+                run.log(rows[step], step=step)
+            run.summary.update(item["summary"])
+        print(json.dumps({"trial": item["trial"], "id": run.id}), flush=True)
+
+
+OPS = {"files": read_files, "usage": usage, "score": score, "wandb": upload}
 
 
 def main() -> None:

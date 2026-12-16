@@ -17,8 +17,9 @@ and 7 and 9 ("Submission without double counting"). Read it top to bottom:
    the_lab.api experiments and the trial folders to each trial's final state (Section 4.2),
    retries lab faults, applies the professor's approvals (Section 7), moves ``pending`` batches
    to ``approved`` when no hold remains (gate 10), creates their experiments, and starts or
-   collects the one scorer child. It runs no Slurm command: the patched the_lab.api does, and
-   the lab only reads its experiments. Files a trial wrote and scoring are read in child
+   collects the one scorer child, and, if ``lab.yaml`` has a ``wandb`` block, at fixed times uploads
+   the numbers of finished visible trials to Weights & Biases (:meth:`Submission.upload`). It runs no
+   Slurm command: the patched the_lab.api does, and the lab only reads its experiments. Files a trial wrote and scoring are read in child
    processes that ``serve`` kills (:mod:`autoresearch.rread`), so a stalled file system cannot
    stop the step loop.
 
@@ -69,7 +70,7 @@ from pydantic import (
 )
 
 from autoresearch import rread, scoring
-from autoresearch.agent import podman_env
+from autoresearch.agent import check_private, podman_env
 from autoresearch.backup import _zone
 from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
@@ -335,6 +336,34 @@ class DigestConfig(Keys):
         return value
 
 
+WANDB_APP = "https://wandb.ai"  # where a run's page is; it redirects to the vendor's current host (checked 16 Dec 2026, D-072)
+_WANDB_NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"  # an entity or project, in a link and in ``wandb.init``: narrower than W&B's own names (a space is refused), and never one of ``/ \ # ? % :``
+
+
+class Wandb(Keys):
+    """``wandb`` of ``lab.yaml`` (Sec. 2.3, D-072): the lab uploads its own numbers of finished visible trials to one W&B project. ``null`` (the default of ``Settings.wandb``) turns it off.
+
+    ``key_file`` is relative to the private repository (``secrets/wandb_key``); it must be a regular file of the
+    owner with mode 600 (:func:`autoresearch.agent.check_private`) and is read only by the lab, which gives it to
+    the upload child alone. ``every_minutes`` is the spacing of the fixed upload times, counted from midnight UTC.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    entity: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
+    project: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
+    key_file: Annotated[
+        str,
+        StringConstraints(
+            pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+        ),
+    ]
+    every_minutes: int = Field(60, ge=1)
+
+    def url(self, trial: str) -> str:
+        """Return the address of a trial's W&B run, computed from these settings and the trial id (the run id)."""
+        return f"{WANDB_APP}/{self.entity}/{self.project}/runs/{trial}"
+
+
 class Settings(Keys):
     """The keys of ``lab.yaml`` that submission and the lab tools read (Sec. 2.3); node-hours become integer milli-node-hours."""
 
@@ -350,6 +379,7 @@ class Settings(Keys):
     packing: Packing = Packing()
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
+    wandb: Wandb | None = None
 
 
 class ShortQos(Keys):
@@ -467,6 +497,17 @@ FILE_CAP = 4096  # bytes of a started or exit file
 JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
 SCORER_SLACK_S = 60  # seconds beyond the attempts' timeouts that the scorer child gets for its copies and the staging
+UPLOADABLE = (
+    "scored",
+    "counted",
+    "failed",
+    "invalid",
+)  # the end states of a visible trial that are uploaded (plan R11)
+UPLOAD_MAX, UPLOAD_TRIAL_S = (
+    100,
+    120,
+)  # trials in one upload pass, and the seconds per trial of the child's deadline (a first ``wandb.init`` alone may take 90 s)
+UPLOAD_ATTEMPTS = 4  # a pass and its retries after 1, 4 and 16 minutes; the fourth failure in a row raises ``wandb.failed`` (D-072)
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
 
 
@@ -604,6 +645,24 @@ class Submission:
         self.scorer: tuple[str, rread.Child] | None = (
             None  # the trial being scored, and its child process
         )
+        self.uploaded: set[str] = (
+            set()
+        )  # trials in a ``wandb.uploaded`` event (lab-only: agents never read it)
+        self.uploader: tuple[list[str], rread.Child] | None = (
+            None  # the trials of the running upload pass and its child
+        )
+        self.upload_slot: int | None = (
+            None  # the newest fixed time a pass was due for; ``None`` until the first step, so a start is not a fixed time
+        )
+        self.upload_retry, self.upload_failures = (
+            0.0,
+            0,
+        )  # when the pass is tried again (0: not waiting), and the failures in a row
+        self.upload_stalls: dict[
+            str, int
+        ] = {}  # trial -> passes it was the first without a line in (not kept over a restart)
+        if lab.wandb is not None:  # refused at the start, not at the first pass
+            check_private(private / lab.wandb.key_file)
         self.load()
 
     # ------------------------------------------------------------------------------ start
@@ -628,7 +687,7 @@ class Submission:
             set(),
             set(),
         )
-        self.settled, self.posted = {}, {}
+        self.settled, self.posted, self.uploaded = {}, {}, set()
         self.reservations, self.reserved_batch = {}, {}
         for entry in read_jsonl(self.events.path):
             kind, subject, data = (
@@ -662,6 +721,8 @@ class Submission:
                 self.reservations[subject]["filled_at"] = data["at"]
             elif kind == "trial.reservation_released":
                 self.reservations[subject]["released"] = True
+            elif kind == "wandb.uploaded":
+                self.uploaded.update(data["trials"])
         # A run whose creation was cut off before it was announced (a crash between its record and
         # its first event) is cancelled, which charges nothing, if an agent's call made it: nobody
         # was told its id. The lab's own retry of a lab fault is announced instead: its record is
@@ -2080,8 +2141,10 @@ class Submission:
                         "could not cancel %s: %s", experiment["label"], error
                     )
 
-    def read_files(self, trials: list[str]) -> dict[str, dict[str, Any] | None]:
-        """Read the ``started`` and ``exit`` files of trials in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
+    def read_files(
+        self, trials: list[str], request: dict[str, Any] | None = None
+    ) -> dict[str, dict[str, Any] | None]:
+        """Read the ``started`` and ``exit`` files of trials (or the ``names`` and modes ``as`` of ``request``, :func:`autoresearch.rread.read_files`) in one child process killed after 30 s (R-READ step 6, spec Sec. 9).
 
         Returns
         -------
@@ -2098,7 +2161,7 @@ class Submission:
         if not trials:
             return {}
         ordered = sorted(trials, key=lambda t: (self.io_stalls.get(t, 0), t))
-        child = rread.Child({"op": "files", "cap": FILE_CAP, "items": [{"trial": t, "folder": str(self.root / "trials" / t)} for t in ordered]}, rread.READ_TIMEOUT_S)  # fmt: skip
+        child = rread.Child({"op": "files", "cap": FILE_CAP, "items": [{"trial": t, "folder": str(self.root / "trials" / t)} for t in ordered], **(request or {})}, rread.READ_TIMEOUT_S)  # fmt: skip
         child.wait()
         found: dict[str, dict[str, Any] | None] = {
             line["trial"]: line for line in child.lines if line.get("trial") in ordered
@@ -2373,6 +2436,126 @@ class Submission:
                 rread.Child(request, SCORER_ATTEMPTS * timeout + SCORER_SLACK_S),
             )
 
+    def upload(self) -> None:
+        """Upload finished visible trials to Weights & Biases at fixed times (D-072); polled once per step like :meth:`score`. Does nothing unless ``lab.yaml`` has a ``wandb`` block.
+
+        A trial is uploaded once: only a ``T-`` trial of a kind in :data:`~autoresearch.scoring.VISIBLE_KINDS`, in one of
+        :data:`UPLOADABLE`, not yet in a ``wandb.uploaded`` event. Nothing here changes a trial's state, score or charge,
+        and nothing is written where an agent reads (``result.json``, ``get_trial``, the events agents are shown).
+
+        1. **Collect:** when the upload child has ended, a ``wandb.uploaded`` event (journal only) lists the trials it
+           finished. If not every trial of the pass is done, the first one without a line is the one that failed (the child
+           stops at its first failure, and a killed one leaves no line): it goes last in the next pass. The failure is
+           logged with the child's error text; it is tried again after 1, 4 and 16 minutes, and the
+           :data:`UPLOAD_ATTEMPTS`-th failure in a row raises ``wandb.failed``. Then the next fixed time is waited for.
+        2. **Start:** at the first step after each fixed time (every ``wandb.every_minutes`` from midnight UTC; the start of
+           the lab is not one, so upload times never show when a trial was scored), or when a retry is due, the oldest
+           :data:`UPLOAD_MAX` trials to upload are read in one ``files`` child (the ``series`` read of
+           ``out/train_log.jsonl``: bounded, killable, and never given the key) and the lab's records of them are
+           handed to a second child, the only process that gets the key (``WANDB_API_KEY`` in its own environment, read
+           from the mode-600 ``wandb.key_file`` now, never kept in ``os.environ``) and with W&B's folders in a mode-700
+           folder of the scratch area (``WANDB_DIR`` and the others, and ``HOME``, so the library never writes in the home folder).
+        """
+        cfg = self.lab.wandb
+        if cfg is None:
+            return
+        now = self.clock().timestamp()
+        slot = int(now // (cfg.every_minutes * 60))
+        self.upload_slot = slot if self.upload_slot is None else self.upload_slot
+        failed = None
+        if self.uploader is not None:
+            trials, child = self.uploader
+            if not child.poll():
+                return
+            self.uploader = None
+            done = [
+                t
+                for t in dict.fromkeys(line.get("trial") for line in child.lines)
+                if t in trials
+            ]
+            if done:
+                self.uploaded.update(done)
+                emit(
+                    self.events,
+                    "wandb.uploaded",
+                    "wandb",
+                    f"{len(done)} trials were uploaded to W&B",
+                    data={"trials": done},
+                )
+            if len(done) < len(trials):
+                culprit = next(t for t in trials if t not in done)
+                self.upload_stalls[culprit] = self.upload_stalls.get(culprit, 0) + 1
+                failed = f"{culprit} was not uploaded (killed: {child.timed_out}): {child.stderr}"
+            else:
+                self.upload_failures = 0
+        if (
+            self.uploader is None
+            and failed is None
+            and (slot > self.upload_slot or 0 < self.upload_retry <= now)
+        ):
+            self.upload_slot, self.upload_retry = slot, 0.0
+            pending = sorted((t for t, r in self.runs.items() if t.startswith("T-") and r.kind in scoring.VISIBLE_KINDS and self.state(t) in UPLOADABLE and t not in self.uploaded), key=lambda t: (self.upload_stalls.get(t, 0), t))[:UPLOAD_MAX]  # fmt: skip
+            read = (
+                self.read_files(
+                    pending,
+                    {
+                        "names": {"log": ["out", "train_log.jsonl"]},
+                        "as": {"log": "series"},
+                    },
+                )
+                if pending
+                else {}
+            )
+            # Imported here, not at the top: trial_tools imports this module.
+            from autoresearch.trial_tools import TrialTools
+
+            tools, items = TrialTools(self), []
+            for trial in pending:
+                line = read.get(trial)
+                if line is None or line["io"]:
+                    continue  # a read that stalled or failed: the trial waits for the next pass
+                run, result, score = (
+                    self.runs[trial],
+                    self.results.get(trial),
+                    tools.score(trial),
+                )
+                times = (
+                    (result.started_at, result.finished_at) if result else (None, None)
+                )
+                items.append({
+                    "trial": trial, "curves": line["found"].get("log", {}),
+                    "config": {**run.model_dump(mode="json", include={"kind", "problem", "approach", "student", "template", "overrides", "seed", "steps"}), "state": self.state(trial)},
+                    "summary": {
+                        "scores": {"cases": score["cases"], "mean": {m: tools.working_mean([trial], m) for m in sorted({m for c in score["cases"].values() for m in c})}} if score and score["status"] == "ok" else None,
+                        "charge_node_hours": result.charge_node_hours if result else None,
+                        "elapsed_s": (datetime.fromisoformat(times[1]) - datetime.fromisoformat(times[0])).total_seconds() if all(times) else None,
+                    },
+                })  # fmt: skip
+            if items:
+                folder = self.root / "wandb"
+                try:
+                    shutil.rmtree(
+                        folder, ignore_errors=True
+                    )  # the runs of the last pass are in W&B by now; the folder only holds the library's local copies
+                    folder.mkdir(mode=0o700)
+                    check_private(folder, folder=True)
+                    env = {"WANDB_API_KEY": check_private(self.state_dir.parent / cfg.key_file).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
+                    env |= {
+                        f"WANDB_{name}": str(folder)
+                        for name in ("DIR", "CONFIG_DIR", "CACHE_DIR", "DATA_DIR")
+                    }
+                    self.uploader = ([i["trial"] for i in items], rread.Child({"op": "wandb", "entity": cfg.entity, "project": cfg.project, "items": items}, UPLOAD_TRIAL_S * len(items) + 60, env))  # fmt: skip
+                except (OSError, ValueError) as error:
+                    failed = f"the key file or the scratch folder is refused: {error}"
+        if failed is not None:
+            self.upload_failures += 1
+            logger.error(
+                "W&B upload failed (%s in a row): %s", self.upload_failures, failed
+            )
+            if self.upload_failures == UPLOAD_ATTEMPTS:
+                emit(self.events, "wandb.failed", "wandb", f"the W&B upload failed {UPLOAD_ATTEMPTS} times in a row; the lab's log has the error text")  # fmt: skip
+            self.upload_retry = now + 60 * 4 ** (self.upload_failures - 1) if self.upload_failures < UPLOAD_ATTEMPTS else 0.0  # fmt: skip
+
     def step(self) -> None:
         """One pass of everything that moves trials, in this order (Sec. 4); call under the lab's lock.
 
@@ -2385,6 +2568,7 @@ class Submission:
         self.promote()
         self.launch()
         self.score()
+        self.upload()
 
     def clean_after_crash(self) -> None:
         """Cold-start step 10: remove what a ``serve`` that was killed left behind (spec Sec. 9, step 10; ``docs/notes/plans/wp9b_part2.md`` item 7).
@@ -2444,10 +2628,11 @@ class Submission:
             shutil.rmtree(folder, ignore_errors=True)
 
     def close(self) -> None:
-        """Kill the scorer child, if one runs (``serve``'s shutdown); the trial is scored again at the next start."""
-        if self.scorer is not None:
-            self.scorer[1].close()
-            self.scorer = None
+        """Kill the scorer child and the upload child, if they run (``serve``'s shutdown); the trial is scored again at the next start, and uploaded at a later fixed time."""
+        for running in (self.scorer, self.uploader):
+            if running is not None:
+                running[1].close()
+        self.scorer = self.uploader = None
 
 
 def write_lab_files(root: Path, instance: str, preamble: str) -> None:
