@@ -1533,9 +1533,12 @@ class Console:
         What it cannot catch (the owner was told, Q-UI-3): a paraphrase ("about a third", "twice the baseline's"); a number in
         words; a number split by something other than a point ("0.12 35"); a value worked out from the ones shown (a ratio, a
         difference, an exponential, a rounding to 2 figures or fewer). It also refuses an unrelated number that has the same
-        digits, such as ``123`` against 0.1234: the message says which number, and the owner writes it differently. Nothing is
-        refused for the stand-in's console or while no verdict is released, so no refusal shows that a candidate is being
-        evaluated.
+        digits, such as ``123`` against 0.1234: the message says which number, and the owner writes it differently. The digits of
+        a lab id (``T-000123``, ``C-P-001-01``) are not compared, because an id names a record and cannot be written otherwise.
+
+        The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
+        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``). Nothing is refused for
+        the stand-in's console, so no refusal shows it that hidden numbers exist.
 
         Raises
         ------
@@ -1546,8 +1549,12 @@ class Console:
         if self.standin or not texts:
             return
         keys: set[str] = set()
+        cases: set[str] = (
+            set()
+        )  # each ``key=value`` override of a hidden case a page shows
         for c in self.flow.trials.released_candidates():
             d = self.hidden(c)
+            cases |= {o for r in d["runs"] for o in self.sub.runs[r[3]].overrides}
             for value in [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]:
                 if value is None or not math.isfinite(value) or value == 0:
                     continue
@@ -1557,9 +1564,14 @@ class Console:
                 keys |= {digit_key(fmt(value))} | {digit_key(f"{abs(value):.{n - 1}e}") for n in range(MIN_SIGNIFICANT, 18)} | {digits[:n] for n in range(MIN_SIGNIFICANT, 18)}  # fmt: skip
         keys.discard("")
         for field, text in texts.items():
+            text = re.sub(
+                r"\d", lambda m: str(int(m[0])), text
+            )  # any script's digits become 0 to 9 first
+            if found := [m[0] for m in re.finditer(rf"\b[HL]-[0-9]{{{WIDTH['H']},}}", text)] + sorted(o for o in cases if o in text):  # fmt: skip
+                raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             for number in re.findall(
-                r"\d+(?:\.\d+)?", re.sub(r"\d", lambda m: str(int(m[0])), text)
-            ):  # any script's digits become 0 to 9 first
+                r"\d+(?:\.\d+)?", re.sub(r"\b[A-Z]{1,4}-[0-9][0-9-]*", " ", text)
+            ):  # a lab id's digits are not a number
                 if (key := digit_key(number)) and (key in keys or key[:17] in keys):
                     raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
 

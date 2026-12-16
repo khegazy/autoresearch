@@ -408,3 +408,44 @@ def test_the_limits_are_those_the_docstring_gives(tmp_path, released):
         assert (
             "a hidden-detail page shows" not in owner.act("/message", text=evasion).text
         ), evasion
+
+
+# ------------------------------------------------------------------------------ the review's tests (adversarial review of D-076)
+
+
+def test_a_lab_id_whose_digits_match_a_hidden_number_is_not_refused(tmp_path, released):
+    """An id such as ``T-000731`` has the digits of the hidden 0.0731 but names a record; the owner cannot write it another way."""
+    owner = rig_for(tmp_path, released)
+    key = digit_key(fmt(BASE))  # "731", the best arm's score of case c1 and seed 0
+    for text in (f"look at T-000{key} and A-{key}", f"see C-P-001-01 and P-{key}"):
+        assert owner.act("/message", text=text).status_code == 200, text
+    assert (
+        owner.act("/message", text=f"T-000{key} scored {fmt(BASE)}").status_code == 400
+    )  # the number itself still is
+
+
+def test_a_hidden_run_id_or_hidden_case_is_refused_as_the_numbers_are(
+    tmp_path, released
+):
+    """The page also shows run ids (an ``H-`` id counts the hidden runs) and the hidden cases' overrides; the owner's answer was "any number shown on that page"."""
+    owner, c = rig_for(tmp_path, released), record(released)
+    run = c.challenger_runs[0]
+    case = released.sub.runs[run].overrides[0]  # e.g. problem.case=c1
+    for path, fields in boxes(released):
+        for typed in (run, case, "L-000001"):
+            got = owner.act(
+                path,
+                **{
+                    k: f"see {typed} here" if v == "{}" else v
+                    for k, v in fields.items()
+                },
+            )
+            assert (
+                got.status_code == 400 and "a hidden-detail page shows" in got.text
+            ), (path, typed)
+    assert (
+        rig_for(tmp_path / "s", released, "stand_in")
+        .act("/message", text=f"see {run}")
+        .status_code
+        == 200
+    )

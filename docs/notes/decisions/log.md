@@ -1281,4 +1281,10 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** The owner repeating a hidden number in other words (the check cannot see it), or choosing
   (a) again. Then drop the route, the link and the check (`Console.hidden_page`, `Console.refuse_hidden_numbers`); the
   `effective_runs` and `released_candidates` helpers stay useful.
+- **Changed by the adversarial review (16 Dec 2026).** The owner's answer was "any number shown on that page"; the
+  page also shows run ids and the hidden cases' overrides. Any `H-` or `L-` id (its number counts the hidden runs) and
+  any shown `key=value` override are now refused as text, and the digits of a lab id (`T-000123`) are no longer
+  compared, since an id cannot be written another way. Open: false refusals of plain numbers grow with the hidden values
+  released (a simulation refused 50 % of the integers 100 to 999 after 500 values, 91 % after 2000); comparing the size
+  of a number as well as its digits would end most of them and is not built (`docs/design/console.qmd`).
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

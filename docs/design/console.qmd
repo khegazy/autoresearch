@@ -104,15 +104,21 @@ never the stand-in's, shows a candidate's hidden numbers once its verdict is rel
    mantissa's digits, with no point, sign, exponent or leading zeros, so `0.1235`, `.1235`, `12.35%` and `1.235e-1`
    are one number). Each hidden value of every released candidate is reduced at the 4 figures the page shows, at every
    rounding from 3 to 17 significant figures (`console.MIN_SIGNIFICANT`) and at every truncation. Each number typed
-   (digits with an optional fraction, digits of any script) is refused if it is in that set. The message names the
-   box and the number typed, never the value it matched.
+   (digits with an optional fraction, digits of any script) is refused if it is in that set, except the digits of a
+   lab id (`T-000123`, `C-P-001-01`), which name a record and could not be written another way. The page's other
+   numbers are refused as text: any `H-` or `L-` run id (its number counts the hidden runs) and any `key=value`
+   override of a hidden case the page shows. The message names the box and what was typed, never the value it
+   matched.
 5. **What it cannot catch.** A paraphrase ("about a third", "twice the baseline's"), a number in words, a number split
    by anything but a decimal point, a value worked out from the shown ones (a ratio, a difference, an exponential),
    and a rounding to 2 figures or fewer. It also refuses an unrelated number that happens to have the same digits (for
-   example `123` against 0.1234); the owner then writes the number differently. The owner was told of the first limit
-   when he chose (b).
-6. **Where the refusal is off.** For the stand-in's console, and while no verdict is released, because a refusal
-   there would show that hidden numbers exist. So a refusal tells the owner nothing he has not already seen.
+   example `123` against 0.1234); the owner then writes the number differently. These false refusals grow with the
+   number of hidden values released: a simulation of the rule (review of 16 Dec 2026, random log-normal values) refused
+   15 % of the integers 100 to 999 after 100 hidden values, 50 % after 500 and 91 % after 2000 (4-digit integers: 2 %,
+   8 %, 27 %). A candidate shows about 2 x cases x seeds + 10 values. The owner was told of the first limit
+   when he chose (b); the second is open (see Confidence).
+6. **Where the refusal is off.** For the stand-in's console, because a refusal there would show that hidden numbers
+   exist. While no verdict is released only run ids are refused, since no other hidden value is shown. So a refusal tells the owner nothing he has not already seen.
 
 The Phase 1 pages:
 
@@ -220,7 +226,9 @@ charts look in a real browser (not tried). Sure of the hidden-detail page's rule
 both consoles) and that the refusal catches every way of typing a number that the tests try (exact, rounded, with and without the leading
 zero, scientific, percentage, wide digits). Unsure of: whether 3 significant figures is the right floor for a rounding (2 would also catch
 "about 0.12" for 0.1234, and would refuse most two-digit numbers; this is this build's choice, not the owner's), and whether the owner
-will find the occasional refusal of an unrelated number acceptable in practice.
+will accept the refusal of unrelated numbers once many candidates are released (item 5 of the hidden-detail page: about half of all 3-digit integers
+after 500 hidden values). A rule that also compares the size of a number, not only its digits, would end most of these; it is not
+built.
 
 ## Connections
 
