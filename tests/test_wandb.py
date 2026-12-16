@@ -15,6 +15,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -612,6 +613,29 @@ def test_a_hung_child_is_killed_at_its_deadline_and_the_library_service_process_
     )
 
 
+def test_a_pass_that_stops_making_progress_is_killed_after_one_trials_time_not_the_whole_pass(
+    tmp_path, uploads, monkeypatch
+):
+    # Review of D-072: the deadline was 120 s per trial of the pass plus 60 s, so a full pass that hung (a network that
+    # stops during ``run.finish``) held the upload for 3.4 hours, and ``wandb.failed`` came only after four of them.
+    monkeypatch.setattr(submission, "UPLOAD_TRIAL_S", 3)
+    lab = make_lab(tmp_path)
+    for seed in range(3):
+        trial(lab, seed)
+    uploads.mode = {"FAKE_WANDB": "hang"}
+    lab.sub.upload()
+    to_next_time(lab)
+    lab.sub.upload()
+    [child] = uploads.children
+    assert child.deadline - time.monotonic() <= 3
+    wait_for(
+        lambda: (lab.sub.upload(), lab.sub.uploader is None)[1],
+        "the kill",
+        timeout=20,
+    )
+    assert child.timed_out and lab.sub.upload_failures == 1
+
+
 def test_closing_the_submission_kills_a_running_upload_child(tmp_path, uploads):
     lab = make_lab(tmp_path)
     trial(lab, 0)
@@ -690,6 +714,29 @@ def test_a_malformed_or_huge_training_log_is_cut_by_the_series_read_and_never_st
         items[huge]["curves"]["loss"]["partial"] is True
     )  # a long file is read at its end only
     assert b"not json" not in run_file(lab, ok)
+
+
+def test_a_measure_named_like_the_labs_own_numbers_or_w_and_bs_keys_cannot_overwrite_them(
+    tmp_path, uploads
+):
+    # Review of D-072: the library copies the last logged value of every measure into the run's summary, and the summary
+    # is written at the end of the run, after ``summary.update``; so a trial that logs ``elapsed_s`` at its last step
+    # replaced the lab's elapsed time in W&B (found in the offline run file). Its measures go under ``train_log/``.
+    lab = make_lab(tmp_path)
+    rows = [{"step": s, "loss": 1.0, "elapsed_s": 98765.4, "charge_node_hours": 87654.3, "scores": 76543.2} for s in (0, 1)]  # fmt: skip
+    t = trial(lab, 0, log=rows)
+    assert upload_pass(lab) == {t}
+    data = run_file(lab, t)
+    for key, planted in ((b"elapsed_s", b"98765.4"), (b"charge_node_hours", b"87654.3"), (b"scores", b"76543.2")):  # fmt: skip
+        bare = [
+            i
+            for i in range(len(data))
+            if data.startswith(key, i) and data[i - 1 : i] != b"/"
+        ]
+        assert bare and planted not in data[bare[-1] : bare[-1] + 40], (
+            key
+        )  # the run's last summary holds the lab's value
+        assert b"train_log/" + key in data, key  # the trial's own curve is still there
 
 
 # --- the console -----------------------------------------------------------------------------

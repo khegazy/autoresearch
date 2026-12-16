@@ -454,7 +454,8 @@ def upload(request: dict[str, Any]) -> None:
     ``request`` holds ``entity``, ``project`` and ``items``, each ``{trial, config, summary, curves}``: ``curves`` is the
     ``series`` read of the trial's training log (:func:`read_series`), ``config`` and ``summary`` are the lab's own
     records of the trial. The run id is the trial id: W&B's run ids may not contain ``/``, a backslash, ``#``, ``?``, ``%`` or ``:``
-    (https://docs.wandb.ai/models/ref/python/functions/init, ``id``) and a trial id is ``T-`` and digits.
+    (https://docs.wandb.ai/models/ref/python/functions/init, ``id``; wandb 0.31.3's ``Settings.validate_run_id`` refuses ``:;,#?/'``)
+    and a trial id is ``T-`` and digits. The trial's measures are logged as ``train_log/<measure>``, never under the lab's own names.
     ``resume="allow"`` makes a second upload of a trial (a crash after the upload and before the lab wrote it down) continue
     the same run. The first failure ends the child with a traceback on standard error, so the first item without a line
     is the one that failed.
@@ -464,9 +465,11 @@ def upload(request: dict[str, Any]) -> None:
     settings = wandb.Settings(**WANDB_SETTINGS)
     for item in request["items"]:
         rows: dict[int, dict[str, float]] = {}
+        # The trial's names go under one prefix: the library copies each measure's last value into the summary when the run
+        # ends, so a bare ``elapsed_s`` or ``scores`` would replace the lab's own number (review of D-072).
         for measure, curve in item["curves"].items():
             for step, value in curve["points"]:
-                rows.setdefault(step, {})[measure] = value
+                rows.setdefault(step, {})[f"train_log/{measure}"] = value
         with wandb.init(entity=request["entity"], project=request["project"], id=item["trial"], name=item["trial"], config=item["config"], settings=settings, resume="allow") as run:  # fmt: skip
             for step in sorted(rows):
                 run.log(rows[step], step=step)

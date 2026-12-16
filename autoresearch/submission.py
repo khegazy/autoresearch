@@ -48,6 +48,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -506,7 +507,7 @@ UPLOADABLE = (
 UPLOAD_MAX, UPLOAD_TRIAL_S = (
     100,
     120,
-)  # trials in one upload pass, and the seconds per trial of the child's deadline (a first ``wandb.init`` alone may take 90 s)
+)  # trials in one upload pass, and the seconds the child has for each trial, counted again from each trial it finishes (``wandb.init`` gives up after 90 s)
 UPLOAD_ATTEMPTS = 4  # a pass and its retries after 1, 4 and 16 minutes; the fourth failure in a row raises ``wandb.failed`` (D-072)
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
 
@@ -2465,7 +2466,11 @@ class Submission:
         failed = None
         if self.uploader is not None:
             trials, child = self.uploader
+            before = len(child.lines)
             if not child.poll():
+                # A trial was finished: the next one gets its own time, so a hang is found in minutes.
+                if len(child.lines) > before:
+                    child.deadline = time.monotonic() + UPLOAD_TRIAL_S
                 return
             self.uploader = None
             done = [
@@ -2544,7 +2549,7 @@ class Submission:
                         f"WANDB_{name}": str(folder)
                         for name in ("DIR", "CONFIG_DIR", "CACHE_DIR", "DATA_DIR")
                     }
-                    self.uploader = ([i["trial"] for i in items], rread.Child({"op": "wandb", "entity": cfg.entity, "project": cfg.project, "items": items}, UPLOAD_TRIAL_S * len(items) + 60, env))  # fmt: skip
+                    self.uploader = ([i["trial"] for i in items], rread.Child({"op": "wandb", "entity": cfg.entity, "project": cfg.project, "items": items}, UPLOAD_TRIAL_S, env))  # fmt: skip
                 except (OSError, ValueError) as error:
                     failed = f"the key file or the scratch folder is refused: {error}"
         if failed is not None:

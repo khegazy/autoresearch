@@ -1266,7 +1266,7 @@ because all pages share one address and cookie. The full reasoning, the alternat
      A trial that failed (the first one without a line, the child stops at its first failure) goes last in the next pass. In memory only.
      In a stand-in lab the owner's `operations` events go to the stand-in's inbox as `scorer.failed` does; the text of `wandb.failed`
      names neither entity nor project.
-  4. *Size of a pass.* At most 100 trials, a deadline of 120 s per trial plus 60 s; the rest wait for the next fixed time.
+  4. *Size of a pass.* At most 100 trials; the child has 120 s for each trial, counted again from each trial it finishes (changed by the review below); the rest wait for the next fixed time.
   5. *The key file* is checked (`check_private`: regular file, owner, mode 600, not a link) when the `Submission` is built, so a bad file
      stops the start, and again at every pass (a file whose mode changed counts as a failure). `key_file` must be relative and inside the
      private repository (a pattern, no `..`). `wandb` refuses unknown keys, as `digest` does.
@@ -1299,3 +1299,21 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** Set `wandb: null` (nothing runs). To drop the feature: remove `Submission.upload`, `rread.upload` and
   `WANDB_SETTINGS`, the `Wandb` model, the console link, the `wandb.failed` row and the `wandb` dependency. To let trials call W&B themselves,
   the owner would have to choose again between the plan's options A and B (Q-UI-4), which this decision does not allow.
+- **Review** (adversarial review with a fresh context, 16 Dec 2026; tests in `tests/test_wandb.py`).
+  - *Fixed: a trial could overwrite the lab's own numbers in W&B.* The library copies each logged measure's last value into the run's
+    summary when the run ends, after `run.summary.update`; a trial whose `train_log.jsonl` logged `elapsed_s`, `charge_node_hours` or
+    `scores` at its last step replaced the lab's value (seen in the offline run file). `rread.upload` now logs the trial's measures as
+    `train_log/<measure>`, which also keeps names such as `_step` and `_wandb` off W&B's own keys. Test:
+    `test_a_measure_named_like_the_labs_own_numbers_or_w_and_bs_keys_cannot_overwrite_them` (failed before the fix).
+  - *Fixed: a hung pass held the upload for hours.* The deadline was 120 s per trial of the pass plus 60 s (3.4 hours for 100 trials),
+    so a pass that hung after `wandb.init` (which gives up by itself after 90 s, measured) blocked uploads for hours and `wandb.failed`
+    came only after four such passes. The child now has `UPLOAD_TRIAL_S` from its start and again from each trial it finishes. Test:
+    `test_a_pass_that_stops_making_progress_is_killed_after_one_trials_time_not_the_whole_pass` (failed before the fix).
+  - *Corrected:* wandb 0.31.3's code (`Settings.validate_run_id`) refuses `:;,#?/'` in a run id, not the page's `/ \ # ? % :`; a trial id has
+    none of either. The comments now say both.
+  - *Not fixed, asked (Q-UI-19):* the run id is the trial id, and trial ids start again at `T-000001` in every lab instance, so two
+    instances (or a rebuilt test lab) that upload to the same project would continue each other's runs through `resume="allow"`.
+  - *Checked, no fault found:* the key in no file of the W&B folder, no error text and no traceback (an online run against a closed local
+    port, a short key and an empty key); `wandb.failed` reaches the stand-in's inbox with the subject `wandb` and a fixed summary only; the
+    `series` read bounds every crafted log tried; names such as `/`, `a//b`, `..` and `_wandb` do not fail an offline upload (whether
+    W&B's server accepts them was not checked).

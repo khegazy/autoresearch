@@ -80,7 +80,7 @@ def test_one_tiny_run_is_uploaded_and_w_and_b_holds_its_curve_scores_and_setting
     ) and run.summary["charge_node_hours"] == pytest.approx(0.05)
     rows = run.history(samples=100, pandas=False)
     assert {r["_step"] for r in rows} == {i * 10 for i in range(20)} and rows[-1][
-        "loss"
+        "train_log/loss"
     ] == pytest.approx(1 / 20, rel=1e-5)
     print(
         f"the library reports the run at {run.url}; the lab's console links {lab.sub.lab.wandb.url(trial)}"

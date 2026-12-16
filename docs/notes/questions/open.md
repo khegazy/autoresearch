@@ -601,6 +601,24 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 
 ---
 
+## Q-UI-19. May two lab instances share one W&B project?
+
+- **Asked by:** the adversarial review of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** the W&B run id is the trial id, as you chose, and every lab instance numbers its trials from `T-000001`. Uploads use
+  `resume="allow"`, which "resumes from the last step" of an existing run with that id (W&B's `wandb.init` reference,
+  https://docs.coreweave.com/models/ref/python/functions/init, read 16 Dec 2026). So if two instances, or a test lab that is rebuilt,
+  upload to the same project, the second lab's `T-000001` is written into the first lab's run: its earlier steps are dropped and its
+  summary and settings replace the first lab's, with no error. The same page says a deleted run's id "cannot be reused", so deleting
+  the old runs instead makes every later upload of those ids fail.
+- **Options, with the recommendation marked:** (a) One W&B project per lab instance, written in the user page; no code change.
+  **Recommended**: nothing to build, and the console's link stays as it is. (b) Run id `<instance>--<trial>` (the name stays the trial
+  id): safe even when a project is shared, but the id is no longer the trial id you chose, and an instance name would have to be
+  checked against W&B's id rules.
+- **Meanwhile:** (a): the user page `docs/user/console.qmd` says so; the code is unchanged.
+- **Your answer:**
+
+---
+
 ## Q-UI-4 and Q-UI-3, restated after the review
 
 - **Q-UI-4 is answered (16 Dec 2026, option C below; moved to `answered.md`).** Restated text, kept for Q-UI-3's context: The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.

@@ -696,16 +696,16 @@ every `step`, after `score`, like the scorer, and keeps one pass at a time.
    turns off system metrics, system metadata, machine info, git and code capture, console capture and the requirements file, sets
    the host name to a fixed word, and `WANDB_ERROR_REPORTING=false` turns off the library's error reports. What still reaches W&B
    (read from an offline run file): the Python version, the library version and the platform string.
-5. **The run.** The run id and name are the trial id (`T-000012`; W&B refuses `/ \ # ? % :` in an id), `resume="allow"` so that an
-   upload repeated after a crash continues the same run. Each logged row is one step with every measure that has a point there
+5. **The run.** The run id and name are the trial id (`T-000012`; W&B's page refuses `/ \ # ? % :` in an id, and wandb 0.31.3's code `:;,#?/'`), `resume="allow"` so that an
+   upload repeated after a crash continues the same run. Each logged row is one step with every measure that has a point there, named `train_log/<measure>` (a bare name such as `elapsed_s` would replace the lab's own number in the summary, which the library fills from the last logged values when the run ends)
    (at most `rread.SERIES_MEASURES` measures and about 200 points each: Q-UI-18); the summary holds `scores` (the cases and the
    mean per measure, only for an `ok` record), `charge_node_hours` and `elapsed_s`; the config holds kind, problem, approach,
    student, template, overrides, seed, steps and state.
 6. **Failure.** The child stops at its first failure, so the first trial of the pass without a line is the one that failed (it goes
    last in the next pass, `upload_stalls`). The pass is tried again after 1, 4 and 16 minutes; the fourth failure in a row raises
    `wandb.failed` (owner, operations, not urgent), and the next fixed time tries again without a second ping. A key file that is no
-   longer mode 600 counts as a failure too. A pass has at most `UPLOAD_MAX` (100) trials and a deadline of 120 s per trial plus
-   60 s; the rest wait for the next fixed time. `Submission.close` kills a running upload child with the scorer's. Nothing here can stop the step loop.
+   longer mode 600 counts as a failure too. A pass has at most `UPLOAD_MAX` (100) trials and 120 s for each trial, counted again
+   from each trial the child finishes (so a hang is found in about two minutes, not after the whole pass's time); the rest wait for the next fixed time. `Submission.close` kills a running upload child with the scorer's. Nothing here can stop the step loop.
 7. **The console.** `Console.wandb_link` gives the owner's trial page and per-seed table a link `https://wandb.ai/<entity>/<project>/runs/<trial>`
    (`Wandb.url`), only for a trial in `Submission.uploaded`; the stand-in's console shows no link, column, entity or project.
 
