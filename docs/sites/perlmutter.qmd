@@ -493,6 +493,29 @@ and running `tests/site/test_walls_site.py`. Every `podman-hpc` call used the la
    holds a file, because `git archive` of an empty tree is an empty tar (10 240 zero bytes, measured) that `tarfile.open` refuses (the scorer's
    `stage_evaluator` then fails with `ReadError`; a real lab always has `evaluate.py`).
 
+## 14. What the dress rehearsal measured (15 December 2026)
+
+Measured while running the dress rehearsal (`docs/design/test_lab.qmd`, Section 9) on a Perlmutter login node.
+
+1. **A job cancelled while it waits is recorded without a start.** the_lab.api's record of a job that `scancel`
+   ended while it was still pending has `slurm_state` `CANCELLED`, no start time, and neither `slurm_elapsed_s` nor
+   `slurm_nodes`. `sacct` gives `ElapsedRaw` 0 for it. The lab therefore charges such a job nothing
+   (`Submission.settle_experiment`), but only when all three facts agree; any doubt keeps the reserved charge.
+2. **The pasta failure inside a tmux pane** prints only `netlink: Unexpected sequence number` (exit status 126),
+   without the words "pasta failed" that the same failure prints in a plain shell (Section 7, item 8). The lab's
+   retry matches the pane's form.
+3. **A loaded login node exposes start-up races.** With a load average near 47, `serve` reached its check of the
+   configuration repositories while `start` was still writing `login_node.txt`, and saw the write's temporary file
+   as an uncommitted change. The check now leaves that one temporary name out.
+4. **`/tmp` belongs to one login node.** A session that moves to another login node loses what it kept in `/tmp`
+   (logs of a run included). Keep anything that must outlive the session on scratch.
+5. **Images pinned by digest.** A test that compares image names by `repository:tag` does not see an image named
+   `repository@sha256:<digest>`; compare both forms.
+6. **GitHub over SSH.** On 15 December 2026 the login node's connections to GitHub on port 22 began to time out, while
+   GitHub's SSH service on port 443 (`ssh.github.com`) answered. Its Ed25519 host key has the fingerprint GitHub publishes
+   (`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); a push through
+   `ssh://git@ssh.github.com:443/<owner>/<repo>.git` worked.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by

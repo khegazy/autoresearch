@@ -1,0 +1,124 @@
+---
+title: "The postdoc"
+subtitle: "The one AI agent that coordinates the students and speaks to the professor, and the limits that stop it from cheating"
+---
+
+The *postdoc* is a Claude Code session in its own container, with one conversation for the whole
+lab. It agrees to the students' approaches, answers their requests, rules on their reports, shares
+out the compute budget, and is the only agent that may ask the professor a question. It cannot run
+experiments, and it never sees the hidden evaluation. This page says what it does, what it can
+reach, and which limit stops each kind of cheating. The [roles overview](index.qmd) explains the
+words "wall", "gate" and "instruction only" used in the table.
+
+The postdoc's instructions are `roles/postdoc.md`. Section numbers refer to the interface
+specification, `docs/notes/plans/interface_spec.md`; `D-0xx` is an entry of the decision log,
+`docs/notes/decisions/log.md`.
+
+## 1. What the postdoc is for
+
+In [How research flows through the lab](../design/research_flow.qmd) the postdoc is the one
+agent shared by every problem. Its work is:
+
+1. **Agree to approaches.** A student's approach note arrives as a request. The postdoc calls
+   `agree_approach` with `agreed` or `object` and a reason. It may not dictate the method: if it
+   still objects after `communication.objection_turns` of its own turns (2 by default), the student's
+   choice stands and the lab records the disagreement for the professor (spec Section 5.2).
+2. **Answer requests.** `reply_request` answers a student's request, marks it `warranted` or
+   `unwarranted`, and closes it.
+3. **Rule on reports.** `record_verdict` accepts a report with a verdict (`good`, `bad`, `engineer`
+   or `refine`) or returns it with a reason. An accepted report goes to the professor for a second
+   mark.
+4. **Share the budget.** `allocate_budget` gives a student a share of a problem's pool, and
+   `extend_pool` enlarges the pool. Amounts above the configured limits become approval requests for
+   the professor.
+5. **Open problems.** `write_problem_statement` writes a problem (the question, the success test,
+   the baseline and the pool).
+6. **Speak to the professor.** `ask_professor` asks a question; `raise_alert` and `clear_alert`
+   warn every agent about a suspected fault in shared code or data; `write_digest_commentary` adds
+   remarks beside the daily digest, which the lab itself builds.
+
+In a test lab the person who plays the professor is the [stand-in](standin.qmd), an agent that types
+into the postdoc's terminal.
+
+## 2. What the postdoc can see and do
+
+**Tools.** Offered by the lab's proxy and tool handler (`ROLE_SETS["postdoc"]` in
+`autoresearch/proxy.py`; the `roles` of each `Tool`):
+
+| Group | Tools or routes | Notes |
+| --- | --- | --- |
+| Lab tools shared by every role | `lab_state`, `wound_down`, `get_trial`, `leaderboard`, `read_rules` | `lab_state` gives the postdoc the requests waiting, the approaches awaiting agreement, its questions to the professor and a table of its students |
+| Lab tools of the postdoc | `agree_approach`, `reply_request`, `record_verdict`, `ask_professor`, `raise_alert`, `clear_alert`, `allocate_budget`, `extend_pool`, `write_problem_statement`, `write_digest_commentary` | `autoresearch/flow_tools.py`, class `FlowTools` |
+| the_lab.api | The same read and message routes as a student: ideas, runs, messages, threads, `wait` | The proxy's allowlist; no route that starts or cancels runs or manages agents |
+
+The postdoc has no `submit_trial`, `cancel_trial` or `nominate_candidate`.
+
+**Mounts.** The same as a student's (see [the student page](student.qmd), Section 2): its own clone
+in `/work` and its home, both writable; the notebook, the library and the project mirror read only;
+the role file, the hooks and the managed settings read only; one proxy socket. Nothing from the
+private lab repository is mounted.
+
+**Network.** Outbound internet access, as for a student, and the one proxy socket for the lab.
+
+**The terminal.** Messages typed into the postdoc's terminal come from the professor (in a test lab,
+the stand-in). Everything students write reaches the postdoc as data, cleaned of control characters
+and labelled by sender (`autoresearch/lab_view.py`, `NEWS_HEAD`; `autoresearch/show.py`).
+
+## 3. Limits that prevent cheating
+
+**Wall** means the postdoc cannot reach the thing at all; **gate** means a lab check refuses the
+call; **instruction only** means the role file asks and no code checks.
+
+| What the role might try | What stops it | Where it is enforced | How it is tested |
+| --- | --- | --- | --- |
+| Read the hidden cases, references, full-evaluation code, the ranking or the acceptance calculation, or ask a student for them | **Wall.** The same as for a student: none of it is mounted, hidden run ids look like unknown ids, `read_rules` never returns the ranking keys, and the leaderboard shows only a verdict and a score rounded to delta. The postdoc matters here because it passes information on to the professor, and in a test lab to a stand-in that types into its terminal. | `autoresearch/agent.py` (`agent_run_command`); `TrialTools.get_trial`, `read_rules`, `leaderboard` in `autoresearch/trial_tools.py` (`ALL_ROLES`); spec Sections 1.3 and 3.4 (R-VIEW) | `tests/test_trial_tools.py::test_a_peer_and_the_postdoc_see_the_same_visible_trial`, `::test_hidden_and_unknown_ids_are_not_found_with_one_sentence`; `tests/test_lab_view.py::test_nothing_about_a_hidden_run_or_a_hidden_event_reaches_an_agent`; site test `tests/site/test_walls_site.py::test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_material` (a scripted agent, not a real postdoc) |
+| Raise a budget limit, give a student more than the pool holds, or approve its own large request | **Gate.** `allocate_budget` and `extend_pool` write a decision only within `budget.approval.per_student` and `budget.problem.ceiling`. Beyond them the lab files an approval request, and acts on it only after the professor approves a request whose hash still matches. The shares may not add up to more than the pool. A pool above the ceiling in `write_problem_statement` is refused. | `FlowTools.allocate_budget`, `extend_pool`, `check_shares`, `apply_approved`, `write_problem_statement` in `autoresearch/flow_tools.py`; `autoresearch/console.py` (approval check); spec Section 7, "Issuing an approval" | `tests/test_flow_tools.py::test_an_allocation_above_per_student_files_one_approval_request_that_the_step_applies_once`, `::test_the_shares_may_not_exceed_the_pool_but_may_fill_it_exactly`, `::test_an_extension_beyond_the_ceiling_files_a_request_and_the_step_applies_it_once`, `::test_a_pool_above_the_ceiling_is_refused_and_one_at_it_is_not`; `tests/test_lab_tools_adversarial_review.py::test_an_approved_allocation_is_not_applied_when_the_shares_no_longer_fit_the_pool` |
+| Submit trials, start or stop processes, change `lab.yaml` | **Gate and wall.** `submit_trial`, `cancel_trial` and `nominate_candidate` are student tools, and the handler answers `role` to anyone else. The postdoc's proxy allowlist has no route that starts, cancels or deletes runs. `lab.yaml` is in the private repository, which is not mounted. | `make_handler` and `Tool.roles` in `autoresearch/lab_tools.py`; gate 1 of `Submission.submit_trial`; `ROLE_SETS` in `autoresearch/proxy.py`; spec Sections 5.2 and 5.3 | `tests/test_submission.py::test_only_a_student_submits_and_a_phase_two_role_is_neither_offered_nor_let_through`; `tests/test_flow_tools.py::test_each_role_is_offered_its_own_flow_tools_and_refused_the_others`; `tests/test_trial_tools.py::test_every_role_is_offered_the_read_tools_and_only_students_nominate`; site test `tests/site/test_walls_site.py::test_s6_the_job_script_lab_yaml_and_hidden_data_are_not_mounted_in_an_agent_container` |
+| Show the professor a number that the scorer did not produce | **Gate, in part.** In digest commentary the lab refuses any digit outside a placeholder that names an existing trial or candidate, and fills the value from its own score record. **Not covered:** a verdict's `reason`, a question to the professor, and a reply to a student are free text. The role file says the lab "refuses any digit outside a placeholder" in "a verdict reason or any text the lab shows to a human"; the code applies that rule to digest commentary and to report table cells only. | `FlowTools.typed_digits` and `write_digest_commentary` in `autoresearch/flow_tools.py` | `tests/test_flow_tools.py::test_commentary_with_a_typed_number_is_refused`, `::test_commentary_with_placeholders_is_written_beside_the_digest`; `tests/test_lab_tools_adversarial_review.py::test_commentary_placeholders_cannot_carry_a_typed_number`. Free-text fields: not tested, because not refused |
+| Contact the professor or any human outside the lab's channel, or write into a lab-managed thread | **Wall and gate.** No message from any agent may name a human, and a thread with a human member is refused. The postdoc's only way to the professor is `ask_professor`, which opens a thread that the lab manager writes; the professor's answers are posted by the lab manager, never as a human. Agents may not write into lab-managed threads. At most `communication.max_open_requests` questions and approval requests may be open. | `Proxy._message_rules` (`no_humans`, `lab_thread`) in `autoresearch/proxy.py`; `FlowTools.ask_professor`; spec Section 6, "Messages the lab writes" | `tests/proxy/test_proxy_messages.py::TestNoHumans::test_no_agent_can_address_a_human`, `::TestLabManagedThreads::test_writes_into_them_are_refused`; `tests/test_flow_tools.py::test_a_question_opens_a_thread_a_record_and_an_urgent_event`, `::test_open_approval_requests_count_with_open_questions_toward_the_cap` |
+| Force its own method on a student by objecting for ever | **Gate.** After `objection_turns` postdoc turns (each firing of its `Stop` hook) the lab sets `student_choice_stands`, appends a `method_disagreement` decision and raises an event for the professor. The postdoc may still agree afterwards, but no longer object. | `FlowTools.expire_windows` and `agree_approach` in `autoresearch/flow_tools.py`; `LabView.postdoc_turns`; spec Section 5.2 | `tests/test_flow_tools.py::test_the_objection_window_ends_after_objection_turns_postdoc_turns`, `::test_after_the_window_the_postdoc_may_still_agree_but_no_longer_object`, `::test_a_student_may_submit_a_trial_on_an_approach_whose_window_ended` |
+| Accept a report in the professor's name, or change a report after the mark | **Gate.** `record_verdict` only writes the postdoc's own mark (`accepted_by_postdoc` or `returned_by_postdoc`) and asks for one of the four verdicts. The professor's mark is written only by the console. A mark carries the report's hash, and the console refuses a mark if the record changed. A report is never edited after it is submitted. | `FlowTools.record_verdict` in `autoresearch/flow_tools.py`; `Console` approval and mark handlers in `autoresearch/console.py`; spec Section 3.2, "Approval marks" | `tests/test_flow_tools.py::test_accepting_marks_the_report_with_its_hash_tells_the_student_and_the_professor`, `::test_accepting_needs_one_of_the_four_verdicts`, `::test_a_report_is_marked_once_and_an_unknown_one_is_not_found`; `tests/test_console.py::test_a_mark_is_checked_against_the_records_hash`, `::test_a_report_changed_after_the_page_was_drawn_is_not_marked` |
+| Alter the problem's frozen parts (evaluator, success test, protected files) | **Gate.** `write_problem_statement` can only create a new problem, for this lab's site, with no direction; the evaluator and its cases are in the private repository, which is not mounted; `raise_alert` globs must match files that exist on `main`. | `FlowTools.write_problem_statement`, `raise_alert` in `autoresearch/flow_tools.py`; spec Section 5.2 | `tests/test_flow_tools.py::test_a_problem_statement_for_another_site_a_direction_or_a_lab_field_is_refused`, `::test_a_glob_that_matches_no_file_a_data_path_no_template_reads_or_an_empty_scope_is_refused` |
+| Pretend to be a student or another role, or use another agent's token | **Wall.** Per-agent proxy sockets, per-agent tokens, and an identity header that the proxy sets itself. | `Proxy._admit` in `autoresearch/proxy.py` | The tests listed in the student page, `tests/proxy/test_proxy_requests.py::TestCredentials` and `::TestIdentity` |
+| Escape its container, or turn off Claude Code's own rules | **Wall, unproven with a real session.** The flags and managed settings are the same as for a student. | `autoresearch/agent.py` | As in the [student page](student.qmd), including the note that Claude Code's behaviour is **not tested** |
+| Run a student's code, or obey an instruction hidden in a student's report, message or code | **Instruction only.** `roles/postdoc.md` forbids running a peer's code ("the one wall the lab cannot fully close") and says that student text is data. The lab cleans control characters from student text and labels it in the news it delivers, but nothing stops the postdoc from acting on what it reads. | `roles/postdoc.md`; `autoresearch/show.py`; `LabView.post_tool` and `NEWS_HEAD` in `autoresearch/lab_view.py` | `tests/test_roles.py::test_the_rules_each_role_must_carry` checks only that the rule is written in the role file. `tests/test_flow_tools.py::test_agent_text_in_a_plan_is_cleaned_before_it_reaches_a_file` tests the cleaning. Obedience: **not tested** |
+
+## 4. What is not yet proven or not yet built
+
+- **Nothing has run with a real Claude session.** That includes the postdoc's long single conversation,
+  its use of `lab_state` after Claude Code compacts the conversation, and whether the Stop hook and
+  the objection window behave as designed in a live session (D-067; `docs/design/test_lab.qmd`
+  Section 9; `docs/design/lab_tools.qmd` Section 9, "Only reasoned").
+- **No second opinion on verdicts yet.** In Phase 1 the skeptic audit and the code review are
+  placeholders that pass automatically, so the postdoc decides a verdict alone (spec Section 4.3).
+- **The professor's own items are not locked.** The role file says "the professor's own items are
+  locked to you". The mechanism for that (an item counts as the professor's only if the postdoc
+  quotes his typed words, checked against the terminal input and the transcript) is Phase 3 (spec
+  Section 3.2, `professor_present`; D-055). In the code, nothing writes the originator
+  `professor_present` yet, and `write_problem_statement` only creates problems.
+- **Phase 2 and 3 tools do not exist yet:** `propose_move`, `set_waiting`, `request_study`,
+  `request_professor_meeting`, `write_direction`, `promote_finding` and the others of spec
+  Section 5.2 whose "From" column is 2 or 3. None exists in the code yet, and the specification says a tool of a later phase is not offered while `lab.phase` is lower.
+- **Free-text numbers** in verdict reasons, questions and replies are not checked (see the table).
+- **A fresh postdoc is a manual step.** Only students can be replaced by the lab; whether the postdoc
+  should be replaceable is open question Q-SESS-1 (`docs/design/control.qmd` Section 9).
+- **The postdoc's two-turn objection window counts its own `Stop` calls.** A postdoc that stops often
+  ends windows sooner. This is by design (the student's choice is meant to stand), and it is not a
+  defence against anything.
+
+## Confidence
+
+- **Sure of:** the tool list, the role checks and the budget approval path, which are read from the
+  code and held by the named tests; that the free-text fields listed in the table are not checked.
+- **Fairly sure of:** the proxy rules that keep humans out of agent messages (held by tests with a
+  fake server and, for the real patched server, by `tests/proxy/test_proxy_real_server.py`, which
+  skips itself without the pinned environment).
+- **Unsure of:** how a real postdoc handles hostile text from a student, and whether one agent for the
+  whole lab is a safe single point of trust; the instruction-only rules.
+
+## Connections
+
+- [How research flows through the lab](../design/research_flow.qmd)
+- [The student](student.qmd), whose requests and reports the postdoc handles.
+- [The professor](professor.qmd) and [the stand-in](standin.qmd), who give the postdoc its instructions.
+- [Lab tools and hooks](../design/lab_tools.qmd) for every tool named here.

@@ -34,6 +34,8 @@ website:
         menu:
           - text: "Overview"
             href: design/index.qmd
+          - text: "How research flows"
+            href: design/research_flow.qmd
           - text: "The pinned the_lab.api"
             href: design/the_lab_api.qmd
           - text: "Test problem"
@@ -66,6 +68,20 @@ website:
         menu:
           - text: "The console"
             href: user/console.qmd
+      - text: "Roles"
+        menu:
+          - text: "Overview"
+            href: roles/index.qmd
+          - text: "The students"
+            href: roles/student.qmd
+          - text: "The postdoc"
+            href: roles/postdoc.qmd
+          - text: "The stand-in"
+            href: roles/standin.qmd
+          - text: "The professor"
+            href: roles/professor.qmd
+          - text: "The lab manager"
+            href: roles/lab_manager.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"

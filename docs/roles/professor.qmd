@@ -1,0 +1,89 @@
+---
+title: "The professor"
+subtitle: "The human owner of the lab, and the protections around the professor's channels"
+---
+
+The *professor* is the human who owns the lab. The professor is not an AI agent, so the limits on this
+page are different from those on the agent pages: nothing here stops the professor from doing
+anything. The limits here protect the professor's channels (the console, the control socket and
+the messages the professor sees) from being used or forged by an agent. The [roles overview](index.qmd)
+explains the words "wall", "gate" and "instruction only" used in the table. Section numbers refer to
+the interface specification, `docs/notes/plans/interface_spec.md`.
+
+## 1. What the professor is for
+
+In [How research flows through the lab](../design/research_flow.qmd) the professor is the top of the
+chain. The professor opens research problems, sets the lab's rules in the private repository, approves
+requests that go beyond what the postdoc may grant, answers questions, and marks reports as approved,
+rejected or sent back. In the code, an approved report that closes an approach ends that approach, and a
+rejected report also ends it (`autoresearch/lab_view.py`, `approach_ended`, lines 93 to 100; the
+research-flow page notes that its charts draw this differently).
+
+In a test lab the [stand-in](standin.qmd) plays this role.
+
+## 2. What the professor can see and do
+
+- **The console.** A local website, served on a Unix socket and reached through an `ssh -L` tunnel
+  (`docs/design/console.qmd`). Its pages are "Needs you" (approvals, questions, alerts, reports waiting
+  for a mark), "Agents" (state, refusal counts, and buttons to pause, stop, resume and replace), the
+  leaderboard, the digest with the postdoc's commentary, and a form to message the postdoc.
+- **The control socket.** `autoresearch` commands for `pause`, `stop`, `resume`, `replace` and
+  `reload`, sent to `control.sock` (`docs/design/control.qmd`, Section 1).
+- **The private repository.** It holds `lab.yaml` (budgets, numbers of agents, limits), the acceptance
+  rule, the ranking, the hidden cases and the evaluator. It lives outside the public repository and is
+  never mounted into an agent's container (`CLAUDE.md`, "Constraints of the build environment"). The
+  professor can read and change all of it.
+- **Network.** The professor needs only the ssh tunnel to the console. The agents' network is described in
+  `docs/sites/perlmutter.qmd`.
+
+A message the professor sends from the console is posted by the lab manager with the prefix
+`[professor]`, in a thread the lab manager keeps (`docs/design/console.qmd`, Section 2). The professor
+never posts as an agent, and no agent posts as the professor.
+
+## 3. Limits that prevent cheating
+
+Here the "role" is an agent, or a person with a web page, trying to reach or imitate the professor. The
+layers are as defined in the [overview](index.qmd).
+
+| What the role might try | What stops it | Where it is enforced | How it is tested |
+| --- | --- | --- | --- |
+| An agent sends a message to a human, or names a human in a thread, to reach the professor directly or to post as the professor. | **Gate** in the proxy. Rule `no_humans` refuses any message or thread that names a human, and the proxy removes the `as_user` field and the `agent_id` parameter from every request, so an agent cannot speak as anyone else. | `autoresearch/proxy.py`: `text_rules` (line 1010), `_HIDDEN_FIELDS` (line 231). | `tests/proxy/test_proxy_messages.py::TestNoHumans::test_no_agent_can_address_a_human` and `::test_threads_cannot_name_a_human`; `tests/proxy/test_proxy_requests.py::TestIdentity::test_as_user_is_stripped_from_message_and_thread_bodies`. |
+| An agent writes text with HTML or script in a report, a question or a name, hoping it runs in the professor's browser. | **Gate** in the console. Every dynamic string is shown as inert text (rule R-SHOW), and every response carries a Content-Security-Policy that allows no script and no outside resources. | `autoresearch/show.py`; `autoresearch/console.py`: response headers (line 126) and `Console.t` (line 274). | `tests/test_console.py::test_agent_text_is_inert_on_every_page` and `::test_every_response_has_the_csp_and_no_cookie_lacks_httponly_and_samesite_strict`; `tests/test_show.py`. |
+| A web page the professor happens to visit makes the professor's browser send a command to the console (a cross-site request). | **Gate** in the console. A POST whose `Origin` is not the console's own is refused first; every POST also needs the session's CSRF token; and the `Host` header must be `localhost` or `127.0.0.1` (a guard against DNS rebinding, where a hostile site is made to resolve to the local address). | `autoresearch/console.py`: `Console.answer` order of checks (spec Section 7, "Session"), CSRF token (line 290). | `tests/test_console.py::test_a_post_from_another_origin_is_refused_before_anything_else`, `::test_every_post_needs_the_sessions_csrf_token`, `::test_a_host_header_other_than_localhost_is_refused`. |
+| Guessing the console password. | **Gate.** The password is stored only as an scrypt hash in a mode-600 file; five wrong passwords lock that socket for ten minutes and raise a security alert. A password must have at least 12 characters. | `autoresearch/console.py`: `password_hash` (line 155), the login check (line 408 onward). | `tests/test_console.py::test_five_wrong_passwords_lock_one_socket_for_ten_minutes_and_the_other_is_not_locked`; `tests/test_console_adversarial.py::test_wrong_login_forms_do_not_count_toward_the_lockout`. |
+| Getting the professor to approve one thing and applying another, by changing a request or a report after the page was drawn. | **Gate.** An approval or mark carries the hash of the record that was shown. A stale hash, a closed request, or a report no longer waiting is refused, and a decision is applied once. | `autoresearch/console.py` approval and mark routes; `autoresearch/flow_tools.py` `apply_approved`. | `tests/test_console.py::test_an_approval_with_a_stale_hash_is_refused_and_with_the_current_hash_is_applied`, `::test_a_mark_is_checked_against_the_records_hash`, `::test_a_report_changed_after_the_page_was_drawn_is_not_marked`. |
+| The stand-in uses its own console login to act on the professor's console, or a forged or old session cookie is replayed. | **Gate.** The session cookie is signed with a secret key, lasts 12 hours, and names the console it was made for. The stand-in's cookie is refused by the professor's socket. | `autoresearch/console.py`: session cookie (spec Section 7, "Session"). | `tests/test_console_adversarial.py::test_the_standins_cookie_cannot_post_to_the_professors_console`; `tests/test_console.py::test_the_cookie_is_refused_after_12_hours_when_forged_and_on_the_other_console`. |
+| An agent reaches the owner's control socket and pauses, stops or reloads the lab. | **Wall.** `control.sock` is a mode-0600 socket in a private folder; no folder holding it is mounted into an agent's container, and the proxy does not forward to it. | `autoresearch/control.py` `serve_control` (`docs/design/control.qmd`); mounts in `autoresearch/agent.py` `agent_run_command`. | `tests/test_agent.py::test_only_clone_and_home_are_writable_and_nothing_else_is_mounted` shows what is mounted. I did not find a test that tries to open `control.sock` from inside a container, so that part is not tested. |
+
+I looked for further limits on the professor's own actions and did not find any, which is by design: the
+professor may change the rules. Changes to the settings that decide how results are judged are logged
+and, in a test lab, refused while a candidate has no verdict
+(`tests/test_console.py::test_the_settings_form_is_refused_while_a_candidate_has_no_verdict`; this form is
+the stand-in's, see [the stand-in page](standin.qmd)).
+
+## 4. What is not yet proven or not yet built
+
+- **The console in a real browser.** The console was tested with a scripted client. The ssh-tunnel path
+  with a real browser and the cookie rules has not been tried (`docs/design/console.qmd`, Confidence).
+- **Not shown on the console:** the token use on the Agents page, and the sentence a `professor_present`
+  item should quote, because no record stores it yet (`docs/design/console.qmd`, Section 5).
+- **Not built (Phase 2 and 3):** meetings, the professor being away, and professor-owned items that the
+  postdoc cannot change. These are in the specification and decision log (D-040, D-041, D-055) and have
+  no code yet.
+- **Open questions for the professor.** Q-CONSOLE-1 (whether the stand-in may decide requests it cannot
+  read) and Q-TEST-5 are in `docs/notes/questions/open.md`.
+- **The control path under stress.** `docs/notes/issues/control_races_at_cold_start_and_shutdown.md` lists
+  known races of the control commands during start and shutdown.
+
+## Confidence
+
+- **Sure of:** the console's checks and the proxy's identity rules, which I read in the code and which
+  have the named tests.
+- **Unsure of:** the console in a real browser, and whether an agent can reach `control.sock` (the mount
+  list says no; no test tries it).
+
+## Connections
+
+- [The stand-in](standin.qmd), which uses the same console on its own socket.
+- [The console](../design/console.qmd) and [Control](../design/control.qmd) design pages.
+- [How research flows through the lab](../design/research_flow.qmd).

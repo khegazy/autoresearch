@@ -271,7 +271,9 @@ def check_config_repos(private: Path, site_file: Path) -> None:
         if tracked := lab_git(private, "ls-files", "--", name.split("/")[0]):
             raise ValueError(f"{private} tracks {tracked.splitlines()[0]}; `git rm --cached` it, it must stay out of git")  # fmt: skip
     for repo in (private, site_file.parent):
-        if changes := lab_git(repo, "status", "--porcelain"):
+        # `start` writes login_node.txt as soon as serve holds the lock, which is just before
+        # this check; its temporary file (write_durable) is not an edit of the configuration.
+        if changes := lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*"):  # fmt: skip
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
 
 

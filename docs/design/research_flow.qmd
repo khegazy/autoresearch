@@ -1,0 +1,540 @@
+---
+title: "How research flows through the lab"
+subtitle: "Problems, approaches, candidates and the checkpoints between them, with the five charts that show them"
+---
+
+This page explains, for someone new to the repository, how a research question moves
+through the lab: who works on it, what a student does, how a result is judged, and what
+happens when problems depend on each other. It is the best page to read first. The pages
+about each [role](../roles/index.qmd) say what each agent may and may not do; this page says
+what they do together. The section numbers refer to the interface specification
+(`docs/notes/plans/interface_spec.md`), "the Plan" means Build Plan v0.1 with the line
+numbers it has in the repository's private copy, and `D-0xx` is an entry of the decision log
+(`docs/notes/decisions/log.md`).
+
+Three words are used throughout. A *problem* is one research question with everything needed
+to judge answers to it. An *approach* is one student's way of attacking a problem. A
+*candidate* is a version of the code that a student asks the lab to judge on hidden test
+cases. Each is defined fully under "The units" below.
+
+## Summary
+
+- The lab works on **problems**. Each problem has a research question, a success test, a
+  frozen evaluator (the code and cases that compute the score, which nobody in the lab can
+  edit), a baseline to beat and a budget pool shared by its students (all defined under "The
+  units" below; Plan L161-181).
+- **Several students work on one problem at the same time, each on its own approach**, for
+  example one on a new loss function and another on a new optimizer. They do not wait for
+  each other. There are no lab-wide rounds and no tournament: every approach moves through
+  the same checkpoints in its own time (Plan L208, "The stages are checkpoints, not tasks
+  handed to students").
+- When an approach looks good, its student sends a **candidate** (a commit, which is one
+  saved version of the code). The lab, not the student, runs it on hidden cases next to the
+  problem's **current best** (the version to beat) and applies the **acceptance rule**. The
+  rule decides one thing: does the candidate replace the current best?
+- The **leaderboard** lists every candidate any student has sent, accepted or not, ranked by
+  the lab's ranking system, and shows each candidate's verdict once the lab releases it (Plan
+  L234).
+- An accepted approach is then **refined** (tuned) so that later approaches are compared
+  against what it can really do, then ablated (its parts are removed one at a time to see
+  which ones matter), and closed.
+- The flow is decided in the Plan and by the professor's answers of 14 December 2026, which
+  the decision log records (D-038 to D-053). Much of it is not built yet; the next section
+  says which parts exist.
+
+## What is built today
+
+The lab is built in phases (spec Section 4.3, `lab.phase`). Phase 1 is built and has not yet
+run with real agents (see [the test lab](../design/test_lab.qmd)). The charts below show the
+whole design, including parts that later phases add. The list is checked against the code of
+15 December 2026.
+
+- **Built (Phase 1):** problem statements; approach notes and the postdoc's agreement or
+  objection; trials with their gates and budgets; reports whose numbers are filled in by the
+  lab; candidates, their hidden evaluation and the acceptance rule; the leaderboard; the
+  daily digest; handoff notes and a fresh student at the end of an approach. See
+  [Lab tools and hooks](../design/lab_tools.qmd) and [Submitting trials](../design/submission.qmd).
+- **Not built (Phases 2 and 3):** the skeptic, the code reviewer and the investigator; the
+  pre-flight search, key findings, completion summaries, checkpoints and meetings; the
+  deadline for a screening report (D-047) and the count of *Engineer* verdicts (D-046);
+  refinement and ablation (D-039, D-052, D-053); the closing checks; a student moving to
+  another problem (D-048); `waits_on` and the shared bug fix (D-040); and a candidate judged
+  on a second problem (D-041). In Phase 1 the "skeptic audit" and "code review" are
+  placeholders that pass automatically (spec Section 4.3), and the current best is the best
+  accepted candidate, or the problem's baseline commit if none was accepted
+  (`autoresearch/trial_tools.py`, `TrialTools.current_best`); the baseline is not tuned first.
+
+## The units
+
+| Unit | What it is | Who chooses it |
+| --- | --- | --- |
+| Direction | A research goal with a success test, lasting weeks. It holds one or more problems, each with its own research question and budget pool. Directions arrive in Phase 3; until then a problem has none | The professor, with the postdoc |
+| Problem | One research question inside a direction, with everything needed to judge answers to it (listed below) | The professor and the postdoc; a student may propose one |
+| Approach | One student's way of attacking a problem: a claim that can be shown false, on its own git branch | The student, agreed with the postdoc |
+| Trial | One run: one configuration, one seed (a seed fixes the random numbers, so that a run can be repeated) | The student, freely, inside its allocation |
+| Candidate | A commit the student sends for the hidden full evaluation; numbered 1, 2, 3 ... per problem | The student |
+
+**What a problem fixes.** The professor and the postdoc write these in the problem statement
+when the problem opens; students cannot change them (Plan L175-181; the specification's
+`problem` record, Section 3.3, has the fields `question`, `success_test`, `baseline`, `pool`
+and `references`).
+
+1. **Research question.** One sentence saying what the problem asks. An illustrative
+   example, not a real problem statement: "Can a change to how the PINN is trained lower
+   its error on the 1D Poisson test problem at the same training cost?" (A PINN is a neural
+   network trained so that it obeys a differential equation.)
+2. **Success test.** What result would answer the question, for example "a candidate
+   accepted against the tuned baseline". It says when the question is answered; the
+   acceptance rule, by contrast, decides which candidate is the current best.
+3. **Metric and frozen evaluator.** The score (lower is better) and the code and cases that
+   compute it. Nobody in the lab can edit them.
+4. **Baseline.** The existing method to beat; tuned before any candidate, it is the first
+   current best.
+5. **Budget pool.** Node-hours (hours of compute on one whole computer node), number of
+   trials and calendar days, shared by the problem's students.
+6. **Protected files** and **references to read first**.
+
+How a student answers the question is free: which approach, how to implement it, what
+trials to run, and when to give up and try another (Plan L183-188).
+
+## Who works on a problem
+
+Opening a problem does not start a new lab or a new postdoc. One lab instance runs per
+project and per site (Plan L45), with a fixed cast of agents shared by all its problems
+(Plan L114-125). The first chart shows the cast.
+
+**How to read the charts.** A box holds a few words; the lists under each chart carry the
+detail and the sources. Blue boxes are what agents do. Yellow boxes are what the lab does on
+its own side, out of the agents' reach. Green boxes are the professor's. Grey dashed boxes are
+designed and not built yet (Phases 2 and 3; see "What is built today"). A diamond is a
+decision, and a rounded box is where a chart starts, ends or hands over to another chart.
+
+```{mermaid}
+flowchart TB
+  PROF(["Professor<br/>the human owner"]):::human
+  subgraph LAB["One lab: one project on one site"]
+    direction TB
+    PD["Postdoc<br/>one agent for every problem"]:::agent
+    subgraph P1["Problem 1"]
+      S1["Student 1"]:::agent
+      S2["Student 2"]:::agent
+    end
+    subgraph P2["Problem 2"]
+      S3["Student 3"]:::agent
+    end
+    SK["Skeptic, code reviewer, investigator<br/>a fresh session for each task"]:::later
+  end
+  PROF --- PD
+  PD --- P1
+  PD --- P2
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+- **Postdoc.** One agent with one conversation for the whole lab. It plans and agrees
+  approaches with the students on every problem and rules on verdicts. The lab itself builds
+  the daily digest (a summary of what happened); the postdoc writes a short commentary beside
+  it (`autoresearch/digest.py`; the tool `write_digest_commentary`).
+- **Students.** A fixed number of slots, `students.count` (1 to 8). Each student session
+  works on one problem at a time, for one or more approaches, which can take days to
+  weeks; several students may share a problem, since a problem can be broad and hard. A
+  student may **move to another problem between approaches** (the professor's rule of 14
+  December: the postdoc proposes, the student agrees or declines, and if they disagree the
+  student's choice stands; see "When problems depend on each other", item 6). **When a
+  student finishes an approach**, it writes a handoff note with what it has learned and what
+  the next agent should know; the lab manager (the lab's own program, which is not an AI
+  agent) then ends that session and starts a **fresh agent** in the slot (the professor's
+  rule of 14 December 2026, D-049, which replaces the Plan's "at the end of a problem",
+  Plan L757). The one exception: a student moving to the problem its own problem waits on
+  keeps its conversation (D-049, D-050). Only written material carries over: reports,
+  findings, idea notes, code, the library and the problem's **running handoff note**, which
+  each departing student updates (what it learned, next ideas, traps in the code, open
+  items); the conversation does not (Plan L769). This keeps each conversation short.
+  Students must write code the next agent can understand, and document any trick it depends
+  on (D-050, `docs/notes/plans/role_pack.md`). In the code, an approach counts as ended when
+  the professor rejects a report of it or approves its closing report
+  (`autoresearch/lab_view.py`, `approach_ended`); only then is the handoff note accepted.
+- **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
+  context for each report, capability or study. They arrive in Phase 2.
+- How the students are spread over the open problems is agreed in the planning discussion
+  with the postdoc (Plan L190-198); nothing is assigned. The Plan sets no fixed number of
+  students per problem.
+
+## Figure 1. The lab at a glance
+
+Read the chart from left to right. The professor and the postdoc open a problem; several
+students work on it in parallel; each sends candidates to the lab-side scorer; the scorer
+fills the leaderboard; the students see only the leaderboard.
+
+```{mermaid}
+flowchart LR
+  OPEN(["Professor and postdoc<br/>open a problem"]):::human
+  subgraph P["One problem: students work in parallel"]
+    direction TB
+    A["Student A<br/>new loss function"]:::agent
+    B["Student B<br/>new optimizer"]:::agent
+    C["Student C<br/>another approach"]:::agent
+  end
+  S["Hidden full evaluation<br/>candidate against the current best"]:::lab
+  L["Leaderboard<br/>every candidate, ranked"]:::lab
+  R["Refinement of an<br/>accepted approach"]:::later
+  OPEN --> P
+  P -- "candidate: a commit" --> S
+  S -- "verdict" --> L
+  L -. "verdict and rounded score only" .-> P
+  S -- "accepted" --> R
+  R -. "final tuned version" .-> S
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+- **Every** candidate the scorer judges goes straight to the leaderboard, accepted or not
+  (Plan L234): a rejected candidate is never refined, and an accepted one appears at once as
+  the current best. Only an accepted one also goes on to refinement.
+- Refinement ends by sending its final tuned version back to the scorer for one hidden full
+  evaluation; that result reaches the leaderboard by the same arrow, as the current
+  best's new version, and does not start another refinement. The tuned version needs only a
+  better mean there, not the acceptance test (D-045).
+- Students see the leaderboard's order and each candidate's overall score rounded to
+  delta (the smallest improvement the lab counts), never the hidden cases or how the rank is
+  computed (Plan L234, L1015-1024).
+- A result well above the current best is a **key finding** and is pushed to every
+  student at once (Plan L318), so a student working on the optimizer learns about the new
+  loss function without waiting for a report. Key findings arrive in Phase 2.
+
+## Figure 2. The path of one approach
+
+The path is drawn in two parts. Figure 2a runs from an idea to a report that the postdoc and
+the professor have reviewed; it is used for the screening report and again for the closing
+report. Figure 2b runs from a candidate to the end of the approach, after which a fresh agent
+starts the next idea.
+
+**Figure 2a. From an idea to a reviewed report.**
+
+```{mermaid}
+flowchart TD
+  idea["Idea"]:::agent
+  note["Approach note<br/>claim, first test, kill criterion, budget"]:::agent
+  window{"Postdoc objects within<br/>2 of its turns?"}:::agent
+  trials["Trials on the<br/>working evaluation"]:::agent
+  report["Report<br/>screening or closing"]:::agent
+  verdict{"Postdoc's verdict<br/>Good, Engineer or Bad"}:::agent
+  mark{"Professor's mark"}:::human
+  go(["Report approved<br/>continue in Figure 2b"]):::human
+  finished(["The approach ends<br/>see Figure 2b"]):::human
+
+  idea --> note --> window
+  window -- "yes: they discuss, the note is revised" --> note
+  window -- "no, or the postdoc agrees" --> trials
+  trials --> report --> verdict
+  verdict -- "returned: fix or tune, report again" --> trials
+  verdict -- "accepted by the postdoc" --> mark
+  mark -- "sent back: changes asked for" --> trials
+  mark -- "approved" --> go
+  mark -- "rejected, or a closing report approved" --> finished
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+**Figure 2b. From a candidate to the end of the approach.**
+
+```{mermaid}
+flowchart TD
+  go(["Screening report approved<br/>from Figure 2a"]):::human
+  cand["The student names a commit<br/>as candidate number i"]:::agent
+  full["Hidden full evaluation and acceptance test<br/>at the level for candidate i"]:::lab
+  acc["Accepted<br/>the new current best"]:::lab
+  rej["Rejected<br/>listed and ranked"]:::lab
+  nj["Not judged<br/>the candidate's own code failed"]:::lab
+  refine["Refinement, then ablation<br/>and the closing checks"]:::later
+  close["Closing report<br/>through Figure 2a"]:::agent
+  finished(["Approach ended by the professor's mark"]):::human
+  hand["Handoff note"]:::agent
+  fresh["A fresh agent takes the slot<br/>and reads the handoff"]:::lab
+  idea(["Next idea<br/>back to Figure 2a"]):::agent
+
+  go --> cand --> full
+  full --> acc
+  full --> rej
+  full --> nj
+  acc --> refine --> close
+  acc --> close
+  rej --> close
+  nj --> close
+  close --> finished --> hand --> fresh --> idea
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+- **Agreement** (Plan L190-198): a new approach needs a posted intent, a pre-flight check
+  and a note; the student proceeds unless the postdoc objects within its next two turns
+  (`communication.objection_turns`, spec Section 2.3). A change of direction (Plan L277-286)
+  waits for the professor; nothing else does. There is no spending limit on new work the
+  professor has not seen yet: agents explore freely, and the professor catches a missed
+  direction change when checking the project (D-053).
+- **Screen and verdict** (Plan L219-232): *Good* means it beats the baseline's mean by
+  more than delta in every screening seed; *Engineer* means it needs tuning or a fix and
+  goes back to trials and is screened again, within the approach's agreed budget and at
+  most 5 times (D-046: the count counts screening verdicts, not trials, and is only a
+  backstop); *Bad* means it stops. The student decides when to screen, but a screening report
+  is due once the approach has spent half of its agreed budget; its next trial waits until
+  the report is in (D-047).
+- **Candidate and acceptance** (Plan L236-262; `nominate_candidate`, spec Section 5.2): the
+  lab launches the challenger's and the current best's seeds on the hidden cases. The test
+  is Welch's [@welch1947generalization] at the level `alpha * 6 / (pi^2 i^2)` for candidate
+  i (D-038). The baseline is the first current best: it is refined at the start under the
+  same limits as any accepted approach, by a student the postdoc assigns, and is not tuned
+  again later (D-051).
+- **Refinement** (the professor's answers of 14 December 2026, D-039, D-045, D-051): only an
+  accepted approach is refined, to show what it can really do, so that a later approach is
+  not judged better only because the current best was under-tuned. The professor's example:
+  a new optimizer wins, but its hyperparameters still need tuning.
+  - *Skipping:* some approaches need none, such as adding a weighting or a term to the
+    loss. After acceptance the student proposes "refine" or "skip" with a reason, and the
+    postdoc decides (the lead coding agent's rule for the professor's "can be skipped if it is
+    not necessary"; D-051).
+  - *One round:* trials of variants on the working evaluation (the evaluation students may
+    see, as opposed to the hidden one), for example a learning-rate sweep, then one comparison
+    batch there: the chosen version against the current version, `acceptance.seeds` seeds
+    each, run together. The approach's own student runs it.
+  - *Limits:* at most 3 rounds or 20% of the pool, whichever comes first, for each accepted
+    candidate; reading a digest does not renew it.
+  - *The end:* the final tuned version gets one hidden full evaluation, in the same batch as
+    the current version, counted against `budget.problem.full_evals`. It becomes the
+    reference if its mean is better, with no acceptance test (D-045).
+  - *Other students:* their candidates do not wait; each is tested against the current
+    best's version at that moment, and the leaderboard records which (spec Section 5.3,
+    gate 8a).
+- **Ablation and closing** (Plan L298-309). Once the approach is accepted and refined (or
+  the refinement skipped), its parts are removed or replaced one at a time, each version
+  compared with the full approach, to find which parts carry the gain. Example: a new
+  optimizer that comes with a warm-up schedule and a new weight decay gives three
+  ablations. The developer and the postdoc agree what to ablate; a different agent from the
+  developer runs it, so that the developer does not confirm its own result (Plan L301).
+  The result is Good or Refine (at most one Refine, kept only if better). Then the approach
+  closes with a result card, four checks and a locked test set (a second hidden test set
+  that is used once).
+  - *Who and which budget* (D-052): the ablation is its own piece of work on the problem. The
+    developer and the postdoc agree the plan, then the developer updates the handoff note
+    and its approach ends. The next fresh agent the postdoc assigns on the problem (in any
+    slot, the developer's own included) runs the ablations, the one Refine if any, and the
+    close, with a budget agreed with the postdoc from the pool. For an approach that changes
+    a single part, the postdoc may record that no ablation is needed.
+  - *Limit* (D-052, D-053): at most `ablation.max_rounds` rounds, 2 by default, set in the lab
+    configuration, all on the working evaluation. One round is one batch: the planned ablated
+    versions run together with the full approach; after reading the results the agent may plan
+    one more. How the lab counts a round is not yet specified
+    (`docs/notes/issues/rounds_are_not_counted.md`).
+- **Next approach** is what the Plan calls Stage 3 (Plan L265-275). It happens to one student
+  slot when its approach ends, not to the whole lab at once: the fresh agent reads the handoff
+  note and everyone's Good results and Bad logs, and agrees its next approach with the
+  postdoc. A Bad approach on the revisit list can be chosen again, with a larger agreed budget
+  than its first attempt had (the professor's answer of 14 December 2026).
+
+## Figure 3. Two students over time
+
+The third chart shows the same flow as a timeline for two students, Student A and Student B,
+who work on one problem. Time runs downward.
+
+```{mermaid}
+sequenceDiagram
+  participant A as Student A
+  participant B as Student B
+  participant S as Hidden evaluation
+  participant L as Leaderboard
+  Note over L: current best = the baseline
+  par each student on its own schedule
+    A->>A: trials, report approved
+  and
+    B->>B: trials, returned once, then approved
+  end
+  A->>S: candidate 1
+  S->>S: A against the baseline
+  S->>L: accepted, A is the current best
+  B->>S: candidate 2
+  S->>S: B against A, at a stricter level
+  S->>L: rejected, B is listed, A stays best
+  B->>B: closing report, handoff note
+  Note over B: a fresh agent starts the next approach
+  A->>A: closing report, handoff note
+  Note over A: a fresh agent starts the next approach
+```
+
+- Candidate numbers count candidates on the problem from every student, so B's candidate
+  is number 2 and is tested at a stricter level than A's (alpha-spending, which keeps the
+  chance of a false acceptance over all candidates below `alpha`; Plan L256 and
+  `autoresearch/acceptance.py`, `candidate_level`).
+- A refined version is not a candidate and takes no number (D-045).
+- Both students end in "next approach": when an approach ends, the student writes its
+  handoff note and a fresh agent takes its slot for the next idea (D-049).
+
+## When problems depend on each other
+
+Problems in one project overlap: a result on one can change another, and one can be stalled
+by an issue that another problem covers. The Plan's channels already run across the whole
+project, not inside one problem. The professor's answers of 14 December 2026 add a record
+that one problem waits on another, a look at every other problem before a new approach, a
+rule for shared fixes, and meetings across problems (D-040); and a candidate can be judged on
+a second problem it addresses, with a refund if it is accepted there (D-041). Spec revisions
+R5-23 and R5-24 carry the details. None of this is built yet (Phases 2 and 3).
+
+**Figure 4a. How results travel between problems.**
+
+```{mermaid}
+flowchart LR
+  subgraph PA["Problem 1"]
+    A["Student 1"]:::agent
+  end
+  subgraph PB["Problem 2"]
+    B["Student 2"]:::agent
+  end
+  KF["Key finding<br/>pushed to everyone at once"]:::later
+  SUM["Completion summary<br/>acknowledged where tags match"]:::later
+  CODE["Pending branch<br/>shared code before the merge"]:::later
+  MEET["Meeting<br/>authors of cited results invited"]:::later
+  PF["Pre-flight search<br/>before a new approach"]:::later
+  A --> KF --> B
+  A --> SUM --> B
+  A --> CODE --> B
+  B --> MEET --> A
+  B --> PF -. "looks at every open problem" .-> PA
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+**Figure 4b. When one problem waits on another.**
+
+```{mermaid}
+flowchart TD
+  blocked["Student 2 is blocked by an issue<br/>that Problem 1 covers"]:::later
+  wait["Problem 2 waits on Problem 1<br/>its day clock stops"]:::later
+  news["Problem 1 posts a finding,<br/>a summary or shared code"]:::later
+  review{"Postdoc reviews:<br/>still blocked?"}:::later
+  resume(["Problem 2 resumes"]):::later
+  move["Student 2 may move to Problem 1<br/>after its approach ends"]:::later
+  cross["A Problem 1 candidate that addresses Problem 2<br/>is also judged by Problem 2's evaluator"]:::later
+  blocked --> wait --> news --> review
+  review -- "no, or Problem 1 closed" --> resume
+  review -- "yes" --> wait
+  wait -.-> move
+  news -.-> cross
+  classDef agent fill:#e8f1fb,stroke:#3b6ea8,color:#111
+  classDef lab fill:#fdf0d5,stroke:#b07d12,color:#111
+  classDef human fill:#e7f5e9,stroke:#2e7d32,color:#111
+  classDef later fill:#f5f5f5,stroke:#888,color:#111,stroke-dasharray: 5 5
+```
+
+What the Plan already provided:
+
+- **Key findings** go to every student on the project and to the postdoc when they are
+  found, and each student must answer ("use it", "stop or change course", "does not affect
+  me", ...) before its next trial (Plan L325-360).
+- **Completion summaries** carry tags for problems, components and method families; every
+  agent whose tags match must mark it "affects me" or "does not affect me" before its next
+  new approach (Plan L403; spec `report.tags`).
+- **The pre-flight search** before each new approach covers the intents, findings, reports
+  and idea log of the whole project (Plan L439).
+- **Shared code** from any problem reaches every student through the pending branch (a
+  branch of code waiting for the professor's merge) before it is merged; a bug fix is
+  announced as a finding (Plan L955-974).
+- **The postdoc** hears a student that is *Blocked* or has an *overlap* it could not settle
+  (Plan L408-420).
+- **A result that affects others** goes to the professor in a live meeting (Plan L516).
+- **Budget** cannot move between problems without the professor (Plan L285).
+
+What the professor's answers add:
+
+1. **Looking at the other problems before a new approach** (D-040).
+   - *What the student sees:* the pre-flight also returns every other open problem of the
+     project, with its question, current best, what it waits on and its open *Blocked*
+     requests.
+   - *What the student answers:* for each one, `addresses` (the approach is shaped to help
+     that problem too), `informs` (that problem changed the approach's direction) or
+     `unrelated`, with a reason.
+   - *What follows:* an `addresses` or `informs` answer tells the postdoc and the students
+     on that problem at once, and the closing report must tag that problem, so its students
+     must acknowledge the result.
+2. **A problem that waits on another** (D-040). The postdoc, or the professor in the console,
+   sets `waits_on` on the waiting problem, naming the problem and the issue.
+   - *While it waits:* the problem's calendar-day clock stops, its students move to other
+     open work on it, the digest shows what it waits on and for how long, and the postdoc
+     may propose that a student move to the blocking problem (item 6).
+   - *Clearing it:* the lab asks the postdoc to review the entry each time the blocking
+     problem posts a key finding or completion summary or puts code on the pending branch,
+     and each time a student on the waiting problem answers "use it" or "test it" to a
+     finding from that problem. The postdoc clears it, or keeps it with a reason. When the
+     blocking problem closes, the lab clears the entry itself and tells the postdoc.
+     Clearing restarts the day clock.
+3. **A shared bug fix** (D-040). When a bug fix that changes results reaches the pending
+   branch, the lab re-runs each problem's current best with the fix, and that run becomes
+   the reference, without an acceptance test (a stronger reference only makes the lab
+   stricter). Optional capabilities stay off unless a run turns them on, so for them the
+   rule that a report names the unmerged code it used (Plan L966, L968) is enough. The
+   specification will carry this with the pending-branch section, which is not written yet.
+4. **Meetings across problems** (D-040). A student may invite the authors of findings or
+   reports that its meeting's evidence cites, whatever their problem, within its meeting
+   allowance.
+5. **A candidate judged on a second problem** (D-041). An approach still belongs to one
+   problem, whose pool pays its trials. If its intent answered `addresses` for another
+   problem, its student may also nominate a commit there: that problem's evaluator and
+   acceptance rule judge it against that problem's current best, and the hidden run uses that
+   problem's candidate numbering and full-evaluation count. If the acceptance rule accepts it
+   there, the lab gives back 25% of the node-hours and trials charged to the approach, to the
+   student's allocation and the approach's own pool, "as a reward and to cover the costs of
+   solving a different issue as well" (`budget.cross_problem_refund_share`; spec R5-24).
+6. **A student moves to another problem** (D-048). A problem can be broad enough for several
+   students, and a time can come when problem P cannot progress until problem Q is solved. A
+   student may then move to Q, only between approaches (after its approach is closed, Bad or
+   rejected).
+   - *Who starts it:* the postdoc proposes the move, with a reason (spec tool
+     `propose_move`).
+   - *Agreement:* the student accepts or declines, with a reason (`answer_move`); they may
+     discuss it first. If they still disagree, the student's choice stands, as for a
+     disagreement over an approach (Plan L196), and the decision log and the digest show it
+     to the professor.
+   - *Budget:* the student's unspent allocation on P returns to P's pool, and the postdoc
+     allocates it a share of Q's pool. No budget moves between problems, so the professor is
+     not needed (Plan L285).
+   - *Its memory:* the student writes its handoff note as at every approach end. Moving to
+     the problem its own problem waits on, it keeps its conversation; any other move brings a
+     fresh agent (D-049, D-050).
+
+## Confidence
+
+- **Sure of:** the Phase 1 parts listed under "What is built today", which the design pages
+  describe and tests check; the settings named here (`objection_turns` 2,
+  `screen.engineer_rounds` 5, `screen.due_share` 0.5, refinement 3 rounds and 20%,
+  `ablation.max_rounds` 2), which are in spec Section 2.3 and the decision log.
+- **Fairly sure of:** the charts. They were redrawn on 15 December 2026 from the professor's
+  working note of 14 December (`docs/notes/plans/research_flow.md`, which keeps the original
+  charts) so that each box is short, and five points were changed to follow the code and the
+  specification: the objection window is 2 postdoc turns (`communication.objection_turns`), not
+  4 rounds; a report the postdoc accepts goes to the professor for a mark; an approach ends
+  only when the professor rejects a report or approves a closing report (D-063;
+  `approach_ended` in `autoresearch/lab_view.py`); a candidate can end "not judged"; and the
+  leaderboard lists and ranks candidates without marking the current best. Which report
+  stages exist beside "close", and exactly what a student may do between the professor's
+  approval and naming a candidate, were not re-read for the redraw.
+- **Not rendered:** the charts were written without a Mermaid renderer at hand; the published
+  site is their first rendering.
+- **Unsure of:** how real agents behave in this flow. Nothing here has run with a real Claude
+  session (see [the test lab](../design/test_lab.qmd), Section 9). The definition of *Good*
+  ("more than delta in every screening seed") comes from the Plan, which is not in the public
+  repository, and was not re-checked here.
+
+## Connections
+
+- [Roles](../roles/index.qmd): who each agent is and what stops it from cheating.
+- [Lab tools and hooks](../design/lab_tools.qmd), [Submitting trials](../design/submission.qmd)
+  and [The scorer](../design/scorer.qmd): how the Phase 1 steps are built.
+- [The test lab](../design/test_lab.qmd): the test problem on which the flow is first run.

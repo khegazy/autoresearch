@@ -1137,3 +1137,32 @@ submissions or frames from those pages; no hidden value on them; agent text neve
 markup; no library fetched from the internet). A "read-only page" is not a boundary by itself,
 because all pages share one address and cookie. The full reasoning, the alternative not chosen
 (a separate address) and what would reverse this are in `decisions/console_scripts.md`.
+
+**D-069. The dress rehearsal, and the six lab bugs it found (15 Dec 2026).**
+- **What ran:** the rehearsal of `plans/dress_rehearsal.md` (`tests/rehearsal/run.py`), a separate lab instance with
+  scripted programs in place of Claude, on a Perlmutter login node. No Claude tokens were used.
+- **Bugs of the lab it found, each fixed with a test:**
+  1. The pasta failure in a tmux pane shows only `netlink: Unexpected sequence number`, so the retry of a failed
+     start never fired, and the postdoc was recorded `start_failed` (`sessions._TRANSIENT`).
+  2. A new lab had no `<scratch>/trials` folder, so its first `submit_trial` answered 500 (`make_lab_folders`).
+  3. A question to the professor was a private thread without the lab manager, so the console's answer was refused by
+     the_lab.api with 400 (`ask_professor`, and the Messenger's id lookup of `lab_manager`).
+  4. A job cancelled while it was still pending kept its reserved charge (`Submission.settle_experiment`; see
+     `docs/sites/perlmutter.qmd`, Section 14).
+  5. An agent's news hook waited for the agent's own lock while a stop or a replace held it, under the lab's single
+     lock. Every agent's tools froze for the length of a wind-down, and every agent was recorded as stopped mid-turn
+     (`Sessions.advance_events` now skips when the lock is busy).
+  6. On a loaded login node, `serve` saw the temporary file of `start`'s `login_node.txt` as an uncommitted change and
+     ended (`check_config_repos`).
+- **Faults of the driver, not of the lab:** it expected the stand-in to keep running through a usage pause (the
+  spec's rule pauses every agent); it read an agent record before it existed; its scorer site test skipped for an
+  image named by digest.
+- **Result:** the last full run passed every stage. This is inferred from Slurm's records and the removed instance folder,
+  not read from its log (`docs/design/test_lab.qmd`, Section 9). Job use for all runs: 22 debug jobs, 0.51 node-hours,
+  at most 2 at once.
+- **Also fixed with it (CI only):** the crash clean-up at every `serve` start looked for `podman-hpc` on the fixed host
+  path and refused to start without it. GitHub's runners have none, so every test of a real `serve` failed there,
+  while on Perlmutter the same tests quietly ran the real `podman-hpc ps`. Without the tool, no container can have
+  been left, so the clean-up now logs a warning and goes on; a `podman-hpc ps` that fails still refuses.
+- **Left open:** `wound_down` still takes the lab's lock, so a long `Submission.step` can delay it past the grace
+  (`issues/long_waits_under_the_lab_lock.md`). S2, S5 and S9 were not run (they wait for the owner).
