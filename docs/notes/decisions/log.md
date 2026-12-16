@@ -1267,13 +1267,16 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **The refusal.** `Console.refuse_hidden_numbers`, called first in `Console.act`, checks the owner's free-text fields
   (`console.TEXT_FIELDS`: `reason`, `text`, `paths`, `data`, `title`, `goal`, `idea`; that is the message box, answers,
   reasons on approvals, marks and alerts, the alert form's patterns, the direction form and the idea form). It reduces
-  every number to its significant digits and refuses a typed number that equals a shown value as shown, rounded to 3 to
-  17 figures or truncated, in any notation. The stand-in's console and a lab with nothing released are not checked, so
+  every number to its value and its count of significant figures (reviewed 16 Dec 2026, below) and refuses a typed
+  number that is a shown value rounded to 3 to 17 figures or truncated, or the same for 100 times a value of size 1 or
+  less (a percentage), in any notation. The stand-in's console and a lab with nothing released are not checked, so
   a refusal never shows that hidden numbers exist. A test compares the fields of every owner form with
   `TEXT_FIELDS`, so a new box cannot stay unguarded.
 - **Limits (the owner was told of the first).** A paraphrase ("about a third"), a number in words, a number split by
-  anything but a point, a derived value (a ratio, a difference, an exponential) and a rounding to 2 figures or fewer are
-  not caught. An unrelated number with the same digits is refused (for example `123` against 0.1234).
+  anything but a point, a derived value (a ratio, a difference, an exponential), a rounding to 2 figures or fewer (an
+  exact 0.5 is caught only as `0.500` or longer), a number written without its decimal point or scaled by anything but
+  1 or 100 (`1235` for 0.1235) and the percentage of a value above 1 are not caught. The guard is against a mistaken
+  paste, not a determined owner.
 - **Choices of this build, not the owner's.** Roundings count from 3 figures up, because from 2 figures up a typed
   two-digit number would be refused most of the time; the guard covers every box that reaches an agent, not only
   `/message`; the not-judged candidate's page shows its reason and no number. `belongs_to` is not checked, because
@@ -1284,7 +1287,16 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **Changed by the adversarial review (16 Dec 2026).** The owner's answer was "any number shown on that page"; the
   page also shows run ids and the hidden cases' overrides. Any `H-` or `L-` id (its number counts the hidden runs) and
   any shown `key=value` override are now refused as text, and the digits of a lab id (`T-000123`) are no longer
-  compared, since an id cannot be written another way. Open: false refusals of plain numbers grow with the hidden values
-  released (a simulation refused 50 % of the integers 100 to 999 after 500 values, 91 % after 2000); comparing the size
-  of a number as well as its digits would end most of them and is not built (`docs/design/console.qmd`).
+  compared, since an id cannot be written another way.
+- **Changed again: size as well as digits (16 Dec 2026, the lead's decision on the reviewer's finding 3).** Comparing
+  digits alone refused 15 %, 50 % and 91 % of the integers 100 to 999 after 100, 500 and 2000 random log-normal hidden
+  values, and a value such as 0.5 added the short key `5`. A typed number now matches a shown value only with the same
+  size: its value, with its own count of figures (3 or more; trailing zeros after a point count), equals the value rounded
+  to that many figures, or truncated to them, or the same for 100 times the value. The comparison is of exact decimals
+  (`console.shown_forms` builds the set once per request, `console.typed_hidden_number` reads the text; `digit_key` is
+  gone). The same simulation now refuses 0 % at 100, 500 and 2000 values (`tests/test_console_hidden.py`, fixed seed,
+  asserts under 5 %). Departure from the decision as given: the percentage form is built only for values of size 1 or
+  less, because with it every shown value above 1 refused an integer from 100 to 999 (`2.56` refused `256`), which gave
+  2 %, 6 % and 18 % refused at 100, 500 and 2000 values; a score above 1 is not written as a percentage. A number of more
+  than 17 figures is compared by its first 17. What slips through is listed under Limits.
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

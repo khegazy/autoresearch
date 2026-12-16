@@ -59,8 +59,9 @@ import secrets
 import statistics
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
+from decimal import ROUND_DOWN, Context, Decimal
 from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,7 +173,16 @@ SHOWN_MAX = 20_000  # characters of any one agent text on a page
 # fields of a form are ids and hashes (``belongs_to`` is checked as an id by ``FlowTools.post_idea_note``); a test lists the
 # fields of every owner form against this tuple, so a box added later cannot stay unguarded.
 TEXT_FIELDS = ("reason", "text", "paths", "data", "title", "goal", "idea")
-MIN_SIGNIFICANT = 3  # the fewest significant figures at which a typed number counts as a rounding of a hidden number
+MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
+    3,
+    17,
+)  # the fewest and most significant figures at which a typed number counts as a rounding of a hidden number (17 tells any two floats apart)
+NUMBER = re.compile(
+    r"(\d+\.?\d*|\.\d+)(?:[eE]([+-]?\d{1,3}))?"
+)  # a typed number: mantissa, optional exponent (a sign and a trailing ``%`` are not part of it)
+LAB_ID = re.compile(
+    r"\b[A-Z]{1,4}-[0-9][0-9-]*"
+)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number
 MAX_CONFIGS, MAX_TRIALS = (
     8,
     32,
@@ -235,14 +245,60 @@ def fmt(value: float | None) -> str:
     return "not defined" if value is None else f"{value:.4g}"
 
 
-def digit_key(number: str) -> str:
-    """Return the significant digits of a number as written: every digit of its mantissa, without the decimal point, the sign, the exponent (from ``e`` on) or the zeros before the first nonzero digit.
+def shown_forms(values: Iterable[float | None]) -> set[tuple[int, Decimal]]:
+    """Return every way a hidden number is recognised when typed again, as ``(figures, value)`` pairs (D-076).
 
-    ``0.0123``, ``.0123``, ``1.23e-2``, ``-123`` and ``12.3%`` all give ``123``; ``0.1`` gives ``1`` and ``0.100`` gives ``100``,
-    because zeros after the last nonzero digit are figures the writer chose to show. It is the one thing that stays the same
-    when a number is written in another notation, which is what :meth:`Console.refuse_hidden_numbers` compares.
+    For each finite nonzero value ``v`` and each ``d`` from :data:`MIN_SIGNIFICANT` to :data:`MAX_SIGNIFICANT`: ``v`` rounded to ``d``
+    significant figures, ``v`` truncated to ``d`` figures, and, when ``|v| <= 1``, the same for ``100 v`` (a percentage; a
+    value above 1 is not written as one, and counting it would refuse every integer from 100 to 999 once a tenth of the
+    values exceed 1). The values are :class:`~decimal.Decimal`, so a match is exact. The rounding is the one ``format(v, ".<d-1>e")`` gives, which for ``d = 4`` is
+    what :func:`fmt` shows on the page (also at an exact tie, which a rounding of ``repr(v)`` would settle the other way); the
+    truncation is of ``repr(v)``, the shortest text that reads back as ``v``. Scaling by 100 commutes with both.
+
+    Parameters
+    ----------
+    values : iterable of float or None
+        The numbers a hidden-detail page shows, signs ignored; ``None``, zero and non-finite values are skipped.
     """
-    return re.sub(r"\D", "", number.partition("e")[0]).lstrip("0")
+    forms: set[tuple[int, Decimal]] = set()
+    for value in values:
+        if value is None or not math.isfinite(value) or value == 0:
+            continue
+        exact = Decimal(repr(abs(float(value))))
+        for d in range(MIN_SIGNIFICANT, MAX_SIGNIFICANT + 1):
+            for form in (
+                Decimal(f"{abs(value):.{d - 1}e}"),
+                Context(prec=d, rounding=ROUND_DOWN).plus(exact),
+            ):
+                forms |= (
+                    {(d, form), (d, form.scaleb(2))} if abs(value) <= 1 else {(d, form)}
+                )
+    return forms
+
+
+def typed_hidden_number(text: str, forms: set[tuple[int, Decimal]]) -> str | None:
+    """Return the first number in ``text``, as written, that is one of ``forms`` (:func:`shown_forms`), or ``None``.
+
+    A number is a mantissa (digits with an optional point, ``.5`` and ``5.`` included) and an optional exponent of at most 3
+    digits, so ``1.235e-1``, ``12.35%`` and ``0.1235`` are read as 0.1235, 12.35 and 0.1235. Its figures ``d`` are the digits
+    of the mantissa after the leading zeros, trailing zeros included (``0.100`` has 3, ``1000`` has 4), and it counts only
+    if ``d`` is at least :data:`MIN_SIGNIFICANT`. It matches when its value, with ``d`` figures (at most
+    :data:`MAX_SIGNIFICANT`, the rest of a longer number rounded off), is in ``forms``. So the size must agree: ``123`` does
+    not match 0.1234, ``1.234`` does not, ``12.34`` does (the percentage). Lab ids (``T-000123``) are left out first.
+    ``text`` must hold ASCII digits only (the caller converts other scripts).
+    """
+    for m in NUMBER.finditer(LAB_ID.sub(" ", text)):
+        d = len(re.sub(r"\D", "", m[1]).lstrip("0"))
+        if (
+            d >= MIN_SIGNIFICANT
+            and (
+                min(d, MAX_SIGNIFICANT),
+                Context(prec=MAX_SIGNIFICANT).plus(Decimal(f"{m[1]}e{m[2] or 0}")),
+            )
+            in forms
+        ):
+            return m[0]
+    return None
 
 
 def moments(values: list[float]) -> dict[str, Any]:
@@ -1522,19 +1578,21 @@ class Console:
     def refuse_hidden_numbers(self, form: dict[str, str]) -> None:
         """Refuse (400) an owner's text, in any box of :data:`TEXT_FIELDS`, that contains a number shown on a hidden-detail page (Q-UI-3 (b); D-076). Call under the lab's lock.
 
-        The rule compares digits, not number formats. The numbers shown are those of every released candidate (:meth:`hidden`).
-        Each is reduced to its significant digits (:func:`digit_key`, zeros after the last digit kept) at every rounding from
-        :data:`MIN_SIGNIFICANT` to 17 significant figures and at every truncation, and at its 4-figure form as the page shows it
-        (:func:`fmt`). Each number
-        typed (digits with an optional fraction; digits in any script) is reduced the same way and refused if it is in that
-        set. So ``0.1235``, ``.1235``, ``12.35%``, ``1.235e-1`` and ``0.12346789`` are all the same number to the rule, and
-        a value typed with a few figures more than the page shows, or fewer (down to 3), is caught.
+        The rule compares digits and size, not number formats. The numbers shown are those of every released candidate
+        (:meth:`hidden`). A typed number is refused when it has at least :data:`MIN_SIGNIFICANT` figures as written and its value
+        is a shown value rounded to that many figures, or truncated to them, or the same for 100 times a value of size 1 or less (a
+        percentage, written with or without ``%``); the comparison is of exact decimals (:func:`shown_forms`, :func:`typed_hidden_number`).
+        So ``0.1235``, ``.1235``, ``12.35%``, ``1.235e-1`` and ``0.123457`` are all refused for the shown value 0.1234567: a
+        value typed with a few figures more than the page shows, or fewer (down to 3), is caught, and ``123``, ``1.235`` and
+        ``1235`` are not.
 
-        What it cannot catch (the owner was told, Q-UI-3): a paraphrase ("about a third", "twice the baseline's"); a number in
-        words; a number split by something other than a point ("0.12 35"); a value worked out from the ones shown (a ratio, a
-        difference, an exponential, a rounding to 2 figures or fewer). It also refuses an unrelated number that has the same
-        digits, such as ``123`` against 0.1234: the message says which number, and the owner writes it differently. The digits of
-        a lab id (``T-000123``, ``C-P-001-01``) are not compared, because an id names a record and cannot be written otherwise.
+        What it cannot catch (the owner was told, Q-UI-3, of the first two): a paraphrase ("about a third", "twice the
+        baseline's"); a number in words; a number split by something other than a point ("0.12 35"); a value worked out from the
+        ones shown (a ratio, a difference, an exponential); a rounding to 2 figures or fewer (so an exact 0.5 is caught only as
+        ``0.500`` or longer); a number written without its decimal point or scaled by anything but 1 or 100 (``1235`` for
+        0.1235), and the percentage of a value above 1. The guard is against a mistaken paste, not a determined owner. Because the size must agree, an unrelated
+        number is refused only if it is also a rounding of a shown value, so false refusals stay rare however many values are
+        released (a lab id such as ``T-000123`` is never compared, because an id names a record and cannot be written otherwise).
 
         The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
         the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``). Nothing is refused for
@@ -1543,37 +1601,28 @@ class Console:
         Raises
         ------
         Refused
-            400, naming the box and the number, never the hidden value it matched.
+            400, naming the box and the number or id as typed, never the hidden value it matched.
         """
         texts = {k: form[k] for k in TEXT_FIELDS if form.get(k)}
         if self.standin or not texts:
             return
-        keys: set[str] = set()
+        values: list[float | None] = []
         cases: set[str] = (
             set()
         )  # each ``key=value`` override of a hidden case a page shows
         for c in self.flow.trials.released_candidates():
             d = self.hidden(c)
             cases |= {o for r in d["runs"] for o in self.sub.runs[r[3]].overrides}
-            for value in [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]:
-                if value is None or not math.isfinite(value) or value == 0:
-                    continue
-                digits = re.sub(
-                    r"\D", "", f"{abs(value):.16e}".partition("e")[0]
-                )  # the 17 significant digits of the float
-                keys |= {digit_key(fmt(value))} | {digit_key(f"{abs(value):.{n - 1}e}") for n in range(MIN_SIGNIFICANT, 18)} | {digits[:n] for n in range(MIN_SIGNIFICANT, 18)}  # fmt: skip
-        keys.discard("")
+            values += [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]
+        forms = shown_forms(values)
         for field, text in texts.items():
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
             if found := [m[0] for m in re.finditer(rf"\b[HL]-[0-9]{{{WIDTH['H']},}}", text)] + sorted(o for o in cases if o in text):  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
-            for number in re.findall(
-                r"\d+(?:\.\d+)?", re.sub(r"\b[A-Z]{1,4}-[0-9][0-9-]*", " ", text)
-            ):  # a lab id's digits are not a number
-                if (key := digit_key(number)) and (key in keys or key[:17] in keys):
-                    raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
+            if number := typed_hidden_number(text, forms):
+                raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
 
     def post(self, text: str, thread: int | None = None) -> int:
         """Post ``text`` as ``lab_manager`` (spec Section 6, "Messages the lab writes"), prefixed ``[professor]`` or ``[stand-in]``; return the thread id.

@@ -12,12 +12,20 @@ from __future__ import annotations
 import re
 import sys
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
 import pytest
 from autoresearch import console, rread
-from autoresearch.console import MIN_SIGNIFICANT, TEXT_FIELDS, digit_key, fmt
+from autoresearch.console import (
+    MAX_SIGNIFICANT,
+    MIN_SIGNIFICANT,
+    TEXT_FIELDS,
+    fmt,
+    shown_forms,
+    typed_hidden_number,
+)
 from autoresearch.records import read_decisions
 
 from helpers import Clock
@@ -247,12 +255,12 @@ def test_the_page_is_for_a_logged_in_owner_only(tmp_path, released):
 
 
 def variants(value):
-    """The ways a hidden number might be typed again: as shown, longer, shorter (3 figures), with no leading zero, in scientific notation, as a percentage, in wide digits, inside a sentence."""
+    """The ways a hidden number might be typed again: as shown, longer, shorter (3 figures), with no leading zero, in scientific notation, as a percentage (of a value of size 1 or less), in wide digits, inside a sentence."""
     shown, wide = (
         fmt(abs(value)),
         str.maketrans("0123456789", "".join(chr(0xFF10 + d) for d in range(10))),
     )
-    out = {f"{abs(value):.12g}", shown, f"{abs(value):#.3g}", f"{abs(value):.7g}", f"{abs(value):.3e}", f"{abs(value):.6E}", f"{100 * abs(value):.4g}%", shown.translate(wide), f"the score was {shown}, which is poor", f"-{shown}"}  # fmt: skip
+    out = {f"{abs(value):.12g}", shown, f"{abs(value):#.3g}", f"{abs(value):.7g}", f"{abs(value):.3e}", f"{abs(value):.6E}", *([f"{100 * abs(value):.4g}%"] if abs(value) <= 1 else []), shown.translate(wide), f"the score was {shown}, which is poor", f"-{shown}"}  # fmt: skip
     return out | {x.replace("0.", ".", 1) for x in out if x.startswith("0.")}
 
 
@@ -310,8 +318,9 @@ def test_every_owner_text_box_refuses_a_hidden_number_and_nothing_is_sent(
 def test_every_owner_text_box_accepts_unrelated_numbers(tmp_path, released):
     owner = rig_for(tmp_path, released)
     text = "Run 7 jobs, wait 12 minutes (2026-12-16), use 4096 steps and about 0.5 of P-001's budget; try lr 3e-4, 1/3, 25%."
-    keys = {digit_key(n) for n in re.findall(r"\d+(?:\.\d+)?", text)}
-    assert not any(digit_key(f"{v:.{n}e}") in keys for v in hidden_numbers(released) for n in range(MIN_SIGNIFICANT - 1, 17))  # the sentence is unrelated  # fmt: skip
+    assert (
+        typed_hidden_number(text, shown_forms(hidden_numbers(released))) is None
+    )  # the sentence is unrelated
     for path, fields in boxes(released):
         got = owner.act(
             path, **{k: text if v == "{}" else v for k, v in fields.items()}
@@ -386,12 +395,111 @@ def test_the_refusal_applies_to_released_candidates_only_and_to_the_owner_only(
 # ------------------------------------------------------------------------------ the rule's pieces
 
 
+def spellings(value):
+    """Every way of writing a rounding or a truncation of ``value`` to 3 to 17 figures, from the text of its digits: ``(figures, text)``; the percentage form carries ``%`` and exponent forms are scientific."""
+    digits = (
+        Decimal(repr(abs(float(value)))).as_tuple()
+    )  # the shortest text that reads back as the value, as the rule truncates it
+    exponent = (
+        len(digits.digits) + digits.exponent - 1
+    )  # the power of ten of the first digit
+    for d in range(MIN_SIGNIFICANT, MAX_SIGNIFICANT + 1):
+        cut = "".join(map(str, digits.digits[:d])).ljust(d, "0")
+        for typed in (
+            f"{abs(value):.{d - 1}e}",
+            f"{cut[0]}.{cut[1:]}e{exponent}",
+        ):  # rounded, truncated
+            plain = format(Decimal(typed), "f")
+            yield d, typed
+            yield d, plain
+            yield d, plain.replace("0.", ".", 1) if plain.startswith("0.") else plain
+            yield (
+                d,
+                f"{Decimal(typed).scaleb(2):f}%" if abs(value) <= 1 else plain,
+            )  # a percentage, with its sign
+
+
+def test_every_rounding_truncation_percentage_exponent_and_wide_digit_form_of_every_shown_value_is_refused(
+    tmp_path, released
+):
+    forms, wide = (
+        shown_forms(hidden_numbers(released)),
+        str.maketrans("0123456789", "".join(chr(0xFF10 + d) for d in range(10))),
+    )
+    owner = rig_for(tmp_path, released)
+    for value in hidden_numbers(released):
+        for d, typed in spellings(value):
+            assert typed_hidden_number(f"is {typed}.", forms), (value, d, typed)
+        for typed in (
+            f"{abs(value):.{MIN_SIGNIFICANT - 1}e}",
+            f"{abs(value):.5g}",
+        ):  # through the console, with wide digits and a sign
+            with pytest.raises(console.Refused, match="a hidden-detail page shows"):
+                owner.console.refuse_hidden_numbers(
+                    {"text": f"-{typed.translate(wide)}"}
+                )
+
+
+def test_the_digits_of_every_shown_value_at_another_size_are_accepted(released):
+    """A shown value's 4 figures times 10 to the power -3, -1, 1 or 3 (not 0 or 2, the value and its percentage)."""
+    values = hidden_numbers(released)
+    forms = shown_forms(values)
+    for value in values:
+        for shift in (-3, -1, 1, 3):
+            typed = f"{Decimal(f'{abs(value):.3e}').scaleb(shift):E}"
+            assert typed_hidden_number(typed, forms) is None, (value, typed)
+
+
 @pytest.mark.parametrize(
-    ("typed", "key"),
-    [("0.0123", "123"), (".0123", "123"), ("1.23e-2", "123"), ("-123", "123"), ("12.3%", "123"), ("1230", "1230"), ("100", "100"), ("0.1", "1"), ("0.100", "100"), ("0", ""), ("0.0", "")],
+    ("typed", "refused"),
+    [("0.1234", True), (".1234", True), ("0.123", True), ("0.12340", True), ("1.234e-1", True), ("12.34%", True), ("12.34", True), ("12.3", True),
+     ("123", False), ("1.234", False), ("1234", False), ("0.01234", False), ("12.3e3", False), ("0.12", False), ("0.1235", False), ("0.123401", False)],
 )  # fmt: skip
-def test_digit_key_is_the_significant_digits_of_a_number_as_written(typed, key):
-    assert digit_key(typed) == key
+def test_a_typed_number_is_refused_only_when_its_size_and_its_digits_both_match(
+    typed, refused
+):
+    assert (typed_hidden_number(typed, shown_forms([0.1234])) is not None) == refused
+
+
+def test_a_value_is_matched_as_a_percentage_only_when_it_is_at_most_one():
+    forms = shown_forms([0.256, 2.56])
+    assert [
+        typed_hidden_number(t, forms)
+        for t in ("256", "25.6", "2.56", "0.256", "2.56e2")
+    ] == [None, "25.6", "2.56", "0.256", None]
+
+
+def test_a_value_of_exactly_one_half_does_not_refuse_5_or_50_but_refuses_its_longer_forms():
+    forms = shown_forms([0.5])
+    for typed in ("5", "50", "0.5", ".5", "0.50", "500", "5000"):
+        assert typed_hidden_number(f"use {typed} steps", forms) is None, typed
+    for typed in ("0.500", "50.0", "5.00e-1", "0.5000000", "50.00%"):
+        assert typed_hidden_number(f"use {typed} steps", forms) == typed.rstrip("%"), (
+            typed
+        )
+
+
+def test_a_number_beyond_17_figures_is_compared_by_its_first_17():
+    forms = shown_forms([0.0731])
+    assert (
+        typed_hidden_number("0.07310000000000000000001", forms)
+        and typed_hidden_number("0.0731000000000001", forms) is None
+    )
+
+
+def test_the_false_refusals_of_plain_integers_stay_few_however_many_values_are_shown():
+    """The review's simulation (16 Dec 2026): log-normal hidden values, how many of the integers 100 to 999 are refused. Digits alone refused 15 %, 50 % and 91 % after 100, 500 and 2000 values."""
+    rng, refused = np.random.default_rng(0), {}
+    for n in (100, 500, 2000):
+        forms = shown_forms(rng.lognormal(-2, 1.5, n))
+        refused[n] = (
+            sum(
+                typed_hidden_number(str(i), forms) is not None for i in range(100, 1000)
+            )
+            / 900
+        )
+    print(refused)
+    assert refused[2000] < 0.05 and refused[100] < 0.05 and refused[500] < 0.05, refused
 
 
 def test_the_limits_are_those_the_docstring_gives(tmp_path, released):
@@ -404,7 +512,9 @@ def test_the_limits_are_those_the_docstring_gives(tmp_path, released):
         "zero point zero seven three one",
         f"{shown[:4]} {shown[4:]}",
         shown[:5],
-    ):  # words, a split number, 2 figures
+        "731",
+        "7310",
+    ):  # words, a split number, 2 figures, no decimal point or a scaling by 10 or 1000
         assert (
             "a hidden-detail page shows" not in owner.act("/message", text=evasion).text
         ), evasion
@@ -416,7 +526,7 @@ def test_the_limits_are_those_the_docstring_gives(tmp_path, released):
 def test_a_lab_id_whose_digits_match_a_hidden_number_is_not_refused(tmp_path, released):
     """An id such as ``T-000731`` has the digits of the hidden 0.0731 but names a record; the owner cannot write it another way."""
     owner = rig_for(tmp_path, released)
-    key = digit_key(fmt(BASE))  # "731", the best arm's score of case c1 and seed 0
+    key = "731"  # the digits of BASE, the best arm's score of case c1 and seed 0
     for text in (f"look at T-000{key} and A-{key}", f"see C-P-001-01 and P-{key}"):
         assert owner.act("/message", text=text).status_code == 200, text
     assert (
