@@ -43,6 +43,7 @@ links and markup in it do nothing.
 | `/meetings` | Every request a student made to the postdoc and every question the postdoc asked you, newest first, with its state. |
 | `/meetings/<R-id or Q-id>` | One of them: the lab's facts, the postdoc's closing summary, and the thread's newest 50 messages. Reading a thread does not mark it read for the agents. |
 | `/timeline` | The newest 200 events of the lab's journal. `?kind=trial` keeps the events whose name starts with `trial`. |
+| `/hidden/<C-id>` | Only after a candidate's verdict is released: that candidate's hidden numbers (section 3). It is linked from the candidate's row on the experiment page and on `/leaderboard`. |
 | `/agents`, `/leaderboard`, `/digest`, `/message` | As before: the agents and their buttons, the ranked candidates, the latest digest, and the message box to the postdoc. |
 
 A student's summary of an approach is **out of date** when a batch of its trials has settled
@@ -66,15 +67,47 @@ mean), or repeats a seed already counted. Its note says which. Below the table, 
 same mean and standard deviation for the acceptance rule's own per-seed variable: the mean over
 cases of the natural logarithm of the primary score.
 
-## 3. What the stand-in sees
+## 3. Hidden numbers after release
+
+Once a candidate's verdict is released (the moment the agents can see it), its row on the experiment page and on
+`/leaderboard` links to `/hidden/<C-id>`, a page with no form that shows:
+
+- every hidden run's score (each hidden run is one case and one seed), with its arm (the challenger or the current
+  best), its case and its seed;
+- for each arm, the mean and the sample standard deviation of the run scores, and of the per-seed mean log scores,
+  which is the variable the acceptance rule tests;
+- the test statistic (Delta, the mean log ratio of challenger to best) and its upper confidence bound. The challenger
+  is accepted when the bound is below minus delta.
+
+Values have 4 significant figures, as in the other tables. Before the release the page does not exist: its address
+answers "no such page", exactly as an address that was never a candidate does, so nothing shows whether hidden runs
+exist or when they end. A candidate that the test could not judge shows its reason and no numbers.
+
+**The risk, and what the console does about it.** These numbers describe the hidden cases. If you repeat one to the
+postdoc, even in other words, the agents learn something about those cases, and the hidden evaluation is no longer
+hidden. So every box that sends your text to an agent (replies, the reasons on approvals, marks and alerts, an
+alert's patterns, the direction, ideas, and the message to the postdoc) refuses a text that contains a number shown on
+that page. The check compares digits, not formats: `0.1235`, `.1235`, `12.35%` and `1.235e-1` are the same number to
+it, and so is a rounding of it to 3 or more figures. Its limits:
+
+1. **It cannot catch other words.** "About a third", "twice as bad as the baseline", a number spelled out, a number
+   worked out from the shown ones (a ratio, a difference) and a rounding to 2 figures or fewer all pass. Keeping
+   them out is up to you.
+2. **It sometimes refuses a number that is not hidden**, when the digits are the same (for example `123` against a
+   hidden 0.1234). The message names the box and the number; write it another way.
+3. **It does nothing before the release**, so a refusal never tells you that a candidate is being evaluated.
+
+The stand-in's console has none of this: it never gets the page, and its text boxes are not checked.
+
+## 4. What the stand-in sees
 
 In a test lab, an agent plays the professor (the stand-in) on its own console socket. It has the
 same pages, with these limits, because it types into the postdoc and must not carry the lab's
 hidden material to it:
 
-- It sees no hidden run, no hidden score and no ranking key, on any page. (In this version the
-  professor's experiment, trial and timeline pages also leave out the lab's hidden runs; his
-  candidate scores are the released, rounded ones.)
+- It sees no hidden run, no hidden score and no ranking key, on any page. (Your experiment, trial and
+  timeline pages also leave out the lab's hidden runs; the only place you see hidden numbers is the page
+  of section 3, after release. The stand-in's candidate scores are the released, rounded ones.)
 - Training curves and score-over-time charts are shown to it as tables of numbers, not as charts.
 - It does not see what holds a trial in the queue; the "blocked by" line shows only a problem's or
   a student's budget.

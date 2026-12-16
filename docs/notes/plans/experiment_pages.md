@@ -285,7 +285,7 @@ The dashboard lists open ideas, grouped by problem: idea notes, then each handof
    - charge.
 
    Then the student's latest checkpoint (Section 5): `tried`, `dead_ends`, `next_step`, `why`, placeholders filled by `FlowTools.fill`, with its time and staleness. For an ended approach, the report that ended it comes first: claim, summary and tables filled, verdict and marks.
-3. **Candidates:** rows from `TrialTools.ranked` for this approach. The owner also sees a collapsed hidden block (Section 4, Q-UI-3).
+3. **Candidates:** rows from `TrialTools.ranked` for this approach. For a released candidate the owner's row links to the hidden-detail page (R8; D-076).
 4. **Configurations, newest first.** Each has:
    - settings: template, overrides (inert), commit (12 characters), steps, batch ids;
    - the per-seed table (Section 3.5);
@@ -423,9 +423,9 @@ The stand-in is an agent; the owner is not. The rules extend `Console.t`, `STAND
 | Item | Owner console | Stand-in console |
 | --- | --- | --- |
 | Visible trials (`T-`, kinds in `scoring.VISIBLE_KINDS`): settings, scores, curves, logs, W&B link | Yes | Yes. Visible working scores are already shown to agents unrounded [code: `trial_tools.py`, `working_mean` docstring] |
-| Hidden runs (`H-`, `L-`; kinds `full_eval`, `locked_test`, `planted`), batches (`HB-`) | Yes, in a collapsed `<details>` block per candidate (Q-UI-3), headed "Hidden: owner only; never quote these in a message to the lab" | Never: no id, no count, no time, no charge, no log |
+| Hidden runs (`H-`, `L-`; kinds `full_eval`, `locked_test`, `planted`), batches (`HB-`) | Yes, but only after the candidate's verdict is released, on the separate page `/hidden/<C-id>` with no form (R8; D-076; the collapsed block of the first draft was dropped) | Never: no id, no count, no time, no charge, no log |
 | `/trials/H-…`, `/trials/L-…` | Shown | 404 with exactly the text of an unknown id ("no such trial"), so the two cannot be told apart (as `get_trial` does) |
-| Candidate status and score | Released verdict and rounded score from `ranked`. Before release, the owner also sees the unreleased statistic, bound and verdict inside the hidden block (Q-UI-3) | `ranked` only: released verdicts, rounded scores |
+| Candidate status and score | Released verdict and rounded score from `ranked`. Before release the owner sees nothing more (R8; D-076); after release, the hidden-detail page adds the statistic, bound and run scores | `ranked` only: released verdicts, rounded scores |
 | Ranking keys, acceptance rule text | Not on these pages (they are on the owner's own files) | Never |
 | Pool spent | Measured and agent-view | Agent-view only (`problem_view`) |
 | Events (timeline, student page) | All | Not `hidden` and not owner classes |
@@ -943,8 +943,8 @@ leading `[lab]`, `[professor]` or `[stand-in]`.
 Each hidden run is one case and one seed, so "per-run values" are per-case values: options (b)
 and (c) were the same. New recommendation: hidden numbers appear only **after the verdict is
 released**, on a separate page `/hidden` with no forms; `/message` refuses text that contains a
-number shown on that page. Not built until the owner answers; the first build shows released,
-rounded values only, as today.
+number shown on that page. The owner chose this, option (b), on 16 Dec 2026; it is built as
+`/hidden/<C-id>` and every owner text box (`console.TEXT_FIELDS`), not only `/message` (D-076).
 
 ### R9. Direction, ideas and discussion summaries must reach the lab
 

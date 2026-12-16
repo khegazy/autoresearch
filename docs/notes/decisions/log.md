@@ -1250,3 +1250,35 @@ because all pages share one address and cookie. The full reasoning, the alternat
   on home, which is never purged.
 - **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
   real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).
+
+**D-076. Hidden numbers on the owner's console after release (Q-UI-3 (b)) (16 Dec 2026).**
+- **The owner's answer.** Q-UI-3, "option b" (in chat, 16 Dec 2026): hidden numbers are shown on the owner's console only
+  after the verdict is released, on a separate page with no forms, and the console's message box refuses any number
+  shown on that page.
+- **What was built.** `/hidden/<C-id>` (`Console.hidden_page`, `Console.hidden`): each hidden run's score (arm, case,
+  seed, run id), the mean and sample standard deviation per arm of the run scores and of the per-seed mean log scores,
+  and the test statistic and upper bound, to 4 significant figures (Q-UI-15). The scores come from `TrialTools.grid`,
+  the acceptance test's own reader, over the runs of the new `Candidate.effective_runs` (which `TrialTools.judge` now
+  also uses, so the rerun replacement is written once). A candidate is released when it has an `acceptance` entry in the
+  decision log (new `TrialTools.released_candidates`; the settings form uses it too). Before release, for an unknown or
+  malformed id and for every address of the stand-in's console, the answer is the one 404 `no such page`, so it
+  reveals neither the candidate nor any hidden run. The stand-in's pages never link to it, and the page has no
+  `<form>` (its shell leaves out the log-out form).
+- **The refusal.** `Console.refuse_hidden_numbers`, called first in `Console.act`, checks the owner's free-text fields
+  (`console.TEXT_FIELDS`: `reason`, `text`, `paths`, `data`, `title`, `goal`, `idea`; that is the message box, answers,
+  reasons on approvals, marks and alerts, the alert form's patterns, the direction form and the idea form). It reduces
+  every number to its significant digits and refuses a typed number that equals a shown value as shown, rounded to 3 to
+  17 figures or truncated, in any notation. The stand-in's console and a lab with nothing released are not checked, so
+  a refusal never shows that hidden numbers exist. A test compares the fields of every owner form with
+  `TEXT_FIELDS`, so a new box cannot stay unguarded.
+- **Limits (the owner was told of the first).** A paraphrase ("about a third"), a number in words, a number split by
+  anything but a point, a derived value (a ratio, a difference, an exponential) and a rounding to 2 figures or fewer are
+  not caught. An unrelated number with the same digits is refused (for example `123` against 0.1234).
+- **Choices of this build, not the owner's.** Roundings count from 3 figures up, because from 2 figures up a typed
+  two-digit number would be refused most of the time; the guard covers every box that reaches an agent, not only
+  `/message`; the not-judged candidate's page shows its reason and no number. `belongs_to` is not checked, because
+  `FlowTools.post_idea_note` accepts only a record id there.
+- **What would reverse it.** The owner repeating a hidden number in other words (the check cannot see it), or choosing
+  (a) again. Then drop the route, the link and the check (`Console.hidden_page`, `Console.refuse_hidden_numbers`); the
+  `effective_runs` and `released_candidates` helpers stay useful.
+- **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

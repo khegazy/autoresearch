@@ -1955,4 +1955,4 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 - **Your answer (16 Dec 2026, in chat, verbatim):** "option b"
 - **Recorded as:** (b). Hidden numbers (each hidden run's score, the mean and spread per arm, the test statistic
   and its bound) are shown on your console only after the verdict is released, on a separate page with no forms,
-  and the console's message box refuses any number shown on that page. To build.
+  and the console's message box refuses any number shown on that page. Built (D-076).
