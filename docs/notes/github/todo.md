@@ -13,12 +13,10 @@ updated 2026-12-16.
 
 ## Pull requests
 
-#1 to #27 were merged by 16 Dec 2026. Open:
+#1 to #29 were merged by 16 Dec 2026. Open:
 
-1. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
-   that stop cheating. Docs only. Up to date with `main`.
-2. **#29**: the console pages (research dashboard, students, experiments with per-seed statistics,
-   trials, meetings, timeline) and the summary rule (D-068, D-070). Stacked on #28: merge #28 first.
+1. **#30**: agents start on any login node (a container's state is read with `ps`, not `inspect`); the
+   page "Your setup steps" on the docs site; the test lab's backups on scratch (D-075).
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
