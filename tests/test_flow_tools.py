@@ -1864,3 +1864,13 @@ def test_a_replaced_students_open_requests_are_closed_and_the_postdoc_is_told_on
     assert len(told) == 1  # what the postdoc's next tool call says
     assert lab.flow.close_replaced(lab.agent.lab_id, "student1-g2") == ""  # a repeated replace tells nothing more  # fmt: skip
     assert len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]) == 1  # fmt: skip
+
+
+def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary(tmp_path):  # fmt: skip
+    """Review of D-073: the postdoc's summary of a request it answered is what the discussion settled; "agent replaced" must not overwrite it."""
+    lab = lab_with(tmp_path)
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # fmt: skip
+    assert lab.call(POSTDOC, "reply_request", request="R-0001", text="try this", summary="Settled: use the smaller grid.")["ok"]  # fmt: skip
+    assert request(lab, 1).status == "answered"
+    lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert (request(lab, 1).status, request(lab, 1).closing_summary) == ("closed", "Settled: use the smaller grid.")  # fmt: skip

@@ -188,6 +188,14 @@ class Template(Keys):
         return outputs
 
 
+# The template's keys that can change a visible score: what the trial runs and is given, and what it must leave.
+# A run record hashes only these (``template_sha256``), so re-measuring ``seconds_per_step`` or widening
+# ``overridable`` does not split a configuration on the experiment pages (Q-UI-16, D-073 review).
+SCORED_TEMPLATE_KEYS = frozenset(
+    {"entry", "image", "seed_key", "steps_key", "outputs", "data"}
+)
+
+
 class PoolSize(Keys):
     """``{node_hours, trials, days}`` of a problem pool (``node_hours`` in milli-node-hours)."""
 
@@ -467,7 +475,7 @@ FILE_CAP = 4096  # bytes of a started or exit file
 # PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
 # to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
 # trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
-# instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
+# (and ``job_lost`` for the states of ``JOB_LOST_STATES``) instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
 # the lag between the job's start and its first trial's ``started``, which the estimate of the job's end ignores.
 JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
@@ -1294,7 +1302,7 @@ class Submission:
                     "approach": approach, "student": student, "commit": commit, "branch": branch,
                     "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
-                    "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json"), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
+                    "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json", include=SCORED_TEMPLATE_KEYS), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
                     "reserved_node_hours": reserved_milli(self.job_walltime(tpl, steps, before + len(new)), before + len(new), self.node_share(before + len(new))) / 1000,
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats),
                 }  # fmt: skip
@@ -2188,18 +2196,14 @@ class Submission:
             self.move([trial], "failed", failure=failure)
         # At the walltime Slurm signals the job's processes: if ``srun`` ends before the supervisor's
         # handler runs, the handler writes ``exit`` with ``srun``'s nonzero code (the same for a dying
-        # node), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
+        # node, a preemption or a cancel: ``job_lost``), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
         # written within ``JOB_END_WINDOW_S`` of the job's end gets the job's label. The meta has no end
         # time, so the end is estimated as the first ``started`` of the job plus its elapsed time (gap: the
         # start lag, covered by the window; the end time ``sacct`` has is not in the executor's meta).
         starts = [
             r.started_at for t in trials if (r := self.results.get(t)) and r.started_at
         ]
-        if (
-            failure in ("walltime", "node_fault")
-            and starts
-            and meta.get("slurm_elapsed_s") is not None
-        ):
+        if failure != "no_exit" and starts and meta.get("slurm_elapsed_s") is not None:
             end = datetime.fromisoformat(min(starts)) + timedelta(seconds=int(meta["slurm_elapsed_s"]))  # fmt: skip
             for trial in trials:
                 done = self.results.get(trial)

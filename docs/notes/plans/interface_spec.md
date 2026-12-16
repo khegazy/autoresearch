@@ -868,7 +868,7 @@ methods (Section 1.3). A lab-launched run has `student: null`, and may have `pro
 `approach` null (`records.RunRecord`; D-030). `reserved_node_hours` may stay a float,
 because the run record is never hashed.
 
-`template_sha256` is the SHA-256 of the trial template's settings as the lab read them (`templates.<name>` of `lab.yaml`) and the working evaluator's path, filled where the run record is made; the console groups trials on it, with the working evaluator's commit and case set and the site file's commit, instead of on the private repository's commit (Q-UI-16, D-073). It is `null` in records written before D-073, which the console groups by `config_commits.lab_yaml`.
+`template_sha256` is the SHA-256 of the trial template's settings that can change a score, as the lab read them (`entry`, `image`, `seed_key`, `steps_key`, `outputs` and `data` of `templates.<name>` in `lab.yaml`; `submission.SCORED_TEMPLATE_KEYS`) and the working evaluator's path, filled where the run record is made; the console groups trials on it, with the working evaluator's commit and case set and the site file's commit, instead of on the private repository's commit (Q-UI-16, D-073). It is `null` in records written before D-073, which the console groups by `config_commits.lab_yaml`.
 
 The run record holds the inputs that, with the commit, decide the Hydra configuration. The
 plan asks for the resolved configuration and its hash (Plan L546). The lab cannot resolve it

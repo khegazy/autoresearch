@@ -287,9 +287,9 @@ job still ran to the end of its 40 s command).
    starting `CANCELLED`, `FAILED`, `PREEMPTED`, `BOOT_FAIL` or `DEADLINE`: states a trial cannot produce, since the job script ends
    `exit 0` and the lab's own cancels are settled earlier; a lab fault, retried once and not charged; Q-CHARGE-1, D-073;
    [Slurm's job state codes](https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES)) or
-   `no_exit` (every other state, such as `COMPLETED` or `OUT_OF_MEMORY`: charged to the student); a trial of a `TIMEOUT` or `NODE_FAIL` job whose nonzero `exit` was written within
+   `no_exit` (every other state, such as `COMPLETED` or `OUT_OF_MEMORY`: charged to the student); a trial of a job of any of those states but `no_exit` whose nonzero `exit` was written within
    `JOB_END_WINDOW_S` (120 s, provisional, site check S3) of the job's end (estimated as the first `started` plus
-   `slurm_elapsed_s`) is relabelled `walltime` or `node_fault` from `nonzero_exit`, since `srun` may end before the
+   `slurm_elapsed_s`) is relabelled `walltime`, `node_fault` or `job_lost` from `nonzero_exit`, since `srun` may end before the
    supervisor's handler runs; and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
    by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
    command: only the patched the_lab.api does.

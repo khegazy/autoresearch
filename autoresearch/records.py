@@ -1280,8 +1280,8 @@ class ConfigCommits(Strict):
 class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
-    ``template_sha256`` is the SHA-256 of the trial template's settings as the lab read them, with the working
-    evaluator's path (:meth:`autoresearch.submission.Submission.add_batch`); the console groups on it, not on the private
+    ``template_sha256`` is the SHA-256 of the trial template's settings that can change a score
+    (:data:`autoresearch.submission.SCORED_TEMPLATE_KEYS`) as the lab read them, with the working evaluator's path (:meth:`autoresearch.submission.Submission.add_batch`); the console groups on it, not on the private
     repository's commit (Q-UI-16, D-073).
 
     ``full_eval`` and ``locked_test`` runs take ``H-`` ids, ``planted`` runs ``L-`` ids and

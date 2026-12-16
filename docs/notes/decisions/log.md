@@ -1256,10 +1256,10 @@ decisions, and what would reverse each.
     `job_lost` names what is known: the job was ended by Slurm or an administrator and left no record. No list of labels needed
     a change besides `LAB_FAULTS`: the failure is a free string in the records, `pings.EVENTS` has no failure labels, the console
     prints the label as it is, and the role files name no label.
-  - *Departure.* The relabel of a nonzero `exit` written within `JOB_END_WINDOW_S` of a job's end applies only to
-    `TIMEOUT` and `NODE_FAIL`, as before; it does not apply to `job_lost`. The decision speaks of a trial with no `exit` record, and a trial
-    whose supervisor did write a nonzero `exit` in a cancelled job stays `nonzero_exit` and charged. (My reading; reversing it is one
-    word in the condition.) Three existing tests used `FAILED` as a state that stays `no_exit`; they now use `COMPLETED` or `OUT_OF_MEMORY`.
+  - *Relabel at the job's end.* A nonzero `exit` written within `JOB_END_WINDOW_S` of the job's end is relabelled `job_lost` too, as it is
+    `walltime` and `node_fault`: Slurm's `SIGTERM` at a preemption or a cancel races the supervisor exactly as at the walltime (the review
+    below; the first build had left `job_lost` out of the relabel). Three existing tests used `FAILED` as a state that stays `no_exit`; they now use
+    `COMPLETED` or `OUT_OF_MEMORY`.
   - *What would reverse it.* Take `job_lost` out of `LAB_FAULTS` and `JOB_LOST_STATES` out of the state test: those trials are
     `no_exit` again. Measured evidence that a trial can end its own job in one of these states would call for the same.
 
@@ -1267,8 +1267,9 @@ decisions, and what would reverse each.
   - *Built.* The key (`Console.configurations`) holds kind, template, overrides, commit, steps, the working evaluator's commit
     (`evaluator.working_commit`), the case set (`evaluator.case_set`), the run record's `template_sha256` (for a record without it,
     `config_commits.lab_yaml`, the old behaviour), the site file's commit (`config_commits.site_file`) and the data hashes. The new optional
-    field `RunRecord.template_sha256` is filled in `Submission.add_batch`: the SHA-256 of the JSON of `lab.templates[<template>]`
-    (sorted keys) together with `project.working_evaluator.path`. The evaluator's own commit is already in the key, so it is not hashed in.
+    field `RunRecord.template_sha256` is filled in `Submission.add_batch`: the SHA-256 of the JSON (sorted keys) of the keys of
+    `lab.templates[<template>]` that can change a score (`submission.SCORED_TEMPLATE_KEYS`: `entry`, `image`, `seed_key`, `steps_key`,
+    `outputs`, `data`) together with `project.working_evaluator.path`. The evaluator's own commit is already in the key, so it is not hashed in.
     `summarize` still refuses to mix evaluator versions.
   - *Departure.* The decision lists the template's "workdir" and "evaluator path" among its settings. The template model in this
     build has no workdir; the evaluator's path lives under `project.working_evaluator`, so it is added to the hash beside the template.
@@ -1287,7 +1288,7 @@ decisions, and what would reverse each.
     professor (`FlowTools.ask_professor` is a postdoc tool, `originator` is the postdoc), and the postdoc is never replaced. No student owns a question, so the code
     closes requests only. What a student asks the postdoc is a request. If students are ever given questions, `close_replaced` needs three lines for them.
   - *Departure: "closed with the reason".* A request has no field for why it was closed except `closing_summary`, which the postdoc normally writes;
-    the lab writes "agent replaced" there. All unclosed requests are closed, including `answered` and `held` ones, because the test of the existing
+    the lab writes "agent replaced" there, unless the postdoc already wrote a summary when it answered (that one is kept). All unclosed requests are closed, including `answered` and `held` ones, because the test of the existing
     `close_request` is `status != "closed"`. An approval request of the professor that the student left (a batch waiting for gate 9) is not closed: it
     is the professor's, and the batch's trials stay.
   - *Owner's addition (a): a closing report waits for the trials.* `FlowTools.submit_report` refuses a report with `stage` `close` while any
@@ -1307,3 +1308,28 @@ decisions, and what would reverse each.
 - **Found while building.** The commit that moved the answers (17aa60b) had emptied `questions/answered.md` of 29 entries, including
   Q-FLOW-2; the lead repaired it in 2c9255b, merged here. A student's trials in a job that is `CANCELLED` while it runs are now `job_lost`, but a
   student's own `cancel_trial` makes them `cancelled` first, so a student cannot reach `job_lost` by cancelling.
+
+- **Review (adversarial, fresh context, 16 Dec 2026).**
+  - *Fixed: a preemption or a cancel could still be charged to the student.* The relabel at the job's end had been limited to
+    `TIMEOUT` and `NODE_FAIL`, so a trial whose supervisor wrote `srun`'s nonzero code in the moment of Slurm's `SIGTERM` stayed
+    `nonzero_exit` and charged for a `PREEMPTED` or `CANCELLED` job. The condition is `failure != "no_exit"` again
+    (`test_a_nonzero_exit_written_at_the_end_of_a_job_that_slurm_ended_for_walltime_or_a_node_is_relabelled`, new cases).
+  - *Fixed: settings that cannot change a score split configurations.* The hash covered the whole template, so re-measuring
+    `seconds_per_step`, or a change of `max_steps`, `walltime_margin` or `overridable`, split the pages. It now covers
+    `submission.SCORED_TEMPLATE_KEYS` only (`test_a_run_record_carries_the_hash_of_the_template_as_the_lab_read_it`).
+  - *Fixed: the postdoc's closing summary was overwritten.* `close_replaced` wrote "agent replaced" over the summary the postdoc
+    gives when it answers a request (required for `blocked` and `more_budget`). An existing summary is now kept
+    (`test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary`).
+  - *Tidied:* `serve` no longer repeats `Control`'s default for `abandon`.
+  - *Checked, kept: `CANCELLED` and `FAILED` in `JOB_LOST_STATES`.* No path from a student was found. A trial container has no network, no
+    Slurm socket or `munge` socket, its own process list and no capabilities (`perlmutter.qmd` Sections 5, 6), so it cannot cancel or signal the
+    job. The proxy's allowlist gives agents no experiment cancel route (`proxy.ROUTE_SETS`). The wrapper's exit is the script's, which ends
+    `exit 0`, and the executor reports `FAILED` only for a nonzero batch exit or signal (`executors/slurm.py`, `accounting_status`). The
+    lab's own cancels (`cancel_trial`, `cancel_unpaired`, the cancel of an all-cancelled batch) settle the trials first
+    (`test_a_students_own_cancel_is_not_turned_into_a_lost_job_when_the_job_then_ends_cancelled`). Not measured: whether a full job memory
+    can OOM-kill a process of the batch step; reasoning says the kernel then kills the largest process (a trial), and Slurm marks the job
+    `OUT_OF_MEMORY`, which stays `no_exit`.
+  - *Open:* a lab-fault retry that the budgets keep refusing is not "in flight", so the closing report and the replacement can pass while it
+    waits; it is then made later for the replaced student (`agent_state` is `replaced`, not `paused`). `lab_view.IN_FLIGHT` is the same tuple as
+    `submission.CANCELLABLE` (older than D-073): two names for one value. A batch held for the professor's approval holds the replacement
+    until the professor decides.

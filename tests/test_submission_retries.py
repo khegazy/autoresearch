@@ -10,6 +10,7 @@ from autoresearch.records import append_decision
 from autoresearch.submission import LAB_FAULTS
 
 from helpers import (
+    cancel,
     cap_config,
     end_job,
     events,
@@ -136,6 +137,26 @@ def test_a_job_lost_to_slurm_is_a_lab_fault_retried_once_and_not_charged_to_the_
     for _ in range(3):
         lab.sub.step()
     assert lab.sub.last[retry]["failure"] == "job_lost" and retries_of(lab, retry) == []  # fmt: skip
+
+
+def test_a_students_own_cancel_is_not_turned_into_a_lost_job_when_the_job_then_ends_cancelled(
+    tmp_path,
+):
+    """Q-CHARGE-1 (D-073): ``cancel_trial`` settles the trial before the job's end, so a ``CANCELLED`` job gives no free retry."""
+    lab = make_submission(tmp_path)
+    ids, label = running_job(lab, seeds=[0, 1])
+    write_file(lab, ids[0], "started")
+    lab.sub.step()
+    for trial in ids:
+        cancel(lab, trial)
+    fail_job(lab, label, "CANCELLED by 1000")
+    for _ in range(3):
+        lab.sub.step()
+    assert [lab.sub.state(t) for t in ids] == ["cancelled", "cancelled"]
+    assert all(lab.sub.last[t].get("failure") is None and retries_of(lab, t) == [] for t in ids)  # fmt: skip
+    assert (
+        lab.sub.spent(student="student1-g1", problem="P-001")[0] > 0
+    )  # the started trial is charged
 
 
 def test_a_nonzero_exit_and_a_refused_submission_are_not_retried(tmp_path):
@@ -366,11 +387,16 @@ def test_a_step_that_could_not_start_is_a_lab_fault_that_is_retried_and_not_char
             "2026-12-14T10:10:00Z",
             "nonzero_exit",
         ),  # the trial's own failure, long before the end
+        # Q-CHARGE-1 (D-073): Slurm's SIGTERM at a preemption or a cancel races the supervisor as at the walltime.
+        ("PREEMPTED", "2026-12-14T10:30:00Z", "job_lost"),
+        ("CANCELLED by 0", "2026-12-14T10:29:55Z", "job_lost"),
+        ("FAILED", "2026-12-14T10:30:00Z", "job_lost"),
+        ("PREEMPTED", "2026-12-14T10:10:00Z", "nonzero_exit"),
         (
-            "FAILED",
+            "COMPLETED",
             "2026-12-14T10:30:00Z",
             "nonzero_exit",
-        ),  # not a walltime or node end
+        ),  # not a lab end: the trial's own failure
     ],
 )
 @pytest.mark.parametrize("seen_while_running", [True, False])

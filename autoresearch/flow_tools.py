@@ -616,7 +616,7 @@ class FlowTools:
         self, student: str, reason: str | None = None, key: str | None = None, value: str | None = None,
         status: str = "closed", summary: str | None = None,
     ) -> list[str]:  # fmt: skip
-        """Set the status (and, if given, the ``closing_summary``) of each unclosed request of ``student``; return their ids.
+        """Set the status (and, if given, the ``closing_summary`` of one that has none: the postdoc's own stays) of each unclosed request of ``student``; return their ids.
 
         With ``reason``, only requests of that reason; with ``key`` and ``value`` too, only the one whose ``fields[key]`` is ``value``
         (the approach note or report it was filed for). Without them, every unclosed request of the student (:meth:`close_replaced`).
@@ -629,14 +629,15 @@ class FlowTools:
                 and (key is None or request.fields.get(key) == value)
                 and request.status != "closed"
             ):
-                self.rewrite(request.model_copy(update={"status": status, **({} if summary is None else {"closing_summary": summary})}))  # fmt: skip
+                self.rewrite(request.model_copy(update={"status": status, "closing_summary": request.closing_summary or summary}))  # fmt: skip
                 closed.append(request.id)
         return closed
 
     def close_replaced(self, old: str, new: str) -> str:
         """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if nothing was open.
 
-        Every unclosed request of ``old`` is closed with the closing summary "agent replaced" (:meth:`close_request`). A
+        Every unclosed request of ``old`` is closed with the closing summary "agent replaced", unless the postdoc already wrote one
+        when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
         what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers

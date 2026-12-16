@@ -1924,13 +1924,19 @@ def test_a_run_record_carries_the_hash_of_the_template_as_the_lab_read_it(tmp_pa
     first, second = (t["id"] for t in submit(lab, seeds=[0, 1])["trials"])
     hashes = {lab.sub.runs[t].template_sha256 for t in (first, second)}
     assert len(hashes) == 1 and re.fullmatch(r"[0-9a-f]{64}", hashes.pop())
-    before = lab.sub.runs[first].template_sha256
-    template = lab.sub.lab.templates["poisson"]
-    lab.sub.lab.templates["poisson"] = template.model_copy(
-        update={"max_steps": template.max_steps + 1}
-    )  # as after a reload
-    [third] = (t["id"] for t in submit(lab, seeds=[2])["trials"])
-    assert lab.sub.runs[third].template_sha256 != before
+    before, template = (
+        lab.sub.runs[first].template_sha256,
+        lab.sub.lab.templates["poisson"],
+    )
+    # Settings that decide only the walltime or what an agent may override do not change a score: no split.
+    for seed, change, split in (
+        (2, {"max_steps": template.max_steps + 1, "seconds_per_step": template.seconds_per_step * 2, "walltime_margin": 1.0, "overridable": []}, False),
+        (3, {"image": template.image + "-v2"}, True),
+        (4, {"outputs": {**template.outputs, "max_bytes": 7}}, True),
+    ):  # fmt: skip
+        lab.sub.lab.templates["poisson"] = template.model_copy(update=change)  # as after a reload  # fmt: skip
+        [new] = (t["id"] for t in submit(lab, seeds=[seed])["trials"])
+        assert (lab.sub.runs[new].template_sha256 != before) is split, change
     old = lab.sub.runs[first].model_dump()
     del old["template_sha256"]  # a record written before D-073
     assert RunRecord.model_validate(old).template_sha256 is None
