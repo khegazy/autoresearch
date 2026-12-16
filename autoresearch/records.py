@@ -1399,6 +1399,11 @@ class Candidate(Strict):
         None  # when the lab reached the verdict; the decision is released at the first release time after it
     )
 
+    def effective_runs(self) -> dict[str, list[str]]:
+        """Return each arm's runs with every failed run replaced by its rerun: ``{"challenger": [...], "best": [...]}``, the runs whose scores are tested (Sec. 4, "Failed seeds in a candidate")."""
+        rerun = {s.failed: s.retry for s in self.seed_reruns}
+        return {"challenger": [rerun.get(r, r) for r in self.challenger_runs], "best": [rerun.get(r, r) for r in self.best_runs]}  # fmt: skip
+
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of
 # target. A gate-9 batch is built by `batch_change`, the one place that sorts it.
