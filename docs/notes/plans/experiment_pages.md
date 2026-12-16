@@ -7,7 +7,7 @@ opened: 2026-12-15
 
 # Experiment pages, the research dashboard, summaries, meetings and W&B links in the console
 
-Plan only. Nothing here is built. Every claim is marked **[code: path, name]** (read from the code or docs at commit `4a247c8` of branch `plan/experiment-pages`, or from the pinned the_lab.api clone at `vendor/the_lab.api-pinned` on scratch, which is commit `3641d23` plus our 15 patches), **[doc: link]** (an external fact, with its source) or **[reasoning]** (my judgment).
+Plan only. Nothing here is built. **Read "Revision 1" at the end first: it corrects this text after the adversarial review, and wins where they disagree.** Every claim is marked **[code: path, name]** (read from the code or docs at commit `4a247c8` of branch `plan/experiment-pages`, or from the pinned the_lab.api clone at `vendor/the_lab.api-pinned` on scratch, which is commit `3641d23` plus our 15 patches), **[doc: link]** (an external fact, with its source) or **[reasoning]** (my judgment).
 
 ## Summary
 
@@ -827,3 +827,180 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 - autoresearch/lab_view.py
 - autoresearch/submission.py
 - autoresearch/rread.py
+
+---
+
+## Revision 1 (15 December 2026): corrections after the adversarial review
+
+An independent reviewer checked this plan against the code before any coding
+(`research/2026-12-15_console_plan_review.md`). **Where this revision and the text above
+disagree, this revision wins.** Coding agents read this section first.
+
+### R1. Hidden runs carry approach ids (the plan's line "Hidden runs are never A's" is wrong)
+
+`nominate_candidate` gives both arms of a hidden evaluation an approach id (the challenger's, and
+for the incumbent arm the approach of the current best, often another student's), and reruns keep
+it. Lab runs (`locked_test`, `planted`) have a problem and no approach.
+
+- One function is the only source of "the trials of an approach":
+  `Submission.approach_trials(approach, kinds)`. The freshness rule and the Stop gate pass
+  `{"agent"}`. Pages shown to the stand-in pass `VISIBLE_KINDS`. Only the owner's console may ask
+  for more.
+- `/experiments/P-…` filters by `VISIBLE_KINDS`.
+- Charges shown to the stand-in use `spent(student=…, approach=…)` or `kinds=VISIBLE_KINDS`.
+- Tests plant hidden runs whose approach is a live approach, and others whose approach is the
+  incumbent's, and assert that refusal texts, Stop decisions, counts, charges and `summary_due`
+  are the same as in a lab without those runs.
+
+### R2. The freshness rule: gates only, and it can never trap an agent
+
+Q-UI-10 is settled as option (a) for this build: **gates only**. The Stop gate is not changed.
+(The review showed that a Stop-gate block cleared only by a successful checkpoint can loop without
+end, because every tool call resets the Stop counter, and that it would keep agents running
+during a usage pause or a wind-down.)
+
+- `summary_due(approach)` is `None` unless the approach is `agreed` or `student_choice_stands`,
+  has not ended (`approach_ended`), and its student is not `replaced`.
+- **Settled batch:** every `agent` trial of the approach in the batch is in `counted`, `invalid`,
+  `failed`, `cancelled` or `rejected`, no lab-fault retry is pending, and at least one trial
+  started. Its moment is the journal sequence number of the event that settled it, compared with
+  the sequence number of a new journal-only event `checkpoint.posted`. Kept in memory beside
+  `Submission.last`; no rescan of the journal per call.
+- The refusal is part of `Submission.check_call` (before the bundle and import of gate 3), and of
+  `nominate_candidate` and `submit_report`. The refusal text names only `B-` batches of kind
+  `agent`.
+- `post_checkpoint` accepts approaches that are `agreed` or `student_choice_stands`.
+- The decision entry must say that D-047's screening rule is untouched, and that this departs
+  from spec gate 6 and D-046 (a checkpoint at each quarter of the budget) until Phase 2.
+
+### R3. Where the new functions live (no circular import)
+
+- `Submission`: `approach_trials`, `summary_due`.
+- `LabView`: `student_view(student) -> dict` (the student part of today's `lab_state`, which
+  `lab_state` then calls; the console calls it directly, no fake `Agent`); each approach entry
+  gains `flow_status`, `task`, `summary_due`, `one_line`. `finished_students` moves here (one
+  copy). `problem_view(problem, student: str | None)`.
+- `FlowTools`: `fill(text)` (also shows the evaluator version of the values it fills),
+  `post_idea_note(originator, idea, prompted_by, belongs_to)` and
+  `write_direction(originator, title, goal)`; the tool wrappers and the console forms both call
+  these, so each record has one writer.
+- The console reaches `LabView` through `self.flow.view`; the plan's "serve passes LabView" join
+  step is dropped.
+- One page builder in the console: the old pages and the new ones go through the same
+  collect, read, compose path.
+
+### R4. Digits in student prose (owner question Q-UI-11; proceeds on the recommendation)
+
+`typed_digits` refuses every digit outside a placeholder, and placeholders exist only for scores,
+so a summary could not say "lr 1e-3" or "ResNet-50"; and report claims and summaries are not
+digit-checked today, so the plan's "as everywhere else" was wrong. Recommendation, built unless
+the owner says otherwise: checkpoint and idea prose **may contain digits**, as approach notes and
+report claims may; every block of agent prose is shown under the line "written by <agent>, not
+checked by the lab"; the factual part beside it is lab-composed. New agent text fields refuse a
+leading `[lab]`, `[professor]` or `[stand-in]`.
+
+### R5. Statistics
+
+- The log row is the acceptance rule's own per-seed variable: per trial, the mean over cases of
+  the log of each case's score; then the mean and the n − 1 standard deviation across seeds. The
+  row is left out if any score is 0 or below.
+- A repeated seed counts once: the latest scored trial of that seed; the others are listed as
+  "repeat, not counted".
+- The configuration key also holds `evaluator`, `config_commits` and `data_sha256`. Scores of
+  different evaluator versions are never mixed in one mean: the version is a column, and rows
+  that differ from the newest version are left out of the mean. Overrides are compared by key.
+- Each table says "n of m" (values used, trials listed).
+
+### R6. Reading logs and curves
+
+- Curve data is rounded to 6 significant figures in the child, 100 buckets per line, and read by
+  one child per configuration, so the output stays under `rread.OUTPUT_CAP`.
+- `tail` mode reads from the end with its own `fstat` and positioned read under the no-follow
+  rules; `series` mode on a file over 8 MiB reads the last 8 MiB, drops the first partial line and
+  labels the curve "last part only".
+- `train_log.jsonl` lines: only top-level objects; keys of at most 64 characters from
+  `[A-Za-z0-9_./-]`, the first 16 distinct keys only; values finite `int` or `float`, not `bool`;
+  `step` a non-negative integer, sorted, the last value kept for a repeated step; integer strings
+  and nesting bounded; everything else counted and reported as dropped.
+- Each page has a time budget and renders what it has.
+- Records are read once per page and passed down, not once per student.
+- Threads are read with `peek=1` and paged; a plain read would mark messages delivered.
+- No agent string in any SVG attribute; the curve classes go in the `CSS` constant of
+  `console.py`; `CONSOLE_CSP` is in `show.py`.
+
+### R7. The stand-in's console
+
+- The timeline uses an allowlist of event names (the filter in the plan let unknown events
+  through).
+- No history of `waiting_for` changes and no times of them; state changes only.
+- No SVG (the stand-in reads pages as text): the legend table only. `roles/standin.md` is updated
+  for the moved "Needs you" page.
+- Dashboard "blocked by" shows only `budget_problem` and `budget_student` (the site budget leaks
+  hidden charges, Q-BUDGET-3).
+
+### R8. The owner's hidden detail (Q-UI-3 restated)
+
+Each hidden run is one case and one seed, so "per-run values" are per-case values: options (b)
+and (c) were the same. New recommendation: hidden numbers appear only **after the verdict is
+released**, on a separate page `/hidden` with no forms; `/message` refuses text that contains a
+number shown on that page. Not built until the owner answers; the first build shows released,
+rounded values only, as today.
+
+### R9. Direction, ideas and discussion summaries must reach the lab
+
+- The current direction and the open idea notes are added to the postdoc's `lab_state`
+  (recommendation of Q-UI-12; students see the ideas of their own problem).
+- The direction form says "changes take effect at once and are not approved" (the Phase 3
+  `direction_change` approval is not built).
+- A closing summary is also required when the postdoc answers a `blocked` or `more_budget`
+  request, since most requests are closed by the lab itself and would otherwise have none.
+
+### R10. Items of the_lab.api's dashboard that the first draft dropped
+
+Added to the research dashboard: key figures (experiments finished and running, the number since
+the last current best, open ideas), a chart of each problem's score over time across experiments
+(server-drawn, visible working-evaluation means only), and a queue view (pending, queued and
+running batches with their holds; for the stand-in without hold history).
+
+### R11. Weights & Biases: held for the owner (Q-UI-4 restated)
+
+The review found that the approved design (the trial logs offline; the lab runs `wandb sync` on
+the trial's files in a container that holds the key) lets a crafted run make the sync upload the
+key itself, may not pin the destination, sends machine details to W&B, and would show agents the
+owner's W&B entity and project through `get_trial`. Safer design, recommended: **the lab
+uploads, from the login node, numbers it already reads safely** (each curve from
+`out/train_log.jsonl` through the `series` read, the lab-measured scores, charges and settings),
+with the run id set from the trial id; no trial-written W&B file is parsed, and the key enters no
+container. The owner loses what a trial's own `wandb.log` would add (system metrics, media,
+tables, artifacts, its config dump). Either way: no W&B field in `result.json` (the address is
+computed from settings and the trial id), uploads at fixed times, never hidden kinds, off by
+default. **Track C does not start until the owner chooses.**
+
+### R12. Tracks
+
+- **Track A** (console): `console.py` only, `rread.read_files` modes (`json`, `tail`
+  `{"text", "truncated"}`, `series` `{measure: {"points": [[step, value], …], "dropped": int}}`),
+  `problem_view`, `roles/standin.md`, and the shared planted-lab fixture with hidden runs that
+  carry approach ids.
+- **Track B** (records and rules): `records.py` (`Checkpoint.why`, `Request.closing_summary`,
+  the `checkpoint.posted` event), `Submission.approach_trials`, `summary_due`, `check_call`,
+  `LabView.student_view` and the status and task rules, `FlowTools.fill`, `post_checkpoint`,
+  `post_idea_note`, `set_idea_note_status`, `write_direction`, `reply_request(summary=)`, the
+  student and postdoc role files.
+- The signatures above are committed first as stubs on the shared branch; then A and B run in
+  parallel; then the join, the spec rows and the design pages, serially.
+- Out of scope: the lab reading on the Agents page and per-agent token use (Q-UI-9).
+
+### New questions for the owner (copied to `questions/open.md`)
+
+- **Q-UI-11. May students type numbers in summaries and ideas?** (a) Yes, shown as "written by
+  the student, not checked by the lab". **Recommended.** (b) No: add placeholders for settings.
+- **Q-UI-12. Who sees the direction and the ideas?** (a) You only. (b) The postdoc sees the
+  direction and all open ideas; students see the ideas of their problem. **Recommended**, so the
+  lab acts on them.
+- **Q-UI-13. "Specific task it is working on":** (a) the lab's view of what the student is doing
+  or waiting on (for example "4 trials running"). (b) The student's own words for its current
+  step, from its latest summary. (c) Both, the lab's line first. **Recommended.**
+- **Q-UI-14. Will the W&B project ever be shared or public, and may agents know its name?** If it
+  may be shared, node names and upload times are scrubbed. Recommended default: private, and
+  agents are not told.

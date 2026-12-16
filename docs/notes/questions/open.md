@@ -550,3 +550,48 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 - **Your answer:**
 
 ---
+
+## Q-UI-11. May students type numbers in summaries and ideas?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) Yes, shown as "written by the student, not checked by the lab". **Recommended.** (b) No: add placeholders for settings.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-12. Who sees the direction and the ideas?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) You only. (b) The postdoc sees the direction and all open ideas; students see the ideas of their problem. **Recommended**, so the lab acts on them.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-13. "Specific task it is working on"
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) the lab's view of what the student is doing or waiting on (for example "4 trials running"). (b) The student's own words for its current step, from its latest summary. (c) Both, the lab's line first. **Recommended.**
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-14. Will the W&B project ever be shared or public, and may agents know its name?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** If it may be shared, node names and upload times are scrubbed. Recommended default: private, and agents are not told.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-4 and Q-UI-3, restated after the review
+
+- **Q-UI-4 (W&B design), restated.** The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
+- **Q-UI-3 (hidden detail on your console), restated.** Each hidden run is one case and one seed, so per-run values are per-case values. New recommendation: hidden numbers only after the verdict is released, on a separate page with no forms, and the message box refuses a number shown there. Not built until you answer.
+- **Q-UI-10 is settled** as option (a), gates only: the review showed that blocking an agent from stopping until it writes a summary can loop without end and would keep agents running during a usage pause.
+- **Your answer:**
+
+---
