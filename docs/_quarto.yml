@@ -66,6 +66,8 @@ website:
             href: design/console.qmd
       - text: "Using the lab"
         menu:
+          - text: "Your setup steps"
+            href: user/setup.qmd
           - text: "The console"
             href: user/console.qmd
       - text: "Roles"

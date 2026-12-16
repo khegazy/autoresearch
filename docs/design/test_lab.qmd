@@ -28,7 +28,7 @@ The folders and their contents follow `docs/notes/plans/interface_spec.md`, Sect
 | The site file | `<pa>/private/sites/perlmutter.yaml`, its own small git repository | Names the allocation and the owner's mail address, so it is private |
 | Lab state, clones, trials, mirror | `<sa>/labs/test-lab/` | Regenerable; purged after inactivity |
 | Notebook | `<pa>/notebooks/test-lab/` | Every markdown record and `decisions.jsonl`; the stand-in and the agents read it, only `serve` writes it |
-| Backups | `paths.backup_dir` of `lab.yaml`, a folder of the group's CFS project space | Written nightly by `serve`, read only by `restore` |
+| Backups | `paths.backup_dir` of `lab.yaml`: for the test lab `<sa>/backups/test-lab` (D-075); for a real lab a folder of the group's CFS project space | Written nightly by `serve`, read only by `restore` |
 | The stand-in's home | `<sa>/labs/test-lab/standin/home/` (inside its container, `/home/agent`) | Holds `materials/` and `experience_reports/` |
 
 What is private is fixed by a rule, not by this page. The hidden cases were fixed by the rule in the private
@@ -38,20 +38,9 @@ the graduation run.
 
 ## 2. Before the start
 
-These are the owner's actions and the pieces other tracks deliver. The lab refuses to start until all of them hold.
-
-1. **Images.** Build the agent image and the trial image (`containers/`) and write their digests over the
-   `TO-BE-BUILT` values of `agents.image` and `templates.poisson_pinn.image` in `lab.yaml` (gap G36).
-2. **The Claude token.** Run `claude setup-token` and save the result as `<pa>/private/secrets/claude_token`, mode 600
-   (Q-SEC-1). Write its date into `claude_token.created` in `lab.yaml`.
-3. **The Slack webhook** in `<pa>/private/test-lab/secrets/slack_webhook`, and the owner's mail address in
-   `mail.owner` of the site file (marked `OWNER-ADDRESS-TO-BE-SET`).
-4. **The backup folder.** Make the folder named in `paths.backup_dir` once, with mode 700 (the `start` command makes
-   only its last part).
-5. **Commit.** Commit `lab.yaml` in the private repository. Both configuration repositories must be clean, and
-   `backups/`, `state/`, `secrets/` and `login_node.txt` ignored (they are, in `.gitignore`).
-6. **Self-check.** Run `autoresearch self-check <pa>/private/test-lab`. It should pass every check except, until the
-   token is in place, the token file. **Not verified.**
+The owner's steps (the Claude token, the site file, the backup folder, pings, the images, committing `lab.yaml`
+and the self-check) are listed once, with their state for the test lab, on
+[Your setup steps](../user/setup.qmd), Sections 1 and 2. The lab refuses to start until those of Section 2 hold.
 
 ## 3. Starting the run
 

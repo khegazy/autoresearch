@@ -1284,6 +1284,17 @@ because all pages share one address and cookie. The full reasoning, the alternat
   The stand-in (working folder is its home) gets no first-run state. An agent's allow rules are empty, so in auto mode the
   classifier judges each lab tool call; an allow rule `mcp__lab` in the managed settings would end that, and was not added.
 
+**D-075. The test lab's backups go to scratch (16 Dec 2026).**
+- **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
+  his scratch folder instead (in chat, 16 Dec 2026: "let's use my scratch directory instead"). The test lab's
+  private `lab.yaml` now names `paths.backup_dir` under the build's scratch folder (mode 700). No code changes:
+  `paths.backup_dir` is any absolute path the owner owns.
+- **The cost.** Scratch is purged after a period without access (`docs/sites/perlmutter.qmd`, Section 1), so
+  backups there are not safe for months. For the test lab this is accepted; the private repository itself stays
+  on home, which is never purged.
+- **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
+  real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).
+
 **D-077. What the first real Claude sessions showed (S12, S13, G24, Q-WAKE-1, S6, S19; 16 Dec 2026).**
 - **How it was run.** `tests/site/test_claude_site.py`, by the lead, with the owner's `setup-token` token (Q-SEC-1),
   on the agent image `site-test` with the lab tool server and the first-run state of D-074. About 9 turns, nearly all
