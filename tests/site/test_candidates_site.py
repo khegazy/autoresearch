@@ -96,8 +96,10 @@ SEEDS = 4
 @pytest.fixture(scope="module")
 def lab():
     """One lab on scratch with real servers, real Slurm and the real trial image; the case set is made up."""
-    exists = subprocess.run(["podman-hpc", "image", "exists", IMAGE], env=podman_env(SCRATCH / "podman"), check=False)  # fmt: skip
-    if exists.returncode != 0:
+    listed = subprocess.run(["podman-hpc", "images", "--format", "{{.Repository}}:{{.Tag}}"], env=podman_env(SCRATCH / "podman"), capture_output=True, text=True, check=False)  # fmt: skip
+    if (
+        IMAGE not in listed.stdout.split()
+    ):  # ``image exists`` misses a migrated image (perlmutter.qmd Section 16)
         pytest.skip(f"needs the image {IMAGE} (docs/design/trials.qmd)")
     root = SCRATCH / "tmp" / "site-tests"
     root.mkdir(parents=True, exist_ok=True)

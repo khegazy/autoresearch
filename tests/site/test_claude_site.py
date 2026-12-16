@@ -58,10 +58,11 @@ from autoresearch.control import (
 from autoresearch.lab_manager import PUBLIC_REPO
 from autoresearch.sessions import run_tmux
 from test_agent_image import FakeProxy
-from test_sessions_site import (  # noqa: F401 (site is a fixture)
+from test_sessions_site import (  # noqa: F401 (site and image are fixtures)
     IMAGE,
     cmdlines,
     exists,
+    image,
     podman,
     site,
 )
@@ -78,18 +79,6 @@ pytestmark = [
     pytest.mark.skipif(not TOKEN_FILE, reason="AUTORESEARCH_CLAUDE_TOKEN_FILE must name the owner's token file: these tests use a real Claude session"),
     pytest.mark.skipif(not (shutil.which("podman-hpc") and shutil.which("tmux")), reason="needs podman-hpc and tmux"),
 ]  # fmt: skip
-
-
-@pytest.fixture(scope="module", autouse=True)
-def image():
-    """Skip unless the agent image is known to podman-hpc (``image exists`` does not see an image that was migrated on another node)."""
-    if (
-        IMAGE
-        not in podman("images", "--format", "{{.Repository}}:{{.Tag}}").stdout.split()
-    ):
-        pytest.skip(
-            f"needs the image {IMAGE} (run tests/site/test_agent_image.py first)"
-        )
 
 
 # ------------------------------------------------------------------------------------------- helpers

@@ -15,10 +15,13 @@ from pathlib import Path
 import pytest
 from autoresearch.agent import AGENT_UID, CONTAINER_LIMITS, podman_env
 from autoresearch.git_fetch import FetchRefused, bundle_branch, fetch_commit
+from test_sessions_site import (  # noqa: F401 (image is a fixture: the one check of the agent image)
+    IMAGE,
+    image,
+)
 
 from test_fetch_commit import Fixture, refs
 
-IMAGE = "localhost/autoresearch-agent:site-test"
 PODMAN = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent")) / "podman"
 pytestmark = [
     pytest.mark.site,
@@ -29,13 +32,6 @@ pytestmark = [
 
 @pytest.fixture
 def fx(tmp_path):
-    exists = subprocess.run(
-        ["podman-hpc", "image", "exists", IMAGE], env=podman_env(PODMAN), check=False
-    )
-    if exists.returncode != 0:
-        pytest.skip(
-            f"needs the image {IMAGE} (run tests/site/test_agent_image.py first)"
-        )
     return Fixture(tmp_path)
 
 
