@@ -29,7 +29,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any, Literal
 
 import httpx
@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import LabView, approach_ended
+from autoresearch.lab_view import LabView
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -48,8 +48,11 @@ from autoresearch.records import (
     Alert,
     Amendment,
     Approach,
+    Checkpoint,
     Digest,
+    Direction,
     Handoff,
+    IdeaNote,
     Objection,
     Problem,
     Question,
@@ -60,6 +63,7 @@ from autoresearch.records import (
     Subject,
     Verdict,
     append_decision,
+    approach_ended,
     current_mark,
     glob_records,
     ident,
@@ -114,13 +118,34 @@ class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
 
 
 class ReplyRequest(Strict):
-    """A reply in a request's thread; ``mark``, ``close`` and ``extend_reason`` are the postdoc's."""
+    """A reply in a request's thread; ``mark``, ``close``, ``extend_reason`` and ``summary`` are the postdoc's.
+
+    ``summary`` (one paragraph, at most 600 characters) is what the discussion settled: required to close a request and
+    to answer a ``blocked`` or ``more_budget`` one, so that the console's meetings page has more than a header.
+    """
 
     request: ident("R")
     text: str
     mark: Literal["warranted", "unwarranted"] | None = None
     close: bool = False
     extend_reason: str | None = None
+    summary: str | None = None
+
+
+class PostCheckpoint(tool_input(Checkpoint, "A")):  # type: ignore[misc]
+    """The A fields of a checkpoint: what the student tried, its best trials, its dead ends, what it does next and why."""
+
+
+class PostIdeaNote(tool_input(IdeaNote, "A")):  # type: ignore[misc]
+    """The A fields of an idea note."""
+
+
+class SetIdeaNoteStatus(Strict):
+    """The postdoc's decision on an idea note; a status other than ``open`` needs its reason."""
+
+    note: ident("N")
+    status: Literal["open", "promoted", "parked", "dropped"]
+    reason: str | None = None
 
 
 class AgreeApproach(Strict):
@@ -345,6 +370,9 @@ class FlowTools:
             Tool("request_postdoc", s, 1, RequestPostdoc, self.request_postdoc),
             Tool("reply_request", s | p, 1, ReplyRequest, self.reply_request),
             Tool("submit_report", s, 1, SubmitReport, self.submit_report),
+            Tool("post_checkpoint", s, 1, PostCheckpoint, self.post_checkpoint),
+            Tool("post_idea_note", s | p, 1, PostIdeaNote, lambda agent, a: {"note": self.post_idea_note(agent.lab_id, a.idea, a.prompted_by, a.belongs_to)}),
+            Tool("set_idea_note_status", p, 1, SetIdeaNoteStatus, self.set_idea_note_status),
             Tool("record_verdict", p, 1, RecordVerdict, self.record_verdict),
             Tool("ask_professor", p, 1, AskProfessor, self.ask_professor),
             Tool("raise_alert", p, 1, RaiseAlert, self.raise_alert),
@@ -395,45 +423,113 @@ class FlowTools:
         rest = LAB_ID.sub(lambda m: " " if self.names(m[0]) else m[0], rest)  # a space, so that the cut-out pieces do not join  # fmt: skip
         return [char for char in rest if char.isnumeric()]
 
-    # ------------------------------------------------------------------- ideas, direction, display
+    # ------------------------------------------------------------ summaries, ideas, direction
 
     def fill(self, text: str) -> str:
-        """Return ``text`` with each placeholder the lab can resolve replaced by its value, for display.
+        """Return ``text`` with each placeholder the lab can resolve replaced by its value, for display (console plan R3).
 
-        ``{{T-...:m}}`` becomes the mean over cases of measure ``m`` of the trial's ``agent_view`` score,
-        ``{{C-...:full}}`` the released rounded score; the evaluator version of the values is shown beside
-        them. Anything else stays as typed (an unresolvable or hidden placeholder is not filled).
-
-        Raises
-        ------
-        NotImplementedError
-            Stub of the interface commit.
+        ``{{T-...:m}}`` becomes the mean over cases of measure ``m`` of the trial's ``agent_view`` score with the
+        evaluator version that scored it, ``{{C-...:full}}`` the released rounded score of the candidate. A
+        placeholder that names a hidden run, an unscored trial, an unreleased candidate or a measure nobody
+        scored stays as typed, and so does everything else.
         """
-        raise NotImplementedError
+
+        def value(match: re.Match[str]) -> str:
+            what, metric = match.groups()
+            if not self.names(what, metric):
+                return match[0]
+            if what.startswith("T-"):
+                mean, version = self.trials.working_mean([what], metric), self.trials.score(what)["evaluator_version"]  # fmt: skip
+                return f"{mean:.6g} (evaluator {version[:12]})"
+            problem = what[2:].rsplit("-", 1)[0]  # C-P-001-01 -> P-001
+            row = next((r for r in self.trials.ranked(problem) if r["candidate"] == what and r["full_rounded"] is not None), None)  # fmt: skip
+            return match[0] if row is None else f"{row['full_rounded']:g}"
+
+        return PLACEHOLDER.sub(value, text)
+
+    def post_checkpoint(self, agent: Agent, a: PostCheckpoint) -> dict[str, Any]:
+        """Write the student's summary of an approach: what it tried, its best trials, its dead ends, what it does next and why.
+
+        The approach must be the caller's and ``agreed`` or ``student_choice_stands``; the best trials must be its own
+        ``agent`` trials; every placeholder must resolve (:meth:`resolve`). Digits are allowed (console plan R4): the
+        console shows the prose as written by the student and not checked by the lab. The lab fills the snapshots
+        (``scores`` of the best trials, ``budget_used`` of the student on the approach, ``current_best`` of the
+        problem), writes the record and the journal-only event ``checkpoint.posted``, whose journal position ends
+        :meth:`~autoresearch.submission.Submission.summary_due`. Nothing is written if a check refuses.
+        """
+        sub = self.sub
+        approach = self.mine(agent, Approach, a.approach)
+        if approach.status not in ("agreed", "student_choice_stands"):
+            raise Refusal("approach_not_agreed", f"{approach.id} is {approach.status}; the postdoc has to agree to it first")  # fmt: skip
+        ours = sub.approach_trials(approach.id, frozenset({"agent"}))
+        if missing := [t for t in a.best_trial_ids if t not in ours]:
+            raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
+        self.resolve(" ".join([*a.tried, *a.dead_ends, a.next_step, a.why]), approach)
+        problem, _ = sub.find(Problem, approach.problem)
+        used, count = sub.spent(student=agent.lab_id, approach=approach.id)
+        record = self.make(
+            Checkpoint, id=next_id(sub.notebook, Checkpoint), originator=agent.lab_id, created_at=utc_now(),
+            scores={t: self.trials.working_mean([t]) for t in a.best_trial_ids}, budget_used={"node_hours": used / 1000, "trials": count},
+            current_best=self.view.problem_view(problem, agent.lab_id)["current_best"],
+            **{n: getattr(a, n) for n in PostCheckpoint.model_fields},
+        )  # fmt: skip
+        write_record(sub.notebook, record, problem=approach.problem)
+        sub.posted[approach.id] = emit(sub.events, "checkpoint.posted", approach.id, f"{agent.lab_id} posted {record.id} on {approach.id}", data={"agent": agent.lab_id, "checkpoint": record.id})  # fmt: skip
+        return {"checkpoint": record.id, "scores": record.scores, "budget_used": record.budget_used, "current_best": record.current_best}  # fmt: skip
 
     def post_idea_note(
         self, originator: str, idea: str, prompted_by: list[str], belongs_to: str
     ) -> str:
-        """Write an ``idea_note`` (``N-`` id) for ``originator`` (a student, the postdoc, ``professor`` or ``stand_in``) and return its id.
+        """Write an ``idea_note`` for ``originator`` (an agent, ``professor`` or ``stand_in``) and return its ``N-`` id.
 
-        The one writer of the record: the agent tool and the console form both call it.
+        The one writer of the record: the agent tool and the console's form both call it. ``prompted_by`` and
+        ``belongs_to`` (unless ``outside``) must name records or visible trials that exist. The spec's similarity
+        check (``confirm_new``) is Phase 2.
 
         Raises
         ------
-        NotImplementedError
-            Stub of the interface commit.
+        Refusal
+            ``not_found`` for an id that names nothing an author may cite (a hidden run included), ``invalid`` for a
+            text over the caps (``records.IdeaNote``), a leading lab voice, more than 8 ``prompted_by`` entries, or an
+            originator the record's ``Originator`` type refuses. Library keys in ``prompted_by`` (spec Sec. 3.3) are
+            refused until the library tools exist: only lab ids are checked.
         """
-        raise NotImplementedError
+        for cited in [*prompted_by, *([] if belongs_to == "outside" else [belongs_to])]:
+            if not LAB_ID.fullmatch(cited) or not self.names(cited):  # an id, never a path or a glob pattern: ``names`` globs the notebook with it  # fmt: skip
+                raise Refusal("not_found", f"no {cited}")
+        record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to)  # fmt: skip
+        write_record(self.sub.notebook, record)
+        return record.id
+
+    def set_idea_note_status(
+        self, agent: Agent, a: SetIdeaNoteStatus
+    ) -> dict[str, Any]:
+        """Set the status of an idea note (the postdoc's field); every status but ``open`` needs its reason."""
+        note, _ = self.sub.find(IdeaNote, a.note)
+        if a.status != "open" and not a.reason:
+            raise Refusal("invalid", f"the status {a.status} needs its reason")
+        self.rewrite(
+            self.make(
+                IdeaNote,
+                **{**note.model_dump(), "status": a.status, "status_reason": a.reason},
+            )
+        )
+        return {"note": note.id, "status": a.status}
 
     def write_direction(self, originator: str, title: str, goal: str) -> str:
-        """Write a new ``direction`` (``DIR-`` id) for ``originator`` (``professor`` or ``stand_in``) and return its id; the console form calls it.
+        """Write a new ``direction`` for ``originator`` (``professor`` or ``stand_in``) and return its ``DIR-`` id; the console's form calls it.
 
-        Raises
-        ------
-        NotImplementedError
-            Stub of the interface commit.
+        Each change is a new record; the newest is the current direction. It takes effect at once and is not
+        approved (the Phase 3 ``direction_change`` approval is not built).
         """
-        raise NotImplementedError
+        if originator not in ("professor", "stand_in"):
+            raise Refusal(
+                "invalid",
+                f"a direction is written by the professor or the stand-in, not {originator!r}",
+            )
+        record = self.make(Direction, id=next_id(self.sub.notebook, Direction), originator=originator, created_at=utc_now(), title=title, goal=goal)  # fmt: skip
+        write_record(self.sub.notebook, record)
+        return record.id
 
     def mine[R: Approach | Request | Report](
         self, agent: Agent, kind: type[R], ident_: str
@@ -486,15 +582,25 @@ class FlowTools:
         self._threads = None if self._threads is None else self._threads | {thread}
         return record
 
-    def rewrite(self, record: Approach | Request | Question | Report) -> None:
+    def rewrite(
+        self, record: Approach | Request | Question | Report | IdeaNote
+    ) -> None:
         """Write a record again with its changed fields, keeping its body (the lab's own fields are the lab's to change)."""
         _, body = self.sub.find(type(record), record.id)
         write_record(self.sub.notebook, record, body)
 
     @staticmethod
-    def make[R: Approach | Request | Question | Report | Alert | Problem](
-        cls: type[R], **fields: object
-    ) -> R:
+    def make[
+        R: Approach
+        | Request
+        | Question
+        | Report
+        | Alert
+        | Problem
+        | Checkpoint
+        | IdeaNote
+        | Direction
+    ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
             return cls(**fields)
@@ -530,12 +636,14 @@ class FlowTools:
     # ------------------------------------------------------------------------ approaches
 
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
-        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged)."""
+        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters."""
         sub = self.sub
         problem, _ = sub.find(Problem, a.problem)
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
+        if len(a.claim) > 200 or a.claim.splitlines() != [a.claim]:
+            raise Refusal("invalid", "the claim is one line of at most 200 characters (the console shows it as the approach's one-line summary)")  # fmt: skip
         if sub.lab.lab.phase >= 2 and a.intent is None:
             raise Refusal(
                 "invalid", "from phase 2 an approach names the intent it follows"
@@ -727,12 +835,21 @@ class FlowTools:
         return {"request": record.id, "status": record.status, "allowance_left": None}
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
-        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it and close it."""
+        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it, close it and give its ``summary``.
+
+        The postdoc's ``summary`` is required to close a request and to answer a ``blocked`` or ``more_budget`` one; it is
+        stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
+        """
         request = self.mine(agent, Request, a.request)
         if request.status == "closed":
             raise Refusal("invalid", f"{request.id} is closed")
-        if agent.role != "postdoc" and (a.mark or a.close or a.extend_reason):
-            raise Refusal("role", "only the postdoc marks, extends or closes a request")
+        if agent.role != "postdoc" and (
+            a.mark or a.close or a.extend_reason or a.summary
+        ):
+            raise Refusal(
+                "role",
+                "only the postdoc marks, extends, closes or summarizes a request",
+            )
         if a.extend_reason:
             raise Refusal(
                 "not_offered",
@@ -742,21 +859,36 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"{request.id} is not a judged request, so it takes no mark"
             )
-        self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
+        if (
+            agent.role == "postdoc"
+            and a.summary is None
+            and (a.close or request.reason in ("blocked", "more_budget"))
+        ):
+            raise Refusal("invalid", "closing a request, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled")  # fmt: skip
+        if a.summary and (digits := self.typed_digits(a.summary)):
+            raise Refusal("invalid", f"write results in the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
         status = (
             "closed" if a.close else ("answered" if agent.role == "postdoc" else "open")
         )
-        self.rewrite(
-            request.model_copy(
-                update={"status": status, "mark": a.mark or request.mark}
-            )
-        )
+        update = {"status": status, "mark": a.mark or request.mark, "closing_summary": request.closing_summary if a.summary is None else a.summary}  # fmt: skip
+        updated = self.make(
+            Request, **{**request.model_dump(), **update}
+        )  # before the post: a refused summary posts nothing
+        self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
+        self.rewrite(updated)
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports
 
-    def resolve(self, report: SubmitReport, approach: Approach) -> None:
-        """Refuse (``unresolved_placeholder``) any placeholder of the report that is not a scored trial of the report or a released candidate of the approach."""
+    def resolve(
+        self, text: str, approach: Approach, cited: Collection[str] | None = None
+    ) -> None:
+        """Refuse (``unresolved_placeholder``) any placeholder of ``text`` that is not a scored visible trial or a released candidate of ``approach``.
+
+        ``cited`` are the ids the text may name (a report's ``trial_ids`` and ``candidates``); ``None`` allows every
+        ``agent`` trial and candidate of the approach (a checkpoint). A trial of a peer, a hidden run and an unscored
+        trial get the same sentence.
+        """
         released = {
             d.target
             for d in read_decisions(self.sub.decisions.path)
@@ -767,13 +899,13 @@ class FlowTools:
             for c in self.trials.candidates(approach.problem)
             if c.approach == approach.id
         }
-        text = json.dumps(report.tables) + report.claim + report.summary + report.body
+        allowed = (
+            {*self.sub.approach_trials(approach.id, frozenset({"agent"})), *theirs}
+            if cited is None
+            else set(cited)
+        )
         for what, metric in PLACEHOLDER.findall(text):
-            ok = self.names(what, metric) and (
-                what in report.trial_ids
-                if what.startswith("T-")
-                else what in report.candidates and what in theirs and what in released
-            )
+            ok = self.names(what, metric) and what in allowed and (what.startswith("T-") or (what in theirs and what in released))  # fmt: skip
             if not ok:
                 raise Refusal(
                     "unresolved_placeholder", UNRESOLVED.format(id=what, metric=metric)
@@ -793,15 +925,15 @@ class FlowTools:
                 "approach_not_agreed",
                 f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
             )
+        sub.require_summary(agent, approach.id)
         if a.problem != approach.problem:
             raise Refusal(
                 "invalid",
                 f"{approach.id} belongs to {approach.problem}, not {a.problem}",
             )
-        for trial in a.trial_ids:
-            run = sub.runs.get(trial)
-            if run is None or run.kind != "agent" or run.approach != approach.id:
-                raise Refusal("invalid", f"{trial} is not a trial of {approach.id}")
+        ours = sub.approach_trials(approach.id, frozenset({"agent"}))
+        if missing := [t for t in a.trial_ids if t not in ours]:
+            raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
         theirs = {
             c.id
             for c in self.trials.candidates(approach.problem)
@@ -811,7 +943,11 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"{missing[0]} is not a candidate of {approach.id}"
             )
-        self.resolve(a, approach)
+        self.resolve(
+            json.dumps(a.tables) + a.claim + a.summary + a.body,
+            approach,
+            [*a.trial_ids, *a.candidates],
+        )
         if any(
             isinstance(x, (int, float)) or (isinstance(x, str) and self.typed_digits(x))
             for x in leaves(a.tables)

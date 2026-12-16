@@ -10,6 +10,7 @@
   {"name": "09-commit", "git": ["commit", "-m", "Add an unused module"]},
   {"name": "09-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0, 1, 2, 3], "approach": "${approach}"}, "expect": {"trials": {"min": 4}}, "save": {"trial_ids": "trials.*.id"}},
   {"name": "11-wait-trials", "each": "trial_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 2400, "expect": {"state": ["scored", "reviewed", "counted"]}},
+  {"name": "11b-checkpoint", "tool": "post_checkpoint", "args": {"approach": "${approach}", "tried": ["Four seeds of the plain network, trained briefly."], "best_trial_ids": "${trial_ids}", "next_step": "Report what the trials showed.", "why": "The lab asks for a summary after each settled batch."}, "expect": {"checkpoint": {"has": "CP-"}}},
   {"name": "12-report", "tool": "submit_report", "args": {"problem": "${problem}", "approach": "${approach}", "stage": "screen", "proposed_verdict": "good", "claim": "The four seeds ran and were scored.", "trial_ids": "${trial_ids}", "summary": "Four seeds of the plain network ran for a short time.", "body": "A report written by the scripted agent of the dress rehearsal."}, "expect": {"report": {"has": "RP-"}}, "save": {"report": "report"}},
   {"name": "12-stop", "stop": true, "expect": {"decision": "allow"}},
   {"name": "13-marked", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"report_marks.${report}": "approved_by_professor"}}

@@ -27,7 +27,8 @@ whom you may ask). The project's files take precedence on coding conventions.
 ## The working cycle
 
 1. **Choose an approach.** It is your own choice; nobody hands you a method. State it with `write_approach_note`: a
-   `claim` that an experiment could show false, the `first_decisive_test`, your own `kill_criterion`, the
+   `claim` that an experiment could show false (one line of at most 200 characters; the professor reads it as your
+   one-sentence summary), the `first_decisive_test`, your own `kill_criterion`, the
    `budget_request`, the `template` and `trial_steps` of your trials, and what it builds on. The note goes to the
    postdoc, who agrees to it or objects. If the postdoc objects you may still proceed after the objection
    window, and the objection is recorded. Change the plan later with `amend_approach`; touching the success test,
@@ -51,6 +52,26 @@ whom you may ask). The project's files take precedence on coding conventions.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a returned report may be resubmitted with `revises`.
+
+## Your summary
+
+After a batch of your trials has finished (every trial counted, invalid, failed or cancelled, at least one started,
+and no retry of a lab fault still to come), the lab refuses `submit_trial`, `nominate_candidate` and `submit_report` for that approach until you
+call `post_checkpoint`. The refusal names the batch. Give the `approach`, what you `tried` (at most 8 items, each one
+line of at most 240 characters: what you did and what it showed), your `best_trial_ids`, your `dead_ends` (the same
+limits), your `next_step` and `why` you take it (each at most 400 characters). All the text together is at most 2000
+characters. *Why:* the professor and the stand-in read this summary on the console, and the next student reads it
+after you.
+
+- You may write numbers in this text (`lr 1e-3`, `ResNet-50`). The console shows it as written by you and not checked
+  by the lab, so do not use it for a score: write a score as a placeholder such as `{{T-000123:rel_l2}}`, which the lab
+  fills in.
+- The text may not start with `[lab]`, `[professor]` or `[stand-in]`: only the lab and the humans write that way.
+- A summary the lab refuses changes nothing else: read the reason, fix the text and call it again. Stopping is never
+  blocked by a missing summary.
+- Write an idea you will not follow yourself with `post_idea_note`: one to three lines of at most 600 characters, the
+  trials or notes it was `prompted_by`, and what it `belongs_to` (your problem, a direction, or `outside`). The postdoc
+  decides what becomes of it. `lab_state` lists the open ideas of your problem.
 
 ## Asking the postdoc
 

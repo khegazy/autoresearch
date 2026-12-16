@@ -153,9 +153,11 @@ class TrialTools:
             found, key=lambda r: (r["status"] != "failed", r["scored_at"]), default=None
         )
 
-    def working_mean(self, trials: list[str]) -> float | None:
-        """Return the mean over trials of the mean over cases of ``acceptance.primary_score``, or ``None`` if no trial has one (the working score, shown unrounded: it is a visible-server number)."""
-        name, means = self.sub.lab.acceptance.primary_score.name, []
+    def working_mean(
+        self, trials: list[str], measure: str | None = None
+    ) -> float | None:
+        """Return the mean over trials of the mean over cases of ``measure`` (default ``acceptance.primary_score``), or ``None`` if no trial has one (the working score, shown unrounded: it is a visible-server number)."""
+        name, means = measure or self.sub.lab.acceptance.primary_score.name, []
         for trial in trials:
             record = self.score(trial)
             values = [
@@ -353,7 +355,12 @@ class TrialTools:
             raise Refusal("approach_not_agreed", f"{approach.id} is {approach.status}; the postdoc has to agree to it first")  # fmt: skip
         if sub.agent_state(agent.lab_id) == "paused":
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
-        own = [t for t, r in sub.runs.items() if r.kind == "agent" and r.approach == approach.id and r.commit == arguments.commit]  # fmt: skip
+        sub.require_summary(agent, approach.id)
+        own = [
+            t
+            for t in sub.approach_trials(approach.id, frozenset({"agent"}))
+            if sub.runs[t].commit == arguments.commit
+        ]
         if not own:
             raise Refusal("invalid", f"no trial of {approach.id} ran commit {arguments.commit[:12]}; submit one at that commit first")  # fmt: skip
         problem, _ = sub.find(Problem, approach.problem)

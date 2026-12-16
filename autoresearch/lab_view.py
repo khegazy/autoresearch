@@ -37,12 +37,17 @@ from autoresearch.proxy import Agent, Json
 from autoresearch.records import (
     Alert,
     Approach,
+    ApprovalRequest,
+    Checkpoint,
     Decision,
     Digest,
+    Direction,
+    IdeaNote,
     Problem,
     Question,
     Report,
     Request,
+    approach_ended,
     current_mark,
     list_records,
     read_decisions,
@@ -84,20 +89,20 @@ ROLE_SUMMARY = {
     "reviewer": "You are a reviewer: you review a range of commits (from phase 2).",
     "investigator": "You are an investigator: you study one question about the evaluation (from phase 2).",
 }
+STAGE_STATUS = {
+    "screen": "screening",
+    "full": "full report",
+    "ablation": "ablation",
+    "close": "closing",
+}  # an unmarked report's flow status
+CANDIDATE_STATUS = {
+    "under_evaluation": "candidate under hidden evaluation", "accepted": "candidate accepted",
+    "rejected": "candidate rejected", "not_judged": "candidate not judged",
+}  # fmt: skip
 STUDENT_BLOCK = (
     "No trial is running, no request is open and no report is submitted. Continue your approach, "
     "or call request_postdoc with reason blocked if you are stuck."
 )
-
-
-def approach_ended(report: Report, mark: Decision) -> bool:
-    """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
-
-    The one rule of the Stop gate (:meth:`LabView.stop`) and of ``FlowTools.write_handoff``.
-    """
-    return mark.value == "rejected_by_professor" or (
-        mark.value == "approved_by_professor" and report.stage == "close"
-    )
 
 
 class LabView:
@@ -350,25 +355,7 @@ class LabView:
         }  # fmt: skip
         requests = list_records(sub.notebook, Request)
         if agent.role == "student":
-            mine = [a for a in list_records(sub.notebook, Approach) if a.student == me]
-            ids = {a.problem for a in mine} | {
-                p.id
-                for p in list_records(sub.notebook, Problem)
-                if me in sub.allocations(p.id)
-            }
-            reports = [
-                r for r in list_records(sub.notebook, Report) if r.originator == me
-            ]
-            out |= {
-                "problems": [self.problem_view(p, me) for p in list_records(sub.notebook, Problem) if p.id in ids],
-                "approaches": [{
-                    "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
-                    "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t, r in sub.runs.items() if r.approach == a.id and r.student == me and sub.state(t) in IN_FLIGHT],
-                } for a in mine],
-                "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.student == me and r.status in ("open", "held")],
-                "approvals_waiting": [r.id for r, d in sub.approvals() if r.requested_by == me and d is None],
-                "report_marks": {r.id: (m.value if (m := current_mark(decisions, r.id)) else None) for r in reports},
-            }  # fmt: skip
+            out |= self.student_view(me)
         elif agent.role == "postdoc":
             latest = max(
                 (d.id for d in list_records(sub.notebook, Digest)), default=None
@@ -382,6 +369,11 @@ class LabView:
                 }
             )
             reports = list_records(sub.notebook, Report)
+            direction = max(
+                list_records(sub.notebook, Direction),
+                key=lambda d: int(d.id.split("-")[1]),
+                default=None,
+            )  # by number: DIR-100 sorts before DIR-99 as text
             out |= {
                 "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held")],
                 "approaches_to_agree": [{"approach": a.id, "student": a.student, "objections": len(a.objections)} for a in list_records(sub.notebook, Approach) if a.status == "proposed"],
@@ -390,6 +382,8 @@ class LabView:
                     "approvals": [r.id for r, d in sub.approvals() if d is None],
                     "reports": [r.id for r in reports if (m := current_mark(decisions, r.id)) is not None and m.value == "accepted_by_postdoc"],
                 },
+                "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one
+                "ideas": self.ideas(),
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
                 "digest_due": latest if latest and not (sub.notebook / "digests" / f"{latest}.commentary.md").exists() else None,
@@ -405,19 +399,204 @@ class LabView:
             )
         return out
 
-    def student_view(self, student: str) -> dict[str, Any]:
-        """Return the student part of :meth:`lab_state` for ``student``, which :meth:`lab_state` calls and the console calls without an ``Agent``.
+    def ideas(self, problems: set[str] | None = None) -> list[dict[str, Any]]:
+        """Return the open idea notes (of ``problems`` only, if given), as text an agent may read (R-SHOW).
 
-        ``problems`` (:meth:`problem_view`), ``approaches`` (each with ``flow_status``, ``task``,
-        ``summary_due`` and ``one_line`` besides ``approach``, ``problem``, ``status``, ``objections`` and
-        ``trials_in_flight``), ``requests``, ``approvals_waiting`` and ``report_marks``.
-
-        Raises
-        ------
-        NotImplementedError
-            Stub of the interface commit; :meth:`lab_state` still builds the part itself.
+        ``taken_by`` lists the approaches whose ``builds_on`` names the note: derived, not stored (console plan 3.1; the
+        spec derives it from Phase 2 intents).
         """
-        raise NotImplementedError
+        approaches = list_records(self.sub.notebook, Approach)
+        return [
+            {"note": n.id, "idea": show(n.idea, "text"), "belongs_to": n.belongs_to, "originator": n.originator, "prompted_by": n.prompted_by,
+             "taken_by": [a.id for a in approaches if n.id in a.builds_on]}
+            for n in list_records(self.sub.notebook, IdeaNote)
+            if n.status == "open" and (problems is None or n.belongs_to in problems)
+        ]  # fmt: skip
+
+    def flow(
+        self,
+        approach: Approach,
+        reports: list[Report],
+        decisions: list[Decision],
+        ranked: list[dict[str, Any]],
+        requests: list[Request],
+        approvals: list[ApprovalRequest],
+        checkpoint: Checkpoint | None,
+    ) -> tuple[str, str]:
+        """Return ``(flow_status, task)`` of one approach, from records only (console plan 3.1 and R3).
+
+        Both are the first rule that matches, in the order written here; they never read a hidden run, a trial's
+        score or a verdict that is not released (``ranked`` shows released verdicts only).
+
+        ``flow_status`` (where the approach is in the flow; the session's state is not part of it): ``abandoned``,
+        ``proposed``, ``ended (rejected by the professor)`` or ``ended (closed)`` (:func:`approach_ended`), then
+        by the newest report: ``screening``, ``full report``, ``ablation`` or ``closing`` while it has no mark
+        or was returned by the postdoc, ``awaiting the professor's mark``, ``sent back by the professor``, after
+        the professor approved it the postdoc's verdict (``engineering``, ``bad``, ``in refinement``, or for
+        ``good`` the candidate's status or ``good, candidate next``), then by the newest candidate
+        (``candidate under hidden evaluation``, ``candidate accepted``, ``candidate rejected``, ``candidate not
+        judged``), else ``exploring``. A status of a later phase cannot occur before it is built: the cap of
+        engineer rounds, refinement rounds beyond a ``refine`` verdict (Phase 2), an ablation by another
+        agent and the locked test at closing (Phase 3) do not exist, so ``in refinement`` is only a verdict
+        and ``ablation`` and ``closing`` only the stage a student wrote.
+
+        ``task`` (what the student does or waits for): the session is not running; the approach waits for the
+        postdoc's agreement; a large batch waits for the professor's approval; a report waits for the postdoc's
+        verdict or the professor's mark; a report is being revised; a candidate is under hidden evaluation; trials
+        are in flight; a request is open; the approach ended (writing the handoff, or done); else working, followed by
+        the ``next_step`` of ``checkpoint`` (the approach's newest), shown inert (plan 3.1, rule 10; Q-UI-13 (c)).
+        """
+        sub, me = self.sub, approach.student
+        mine = [r for r in reports if r.approach == approach.id]
+        marks = {r.id: current_mark(decisions, r.id) for r in mine}
+        value = lambda r: marks[r.id].value if marks[r.id] else None  # noqa: E731
+        candidates = max(
+            (c for c in ranked if c["approach"] == approach.id),
+            key=lambda c: int(
+                c["candidate"].rsplit("-", 1)[1]
+            ),  # by number: C-P-001-100 sorts before C-P-001-99 as text
+            default=None,
+        )
+        ended = next(
+            (m for r in mine if (m := marks[r.id]) and approach_ended(r, m)), None
+        )
+        last = mine[-1] if mine else None
+        candidate_status = (
+            CANDIDATE_STATUS[candidates["status"]] if candidates else None
+        )
+        if approach.status in ("proposed", "abandoned"):
+            status = approach.status
+        elif ended:
+            status = (
+                "ended (rejected by the professor)"
+                if ended.value == "rejected_by_professor"
+                else "ended (closed)"
+            )
+        elif last and value(last) in (None, "returned_by_postdoc"):
+            status = STAGE_STATUS[last.stage]
+        elif last and value(last) == "accepted_by_postdoc":
+            status = "awaiting the professor's mark"
+        elif last and value(last) == "sent_back_by_professor":
+            status = "sent back by the professor"
+        elif last:
+            verdict = next(
+                (
+                    d.verdict
+                    for d in reversed(decisions)
+                    if d.kind == "mark" and d.target == last.id and d.verdict
+                ),
+                None,
+            )
+            status = {"engineer": "engineering", "bad": "bad", "refine": "in refinement"}.get(verdict) or candidate_status or "good, candidate next"  # fmt: skip
+        else:
+            status = candidate_status or "exploring"
+        flying = [
+            t
+            for t in sub.approach_trials(approach.id, frozenset({"agent"}))
+            if sub.state(t) in IN_FLIGHT
+        ]
+        waiting = next(
+            (r for r in reversed(mine) if value(r) in (None, "accepted_by_postdoc")),
+            None,
+        )
+        revised = {r.revises for r in mine}
+        revising = next((r for r in reversed(mine) if value(r) in ("returned_by_postdoc", "sent_back_by_professor") and r.id not in revised), None)  # fmt: skip
+        note = next(
+            (
+                r
+                for r in requests
+                if r.reason == "approach_note"
+                and r.fields.get("approach") == approach.id
+            ),
+            None,
+        )
+        asked = next((r for r in requests if r.status in ("open", "held")), None)
+        large = next(
+            (
+                r
+                for r in approvals
+                if r.subject.type == "large_compute" and r.subject.target == approach.id
+            ),
+            None,
+        )
+        if sub.agent_state(me) != "running":
+            task = f"session {sub.agent_state(me)}"
+        elif approach.status == "proposed":
+            task = f"waiting for the postdoc to agree to {approach.id}" + (
+                f" (request {note.id})" if note else ""
+            )
+        elif large:
+            task = f"waiting for the professor's approval {large.id}"
+        elif waiting:
+            task = f"report {waiting.id} ({waiting.stage}) awaiting the " + ("postdoc's verdict" if value(waiting) is None else "professor's mark")  # fmt: skip
+        elif revising:
+            task = f"revising report {revising.id}"
+        elif candidates and candidates["status"] == "under_evaluation":
+            task = f"candidate {candidates['candidate']} under hidden evaluation"
+        elif flying:
+            running = sum(sub.state(t) == "running" for t in flying)
+            task = f"{len(flying)} trial{'s' * (len(flying) > 1)} in flight ({len(flying) - running} waiting, {running} running) in {', '.join(sorted({sub.runs[t].batch for t in flying}))}"  # fmt: skip
+        elif asked:
+            task = f"waiting on request {asked.id} ({asked.reason})"
+        elif ended:
+            task = (
+                "done; waiting to be replaced"
+                if me in self.finished_students()
+                else "writing the handoff note"
+            )
+        else:
+            task = "working (no trial in flight)" + (
+                f"; next step, in the student's words: {show(checkpoint.next_step, 'text')}"
+                if checkpoint
+                else ""
+            )
+        return status, task
+
+    def student_view(self, student: str) -> dict[str, Any]:
+        """Return the student part of :meth:`lab_state` for ``student``; :meth:`lab_state` calls it, and so does the console, with no ``Agent``.
+
+        ``problems`` (:meth:`problem_view`), ``approaches`` (``approach``, ``problem``, ``status``, ``objections``,
+        ``trials_in_flight``, and from :meth:`flow` ``flow_status`` and ``task``; ``summary_due`` is ``{"batch": "B-..."}``
+        or ``None`` (:meth:`~autoresearch.submission.Submission.summary_due` without its journal position, which
+        moves with every hidden event); ``one_line`` is the claim cut to its first line and 200 characters),
+        ``requests`` (open or held), ``approvals_waiting``, ``report_marks`` and the open ``ideas`` of its problems.
+        """
+        sub = self.sub
+        decisions = read_decisions(sub.decisions.path)
+        mine = [a for a in list_records(sub.notebook, Approach) if a.student == student]
+        problems = [p for p in list_records(sub.notebook, Problem) if p.id in {a.problem for a in mine} or student in sub.allocations(p.id)]  # fmt: skip
+        reports = [
+            r for r in list_records(sub.notebook, Report) if r.originator == student
+        ]
+        requests = [
+            r for r in list_records(sub.notebook, Request) if r.student == student
+        ]
+        approvals = [
+            r for r, d in sub.approvals() if r.requested_by == student and d is None
+        ]
+        ranked = {p.id: self.trials.ranked(p.id) for p in problems}
+        checkpoints = list_records(sub.notebook, Checkpoint)
+        entries = []
+        for a in mine:
+            newest = next((c for c in reversed(checkpoints) if c.approach == a.id), None)  # fmt: skip
+            status, task = self.flow(
+                a, reports, decisions, ranked[a.problem], requests, approvals, newest
+            )
+            owed, line = sub.summary_due(a.id), (a.claim.splitlines() or [""])[0]
+            entries.append({
+                "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
+                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
+                "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
+                "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
+            })  # fmt: skip
+        return {
+            "problems": [self.problem_view(p, student) for p in problems],
+            "approaches": entries,
+            "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held")],
+            "approvals_waiting": [r.id for r in approvals],
+            "report_marks": {r.id: (m.value if (m := current_mark(decisions, r.id)) else None) for r in reports},
+            "ideas": self.ideas({p.id for p in problems}),
+        }  # fmt: skip
 
     def wound_down(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:
         """Tell the lab that you have finished your step and written your note, after its message asking you to wind down.
