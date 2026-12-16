@@ -410,3 +410,188 @@ never collide.
 - **Recommendation:** (a).
 - **Meanwhile:** S5 is not run.
 - **Your answer:**
+
+## Q-UI-1. What is an "experiment"?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) An approach, with per-seed tables per configuration inside it. **Recommended**: it carries the summary's "done, doing, why, findings", and it matches the_lab.api's idea-and-experiments structure.
+- (b) A configuration (one `submit_trial` setting over several seeds) as its own page. Each would then need its own prose, through a new `submit_trial` argument and a findings tool.
+- (c) A batch. A packing detail; it mixes unrelated calls.
+- (d) A trial. One seed; no table.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-2. Mean and SD on which scale?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Arithmetic only.
+- (b) Arithmetic for every measure, plus a mean and SD of log score row for the primary score, the scale the acceptance rule uses. **Recommended.**
+- (c) Log only. Harder to read.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-3. Hidden evaluation detail on the owner's console?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) None; released and rounded only, as today.
+- (b) Per-run and per-seed values, mean and SD, and the unreleased verdict, statistic and bound, in a collapsed block marked "never quote to the lab". **Recommended.** Risk: hidden numbers retyped into a message to the postdoc.
+- (c) Also per-case values. Shows the hidden cases' structure; not recommended.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-4. Where does the W&B key live during a sync?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Only inside the lab's own sync container, which mounts only the staged run, with a project-scoped service-account key. **Recommended.**
+- (b) On the login node, with the sync run there. The key never enters a container, but the parser of trial-written files runs with your rights next to the lab.
+- (c) A no-network container converts the run to numbers, and the login node uploads them. Safest, but more code, and it depends on W&B's undocumented file format.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-5. A direction now?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Wait for Phase 3; the dashboard says "not set".
+- (b) A console form for you to write a `Direction` record now, shown on the dashboard. **Recommended**: one action and an existing record. Problems are linked to it later, in Phase 3.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-6. A list of future ideas now?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Show only what exists: handoff `next_ideas`, the derived revisit list, proposed approach notes.
+- (b) Also bring the Phase 2 idea-note tools forward without the similarity check, with a console form for you. **Recommended.**
+
+Sub-question: should digits be allowed in idea text? Recommended: yes, as in approach notes, since ideas are plans, not results.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-7. Build `call_meeting` and `write_synthesis` now?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Keep them in Phase 3 and show threads with summaries now. **Recommended**: meetings need rounds, deadlines, invitee rules, the skeptic's critique and board writes with versioned retries, which is several hundred lines and a real-server test.
+- (b) Build them now. Delays the rest of this work.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-8. Summaries of today's threads?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) A factual header from records only.
+- (b) Header, plus a one-paragraph summary required when the postdoc closes a request (`reply_request(close=True, summary=...)`), with typed digits refused. **Recommended.**
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-9. Token use per agent?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Defer. **Recommended.** Only account-wide percentages are trustworthy today.
+- (b) Show each session's self-reported cost estimate from the status line, labelled "agent-reported".
+
+Tell us what "token use" should mean for you: share of the account's limits, or cost per session.
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-10. How strict is the summary rule?
+
+- **Asked by:** the plan `plans/experiment_pages.md` (console pages, dashboard, summaries, meetings, W&B), 15 Dec 2026.
+- **Options, with the recommendation marked:**
+
+- (a) Gates only: summary due after each settled batch, before the next submit, candidate or report.
+- (b) Gates, plus the Stop gate after each submission. **Recommended**: the page then always says what is running and why.
+- (c) Also a summary at least every 24 hours while trials run. Mostly redundant with (b).
+
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-11. May students type numbers in summaries and ideas?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) Yes, shown as "written by the student, not checked by the lab". **Recommended.** (b) No: add placeholders for settings.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-12. Who sees the direction and the ideas?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) You only. (b) The postdoc sees the direction and all open ideas; students see the ideas of their problem. **Recommended**, so the lab acts on them.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-13. "Specific task it is working on"
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** (a) the lab's view of what the student is doing or waiting on (for example "4 trials running"). (b) The student's own words for its current step, from its latest summary. (c) Both, the lab's line first. **Recommended.**
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-14. Will the W&B project ever be shared or public, and may agents know its name?
+
+- **Asked by:** the adversarial review of `plans/experiment_pages.md`, 15 Dec 2026 (Revision 1 there).
+- **Options, with the recommendation marked:** If it may be shared, node names and upload times are scrubbed. Recommended default: private, and agents are not told.
+- **Meanwhile:** work proceeds on the recommended option.
+- **Your answer:**
+
+---
+
+## Q-UI-4 and Q-UI-3, restated after the review
+
+- **Q-UI-4 (W&B design), restated.** The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
+- **Q-UI-3 (hidden detail on your console), restated.** Each hidden run is one case and one seed, so per-run values are per-case values. New recommendation: hidden numbers only after the verdict is released, on a separate page with no forms, and the message box refuses a number shown there. Not built until you answer.
+- **Q-UI-10 is settled** as option (a), gates only: the review showed that blocking an agent from stopping until it writes a summary can loop without end and would keep agents running during a usage pause.
+- **Your answer:**
+
+---
