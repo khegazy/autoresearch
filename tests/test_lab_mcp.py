@@ -264,3 +264,30 @@ def test_the_real_labs_results_and_refusals_reach_the_agent_unchanged(real_lab):
         "reason": "the lab is paused",
         "retry_after": None,
     }
+
+
+# ---------------------------------------------------------------- adversarial input (the review of D-074)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["lab_state?x=1", "lab_state/../../hooks/stop", "lab%5Fstate", "hooks/stop", "lab_state\n", "\uff4c\uff41\uff42_state", "", "lab_\u017ftate"],
+)  # fmt: skip
+def test_a_tool_name_that_is_not_a_plain_ascii_word_reaches_no_route(lab_url, name):
+    replies, _ = run_mcp(lab_url, rpc("tools/call", 1, name=name), rpc("tools/call", 2, name=["lab_state"]), rpc("ping", 3))  # fmt: skip
+    assert replies[0]["result"]["isError"] is True and "is not a tool name" in replies[0]["result"]["content"][0]["text"]  # fmt: skip
+    assert replies[1]["id"] == 2 and "error" in replies[1]  # a name that is no string
+    assert replies[2]["result"] == {} and Lab.seen == []
+
+
+def test_a_message_that_is_no_object_or_no_utf8_gets_an_error_and_the_server_goes_on(
+    lab_url,
+):
+    lines = [b"[" + json.dumps(rpc("ping", 1)).encode() + b"]", b'"hid"', b"7", b"null", b"\xff\xfe", json.dumps(rpc("ping", 2)).encode()]  # fmt: skip
+    environment = {"THE_LAB_API_URL": lab_url, "THE_LAB_USER": "postdoc", "THE_LAB_PASSWORD": "pw", "PATH": "/usr/bin:/bin"}  # fmt: skip
+    done = subprocess.run([sys.executable, "-I", str(HERE.parent / "hooks" / "lab_mcp")], input=b"\n".join(lines) + b"\n", capture_output=True, env=environment, timeout=30, check=True)  # fmt: skip
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    assert [r.get("error", {}).get("code") for r in replies] == [-32603] * 5 + [None], "a batch or a string is answered, never dropped"  # fmt: skip
+    assert (
+        replies[-1] == {"jsonrpc": "2.0", "id": 2, "result": {}} and done.stderr == b""
+    )

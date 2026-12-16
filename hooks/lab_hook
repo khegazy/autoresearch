@@ -94,10 +94,16 @@ def expire(*_: object) -> None:
 
 def serve_mcp() -> None:
     """Serve the MCP server ``lab`` on standard input and output until the client closes it (one JSON-RPC 2.0 message per line)."""
-    for line in sys.stdin:
+    for line in (
+        sys.stdin.buffer
+    ):  # bytes: a line that is not UTF-8 is one bad message, not the end of the server
         reply = {"jsonrpc": "2.0", "id": None}
         try:
             message = json.loads(line)
+            if not isinstance(
+                message, dict
+            ):  # a batch (gone in 2025-06-18), a string, a number: answered, not dropped
+                raise ValueError("a message must be a JSON object")
             if (
                 "id" not in message
             ):  # a notification (``notifications/initialized``, ``notifications/cancelled``)
@@ -115,7 +121,7 @@ def serve_mcp() -> None:
                 reply["result"] = {"tools": [{"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"]} for t in tools]}  # fmt: skip
             elif method == "tools/call":
                 try:
-                    if not re.fullmatch(r"\w+", params["name"]):
+                    if not re.fullmatch(r"[A-Za-z0-9_]+", params["name"]):
                         raise ValueError(f"{params['name']!r} is not a tool name")
                     answer = call("POST", f"/lab/v1/tools/{params['name']}", params.get("arguments") or {}, TOOL_TIMEOUT_S, TOOL_REPLY_MAX_BYTES)  # fmt: skip
                     reply["result"] = {
