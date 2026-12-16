@@ -882,6 +882,12 @@ def test_the_clean_up_keeps_the_methods_of_a_finished_planted_run_and_a_failing_
     monkeypatch.setattr(scoring, "HOST_PATH", f"{broken}:/usr/bin:/bin")
     with pytest.raises(RuntimeError, match=r"podman-hpc.* ps .*no storage driver"):
         lab.sub.clean_after_crash()
+    # A host without the container tool (the GitHub runners) has no container to clean up:
+    # serve must still start there. Before this, every real serve in CI ended at this step.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(scoring, "HOST_PATH", str(empty))
+    lab.sub.clean_after_crash()
 
 
 def test_a_killed_serve_leaves_no_lifecycle_lock_after_the_lab_files_are_written(

@@ -2317,14 +2317,19 @@ class Submission:
                     os.killpg(int(proc.name), signal.SIGKILL)
             except (OSError, ValueError):  # gone, not ours, or not readable
                 continue
-        podman, env = shutil.which("podman-hpc", path=scoring.HOST_PATH) or "podman-hpc", podman_env(self.site.containers.podman_scratch)  # fmt: skip
-        command = [podman, "ps", "--all", "--format", "{{.Names}}", "--filter", f"name=^{re.escape(self.lab.lab.instance)}--(scorer|fetch)-"]  # fmt: skip
-        try:  # without the list, leftover scorer and fetch containers would stay and the clean-up would be wrong
-            listed = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=300)  # noqa: S603  # fmt: skip
-        except (OSError, subprocess.SubprocessError) as error:
-            raise RuntimeError(f"the clean-up after a crash could not list containers: `{shlex.join(command)}` failed: {getattr(error, 'stderr', None) or error}") from error  # fmt: skip
-        for name in listed.stdout.split():
-            subprocess.run([podman, "rm", "--force", "--time", "0", name], env=env, capture_output=True, check=False, timeout=300)  # noqa: S603  # fmt: skip
+        podman, env = shutil.which("podman-hpc", path=scoring.HOST_PATH), podman_env(self.site.containers.podman_scratch)  # fmt: skip
+        if (
+            podman is None
+        ):  # no container tool, so no container was left; the scorer refuses loudly when it needs one
+            logger.warning("podman-hpc is not on %s: no scorer or fetch container to clean up", scoring.HOST_PATH)  # fmt: skip
+        else:
+            command = [podman, "ps", "--all", "--format", "{{.Names}}", "--filter", f"name=^{re.escape(self.lab.lab.instance)}--(scorer|fetch)-"]  # fmt: skip
+            try:  # without the list, leftover scorer and fetch containers would stay and the clean-up would be wrong
+                listed = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=300)  # noqa: S603  # fmt: skip
+            except (OSError, subprocess.SubprocessError) as error:
+                raise RuntimeError(f"the clean-up after a crash could not list containers: `{shlex.join(command)}` failed: {getattr(error, 'stderr', None) or error}") from error  # fmt: skip
+            for name in listed.stdout.split():
+                subprocess.run([podman, "rm", "--force", "--time", "0", name], env=env, capture_output=True, check=False, timeout=300)  # noqa: S603  # fmt: skip
         for trial in self.last:
             folder = self.root / "trials" / trial
             shutil.rmtree(folder / "score", ignore_errors=True)
