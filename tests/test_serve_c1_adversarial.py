@@ -26,7 +26,7 @@ from autoresearch.lab_manager import (
 )
 from autoresearch.pings import Channels, PingConfig, Pinger, emit
 from autoresearch.records import Meeting, glob_records
-from autoresearch.sessions import AgentsConfig
+from autoresearch.sessions import AgentsConfig, pane_dead
 
 from helpers import (
     SUBMISSION_LAB,
@@ -77,7 +77,8 @@ def test_a_takeover_whose_lab_manager_died_before_recording_it_is_recorded_once_
     assert len(takeovers) == 1 and takeovers[0]["value"]["pid"] == 1
     # A crash of this lab manager, then a start: the takeover is not written again.
     os.kill(lock_status(lab.state)[1]["pid"], signal.SIGKILL)
-    wait_for(lambda: lock_status(lab.state)[0] == "stale", "the crash")
+    # tmux marks the pane dead a moment after the kill; until then a start refuses the duplicate session (on purpose)
+    wait_for(lambda: lock_status(lab.state)[0] == "stale" and pane_dead(lab.sockets, "test-lab--serve") is not False, "the crash")  # fmt: skip
     lab.sockets = start(lab.private, base=lab.holder)
     wait_for(lambda: events(lab).count(("lab_manager.restarted", "test-lab")) == 2, "the second restart")  # fmt: skip
     assert events(lab).count(("lab_manager.takeover", "test-lab")) == 1
