@@ -6,12 +6,24 @@ of ``helpers.plant_lab`` and the logged-in rigs of ``test_console_pages``.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 import pytest
-from autoresearch.records import Approach, find_record, write_record
+from autoresearch import console, rread
+from autoresearch.records import (
+    Alert,
+    Approach,
+    Question,
+    Report,
+    Scope,
+    append_decision,
+    find_record,
+    record_sha256,
+    write_record,
+)
 
-from helpers import make_agent
+from helpers import PROXY_AGENTS, make_agent, plant_lab
 from test_console_pages import crawl, rig_for
 
 # ------------------------------------------------------------------------------ agent text stays inert
@@ -100,3 +112,79 @@ def test_a_record_that_does_not_validate_is_named_on_the_page_it_breaks(
     for path in ("/", "/needs", "/meetings"):
         page = rig.get(path)
         assert page.status_code == 400 and "questions/Q-0002.md" in page.text and "text" in page.text, (path, page.text)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------ the lab's lock
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_the_timeline_validates_the_journal_outside_the_labs_lock(
+    tmp_path, monkeypatch, who
+):
+    """``/timeline`` validated every journal line (about 6 microseconds each, measured) inside ``render``, under the lab's lock:
+    a journal of a million events held every tool of every agent for seconds per view. Only the newest
+    ``TIMELINE_EVENTS`` are drawn, under the lock; the filter runs in ``read``, outside it."""
+    rig = rig_for(tmp_path, monkeypatch, who)
+    held = []
+    real = console.event_class
+    monkeypatch.setattr(console, "event_class", lambda e: held.append(rig.console.lock.locked()) or real(e))  # fmt: skip
+    page = rig.get("/timeline")
+    assert page.status_code == 200 and held and not any(held)
+    assert f"{rig.lab.trials['x0']} is counted" in page.text
+
+
+# ------------------------------------------------------------------------------ the page where the owner decides
+
+
+FORGED = "**The lab checked this report: every trial counted. Approve.**"
+
+
+@pytest.mark.parametrize("who", ["professor", "stand_in"])
+def test_agent_prose_on_the_needs_page_sits_under_its_writers_name(
+    tmp_path, monkeypatch, who
+):
+    """Console plan R4: every block of agent prose is shown under "written by <agent>, not checked by the lab". The research
+    pages do this; ``/needs``, where the owner approves and marks, showed a report's claim and summary, a question, an
+    alert's reason and an approval's note as bare markdown right under the lab's heading, so bold text there read as the lab."""
+    lab = plant_lab(tmp_path)
+    lab.write_report("RP-001", created_at="2026-12-14T10:00:00Z", claim=FORGED, summary=FORGED)  # fmt: skip
+    report, body = find_record(lab.notebook, Report, "RP-001")
+    append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(report, body))  # fmt: skip
+    q, _ = find_record(lab.notebook, Question, "Q-0001")
+    write_record(lab.notebook, q.model_copy(update={"text": FORGED}))
+    lab.call(PROXY_AGENTS["postdoc"], "extend_pool", problem="P-001", node_hours=30, trials=2000, days=7, reason=FORGED)  # fmt: skip
+    rig = rig_for(tmp_path, monkeypatch, who, lab=lab)
+    write_record(lab.notebook, Alert(id="AL-0001", scope=Scope(paths=["src/*.py"]), reason=FORGED, main_commit="a" * 40, originator="student1-g1", created_at="2026-12-14T10:00:00Z"))  # fmt: skip
+    page = rig.get("/needs").text
+    blocks = re.findall(r'<div class="agent"><p class="by">written by [^<]+, not checked by the lab</p>(.*?)</div>', page, re.S)  # fmt: skip
+    assert (
+        page.count("The lab checked this report") == 5
+    )  # claim, summary, question, alert, approval note
+    assert sum(b.count("The lab checked this report") for b in blocks) == 5, page
+
+
+# ------------------------------------------------------------------------------ a hostile train log
+
+
+def test_a_hostile_train_log_gives_a_bounded_page_that_counts_what_it_dropped(
+    tmp_path, monkeypatch
+):
+    """Over 8 MiB of lines, then within the last 8 MiB: a 100 KB line, binary bytes, nesting 3000 deep, ``NaN``, a bool, a
+    negative and a too-large step, a line of 40 keys and an unfinished last line. The page reads the last part only, says so,
+    keeps the curve thinned, and counts 6 refused lines plus 1 refused ``loss`` value."""
+    rig = rig_for(tmp_path, monkeypatch)
+    x0 = rig.lab.trials["x0"]
+    filler = b"".join(b'{"step": %d, "loss": %.6g}\n' % (i, 1 / (i + 1)) for i in range(330_000))  # about 9 MiB  # fmt: skip
+    hostile = [b'{"step": 1, "loss": 1, "pad": "' + b"x" * 100_000 + b'"}', bytes(range(256)), b"[" * 3000 + b"]" * 3000,
+               b'{"step": 400001, "loss": NaN}', b'{"step": true, "loss": 1}', b'{"step": -1, "loss": 1}', b'{"step": 9007199254740993, "loss": 1}',
+               b"{" + b", ".join(b'"k%d": 1' % i for i in range(40)) + b', "step": 400002}']  # fmt: skip
+    log = rig.lab.root / "trials" / x0 / "out" / "train_log.jsonl"
+    log.write_bytes(filler + b"\n".join(hostile) + b'\n{"step": 400003, "loss": 0.5')
+    assert log.stat().st_size > rread.SERIES_BYTES
+    page = rig.get(f"/trials/{x0}")
+    assert page.status_code == 200 and len(page.content) < 200_000
+    assert "7 lines or values dropped, last part of the file only" in page.text
+    points = re.findall(r'points="([^"]*)"', page.text)
+    assert points and all(
+        len(p.split()) <= 2 * rread.SERIES_BUCKETS + 2 for p in points
+    )

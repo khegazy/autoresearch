@@ -707,23 +707,29 @@ class Console:
             out.append(self.timeline(query, reads))
         elif page == "/needs":
             needs = self.needs(rec, decisions)
+
+            def by(
+                writer: str, text: str
+            ) -> str:  # agent prose under its writer's name (console plan R4), so it cannot read as the lab
+                return f'<div class="agent"><p class="by">written by {t(writer)}, not checked by the lab</p>{t(text, True)}</div>'
+
             out.append("<h2>Approvals</h2>")
             for request in needs["approvals"]:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{t(request.note, True)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
-                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{t(q.text, True)}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{by(q.originator, q.text)}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
             for a in needs["alerts"]:
-                out.append(f"<article><h3>{t(a.id)}</h3>{t(a.reason, True)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{t(r.claim, True)}{t(r.summary, True)}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, r.claim + "\n\n" + r.summary)}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
         elif page == "/agents":
             records, _ = self.control.sessions.load()
             last: dict[str, str] = {}
@@ -817,13 +823,14 @@ class Console:
         log), in children started together, each killed at ``rread.READ_TIMEOUT_S``: that is the page's time budget,
         after which it renders what it has. A child stuck in the kernel is remembered and nothing is read while it
         lives (as ``control.read_usage_files`` does). The thread is read with ``peek=1``, so that looking at it never
-        marks a message delivered to anyone, and at most :data:`THREAD_MESSAGES` messages. The journal is read whole.
+        marks a message delivered to anyone, and at most :data:`THREAD_MESSAGES` messages. The journal is read whole and
+        filtered here for :meth:`timeline` (validating every line under the lab's lock took seconds for a long journal).
 
         Returns
         -------
         dict
             ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``thread`` (the_lab.api's answer or
-            ``None``), ``events`` (journal lines) and ``notes`` (what could not be read, for the page to say).
+            ``None``), ``events`` (the :class:`~autoresearch.pings.Event` this console may show, oldest first) and ``notes`` (what could not be read, for the page to say).
         """
         out: dict[str, Any] = {"trials": {}, "thread": None, "events": [], "notes": []}
         if (
@@ -855,13 +862,33 @@ class Console:
                 out["thread"] = reply.json()
             except (httpx.HTTPError, ValueError) as error:
                 out["notes"].append(f"The thread could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
-        if wanted.get("events"):
+        if wanted.get(
+            "events"
+        ):  # filtered here, not under the lab's lock: the journal grows without end
             try:
-                out["events"] = read_jsonl(self.sub.events.path)
+                lines = read_jsonl(self.sub.events.path)
             except (OSError, ValueError) as error:
+                lines = []
                 out["notes"].append(
                     f"The journal could not be read ({type(error).__name__})."
                 )
+            states: dict[str, Any] = {}
+            for line in lines:
+                try:
+                    e = Event.model_validate(line)
+                except ValueError:
+                    continue
+                cls = event_class(e)
+                if cls == "hidden" or (
+                    self.standin
+                    and (e.event not in STANDIN_EVENTS or cls in OWNER_CLASSES)
+                ):
+                    continue
+                if self.standin and e.event == "trial.state":
+                    if states.get(e.subject) == e.data.get("state"):
+                        continue
+                    states[e.subject] = e.data.get("state")
+                out["events"].append(e)
         return out
 
     def students(self, rec: Callable[[type], list]) -> dict[str, Any]:
@@ -1368,27 +1395,16 @@ class Console:
     def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:
         """Return ``/timeline``: the newest :data:`TIMELINE_EVENTS` events of the journal, ``?kind=`` a prefix of the event name (plan Sec. 3.9).
 
-        Neither console shows an event of the class ``hidden`` (:func:`autoresearch.pings.event_class`; R8: no hidden
-        detail in this build). The stand-in sees only :data:`STANDIN_EVENTS`, none of an owner class, and of
-        ``trial.state`` only the events where the state changed, with no hold (R7).
+        ``reads["events"]`` is already filtered by :meth:`read`, outside the lab's lock: neither console gets an event of
+        the class ``hidden`` (:func:`autoresearch.pings.event_class`; R8: no hidden detail in this build), and the
+        stand-in gets only :data:`STANDIN_EVENTS`, none of an owner class, and of ``trial.state`` only the events where
+        the state changed, with no hold (R7).
         """
-        shown, states = [], {}
-        for line in reads.get("events", []):
-            try:
-                e = Event.model_validate(line)
-            except ValueError:
-                continue
-            cls = event_class(e)
-            if cls == "hidden" or (
-                self.standin and (e.event not in STANDIN_EVENTS or cls in OWNER_CLASSES)
-            ):
-                continue
-            if self.standin and e.event == "trial.state":
-                if states.get(e.subject) == e.data.get("state"):
-                    continue
-                states[e.subject] = e.data.get("state")
-            if e.event.startswith(query.get("kind", "")):
-                shown.append(e)
+        shown = [
+            e
+            for e in reads.get("events", [])
+            if e.event.startswith(query.get("kind", ""))
+        ]
         rows = "".join(f"<tr><td>{self.t(e.at)}</td><td>{self.t(e.event)}</td><td>{self.link(e.subject)}</td><td>{self.t(e.summary)}</td></tr>" for e in reversed(shown[-TIMELINE_EVENTS:]))  # fmt: skip
         return f"<table><tr><th>time</th><th>event</th><th>subject</th><th>summary</th></tr>{rows}</table>"
 
