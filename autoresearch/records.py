@@ -79,8 +79,9 @@ Originator = Annotated[
 Verdict = Literal["good", "bad", "engineer", "refine"]
 
 
-ONE_LINE = r"^[^\n\r]*$"
-LAB_VOICE = re.compile(r"^\s*\[(?:lab|professor|stand-in)\]", re.I | re.M)
+BREAKS = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"  # every line break of ``str.splitlines``, for a regex class
+ONE_LINE = rf"^[^{BREAKS}]*$"
+LAB_VOICE = re.compile(r"\s*\[(?:lab|professor|stand-in)\]", re.I)
 
 
 def prose(text: str) -> str:
@@ -95,7 +96,9 @@ def prose(text: str) -> str:
     seen = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")  # fmt: skip
     if not seen.strip():
         raise ValueError("text may not be blank")
-    if LAB_VOICE.search(seen):
+    if any(
+        LAB_VOICE.match(line) for line in seen.splitlines()
+    ):  # every break a view may split on, not only "\n" (as ``re.M`` would)
         raise ValueError("no line may start with [lab], [professor] or [stand-in]")
     return text
 
@@ -238,7 +241,10 @@ class IdeaNote(Record):
 
     KIND, PREFIX, PATH = "idea_note", "N", "idea_log/{id}.md"
     idea: Prose = own(
-        "A", min_length=1, max_length=600, pattern=r"^[^\n\r]*(?:\n[^\n\r]*){0,2}$"
+        "A",
+        min_length=1,
+        max_length=600,
+        pattern=rf"^[^{BREAKS}]*(?:\n[^{BREAKS}]*){{0,2}}$",
     )  # at most 3 lines; digits allowed (console plan R4)
     prompted_by: list[str] = own("A", [], max_length=8)
     belongs_to: Annotated[
