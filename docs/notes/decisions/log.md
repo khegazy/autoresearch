@@ -1222,7 +1222,7 @@ because all pages share one address and cookie. The full reasoning, the alternat
   - `Intent.text` still has the old one-line check.
   - The timeline reads the whole journal on each load.
   - `summary_due` and `student_view` read the notebook on each call.
-  - The W&B link is held for owner question Q-UI-4.
+  - The W&B link is held for owner question Q-UI-4 (answered; built in D-072).
   - The rehearsal's scripted checkpoint may come before a lab-fault retry settles.
 
 **D-071. The shared QOS is measured and may be used (S5, 16 Dec 2026).**
@@ -1239,3 +1239,63 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** A Slurm change that gives a shared job less than its share of memory, or a larger
   `node_memory_gib`; either makes a step ask for more than its job holds (not tested: the step would then most likely not start).
 - **Not explained.** In both runs the numbered steps were `.0` and `.2`, with no `.1`.
+
+**D-072. The lab uploads its own numbers to Weights & Biases (owner's choice C of Q-UI-4, 16 Dec 2026).**
+- **What was built.** `lab.yaml` may have `wandb: {entity, project, key_file, every_minutes}` (`submission.Wandb`; `null`, the default,
+  is off). `Submission.upload`, polled at the end of every `step` like the scorer, uploads each finished visible trial once: only a
+  `T-` trial of a kind in `scoring.VISIBLE_KINDS` in `scored`, `counted`, `failed` or `invalid`. A `files` child reads the trial's
+  curves with the existing `series` read of `rread.py` (no other read of a trial file); a second child, the new `wandb` operation of
+  `rread.py`, gets those curves and the lab's own records of the trial (settings, the score record as `TrialTools.score` chooses it,
+  charge, elapsed time) and uploads them with W&B's Python library. The run id is the trial id. Design and flow: `docs/design/submission.qmd`,
+  Section 20; the console link: `docs/design/console.qmd`, Section 5.
+- **Departures from the plan** (`plans/experiment_pages.md`, Section 7 and Track C, replaced by this decision).
+  - No trial-written W&B file is read, so there is no sync container, no sync image, no `stage` operation, no staging folder, no
+    `max_bytes` or `max_files`, and trials need no `WANDB_*` variable in their containers (the trial code is not asked to call W&B).
+  - No `RunResult.wandb_run`: `result.json` and `get_trial` carry no W&B field. Where the status lives: one journal event per pass,
+    `wandb.uploaded` with the trial ids (the journal is not mounted for any agent; `LabView.items` passes only trial ends, broadcasts and events
+    addressed to an agent; `console.STANDIN_EVENTS` keeps it off the stand-in's timeline). The owner's timeline lists it. Failures are in the
+    lab's log and in `wandb.failed`. A test checks that no agent-facing record holds a W&B word.
+  - Uploads happen at fixed times (every `every_minutes` from midnight UTC, first step after each; a start of the lab is not one), not at
+    each finished trial (review finding 1.5, item 5).
+- **Calls the brief left open.**
+  1. *Two children.* Reading with `series` and uploading are separate children, so that the key is never in a process that parses a file a
+     trial wrote. Cost: `Submission.upload` blocks the lab's lock for the read (at most 30 s, once per pass), as `follow` already does every step.
+  2. *Which states.* `scored`, `counted`, `failed`, `invalid` (the old plan's list). A `failed` trial that never ran is uploaded with no curve.
+  3. *Retry.* A failed pass is tried again after 1, 4 and 16 minutes; the fourth failure in a row raises `wandb.failed` (owner, operations,
+     not urgent: an upload failure changes nothing else), and the next fixed time tries again without a second ping until one pass succeeds.
+     A trial that failed (the first one without a line, the child stops at its first failure) goes last in the next pass. In memory only.
+     In a stand-in lab the owner's `operations` events go to the stand-in's inbox as `scorer.failed` does; the text of `wandb.failed`
+     names neither entity nor project.
+  4. *Size of a pass.* At most 100 trials, a deadline of 120 s per trial plus 60 s; the rest wait for the next fixed time.
+  5. *The key file* is checked (`check_private`: regular file, owner, mode 600, not a link) when the `Submission` is built, so a bad file
+     stops the start, and again at every pass (a file whose mode changed counts as a failure). `key_file` must be relative and inside the
+     private repository (a pattern, no `..`). `wandb` refuses unknown keys, as `digest` does.
+  6. *Names.* `entity` and `project` must match `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`: narrower than W&B's own, so that they are safe in a link.
+  7. *Run id.* W&B's `wandb.init` says "Run IDs must not contain any of the following special characters `/ \ # ? % :`" and "must be unique
+     within the project and cannot be reused once a run is deleted" (https://docs.wandb.ai/models/ref/python/functions/init, `id`, read 16 Dec 2026). A
+     trial id (`T-` and at least 6 digits) has none. `resume="allow"` makes an upload repeated after a crash continue the same run.
+  8. *Machine details.* `rread.WANDB_SETTINGS` sets `x_disable_stats`, `x_disable_meta`, `x_disable_machine_info`, `x_save_requirements=False`,
+     `disable_git`, `disable_code`, `save_code=False`, `console="off"`, `silent`, and a fixed `host`, `program` and `x_executable`; the child's
+     environment has `WANDB_ERROR_REPORTING=false` and `HOME`, `WANDB_DIR`, `WANDB_CONFIG_DIR`, `WANDB_CACHE_DIR` and `WANDB_DATA_DIR` all pointing at
+     `<scratch>/wandb` (mode 700, emptied before each pass). Names are those of wandb 0.31.3's `wandb.Settings`; the Settings reference
+     (https://docs.wandb.ai/models/ref/python/experiments/settings) describes all but `x_disable_machine_info` and says that `x_` settings "are
+     not considered part of the public API and may change without notice". Without `host` the library writes the machine's name
+     (`socket.gethostname()` in `wandb_settings.py`). What I found still in an offline run file: the Python version, the library version and
+     `linux-x86_64`; the library has no setting to drop them. W&B also sees the network address the upload comes from, which is the login node's.
+  9. *Killing.* The library's service process (`wandb-core`) starts a session of its own (its group id is not the child's), so a group kill does
+     not reach it; it ended 0.2 s after its parent was killed in the one measurement I made, and a test (`test_a_hung_child_is_killed...`) fails
+     if it ever stays. I did not add a kill of every descendant for that reason (least code); add one in `Child.kill` if the test ever fails.
+  10. *Where the links go.* The console links `https://wandb.ai/<entity>/<project>/runs/<trial>`, as the brief says. On 16 Dec 2026 that address answered
+      with a 301 to `https://forge.coreweave.com/wandb/<entity>/<project>/runs/<trial>`, and wandb 0.31.3's default API address is
+      `https://api.forge.coreweave.com` (its code calls `api.wandb.ai` the API behind that host). The lab does not set `WANDB_BASE_URL`, so the library
+      uses its own default; if W&B drops the redirect, change `submission.WANDB_APP` (one value).
+  11. *Curves.* The `series` read gives `loss` and three other measures and at most about 200 points each, not every logged step (Q-UI-18).
+  12. *Test infrastructure.* `plant_lab` takes the keyword arguments of `make_submission`; the fake scorer's record had `cases: []` and now has `{}`,
+      as a real record does; the fake child gets the modes `FAKE_WANDB=fail` and `hang`.
+- **Not verified.** A real upload (`tests/site/test_wandb_site.py` is written and skipped; it was not run, as instructed). The unit tests run the
+  real library offline and read its run file as bytes, since W&B documents no reader of it. Whether a service-account key can be limited to one project:
+  W&B's page (https://docs.wandb.ai/platform/hosting/iam/service-accounts) describes organization and team scope and restricted projects, not a
+  single-project key (Q-UI-17). Whether the settings above still hold in a later wandb version (the test reads the run file of the installed one).
+- **What would reverse it.** Set `wandb: null` (nothing runs). To drop the feature: remove `Submission.upload`, `rread.upload` and
+  `WANDB_SETTINGS`, the `Wandb` model, the console link, the `wandb.failed` row and the `wandb` dependency. To let trials call W&B themselves,
+  the owner would have to choose again between the plan's options A and B (Q-UI-4), which this decision does not allow.

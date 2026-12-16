@@ -581,6 +581,26 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 
 ---
 
+## Q-UI-17. Can the lab's W&B key be limited to one project?
+
+- **Asked by:** the build of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** the lab's key is read only by the upload child and is never given to an agent, a trial or a container, but anyone who got hold of it could use it as widely as W&B lets that key act. W&B's page on service accounts (`https://docs.wandb.ai/platform/hosting/iam/service-accounts`, which redirects to `docs.coreweave.com`; read 16 Dec 2026) describes two scopes: an organization-scoped account reads and writes every project of the organization, and a team-scoped account is limited to one team, "to limit automation to a single team's projects". It says that neither scope reaches a *restricted* project unless a project admin explicitly adds the service account to that project. The page does not say that a key can be limited to one project directly, so the narrowest documented setup is a team-scoped service account in a team whose projects are all restricted or that holds only this project.
+- **Options, with the recommendation marked:** (a) Make a team-scoped service account in a team that holds only the lab's project, and use its key. **Recommended**: it costs a few minutes, nothing in the lab changes, and a leaked key then reaches that one project (and, W&B's page suggests, open projects of other teams; I did not verify that last point). (b) Make the project restricted and add the service account to it explicitly, in a team that also holds other projects. Narrower, but more to set up and I could not confirm the exact behaviour.
+- **Meanwhile:** the lab refuses a key file that is not mode 600 and uses the key only in the upload child; nothing waits on the answer.
+- **Your answer:**
+
+---
+
+## Q-UI-18. How much of each training curve goes to W&B?
+
+- **Asked by:** the build of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** you asked that every measure's curve be uploaded through the existing bounded `series` read of `rread.py`. That read was written for the console's charts: it returns `loss` and the first three other measures only (`rread.SERIES_MEASURES`), and thins a curve of more than 200 points to the lowest and highest point of each of 100 buckets (`rread.SERIES_BUCKETS`). So W&B shows at most 4 measures and about 200 points each, not every logged step.
+- **Options, with the recommendation marked:** (a) Keep it as built: one reader, one set of limits, nothing new to check. **Recommended** until you see that a curve is cut where you need it. (b) Let the caller of the read ask for more (up to the 16 measure names it already keeps, and more points); the console keeps its smaller limits. It is a small change but the read's memory and time bounds then depend on the caller, so its tests grow.
+- **Meanwhile:** (a) is what is built.
+- **Your answer:**
+
+---
+
 ## Q-UI-4 and Q-UI-3, restated after the review
 
 - **Q-UI-4 is answered (16 Dec 2026, option C below; moved to `answered.md`).** Restated text, kept for Q-UI-3's context: The design you approved (the trial logs offline; the lab runs `wandb sync` on the trial's files in a container that holds your key) can be made to upload the key itself by a crafted run, may not pin the destination, and sends machine details to W&B. Options: (a) keep it, with a site test of planted malicious runs first. (b) The lab uploads, from the login node, the numbers it already reads safely (curves from `out/train_log.jsonl`, lab-measured scores, charges, settings); no trial-written W&B file is parsed and the key enters no container; you lose what a trial's own `wandb.log` would add (system metrics, media, tables, artifacts). **Recommended: (b).** The W&B work does not start until you choose.
