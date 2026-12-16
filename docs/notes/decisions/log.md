@@ -1317,3 +1317,14 @@ because all pages share one address and cookie. The full reasoning, the alternat
     port, a short key and an empty key); `wandb.failed` reaches the stand-in's inbox with the subject `wandb` and a fixed summary only; the
     `series` read bounds every crafted log tried; names such as `/`, `a//b`, `..` and `_wandb` do not fail an offline upload (whether
     W&B's server accepts them was not checked).
+
+**D-075. The test lab's backups go to scratch (16 Dec 2026).**
+- **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
+  his scratch folder instead (in chat, 16 Dec 2026: "let's use my scratch directory instead"). The test lab's
+  private `lab.yaml` now names `paths.backup_dir` under the build's scratch folder (mode 700). No code changes:
+  `paths.backup_dir` is any absolute path the owner owns.
+- **The cost.** Scratch is purged after a period without access (`docs/sites/perlmutter.qmd`, Section 1), so
+  backups there are not safe for months. For the test lab this is accepted; the private repository itself stays
+  on home, which is never purged.
+- **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
+  real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).

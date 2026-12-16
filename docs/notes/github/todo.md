@@ -13,18 +13,10 @@ updated 2026-12-16.
 
 ## Pull requests
 
-#1 to #25 were merged by 16 Dec 2026. Open:
+#1 to #29 were merged by 16 Dec 2026. Open:
 
-1. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
-   `serve` wiring, the role files and the test lab's runbook, each with its adversarial
-   review. Merge it first.
-2. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
-   site test, the dress rehearsal and the six lab bugs it found (D-069), and the fix of the CI
-   failures of tests that start a real `serve`. Stacked on #26: merge #26 first.
-3. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
-   that stop cheating. Docs only. Stacked on #27: merge #27 first.
-4. **#29**: the console pages (research dashboard, students, experiments with per-seed statistics,
-   trials, meetings, timeline) and the summary rule (D-068, D-070). Stacked on #28: merge #28 first.
+1. **#30**: agents start on any login node (a container's state is read with `ps`, not `inspect`); the
+   page "Your setup steps" on the docs site; the test lab's backups on scratch (D-075).
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
