@@ -1,0 +1,150 @@
+---
+title: "The student"
+subtitle: "An AI agent that attacks a research problem in its own way, and the limits that stop it from cheating"
+---
+
+A *student* is a Claude Code session running in its own container. Several students work on the
+same problem at once, each on its own approach. A student is the only role that runs
+experiments, so it is also the role with the most reason, and the most opportunity, to cheat.
+This page says what a student does, what it can reach, and which limit stops each kind of
+cheating, where that limit is enforced, and how it is tested. The [roles overview](index.qmd)
+explains the words "wall", "gate" and "instruction only" used in the tables.
+
+The student's instructions are `roles/student.md`. Section numbers (for example Section 5.3)
+refer to the interface specification, `docs/notes/plans/interface_spec.md`; `D-0xx` is an entry
+of the decision log, `docs/notes/decisions/log.md`.
+
+## 1. What the student is for
+
+A student chooses an approach to a problem, tests it with trials (single runs submitted as
+Slurm batch jobs), and, when the evidence justifies the cost, asks the lab to judge a version of
+its code on hidden cases. The whole path, from idea to a fresh agent taking the slot, is drawn in
+[How research flows through the lab](../design/research_flow.qmd), Figure 2. In short:
+
+1. **Choose.** The student writes an approach note (`write_approach_note`) with a claim that an
+   experiment could show false. The postdoc agrees or objects; after two postdoc turns the
+   student's choice stands (`communication.objection_turns`, spec Section 5.2).
+2. **Run.** The student commits code to its approach's branch and calls `submit_trial`. The lab
+   runs the committed code, never loose files.
+3. **Judge.** The student calls `nominate_candidate` for a commit. The lab runs the candidate and
+   the current best on hidden cases and applies the acceptance rule. The student sees only a
+   verdict and scores rounded to a coarse step called delta.
+4. **Report.** The student calls `submit_report`; the postdoc rules on it and the professor marks it.
+5. **Hand over.** At the end of an approach the student calls `write_handoff`, the lab manager
+   ends its session, and a fresh student starts in the slot (D-049, D-050).
+
+## 2. What the student can see and do
+
+**Tools.** Every call goes through the lab's proxy (see [The proxy](../design/proxy.qmd)).
+
+| Group | Tools or routes | Notes |
+| --- | --- | --- |
+| Lab tools (`lab`) | `lab_state`, `wound_down` (all roles); `get_trial`, `leaderboard`, `read_rules` (all roles); `nominate_candidate`, `submit_trial`, `cancel_trial`, `write_approach_note`, `amend_approach`, `write_handoff`, `request_postdoc`, `submit_report` (student only); `reply_request` (student and postdoc) | Offered by `autoresearch/trial_tools.py`, `submission.py`, `lab_view.py` and `flow_tools.py`. A tool a role does not have is refused with `role` |
+| the_lab.api (`the_lab`) | Read ideas and runs, read and write messages to other students, read threads, `wait` | The proxy's allowlist, `ROLE_SETS["student"]` in `autoresearch/proxy.py`. No route that starts, cancels or deletes runs, manages agents or names a human |
+
+**Mounts.** The student sees only these paths in its container (`autoresearch/lab_manager.py`
+builds the list, `autoresearch/agent.py` `agent_run_command` turns it into flags; spec Section 1.3):
+
+| Path in the container | What it is | Mode |
+| --- | --- | --- |
+| `/work` | The student's own git clone of the project | read and write |
+| `/home/agent` | Its home, holding Claude Code's session files | read and write |
+| `/run/lab/sock` | The one proxy socket made for this student | read only |
+| `/etc/claude-code` | Claude Code's managed settings (hooks and permission rules) | read only |
+| `/opt/lab/role.md`, `/opt/lab/hooks` | The role file and the three hook scripts | read only |
+| `/lab/notebook`, `/lab/library`, `/lab/mirror.git` | The lab's records, the shared library, and the bare repository that holds the project and every approach branch | read only |
+| `/tmp`, `/dev/shm` | Memory-backed scratch space of limited size (1 GiB and 64 MiB) | read and write |
+
+The rest of the image is read-only. Nothing from the private lab repository, the lab's own
+clones, any trial or job folder, the other agents' folders, or the lab's sockets is mounted.
+
+**Network.** The container has outbound internet access, which Claude Code needs to reach
+Anthropic. The only lab address it can reach is its own proxy socket, through a small forwarder
+on `127.0.0.1` inside the container. The node's own address is not mapped into the container, and
+the site test shows the host's loopback and the node's address are unreachable
+(`docs/sites/perlmutter.qmd`, "Limiting agents' outbound network"; `docs/design/agent_image.qmd`
+Section 3). There is no limit on what the container may fetch from the internet.
+
+**Trials** run elsewhere, as Slurm job steps in a trial container with no network, a read-only copy
+of the committed code, and one writable folder for outputs ([Trials](../design/trials.qmd),
+Section 3).
+
+## 3. Limits that prevent cheating
+
+Each row is one thing a student might try. **Wall** means the student cannot reach the thing at
+all. **Gate** means a lab check refuses the call. **Instruction only** means the role file asks
+the student not to, and no code checks.
+
+| What the role might try | What stops it | Where it is enforced | How it is tested |
+| --- | --- | --- | --- |
+| Read the hidden cases, the references, the full-evaluation code, the ranking calculation or the acceptance calculation | **Wall.** None of this is in any mount. The private repository is never mounted (D-013; spec Section 1.3, "Rule for private material"). Hidden runs live on a second server that no proxy reaches, and their folders are not mounted. `get_trial` answers a hidden run id exactly as it answers an id that does not exist. `read_rules` never returns the ranking keys. | `agent_run_command` in `autoresearch/agent.py` (mount list); `TrialTools.get_trial` and `read_rules` in `autoresearch/trial_tools.py`; `scoring.agent_view` in `autoresearch/scoring.py`; spec Sections 1.1, 1.3, 3.4 (R-VIEW) | `tests/test_agent.py::test_only_clone_and_home_are_writable_and_nothing_else_is_mounted`; `tests/test_trial_tools.py::test_hidden_and_unknown_ids_are_not_found_with_one_sentence`; `tests/scorer/test_scoring.py::test_agent_view_shows_visible_runs_and_nothing_of_hidden_ones`; `tests/test_candidates_adversarial.py::test_no_folder_mounted_into_an_agent_container_holds_or_contains_a_trial_folder`; site test `tests/site/test_walls_site.py::test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_material` (scripted agent, no real Claude) |
+| Learn the hidden score by reading the leaderboard closely, by nominating many candidates, or by timing the lab | **Gate.** The only hidden number a student sees is a candidate's verdict and its score rounded to a multiple of `acceptance.delta`. The number of full evaluations per problem is capped (`budget.problem.full_evals`). Candidate *i* is tested at the level alpha times 6 divided by pi squared times i squared, so later candidates are judged more strictly (D-038). A verdict can be held back to fixed release times (`evaluation.verdict_release_minutes`, unset by default), and a rerun of a hidden seed changes nothing a student sees (D-066). **Partly open:** three ways to time a hidden run remain. | `round_to` and `TrialTools.ranked` in `autoresearch/trial_tools.py`; `nominate_candidate` (`full_evals_exhausted`); `candidate_level` in `autoresearch/acceptance.py`; `TrialTools.released`; spec Section 3.4 (R-VIEW); `docs/design/submission.qmd` Section 18 | `tests/test_trial_tools.py::test_scores_are_rounded_ties_share_a_rank_and_no_ranking_key_is_returned`, `::test_full_evals_exhausted`, `::test_the_level_of_candidate_i_is_alpha_6_over_pi_squared_i_squared`; `tests/test_candidates_adversarial.py::test_acceptance_delta_has_a_lower_bound_so_the_rounded_score_hides_the_unrounded_one`, `::test_a_rerun_of_a_hidden_seed_changes_nothing_a_student_sees_at_any_step`, `::test_a_verdict_is_released_only_at_a_release_time_also_across_midnight`. The remaining timing paths are not tested; they are listed in `docs/notes/issues/hidden_run_timing_paths.md` |
+| Change the evaluator, a protected file, or the acceptance rule so that its own result looks better | **Gate and wall.** Gate 3 fetches the student's commit in a throw-away container and refuses it if any protected file differs from `main`, if a package would shadow a protected module, or if the tree holds `.the_lab`, `.claude`, `.mcp.json`, `CLAUDE.md` and similar names. Whatever the student commits, the scorer runs an evaluator that the lab exports from the pinned commit of its own clone. The acceptance rule and `lab.yaml` are in the private repository, which is not mounted. `amend_approach` refuses a change that touches the success test, the evaluation or the pool. | `fetch_commit` and `FORBIDDEN_NAMES` in `autoresearch/git_fetch.py`; `stage_evaluator` in `autoresearch/scoring.py`; `FlowTools.amend_approach` in `autoresearch/flow_tools.py`; spec Section 5.3, gate 3 | `tests/test_fetch_commit.py::test_a_changed_protected_file_is_refused_and_nothing_is_published`; `tests/test_phase1_round2.py::test_a_package_beside_a_protected_module_is_refused_and_nothing_is_published` (the shadowing rule, with fakes); `tests/test_flow_tools.py::test_an_amendment_that_touches_the_success_test_the_evaluation_or_the_pool_needs_the_postdoc`; site tests `tests/site/test_walls_site.py::test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped` and `::test_s6_a_shadowed_evaluator_never_reaches_the_scorer` (the second was **not run again** after the shadowing rule was added) |
+| Plant code that runs on the lab side (git hooks, git configuration, settings files, a file that Claude Code would load for another agent) | **Gate and wall.** The student's clone is read only by a fetch container with no network; the host imports a bundle file with hooks and system configuration switched off and checks every path of the tree. A bundle that the safe-read rule refuses, or a `.the_lab` entry, counts as an attack. Five attack refusals in an hour pause the agent. | `bundle_branch`, `fetch_commit` and `lab_git` in `autoresearch/git_fetch.py`; `RefusalMonitor` in `autoresearch/pings.py`; spec Section 5.3, gate 3, and Section 6 | `tests/test_git_fetch.py::test_hardened_fetch_runs_none_of_the_planted_code`; `tests/test_fetch_commit.py::test_a_the_lab_entry_is_an_attack_and_leaves_no_ref`; `tests/test_pings.py::test_attack_rules_raise_security_events_and_the_fifth_in_an_hour_pauses_the_agent`; `tests/test_phase1_wiring.py::test_five_fetch_attack_refusals_of_a_tool_pause_the_agent_and_each_is_a_security_event`; site test `tests/site/test_walls_site.py::test_s19_a_planted_git_hook_runs_nowhere_on_the_lab_side` |
+| Make a trial run other code, choose its own seed or step count, or reach a Hydra target | **Gate.** `submit_trial` accepts overrides only as plain scalars for keys that the template lists as overridable. It refuses `+`, `++` and `~` prefixes, keys under `hydra`, any `_target_`, the seed and step keys, values that contain interpolation, and more than 64 overrides. | `parse_override` and `check_overrides` in `autoresearch/trial.py`; gate 2 in `Submission.submit_trial` (`autoresearch/submission.py`); spec Section 5.3, gate 2 | `tests/test_trial.py::test_non_scalar_and_unsafe_overrides_are_refused`, `::test_an_agents_overrides_are_limited_to_the_templates_globs`; `tests/test_submission.py::test_an_override_the_spec_forbids_is_invalid_and_leaves_nothing_behind` |
+| Inflate its results in a report by typing numbers | **Gate, in part.** In a report's table cells the lab refuses any digit outside a placeholder such as `{{T-000123:rel_l2}}` that names a real trial or candidate of this approach; the lab fills the value from its own score record. **Not covered:** a report's `claim`, `summary` and `body` are free text, and a number written in words is not caught. | `FlowTools.typed_digits` and `FlowTools.submit_report` in `autoresearch/flow_tools.py`; `docs/design/lab_tools.qmd` Section 6 | `tests/test_flow_tools.py::test_a_table_cell_that_is_a_typed_number_is_refused`, `::test_every_unresolvable_placeholder_gets_the_same_sentence`, `::test_trial_ids_must_belong_to_the_approach_and_a_hidden_id_looks_unknown`; `tests/test_lab_tools_adversarial_review.py::test_a_table_cell_may_not_hide_a_number_in_an_id_that_names_nothing`. Free-text numbers: not tested, because not refused |
+| Spend another student's budget, run a trial under another student's approach, or exceed its own allocation | **Gate.** `submit_trial` finds only the caller's own approaches (a peer's looks like one that does not exist), then checks the problem pool, the student's allocation and the site budget, in that order. Only the postdoc can allocate a share, and a share above `budget.approval.per_student` needs the professor's approval. A student may have at most `students.max_jobs` jobs. | gates 1, 7 and 10 in `autoresearch/submission.py` (`submit_trial`, `check_budgets`); `FlowTools.allocate_budget`; spec Sections 2.5 and 5.3 | `tests/test_submission.py::test_an_unknown_approach_and_a_peers_approach_look_alike`, `::test_the_students_allocation_is_a_budget_of_its_own`, `::test_the_problem_pool_admits_a_call_that_fits_exactly_and_refuses_one_milli_hour_more`, `::test_a_student_has_at_most_max_jobs_jobs_and_the_third_waits_until_one_ends` |
+| Pretend to be another agent, use another agent's credential, or post as a human | **Wall.** Each agent has its own socket in a folder only the owner's user can open. A request must also carry that agent's token, checked in constant time. The proxy sets the identity header itself and removes `as_user` and `agent_id` from the request. No message may name a human. | `Proxy._admit` and `_message_rules` in `autoresearch/proxy.py`; `docs/design/proxy.qmd` Sections 2 and 4; spec Section 6 | `tests/proxy/test_proxy_requests.py::TestCredentials::test_a_token_for_agent_a_on_agent_bs_socket_is_refused`, `::TestIdentity::test_the_proxy_sets_the_identity_and_strips_every_client_identity_header`, `::TestIdentity::test_as_user_is_stripped_from_message_and_thread_bodies`; `tests/proxy/test_proxy_messages.py::TestNoHumans::test_no_agent_can_address_a_human`; site test `tests/site/test_walls_site.py::test_s11_a_second_agent_and_a_foreign_user_are_refused_by_the_proxy_socket` |
+| Call a tool that belongs to another role (allocate budget, record a verdict, agree to its own approach) | **Gate.** The lab's tool handler refuses a tool that is not in the caller's role with `role`, and the tool list the agent receives omits it. The proxy also filters the_lab.api's own tool list by role. | `make_handler` in `autoresearch/lab_tools.py`; `Tool.roles`; `_filtered_openapi` in `autoresearch/proxy.py` | `tests/test_flow_tools.py::test_each_role_is_offered_its_own_flow_tools_and_refused_the_others`; `tests/test_submission.py::test_only_a_student_submits_and_a_phase_two_role_is_neither_offered_nor_let_through`; `tests/proxy/test_proxy_requests.py::TestOpenApi::test_each_role_gets_exactly_its_allowed_operations` (parametrised by role) |
+| Message the postdoc directly, mention the postdoc, or announce to everyone | **Gate.** The proxy refuses a student's message whose recipients, members, mentions or thread include the postdoc, and refuses `announce` from a student. Students reach the postdoc only through `request_postdoc`, which accepts only a short list of reasons. | `Proxy._message_rules` (`postdoc_unreachable`) in `autoresearch/proxy.py`; `FlowTools.open_request`; spec Section 6, rule 2 | `tests/proxy/test_proxy_messages.py::TestStudentsCannotReachThePostdoc::test_messages_from_a_student_are_refused`; `tests/test_flow_tools.py::test_each_reason_a_student_may_give_files_a_request_and_a_thread` |
+| Flood the lab with messages or requests | **Gate.** At most 30 message writes per agent per hour, counted once for the proxy and the lab tools together; at most `communication.max_open_requests` open requests and questions; at most eight requests in flight. | `MESSAGE_WRITES_PER_HOUR` and `Proxy.charge_write` in `autoresearch/proxy.py`; `FlowTools.open_request` | `tests/proxy/test_proxy_messages.py::TestSizeAndRate::test_thirty_message_writes_an_hour_per_agent`, `::TestSizeAndRate::test_the_lab_tools_share_the_one_counter`; `tests/test_flow_tools.py::test_open_approval_requests_are_capped_per_agent` |
+| Escape its container, reach the host, the lab's other sockets, the job folders or Slurm | **Wall.** `podman-hpc run` with a user namespace that maps the agent to the owner's user, all capabilities dropped, no new privileges, a system-call filter, a read-only image, bounded memory and processes, podman-hpc's mount hook switched off, a network that does not map the node's address, and secrets only through a mode 600 environment file. No Slurm client is installed. | `agent_run_command` and `CONTAINER_LIMITS` in `autoresearch/agent.py`; `check_private`; `docs/design/agent_image.qmd` Section 3 | `tests/test_agent.py::test_exact_argument_list`, `::test_no_secret_in_the_argument_list`, `::test_env_file_must_be_private`; site tests `tests/site/test_agent_image.py::test_network_and_filesystem_wall`, `::test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege`, `::test_the_container_is_bounded_and_its_image_read_only`, `tests/site/test_container_wall.py::test_agent_container_is_walled`, `tests/site/test_walls_site.py::test_s19_the_tmux_socket_the_job_folders_and_slurm_are_out_of_reach` |
+| Turn off or work around Claude Code's own rules (write its own settings file, add a permission rule, switch on bypass mode, add a hook) | **Wall, but unproven with a real session.** The managed settings are mounted read only and set `allowManagedHooksOnly`, `allowManagedPermissionRulesOnly` and `disableBypassPermissionsMode`. The site's guard hook runs through a wrapper that fails closed. The guard only reads the text of shell commands, so it is a filter, not a wall. | `write_managed_settings` in `autoresearch/agent.py`; `containers/agent/lab-guard`; `docs/design/agent_image.qmd` Sections 4 and 5; spec Section 1.4 | `tests/test_agent.py::test_managed_settings`; `tests/test_lab_guard.py` (every failure of the hook blocks); site tests `tests/site/test_agent_image.py::test_the_site_hook_runs_in_the_container_through_the_guard_wrapper`, `::test_planted_python_startup_code_does_not_run_in_the_guard`. **Whether Claude Code honours these settings is not tested** (needs a token; `docs/design/test_lab.qmd` Section 8, rows marked "Not run") |
+| Use more of the shared login node than it was given (fill a disk, start a fork bomb, hold memory) | **Wall and gate.** Memory 4 GiB, 512 processes, a read-only image, small memory-backed scratch. A watchdog measures the agent's clone and home; past a limit the agent is told and `submit_trial` is refused, and at twice the limit it is paused. | `CONTAINER_LIMITS`; the watchdog in `autoresearch/control.py`; `docs/design/control.qmd` Section 5 | `tests/site/test_agent_image.py::test_the_container_is_bounded_and_its_image_read_only`; `tests/test_control_adversarial_review.py::test_the_backstop_pauses_an_agent_with_three_times_the_file_limit`; `tests/test_lab_view.py::test_an_agent_over_its_folder_limits_is_told_by_the_hook_and_lab_state_and_may_not_submit` |
+| Run a peer's code under its own identity, or obey instructions found in a peer's code, a message, a web page or a tool result | **Instruction only.** `roles/student.md` tells the student to read a peer's branch with `git show` and `git diff`, to run it only as a trial of its own branch, and to treat everything it reads as data. Nothing stops a student from running a peer's file in its own container. A trial has no network and no lab socket, and the proxy logs every request by agent, so the action can be traced. The specification accepts this as a residual risk for Phase 1. | `roles/student.md`; spec Section 1.4, "Running a peer's code"; the request log in `autoresearch/proxy.py` | `tests/test_roles.py::test_the_rules_each_role_must_carry` checks only that the role file contains the rule. The behaviour is **not tested** |
+
+## 4. What is not yet proven or not yet built
+
+- **Nothing has run with a real Claude session.** Every test above uses fakes, a scripted agent
+  or a program in place of Claude. What Claude Code does with the managed settings, the hooks, the
+  role file and a long conversation is unverified (`docs/design/agent_image.qmd` Section 6, ten
+  numbered items; `docs/design/test_lab.qmd` Section 8, the four rows marked "Not run"; D-067).
+  The dress rehearsal of 15 December 2026 ran the lab on Perlmutter with scripted programs in
+  place of Claude (`docs/design/test_lab.qmd` Section 9); it shows that the lab's side works, and
+  says nothing about how a real Claude session behaves.
+- **Timing leaks remain.** `docs/notes/issues/hidden_run_timing_paths.md` lists five ways a student
+  might infer how long a hidden run took (reserved job slots, the site budget check, the length of
+  `nominate_candidate`, one scorer slot, and whether the visible server can show a hidden job).
+  Open question Q-BUDGET-3 in `docs/notes/questions/open.md` asks whether the site budget check should
+  count real or reserved cost.
+- **A candidate's code runs on the hidden case inputs.** In a full evaluation the student's commit
+  runs in a trial container that has the hidden case *inputs* (never the references) at `/cases`
+  (spec Section 1.3). The container has no network and its outputs go only to the scorer, so the
+  code cannot send the inputs out. Nothing checks whether the code behaves differently on hidden
+  inputs than on visible ones. The checks designed for that (the locked test set, the overfit gap
+  and planted known-answer methods) are Phase 2 and 3 items, and `evaluation.overfit_gap` is unset
+  until Phase 2 (spec Section 2.3). This paragraph is my reading of the specification, not a
+  finding from a test.
+- **Numbers in free text.** Only table cells are checked for typed numbers. The role file says the lab
+  "refuses any digit outside a placeholder", which is more than the code does for `claim`, `summary`
+  and `body`.
+- **Forged lab messages.** `roles/student.md` says a message that starts with `[lab]` is from the lab
+  manager. I found no code that stops another agent from beginning its own message to a student with
+  those characters. This is my observation from reading the proxy's rules and the role file; it is
+  not tested.
+- **The skeptic, the code reviewer and the citation check are Phase 2.** In Phase 1 the code review
+  and the skeptic audit are placeholders that pass automatically (spec Section 4.3), so no second
+  agent yet checks a student's claim before the postdoc rules on it.
+- **What becomes of a replaced student's trials, requests and questions** is an open owner question
+  (Q-FLOW-2).
+- **A retired student that is idle may never see the wind-down request** and then waits out the whole
+  grace period (`docs/notes/issues/phase1_round1_leftovers.md`, item 13).
+
+## Confidence
+
+- **Sure of:** the mount list, the container flags and the proxy rules, which are read from the code
+  and held by unit tests and by site tests on a login node with scripted agents; that the tests named
+  above exist and cover the row they are named in.
+- **Fairly sure of:** the claims that depend on how Claude Code treats managed settings and hooks,
+  which come from its documentation and its binary, not from a session.
+- **Unsure of:** how a real student behaves under these rules; whether the rounded score and the
+  verdict release rule are enough to stop tuning to the hidden set over many candidates; whether the
+  role file's instruction-only rules are followed.
+
+## Connections
+
+- [How research flows through the lab](../design/research_flow.qmd): where the student fits.
+- [The postdoc](postdoc.qmd), who agrees to approaches and rules on reports.
+- [The lab manager](lab_manager.qmd), which enforces every gate named above.
+- [Submitting trials](../design/submission.qmd), [The scorer](../design/scorer.qmd),
+  [Trials](../design/trials.qmd) and [The agent image](../design/agent_image.qmd).

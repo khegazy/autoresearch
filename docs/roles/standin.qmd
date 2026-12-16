@@ -1,0 +1,133 @@
+---
+title: "The stand-in"
+subtitle: "The AI agent that plays the professor in a test lab, and the limits that stop it from cheating"
+---
+
+The *stand-in* is an AI agent that plays the professor while the lab is tested on a research problem
+whose answer is known. The real professor is not involved in the test. The stand-in decides what the
+professor would decide, and writes an *experience report* about what was unclear, slow or missing, so
+that the people who built the lab can fix it. It exists only in test labs (`lab.professor: stand_in`
+in `lab.yaml`). The [roles overview](index.qmd) explains the words "wall", "gate" and "instruction
+only" used in the table.
+
+The stand-in is not one of the lab's working agents. It has no lab tools and no proxy socket, and it
+reaches the lab only through the two interfaces the professor would use. Its instructions are
+`roles/standin.md`. Section numbers refer to the interface specification,
+`docs/notes/plans/interface_spec.md`; `D-0xx` is an entry of the decision log,
+`docs/notes/decisions/log.md`.
+
+## 1. What the stand-in is for
+
+In [How research flows through the lab](../design/research_flow.qmd) the professor opens problems,
+approves large requests and anything that changes how results are judged, and marks reports. In a
+test lab the stand-in does these jobs (`roles/standin.md`, "What you do"):
+
+1. **Start.** It reads its materials, opens the console, tells the postdoc the problem in its own
+   words (a one-dimensional Poisson equation solved by a physics-informed network, scored by relative
+   error), and gives the question and the success test but not the method.
+2. **Set the test settings.** Before any candidate can be judged it sets the acceptance settings and
+   writes the text of the acceptance rule in the console form, before it has seen any candidate's
+   result.
+3. **Decide.** It works through the "Needs you" page: approvals, questions, marks on reports, and
+   digests marked as read.
+4. **Supervise.** It watches the agents and the leaderboard, and may pause or stop an agent.
+5. **Report.** After each phase's acceptance test it writes an experience report in
+   `/home/agent/experience_reports/`.
+
+## 2. What the stand-in can see and do
+
+**Interfaces.** The stand-in uses only these four (`roles/standin.md`, rule 2):
+
+| Interface | Where | What it allows |
+| --- | --- | --- |
+| The stand-in's own console | A Unix socket at `/run/lab/standin/console.sock`, reached with `curl --unix-socket`, with its own password in the environment | The same pages as the professor's console: "Needs you", "Agents", "Leaderboard", "Digest", a message box to the postdoc, and a form for the six test settings. Everything it shows passes the lab's rules for what agents may see (spec Section 7, "Stand-in") |
+| The postdoc relay | A Unix socket at `/run/lab/standin/postdoc.sock` | `POST /send` types one message into the postdoc's terminal; `GET /screen` reads what the terminal shows |
+| Pings | `/lab/inbox`, read only | One JSON file per notification to the professor audience |
+| The notebook | `/lab/notebook`, read only | The lab's markdown records: digests, reports, meeting requests |
+
+**Mounts.** `agent_run_command` in `autoresearch/agent.py` builds the stand-in's container as the
+call with no clone, no proxy socket and no managed settings; `Sessions.start` in
+`autoresearch/sessions.py` gives it exactly four mounts (spec Section 1.3, stand-in row;
+`docs/design/sessions.qmd` Section 2.5):
+
+| Path in the container | What it is | Mode |
+| --- | --- | --- |
+| `/home/agent` | Its home, with its reading materials in `materials/` and its reports | read and write |
+| `/opt/lab/role.md` | The role file | read only |
+| `/lab/notebook`, `/lab/inbox` | The notebook and the ping inbox | read only |
+| `/run/lab/standin` | The console and relay sockets | read only (connecting still works) |
+
+It has no `/work`, no `/etc/claude-code`, no hooks, no MCP configuration, no `THE_LAB_API_URL` and no
+forwarder. Its environment holds the Claude token and `STANDIN_CONSOLE_PASSWORD`, which `serve` draws
+anew at every start.
+
+**Network.** The same outbound internet access as the other agents. It has no address for any lab
+service except the sockets above.
+
+**Not applied to it.** Because the stand-in has no managed settings, the Claude Code rules that the
+lab sets for the other agents (`allowManagedHooksOnly`, the permission rules, the denied
+`SendMessage` tool, and the site's guard hook) do not apply to it. Its walls are the container's
+flags and mounts.
+
+## 3. Limits that prevent cheating
+
+**Wall** means the stand-in cannot reach the thing at all; **gate** means a lab check refuses the
+call; **instruction only** means the role file asks and no code checks.
+
+| What the role might try | What stops it | Where it is enforced | How it is tested |
+| --- | --- | --- | --- |
+| Learn hidden material (hidden cases, references, full-evaluation code, the ranking calculation) in order to steer the test, or pass it to the postdoc through the relay | **Wall.** None of it is mounted. The notebook is written under the rule that agents may not see hidden values. Hidden events are never written to its inbox. The console replaces every hidden run id with `<hidden>`, shows only rounded scores and never shows the ranking keys or the rule text. | `Console.t` and `STANDIN_HIDDEN_PROPOSALS` in `autoresearch/console.py`; `Pinger` routing in `autoresearch/pings.py`; `autoresearch/agent.py`; spec Section 7, "Stand-in" and R-VIEW | `tests/test_console.py::test_the_standins_pages_hold_no_hidden_id_no_unrounded_score_and_no_ranking_key`; `tests/test_pings.py::test_a_hidden_event_never_reaches_the_stand_in_even_if_routed_there`, `::test_hidden_events_in_a_stand_in_lab_leave_nothing_in_the_inbox`, `::test_a_hidden_run_after_a_line_break_never_reaches_the_standin`; site test `tests/site/test_walls_site.py::test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_reads_shows_a_hidden_value` |
+| Decide a request whose content it is not allowed to read (a change to the evaluation, the acceptance criteria or the ranking) | **Gate.** Its console does not show the proposal of these three request types and refuses its decision with HTTP 403. Only the owner's console can decide them. As built, this follows option (a) of open question Q-CONSOLE-1, which the owner has not answered. | `Console` approval handler and `STANDIN_HIDDEN_PROPOSALS` in `autoresearch/console.py` | `tests/test_phase1_join.py::test_the_stand_in_may_not_decide_a_request_whose_proposal_it_may_not_see_but_the_owner_may` |
+| Change the acceptance settings or the rule's text outside the one form, set other keys, or change the rule while a candidate is being judged | **Gate.** The settings form takes exactly six fields (`acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`, `evaluation.overfit_gap`, `ranking.keys`, `rule_text`) and refuses any other. It is refused while any candidate has no verdict, so a candidate is never nominated under one rule and judged under another. The lab validates the values, commits them, reloads, and writes one `config_reload` decision by `stand_in` that names the changed keys and never their values. `acceptance.delta` has a lower bound. | `TEST_KEYS` and `Console` settings handler in `autoresearch/console.py`; `reload_config` in `autoresearch/lab_manager.py`; spec Section 7, "Stand-in (2)"; D-066 | `tests/test_console.py::test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits`, `::test_the_settings_form_refuses_every_key_outside_its_six`, `::test_the_settings_form_is_refused_while_a_candidate_has_no_verdict`, `::test_a_reload_that_refuses_puts_lab_yaml_back`; `tests/test_console_adversarial.py::test_the_settings_form_cannot_write_yaml_or_keys_outside_its_six`; `tests/test_candidates_adversarial.py::test_acceptance_delta_has_a_lower_bound_so_the_rounded_score_hides_the_unrounded_one` |
+| Choose the thresholds after seeing candidate results, so that the test is tuned to the outcome | **Instruction only, with a record.** `roles/standin.md` says to choose the settings before seeing any candidate's result and to keep the numbers and reasons for the report. The lab does not stop a change after a verdict has been released; it logs each change as a `config_reload` decision. | `roles/standin.md`, "What you do", step 2; `reload_config` in `autoresearch/lab_manager.py` | The refusal while a candidate has no verdict is tested (row above). The ordering of settings before results is **not tested** and not enforced |
+| Use the relay to type a shell command, a slash command, an escape sequence, or a very long text into the postdoc's terminal | **Gate.** `POST /send` accepts printable text only, at most 2000 characters, and refuses text whose first character after spaces is `!`, `/` or `#`. A final semicolon is sent so that tmux does not treat it as the end of a command. `GET /screen` strips control characters. The relay's text can still answer a dialog in the postdoc's pane, which is the power the professor has when attached to the terminal. | `relay_app` in `autoresearch/console.py`; spec Section 7, "Stand-in (3)" | `tests/test_console.py::test_the_relay_refuses_control_characters_a_leading_bang_slash_or_hash_and_long_text`, `::test_the_relay_accepts_2000_characters_and_text_that_only_contains_a_bang_or_slash`, `::test_the_relay_reaches_a_real_tmux_pane_with_the_text_unchanged`; `tests/test_console_adversarial.py::test_the_relay_refuses_line_separators_and_format_characters`, `::test_the_relay_refuses_a_body_larger_than_the_consoles_limit` |
+| Read other lab files, the lab's code or configuration, or a password or token file; write outside its home | **Wall.** Only the four mounts above exist, and the container's image is read only. The console password is in its environment, not in a file it can reach, and the token files stay on the host. The stand-in is the only role that may be launched without a clone, a proxy socket and managed settings, and a mixture of the two kinds of argument is refused. | `agent_run_command` in `autoresearch/agent.py`; `Sessions.start`; `draw_standin_password` in `autoresearch/console.py` | `tests/test_agent.py::test_the_stand_in_has_its_own_mounts_no_proxy_socket_no_clone_and_no_mcp`, `::test_a_mix_of_stand_in_and_agent_arguments_is_refused`, `::test_the_stand_in_password_is_a_secret_name_and_goes_only_in_the_env_file`; `tests/test_serve_c1_adversarial.py::test_only_the_stand_in_may_have_no_clone_proxy_socket_or_managed_settings`; `tests/test_console.py::test_the_standins_password_is_drawn_hashed_and_different_each_time` |
+| Use its rights outside the test lab, or have its decisions taken for the real professor's | **Wall.** Its console is a second socket of this lab instance with its own password, its own login lockout and its own session cookie, which the professor's console refuses. Every decision it makes is recorded `by: stand_in` and every message it sends to the postdoc starts with `[stand-in]`. The test lab holds nothing of the owner's. | `Console` and `serve_console` in `autoresearch/console.py`; spec Section 7; `docs/design/console.qmd` Sections 3 and 4 | `tests/test_console_adversarial.py::test_the_standins_cookie_cannot_post_to_the_professors_console`; `tests/test_console.py::test_a_standin_decision_is_by_stand_in`, `::test_five_wrong_passwords_lock_one_socket_for_ten_minutes_and_the_other_is_not_locked` |
+| Obey an instruction hidden in a report, a student's message, a digest or a ping | **Wall for display, instruction only for obedience.** Every string an agent wrote is shown as inert text: control and format characters are removed or shown as codes, markup is escaped, links and images are not live, and every console response carries a policy that forbids scripts. Whether the stand-in follows an instruction it reads is up to the role file, which says to treat them as data. | `autoresearch/show.py`; `Console` in `autoresearch/console.py` (`CONSOLE_CSP`); spec Section 7, R-SHOW | `tests/test_show.py::test_console_attacks_are_inert_text`, `::test_console_csp_is_the_specified_string`; `tests/test_console.py::test_agent_text_is_inert_on_every_page`; site test `tests/site/test_walls_site.py::test_s6_the_console_shows_agent_text_as_inert_text_on_its_socket_and_refuses_cross_site_logins`. Obedience: **not tested** |
+| Tell the postdoc or the students the ranking keys, the reasoning behind the settings, or a hint of the known solution of the test problem | **Instruction only.** `roles/standin.md` forbids it. The stand-in's reading material leaves out the section that names the known fix (open question Q-TEST-5; the build does option (a), which the owner has not answered). The console never shows it the ranking keys after it has set them, but it chose them itself. | `roles/standin.md`, "What you never do"; the private repository's script that builds the reading material (not in this repository) | `tests/test_roles.py::test_the_rules_each_role_must_carry` checks that the role file contains the words `hidden` and the socket names. The behaviour and the reading material are **not tested** here |
+
+## 4. What is not yet proven or not yet built
+
+- **Nothing has run with a real Claude session or a real browser.** The stand-in's container has been
+  tested only through its argument list and with scripted programs, the console has not been opened
+  in a browser, and some relay refusals have not been tried against a real tmux pane
+  (`docs/notes/issues/phase1_round1_leftovers.md`, item 10; `docs/design/console.qmd` Confidence).
+  The dress rehearsal of 15 December 2026 exercised the relay and the console's forms on Perlmutter
+  with a scripted program in place of Claude (`docs/design/test_lab.qmd` Section 9): the relay typed
+  the stand-in's line into the postdoc's pane, and approvals, an answer and report marks went
+  through. A real Claude session as the stand-in has not been tried.
+- **The stand-in has no managed Claude Code settings** (no guard hook, no permission rules, no denied
+  tools). This is by design, because it has no lab tools; it does mean the Claude-level limits of the
+  other roles are absent here.
+- **Outbound internet is open to the stand-in, and this repository is public.** The role file says
+  the stand-in "has not seen" the lab's code "and must not try to". Nothing in the code stops it from
+  fetching public pages (the repository's design pages and notes) through the open network. I found no
+  rule that closes this, and no test. This is my reading of the network settings
+  (`docs/sites/perlmutter.qmd`, "Limiting agents' outbound network") and not a tested finding. It is
+  the main way the stand-in could learn more than the professor would.
+- **No size limit on the stand-in's folder.** It is excluded from the folder watchdog
+  (`docs/notes/issues/phase1_round1_leftovers.md`, item 7).
+- **Open owner questions:** Q-CONSOLE-1 (may the stand-in decide requests it cannot read) and Q-TEST-5
+  (the stand-in's reading material), both in `docs/notes/questions/open.md`; the build follows the
+  recommended option of each in the meantime.
+- **Graduation thresholds** are not a setting. The role file asks the stand-in to propose them in its
+  report, because no code reads them before Phase 5 (spec Section 7, "Stand-in (2)").
+- **Not shown on the stand-in's console:** token use on the Agents page, and the sentence a
+  `professor_present` item quotes (`docs/design/console.qmd` Section 5).
+
+## Confidence
+
+- **Sure of:** the stand-in's mounts, the console's refusals and the relay's rules, which are read from
+  the code and held by the named unit tests; that the settings form is closed to other keys.
+- **Fairly sure of:** the hidden-material walls for the stand-in, which rest on the same R-VIEW
+  functions as for the other agents and on one site test with a scripted agent.
+- **Unsure of:** whether the stand-in follows the instruction-only rules (settings before results,
+  no hints), whether open internet access lets it learn more than the professor would, and how it
+  behaves with the real console in a browser.
+
+## Connections
+
+- [The professor](professor.qmd), whom it plays, and [the postdoc](postdoc.qmd), into whose terminal
+  it types.
+- [The console](../design/console.qmd) and [The test lab](../design/test_lab.qmd), Section 8, "Wall proofs".
+- [How research flows through the lab](../design/research_flow.qmd).

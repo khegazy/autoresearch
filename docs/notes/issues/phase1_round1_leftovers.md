@@ -62,3 +62,16 @@ test lab's first start.
 18. **Not run:** `autoresearch self-check` as one command; an image referenced by digest on a
     compute node; the wall-proof row for a package that shadows a protected module, since the
     refusal was added.
+19. **A message prefix is not proof of its sender** (found while the role pages were written,
+    15 Dec). The role files tell an agent that a message starting with `[lab]` is from the lab
+    manager, and the console prefixes `[professor]` or `[stand-in]`. No proxy rule refuses an
+    agent's own message that starts with one of these prefixes, so one agent could imitate the lab
+    manager or the professor to another. The sender id that the_lab.api records is still correct.
+    Proposed fix (not built): the proxy refuses an agent message whose text starts with `[lab]`,
+    `[professor]` or `[stand-in]`, with a test.
+20. **The role files promise more number checks than the code has.** `typed_digits` refuses typed
+    numbers only in a report's table cells and in the digest commentary; verdict reasons, report
+    summaries and messages are free text. Either the role files or the checks should change.
+21. **The stand-in's outbound network is as open as the other agents'**, and this repository is
+    public, so a stand-in could read the design pages (reasoning from the network settings, not
+    tested). Its materials are built without the known fix; the network is not closed.
