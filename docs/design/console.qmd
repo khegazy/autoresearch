@@ -31,7 +31,49 @@ Every page runs under the lab's lock, as the lab tools do, so the console never 
 half written. The agent buttons call `Control.command`, as `control.sock` does, and run outside
 the lock because a `stop` may take minutes.
 
-- **Needs you.** Open approval requests (subject, the requester's note, the request hash); questions
+The pages of the experiment-pages plan (`docs/notes/plans/experiment_pages.md`, Track A, with its
+Revision 1) sit beside the Phase 1 pages; what each shows is in [the user page](../user/console.qmd).
+
+| Page | Method | Reads |
+| --- | --- | --- |
+| `/` dashboard | `Console.dashboard` | Records, `LabView.student_view` once per student, `problem_view(p, None)`, `LabView.ideas`, `TrialTools.score` and `working_mean`. |
+| `/needs` | `Console.needs` (and the old page code in `render`) | Records and decisions, as the old front page did. |
+| `/students/<agent>` | `Console.student_page` | `student_view`, the approach notes, `Console.summary`. |
+| `/experiments`, `/experiments/<A-id or P-id>` | `Console.experiments`, `Console.experiment` | `Submission.approach_trials(ident, VISIBLE_KINDS)` (`Console.subject`), `Console.configurations`, `Console.seed_table` (`summarize`, `moments`), `Console.curves` (`rread` mode `series`). |
+| `/trials/<T-id>` | `Console.trial_page` | The run's records, `TrialTools.score`, `rread` modes `series` and `tail`. |
+| `/meetings`, `/meetings/<R-id or Q-id>` | `Console.meetings` | Records; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
+| `/timeline` | `Console.timeline` | The journal (`events.jsonl`), read outside the lock. |
+
+All pages go through one builder, `Console.render`, which escapes every agent string with
+`Console.t` (`show`, R-SHOW). An id in a URL must match the lab's id pattern for its page
+(`console.DETAIL`) before any record or path is looked up; a malformed, unknown or hidden id gets
+the same "no such page" (404). Reads of trial files (`Console.read`) run outside the lab's lock,
+in `rread` children (R-READ), at most one per configuration and `MAX_TRIALS` trials per page;
+a child that times out is remembered, and no trial file is read while it lives. Curves
+are inline SVG drawn on the server with presentation attributes and the stylesheet's classes
+`s0` to `s7`, so the Content-Security-Policy is unchanged. The stand-in gets the curves as tables
+of numbers.
+
+**Statistics of a configuration** (`summarize`). A configuration's key is the run's kind, template,
+sorted overrides, commit, steps, evaluator (working commit and case set), `config_commits` and
+`data_sha256`. Of its trials, one value per seed is counted: a retried trial yields to its retry, a
+trial scored by an older evaluator version than the newest in the configuration is not counted,
+and a repeated seed counts once. The mean is `statistics.fmean` and the sample standard deviation
+`statistics.stdev` (divisor n - 1; "not defined" for n = 1); a non-finite value or result is
+shown as "not defined". The per-seed log row uses the acceptance rule's variable, the mean over
+cases of ln(primary score) (`acceptance.py`); the per-case means use
+`TrialTools.working_mean(trials, measure)`, the lab's one mean over cases.
+
+**What the stand-in's pages leave out** (R1, R7, R8). Both consoles show only runs of
+`VISIBLE_KINDS`, and released, rounded candidate scores. The stand-in's pages also leave out the
+SVG charts, the queue's and a trial's holds (`waiting_for`), every "blocked by" gate except
+`budget_problem` and `budget_student`, every journal event not in `console.STANDIN_EVENTS` or of
+an owner class, repeated `trial.state` events, the batch id of a due summary, and the direction
+form.
+
+The Phase 1 pages:
+
+- **Needs you** (now `/needs`). Open approval requests (subject, the requester's note, the request hash); questions
   (answer box and close button); open alerts (a "clear" form) and a "raise alert" form; reports whose
   current mark is `accepted_by_postdoc` (record hash). An approval is checked against the request's
   `sha256` and a mark against the report's `record_sha256`; a stale hash, a request that is already
@@ -117,13 +159,21 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   (`=<lab>--postdoc:`) because a pane is meant (`sessions.run_tmux` documents the rule).
 - **`attach`** takes the private repository as the other commands do: `autoresearch attach <private> postdoc`.
 
+- **Experiment pages: departures from the plan.** The meetings list shows no message counts (it is
+  made from records only, so that it reads no thread); the trial page has no state history; the
+  student page has no recent events and no count of messages sent; a thread shows its newest 50
+  messages and is not paged; the journal is read whole (outside the lock) for the timeline;
+  `/needs` does not fill a report's placeholders.
+
 ## Confidence
 
 Sure of: the checks and their order, which the tests attack one by one; the escaping, which uses the
-existing `show`; the tmux semicolon behaviour (measured with tmux 3.3a). Unsure of: how a browser behaves
+existing `show`; the tmux semicolon behaviour (measured with tmux 3.3a). The seed statistics are tested against hand-computed values. Unsure of: how a browser behaves
 with the cookie rules over an `ssh -L` tunnel (not tried with a real browser); the file name
 `acceptance/rule.md` (the spec names the folder only); whether the lab server's thread calls accept the
-payload as written (`FakeLabApi` stands in; `Messenger.send` uses the same payload).
+payload as written (`FakeLabApi` stands in; `Messenger.send` uses the same payload); whether the
+console's identity on the lab server may read every thread with `peek=1`; how the inline SVG
+charts look in a real browser (not tried).
 
 ## Connections
 

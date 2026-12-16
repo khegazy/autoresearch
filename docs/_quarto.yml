@@ -62,6 +62,10 @@ website:
             href: design/test_lab.qmd
           - text: "The console"
             href: design/console.qmd
+      - text: "Using the lab"
+        menu:
+          - text: "The console"
+            href: user/console.qmd
       - text: "API"
         href: reference/index.qmd
       - text: "Sites"
