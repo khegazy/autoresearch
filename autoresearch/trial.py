@@ -755,10 +755,6 @@ def run_step(
     cancel = trial_dir / "cancel"
     if cancel.exists():
         return None
-    write_durable(
-        trial_dir / "started",
-        json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
-    )
     logs = ("stdout.log", "stderr.log")
     tails, received, written = (
         {n: bytearray() for n in logs},
@@ -770,6 +766,11 @@ def run_step(
     )  # re-entrant: the SIGTERM handler may run inside a locked block
     for log in logs:
         write_durable(trial_dir / log, b"")
+    # ``started`` last: whoever sees it (the lab, the console's trial page) finds both logs.
+    write_durable(
+        trial_dir / "started",
+        json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
+    )
 
     def drain(pipe: IO[bytes], log: str) -> None:
         with pipe:  # closed by the thread that reads it

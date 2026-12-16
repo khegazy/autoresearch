@@ -32,7 +32,11 @@ from autoresearch import rread
 def fake_score(request: dict) -> None:
     kwargs = request["kwargs"]
     folder = Path(kwargs["trial_dir"])
-    (folder / "fake_score_request.json").write_text(json.dumps(request))
+    # Written whole (a reader waits for the name, then parses it): a slow CI runner read it half written.
+    (folder / "fake_score_request.json.tmp").write_text(json.dumps(request))
+    os.replace(
+        folder / "fake_score_request.json.tmp", folder / "fake_score_request.json"
+    )
     mode = (
         (folder / "fake_score").read_text().strip()
         if (folder / "fake_score").exists()
