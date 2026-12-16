@@ -351,6 +351,8 @@ def create_run(
         The keyword arguments of :func:`autoresearch.trial.write_inputs` after ``trials_dir``
         and ``trial_id`` (``template``, ``image``, ``entry``, ``seed_key``, ``seed``,
         ``steps_key``, ``steps``, ``outputs``, ``overrides``, ``overridable``, ``workdir``).
+        ``outputs`` gains ``max_bytes`` (the scorer's default if the template has none),
+        ``max_entries`` and ``max_depth`` (the scorer's limits) before ``write_inputs`` sees it.
 
     Returns
     -------
@@ -381,6 +383,13 @@ def create_run(
         ValidationError
     ) as error:  # one reading: a bad field is the caller's ValueError
         raise ValueError(str(error)) from error
+    if isinstance(inputs.get("outputs"), dict):  # else write_inputs refuses it below
+        # The limits that stop a running trial: the template's ``max_bytes`` (else the spec's
+        # default), and the scorer's own listing limits, which it will enforce on ``out/`` too.
+        inputs["outputs"] = {
+            "max_bytes": scorer.DEFAULT_MAX_BYTES, **inputs["outputs"],
+            "max_entries": scorer.MAX_ENTRIES, "max_depth": scorer.MAX_DEPTH,
+        }  # fmt: skip
     run_dir = runs / run_id
     run_dir.mkdir(mode=0o700)  # an id is never reused: this fails if it exists
     trial_dir = None

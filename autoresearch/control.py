@@ -15,13 +15,13 @@ the only writer of the agents' records (interface specification Sections 1.1, 2.
 3. **The watchdog** (:meth:`Control.watchdog_cycle`), every ``lab_manager.watchdog_minutes``
    inside ``serve``, because Perlmutter allows no scheduled check from outside: agents whose
    container died are started again, students without progress are reported, and low free
-   memory is reported.
+   memory is reported; an agent whose clone and home hold too much is told to delete files, and may not submit trials until it has.
 
 The lab as a whole is paused or stopped when ``state/pause.json`` exists (:class:`PauseRecord`);
 the submission package reads :func:`queue_held` to keep pending trials back. Everything else
 is in the agents' resume records: a paused or stopped agent is ``paused`` or ``stopped`` with
 a ``stop_reason`` that says who did it (``owner_pause``, ``owner_stop``, ``usage``,
-``usage_dispute``, ``security``, ``crash_loop``), so a restart of ``serve`` loses only the
+``usage_dispute``, ``security``, ``crash_loop``, ``disk``), so a restart of ``serve`` loses only the
 queue of staggered resumes, which the next cycle rebuilds. The design, the departures from the
 specification and what is unverified are in ``docs/design/control.qmd``.
 """
@@ -32,10 +32,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -51,7 +51,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from autoresearch import scorer
+from autoresearch import rread, scorer
 from autoresearch.agent import check_private
 from autoresearch.durable import JsonlLog
 from autoresearch.pings import emit
@@ -73,37 +73,24 @@ OWN_READING_S = 900.0  # while paused, the lab takes its own reading this often 
 DISPUTE_POINTS = 10.0  # spec Section 2.3, rule 4: the lab's reading this far below the pausing one is a dispute
 FUTURE_SKEW_S = 300.0  # a reading dated further ahead than this is not believed
 WIND_DOWN_POLL_S = 2.0  # how often a wind-down looks for the agent's answer
-READER_TIMEOUT_S = 30.0  # spec Section 9, R-READ step 6
 SDK_TIMEOUT_S = 120.0  # the lab's own usage reading (one short `claude -p`)
 USAGE_FILE_BYTES = 4096  # a usage file is a few hundred bytes
 CRASH_LOOP = (
     3,
     6 * 3600,
 )  # this many deaths within this many seconds stop restarting an agent
-# Pauses only the owner's ``resume <agent>`` ends (spec Section 7, C-29; Sections 2.3 rule 4 and 6):
-# a lab-wide pause, stop or resume leaves them as they are.
-HELD = ("security", "usage_dispute")
+# Pauses and stops only the owner's ``resume <agent>`` ends (spec Section 7, C-29; Sections 2.3
+# rule 4 and 6; Q-CTRL-4): a lab-wide pause, stop or resume leaves them as they are. A later
+# owner ``pause <agent>`` or ``stop <agent>`` replaces a held reason (and a ``disk`` one: that pause
+# is not held); no other pause does, so the backstop never turns a ``security`` pause into a
+# ``disk`` one. After the owner's pause a lab-wide resume ends it (the owner has taken the agent
+# over). ``disk`` is not held: a restarted agent is told to clean up again (Q-CTRL-8).
+HELD = ("security", "usage_dispute", "crash_loop")
 COMMANDS = {  # command -> the argument names it accepts
     "pause": {"agent", "hold_queue"}, "stop": {"agent", "hold_queue"}, "resume": {"agent"},
     "replace": {"agent"}, "reload": set(), "away": {"state"}, "status": set(),
 }  # fmt: skip
-# Run by the reader child (``python -I -c``): the requests are on standard input, the file
-# readers are those of ``scorer.py`` (R-READ steps 1 to 5), loaded by path because ``-I`` ignores
-# ``PYTHONPATH``. A file it cannot read safely is ``null``.
-_READER = """
-import json, runpy, sys
-read = runpy.run_path(sys.argv[1], run_name="reader")["read_file"]
-out = {}
-for name, home in json.load(sys.stdin).items():
-    try:
-        out[name] = read(home, [".lab", "usage.json"], int(sys.argv[2])).decode("utf-8", "replace")
-    except (OSError, ValueError):
-        out[name] = None
-json.dump(out, sys.stdout)
-"""
-_stuck_reader: subprocess.Popen[str] | None = (
-    None  # a killed reader that has not ended yet
-)
+_stuck_reader: rread.Child | None = None  # a killed usage reader that has not ended yet
 WIND_DOWN_TEXT = (
     "[lab] The owner is stopping the lab. Please finish your current step now and write a short note "
     "of where you are. When you are done, run: touch ~/.lab/wound_down.{nonce}  "
@@ -209,52 +196,40 @@ def console_command(sockets: Path) -> str:
 def read_usage_files(homes: Mapping[str, Path]) -> dict[str, Reading | None]:
     """Read the agents' ``.lab/usage.json`` in a child process and return each valid :class:`Reading` (``None`` if absent or bad).
 
-    Spec Section 9, R-READ: the files are agent-written, so ``serve`` does not open them. A
-    child (``python -I``, the lab's own file reader of ``scorer.py``) opens each below the
-    agent's home without following links, with a size cap, and prints the text. After
-    :data:`READER_TIMEOUT_S` the child is killed and nothing is read this time; a read stuck in
-    the kernel cannot be interrupted, so the next call looks at the stuck child first and reads
-    nothing while it lives (the source is "stalled").
+    Spec Section 9, R-READ: the files are agent-written, so ``serve`` does not open them. The
+    ``files`` operation of :mod:`autoresearch.rread` opens each below the agent's home without
+    following links and with a size cap. After :data:`rread.READ_TIMEOUT_S` the child is killed
+    and nothing is read this time; a read stuck in the kernel cannot be interrupted, so the next
+    call looks at the stuck child first and reads nothing while it lives (the source is "stalled").
 
     Raises
     ------
     TimeoutError
         If the child did not answer in time, or an earlier one is still stuck.
+    RuntimeError
+        If the child failed.
     """
     global _stuck_reader
-    if _stuck_reader is not None and _stuck_reader.poll() is None:
+    if _stuck_reader is not None and _stuck_reader.proc.poll() is None:
         raise TimeoutError("an earlier reader of the usage files is still stuck")
-    child = subprocess.Popen(  # noqa: S603
-        [sys.executable, "-I", "-c", _READER, scorer.__file__, str(USAGE_FILE_BYTES)],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env={},
-    )  # fmt: skip
-    try:
-        out, _ = child.communicate(
-            json.dumps({a: str(h) for a, h in homes.items()}), READER_TIMEOUT_S
-        )
-    except subprocess.TimeoutExpired as error:
-        child.kill()
-        for pipe in (
-            child.stdin,
-            child.stdout,
-        ):  # a child that is not waited for must not leave its pipes to the garbage collector
-            pipe.close()  # type: ignore[union-attr]
+    child = rread.Child({"op": "files", "cap": USAGE_FILE_BYTES, "names": {"usage": [".lab", "usage.json"]}, "items": [{"trial": a, "folder": str(h)} for a, h in homes.items()]}, rread.READ_TIMEOUT_S)  # fmt: skip
+    child.wait()
+    if child.timed_out:
         _stuck_reader = (
             child  # not waited for: a read in the kernel ends only when it returns
         )
-        raise TimeoutError("reading the usage files took too long") from error
+        raise TimeoutError("reading the usage files took too long")
+    if child.returncode != 0:
+        raise RuntimeError(f"the usage files reader failed: {child.stderr}")
+    found = {line["trial"]: line["found"].get("usage") for line in child.lines}
     readings: dict[str, Reading | None] = {}
-    for agent, text in json.loads(out).items():
+    for agent in homes:
         try:
-            readings[agent] = Reading.model_validate_json(text) if text else None
+            readings[agent] = Reading.model_validate(found[agent]) if found.get(agent) else None  # fmt: skip
         except (
             ValueError
         ) as error:  # agent text: say that it was refused, not what it said
-            logger.warning(
-                "%s: usage.json is not a valid reading (%s)",
-                agent,
-                type(error).__name__,
-            )
+            logger.warning("%s: usage.json is not a valid reading (%s)", agent, type(error).__name__)  # fmt: skip
             readings[agent] = None
     return readings
 
@@ -427,6 +402,7 @@ class Control:
         self.state = sessions.state
         self.queue: list[tuple[float, str]] = []
         self._lock = threading.RLock()  # pause.json and the queue
+        self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._ignore_before = 0.0  # readings dated before the last unpause are old news
         # When a fresh reading was last seen (None: none since the start or the last unpause).
         self._last_fresh: float | None = None
@@ -439,6 +415,16 @@ class Control:
         self._no_progress: set[str] = set()
         self._memory_low = False
         self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
+        self._folders: rread.Child | None = (
+            None  # the folder measurement of the last watchdog cycle; a stuck one is not started again
+        )
+        self._folders_stalled = False  # lab.io_stalled (source folders) was raised and a measurement has not completed since
+        self._unsure: set[str] = (
+            set()
+        )  # agents whose last folder measurement was inconclusive
+        self._paused_for_disk: set[str] = (
+            set()
+        )  # agents the backstop paused; still marked, told again once restarted
         self._starting: set[str] = set()  # agents :meth:`drain` is starting now
         # Agent -> ``stopped_at`` of the HELD pause the owner's ``resume <agent>`` ended; a later pause is not ended by it.
         self._owner_resumed: dict[str, str | None] = {}
@@ -519,11 +505,13 @@ class Control:
         wanted = [agent] if agent else list(records)
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
-        # pause, and a lab-wide command never touches a HELD one.
+        # pause, and a HELD pause is replaced only by the owner's pause or stop of that one agent
+        # (not by a lab-wide command, the backstop or the security monitor).
         todo = [
             a for a in wanted
             if records[a].state == "running" or (
-                records[a].state == "paused" and reason != "usage" and (agent is not None or records[a].stop_reason not in HELD)
+                records[a].state == "paused" and reason != "usage"
+                and (records[a].stop_reason not in HELD or (agent is not None and reason in ("owner_pause", "owner_stop")))
                 and not (state == "paused" and records[a].stop_reason == reason))
         ]  # fmt: skip
         if agent is not None and not todo:
@@ -645,8 +633,9 @@ class Control:
     def resume(self, agent: str | None = None) -> str:
         """Start the paused and stopped agents again (the owner's ``resume``), in admission order, at once.
 
-        With no agent: every ``paused`` or ``stopped`` agent except a :data:`HELD` pause, and the lab-wide pause ends
-        (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
+        With no agent: every ``paused`` or ``stopped`` agent except a :data:`HELD` pause or a
+        successor that a refused ``replace`` left unstarted (a ``created`` agent that a ``replaced`` record names as its predecessor; a student of the cold start that never started is resumed), and
+        the lab-wide pause ends (``state/pause.json`` is removed, the queue is no longer held). With an agent: that
         agent only, which also clears a usage dispute or a security pause of it (its record no
         longer says paused, so its usage file counts again). The owner's resume is the
         one thing that ends a usage pause besides the lab's own reading. An agent that cannot
@@ -655,9 +644,11 @@ class Control:
         Raises
         ------
         ValueError
-            If the agent is unknown, or ``replaced``.
+            If the agent is unknown, ``replaced``, running, or a replace successor never started (run ``replace`` again).
         """
         records, _ = self.sessions.load()
+        # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
+        unstarted = {new: a for a, r in records.items() if r.state == "replaced" and (m := re.fullmatch(r"(student[1-8])-g([0-9]+)", a)) and (new := f"{m[1]}-g{int(m[2]) + 1}") in records and records[new].stop_reason == "created"}  # fmt: skip
         if agent is not None:
             role_of(agent)
             if agent not in records:
@@ -666,10 +657,16 @@ class Control:
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
                 raise ValueError(f"{agent} is running")
+            if agent in unstarted:
+                raise ValueError(f"{agent} is the successor of {unstarted[agent]} and was never started (its proxy socket was refused); run replace {unstarted[agent]} again")  # fmt: skip
         wanted = (
             [agent]
             if agent
-            else [a for a, r in records.items() if r.state in ("paused", "stopped")]
+            else [
+                a
+                for a, r in records.items()
+                if r.state in ("paused", "stopped") and a not in unstarted
+            ]
         )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
         with self._lock:
             now = self.clock()
@@ -691,20 +688,42 @@ class Control:
     def replace(self, agent: str) -> str:
         """Replace a student for good (the owner's ``replace``; students only, pending Q-SESS-1): wind it down, deregister it, make its successor, give the successor its proxy socket, start it.
 
+        If the successor's socket cannot be made, only this command fails: the owner is told
+        (``agent.died`` about the successor), the successor stays ``stopped`` as ``created`` and
+        ``replace <agent>`` again tries the socket again (:meth:`Sessions.replace`).
+
+        One command runs at a time (``_replace_lock``; a replace is rare and the owner's): a
+        second one, such as the owner's retry while the first waits for the socket, waits, and
+        then finds the successor started and is refused ("already replaced"). A successor that
+        has started meanwhile is not started again.
+
         Raises
         ------
         ValueError
-            If ``agent`` is not a student, or was replaced already.
+            If ``agent`` is not a student, or its successor has started already.
+        RuntimeError
+            If the successor's proxy socket could not be made.
         """
-        new = self.sessions.replace(agent, wind_down=self.wind_down)
-        self.add_agent(self.sessions.proxy_agent(new))
-        try:
-            self.sessions.start(new)
-        except AdmissionDelayed as delay:
-            with self._lock:
-                self.queue.append((self.clock(), new))
-            return f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
-        return f"{agent} was replaced by {new}, which is running"
+        with self._replace_lock:
+            new = self.sessions.replace(agent, wind_down=self.wind_down)
+            try:
+                self.add_agent(self.sessions.proxy_agent(new))
+            except Exception as error:
+                text = f"{new} could not get its proxy socket ({type(error).__name__}: {error}); the replace was refused and {new} stays stopped; run replace {agent} again"  # fmt: skip
+                emit(self.events, "agent.died", new, text, data={"agent": new})
+                raise RuntimeError(text) from error
+            try:
+                if (
+                    self.sessions.read_record(new).stop_reason == "created"
+                ):  # not started by a nested retry
+                    self.sessions.start(new)
+            except AdmissionDelayed as delay:
+                with self._lock:
+                    self.queue.append((self.clock(), new))
+                return (
+                    f"{agent} was replaced by {new}; {new} waits for memory ({delay})"
+                )
+            return f"{agent} was replaced by {new}, which is running"
 
     def status(self) -> str:
         """Return a plain-text summary: the lab's pause, each agent, the queue, free memory, the control and console sockets."""
@@ -927,7 +946,23 @@ class Control:
            resumes it.
         2. **No progress.** A running student with no trial, checkpoint, finding or report for
            ``no_progress_hours`` (since its last start) raises ``agent.no_progress`` once until it makes some.
-        3. **Memory.** Free memory below ``admission_min_free_gib`` raises ``lab.memory_pressure``
+        3. **Folders.** Each running agent's clone and home are measured together in a child
+           process (:mod:`autoresearch.rread`, operation ``usage``). An agent past
+           ``agent_folder_max_gib`` or ``agent_folder_max_files``, or whose folders cannot be
+           listed (fail closed: an unmeasurable folder could hide data), keeps running but is
+           *marked* (``Sessions.folder_over``): ``agent.folder_limit`` tells it (and, as news,
+           the owner) the sizes and the limits, ``lab_state`` shows them, and ``submit_trial`` is
+           refused until it has deleted files (Q-CTRL-8: the agent makes the space itself). The
+           marked agents alone are measured again every 30 s (:meth:`_watchdog_when_due`); the
+           mark ends, with the same event, at the first complete measurement under both limits.
+           A marked agent found at twice either limit, or whose folders cannot be listed twice in
+           a row, is paused as ``disk`` (the backstop; ``agent.paused``, urgent). Its mark is
+           kept: a lab-wide ``resume`` restarts it, still refused, and its next measurement tells
+           it again. A measurement that stalls raises ``lab.io_stalled`` (source ``folders``)
+           once; the agents measured before the stall are handled, the others change nothing
+           (details in :meth:`_check_folders`). This runs before the memory step, which can end
+           the cycle.
+        4. **Memory.** Free memory below ``admission_min_free_gib`` raises ``lab.memory_pressure``
            once until it recovers. Nothing is stopped: that is the owner's call (Q-CTRL-2).
         """
         now, config = self.clock(), self.sessions.config
@@ -970,6 +1005,7 @@ class Control:
                     emit(self.events, "agent.no_progress", agent, f"{agent} has made no progress for {config.no_progress_hours} hours", data={"agent": agent})  # fmt: skip
             else:
                 self._no_progress.discard(agent)
+        self._check_folders()
         try:
             low = free_memory_gib() < config.admission_min_free_gib
         except RuntimeError as error:
@@ -984,20 +1020,123 @@ class Control:
             )
         self._memory_low = low
 
+    def _check_folders(self, marked_only: bool = False) -> None:
+        """Step 3 of :meth:`watchdog_cycle`: mark, clear or pause (the backstop) agents by the size of their clone and home; ``marked_only`` measures only the marked agents.
+
+        The child measures each agent up to twice the limits (just past them), so that the
+        backstop can see an agent at twice a limit; it prints one line per agent, and an agent
+        without a line (the measurement stalled before it) keeps its mark or its lack of one.
+        Per agent:
+
+        1. **Under both limits, walk complete:** a mark ends (``agent.folder_limit``, ``over`` false).
+        2. **Over a limit, or a folder that cannot be listed** (``errno`` name): marked and told, once.
+        3. **Under the limits but entries vanished during the walk:** the counts may be too low,
+           so nothing changes, unless this is the second such walk in a row; then the agent is
+           marked as unmeasurable (as :func:`autoresearch.trial.supervise` does for ``out/``).
+        4. **Backstop:** a marked agent past twice a limit, or one whose folders cannot be listed
+           in two measurements in a row, is paused as ``disk``. Its mark is kept, so after a
+           ``resume`` it is still refused; its first measurement after that tells it again and
+           does not pause it, whatever it finds.
+        """
+        config, over = self.sessions.config, self.sessions.folder_over
+        running = [a for a, r in self.sessions.load()[0].items() if r.state == "running" and (a in over or not marked_only)]  # fmt: skip
+        if not running or (
+            self._folders is not None and self._folders.proc.poll() is None
+        ):
+            return  # nobody to measure, or an older measurement is stuck on the file system
+        work, max_files, limit_bytes = (
+            self.sessions.root / "agents",
+            config.agent_folder_max_files,
+            int(config.agent_folder_max_gib * 2**30),
+        )
+        self._folders = child = rread.Child({"op": "usage", "max_entries": 2 * max_files, "max_bytes": 2 * limit_bytes, "agents": {a: [str(work / a / "clone"), str(work / a / "home")] for a in running}}, rread.READ_TIMEOUT_S)  # fmt: skip
+        child.wait()
+        if (
+            child.timed_out and not self._folders_stalled
+        ):  # once, until a measurement completes
+            self._folders_stalled = True
+            emit(self.events, "lab.io_stalled", "folders", "the agents' folders cannot be measured: the read took too long", data={"source": "folders"})  # fmt: skip
+        elif not child.timed_out:
+            self._folders_stalled = False
+            if child.returncode != 0:
+                logger.error("the folder measurement failed (exit code %s): %s", child.returncode, child.stderr)  # fmt: skip
+        for agent, found in {
+            k: v for line in child.lines for k, v in line.items()
+        }.items():
+            listed = isinstance(found, list)
+            retold = (
+                agent in self._paused_for_disk
+            )  # resumed after the backstop: told again, not paused at once
+            self._paused_for_disk.discard(agent)
+            past = listed and (found[0] > max_files or found[1] > limit_bytes)
+            unsure = not listed or (
+                found[2] > 0 and not past
+            )  # unlistable, or a walk that may have missed files
+            twice = unsure and agent in self._unsure
+            self._unsure.discard(agent)
+            if unsure:
+                self._unsure.add(agent)
+                if listed and not twice:
+                    continue  # one raced walk is no evidence either way
+            elif not past:
+                if over.pop(agent, None):
+                    emit(self.events, "agent.folder_limit", agent, f"{agent}: your clone and home are under the limits again ({found[0]} entries, {found[1] / 2**30:.2f} GiB); submit_trial works again", data={"agent": agent, "over": False})  # fmt: skip
+                continue
+            size = (
+                f"cannot be listed ({found})" if not listed
+                else f"hold at least {found[0]} entries and {found[1] / 2**30:.2f} GiB" if past
+                else "could not be measured (entries vanished during two walks in a row)"
+            )  # fmt: skip
+            text = f"your clone and home {size}; the limits are {max_files} entries and {config.agent_folder_max_gib:g} GiB. Delete files until you are under both; submit_trial is refused until then."  # fmt: skip
+            if (
+                agent in over
+                and not retold
+                and (
+                    (twice and not listed)
+                    or (
+                        past
+                        and (found[0] > 2 * max_files or found[1] > 2 * limit_bytes)
+                    )
+                )
+            ):  # the backstop
+                if error := self._try(self.pause, agent, reason="disk"):
+                    logger.error(
+                        "%s could not be paused for its folders: %s", agent, error
+                    )
+                else:
+                    self._paused_for_disk.add(agent)
+                    self._unsure.discard(agent)
+                    emit(self.events, "agent.paused", agent, f"{agent} is paused: its clone and home {size}, and it did not clean up", data={"agent": agent, "cause": "disk"})  # fmt: skip
+                continue
+            if agent not in over or retold:
+                emit(self.events, "agent.folder_limit", agent, f"{agent}: {text}", data={"agent": agent, "over": True})  # fmt: skip
+            over[agent] = text
+
     def cycle(self) -> None:
-        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others."""
-        for part in (self.usage_cycle, self._watchdog_when_due, self.drain):
+        """One pass: the usage rule, the watchdog when due, the resume queue. A failure of one part is logged and does not stop the others.
+
+        The first pass after ``serve`` starts runs the watchdog (which measures the agents'
+        folders) before the usage rule, so that the folder marks, kept only in memory
+        (``Sessions.folder_over``), are back as soon as possible. Until then, up to the
+        duration of that measurement (at most ``rread.READ_TIMEOUT_S``), an agent that was
+        marked before the restart can still submit a trial.
+        """
+        parts = (self.usage_cycle, self._watchdog_when_due, self.drain)
+        for part in parts if self._next_watchdog else (parts[1], parts[0], parts[2]):
             try:
                 part()
             except Exception:
                 logger.exception("control: %s failed", part.__name__)
 
     def _watchdog_when_due(self) -> None:
+        """Run the watchdog when due; in between, measure the marked agents again so that a mark ends soon after the cleanup."""
         if self.clock() >= self._next_watchdog:
             self._next_watchdog = (
                 self.clock() + self.sessions.config.watchdog_minutes * 60
             )
             self.watchdog_cycle()
+        else:
+            self._check_folders(marked_only=True)
 
     async def run(self, stop: asyncio.Event) -> None:
         """Run :meth:`cycle` every :data:`POLL_S` seconds, in a thread, until ``stop`` is set."""

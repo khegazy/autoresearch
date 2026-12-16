@@ -46,7 +46,7 @@ CODES = frozenset({
     "gate_preflight", "approach_not_agreed", "budget_problem", "budget_student",
     "budget_refinement", "budget_site", "budget_review", "full_evals_exhausted", "paused",
     "not_offered", "round_cap", "too_long", "unverified_reference", "unresolved_placeholder",
-    "duplicate_open", "too_many_open", "rate_limited", "fetch_refused",
+    "duplicate_open", "too_many_open", "rate_limited", "fetch_refused", "folder_over",
 })  # fmt: skip
 TOOLS_PATH = "/lab/v1/tools"
 

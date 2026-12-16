@@ -86,3 +86,80 @@ never collide.
 - **Status:** waiting for you. Read as option (b) for the token, and for the usage reading
   too: the lab should read the new account's usage, not your own. S12, S13 and the short S2
   wait until you provide the keys; no work depends on them before package 3b-2.
+
+---
+
+## Q-TEST-1. Who sets the test lab's hidden cases?
+
+- **Asked by:** planning agent of Phase 1 completion, 2026-12-15 (`plans/phase1_completion.md`
+  Section 7).
+- **Why it is asked:** `hidden_cases.yaml` and `docs/design/test_problem.qmd` Section 2 say the
+  stand-in professor sets the hidden frequency and amplitude ranges. The spec keeps every piece of
+  hidden material away from the stand-in, because it is an agent under the visibility rule and it
+  types into the postdoc's session.
+- **Options:** (a) the lead agent fixes the ranges and the number of cases now, by a rule written
+  before any result is seen, and commits them to the private repository; the stand-in never sees
+  them. (b) You set them yourself (about 10 minutes). (c) The stand-in sets them through a form,
+  so it knows the answer key.
+- **Trade-offs:** (a) is fast and keeps the wall, but the builder chooses the test it is judged
+  by. (b) avoids that at a small cost of your time. (c) opens a leak the wall proofs would have to
+  accept.
+- **Recommendation:** (a) for Phase 1, which tests the machinery; (b) before the graduation run.
+- **Meanwhile:** the build writes the ranges as in (a).
+- **Your answer:**
+
+---
+
+## Q-WAKE-1. How are agents kept moving: a `/loop` interval, or the lab's own wake-up?
+
+- **Asked by:** planning agent of Phase 1 completion, 2026-12-15.
+- **Why it is asked:** the plan says the launcher types `/loop` once at start "with an interval you
+  choose", and agents wait with a background `the-lab wait`. No interval was chosen, and today an
+  agent's session starts with no prompt at all, so it would sit idle.
+- **Options:** (a) no `/loop`: every start and resume carries a prompt, agents wait in the
+  background, and the lab resumes an idle agent with a message when something addressed to it
+  happens (a trial ends, a message, an answer or approval arrives). (b) As (a), plus `/loop` every
+  60 minutes as a safety net. (c) `/loop 15m` (the_lab.api's default) and no lab wake-up.
+- **Trade-offs:** (a) spends a turn only when something happened, but relies on new lab code and on
+  S2. (b) costs about 24 turns per agent per day even when idle (estimate). (c) is simplest, costs
+  about 96 turns per agent per day, and reacts up to 15 minutes late.
+- **Recommendation:** (a), with (b)'s interval as a `lab.yaml` setting that is off by default; turn
+  it on if S2 shows a missed wake-up.
+- **Meanwhile:** the build makes (a)'s first prompt and wake-up, which every option needs.
+- **Your answer:**
+
+---
+
+## Q-FLOW-1. Should Phase 1 already replace a student with a fresh agent at each approach end?
+
+- **Asked by:** planning agent of Phase 1 completion, 2026-12-15.
+- **Why it is asked:** your rule (D-049, D-050) gives a fresh student at every approach end,
+  starting from the problem's handoff note. The spec puts `write_handoff` in Phase 3, and as built
+  a student whose approach ended may stop and nothing replaces it, so a day-long S9 would leave
+  both students idle after their first approach.
+- **Options:** (a) bring `write_handoff` and the automatic replacement forward into Phase 1. (b)
+  Phase 1 students keep their session across approaches, and the Stop gate holds them to start a
+  new one. (c) One approach per student; the test ends there.
+- **Trade-offs:** (a) costs about a day of coding and tests your real rule. (b) tests a flow the
+  lab will not use. (c) is cheapest but leaves S9 mostly idle.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a).
+- **Your answer:**
+
+---
+
+## Q-BUDGET-2. When a hidden seed is rerun, should the agents' budget counters move?
+
+- **Asked by:** planning agent of Phase 1 completion, 2026-12-15 (from the lab tools review,
+  `plans/wp14_part2.md`).
+- **Why it is asked:** a failed hidden seed is rerun once and charged to the problem pool. A student
+  watching `lab_state` sees the pool rise, which tells it that a hidden run failed.
+- **Options:** (a) agents see each candidate charged at its reserved size only, which never
+  changes; the lab's own counters still charge the rerun. (b) Reruns are left out of every counter
+  an agent sees. (c) Accept the signal.
+- **Trade-offs:** (a) and (b) hide the signal, so the pool agents see can be slightly below the true
+  spend. (c) leaks one bit per failed hidden seed.
+- **Recommendation:** (a): agents already see hidden runs only at their reserved size (spec
+  Section 2.5, "Who pays").
+- **Meanwhile:** the build does (a).
+- **Your answer:**

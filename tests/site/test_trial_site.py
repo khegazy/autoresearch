@@ -16,6 +16,8 @@ Run, from the repository root::
 and a trial that is cancelled while it runs) and checks, one test per claim, what a trial
 can reach. ``test_packed_vs_alone`` (S17; set ``AUTORESEARCH_RUN_PACKING=1``, it submits three
 more jobs of up to 15 minutes) runs 4 baseline seeds packed on one node and 2 of them alone.
+``test_s17_a_trial_past_its_memory_share...`` (set ``AUTORESEARCH_RUN_MEMORY=1``, one debug job of
+10 minutes) checks that ``srun --mem`` kills a trial past its share and spares its sibling.
 Scoring runs on the login node with ``AUTORESEARCH_SCORER_PYTHON`` (default: the lab's
 development environment, which has torch) because the pinned install has no torch.
 """
@@ -59,14 +61,22 @@ SCRATCH = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
 IMAGE = os.environ.get("AUTORESEARCH_TRIAL_IMAGE", "localhost/autoresearch-trial:wp5")
 PODMAN_SCRATCH = SCRATCH / "podman"
 SCORER_PYTHON = os.environ.get(
-    "AUTORESEARCH_SCORER_PYTHON", str(SCRATCH / "venvs/wp5/bin/python")
+    "AUTORESEARCH_SCORER_PYTHON",
+    str(SCRATCH / "venvs/wp6/bin/python"),  # must have torch
 )
+NODE_MEMORY_GIB = 224  # node_memory_gib of the Perlmutter site file (a whole-node job has 229802 MiB, measured 15 Dec 2026)
 FLAGS = [
     "--network=none",
     "--gpu",
 ]  # containers.trial_flags of the Perlmutter site file
 PYTHON = "/usr/local/bin/python"  # entry[0]: the image's Python
-OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 2**31}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["prediction.npy"],
+    "max_bytes": 2**31,
+    "max_entries": 10_000,
+    "max_depth": 8,
+}
 # Variables a trial container may hold: the image's own, HOME from the lab, and what podman-hpc
 # and Slurm add for the GPU (measured, docs/sites/perlmutter.qmd).
 ALLOWED_ENV = {
@@ -138,17 +148,34 @@ def baseline(seed: int, steps: int = 40000) -> dict:
 def probe(**overrides) -> dict:
     return {
         "entry": [PYTHON, "trial_probe.py"], "workdir": ".", "seed": 0, "steps_key": "steps", "steps": 1,
-        "outputs": {"files": []}, "overrides": overrides,
+        "outputs": {**OUTPUTS, "files": []}, "overrides": overrides,
     }  # fmt: skip
 
 
+def share_mib(trials: int) -> int:
+    """MiB of one trial of a whole-node (not shared-QOS) job of ``trials`` trials: the ``srun --mem`` of its step.
+
+    ``Submission.launch`` (autoresearch/submission.py) computes this inline as
+    ``node_memory_gib * 1024 * node_share(trials) // trials``, with ``node_share`` = 1 here.
+    """
+    return NODE_MEMORY_GIB * 1024 // trials
+
+
 def run_batch(
-    tmp_path, code_repo, name: str, trials: dict[str, dict], minutes: int, during=None
+    tmp_path,
+    code_repo,
+    name: str,
+    trials: dict[str, dict],
+    minutes: int,
+    during=None,
+    flags: list[str] = FLAGS,
 ) -> dict:
     """Submit one batch through the_lab.api, wait for the job, and return what it left.
 
     ``trials`` maps trial ids to :func:`baseline` or :func:`probe` dictionaries. ``during``
     is called with ``{id: trial folder}`` every 5 s while the job runs (to cancel a trial).
+    ``flags`` are the ``podman-hpc run`` flags of the trials (the site's, by default).
+    Each trial's ``srun --mem`` is :func:`share_mib` of the number of trials.
     """
     base = tmp_path / name
     trials_dir, jobs = base / "trials", base / "jobs"
@@ -180,7 +207,7 @@ def run_batch(
         )  # fmt: skip
     script = trial.build_script(
         trials_dir, list(trials), batch_id=f"B-{name}", job_python=sys.executable,
-        podman_scratch=PODMAN_SCRATCH, flags=FLAGS, gpus_per_node=4,
+        podman_scratch=PODMAN_SCRATCH, memory_mib=share_mib(len(trials)), flags=flags, gpus_per_node=4,
     )  # fmt: skip
     script_path = code_repo["path"] / exp["script"]
     script_path.parent.mkdir(parents=True, exist_ok=True)
@@ -445,3 +472,91 @@ def test_packed_vs_alone(tmp_path, code_repo):
             row["bit_identical"]
             or abs(math.log(row["packed_rel_l2"] / row["alone_rel_l2"])) < 0.05
         )
+
+
+@pytest.fixture(scope="module")
+def memory(tmp_path, code_repo):
+    """One debug job of 2 whole-node trials under ``srun --mem``: A touches 1.5 times its share, B sleeps.
+
+    Returns the measurements as a dictionary, also printed and written to
+    ``<scratch>/tmp/site-tests/memory.json``: per trial the ``exit`` record, the GiB touched,
+    and the cgroup limits (``memory.max``, ``pids.max``) the trial saw; and the log files podman-hpc left under the
+    podman scratch (``conmon``'s ``ctr.log``) while the job ran and after it (the container
+    is started with ``--rm``, so the log may exist only while it runs).
+    """
+    share_gib = share_mib(2) // 1024  # the share run_batch gives each of the 2 trials
+    logs_seen, last_scan = {}, [0.0]
+
+    def list_logs(since: float) -> dict[str, int]:
+        """Log files under the podman scratch changed since ``since`` (epoch s): path relative to it -> bytes."""
+        done = subprocess.run(  # exit status 1 for folders it may not read (rootless storage) is not an error
+            ["find", str(PODMAN_SCRATCH), "-type", "f", "-name", "*.log", "-newermt", f"@{int(since)}", "-printf", "%P\t%s\n"],
+            capture_output=True, text=True, timeout=300,
+        )  # fmt: skip
+        return {
+            p: int(n)
+            for p, n in (line.split("\t") for line in done.stdout.splitlines())
+        }
+
+    def watch_logs(_folders):
+        if time.monotonic() - last_scan[0] > 15:
+            logs_seen.update(
+                {p: max(n, logs_seen.get(p, 0)) for p, n in list_logs(started).items()}
+            )
+            last_scan[0] = time.monotonic()
+
+    started = time.time()
+    trials = {
+        "T-A": probe(**{"probe.allocate_gib": share_gib * 3 // 2}),
+        "T-B": probe(**{"probe.allocate_gib": 2, "probe.sleep": 60}),
+    }
+    result = run_batch(
+        tmp_path, code_repo, "memory", trials, minutes=10, during=watch_logs
+    )
+    data = {
+        "status": result["status"],
+        "share_mib": share_mib(2),
+        "share_gib": share_gib,
+        "trials": {},
+    }
+    for trial_id, folder in result["folders"].items():
+        out, exit_file = folder / "out", folder / "exit"
+        gib, limits = out / "allocated_gib", out / "cgroup_limits.json"
+        data["trials"][trial_id] = {
+            "exit": read_json(exit_file) if exit_file.exists() else None,
+            "allocated_gib": int(gib.read_text()) if gib.exists() else 0,
+            "cgroup_limits": read_json(limits) if limits.exists() else None,  # pids.max: recorded, not asserted yet
+            "files": sorted(os.listdir(out)),
+        }  # fmt: skip
+    data["podman_logs_during_job"], data["podman_logs_after_job"] = (
+        logs_seen,
+        list_logs(started),
+    )
+    (tmp_path.parent / "memory.json").write_text(json.dumps(data, indent=1))
+    print("\nMEMORY " + json.dumps(data, indent=1))
+    return data
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AUTORESEARCH_RUN_MEMORY"),
+    reason="set AUTORESEARCH_RUN_MEMORY=1 (one more job)",
+)
+def test_s17_a_trial_past_its_memory_share_is_killed_alone_and_its_sibling_finishes(
+    memory,
+):
+    """``srun --mem`` is a wall inside a Slurm step: A is OOM-killed at its share, B finishes (plan item 14).
+
+    Measured on Perlmutter, 15 Dec 2026: podman's ``--memory`` is ignored in a step, ``srun --mem`` is
+    enforced (``sacct`` state ``OUT_OF_MEMORY``). ``run_step`` records ``srun``'s own exit code, which
+    is nonzero when Slurm kills the step.
+    """
+    a, b = memory["trials"]["T-A"], memory["trials"]["T-B"]
+    assert b["exit"] is not None and b["exit"]["exit_code"] == 0, b
+    assert "slept" in b["files"], b["files"]
+    assert a["exit"] is not None and a["exit"]["exit_code"] != 0, (
+        a
+    )  # srun's code after Slurm's OOM kill
+    assert "allocation_complete" not in a["files"], a["files"]
+    assert a["allocated_gib"] <= memory["share_gib"] + 1, a[
+        "allocated_gib"
+    ]  # one chunk of 1 GiB

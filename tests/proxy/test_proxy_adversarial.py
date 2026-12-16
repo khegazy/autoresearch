@@ -12,6 +12,7 @@ import json
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -105,18 +106,27 @@ def test_idle_connections_beyond_the_cap_are_closed_and_others_still_served(
             conn.connect(str(stack.path("student1-g1")))
             conn.sendall(b"GET /api/v1/ideas HTTP/1.1\r\n")  # headers never finished
             held.append(conn)
-        closed = 0
-        for conn in held[
-            -5:
-        ]:  # connections are accepted in order; the last ones are over
-            conn.settimeout(5)
-            try:
-                closed += conn.recv(1) == b""
-            except ConnectionResetError:  # closed with the request half read
-                closed += 1
-            except TimeoutError:
-                pass
-        assert closed == 5
+
+        # Which connections the server closes does not depend on how fast it accepts them, only
+        # that exactly five are: poll every one without blocking, up to a generous deadline.
+        def closed_ones() -> set[int]:
+            found = set()
+            for number, conn in enumerate(held):
+                try:
+                    if conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b"":
+                        found.add(number)
+                except ConnectionResetError:  # closed with the request half read
+                    found.add(number)
+                except BlockingIOError:  # still open
+                    pass
+            return found
+
+        deadline = time.monotonic() + 60
+        while len(closed := closed_ones()) < 5 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(closed) == 5, f"{len(closed)} of {len(held)} connections were closed"
+        time.sleep(0.5)  # a server that closes more than five does so within a moment
+        assert len(closed_ones()) == 5, "a connection under the cap was closed too"
         with stack.client("student2-g1") as client:  # another agent is not affected
             assert client.get("/api/v1/ideas").status_code == 200
     finally:

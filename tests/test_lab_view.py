@@ -138,6 +138,30 @@ def test_a_paused_agent_is_told_so(tmp_path):
     assert lab.call(lab.agent, "lab_state")["paused"] is True
 
 
+def test_an_agent_over_its_folder_limits_is_told_by_the_hook_and_lab_state_and_may_not_submit(
+    tmp_path,
+):
+    lab = make_phase1(tmp_path)
+    assert lab.call(lab.agent, "lab_state")["folder_over"] is None
+    text = "your clone and home hold 11.00 GiB; the limits are 200000 entries and 10 GiB. Delete files until you are under both; submit_trial is refused until then."  # fmt: skip
+    lab.sessions.folder_over["student1-g1"] = text
+    emit(lab.sub.events, "agent.folder_limit", "student1-g1", f"student1-g1: {text}", data={"agent": "student1-g1", "over": True})  # fmt: skip
+    got = lab.call(lab.agent, "lab_state")
+    assert (
+        got["folder_over"] == text and "submit_trial is refused" in got["folder_over"]
+    )
+    assert "agent.folder_limit student1-g1: student1-g1: your clone and home hold 11.00 GiB" in news(lab)["text"]  # fmt: skip
+    assert (
+        "folder_limit" not in news(lab, POSTDOC)["text"]
+    )  # addressed to the one agent
+    refused = lab.call(lab.agent, "submit_trial", template="poisson", seeds=[0], approach="A-001")  # fmt: skip
+    assert refused["ok"] is False and refused["code"] == "folder_over" and "11.00 GiB" in refused["reason"]  # fmt: skip
+    del lab.sessions.folder_over[
+        "student1-g1"
+    ]  # the watchdog's measurement found it under the limits
+    assert lab.call(lab.agent, "submit_trial", template="poisson", seeds=[0], approach="A-001")["ok"] is True  # fmt: skip
+
+
 def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_students(
     tmp_path,
 ):

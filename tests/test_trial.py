@@ -11,12 +11,15 @@ GPU node by ``tests/site/test_trial_site.py``.
 """
 
 import ast
+import contextlib
+import errno
 import itertools
 import json
 import math
 import os
 import pwd
 import re
+import signal
 import subprocess
 import sys
 import textwrap
@@ -28,8 +31,15 @@ import pytest
 from autoresearch import trial
 
 REPO = Path(trial.__file__).resolve().parents[1]
-OUTPUTS = {"format": "npy", "files": ["prediction.npy"], "max_bytes": 2**31}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["prediction.npy"],
+    "max_bytes": 2**31,
+    "max_entries": 10_000,
+    "max_depth": 8,
+}
 FLAGS = ["--network=none", "--gpu"]
+MEMORY_MIB = 2048  # one trial's ``srun --mem``
 USER = pwd.getpwuid(os.getuid()).pw_name
 
 FAKE_SRUN = f"""#!{sys.executable}
@@ -78,6 +88,8 @@ if child == 0:  # the container: its own session, so killing srun or podman-hpc 
     open(f"{{log}}/container_{{name}}", "w").write(str(os.getpid()))  # kept, for leak checks
     os.chdir(mounts[trial.WORK] + workdir.removeprefix(trial.WORK))
     trial.launch(inputs=mounts[trial.INPUTS], out=mounts[trial.OUT])
+if os.path.exists(f"{{log}}/detach"):  # exit at once, leaving the container (and its pipes) behind
+    sys.exit(0)
 _, status = os.waitpid(child, 0)
 os.remove(f"{{log}}/pid_{{name}}")  # --rm
 if os.WIFSIGNALED(status):
@@ -86,10 +98,31 @@ sys.exit(os.WEXITSTATUS(status))
 """
 
 STUB_ENTRY = """\
-import json, sys, time
+import json, os, sys, time
 args = dict(a.split("=", 1) for a in sys.argv[1:])
 out = args["hydra.run.dir"]
 open(out + "/args.json", "w").write(json.dumps(sys.argv[1:]))
+if "fill" in args:  # one file of this many bytes
+    open(out + "/big.bin", "wb").write(b"x" * int(args["fill"]))
+for i in range(int(args.get("files", 0))):  # this many empty files
+    open(f"{out}/f{i}", "w").close()
+if "deep" in args:  # this many nested folders
+    os.makedirs(out + "/d" * int(args["deep"]))
+if "locked" in args:  # a folder nobody can list
+    os.mkdir(out + "/locked")
+    os.chmod(out + "/locked", 0)
+if "numbered" in args:  # this many numbered 10-byte lines on each stream
+    for i in range(int(args["numbered"])):
+        for stream in (sys.stdout, sys.stderr):
+            stream.write(f"{i:09d}\\n")
+            stream.flush()
+if "say" in args:
+    print(args["say"], flush=True)
+if "chatter" in args:  # never stops printing
+    while True:
+        print("x" * 199, flush=True)
+        print("y" * 199, file=sys.stderr, flush=True)
+        time.sleep(0.001)
 if "sleep" in args:
     open(out + "/sleeping", "w").close()
     time.sleep(float(args["sleep"]))
@@ -127,7 +160,7 @@ def make_trial(lab, trial_id="T-000001", **kw):
 def script_for(lab, ids):
     return trial.build_script(
         lab["trials"], ids, batch_id="B-000045", job_python=sys.executable,
-        podman_scratch=lab["scratch"], flags=FLAGS, gpus_per_node=4,
+        podman_scratch=lab["scratch"], memory_mib=MEMORY_MIB, flags=FLAGS, gpus_per_node=4,
     )  # fmt: skip
 
 
@@ -217,7 +250,9 @@ def test_a_trial_id_is_never_reused(lab):
         {"trial_id": "."}, {"trial_id": "-rf"}, {"trial_id": ".hidden"}, {"trial_id": "T\u2215x"}, {"image": "img; rm"}, {"image": "--privileged"},
         {"entry": ["python", "x"]}, {"entry": []}, {"entry": [sys.executable, 3]},
         {"seed": -1}, {"seed": True}, {"seed": 1.5}, {"steps": 0}, {"steps": "10"},
-        {"outputs": {"format": "npy"}}, {"workdir": "/abs"}, {"workdir": "../up"},
+        {"outputs": {"format": "npy"}}, {"outputs": {k: v for k, v in OUTPUTS.items() if k != "max_bytes"}},
+        {"outputs": {k: v for k, v in OUTPUTS.items() if k != "max_depth"}}, {"outputs": {**OUTPUTS, "max_entries": 0}},
+        {"outputs": {**OUTPUTS, "max_bytes": "big"}}, {"outputs": {**OUTPUTS, "max_depth": True}}, {"workdir": "/abs"}, {"workdir": "../up"},
         {"workdir": "a/../../b"}, {"overrides": {"lr": [1]}}, {"overrides": {"hydra.run.dir": "x"}},
         {"overrides": {"seed": 1}}, {"overrides": {"+steps": 1}}, {"seed_key": "a b"},
     ],
@@ -262,14 +297,14 @@ def test_job_script_is_exactly_one_supervised_step_per_trial(lab):
     script = script_for(lab, ["T-000001", "T-000002"])
     trials, py, mod = lab["trials"], sys.executable, Path(trial.__file__).resolve()
     step = f'{py} -I {mod} step "$code"'
-    tail = f"{lab['scratch']} --network=none --gpu"
+    tail = f"{lab['scratch']} {MEMORY_MIB} --network=none --gpu"
     assert script == textwrap.dedent(
         f"""\
         #!/bin/bash
         code="$(pwd -P)"
         cd {trials} || exit 1
-        {step} {trials}/T-000001 {tail} > T-000001/stdout.log 2> T-000001/stderr.log &
-        {step} {trials}/T-000002 {tail} > T-000002/stdout.log 2> T-000002/stderr.log &
+        {step} {trials}/T-000001 {tail} > T-000001/supervisor.log 2>&1 &
+        {step} {trials}/T-000002 {tail} > T-000002/supervisor.log 2>&1 &
         wait
         echo '{{"lab_batch": "B-000045", "trials": 2}}'
         exit 0
@@ -284,7 +319,9 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
         lab, overrides={"model": "agentchoice", "note": "agent-string-42"}
     )
     script = script_for(lab, ["T-000001"])
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], FLAGS, "n")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, "n"
+    )
     for text in (script, "\n".join(argv)):
         assert "agentchoice" not in text and "agent-string-42" not in text
 
@@ -302,7 +339,7 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
 def test_build_script_refuses_what_a_shell_could_misread(lab, kwargs):
     args = {
         "trial_ids": ["T-000001"], "batch_id": "B-1", "job_python": sys.executable,
-        "podman_scratch": lab["scratch"], "flags": FLAGS,
+        "podman_scratch": lab["scratch"], "memory_mib": MEMORY_MIB, "flags": FLAGS,
     }  # fmt: skip
     with pytest.raises(ValueError):
         trial.build_script(lab["trials"], gpus_per_node=4, **{**args, **kwargs})
@@ -310,13 +347,15 @@ def test_build_script_refuses_what_a_shell_could_misread(lab, kwargs):
 
 def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):
     folder = make_trial(lab, workdir="examples")
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], FLAGS, "name-1")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, "name-1"
+    )
     launcher = Path(trial.__file__).resolve()
     i = argv.index("run") - 1  # argv[i] is the podman-hpc executable
     srun, podman = argv[:i], argv[i:]
     assert srun[0].endswith("srun") and podman[0].endswith("podman-hpc")
     assert srun[1:] == [
-        "--ntasks=1", "--nodes=1", "--gpus=1", "--exact",
+        "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={MEMORY_MIB}M",
         f"--export=PATH=/usr/bin:/bin,HOME={lab['scratch']},SCRATCH={lab['scratch']},USER={USER}",
     ]  # fmt: skip
     assert podman[1:] == [
@@ -353,10 +392,27 @@ def test_the_lab_walls_come_after_the_site_flags_and_keep_the_gpu_hook(lab):
         "--pids-limit=0",
         *FLAGS,
     ]  # flags the refusal list lets by
-    argv = trial.step_command(lab["code"], folder, lab["scratch"], site, "n")
+    argv = trial.step_command(
+        lab["code"], folder, lab["scratch"], MEMORY_MIB, site, "n"
+    )
     assert argv.index("--read-only") > argv.index("--read-only=false")
     assert argv.index("--pids-limit=4096") > argv.index("--pids-limit=0")
+    assert (
+        f"--ulimit=nproc={trial.TRIAL_NPROC}:{trial.TRIAL_NPROC}" in argv
+    )  # the process limit that holds inside a Slurm step
     assert not any("hook_tool" in a for a in argv)
+
+
+@pytest.mark.parametrize(
+    "flag", ["--ulimit=nproc=-1", "--ulimit", "--ulimit=nofile=1048576"]
+)
+def test_a_site_ulimit_flag_is_refused(lab, flag):
+    """A site ``--ulimit`` could lift RLIMIT_NPROC, the only process limit inside a Slurm step."""
+    folder = make_trial(lab)
+    with pytest.raises(ValueError):
+        trial.step_command(
+            lab["code"], folder, lab["scratch"], MEMORY_MIB, [*FLAGS, flag], "n"
+        )
 
 
 @pytest.mark.parametrize(
@@ -377,7 +433,7 @@ def test_build_script_refuses_site_flags_that_weaken_the_trial_wall(lab, flags):
     with pytest.raises(ValueError):
         trial.build_script(
             lab["trials"], ["T-1"], batch_id="B-1", job_python=sys.executable,
-            podman_scratch=lab["scratch"], flags=flags, gpus_per_node=4,
+            podman_scratch=lab["scratch"], memory_mib=MEMORY_MIB, flags=flags, gpus_per_node=4,
         )  # fmt: skip
 
 
@@ -385,7 +441,7 @@ def test_the_podman_command_refuses_a_code_path_that_would_misparse_as_a_mount(l
     folder = make_trial(lab)
     for bad in (Path("/a:/global/homes"), Path("/a,b"), Path("relative")):
         with pytest.raises(ValueError):
-            trial.step_command(bad, folder, lab["scratch"], FLAGS, "n")
+            trial.step_command(bad, folder, lab["scratch"], MEMORY_MIB, FLAGS, "n")
 
 
 # --- running a batch with the fakes --------------------------------------------------------
@@ -445,6 +501,45 @@ def test_a_batch_runs_end_to_end_with_a_cleaned_environment(lab, monkeypatch):
         }  # LC_CTYPE: Python's own
 
 
+def test_the_memory_cap_is_an_srun_option_and_podman_gets_no_memory_flag(lab):
+    """podman-hpc's ``--memory`` is ignored inside a job step (measured on Perlmutter, 15 Dec 2026),
+    so ``srun --mem`` is the cap; podman must hold no memory flag, which would only mislead."""
+    make_trial(lab)
+    script = lab["code"].parent / "job.sh"
+    script.write_text(script_for(lab, ["T-000001"]))
+    subprocess.run(
+        ["bash", str(script)], cwd=lab["code"], check=True, capture_output=True
+    )
+    [step] = [json.loads(line) for line in (lab["log"] / "srun.log").read_text().splitlines()]  # fmt: skip
+    assert f"--mem={MEMORY_MIB}M" in step
+    [call] = [c for p in lab["log"].glob("podman_*.json") if (c := json.loads(p.read_text()))["argv"][0] == "run"]  # fmt: skip
+    assert not any(a.startswith(("--memory", "-m")) for a in call["argv"])
+    assert (
+        "--tmpfs=/tmp:rw,nosuid,nodev,size=8g" in call["argv"]
+    )  # no /tmp rule of the lab's own: tmpfs pages count against the step's memory
+
+
+@pytest.mark.parametrize("memory_mib", [0, -1, True, "2048", 2048.0])
+def test_build_script_refuses_a_memory_that_is_not_a_positive_int(lab, memory_mib):
+    with pytest.raises(ValueError, match="memory_mib"):
+        trial.build_script(
+            lab["trials"], ["T-1"], batch_id="B-1", job_python=sys.executable,
+            podman_scratch=lab["scratch"], memory_mib=memory_mib, flags=FLAGS, gpus_per_node=4,
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("memory", ["0", "-5", "--gpu", "12.5", ""])
+def test_a_step_without_a_valid_memory_exits_with_the_usage_message(lab, memory):
+    """A script queued before MEMORY_MIB existed has a flag in its place: it fails loudly."""
+    folder = make_trial(lab)
+    done = subprocess.run(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), memory, *FLAGS],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.returncode != 0 and "MEMORY_MIB" in done.stderr
+    assert not (folder / "started").exists()
+
+
 def test_a_failing_trial_is_recorded_and_does_not_fail_the_batch(lab):
     (lab["code"] / "stub.py").write_text("import sys; sys.exit(7)\n")
     folder = make_trial(lab)
@@ -459,7 +554,9 @@ def test_a_failing_trial_is_recorded_and_does_not_fail_the_batch(lab):
 def test_a_trial_cancelled_before_its_step_is_skipped(lab):
     folder = make_trial(lab)
     (folder / "cancel").touch()
-    assert trial.run_step(lab["code"], folder, lab["scratch"], FLAGS) is None
+    assert (
+        trial.run_step(lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS) is None
+    )
     assert not (folder / "started").exists() and not (folder / "exit").exists()
 
 
@@ -475,7 +572,7 @@ def test_cancelling_a_running_trial_kills_its_container_and_not_its_siblings(
     )
     results = {}
     threads = [
-        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], FLAGS, poll_s=0.2)))
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2)))
         for f in (sleeper, sibling)
     ]  # fmt: skip
     for t in threads:
@@ -524,7 +621,9 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     thread = threading.Thread(
         target=lambda: result.setdefault(
             "code",
-            trial.run_step(lab["code"], folder, lab["scratch"], FLAGS, poll_s=0.2),
+            trial.run_step(
+                lab["code"], folder, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=0.2
+            ),
         )
     )
     thread.start()
@@ -539,6 +638,291 @@ def test_a_trial_cancelled_before_its_container_exists_leaves_no_container(
     assert not alive(int(containers[0].read_text()))
     assert result["code"] == -9
     assert json.loads((folder / "exit").read_text())["exit_code"] == -9
+
+
+# --- limits on a running trial: logs, out/ -------------------------------------------------
+
+
+def supervise(lab, folders, monkeypatch, poll_s=0.2):
+    """Run :func:`trial.run_step` for each folder in a thread of its own; return ``{trial id: exit code}``."""
+    monkeypatch.setattr(
+        trial, "HOST_PATH", f"{lab['code'].parent / 'bin'}:/usr/bin:/bin"
+    )
+    results = {}
+    threads = [
+        threading.Thread(target=lambda f=f: results.setdefault(f.name, trial.run_step(lab["code"], f, lab["scratch"], MEMORY_MIB, FLAGS, poll_s=poll_s)))
+        for f in folders
+    ]  # fmt: skip
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "a supervisor did not finish"
+    return results
+
+
+def kill_containers(lab) -> None:
+    """Kill every fake container a test left running."""
+    for pid_file in lab["log"].glob("container_*"):
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def stopped_line(folder: Path) -> str:
+    """The last line of ``stderr.log``."""
+    return (folder / "stderr.log").read_text().splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    ("limit", "overrides", "reason"),
+    [
+        ({"max_bytes": 1000}, {"fill": 5000}, "out/ holds more than 1000 bytes (outputs.max_bytes)"),
+        ({"max_entries": 50}, {"files": 200}, "out/ holds more than 50 entries (outputs.max_entries)"),
+        ({"max_depth": 2}, {"deep": 4}, "out/ nests folders deeper than 2 (outputs.max_depth)"),
+    ],
+)  # fmt: skip
+def test_a_trial_past_an_output_limit_is_killed_and_its_sibling_finishes(
+    lab, monkeypatch, limit, overrides, reason
+):
+    big = make_trial(
+        lab,
+        "T-000001",
+        outputs={**OUTPUTS, **limit},
+        overrides={**overrides, "sleep": 60},
+    )
+    sibling = make_trial(lab, "T-000002", overrides={"sleep": 1})
+    results = supervise(lab, [big, sibling], monkeypatch)
+    assert results == {
+        "T-000001": -9,
+        "T-000002": 0,
+    }  # killed through the container's name, as for a cancel
+    assert json.loads((big / "exit").read_text())["exit_code"] == -9
+    assert stopped_line(big) == f"[lab] the trial was stopped: {reason}"
+    assert "stopped" not in (sibling / "stderr.log").read_text()
+
+
+def test_an_out_folder_that_cannot_be_measured_kills_the_trial(lab, monkeypatch):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    folder = make_trial(lab, overrides={"locked": 1, "sleep": 60})
+    assert supervise(lab, [folder], monkeypatch) == {
+        "T-000001": -9
+    }  # out/ is then cleared
+    assert stopped_line(folder).startswith(
+        "[lab] the trial was stopped: out/ cannot be measured ("
+    )
+
+
+def test_a_trial_cancelled_by_the_owner_gets_no_reason_line(lab, monkeypatch):
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
+    thread.start()
+    while not (folder / "out" / "sleeping").exists():
+        time.sleep(0.01)
+    (folder / "cancel").touch()
+    thread.join(timeout=30)
+    assert not thread.is_alive() and (folder / "stderr.log").read_text() == ""
+    assert (folder / "stdout.log").read_text() == "hello\n"
+
+
+def test_the_logs_keep_only_the_tail(lab, monkeypatch):
+    monkeypatch.setattr(trial, "LOG_TAIL_BYTES", 1000)
+    folder = make_trial(lab, overrides={"numbered": 500})  # 5000 bytes on each stream
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": 0}
+    last = "".join(f"{i:09d}\n" for i in range(500))[-1000:]
+    assert (folder / "stdout.log").read_text() == last and (
+        folder / "stderr.log"
+    ).read_text() == last
+
+
+def test_the_logs_stay_at_most_the_tail_plus_the_reason_while_the_trial_prints_all_the_time(
+    lab, monkeypatch
+):
+    monkeypatch.setattr(trial, "LOG_TAIL_BYTES", 2000)
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_entries": 5},
+        overrides={"files": 20, "chatter": 1},
+    )
+    sizes, done = [], threading.Event()
+
+    def sample():
+        while not done.is_set():
+            sizes.extend((folder / n).stat().st_size for n in ("stdout.log", "stderr.log") if (folder / n).exists())  # fmt: skip
+            time.sleep(0.01)
+
+    sampler = threading.Thread(target=sample)
+    sampler.start()
+    try:
+        assert supervise(lab, [folder], monkeypatch, poll_s=0.3) == {"T-000001": -9}
+    finally:
+        done.set()
+        sampler.join()
+    reason_line = len(
+        "\n[lab] the trial was stopped: out/ holds more than 5 entries (outputs.max_entries)\n"
+    )
+    assert (
+        sizes and max(sizes) <= 2000 + reason_line
+    )  # the tail and at most the reason line
+    assert stopped_line(folder).startswith(
+        "[lab] the trial was stopped: out/ holds more than 5 entries"
+    )
+    assert (
+        1000 < (folder / "stdout.log").stat().st_size <= 2000
+    )  # the tail was kept, not emptied
+
+
+def test_the_logs_are_empty_at_the_start_and_written_while_the_trial_runs(
+    lab, monkeypatch
+):
+    (lab["log"] / "start_delay").write_text(
+        "1.0"
+    )  # the container prints nothing for a second
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    thread = threading.Thread(target=lambda: supervise(lab, [folder], monkeypatch))
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not (folder / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    time.sleep(0.3)
+    assert (folder / "stdout.log").read_text() == "" and (
+        folder / "stderr.log"
+    ).read_text() == ""
+    while (
+        "hello" not in (folder / "stdout.log").read_text()
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.05)
+    assert (
+        "hello" in (folder / "stdout.log").read_text()
+        and not (folder / "exit").exists()
+    )
+    (folder / "cancel").touch()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+
+
+def test_the_supervisor_finishes_when_a_leftover_process_still_holds_the_pipes(
+    lab, monkeypatch
+):
+    """The fake podman exits at once while its container goes on holding the step's output."""
+    (lab["log"] / "detach").touch()
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 30})
+    begin = time.monotonic()
+    try:
+        assert supervise(lab, [folder], monkeypatch, poll_s=0.5) == {"T-000001": 0}
+        assert (
+            time.monotonic() - begin < 10
+        )  # the join is bounded by poll_s, not by the container
+        assert json.loads((folder / "exit").read_text())["exit_code"] == 0
+    finally:
+        for pid_file in lab["log"].glob("container_T-000001-*"):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def test_sigterm_writes_the_logs_but_no_exit_file_while_the_step_runs(lab):
+    """Slurm sends SIGTERM at the walltime; the supervisor is a process of its own, as in a job.
+
+    The step has not returned, so there is no exit code of its own to record: ``submission`` settles
+    the trial from Slurm's state (``walltime``), which an ``exit`` of ``-15`` would hide.
+    """
+    folder = make_trial(lab, overrides={"say": "hello", "sleep": 60})
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", trial.__file__, "step", str(lab["code"]), str(folder), str(lab["scratch"]), str(MEMORY_MIB), *FLAGS],
+    )  # fmt: skip
+    try:
+        deadline = time.monotonic() + 30
+        while (
+            not (folder / "out" / "sleeping").exists() and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        time.sleep(
+            0.5
+        )  # the 30 s check has not come: only the handler can have written the log
+        supervisor.terminate()
+        assert supervisor.wait(timeout=30) == 128 + signal.SIGTERM
+    finally:
+        supervisor.kill()
+        for pid_file in lab["log"].glob("container_T-000001-*"):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+    assert not (folder / "exit").exists()
+    assert (folder / "stdout.log").read_text() == "hello\n"
+
+
+@pytest.mark.parametrize(
+    ("vanished", "code"),
+    [
+        ([1, 0, 1, 0, 1, 0, 0], 0),
+        ([0, 1, 1, 1], -9),
+    ],  # not in a row: fine; two in a row: stopped
+)
+def test_two_checks_in_a_row_with_vanished_entries_stop_the_trial(
+    lab, monkeypatch, vanished, code
+):
+    """A trial that keeps renaming folders could hide files at every check; one collision (a
+    checkpoint rotation) is no reason to stop a trial."""
+    counts = iter(vanished)
+    monkeypatch.setattr(trial, "tree_usage", lambda *a, **k: (1, 0, 1, next(counts, 0)))
+    folder = make_trial(lab, overrides={"sleep": 60 if code else 2})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": code}
+    finally:
+        kill_containers(lab)
+    if code:
+        assert stopped_line(folder) == (
+            "[lab] the trial was stopped: out/ cannot be measured "
+            "(two checks in a row were inconclusive)"
+        )
+    else:
+        assert "stopped" not in (folder / "stderr.log").read_text()
+
+
+@pytest.mark.parametrize("errno_", [errno.ESTALE, errno.EIO])
+def test_two_checks_in_a_row_that_fail_with_a_file_system_error_stop_the_trial(
+    lab, monkeypatch, errno_
+):
+    """One file-system error is retried, but a trial that can provoke one at every check (a
+    rename racing the walk can give ``ESTALE``) must not escape the limits: fail closed."""
+
+    def measure(*args, **kwargs):
+        raise OSError(errno_, os.strerror(errno_))
+
+    monkeypatch.setattr(trial, "tree_usage", measure)
+    folder = make_trial(lab, overrides={"sleep": 60})
+    try:
+        assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    finally:
+        kill_containers(lab)
+    assert stopped_line(folder) == (
+        "[lab] the trial was stopped: out/ cannot be measured "
+        "(two checks in a row were inconclusive)"
+    )
+
+
+def test_a_trial_stopped_for_a_limit_leaves_nothing_in_out_and_keeps_its_logs(
+    lab, monkeypatch
+):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    folder = make_trial(
+        lab,
+        outputs={**OUTPUTS, "max_bytes": 1000},
+        overrides={"say": "hello", "fill": 5000, "locked": 1, "sleep": 60},
+    )
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": -9}
+    assert (
+        list((folder / "out").iterdir()) == []
+    )  # also the folder the trial made unreadable
+    assert (folder / "stdout.log").read_text() == "hello\n"
+    assert stopped_line(folder).startswith("[lab] the trial was stopped: out/ ")
+
+
+def test_a_trial_that_ends_by_itself_keeps_its_out_folder(lab, monkeypatch):
+    folder = make_trial(lab, overrides={"fill": 100})
+    assert supervise(lab, [folder], monkeypatch) == {"T-000001": 0}
+    assert (folder / "out" / "big.bin").exists()
 
 
 # --- the launcher inside the container -----------------------------------------------------
@@ -658,3 +1042,171 @@ def test_the_trial_image_sets_no_variable_the_podman_hpc_hook_reads():
         "the trial image must start from the official Python image; check a new base for "
         "the hook's variables before changing this"
     )
+
+
+# --- tree_usage ------------------------------------------------------------------------------
+
+
+def make_tree(root: Path) -> None:
+    """Files of 10, 20 and 30 bytes (one in a folder), a link to a large outside folder, a FIFO."""
+    outside = root.parent / "outside"
+    outside.mkdir()
+    (outside / "big.bin").write_bytes(b"x" * 10_000)
+    root.mkdir()
+    (root / "a").write_bytes(b"x" * 10)
+    (root / "b").write_bytes(b"x" * 20)
+    (root / "d").mkdir()
+    (root / "d" / "c").write_bytes(b"x" * 30)
+    (root / "link").symlink_to(outside)
+    (root / "link_file").symlink_to(outside / "big.bin")
+    os.mkfifo(root / "fifo")
+
+
+def held(path: Path) -> int:
+    """What ``tree_usage`` counts for one regular file: ``max(st_size, st_blocks * 512)`` (``man 2 stat``).
+
+    A file system that rounds a 10-byte file up to a block makes this more than 10, so the
+    tests below do not assume a block size.
+    """
+    info = path.stat()
+    return max(info.st_size, info.st_blocks * 512)
+
+
+def test_tree_usage_counts_entries_and_bytes_without_following_links(tmp_path):
+    make_tree(tmp_path / "out")
+    used = sum(held(tmp_path / "out" / n) for n in ("a", "b", "d/c"))
+    assert used >= 60
+    # a, b, d, d/c, link, link_file, fifo: links and the FIFO are entries of no size
+    assert trial.tree_usage(tmp_path / "out", 100, 10**6, 8) == (7, used, 1, 0)
+    assert trial.tree_usage(tmp_path / "out", 100, 10**6) == (
+        7,
+        used,
+        1,
+        0,
+    )  # no depth limit
+
+
+def test_tree_usage_stops_just_past_a_limit(tmp_path):
+    root = tmp_path / "out"
+    root.mkdir()
+    for i in range(100):
+        (root / f"f{i:03d}").write_bytes(b"x" * 10)
+    one = held(root / "f000")
+    assert trial.tree_usage(root, 10, 10**6, 8)[:2] == (11, 11 * one)  # one entry past
+    entries, size, *_ = trial.tree_usage(
+        root, 1000, one - 1, 8
+    )  # the first file is past the limit
+    assert (entries, size) == (1, one)
+    assert trial.tree_usage(root, 100, 100 * one, 8)[:2] == (
+        100,
+        100 * one,
+    )  # at the limits: not past
+
+
+def test_tree_usage_stops_at_a_folder_nested_past_max_depth(tmp_path):
+    chain = tmp_path / "out"
+    (chain / "1" / "2" / "3").mkdir(parents=True)
+    assert trial.tree_usage(chain, 100, 100, 3) == (
+        3,
+        0,
+        3,
+        0,
+    )  # at the limit: not past
+    assert trial.tree_usage(chain, 100, 100, 2)[2] == 3  # past it
+
+
+def test_tree_usage_walks_a_chain_deeper_than_the_recursion_limit(tmp_path):
+    """The chain is built through descriptors: its path is longer than the system's limit."""
+    depth = sys.getrecursionlimit() + 1000
+    (tmp_path / "out").mkdir()
+    fd = os.open(tmp_path / "out", os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=fd)
+        child = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    os.close(fd)
+    assert trial.tree_usage(tmp_path / "out", 10 * depth, 1, None) == (
+        depth, 0, depth, 0,
+    )  # fmt: skip
+
+
+def test_tree_usage_raises_on_a_folder_it_cannot_list(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    (tmp_path / "out" / "locked").mkdir(parents=True)
+    (tmp_path / "out" / "locked").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            trial.tree_usage(tmp_path / "out", 100, 100, 8)
+    finally:
+        (tmp_path / "out" / "locked").chmod(0o700)
+
+
+def test_tree_usage_refuses_a_link_as_its_root_and_a_missing_root(tmp_path):
+    make_tree(tmp_path / "out")
+    with pytest.raises(OSError):
+        trial.tree_usage(tmp_path / "out" / "link", 100, 100, 8)
+    with pytest.raises(FileNotFoundError):
+        trial.tree_usage(tmp_path / "nope", 100, 100, 8)
+
+
+def test_tree_usage_skips_an_entry_that_vanishes_during_the_walk(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    make_tree(root)
+
+    class Vanishing:  # a DirEntry cannot be patched: wrap scandir's entries
+        def __init__(self, entry):
+            self.entry, self.name = entry, entry.name
+
+        def stat(self, follow_symlinks=True):
+            if self.name == "b":
+                raise FileNotFoundError(self.name)
+            return self.entry.stat(follow_symlinks=follow_symlinks)
+
+    class Scan:
+        def __init__(self, scan):
+            self.scan = scan
+
+        def __enter__(self):
+            return (Vanishing(e) for e in self.scan.__enter__())
+
+        def __exit__(self, *exc):
+            return self.scan.__exit__(*exc)
+
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda fd: Scan(real_scandir(fd)))
+    used = held(root / "a") + held(root / "d" / "c")
+    assert trial.tree_usage(root, 100, 10**6, 8) == (
+        6,
+        used,
+        1,
+        1,
+    )  # "b" is gone, counted
+
+
+def test_tree_usage_counts_a_folder_that_vanishes_before_it_is_opened(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "out"
+    make_tree(root)
+    real_open = os.open
+
+    def open_without_d(path, flags, *, dir_fd=None):
+        if path == "d":  # renamed away between the listing and the open
+            raise FileNotFoundError(path)
+        return real_open(path, flags, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", open_without_d)
+    entries, _, _, vanished = trial.tree_usage(root, 100, 10**6, 8)
+    assert (entries, vanished) == (
+        6,
+        1,
+    )  # "d" was listed (and counted), "d/c" never seen
+
+
+def test_the_scorer_and_the_supervisor_agree_on_which_errors_are_the_trials(tmp_path):
+    """``scorer.py`` is mounted alone and cannot import ``trial.py``: each keeps a copy."""
+    from autoresearch import scorer
+
+    assert scorer.TRIAL_FAULT_ERRNOS == trial.TRIAL_FAULT_ERRNOS

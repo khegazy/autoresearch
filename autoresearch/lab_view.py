@@ -64,7 +64,7 @@ BROADCAST = frozenset({
     "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.finalized", "finding.retracted",
 })  # fmt: skip
 ADDRESSED = frozenset(
-    {"report.marked", "question.answered", "approval.decided"}
+    {"report.marked", "question.answered", "approval.decided", "agent.folder_limit"}
 )  # with ``data.agent``
 ROLE_SUMMARY = {
     "student": "You are a student: you work on an approach to a problem, submit trials, and report to the postdoc.",
@@ -273,6 +273,7 @@ class LabView:
         out: dict[str, Any] = {
             "role": agent.role, "summary": ROLE_SUMMARY[agent.role], "phase": sub.lab.lab.phase,
             "paused": sub.agent_state(me) == "paused",
+            "folder_over": self.sessions.folder_over.get(me),  # the sizes and limits, and that submit_trial is refused, while set
             "alerts": [{"alert": a.id, "scope": a.scope.model_dump(), "reason": show(a.reason, "text")} for a in list_records(sub.notebook, Alert) if a.id not in cleared],
         }  # fmt: skip
         requests = list_records(sub.notebook, Request)

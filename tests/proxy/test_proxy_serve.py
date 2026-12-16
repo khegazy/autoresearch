@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import stat
+import threading
 import time
 
 import httpx
@@ -493,20 +494,76 @@ class TestAddAgent:
             self.add(served, Agent(ids[0], "student", os.urandom(32).hex(), ids[1]))
         assert sorted(p.name for p in (served.folder / "agents").iterdir()) == before
 
-    def test_a_socket_folder_that_cannot_be_made_fails_the_waiting_call_and_the_proxy_stops(
-        self, served
-    ):
-        (served.folder / "agents" / "student3-g1").mkdir(mode=0o755)
-        (served.folder / "agents" / "student3-g1").chmod(0o755)
-        with pytest.raises(PermissionError, match="0700"):
-            self.add(
-                served,
-                Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx"),
-            )
+    @staticmethod
+    def break_socket(harness, how):
+        """Make the socket of ``student3-g1`` impossible: a folder of the wrong mode, or a folder where the socket file goes."""
+        folder = harness.folder / "agents" / "student3-g1"
+        folder.mkdir(mode=0o700)
+        if how == "folder_mode":
+            folder.chmod(0o755)
+        else:
+            (folder / "proxy.sock").mkdir()
+        return folder
+
+    @pytest.mark.parametrize(
+        ("how", "error"),
+        [("folder_mode", PermissionError), ("sock_is_folder", OSError)],
+    )
+    def test_a_socket_that_cannot_be_made_fails_only_the_waiting_call(self, served, how, error):  # fmt: skip
+        self.break_socket(served, how)
+        with pytest.raises(error):
+            self.add(served, Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx"))  # fmt: skip
+        with served.client(
+            "student1-g1"
+        ) as client:  # the agents that were there are still served
+            assert client.get("/api/v1/ideas").status_code == 200
+        assert not served.task.done()
+        for name in ("student3-g1", "bold_lynx"):
+            assert name not in served.proxy.agents and name not in served.proxy._api_ids  # fmt: skip
+
+    @pytest.mark.parametrize("how", ["folder_mode", "sock_is_folder"])
+    def test_an_added_agent_can_be_added_again_after_its_socket_failed(self, served, how):  # fmt: skip
+        folder = self.break_socket(served, how)
+        new = Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx")
+        with pytest.raises(OSError):
+            self.add(served, new)
+        if how == "folder_mode":
+            folder.chmod(0o700)
+        else:
+            (folder / "proxy.sock").rmdir()
+        self.add(served, new)
+        assert stat.S_ISSOCK(served.path(new).stat().st_mode)
+        served.agents[new.lab_id] = new
+        with served.client(new) as client:
+            assert client.get("/api/v1/ideas").status_code == 200
+
+    def test_add_agent_is_repeatable_also_after_a_call_gave_up_before_the_late_bind(self, served, monkeypatch):  # fmt: skip
+        import autoresearch.proxy as proxy_module
+
+        gate, real = threading.Event(), proxy_module.serve_unix
+
+        async def slow(*args, **kwargs):
+            while not gate.is_set():
+                await asyncio.sleep(0.01)
+            await real(*args, **kwargs)
+
+        monkeypatch.setattr(proxy_module, "serve_unix", slow)
+        new = Agent("student3-g1", "student", os.urandom(32).hex(), "bold_lynx")
+        impatient = asyncio.run_coroutine_threadsafe(
+            asyncio.wait_for(served.proxy.add_agent(new), 0.2), served.loop
+        )
         with pytest.raises(
-            PermissionError
-        ):  # an agent's server that ends ends serve_proxy, as at start
-            served.task.result(30)
+            TimeoutError
+        ):  # what ``lab_manager``'s 60 s wait does to the call
+            impatient.result(30)
+        assert (
+            served.proxy.agents["student3-g1"] is new
+        )  # still registered: the bind may come
+        gate.set()
+        self.add(served, new)  # waits for the socket the first call asked for
+        assert stat.S_ISSOCK(served.path(new).stat().st_mode)
+        self.add(served, new)  # bound: returns at once, no second socket, no clash
+        assert len(served.proxy._bound) == 1 and not served.task.done()
 
     def test_a_proxy_that_is_not_serving_cannot_add_an_agent(self, tmp_path):
         proxy = Proxy(

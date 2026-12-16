@@ -571,7 +571,7 @@ async def serve(
                 lab=settings, site=site_settings, private=private, root=root, notebook=lab.paths.notebook,
                 events=events, decisions=JsonlLog(lab.paths.notebook / "decisions.jsonl"),
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
-                fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file), bundle=bundle,
+                folder_over=lambda agent: sessions.folder_over.get(agent), fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file), bundle=bundle,
             )  # fmt: skip
             submission.configure_servers()
         after_step(7)

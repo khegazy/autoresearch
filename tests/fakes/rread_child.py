@@ -1,6 +1,12 @@
 """A stand-in for ``autoresearch.rread``'s child (tests replace ``rread.CHILD`` with it; see ``conftest.py``).
 
-``files`` is the real operation. ``score`` does not run a container: it behaves as the file
+``files`` and ``usage`` are the real operations, except that ``files`` sleeps until killed (a
+read stuck on a stalled file system) if any folder of the request holds a file named ``hang``,
+and ``usage`` does the same when it reaches a folder that holds one (the agents before it have
+printed their lines). For ``usage``, a measured folder holding a file named ``vanish`` reports
+what a walk raced by an agent that renames its folders reports (everything missed, one entry
+vanished).
+``score`` does not run a container: it behaves as the file
 ``<trial folder>/fake_score`` says (one word; ``ok`` when the file is absent), and writes
 the record atomically like ``score_trial``:
 
@@ -54,5 +60,46 @@ def fake_score(request: dict) -> None:
     os.replace(tmp, scores / f"{kwargs['version']}.json")
 
 
+def hanging(operation):
+    """Wrap a real operation: sleep until killed when a folder named in the request holds a file ``hang``."""
+
+    def run(request: dict) -> None:
+        def folders(value):  # every string of the request that names a folder
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for item in value.values():
+                    yield from folders(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from folders(item)
+
+        if any((Path(f) / "hang").exists() for f in folders(request)):
+            time.sleep(3600)
+        operation(request)
+
+    return run
+
+
+def raced_tree_usage(real):
+    """Wrap ``trial.tree_usage`` with the ``hang`` and ``vanish`` markers (see the module docstring)."""
+
+    def run(root, *args, **kwargs):
+        if (Path(root) / "hang").exists():
+            time.sleep(3600)
+        found = real(root, *args, **kwargs)
+        return (
+            (0, 0, found[2], found[3] + 1)
+            if (Path(root) / "vanish").exists()
+            else found
+        )
+
+    return run
+
+
+from autoresearch import trial  # noqa: E402
+
+trial.tree_usage = raced_tree_usage(trial.tree_usage)
 rread.OPS["score"] = fake_score
+rread.OPS["files"] = hanging(rread.OPS["files"])
 rread.main()

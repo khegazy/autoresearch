@@ -59,6 +59,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
 )
 
 from autoresearch import rread, scoring
@@ -103,6 +104,14 @@ from autoresearch.trial import (
 )
 
 logger = logging.getLogger(__name__)
+
+# podman-run's memory flags as one word: ``--memory``, ``--memory-swap``, ``--memory-reservation``,
+# ``--memory-swappiness``, ``--kernel-memory`` (``--flag=x`` or ``--flag`` then ``x``) and ``-m``
+# (also ``-m4g``), and the out-of-memory killer's ``--oom-kill-disable`` and ``--oom-score-adj``: the
+# killer is what enforces ``srun --mem`` (trial.WEAKENING_FLAG also refuses these two later).
+MEMORY_FLAG = re.compile(
+    r"(--(kernel-)?memory(-swap|-reservation|-swappiness)?(=|$)|--oom-(kill-disable|score-adj)(=|$)|-m)"
+)
 
 # ---------------------------------------------------------------------------------------
 # Configuration: the keys of lab.yaml and the site file that this package reads (Sec. 2.2, 2.3)
@@ -154,6 +163,17 @@ class Template(Keys):
     walltime_margin: float = Field(0.5, ge=0)
     outputs: dict[str, Any]
     data: list[AbsPath] = []
+
+    @field_validator("outputs")
+    @classmethod
+    def max_bytes_is_a_count(cls, outputs: dict[str, Any]) -> dict[str, Any]:
+        """Refuse a bad ``outputs.max_bytes`` when the lab loads, not at every submission (the trial's own check is :func:`autoresearch.trial.write_inputs`)."""
+        value = outputs.get("max_bytes", 1)
+        if type(value) is not int or value < 1:
+            raise ValueError(
+                f"outputs.max_bytes must be an integer >= 1, got {value!r}"
+            )
+        return outputs
 
 
 class PoolSize(Keys):
@@ -325,6 +345,14 @@ class SiteContainers(Keys):
         "--network=none"
     ]  # also the fetch container's (Sec. 2.2)
 
+    @field_validator("trial_flags")
+    @classmethod
+    def lab_sets_the_memory(cls, flags: list[str]) -> list[str]:
+        """Refuse a memory flag of the site: :meth:`Submission.launch` caps every trial's memory itself (``srun --mem``, from ``node_memory_gib``); a podman memory flag would be ignored on a compute node (measured on Perlmutter, 15 Dec 2026) and misleading."""
+        if bad := [f for f in flags if MEMORY_FLAG.match(f)]:
+            raise ValueError(f"trial_flags must not set memory, the lab does: {bad}")
+        return flags
+
 
 class SiteSettings(Keys):
     """The keys of the site file that submission reads (Sec. 2.2)."""
@@ -333,6 +361,9 @@ class SiteSettings(Keys):
     account: str
     constraint: str
     gpus_per_node: int = Field(ge=1)
+    node_memory_gib: int = Field(
+        ge=1
+    )  # GiB of one node that jobs may use; no default (a guessed number must not reach a real lab, as with ``paths.backup_dir``)
     qos: Qos
     query_interval: int = Field(180, ge=1)
     job_python: AbsPath
@@ -444,6 +475,9 @@ class Submission:
         ``visible`` and ``hidden``: admin clients of the two the_lab.api servers.
     agent_state : callable
         ``agent_state(agent id) -> "running" | "paused" | ...`` (the resume record's state).
+    folder_over : callable
+        ``folder_over(agent id) -> str | None``: the text that tells an agent its clone and home
+        are over the folder limits (``Sessions.folder_over``); ``submit_trial`` is refused with it.
     fetch : callable
         ``fetch(agent, approach, bundle) -> commit``: gate 3.3 to 3.5 of Sec. 5.3, the import of the
         bundle that ``bundle`` made (:func:`autoresearch.git_fetch.fetch_commit` in ``serve``);
@@ -464,6 +498,7 @@ class Submission:
         events: JsonlLog, decisions: JsonlLog, clients: dict[str, httpx.Client],
         agent_state: Callable[[str], str], fetch: Callable[[Agent, Approach, Path | None], str], provenance: dict[str, Any],
         bundle: Callable[[Agent, Approach], Path] | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        folder_over: Callable[[str], str | None] = lambda agent: None,
     ) -> None:  # fmt: skip
         if site.site not in lab.budget.project:
             raise ValueError(f"budget.project has no entry for the site {site.site!r}")
@@ -475,7 +510,7 @@ class Submission:
         self.state_dir, self.root = private / "state", root
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
-        self.bundle, self.clock = bundle, clock
+        self.bundle, self.clock, self.folder_over = bundle, clock, folder_over
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
             str, dict[str, Any]
@@ -803,6 +838,9 @@ class Submission:
     ) -> tuple[Approach, Template, dict[str, Any]]:
         """Gates 1 and 2 of Sec. 5.3: the approach, the template, the seeds and the overrides (pure checks, run twice per call).
 
+        An agent whose folders are over the limits (``folder_over``) is refused first, so that no
+        bundle is made of a clone that is too large: it must delete files before it submits.
+
         Returns
         -------
         tuple
@@ -811,8 +849,10 @@ class Submission:
         Raises
         ------
         Refusal
-            ``not_found``, ``approach_not_agreed`` or ``invalid``.
+            ``folder_over``, ``not_found``, ``approach_not_agreed`` or ``invalid``.
         """
+        if reason := self.folder_over(agent.lab_id):
+            raise Refusal("folder_over", reason)
         # Gate 1. EXTENSION (Phase 2): a skeptic's `skeptic_rerun` and a reviewer's `review_test`
         # (budget.review, no fetch for the skeptic) are added here, and to :meth:`tools`.
         approach, _ = self.find(Approach, arguments.approach)
@@ -1617,9 +1657,19 @@ class Submission:
             if (batch, attempt) not in self.intended:
                 emit(self.events, "trial.submit_intent", batch, f"submitting {batch}, attempt {attempt}", data={"attempt": attempt, "trials": trials})  # fmt: skip
                 self.intended.add((batch, attempt))
+            # Each trial may use an equal part of the memory the job has: a node's memory times the
+            # node fraction (``node_share``) over the trials. ``build_script`` gives it to each step's
+            # ``srun --mem``: podman's ``--memory`` is ignored inside a job step (measured on Perlmutter, 15 Dec 2026).
+            memory_mib = (
+                self.site.node_memory_gib
+                * 1024
+                * self.node_share(len(trials))
+                // len(trials)
+            )
             script = build_script(
                 self.root / "trials", trials, batch_id=batch, job_python=str(self.site.job_python),
-                podman_scratch=self.site.containers.podman_scratch, flags=self.site.containers.trial_flags,
+                podman_scratch=self.site.containers.podman_scratch,
+                memory_mib=memory_mib, flags=self.site.containers.trial_flags,
                 gpus_per_node=self.site.gpus_per_node,
             )  # fmt: skip
             try:

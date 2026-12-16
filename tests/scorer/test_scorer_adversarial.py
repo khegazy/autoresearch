@@ -218,6 +218,7 @@ def step_argv(lab, tmp_path, trial_id):
         tmp_path / "code",
         lab.trials / trial_id,
         tmp_path / "podman",
+        2048,
         ["--network=none"],
         "n",
     )

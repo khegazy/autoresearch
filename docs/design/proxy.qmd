@@ -208,6 +208,8 @@ binds each `proxy.sock` itself and sets mode 0600 (uvicorn's own `--uds` would m
 fetches the OpenAPI document first so that a server that is down fails at start, and removes
 the sockets when it ends. The socket path must be at most 107 bytes.
 
+An agent added while the proxy runs (`Proxy.add_agent`, for `replace`) is treated differently from the agents of the start, which must all bind or the proxy stops. If its socket cannot be made (a folder of the wrong mode, a bind error), only the waiting call fails: the error is logged, `add_agent` undoes its registration and raises, and every other agent is still served. The registration builds new maps and assigns them whole (`_register`), because the lab tools' threads iterate `_api_ids` and a change in place could raise "dictionary changed size during iteration" there. `add_agent` is repeatable: for the same agent it returns at once when the socket is bound and otherwise waits for the socket the first call asked for, so a retry after `serve`'s 60 s wait ran out and a late bind succeeds. A failure after the socket was bound still ends `serve_proxy`.
+
 To try it by hand, start the pinned server on a socket (see the page on the pinned
 `the_lab.api`), then run the snippet above with your own agents.
 

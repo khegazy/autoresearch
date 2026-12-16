@@ -44,7 +44,13 @@ IMAGE = os.environ.get("AUTORESEARCH_TRIAL_IMAGE", "localhost/autoresearch-trial
 PODMAN_SCRATCH = SCRATCH / "podman"
 PYTHON = "/usr/local/bin/python"  # entry[0]: the image's Python
 FLAGS = ["--network=none"]  # containers.scorer_flags of the Perlmutter site file
-OUTPUTS = {"format": "npy", "files": ["pred.npy"], "max_bytes": 1 << 20}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["pred.npy"],
+    "max_bytes": 1 << 20,
+    "max_entries": scorer.MAX_ENTRIES,
+    "max_depth": scorer.MAX_DEPTH,
+}
 EXPLODE = "def evaluate(arrays, trial, refs):\n    raise RuntimeError('the evaluator must not be reached')\n"
 TRIVIAL = (
     "import numpy as np\n"
@@ -586,13 +592,13 @@ def test_s15_baseline_trial_scored(box):
     folder = trial.write_inputs(
         box / "trials", "T-000500", template="poisson", image=IMAGE, entry=[PYTHON, "-m", "poisson1d.train"],
         workdir="examples", seed_key="seed", seed=0, steps_key="train.steps", steps=40000,
-        outputs={"format": "npy", "files": ["prediction.npy"], "max_bytes": 1 << 20}, overrides={},
+        outputs={**OUTPUTS, "files": ["prediction.npy"]}, overrides={},
     )  # fmt: skip
     script = box / "job.sh"
     script.write_text(
         trial.build_script(
             box / "trials", ["T-000500"], batch_id="B-s15", job_python=sys.executable,
-            podman_scratch=PODMAN_SCRATCH, flags=["--network=none", "--gpu"], gpus_per_node=4,
+            podman_scratch=PODMAN_SCRATCH, memory_mib=2048, flags=["--network=none", "--gpu"], gpus_per_node=4,
         )
     )  # fmt: skip
     job = subprocess.run(

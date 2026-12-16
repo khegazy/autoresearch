@@ -163,14 +163,63 @@ and by `tests/site/test_trial_site.py`.
   default capabilities, and can create a nested user namespace (`unshare -Ur` works). With
   `--security-opt=seccomp=/etc/containers/seccomp.json --cap-drop=all
   --security-opt=no-new-privileges` it has `Seccomp: 2`, no capabilities, `NoNewPrivs: 1`, and
-  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` and `--pids-limit` also work.
+  `unshare -Ur` fails; `--read-only` with a `--tmpfs` for `/tmp` also works.
   PyTorch still ran a matrix product on the GPU with all of these.
+- **`--pids-limit` is ignored inside a Slurm step; `--ulimit=nproc` holds.** Measured on 15
+  December 2026 (one debug job). The step's cgroups (`step_<n>`, `user`, `task_0`) list only the
+  `cpuset`, `cpu` and `memory` controllers in `cgroup.controllers`, and a trial container has no
+  `pids.max`. A container started with `--pids-limit=64` forked 200 processes. One started with
+  `--ulimit=nproc=64:64` (with or without `--cap-drop=all`) failed its 45th fork with `EAGAIN`:
+  `RLIMIT_NPROC` counts all of the user's processes and threads on the node (64 - 44 = 20 others;
+  by inference the job's own `srun`, podman and `conmon` processes), not the container's alone. The user's default there is
+  1 026 984. The lab therefore adds `--ulimit=nproc=16384:16384` to the trial walls (`trial.py`
+  `TRIAL_NPROC`); it bounds the whole job's processes, so one trial that forks without end makes
+  its siblings' new forks fail too, while the supervisors keep the user's higher limit. A site
+  `--ulimit` is refused.
 - `--gpu` needs podman-hpc's prestart hook: with `--annotation=podman_hpc.hook_tool=false`
   the container has no `/dev/nvidia*`, no `nvidia-smi` and no GPU. The hook therefore stays on
   for trials (it is off for agents, Section 7).
 - The hook puts all four `/dev/nvidia<n>` files into every container, but opening any but the
   step's own fails with `EPERM` (the step's device cgroup). PyTorch saw one GPU with
   `CUDA_VISIBLE_DEVICES` unset or set to `0,1,2,3`: GPUs are walled by Slurm, not by the variable.
+
+**Memory of a node and the site key `node_memory_gib`**
+
+- **podman-hpc's `--memory` is ignored inside a Slurm job.** Measured on 15 December 2026
+  (one debug job, whole GPU node). A trial started with `--memory=122880m` touched 180 GiB and
+  ended with exit code 0. In a second job, a container started with `--memory=8g` touched 12 GiB
+  and ended with exit code 0. Inside both containers `/proc/self/cgroup` read `0::/` and
+  `/sys/fs/cgroup/memory.max` read `max`. Rootless podman cannot make its own cgroup under
+  Slurm's step cgroup, so it runs in the step's cgroup without a limit (**reasoning**: the
+  same flag is enforced on a login node, Section 7, item 7, where the user's systemd session
+  delegates the memory controller).
+- **Slurm's per-step limit works.** Perlmutter's Slurm constrains memory with cgroups
+  (`scontrol show config`: `TaskPlugin=task/cgroup,task/affinity`, `ConstrainRAMSpace=yes`,
+  `SelectTypeParameters=CR_CORE_MEMORY`). `srun --mem=8G` set `memory.max` to 8589934592 on the
+  step's `step_<n>/user` cgroup (the `task_0` cgroup below it reads `max`). Two containers, each
+  in its own `srun --ntasks=1 --gpus=1 --exact --mem=8G` step, ran side by side. The one that
+  touched 12 GiB was killed (`srun: error: ... task 0: Out Of Memory`; `sacct` state
+  `OUT_OF_MEMORY`, exit code `0:125`). The one that touched 4 GiB finished. The lab therefore
+  sets each trial's memory with `srun --mem`, not with podman's flag, and still refuses a memory
+  flag in `containers.trial_flags`.
+- **A whole-node job has 229 802 MiB, not the node's 256 GB.** `sacct` gave `ReqMem` 229802M
+  for a job with `--exclusive --gpus-per-node=4`, and the job's cgroup had `memory.max`
+  240964861952 bytes (224.4 GiB). The node's `RealMemory` is 257100 MB in `sinfo`; Slurm keeps
+  the rest for the system. The steps' `--mem` values of a job must add up to no more than this,
+  or a step that does not fit fails or waits until a sibling ends (which of the two is not measured).
+- The site file's required key `node_memory_gib` is the memory, in GiB, of one node that a job
+  may use. Submission gives each trial an equal part of the memory its job has, as
+  `srun --mem=<m>M` (`docs/design/submission.qmd`, `docs/design/trials.qmd`). A job of `n`
+  trials gets `node_memory_gib x f` GiB, where `f` is the node fraction of Section 12 (1 for a
+  whole node), so each trial gets `node_memory_gib x 1024 x f // n` MiB.
+- **Value for Perlmutter: 224**, the whole GiB below the 224.4 GiB measured above. NERSC,
+  "Perlmutter Architecture", <https://docs.nersc.gov/systems/perlmutter/architecture/>, lists
+  256 GB of DDR4 DRAM for a GPU node. Whether a job of part of a node gets `f` times this memory
+  is **not measured**.
+- `/tmp` in a trial container stays a 8 GiB `tmpfs`. The kernel charges the pages of a `tmpfs` to
+  the memory cgroup of the process that writes them, so a trial that fills `/tmp` uses its own
+  step's share and is killed alone (**reasoning from the kernel's cgroup v2 documentation,
+  not measured with podman-hpc**).
 
 ## 7. Building images with podman-hpc and making them visible
 
@@ -388,6 +437,7 @@ most one at a time. The table gives job ids so the accounting can be checked aga
   the owner; the results needed here are restated on this page).
 - NERSC, *podman-hpc overview*, <https://docs.nersc.gov/development/containers/podman-hpc/overview/>.
 - NERSC, *Coding agents*, <https://docs.nersc.gov/development/coding-agents/>.
+- NERSC, *Perlmutter Architecture*, <https://docs.nersc.gov/systems/perlmutter/architecture/> (GPU node memory, Section 6), and `sinfo -o "%P %m"` of 15 December 2026.
 - Raw measurements: `docs/notes/research/2026-12-13_perlmutter_container_wall.md`.
 - Agent sessions (Section 8): `tests/site/test_sessions_site.py`.
 - Compute-node measurements of Section 6: `tests/site/test_trial_site.py` and `docs/design/trials.qmd`.

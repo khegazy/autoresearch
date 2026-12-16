@@ -2,8 +2,9 @@
 
 Arguments are ``key=value`` pairs, as the trial launcher passes overrides. Everything it
 finds goes to ``/out/probe.json``, the only writable path of a trial; the test reads that.
-``probe.sleep=<s>`` makes it wait instead (for the cancellation check). Needs only the
-standard library, plus torch for the GPU check.
+``probe.sleep=<s>`` makes it wait instead (for the cancellation check). ``probe.allocate_gib=<n>``
+makes it first touch ``n`` GiB of memory in chunks of 1 GiB (for the memory-limit check), and
+combines with ``probe.sleep``. Needs only the standard library, plus torch for the GPU check.
 """
 
 import errno
@@ -23,6 +24,11 @@ TCP_TARGETS = [
     ("169.254.1.2", 22),
     ("127.0.0.1", 22),
 ]
+CGROUP_LIMITS = (
+    "/sys/fs/cgroup/memory.max",  # cgroups v2
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroups v1
+    "/sys/fs/cgroup/pids.max",  # whether ``--pids-limit`` is enforced inside a step
+)
 SKIP = (
     "/proc",
     "/sys",
@@ -113,9 +119,23 @@ def walls() -> dict:
     }  # fmt: skip
 
 
-if "probe.sleep" in args:
-    open(f"{OUT}/sleeping", "w").close()
-    time.sleep(float(args["probe.sleep"]))
+if "probe.allocate_gib" in args or "probe.sleep" in args:
+    if "probe.allocate_gib" in args:
+        # The cgroup limits (memory, pids) this container sees, then 1 GiB chunks written on every page (so the
+        # kernel must back them); ``allocated_gib`` holds the chunks done when a kill stops it.
+        limits = {p: open(p).read().strip() for p in CGROUP_LIMITS if os.path.exists(p)}
+        json.dump(limits, open(f"{OUT}/cgroup_limits.json", "w"))
+        chunks = []
+        for gib in range(1, int(args["probe.allocate_gib"]) + 1):
+            chunks.append(bytearray(2**30))
+            for page in range(0, 2**30, os.sysconf("SC_PAGE_SIZE")):
+                chunks[-1][page] = 1
+            open(f"{OUT}/allocated_gib", "w").write(str(gib))
+        open(f"{OUT}/allocation_complete", "w").close()
+    if "probe.sleep" in args:
+        open(f"{OUT}/sleeping", "w").close()
+        time.sleep(float(args["probe.sleep"]))
+        open(f"{OUT}/slept", "w").close()
     sys.exit(0)
 
 paths = [

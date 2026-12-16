@@ -78,7 +78,13 @@ EVALUATOR = textwrap.dedent(
 
 
 REPO = Path(scorer.__file__).resolve().parents[1]
-OUTPUTS = {"format": "npy", "files": ["pred.npy"], "max_bytes": 100_000}
+OUTPUTS = {
+    "format": "npy",
+    "files": ["pred.npy"],
+    "max_bytes": 100_000,
+    "max_entries": scorer.MAX_ENTRIES,
+    "max_depth": scorer.MAX_DEPTH,
+}
 FLAGS = ["--network=none"]
 
 FAKE_PODMAN = f"""#!{sys.executable}

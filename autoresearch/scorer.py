@@ -51,6 +51,13 @@ MAX_ENTRIES, MAX_DEPTH = 10_000, 8
 RESULT_CAP = 1 << 20  # the result file is at most 1 MiB
 DEFAULT_MAX_BYTES = 1 << 31  # spec Sec. 2.3: ``outputs.max_bytes`` defaults to 2 GiB
 MAX_NDIM = 8
+# What a trial can cause in its own out/ (a file or folder made unreadable, removed or replaced
+# during the walk); any other errno (EIO, ...) stays a scorer error. ``trial.py`` keeps a copy
+# (``TRIAL_FAULT_ERRNOS``, for the supervisor's check of ``out/``): this file is mounted alone
+# and cannot import it, so ``tests/test_trial.py`` asserts the two are equal.
+TRIAL_FAULT_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.ENOENT, errno.ELOOP, errno.ENOTDIR}
+)
 RESULT_KEYS = {
     "trial", "evaluator_version", "case_set", "status", "invalid_reason", "cases",
     "checks", "outputs",
@@ -361,15 +368,8 @@ def score_outputs(
     except ValueError as error:
         result.update(status="invalid", invalid_reason=printable(error))
     except OSError as error:
-        # What the trial can cause in its own out/: a file or folder made unreadable (chmod 000),
-        # removed or replaced during the walk. Any other errno (EIO, ...) stays a scorer error.
-        if error.errno not in (
-            errno.EACCES,
-            errno.EPERM,
-            errno.ENOENT,
-            errno.ELOOP,
-            errno.ENOTDIR,
-        ):
+        # What the trial can cause in its own out/ (see TRIAL_FAULT_ERRNOS).
+        if error.errno not in TRIAL_FAULT_ERRNOS:
             raise
         result.update(
             status="invalid",

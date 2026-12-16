@@ -18,6 +18,8 @@ list (interface specification Sec. 4.1 and review items F5 and M4).
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import fnmatch
 import json
 import math
@@ -26,6 +28,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -34,6 +37,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO, NoReturn
 
 # Where the trial container sees its four mounts (interface spec. Sec. 1.3, "Trial").
 WORK, INPUTS, LAUNCHER, OUT = (
@@ -50,24 +54,47 @@ WORK, INPUTS, LAUNCHER, OUT = (
 # the GPU working on a compute node (review of WP5, docs/notes/research/2026-12-13_review_wp5.md).
 # podman-hpc's hook stays on: it is what mounts the GPU (``--gpu``; measured, no GPU without
 # it), and it reads only the environment the lab sets. Sizes are provisional.
+# Inside a Slurm step ``--pids-limit`` is ignored: the step's cgroup has only the cpuset, cpu
+# and memory controllers (measured on Perlmutter, 15 Dec 2026; docs/sites/perlmutter.qmd
+# Sec. 6). The process limit that holds there is RLIMIT_NPROC (``--ulimit=nproc``; a container
+# under ``nproc=64`` failed its 45th fork with EAGAIN). The kernel compares it with the count of
+# *all* the user's processes and threads on the node, so it bounds the node's job as a whole:
+# one trial that forks without end makes its siblings' forks fail too, but the lab's supervisor
+# and srun keep the user's own, much higher limit. ``--pids-limit`` stays for hosts that
+# delegate the pids controller. Ref: Linux man-pages, getrlimit(2), RLIMIT_NPROC.
+TRIAL_NPROC = (
+    16384  # 4 trials of a node x podman's former per-container 4096; provisional
+)
 TRIAL_LIMITS = (
     "--security-opt=seccomp=/etc/containers/seccomp.json",
     "--cap-drop=all", "--security-opt=no-new-privileges",
     "--read-only", "--read-only-tmpfs=false", "--tmpfs=/tmp:rw,nosuid,nodev,size=8g",
-    "--pids-limit=4096",
+    "--pids-limit=4096", f"--ulimit=nproc={TRIAL_NPROC}:{TRIAL_NPROC}",
 )  # fmt: skip
 # Site flags that would weaken a container's wall (privileges, host namespaces, the
-# system-call filter, the podman-hpc hook, extra mounts or variables); refused in the site
+# system-call filter, the podman-hpc hook, extra mounts or variables, the process limit, or the
+# out-of-memory killer, which is what enforces a memory cap); refused in the site
 # flags of agents (autoresearch.agent) and trials alike.
 WEAKENING_FLAG = re.compile(
     r"(--(privileged|cap-add|network(?!=)|network=host|net|pid|ipc|uts|userns|security-opt|"
-    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns)|-v|-e)\b"
+    r"annotation|volumes-from|volume|mount|env|device|pod|cgroupns|ulimit|oom-kill-disable|oom-score-adj)|-v|-e)\b"
 )
 # Hidden kinds (spec Sec. 3.4): id prefix of each. ``H-`` and ``L-`` have their own sequences.
 RUN_PREFIX = {"full_eval": "H", "locked_test": "H", "planted": "L"}
 MAX_OVERRIDES, MAX_VALUE_CHARS = 64, 256  # gate 2 limits (spec Sec. 5.3)
 CANCEL_POLL_S = 30  # spec. Sec. 4: the job checks the cancel files every 30 s
+LOG_TAIL_BYTES = (
+    1 << 20
+)  # of each of a trial's logs; agents see the last 8 KiB (spec Sec. 4.2); provisional
 HOST_PATH = "/usr/bin:/bin"  # PATH of the container tool's cleaned environment
+# Errors a trial can cause in its own ``out/`` (a folder made unreadable, removed or swapped
+# for a link): at a check, the trial is stopped. Any other errno (EIO, ESTALE, ...) is the
+# file system's, so the check is tried again at the next interval. ``scorer.py`` is mounted
+# alone into its container and cannot import this file: it keeps a copy of this set, and
+# ``tests/test_trial.py`` asserts the two are equal.
+TRIAL_FAULT_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.ENOENT, errno.ELOOP, errno.ENOTDIR}
+)
 
 # Ids name folders and containers: no leading "." (".." would be the parent) or "-" (an option).
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -99,8 +126,8 @@ def utc_now(seconds: float | None = None) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
-    """Write ``text`` to ``path`` so that a crash leaves the old or the new file, never half.
+def write_durable(path: Path, text: str | bytes, mode: int = 0o666) -> None:
+    """Write ``text`` (or raw bytes: a log tail may cut a character) to ``path`` so that a crash leaves the old or the new file, never half.
 
     Temporary file in the same folder, flush, ``fsync``, ``os.replace``, ``fsync`` of the
     folder (interface specification Sec. 9, write rules). ``mode`` is the file's mode before
@@ -112,7 +139,10 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
     tmp.unlink(
         missing_ok=True
     )  # a leftover of a crashed write, whose mode or link is unknown
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w") as f:
+    with os.fdopen(
+        os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode),
+        "wb" if isinstance(text, bytes) else "w",
+    ) as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
@@ -124,14 +154,21 @@ def write_durable(path: Path, text: str, mode: int = 0o666) -> None:
         os.close(fd)
 
 
-def check_wall_flags(flags: list[str], what: str) -> None:
-    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches.
+def check_wall_flags(
+    flags: list[str], what: str, memory_mib: int | None = None
+) -> None:
+    """Refuse a site file's container flags (trial, scorer, fetch) that lack ``--network=none`` or hold one :data:`WEAKENING_FLAG` matches, and a trial's memory cap that is not an int of at least 1.
+
+    ``memory_mib`` is checked when given: ``srun --mem=0`` means all the memory of the node, and a
+    ``bool`` is not a size.
 
     Raises
     ------
     ValueError
-        Naming ``what`` and the flags.
+        Naming ``what`` and the flags, or the memory cap.
     """
+    if memory_mib is not None and (type(memory_mib) is not int or memory_mib < 1):
+        raise ValueError(f"memory_mib must be an int of at least 1, got {memory_mib!r}")
     if "--network=none" not in flags or any(WEAKENING_FLAG.match(f) for f in flags):
         raise ValueError(
             f"{what} flags must hold --network=none and nothing that weakens the wall: {flags}"
@@ -275,7 +312,10 @@ def write_inputs(
     seed_key, steps_key : str
         Hydra keys the lab sets from ``seed`` (int >= 0) and ``steps`` (int >= 1).
     outputs : dict
-        The template's ``outputs`` (``format``, ``files``, ``max_bytes``), kept for the scorer.
+        The template's ``outputs`` (``format``, ``files``) with ``max_bytes``, ``max_entries`` and
+        ``max_depth`` (ints >= 1; :func:`autoresearch.scoring.create_run` fills them from the
+        scorer's limits). The scorer reads the files, and the supervisor of :func:`run_step`
+        stops a trial whose ``out/`` passes a limit.
     overrides : dict
         Scalar Hydra overrides (see :func:`override_arg`).
     overridable : list of str or None
@@ -322,6 +362,9 @@ def write_inputs(
         raise ValueError(
             f"outputs must be a mapping with a list of file patterns: {outputs!r}"
         )
+    for key in ("max_bytes", "max_entries", "max_depth"):
+        if type(outputs.get(key)) is not int or outputs[key] < 1:
+            raise ValueError(f"outputs.{key} must be an integer >= 1, got {outputs.get(key)!r}")  # fmt: skip
     _check(re.compile(r"[A-Za-z0-9._/-]+"), workdir, "workdir")
     if workdir.startswith("/") or ".." in workdir.split("/"):
         raise ValueError(f"workdir must stay below /work, got {workdir!r}")
@@ -347,6 +390,7 @@ def build_script(
     batch_id: str,
     job_python: str,
     podman_scratch: Path,
+    memory_mib: int,
     flags: list[str],
     gpus_per_node: int,
 ) -> str:
@@ -356,7 +400,7 @@ def build_script(
     Sec. 4.1, "Script"). It records where it started (the wrapper leaves it in the
     checkout, which is the code mounted into the containers), changes to the lab-owned
     trials folder, starts one :func:`run_step` per trial in the background with its
-    output in the trial's own logs, waits for all, prints the result line the_lab.api
+    own output in the trial's ``supervisor.log``, waits for all, prints the result line the_lab.api
     reads and exits 0, so one failed trial never fails the batch. It has no ``export``
     line (the_lab.api would hoist it above the preamble).
 
@@ -372,6 +416,8 @@ def build_script(
         Absolute path of the Python that runs this file on the compute node.
     podman_scratch : pathlib.Path
         Folder that is ``HOME`` and ``SCRATCH`` for every podman-hpc call (spec. Sec. 2.2).
+    memory_mib : int
+        Memory of one trial in MiB, at least 1: each step's ``srun --mem`` (:func:`step_command`).
     flags : list of str
         ``containers.trial_flags`` of the site file (network off, GPU).
     gpus_per_node : int
@@ -380,7 +426,8 @@ def build_script(
     Raises
     ------
     ValueError
-        If a value is not plain, the ids repeat, there are more trials than GPUs, or the
+        If a value is not plain, ``memory_mib`` is not an int of at least 1 (a ``bool`` is
+        refused), the ids repeat, there are more trials than GPUs, or the
         flags lack ``--network=none`` or hold a flag :data:`WEAKENING_FLAG` refuses.
     """
     if not 1 <= len(trial_ids) <= gpus_per_node or len(set(trial_ids)) != len(
@@ -388,7 +435,7 @@ def build_script(
     ):
         raise ValueError(f"need 1 to {gpus_per_node} distinct trials, got {trial_ids}")
     _check(_ID, batch_id, "batch id")
-    check_wall_flags(flags, "trial")
+    check_wall_flags(flags, "trial", memory_mib)
     for path in (trials_dir, job_python, podman_scratch):
         _check(_ABS_PATH, str(path), "path")
     launcher = shlex.join([job_python, "-I", str(Path(__file__).resolve()), "step"])
@@ -403,12 +450,11 @@ def build_script(
             [
                 f"{trials_dir}/{trial_id}",
                 str(podman_scratch),
+                str(memory_mib),
                 *(_check(_FLAG, f, "flag") for f in flags),
             ]
         )
-        lines.append(
-            f'{launcher} "$code" {args} > {trial_id}/stdout.log 2> {trial_id}/stderr.log &'
-        )
+        lines.append(f'{launcher} "$code" {args} > {trial_id}/supervisor.log 2>&1 &')
     lines += [
         "wait",
         f"echo '{json.dumps({'lab_batch': batch_id, 'trials': len(trial_ids)})}'",
@@ -433,7 +479,12 @@ def container_env(podman_scratch: Path) -> dict[str, str]:
 
 
 def step_command(
-    code_dir: Path, trial_dir: Path, podman_scratch: Path, flags: list[str], name: str
+    code_dir: Path,
+    trial_dir: Path,
+    podman_scratch: Path,
+    memory_mib: int,
+    flags: list[str],
+    name: str,
 ) -> list[str]:
     """Return the argument list of one trial's ``srun`` step (never run through a shell).
 
@@ -444,18 +495,29 @@ def step_command(
     ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
     :data:`TRIAL_LIMITS` follow the site's flags.
 
+    The trial's memory is capped by ``srun --mem``, not by podman's ``--memory``: measured
+    on Perlmutter on 15 Dec 2026 (``docs/sites/perlmutter.qmd`` Sec. 6), podman-hpc's
+    ``--memory`` is ignored inside a job step on a compute node (a trial capped at 120 GiB
+    touched 180 GiB and exited 0; ``memory.max`` in the container read ``max``), while a step
+    with ``--mem=8G`` that touched 12 GiB was OOM-killed and its sibling step, which touched
+    4 GiB, finished. ``--mem`` is the real memory per node of the step (Slurm ``srun`` man page,
+    https://slurm.schedmd.com/srun.html#OPT_mem; ``M`` is MiB).
+
     Parameters
     ----------
     code_dir : pathlib.Path
         The batch's checkout (the agent's commit).
     trial_dir : pathlib.Path
         The trial folder holding ``inputs.json`` and ``out/``.
-    podman_scratch, flags
+    podman_scratch, memory_mib, flags
         As in :func:`build_script`.
     name : str
         Container name, so that a cancelled trial's container can be killed by name.
     """
     _check(_ABS_PATH, str(code_dir), "code path")  # a ":" or "," would misparse in -v
+    check_wall_flags(
+        flags, "trial", memory_mib
+    )  # again here: run_step may be called directly
     spec = json.loads((trial_dir / "inputs.json").read_text())
     env = ",".join(f"{k}={v}" for k, v in container_env(podman_scratch).items())
     mounts = [
@@ -481,7 +543,7 @@ def step_command(
             mounts.append((trial_dir / folder, target, ":ro"))
     private = ["-e", "PYTHONPATH=/private"] if mounts[-1][1] == "/private" else []
     return [
-        shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--export={env}",
+        shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={memory_mib}M", f"--export={env}",
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,
         "-e", "HOME=/tmp", "-e", "CUDA_VISIBLE_DEVICES", *private, "--workdir", f"{WORK}/{spec['workdir']}",
         *(arg for src, dst, mode in mounts for arg in ("-v", f"{src}:{dst}{mode}")),
@@ -489,20 +551,151 @@ def step_command(
     ]  # fmt: skip
 
 
+def tree_usage(
+    root: Path | str, max_entries: int, max_bytes: int, max_depth: int | None = None
+) -> tuple[int, int, int, int]:
+    """Count the entries below ``root``, add up the sizes of its regular files and find how deep its folders nest, stopping as soon as a limit is passed.
+
+    Every entry counts (files, folders, links, FIFOs, sockets, devices). A regular file
+    counts ``max(st_size, st_blocks * 512)`` bytes (``st_blocks`` is in 512-byte units, ``man 2
+    stat``): the blocks it holds on disk, which can exceed its size (space reserved with
+    ``fallocate(FALLOC_FL_KEEP_SIZE)``, or the rounding up to whole blocks), and for a sparse
+    file its size. The scorer's ``outputs.max_bytes`` check adds up ``st_size`` only, so this
+    measure is the larger of the two: a trial can be stopped here that the scorer would
+    accept, never the other way round. Links are never followed: a link is one entry of no
+    size. Space held by a file the trial unlinked but keeps open has no name and is not seen
+    (``docs/notes/issues/trial_disk_use_outside_names.md``). Folders are opened
+    with ``O_NOFOLLOW | O_DIRECTORY`` and listed through their descriptor
+    (``os.scandir(fd)``), as in the scorer (R-READ step 5, interface specification Sec. 9),
+    and the walk is iterative, so a tree nested deeper than Python's recursion limit is fine.
+    A folder's descriptor is closed once its last subfolder is opened, so a deep chain holds
+    two descriptors, not one per level. The walk visits at most ``max_entries + 1`` entries.
+
+    This does not reuse :func:`autoresearch.scorer.list_tree`: ``scorer.py`` imports NumPy and
+    is mounted alone into its container, and this file must stay standard-library only.
+    The two also differ on purpose: ``list_tree`` refuses a link or a hard link, while this
+    only measures.
+
+    Parameters
+    ----------
+    root : pathlib.Path or str
+        Folder to measure (a trial's ``out/``, an agent's folder). A link here is an error.
+    max_entries, max_bytes : int
+        Stop once the entry count or the byte total is larger than this.
+    max_depth : int or None
+        Stop once a folder is nested deeper than this (the folders directly in ``root`` are at
+        depth 1, as in ``list_tree``). ``None``: no limit.
+
+    Returns
+    -------
+    tuple of int
+        ``(entries, bytes, depth, vanished)``: the totals when the walk ended (just past a
+        limit, if one was passed, so the caller tests ``entries > max_entries``,
+        ``bytes > max_bytes`` and ``depth > max_depth``), the deepest folder level seen and the
+        number of entries that vanished during the walk (renamed or removed between being
+        listed and being read). A walk with ``vanished > 0`` may have missed files, so a caller
+        that must not be fooled by a trial that keeps renaming folders treats it as
+        inconclusive.
+
+    Raises
+    ------
+    OSError
+        If ``root`` or a folder below it cannot be opened or listed (permission, a link
+        swapped in for a folder, a path too long). An entry that vanishes during the walk is
+        skipped and counted.
+    """
+    entries = size = deepest = vanished = 0
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    stack = [
+        [os.open(root, flags), None, 0]
+    ]  # [descriptor, subfolders left to open, depth]
+    try:
+        while stack:
+            frame = stack[-1]
+            fd, subdirs, depth = frame
+            if subdirs is None:  # a folder not listed yet
+                subdirs = frame[1] = []
+                with os.scandir(fd) as scan:
+                    for entry in scan:
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            vanished += 1
+                            continue
+                        entries += 1
+                        if stat.S_ISDIR(info.st_mode):
+                            subdirs.append(entry.name)
+                        elif stat.S_ISREG(info.st_mode):
+                            size += max(
+                                info.st_size, info.st_blocks * 512
+                            )  # man 2 stat
+                        if entries > max_entries or size > max_bytes:
+                            return entries, size, deepest, vanished
+            if not subdirs:
+                os.close(stack.pop()[0])
+                continue
+            deepest = max(deepest, depth + 1)
+            if max_depth is not None and depth + 1 > max_depth:
+                return entries, size, deepest, vanished
+            try:
+                child = os.open(subdirs.pop(), flags, dir_fd=fd)
+            except FileNotFoundError:
+                vanished += 1
+                continue
+            if not subdirs:  # nothing else to open from this folder
+                os.close(stack.pop()[0])
+            stack.append([child, None, depth + 1])
+        return entries, size, deepest, vanished
+    finally:
+        for frame in stack:
+            os.close(frame[0])
+
+
 def run_step(
     code_dir: Path,
     trial_dir: Path,
     podman_scratch: Path,
+    memory_mib: int,
     flags: list[str],
     poll_s: float = CANCEL_POLL_S,
 ) -> int | None:
-    """Run one trial as an ``srun`` step and record ``started`` and ``exit`` (spec. Sec. 4.1).
+    """Run one trial as an ``srun`` step and record ``started``, the logs and ``exit`` (spec. Sec. 4.1).
 
-    Skips the trial if its ``cancel`` file exists. Otherwise writes ``started`` (time and
-    host), runs the step, checks for ``cancel`` every ``poll_s`` seconds and, once it is
-    there, kills the trial's container by name at every check until the step ends (the
-    other steps keep running), then writes ``exit`` (time, exit code, elapsed seconds).
-    Both files use :func:`write_durable`.
+    Skips the trial if its ``cancel`` file exists. Otherwise:
+
+    1. Writes ``started`` (time and host) and empty ``stdout.log`` and ``stderr.log``.
+    2. Runs the step with its output in pipes. Two threads keep the last
+       :data:`LOG_TAIL_BYTES` of each stream, so a trial that prints for hours cannot fill
+       the disk. Every ``poll_s`` seconds, and at the end, the logs are rewritten (with
+       :func:`write_durable`) if something new arrived.
+    3. At every check it looks for ``cancel`` and measures ``out/`` with :func:`tree_usage`
+       against the ``outputs`` limits of ``inputs.json`` (``max_bytes``, ``max_entries``,
+       ``max_depth``). Once ``cancel`` exists or a limit is passed, or ``out/`` cannot be
+       measured because of something the trial did (fail closed: it may have made it
+       unreadable; see :data:`TRIAL_FAULT_ERRNOS`), or two checks in a row lost entries that
+       vanished during the walk or failed with an error that is not in that set (a trial
+       that keeps renaming folders, or provokes errors such as ``ESTALE``), it kills the
+       trial's container by name at every check until the step ends (the other steps keep
+       running). One such inconclusive check is printed to the supervisor's own stderr and
+       the check is tried again at the next interval. A limit or a failure adds
+       ``[lab] the trial was stopped: <reason>`` as the last line of ``stderr.log``; the step
+       then ends with a nonzero code, which is how the lab sees it, and the contents of
+       ``out/`` are removed once the container is gone (the trial is failed and nothing in it
+       is scored). A log that cannot be written is printed to the supervisor's stderr and
+       tried again at the next write; it never stops the watch.
+    4. Writes ``exit`` (time, exit code, elapsed seconds).
+
+    When run as the main thread, ``SIGTERM`` (Slurm sends it at the walltime and kills after
+    ``KillWait``) rewrites the logs at once and ends the process. It writes ``exit`` only if
+    the step has already returned, with the step's own code; otherwise there is no ``exit``
+    and the lab settles the trial from Slurm's state (``walltime``, ``no_exit``). The handler
+    stays until the final record is written. The reader threads are given at most ``poll_s``
+    seconds to finish after the step ends: a leftover process holding the pipe must not hold
+    the supervisor.
+
+    A trial past its ``memory_mib`` is OOM-killed by Slurm (measured on Perlmutter on 15 Dec 2026,
+    ``docs/sites/perlmutter.qmd`` Sec. 6: ``sacct`` state ``OUT_OF_MEMORY``); ``srun`` then
+    returns a nonzero code, which is what ``exit`` records, so the trial fails alone.
 
     Returns
     -------
@@ -512,21 +705,117 @@ def run_step(
     cancel = trial_dir / "cancel"
     if cancel.exists():
         return None
+    # An ``inputs.json`` written before these limits existed (a job queued over an upgrade) has no
+    # such key: that limit is then off.
+    outputs = json.loads((trial_dir / "inputs.json").read_text())["outputs"]
+    limits = {
+        k: outputs.get(k, math.inf) for k in ("max_bytes", "max_entries", "max_depth")
+    }
     write_durable(
         trial_dir / "started",
         json.dumps({"at": utc_now(), "host": socket.gethostname()}) + "\n",
     )
+    logs = ("stdout.log", "stderr.log")
+    tails, received, written = (
+        {n: bytearray() for n in logs},
+        dict.fromkeys(logs, 0),
+        {},
+    )
+    lock = (
+        threading.RLock()
+    )  # re-entrant: the SIGTERM handler may run inside a locked block
+    for log in logs:
+        write_durable(trial_dir / log, b"")
+
+    def drain(pipe: IO[bytes], log: str) -> None:
+        with pipe:  # closed by the thread that reads it
+            for chunk in iter(lambda: pipe.read1(1 << 16), b""):
+                with lock:
+                    tails[log] += chunk
+                    del tails[log][:-LOG_TAIL_BYTES]
+                    received[log] += len(chunk)
+
+    def record(code: int | None = None, reason: str | None = None) -> None:
+        """Rewrite the logs that changed (with the reason as the last line of ``stderr.log``); with a ``code`` also write ``exit``.
+
+        A file that cannot be written (disk quota, I/O error) is reported on the supervisor's
+        stderr and the others are still written; a log is tried again at the next call.
+        """
+        with lock:
+            line = (
+                f"\n[lab] the trial was stopped: {reason}\n".encode() if reason else b""
+            )
+            if line and not tails["stderr.log"].endswith(
+                line
+            ):  # a SIGTERM may repeat the call
+                tails["stderr.log"] += line
+                received["stderr.log"] += 1
+            news = {n: (bytes(tails[n]), received[n]) for n in logs if received[n] != written.get(n, 0)}  # fmt: skip
+        writes = [(trial_dir / log, data, count) for log, (data, count) in news.items()]
+        if code is not None:
+            elapsed = round(time.monotonic() - begin, 3)
+            exit_text = json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": elapsed}) + "\n"  # fmt: skip
+            writes.append((trial_dir / "exit", exit_text, None))
+        for path, data, count in writes:
+            try:
+                write_durable(path, data)
+            except OSError as error:
+                print(
+                    f"[lab] cannot write {path}: {error}", file=sys.stderr, flush=True
+                )
+            else:
+                written[path.name] = count
+
     begin = time.monotonic()
     name = f"{trial_dir.name}-{os.getpid()}"
     step = subprocess.Popen(  # noqa: S603  (an argument list of validated values, no shell)
-        step_command(code_dir, trial_dir, podman_scratch, flags, name)
+        step_command(code_dir, trial_dir, podman_scratch, memory_mib, flags, name),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )  # fmt: skip
+    readers = [threading.Thread(target=drain, args=(p, n), daemon=True) for p, n in zip((step.stdout, step.stderr), logs, strict=True)]  # fmt: skip
+    for reader in readers:
+        reader.start()
+    reason = previous = None
+    unsure = (
+        0  # inconclusive checks in a row: entries vanished, or the file system failed
     )
+    if threading.current_thread() is threading.main_thread():
+
+        def on_sigterm(signum: int, frame: object) -> NoReturn:
+            record(step.returncode, reason)  # ``exit`` only if the step has returned
+            raise SystemExit(128 + signum)
+
+        previous = signal.signal(signal.SIGTERM, on_sigterm)
     while True:
         try:
             code = step.wait(timeout=poll_s)
             break
         except subprocess.TimeoutExpired:
-            if cancel.exists():
+            if not reason:
+                try:
+                    entries, size, depth, vanished = tree_usage(trial_dir / "out", limits["max_entries"], limits["max_bytes"], limits["max_depth"])  # fmt: skip
+                except OSError as error:
+                    if error.errno in TRIAL_FAULT_ERRNOS:
+                        reason = f"out/ cannot be measured ({error.strerror or type(error).__name__})"
+                    else:  # maybe the file system's fault: try again at the next check
+                        print(f"[lab] cannot measure {trial_dir}/out: {error}", file=sys.stderr, flush=True)  # fmt: skip
+                        unsure += 1
+                else:
+                    reason = (
+                        f"out/ holds more than {limits['max_bytes']} bytes (outputs.max_bytes)" if size > limits["max_bytes"]
+                        else f"out/ holds more than {limits['max_entries']} entries (outputs.max_entries)" if entries > limits["max_entries"]
+                        else f"out/ nests folders deeper than {limits['max_depth']} (outputs.max_depth)" if depth > limits["max_depth"]
+                        else None
+                    )  # fmt: skip
+                    unsure = unsure + 1 if vanished else 0
+                # Fail closed after two inconclusive checks in a row. A walk that lost entries may
+                # have missed files, and a trial that keeps renaming folders could hide them, or
+                # provoke errors such as ESTALE, at every check; a checkpoint rotation or a real
+                # file-system fault rarely spans two checks (reasoning, not measured). A real fault
+                # that lasts that long stops the trial as its own failure, which is accepted.
+                if unsure >= 2 and not reason:
+                    reason = "out/ cannot be measured (two checks in a row were inconclusive)"
+            if cancel.exists() or reason:
                 # Measured on Perlmutter: SIGTERM to srun ends the step but leaves the
                 # container running, so the container is killed by name; ``--rm`` then
                 # removes it and srun returns. The kill is repeated at every poll until the
@@ -539,12 +828,41 @@ def run_step(
                     env=container_env(podman_scratch),
                     capture_output=True,
                 )
-    elapsed = time.monotonic() - begin
-    write_durable(
-        trial_dir / "exit",
-        json.dumps({"at": utc_now(), "exit_code": code, "elapsed_s": round(elapsed, 3)})
-        + "\n",
-    )
+            record()
+    # Slurm forwards srun's output, so on a node nothing outside holds the pipes; the bound
+    # is for a process that does (a test's fake container) and for safety.
+    deadline = time.monotonic() + poll_s
+    for reader in readers:
+        reader.join(max(0.0, deadline - time.monotonic()))
+    # A trial stopped for a limit is failed and nothing in it is scored: leave nothing on scratch.
+    if reason:
+        out, failed = trial_dir / "out", []
+
+        def unlock(function: object, path: str, error: BaseException) -> None:
+            """``shutil.rmtree`` handler: note the failure, free the folder (and its parent) the trial locked, for the second pass."""
+            failed.append(f"{path}: {error}")
+            for folder in (Path(path), Path(path).parent):
+                with contextlib.suppress(OSError):
+                    if folder.is_dir() and not folder.is_symlink():
+                        folder.chmod(0o700)
+
+        for _ in range(2):  # the second pass removes what the first one unlocked
+            failed.clear()
+            try:
+                out.chmod(0o700)
+                for child in out.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child, onexc=unlock)
+                    else:
+                        child.unlink()
+            except OSError as error:
+                failed.append(str(error))
+        if failed:
+            print(f"[lab] could not clear {out}: {failed[:3]}", file=sys.stderr, flush=True)  # fmt: skip
+    record(code, reason)
+    # The handler goes back last: a SIGTERM until the final record still finds it.
+    if previous is not None:
+        signal.signal(signal.SIGTERM, previous)
     return code
 
 
@@ -569,12 +887,24 @@ def launch(inputs: str = INPUTS, out: str = OUT) -> None:
 
 if __name__ == "__main__":
     # ``run_trial.py`` (no arguments): the container's launcher.
-    # ``trial.py step <code> <trial dir> <podman scratch> <flags>...``: one supervised step.
+    # ``trial.py step <code> <trial dir> <podman scratch> <memory MiB> <flags>...``: one supervised step.
+    usage = f"usage: {sys.argv[0]} | {sys.argv[0]} step CODE TRIAL_DIR PODMAN_SCRATCH MEMORY_MIB [FLAG...]"
     if len(sys.argv) == 1:
         launch()
-    elif sys.argv[1] == "step" and len(sys.argv) >= 5:
-        run_step(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
-    else:
-        sys.exit(
-            f"usage: {sys.argv[0]} | {sys.argv[0]} step CODE TRIAL_DIR PODMAN_SCRATCH [FLAG...]"
+    elif (
+        sys.argv[1] == "step"
+        and len(sys.argv) >= 6
+        and re.fullmatch(r"[1-9][0-9]*", sys.argv[5])
+    ):
+        # A script queued before MEMORY_MIB existed has a flag as its 5th word: it exits here
+        # with the usage message instead of reading the flag as the memory (and ``--mem=0``,
+        # which Slurm reads as all the memory of the node, never reaches ``srun``).
+        run_step(
+            Path(sys.argv[2]),
+            Path(sys.argv[3]),
+            Path(sys.argv[4]),
+            int(sys.argv[5]),
+            sys.argv[6:],
         )
+    else:
+        sys.exit(usage)

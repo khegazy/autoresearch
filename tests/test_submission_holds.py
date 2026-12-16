@@ -18,6 +18,8 @@ from autoresearch.trial import utc_now
 from helpers import (
     GIT_IDENTITY,
     ROOMY,
+    SUBMISSION_LAB,
+    SUBMISSION_SITE,
     Clock,
     cancel,
     cap_config,
@@ -118,6 +120,74 @@ def test_a_job_of_up_to_max_gpus_trials_goes_to_the_shared_qos_with_a_fraction_o
     assert (
         lab.api.experiments["e2"]["meta"]["slurm_options"]["qos"] == "debug" and three
     )
+
+
+@pytest.mark.parametrize(
+    ("seeds", "changes", "mib"),
+    [
+        ([0, 1, 2, 3], {}, 100 * 1024 // 4),  # a whole node shared by four
+        ([0, 1, 2], {}, 100 * 1024 // 3),  # rounded down: never more than the node has
+        ([0], {}, 100 * 1024),
+        (
+            [0, 1],
+            SHARED,
+            100 * 1024 // 4,
+        ),  # shared QOS: half a node for two, a quarter each
+        ([0], SHARED, 100 * 1024 // 4),  # a quarter of a node for one
+    ],
+)
+def test_each_trial_gets_an_equal_part_of_the_memory_its_job_has_to_srun_and_podman_gets_only_the_site_flags(
+    tmp_path, seeds, changes, mib
+):
+    site = {**changes, "node_memory_gib": 100, "containers": {"podman_scratch": "/tmp/podman", "trial_flags": ["--network=none", "--gpu"]}}  # fmt: skip
+    lab = make_submission(tmp_path, site_changes=site)
+    submit(lab, seeds=seeds)
+    lab.sub.step()
+    [exp] = lab.api.experiments.values()
+    steps = [line.split(" >")[0].split() for line in exp["script"].splitlines() if " step " in line]  # fmt: skip
+    assert len(steps) == len(seeds)
+    for words in (
+        steps
+    ):  # the memory is the step's own argument; podman gets only the site's flags
+        assert words[-3:] == [str(mib), "--network=none", "--gpu"]
+
+
+@pytest.mark.parametrize(
+    "flag", [["--memory=1g"], ["--memory", "1g"], ["--memory-swap=2g"], ["--memory-reservation", "1g"], ["-m", "1g"], ["-m1g"]]
+)  # fmt: skip
+def test_the_site_file_may_not_set_the_memory_of_a_trial(flag):
+    containers = {
+        **SUBMISSION_SITE["containers"],
+        "trial_flags": ["--network=none", *flag],
+    }
+    with pytest.raises(ValueError, match="trial_flags must not set memory"):
+        submission.SiteSettings.model_validate(
+            {**SUBMISSION_SITE, "containers": containers}
+        )
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, True, "big", None])
+def test_a_template_with_a_bad_max_bytes_is_refused_when_the_lab_loads(bad):
+    template = SUBMISSION_LAB["templates"]["poisson"]
+    with pytest.raises(ValueError, match=r"outputs\.max_bytes"):
+        submission.Template.model_validate(
+            {**template, "outputs": {**template["outputs"], "max_bytes": bad}}
+        )
+    submission.Template.model_validate(
+        {**template, "outputs": {**template["outputs"], "max_bytes": 1}}
+    )
+    submission.Template.model_validate(template)  # absent: the scorer's default applies
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, None, "many"])
+def test_the_site_file_must_give_the_node_memory_as_a_whole_number_of_gib(bad):
+    with pytest.raises(ValueError, match="node_memory_gib"):
+        submission.SiteSettings.model_validate(
+            {**SUBMISSION_SITE, "node_memory_gib": bad}
+        )
+    site = {k: v for k, v in SUBMISSION_SITE.items() if k != "node_memory_gib"}
+    with pytest.raises(ValueError, match="node_memory_gib"):
+        submission.SiteSettings.model_validate(site)
 
 
 @pytest.mark.parametrize(

@@ -1250,6 +1250,11 @@ def test_replace_refuses_everything_but_students_and_a_second_replace(lab):
         sessions.replace("postdoc")
     sessions.create(STUDENT)
     assert sessions.replace(STUDENT) == "student1-g2"
+    assert (
+        sessions.replace(STUDENT) == "student1-g2"
+    )  # never started (its proxy socket may have failed): repeatable
+    assert sessions.read_record("student1-g2").stop_reason == "created"
+    start(lab, sessions, "student1-g2")
     with pytest.raises(ValueError, match="already replaced by student1-g2"):
         sessions.replace(STUDENT)
     assert sessions.replace("student1-g2") == "student1-g3"
@@ -1560,3 +1565,11 @@ def test_revive_leaves_a_dead_agent_for_the_next_check_when_memory_is_short(
     assert sessions.read_record(STUDENT).state == "running" and not sessions.is_running(
         STUDENT
     )
+
+
+def test_the_agent_folder_limits_are_settings_with_checked_values():
+    config = sessions_module.LabManagerConfig()
+    assert (config.agent_folder_max_gib, config.agent_folder_max_files) == (10, 200_000)
+    for bad in ({"agent_folder_max_gib": 0}, {"agent_folder_max_files": 0}, {"agent_folder_max_files": 1.5}):  # fmt: skip
+        with pytest.raises(ValueError):
+            sessions_module.LabManagerConfig(**bad)

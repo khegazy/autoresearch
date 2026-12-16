@@ -18,7 +18,7 @@ from autoresearch.records import (
     read_state_json,
 )
 from autoresearch.submission import SubmitTrial
-from autoresearch.trial_tools import round_to
+from autoresearch.trial_tools import STDERR_BYTES, round_to
 
 from helpers import BIG_BUDGET, PROXY_AGENTS, ROOMY, make_agent, make_phase1
 
@@ -100,6 +100,19 @@ def test_get_trial_returns_state_run_result_score_and_the_two_log_tails(tmp_path
     assert "\x1b" not in got["stderr_tail"] and got["stderr_tail"].endswith(
         "bad [31mred[0m"
     )
+
+
+def test_the_line_that_says_why_a_trial_was_stopped_is_the_end_of_its_stderr_tail(
+    tmp_path,
+):
+    """The supervisor (``trial.run_step``) ends ``stderr.log`` with this line; agents must see it."""
+    lab = make_phase1(tmp_path)
+    [trial] = submit(lab)
+    reason = "[lab] the trial was stopped: out/ holds more than 10000 entries (outputs.max_entries)"
+    (lab.root / "trials" / trial / "stderr.log").write_text("".join(f"line {i}\n" for i in range(5000)) + f"\n{reason}\n")  # fmt: skip
+    got = lab.call(lab.agent, "get_trial", trial=trial)
+    assert got["stderr_tail"].splitlines()[-1] == reason
+    assert len(got["stderr_tail"]) <= STDERR_BYTES
 
 
 def test_a_peer_and_the_postdoc_see_the_same_visible_trial(tmp_path):
