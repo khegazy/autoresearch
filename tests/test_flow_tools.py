@@ -184,7 +184,11 @@ def test_a_student_cannot_set_the_lab_s_or_the_postdoc_s_fields(tmp_path, smuggl
         ({"trial_steps": 20001}, "invalid"),
         ({"builds_on": None}, "invalid"),
         ({"body": "x" * 20001}, "invalid"),
-        ({"claim": "x" * 5000}, "too_long"),
+        (
+            {"claim": "x" * 201},
+            "invalid",
+        ),  # one line of at most 200 characters (console plan 3.1)
+        ({"claim": "two\nlines"}, "invalid"),
     ],
 )
 def test_a_bad_approach_note_is_refused_and_leaves_no_thread_and_no_record(
@@ -206,6 +210,13 @@ def test_the_step_limit_is_inclusive(tmp_path):
     lab = lab_with(tmp_path)
     assert lab.call(
         lab.agent, "write_approach_note", **{**APPROACH, "trial_steps": 20000}
+    )["ok"]
+
+
+def test_a_claim_of_200_characters_is_accepted(tmp_path):
+    lab = lab_with(tmp_path)
+    assert lab.call(
+        lab.agent, "write_approach_note", **{**APPROACH, "claim": "x" * 200}
     )["ok"]
 
 
@@ -651,8 +662,13 @@ def test_the_postdoc_answers_marks_and_closes_and_the_student_reopens(tmp_path):
     lab = lab_with(tmp_path)
     asked(lab)
     got = lab.call(
-        POSTDOC, "reply_request", request="R-0001", text="try Adam", mark="warranted"
-    )
+        POSTDOC,
+        "reply_request",
+        request="R-0001",
+        text="try Adam",
+        mark="warranted",
+        summary="Use Adam.",
+    )  # a blocked request is answered with its summary (console plan R9)
     assert got == {
         "ok": True,
         "request": "R-0001",
@@ -667,9 +683,14 @@ def test_the_postdoc_answers_marks_and_closes_and_the_student_reopens(tmp_path):
         == "open"
     )
     assert (
-        lab.call(POSTDOC, "reply_request", request="R-0001", text="done", close=True)[
-            "status"
-        ]
+        lab.call(
+            POSTDOC,
+            "reply_request",
+            request="R-0001",
+            text="done",
+            close=True,
+            summary="Adam it is.",
+        )["status"]
         == "closed"
     )
     assert [(p, s, b["thread_id"]) for p, s, b in lab.posts[1:]] == [("/api/v1/messages", "api-postdoc", 101), ("/api/v1/messages", "api-student1-g1", 101), ("/api/v1/messages", "api-postdoc", 101)]  # fmt: skip
@@ -741,6 +762,7 @@ def test_a_reply_too_long_or_past_the_counter_changes_nothing(tmp_path):
         request="R-0001",
         text="x" * 4001,
         close=True,
+        summary="s",
     )
     lab.writes["postdoc"] = 30
     refused(
@@ -751,6 +773,7 @@ def test_a_reply_too_long_or_past_the_counter_changes_nothing(tmp_path):
         request="R-0001",
         text="t",
         close=True,
+        summary="s",
     )
     assert request(lab).status == "open" and len(lab.posts) == 1
 
@@ -1166,7 +1189,11 @@ def test_a_tool_message_may_mention_a_peer_or_a_student_may_be_mentioned_by_the_
         lab.agent, "request_postdoc", **FIELDS, text="my peer @student2-g1 saw it too"
     )["ok"]
     assert lab.call(
-        POSTDOC, "reply_request", request="R-0001", text="@postdoc noted, @student1-g1"
+        POSTDOC,
+        "reply_request",
+        request="R-0001",
+        text="@postdoc noted, @student1-g1",
+        summary="Noted.",
     )["ok"]
     assert len(lab.posts) == 2
 

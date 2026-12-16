@@ -28,6 +28,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -75,6 +76,27 @@ Originator = Annotated[
     ),
 ]
 Verdict = Literal["good", "bad", "engineer", "refine"]
+
+
+ONE_LINE = r"^[^\n\r]*$"
+LAB_VOICE = re.compile(r"\s*\[(?:lab|professor|stand-in)\]", re.I)
+
+
+def prose(text: str) -> str:
+    """Refuse agent text that starts as a message of the lab, the professor or the stand-in would (console plan R4, D-068).
+
+    The one check of every new agent text field (a checkpoint's prose, an idea note, a closing summary, a direction):
+    a reader could take ``[lab] ...`` for the lab manager. Only a leading tag is refused.
+    """
+    if LAB_VOICE.match(text):
+        raise ValueError("text may not start with [lab], [professor] or [stand-in]")
+    return text
+
+
+Prose = Annotated[str, AfterValidator(prose)]
+Line = Annotated[
+    Prose, StringConstraints(min_length=1, max_length=240, pattern=ONE_LINE)
+]  # one line of a checkpoint's list
 
 
 def ident(prefix: str) -> type[str]:
@@ -208,13 +230,15 @@ class IdeaNote(Record):
     """Idea note (Plan L451-455, L544); no body."""
 
     KIND, PREFIX, PATH = "idea_note", "N", "idea_log/{id}.md"
-    idea: str = own("A")
-    prompted_by: list[str] = own("A", [])
+    idea: Prose = own(
+        "A", min_length=1, max_length=600, pattern=r"^[^\n\r]*(?:\n[^\n\r]*){0,2}$"
+    )  # at most 3 lines; digits allowed (console plan R4)
+    prompted_by: list[str] = own("A", [], max_length=8)
     belongs_to: Annotated[
         str, StringConstraints(pattern=r"^(?:P-[0-9]{3,}|DIR-[0-9]{2,}|outside)$")
     ] = own("A")
     status: Literal["open", "promoted", "parked", "dropped"] = own("P", "open")
-    status_reason: str | None = own("P", None)
+    status_reason: Prose | None = own("P", None, max_length=300)
     comments: list[Comment] = own("L", [])
 
 
@@ -302,17 +326,30 @@ class Checkpoint(Record):
 
     KIND, PREFIX, PATH = "checkpoint", "CP", "problems/{problem}/checkpoints/{id}.md"
     approach: ident("A") = own("A")
-    tried: list[str] = own("A")
+    tried: list[Line] = own(
+        "A", min_length=1, max_length=8
+    )  # prose of a student: digits allowed, shown as "not checked by the lab" (console plan R4)
     best_trial_ids: list[ident("T")] = own("A", [])
-    dead_ends: list[str] = own("A", [])
-    next_step: str = own("A")
-    why: str = own(
-        "A"
-    )  # why the student does the next step (console plan R3, D-068); prose, digits allowed
+    dead_ends: list[Line] = own("A", [], max_length=8)
+    next_step: Prose = own("A", min_length=1, max_length=400)
+    why: Prose = own(
+        "A", min_length=1, max_length=400
+    )  # why the student does the next step (console plan R3)
     scores: dict[str, Any] = own("L", {})
     budget_used: dict[str, Any] = own("L", {})
     current_best: Any = own("L", None)
     open_questions_on_own_findings: list[str] = own("L", [])
+
+    @model_validator(mode="after")
+    def _prose_is_short(self) -> "Checkpoint":
+        if (
+            sum(
+                len(t) for t in [*self.tried, *self.dead_ends, self.next_step, self.why]
+            )
+            > 2000
+        ):
+            raise ValueError("the prose is at most 2000 characters together")
+        return self
 
 
 class Response(Strict):
@@ -533,9 +570,9 @@ class Request(Record):
     fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
     links: list[ident("R")] = own("A", [])
     mark: Literal["warranted", "unwarranted"] | None = own("P", None)
-    closing_summary: str | None = own(
-        "P", None
-    )  # what the discussion settled; required when the postdoc closes a request or answers blocked or more_budget
+    closing_summary: Prose | None = own(
+        "P", None, min_length=1, max_length=600, pattern=ONE_LINE
+    )  # what the discussion settled; the postdoc writes it (``FlowTools.reply_request``)
     student: Agent = own("L")
     judged: bool = own("L")
     status: Literal["open", "held", "answered", "closed"] = own("L", "open")
@@ -603,8 +640,8 @@ class Direction(Record):
     """Direction (Phase 3)."""
 
     KIND, PREFIX, PATH = "direction", "DIR", "directions/{id}.md"
-    title: str = own("A")
-    goal: str = own("A")
+    title: Prose = own("A", min_length=1, max_length=120, pattern=ONE_LINE)
+    goal: Prose = own("A", min_length=1, max_length=1000)
     lab_api_idea_id: str | None = own("L", None)
 
 
@@ -1192,6 +1229,16 @@ def current_mark(decisions: list[Decision], target: str) -> Decision | None:
     """Return the latest ``mark`` entry of ``target`` (spec Sec. 3.2), or None."""
     marks = [d for d in decisions if d.kind == "mark" and d.target == target]
     return marks[-1] if marks else None
+
+
+def approach_ended(report: Report, mark: Decision) -> bool:
+    """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
+
+    The one rule of the Stop gate (``LabView.stop``), of ``FlowTools.write_handoff`` and of ``Submission.summary_due``.
+    """
+    return mark.value == "rejected_by_professor" or (
+        mark.value == "approved_by_professor" and report.stage == "close"
+    )
 
 
 # ---------------------------------------------------------------------------------------

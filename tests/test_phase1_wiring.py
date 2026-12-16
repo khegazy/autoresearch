@@ -26,10 +26,12 @@ POSTDOC = PROXY_AGENTS["postdoc"]
 STUDENT_TOOLS = {
     "submit_trial", "cancel_trial", "get_trial", "leaderboard", "read_rules", "nominate_candidate", "lab_state",
     "wound_down", "write_approach_note", "amend_approach", "write_handoff", "request_postdoc", "reply_request", "submit_report",
+    "post_checkpoint", "post_idea_note",
 }  # fmt: skip
 POSTDOC_TOOLS = {
     "get_trial", "leaderboard", "read_rules", "lab_state", "wound_down", "agree_approach", "reply_request", "record_verdict", "ask_professor",
     "raise_alert", "clear_alert", "allocate_budget", "extend_pool", "write_problem_statement", "write_digest_commentary",
+    "post_idea_note", "set_idea_note_status",
 }  # fmt: skip
 OTHERS = {"get_trial", "leaderboard", "read_rules", "lab_state", "wound_down"}
 APPROACH = {
