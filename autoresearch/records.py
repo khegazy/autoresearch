@@ -1032,7 +1032,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     fields = yaml.safe_load(head)
     if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
         raise ValueError(f"{relative}: unknown record kind")
-    record = KINDS[fields["kind"]].model_validate(fields)
+    try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
+        record = KINDS[fields["kind"]].model_validate(fields)
+    except ValidationError as error:
+        raise ValueError(f"{relative}: {error}") from error
     # The id is a whole path part: A-001 is not in .../A-0012.md.
     name = path_name(type(record), record.id)
     if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):

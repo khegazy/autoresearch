@@ -296,8 +296,8 @@ def test_tail_gives_a_short_file_whole_and_a_long_one_by_its_last_lines(
     got = read_modes(tmp_path, monkeypatch, many, "tail")["found"]["log"]
     lines = got["text"].split("\n")
     assert (
-        got["truncated"] and lines[-2] == "line 999" and len(lines) <= rread.TAIL_LINES
-    )
+        got["truncated"] and lines[-2] == "line 999" and lines[-1] == "" and len(lines) - 1 == rread.TAIL_LINES
+    )  # exactly the last 200 lines; the final newline ends line 999 and is no line of its own  # fmt: skip
     big = b"".join(
         b"x" * 99 + b"\n" for _ in range(2000)
     )  # 200 KB: more bytes than the cap

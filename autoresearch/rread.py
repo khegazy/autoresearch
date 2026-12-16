@@ -220,15 +220,21 @@ def read_end(folder: str, parts: list[str], nbytes: int) -> tuple[bytes, bool]:
 def read_tail(folder: str, parts: list[str]) -> dict[str, Any]:
     """Return the ``tail`` mode's ``{"text", "truncated"}``: the last :data:`TAIL_LINES` lines of at most the last :data:`TAIL_BYTES` bytes, decoded with replacement characters.
 
-    ``truncated`` is true if the file has more than is shown; then a first line that may be cut is left out.
+    ``truncated`` is true if the file has more than is shown; then a first line that may be cut is left out, unless
+    it is the only one (a progress bar writes carriage returns and no newline, so its whole log is one line).
+    The text has at most :data:`TAIL_BYTES` characters, so the console shows it whole.
     """
     data, truncated = read_end(folder, parts, TAIL_BYTES)
-    lines = data.decode("utf-8", "replace").split("\n")
-    if truncated:
+    text = data.decode("utf-8", "replace")
+    end = (
+        "\n" if text.endswith("\n") else ""
+    )  # a final newline ends the last line; it starts no line of its own
+    lines = text.removesuffix("\n").split("\n")
+    if truncated and len(lines) > 1:
         lines = lines[1:]
     if len(lines) > TAIL_LINES:
         lines, truncated = lines[-TAIL_LINES:], True
-    return {"text": "\n".join(lines), "truncated": truncated}
+    return {"text": "\n".join(lines) + end, "truncated": truncated}
 
 
 def read_series(folder: str, parts: list[str]) -> dict[str, Any]:

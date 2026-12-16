@@ -735,7 +735,7 @@ SCENARIOS = {  # name -> (setup(lab), flow_status, start of task)
             ),
         ),
         "abandoned",
-        "working",
+        "nothing; the approach was abandoned",  # was "working": an ended approach says it ended (console review)
     ),
 }
 

@@ -440,11 +440,14 @@ class LabView:
         agent and the locked test at closing (Phase 3) do not exist, so ``in refinement`` is only a verdict
         and ``ablation`` and ``closing`` only the stage a student wrote.
 
-        ``task`` (what the student does or waits for): the session is not running; the approach waits for the
+        ``task`` (what the student does or waits for): the session is not running; the approach was abandoned; the
+        approach ended (writing the handoff, or done); the approach waits for the
         postdoc's agreement; a large batch waits for the professor's approval; a report waits for the postdoc's
         verdict or the professor's mark; a report is being revised; a candidate is under hidden evaluation; trials
-        are in flight; a request is open; the approach ended (writing the handoff, or done); else working, followed by
+        are in flight; a request is open; else working, followed by
         the ``next_step`` of ``checkpoint`` (the approach's newest), shown inert (plan 3.1, rule 10; Q-UI-13 (c)).
+        The plan puts the end (its rule 9) after trials and requests, and has no rule for ``abandoned``; here an ended
+        approach says so first: the student's open request may concern other work, and trials left in flight do not undo the end.
         """
         sub, me = self.sub, approach.student
         mine = [r for r in reports if r.approach == approach.id]
@@ -521,6 +524,16 @@ class LabView:
         )
         if sub.agent_state(me) != "running":
             task = f"session {sub.agent_state(me)}"
+        elif (
+            approach.status == "abandoned"
+        ):  # before the rules of live work: a request or trial of the student is not this approach's task
+            task = "nothing; the approach was abandoned"
+        elif ended:
+            task = (
+                "done; waiting to be replaced"
+                if me in self.finished_students()
+                else "writing the handoff note"
+            )
         elif approach.status == "proposed":
             task = f"waiting for the postdoc to agree to {approach.id}" + (
                 f" (request {note.id})" if note else ""
@@ -538,12 +551,6 @@ class LabView:
             task = f"{len(flying)} trial{'s' * (len(flying) > 1)} in flight ({len(flying) - running} waiting, {running} running) in {', '.join(sorted({sub.runs[t].batch for t in flying}))}"  # fmt: skip
         elif asked:
             task = f"waiting on request {asked.id} ({asked.reason})"
-        elif ended:
-            task = (
-                "done; waiting to be replaced"
-                if me in self.finished_students()
-                else "writing the handoff note"
-            )
         else:
             task = "working (no trial in flight)" + (
                 f"; next step, in the student's words: {show(checkpoint.next_step, 'text')}"

@@ -1315,7 +1315,7 @@ class Console:
         found = (reads.get("trials", {}).get(trial) or {}).get("found", {})
         for name in LOGS:
             tail = found.get(name)
-            out.append(f"<h3>{name}</h3>" + (f"<p>{'The last ' + str(rread.TAIL_LINES) + ' lines or ' + str(rread.TAIL_BYTES // 1024) + ' KiB:' if tail['truncated'] else 'The whole file:'}</p><pre>{t(tail['text'])}</pre>" if tail else "<p>Not read (absent, refused or not reached).</p>"))  # fmt: skip
+            out.append(f"<h3>{name}</h3>" + (f"<p>{'The last ' + str(rread.TAIL_LINES) + ' lines or ' + str(rread.TAIL_BYTES // 1024) + ' KiB:' if tail['truncated'] else 'The whole file:'}</p><pre>{t(tail['text'], limit=rread.TAIL_BYTES)}</pre>" if tail else "<p>Not read (absent, refused or not reached).</p>"))  # fmt: skip
         out.append("<h2>Weights &amp; Biases</h2><p>No link: the upload is held until the owner chooses its design (console plan R11).</p>")  # fmt: skip
         return "".join(out)
 
