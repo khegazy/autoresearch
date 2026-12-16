@@ -9,13 +9,10 @@ opened: 2026-12-15
 
 Found by the adversarial review of the `srun --mem` change (15 Dec 2026).
 
-1. **Shared QOS.** `Submission.launch` gives each trial `node_memory_gib x 1024 x f // n` MiB, with
-   `f < 1` for a job in the shared QOS. The job script the patched the_lab.api writes asks only for
-   `--ntasks=1` and `--gres=gpu:n`, with no `--mem` and no CPU count. If Slurm gives such a job only
-   its default memory per CPU, a step's `--mem` exceeds the job's memory. Nothing is measured: the
-   whole-node case is (`docs/sites/perlmutter.qmd` Section 6). Fix options: write the job's memory
-   explicitly (the patched executor has a `mem` key), or measure the shared QOS first (plan
-   `phase1_completion.md`, job J4). Until then, keep the shared QOS off in a lab's site file.
+1. **Shared QOS: measured, closed (S5, 16 Dec 2026).** A job of 2 trials gets half the node's memory (112.25 GiB)
+   although its script asks for none, and both 56 GiB steps start (`docs/sites/perlmutter.qmd`, Section 15). The
+   shared QOS can be turned back on in a lab's site file (Q-REH-3). What is left: the margin is 256 MiB, so
+   `node_memory_gib` must stay at 224.
 2. **`srun` failing to create the step is still charged to the student.** A step that cannot be
    started by the supervisor (an exception, a missing `srun`, a job script of an older version) is
    now a lab fault (`exit` with `lab_fault`, settled as `node_fault`). When `srun` itself cannot

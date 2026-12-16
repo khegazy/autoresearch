@@ -28,7 +28,7 @@ from autoresearch.agent import podman_env
 from autoresearch.records import RunResult, read_state_json
 from autoresearch.submission import SLURM_LIMIT, CancelTrial, SubmitTrial
 
-from helpers import SUBMISSION_LAB, THE_LAB_PYTHON, real_servers
+from helpers import SUBMISSION_LAB, SUBMISSION_SITE, THE_LAB_PYTHON, real_servers
 
 ALLOCATION = os.environ.get("AUTORESEARCH_GPU_ALLOCATION")
 SCRATCH = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
@@ -55,15 +55,15 @@ TRIAL = [
 ]  # the image's Python: a trial that holds its GPU for 40 s
 
 
-@pytest.fixture(scope="module")
-def lab():
-    """One lab on scratch (job folders must be visible on compute nodes) with real servers, real Slurm and the real trial image."""
-    exists = subprocess.run(
-        ["podman-hpc", "image", "exists", IMAGE],
-        env=podman_env(SCRATCH / "podman"),
-        check=False,
-    )
-    if exists.returncode != 0:
+def site_lab(**site_extra):
+    """One lab on scratch (job folders must be visible on compute nodes) with real servers, real Slurm and the real trial image; ``site_extra`` changes the site file."""
+    # ``image exists`` and ``image inspect`` do not see an image that only the shared, squashed store holds
+    # (built on another login node; docs/sites/perlmutter.qmd, Section 13): the list does, by tag and by digest.
+    listed = subprocess.run(
+        ["podman-hpc", "images", "--format", "{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}"],
+        env=podman_env(SCRATCH / "podman"), capture_output=True, text=True, check=False,
+    ).stdout.split()  # fmt: skip
+    if IMAGE not in listed:
         pytest.skip(f"needs the image {IMAGE} (docs/design/trials.qmd)")
     root = SCRATCH / "tmp" / "site-tests"
     root.mkdir(parents=True, exist_ok=True)
@@ -76,6 +76,7 @@ def lab():
     site = {
         "account": ALLOCATION, "job_python": str(THE_LAB_PYTHON), "query_interval": 30,
         "containers": {"podman_scratch": str(SCRATCH / "podman"), "trial_flags": ["--network=none", "--gpu"]},
+        **site_extra,
     }  # fmt: skip
     try:
         with real_servers(
@@ -87,6 +88,19 @@ def lab():
             yield made
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def lab():
+    yield from site_lab()
+
+
+@pytest.fixture(scope="module")
+def shared_lab():
+    """S5 (owner's yes to Q-REH-4, 16 Dec 2026): the site file with the shared QOS on, as the test lab's site file has it."""
+    yield from site_lab(
+        qos={**SUBMISSION_SITE["qos"], "shared": {"name": "shared", "max_gpus": 2}}
+    )
 
 
 def poll(lab, condition, what):
@@ -227,3 +241,52 @@ def test_a_walltime_above_the_qos_maximum_is_refused_by_sbatch_with_text_the_lim
     if done.returncode == 0:
         pytest.skip("Slurm accepted a 45-minute debug job: no refusal to measure")
     assert done.returncode != 0 and SLURM_LIMIT.search(done.stderr), done.stderr
+
+
+def gib(tres: str) -> float:
+    """The ``mem=`` of a TRES string of ``sacct`` (``...,mem=60G,...``) in GiB."""
+    value = dict(part.split("=", 1) for part in tres.split(",") if "=" in part)["mem"]
+    return float(value[:-1]) * {"K": 2**-20, "M": 2**-10, "G": 1, "T": 1024}[value[-1]]
+
+
+def test_s5_a_batch_of_two_in_the_shared_qos_gets_the_memory_its_steps_ask_and_is_charged_half_a_node(
+    shared_lab,
+):
+    """S5: the job script asks Slurm for no memory, while each step asks ``srun --mem`` of 224 GiB x 2/4 / 2 = 56 GiB.
+
+    Open question of ``docs/notes/issues/shared_qos_step_memory.md``: does a shared job get the memory its
+    steps ask, so that both steps start? The test prints what Slurm gave and fails if the steps could not run.
+    """
+    lab = shared_lab
+    ids = [t["id"] for t in lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[0, 1], approach="A-001"))["trials"]]  # fmt: skip
+    lab.sub.step()
+    batch = lab.sub.experiment["B-000001"]
+    poll(lab, lambda: all(lab.sub.state(t) in ("queued", "running", "finished", "scored", "counted") for t in ids), "the job id")  # fmt: skip
+    job_id = lab.api_clients["visible"].get(f"/api/v1/experiments/{batch['label']}").json()["meta"]["slurm_job_id"]  # fmt: skip
+    flags = wrapper_lines(lab, batch["label"])
+    poll(lab, lambda: lab.sub.experiment["B-000001"]["ended"], "the end of the job")
+    row = sacct(job_id)
+    steps = subprocess.run(["sacct", "-j", job_id, "-P", "-n", "-o", "JobID,ReqMem,AllocTRES,State,ExitCode"], capture_output=True, text=True, check=True).stdout  # fmt: skip
+    shown, sources = charges(lab, ids)
+    elapsed_s, nodes = int(row["ElapsedRaw"]), int(row["NNodes"])
+    half_milli = -(-nodes * elapsed_s * 1000 // (2 * 3600))
+    step_gib = SUBMISSION_SITE["node_memory_gib"] * 0.5 / 2
+    report("S5: 2 trials, shared QOS", {"job id": job_id, "wrapper #SBATCH flags": flags, **{f"sacct {k}": v for k, v in row.items()}, "sacct steps": steps.strip().replace("\n", " ; "), "trial states": [lab.sub.state(t) for t in ids], "lab charge per trial (milli-node-hours)": shown, "half a node (milli-node-hours)": half_milli, "each step's srun --mem (GiB)": step_gib})  # fmt: skip
+    # measured (16 Dec 2026): Slurm shows ``--qos=shared`` as ``gpu_shared``, as it shows ``debug`` as ``gpu_debug``
+    assert row["QOS"] == "gpu_shared" and batch["qos"] == "shared"
+    assert gib(row["AllocTRES"]) >= 2 * step_gib, (
+        "the job got less memory than its two steps ask"
+    )
+    # Both steps were created and ran: judged by Slurm's step records, because the trials' own states also hold
+    # this test lab's scoring, which fails on its made-up evaluator commit.
+    ran = [
+        line.split("|")
+        for line in steps.splitlines()
+        if line.split("|")[0]
+        .partition(".")[2]
+        .isdigit()  # numbered steps, not the job, batch or extern rows
+    ]
+    assert len(ran) == 2 and all(
+        f"mem={step_gib:.0f}G" in r[2] and r[3:5] == ["COMPLETED", "0:0"] for r in ran
+    ), steps
+    assert sources == {"sacct"} and half_milli <= sum(shown) <= half_milli + len(ids)

@@ -1224,3 +1224,18 @@ because all pages share one address and cookie. The full reasoning, the alternat
   - `summary_due` and `student_view` read the notebook on each call.
   - The W&B link is held for owner question Q-UI-4.
   - The rehearsal's scripted checkpoint may come before a lab-fault retry settles.
+
+**D-071. The shared QOS is measured and may be used (S5, 16 Dec 2026).**
+- **What was run.** After the owner's yes to Q-REH-4, the site test
+  `test_s5_a_batch_of_two_in_the_shared_qos_gets_the_memory_its_steps_ask_and_is_charged_half_a_node` ran on real Slurm
+  twice, one debug-length job each (about 170 s on half a node). It passed the second time; the first run found three
+  faults in the test, not the lab (it looked for the image with `image exists`, which does not see the shared image
+  store; it expected the QOS name `shared`; and it judged by trial states, which the test lab's made-up evaluator spoils).
+- **What it showed** (`docs/sites/perlmutter.qmd`, Section 15): a job of 2 trials whose script asks for no memory gets
+  half the node (64 CPUs, 112.25 GiB), both 56 GiB steps start and complete, and the lab charges half a node.
+- **What changes.** Item 1 of `issues/shared_qos_step_memory.md` is closed. The lab code does not change. The owner may
+  turn the shared QOS back on in a lab's site file (the reverse of Q-REH-3); `node_memory_gib` must stay at 224, since
+  the steps then leave only 256 MiB of the job's memory unused.
+- **What would reverse it.** A Slurm change that gives a shared job less than its share of memory, or a larger
+  `node_memory_gib`; either makes a step ask for more than its job holds (not tested: the step would then most likely not start).
+- **Not explained.** In both runs the numbered steps were `.0` and `.2`, with no `.1`.

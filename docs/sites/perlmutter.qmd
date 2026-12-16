@@ -516,6 +516,28 @@ Measured while running the dress rehearsal (`docs/design/test_lab.qmd`, Section 
    (`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); a push through
    `ssh://git@ssh.github.com:443/<owner>/<repo>.git` worked.
 
+## 15. A job of part of a node in the shared QOS (S5, 16 December 2026)
+
+Measured with `tests/site/test_submission_site.py::test_s5_a_batch_of_two_in_the_shared_qos_gets_the_memory_its_steps_ask_and_is_charged_half_a_node`,
+run twice (one job each, about 170 s), after the owner's yes to Q-REH-4. The lab submitted one batch of 2 trials with
+`qos.shared: {name: shared, max_gpus: 2}` in the site file.
+
+1. **The job script asks for no memory, and Slurm gives the job its share of the node anyway.** The script has
+   `--qos=shared`, `--gres=gpu:2` and `--ntasks=1`, with no `--mem` and no CPU count. `sacct` shows
+   `ReqTRES` and `AllocTRES` `cpu=64, gres/gpu=2, mem=114944M`: half of the node's CPUs and 112.25 GiB of memory, for 2 of
+   its 4 GPUs.
+2. **Both steps start.** The lab gives each step `srun --mem` of 224 GiB x 2/4 / 2 = 56 GiB. Both steps were created and
+   completed with exit code 0 (`sacct` steps with `gres/gpu=1, mem=56G`). Together they ask for 112 GiB, 256 MiB less than
+   the job holds. That margin is small: a larger `node_memory_gib` in the site file would make the steps ask for more
+   than the job has.
+3. **Slurm names the QOS `gpu_shared`** (`sacct` `QOS`), on the partition `shared_gpu_ss11`, just as `--qos=debug` shows
+   as `gpu_debug` (Section 12).
+4. **The lab's charge is half a node.** Each trial was charged 12 milli-node-hours, 24 in all: the job's
+   `ElapsedRaw` (169 s and 170 s in the two runs) x half a node, split between the 2 trials and each share rounded up
+   (170 s / 3600 x 1/2 / 2 = 11.8 milli-node-hours).
+5. **Not explained:** in both runs the job's numbered steps were `.0` and `.2`, with no `.1` in `sacct`. Both trials' steps
+   ran, so nothing was lost, but the cause is not known.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
