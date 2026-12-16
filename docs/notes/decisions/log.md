@@ -1166,3 +1166,61 @@ because all pages share one address and cookie. The full reasoning, the alternat
   been left, so the clean-up now logs a warning and goes on; a `podman-hpc ps` that fails still refuses.
 - **Left open:** `wound_down` still takes the lab's lock, so a long `Submission.step` can delay it past the grace
   (`issues/long_waits_under_the_lab_lock.md`). S2, S5 and S9 were not run (they wait for the owner).
+
+**D-070. The console pages and the summary rule, as built and joined (15 Dec 2026).**
+- **What was built** (plan `plans/experiment_pages.md` and its Revision 1; spec row R5-45). Two tracks ran in parallel
+  from one stub commit and were joined here, with no fake left in the tests.
+  - *The pages* (Track A): the dashboard at `/`, "Needs you" moved to `/needs`, one page per student, an experiments
+    list and one page per experiment, a trial page, a meetings list with one page per request or question, and a
+    timeline. The trial files are read in a child process that can be killed, with two new read modes, `tail` (the end
+    of a log) and `series` (the measures of `train_log.jsonl`, thinned to at most 200 points per measure). Curves are
+    pictures drawn by the lab as inline SVG for the owner; the stand-in gets tables of the same numbers, and no holds.
+    The user page is `docs/user/console.qmd`.
+  - *The rules* (Track B): a student must post a summary after a batch of its trials has finished. Until it does,
+    `submit_trial`, `nominate_candidate` and `submit_report` are refused with `gate_checkpoint`. The Stop rule is not
+    changed, so the rule can never trap an agent. Also built: `post_checkpoint` (with `why`), idea notes, the
+    direction, the postdoc's closing summary of a request, and the flow status and task of each approach, all shown by
+    `lab_state` and by the console from one function, `LabView.student_view`.
+  - *The join:* the 130 console tests ran on stand-ins for Track B's functions until now. They now run on the real
+    functions, and the stand-ins are deleted. Only tests changed; no real function had to change. The three
+    differences found were all in the tests: the planted task text was invented; forged text in a checkpoint, a claim
+    or a closing summary now has to pass the record's own checks (so the long forgery stays in the thread and the plan
+    body); and the form test read a call log that the stand-in kept. A real `serve` now answers `GET /` on both
+    consoles, and the test of it says so.
+- **What the rule departs from.** The summary rule replaces the plan's gate 6 and D-046 (a checkpoint at each quarter
+  of the budget) until Phase 2. D-047's screening-report rule is untouched. Q-UI-10 is settled as "gates only";
+  Q-UI-11 (digits) and Q-UI-12 (who sees the direction and ideas) are built on their recommendations.
+- **Departures from the plan, Track B:**
+  - A closing summary may not contain typed digits (a result is a placeholder); checkpoints and ideas may.
+  - A library key in `prompted_by` is refused until the library tools exist.
+  - `write_direction` accepts `stand_in`, but the stand-in's console has no direction form.
+  - "In refinement" is shown only after the postdoc gave a `refine` verdict.
+- **Departures from the plan, Track A:**
+  - The meetings list shows no message counts.
+  - The trial page has no state history.
+  - The student page has no recent events.
+  - A thread shows its newest 50 messages.
+  - `/needs` does not fill a report's placeholders.
+  - The owner's pages show only the kinds of trial that agents can see.
+  - The user page is `docs/user/console.qmd`.
+- **Seven bugs the adversarial review of Track B found and fixed** (commits 04d698d and 09ce6b5; the first added 21
+  tests, 19 of which failed before its fixes, the second 36 cases, 35 of which failed before its fixes):
+  1. `post_idea_note` matched `prompted_by` as a pattern in the notebook, so an agent could test whether a hidden case
+     folder exists. It now accepts only lab ids.
+  2. A summary of spaces or invisible characters cleared the summary gate. Blank text is refused.
+  3. The check that no line starts with `[lab]`, `[professor]` or `[stand-in]` missed full-width brackets and
+     zero-width characters. It now reads the text as a reader sees it.
+  4. After a restart the lab could forget that a summary was owed, because a failure that the end of the job
+     relabelled as a lab fault was counted differently in the replay than live. Only announced trials count now.
+  5. The newest candidate and the newest direction were chosen by the text of their ids, so `C-P-001-100` and
+     `DIR-100` lost to the `-99` ones. They are chosen by number.
+  6. The same tag check missed a tag after a line break other than `\n` (`\r`, `\x0b`, `\x0c`, `\x1c` to `\x1e`,
+     `\x85`, U+2028 and U+2029).
+  7. A "one-line" field excluded only `\n` and `\r`; it now excludes every break that `str.splitlines` knows.
+- **Left open:**
+  - `[lab]` spelled with letters of other scripts that look Latin is not caught.
+  - `Intent.text` still has the old one-line check.
+  - The timeline reads the whole journal on each load.
+  - `summary_due` and `student_view` read the notebook on each call.
+  - The W&B link is held for owner question Q-UI-4.
+  - The rehearsal's scripted checkpoint may come before a lab-fault retry settles.
