@@ -333,7 +333,7 @@ def test_no_agent_string_reaches_the_job_script_or_the_argument_list(lab):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"trial_ids": []}, {"trial_ids": ["T-1"] * 2}, {"trial_ids": [f"T-{i}" for i in range(5)]},
+        {"trial_ids": []}, {"trial_ids": ["T-1"] * 2},
         {"trial_ids": ["T-1; rm -rf ~"]}, {"trial_ids": ["../T-1"]}, {"trial_ids": [".."]},
         {"trial_ids": ["-T-1"]}, {"batch_id": "-B"}, {"batch_id": "B 1"},
         {"batch_id": "B';ls;'"}, {"flags": ["--gpu; ls"]}, {"flags": ["$(id)"]},
@@ -347,6 +347,20 @@ def test_build_script_refuses_what_a_shell_could_misread(lab, kwargs):
     }  # fmt: skip
     with pytest.raises(ValueError):
         trial.build_script(lab["trials"], gpus_per_node=4, **{**args, **kwargs})
+
+
+def test_more_trials_than_gpus_run_in_turns_on_gpus_per_node_lanes(lab):
+    """A candidate's hidden job (cases x seeds trials) keeps at most 4 steps running at once: trial i goes to lane i % 4."""
+    ids = [f"T-{i:06d}" for i in range(1, 11)]
+    for t in ids:
+        make_trial(lab, t)
+    lines = [line for line in script_for(lab, ids).splitlines() if line.endswith("&")]
+    assert len(lines) == 4  # one background lane per GPU, however many trials
+    assert [line.count("supervisor.log") for line in lines] == [3, 3, 2, 2]
+    first = lines[0]
+    assert first.index("T-000001/supervisor") < first.index("T-000005/supervisor") < first.index("T-000009/supervisor")  # fmt: skip
+    assert " ; " in first and first.startswith("( ")
+    assert len([line for line in script_for(lab, ids[:3]).splitlines() if line.endswith("&")]) == 3  # fmt: skip
 
 
 def test_the_podman_command_has_exactly_the_expected_flags_and_mounts(lab):

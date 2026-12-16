@@ -1,0 +1,131 @@
+---
+title: "The console"
+subtitle: "The professor's pages, the stand-in's routes and the relay"
+---
+
+This page describes Track B of the Phase 1 completion plan (gaps G12 to G17, G42): the code
+that lets a person, or the stand-in agent that plays the professor in the test lab, approve
+requests, answer questions, mark reports, set the test thresholds and talk to the postdoc. It
+is `autoresearch/console.py`, plus two subcommands in `autoresearch/lab_manager.py`
+(`console-password` and `attach`). The rules come from Section 7 of the interface
+specification (revision 5) and Section 8 of the phase 1 completion plan. Code level:
+research-grade.
+
+## 1. What is built
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| `Console` | `console.py` | One console socket: login, the Phase 1 pages and their actions. |
+| `serve_console` | `console.py` | Starts `<sockets>/console.sock`, and in a stand-in lab `<sockets>/standin/console.sock` and `<sockets>/standin/postdoc.sock`. `serve` calls it at cold-start step 11. |
+| `relay_app` | `console.py` | The relay: `POST /send` and `GET /screen`. |
+| `set_password`, `console_key`, `draw_standin_password` | `console.py` | The scrypt password files and the signing key. |
+| `console-password`, `attach` | `lab_manager.main` | `autoresearch console-password <private>` and `autoresearch attach <private> postdoc`. |
+| `question.answered`, `approval.decided`, `relay.sent` | `pings.EVENTS` | Journal-only events (audience `journal`: the pinger sends nothing). The first two reach the agent named in `data.agent` through its `PostToolUse` hook (`lab_view.ADDRESSED`). |
+
+Only Unix sockets are used; no TCP port exists. The pages are server-rendered HTML with one
+small stylesheet, no JavaScript and no external asset.
+
+## 2. The pages and their actions
+
+Every page runs under the lab's lock, as the lab tools do, so the console never reads a record
+half written. The agent buttons call `Control.command`, as `control.sock` does, and run outside
+the lock because a `stop` may take minutes.
+
+- **Needs you.** Open approval requests (subject, the requester's note, the request hash); questions
+  (answer box and close button); open alerts (a "clear" form) and a "raise alert" form; reports whose
+  current mark is `accepted_by_postdoc` (record hash). An approval is checked against the request's
+  `sha256` and a mark against the report's `record_sha256`; a stale hash, a request that is already
+  closed or a report that is not waiting is refused, and the decision written is the one
+  `FlowTools.apply_approved` reads.
+- **Agents.** Role, state and stop reason, the time of the latest line of the agent in the proxy
+  request log, refusal counts per rule (counts only), and the buttons pause, stop, resume and, for
+  students only, replace.
+- **Leaderboard.** `TrialTools.ranked` for each problem: rank, candidate, status, the full score
+  rounded to `delta`, and the working mean. It never returns the ranking keys.
+- **Digest.** The latest digest and the postdoc's commentary, a "mark read" button (`digest_read`),
+  and the items whose originator is `professor_present`, each with "not mine" (`originator_disowned`).
+- **Message to the postdoc.** Posted as `lab_manager` with the prefix `[professor]` (`[stand-in]`), in
+  the thread named in `state/professor_thread.json` (`{"thread_id": n}`; made on the first message).
+- **Test settings** (stand-in only). See Section 4.
+
+## 3. Security rules
+
+| Rule | Source |
+| --- | --- |
+| Password: `hashlib.scrypt`, n = 2^15, r = 8, p = 1, 16-byte salt, 64-byte key, `maxmem` 64 MiB, in a mode-600 file. | Spec Section 7, "Password"; Percival and Josefsson 2016, RFC 7914. |
+| Session cookie: HMAC-SHA256 with `secrets/console_key`, `HttpOnly`, `SameSite=Strict`, 12 hours. The cookie carries which console it was made for, so the stand-in's cookie is refused by the professor's socket. | Spec Section 7, "Session". |
+| Every POST but the login carries the session's CSRF token (derived from the key and the session id); the login form carries a pre-session token, in a signed cookie and in the form. | Spec Section 7, "Session". |
+| A POST whose `Origin` is present and not the console's own, or whose `Sec-Fetch-Site` is not `same-origin` or `none`, is refused before anything else (before the Host check, the lockout and the password). | Spec Section 7, "Session" (review R3-16). The spec names `cross-site`; refusing `same-site` too (another port of `localhost`) is this module's hardening. |
+| `Host` must be `localhost` or `127.0.0.1`, with any port. | Spec Section 7, "Where" (DNS rebinding). |
+| Five wrong passwords in 10 minutes lock that socket for 10 minutes and raise `security.console_login`. Each socket counts alone. | Spec Section 7, "Session" (review W32). |
+| Every dynamic string goes through `show(..., "html_text")` or `show(..., "html_markdown")`; every response carries `Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'` (`show.CONSOLE_CSP`), `nosniff`, `no-store` and `no-referrer`. | Spec Section 7, R-SHOW, "Console pages". |
+| A password is at least 12 characters. | This module's rule; the spec sets none. |
+
+## 4. The stand-in's routes (D-035)
+
+On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.professor: stand_in`.
+
+- **Console.** A second socket with the same pages, its own password
+  (`serve` calls `draw_standin_password` at every start, before the stand-in can start: it writes the
+  plain text as `secrets/standin_console_password`, which `Sessions` reads into the container's env file,
+  and then the hash as `secrets/standin_console_password.scrypt`, both mode 600; a kill between the two
+  writes leaves a pair that nothing uses, because the next start draws a new one), its own lockout, and
+  entries written `by: stand_in`.
+  Because the stand-in is an agent, `Console.t` also replaces every `H-`, `L-` or `HB-` run id with
+  `<hidden>`; the proposal of an approval request of type `evaluation_change`, `criteria_change` or
+  `ranking_change` is not shown, and its POST is refused (403), because the stand-in may not decide what
+  it may not read (the owner's console can; until he does, the request waits); and the page of the
+  settings form never shows the ranking keys or the rule text.
+- **Test settings.** A form with six fields: `acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`,
+  `evaluation.overfit_gap`, `ranking.keys` and `rule_text`. Any other field is refused. The form is
+  refused while any candidate has no `acceptance` decision (Q-TEST-3 (a)). It validates (`Settings`),
+  writes `lab.yaml` and `acceptance/rule.md`, commits both with `notebook_commit` (the reload refuses
+  files that are not committed), and then asks `Control` to reload with `{"by": "stand_in"}`. The reload
+  (`lab_manager.reload_config`) writes the lab's one `config_reload` decision, `by: stand_in`, holding
+  the two commits and the key names that changed, never values (the notebook is readable by every
+  agent). If the reload refuses, the files are put back by a second commit, so the repository is clean
+  again. A kill between the steps leaves either uncommitted files (the next start refuses, naming them:
+  `check_config_repos`) or the committed new settings (the next start reads them; no `config_reload`
+  entry was written for that change). The form does not run under the lab's lock, because the reload
+  takes it; its own lock allows one change at a time. The list of its keys is `console.TEST_KEYS`, which
+  `reload_config` imports.
+- **Relay.** `POST /send {"text": ...}` types into the postdoc's tmux session with
+  `send-keys -l -t =<lab>--postdoc: -- <text>` and then `Enter`; `GET /screen` reads the pane with
+  `capture-pane -p`. Text must be printable (`str.isprintable`), at most 2000 characters, and must not
+  start (after spaces) with `!`, `/` or `#` (`#` is Claude Code's memory shortcut; refusing it is this
+  module's hardening, a conjecture, not in the spec). A final `;` is sent as `\;`: tmux 3.3a ends a command at an
+  argument that ends in `;` and drops the backslash of `\;` (measured while building this; the test
+  with a real tmux checks it). Each send is a `relay.sent` event with the text in `data.text`.
+
+## 5. What is not built, and departures
+
+- **Wired.** `serve` starts the console at step 11 (only in a lab with templates, because the pages read
+  the submission's records) and waits for its sockets as it does for `control.sock`; the sockets of a
+  killed `serve` are replaced at the next start. `serve` also draws the stand-in's password and copies
+  `<private>/standin_materials/` into the stand-in's home once (a copy made beside and moved in; `materials`
+  is the mark of a finished copy; never overwritten, because the stand-in's reports are written there).
+- **Token use** on the Agents page ("when a lab-side reading exists") is not shown; `Control` does not keep
+  the last reading in a form the console can read.
+- **The sentence a `professor_present` item quotes** is not shown: no record stores `professor_words` yet.
+- **Comments in `lab.yaml`** are lost when the settings form rewrites it (`yaml.safe_dump`).
+- **`resume`** is a button although the spec lists pause, stop and replace: a paused agent could otherwise
+  only be restarted from the command line.
+- **The stand-in's password** is drawn by `serve`, not by `autoresearch start` as the spec says; the effect
+  is the same, and `serve` is where the stand-in's container is made. `serve_console` makes `console_key`
+  when it is absent, as `console-password` does.
+- **Spec wording.** The spec writes the relay target as `=<lab>--postdoc`; the code adds the colon
+  (`=<lab>--postdoc:`) because a pane is meant (`sessions.run_tmux` documents the rule).
+- **`attach`** takes the private repository as the other commands do: `autoresearch attach <private> postdoc`.
+
+## Confidence
+
+Sure of: the checks and their order, which the tests attack one by one; the escaping, which uses the
+existing `show`; the tmux semicolon behaviour (measured with tmux 3.3a). Unsure of: how a browser behaves
+with the cookie rules over an `ssh -L` tunnel (not tried with a real browser); the file name
+`acceptance/rule.md` (the spec names the folder only); whether the lab server's thread calls accept the
+payload as written (`FakeLabApi` stands in; `Messenger.send` uses the same payload).
+
+## Connections
+
+`show.py` (R-SHOW), `control.py` (the buttons and the reload), `flow_tools.py` (`raise_alert`,
+`apply_approved`), `lab_view.py` (the hooks that deliver the events), `pings.py` (the table).

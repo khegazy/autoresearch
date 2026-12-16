@@ -1091,11 +1091,15 @@ Rules (**Proposed** unless cited):
    they use. While a reservation is unfilled, no new student job is submitted; the pair is
    submitted when both slots are free. When `evaluation.verdict_release_minutes` is set,
    the slots stay reserved until each job's reserved walltime has passed, even if the job ends
-   sooner, so no wait shows the finish time (Section 3.4); with `null` they are freed when the
-   jobs end, since the verdict shows the finish time anyway (lead agent, R5-36). If one job of the pair is
+   sooner, so no wait shows the finish time (Section 3.4); with `null` they are freed with the
+   verdict, which shows the finish time anyway (lead agent, R5-36, changed by R5-43: the slots
+   were freed when the jobs ended). If one job of the pair is
    accepted and the other's submission fails or goes back to `pending`, `serve` cancels the
-   accepted one through the_lab.api and both wait again under the same reservation. Seed
-   reruns of a candidate use the same rule.
+   accepted one through the_lab.api and both wait again under the same reservation; a job that
+   already runs in Slurm is left alone. Seed
+   reruns of a candidate use the same rule: a rerun is one job in its arm's reserved slot, at
+   most `RERUNS_PER_ARM` (1) per arm, so with the key set the slots are held for
+   `(1 + RERUNS_PER_ARM)` reserved walltimes; a further failure gives `not_judged` (R5-43).
 7. **Terminal states** are `rejected`, `cancelled`, `failed` and `invalid`. `reviewed` and
    `counted` are resting states that move only on a tag.
 8. **One list, tested.** WP4 encodes the table as one list of `(from, to)` pairs. The test
@@ -1770,6 +1774,8 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `budget.80_percent` | professor | no | research | Plan L1087 |
 | `agent.no_progress` | professor | no | research | Plan L1088 |
 | `digest.ready` | professor | no | research | Plan L1089 |
+| `backup.failed` | owner | yes | operations | D-058; built with Phase 1's `serve` wiring (R5-43) |
+| `question.answered`, `approval.decided`, `relay.sent` | journal only, never a ping | no | none | Section 7; the hooks read the first two (R5-43) |
 | `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 
 **Limits** (reviews W3, R3-7; **Proposed**).
@@ -2641,6 +2647,7 @@ filed; and the lead agent's rulings of 13 Dec 2026, numbered here as given.
 | R5-40 (owner, built 15 Dec) | Agent folders (Q-ENV-5 (a), Q-CTRL-8, Q-CTRL-9 (a)): `lab_manager.agent_folder_max_gib` (10) and `agent_folder_max_files` (200 000), both provisional; an agent past one, or with a folder that cannot be listed, keeps running and is marked: the event `agent.folder_limit` addressed to it, `folder_over` in `lab_state`, and `submit_trial` refused with the code `folder_over`; marked agents re-measured every 30 s; backstop: paused as `disk` at twice a limit, or when a folder stays unlistable, never replacing a held pause; `disk` is not held, so a lab-wide `resume` restarts the agent to clean up (D-064) | 5.1, 5.4, 7, 9 |
 | R5-41 (lead, 15 Dec) | `crash_loop` is held like `security` and `usage_dispute`: only the owner's `pause` or `stop` of that agent replaces a held pause. A `replace` refused on its socket leaves the successor `created` and may be retried; one `replace` runs at a time, and a successor is never started twice; only such a successor is skipped by a lab-wide `resume` (D-064) | 7 |
 | R5-42 (lead, 15 Dec, after the adversarial check) | Trial walls: `--ulimit=nproc=16384` (shared by the job's trials) and a writable 8 GiB `/dev/shm`; site `--ulimit` and out-of-memory flags refused. Batches of hidden kinds have their own ids `HB-<n>` and sequence, and every event of a hidden batch or reservation carries `data.hidden`. A step the lab could not start is a lab fault, not the trial's; a read stall counts toward `lab_io` only when consecutive. An event summary is one line. The acceptance test refuses unequal seed counts (Q-STAT-4) and seed spreads below a relative tolerance (Q-STAT-3) (D-065) | 1.3, 3.4, 4, 8 |
+| R5-43 (lead, 15 Dec, Phase 1 round 1) | Candidates: one hidden run per (case, seed); an arm's runs are one job that runs them in turns, one per GPU (Q-TEST-2 (b)); a case set is `hidden/<case_set>/{cases.yaml, inputs/, refs/}`; the transition `queued` to `pending` exists for a pair's cancelled job; slots are held to the verdict and reruns run inside the reservation (rule 6); the leaderboard's score is rounded when written; `acceptance.delta` is at least `DELTA_MIN` (1e-3, Q-TEST-4); the number an agent's hook returns counts only items that agent may see. Console: the stand-in's console cannot decide `evaluation_change`, `criteria_change` or `ranking_change` requests (Q-CONSOLE-1); the relay also refuses a leading `#`; `Referrer-Policy` is `same-origin`, because under `no-referrer` a browser sends `Origin: null` on the console's own forms; `serve`, not `start`, draws the stand-in's password, since it makes the container. `serve`: a reload refuses uncommitted files, writes one `config_reload` entry naming who asked, and a reload that timed out is never applied later; a digest is named for the local date of its slot in `digest.timezone`; the events `backup.failed`, `question.answered`, `approval.decided` and `relay.sent`; the_lab.api patch 15 (`--no-requeue`; a failed `scancel` is reported) (D-066) | 2.1, 3.4, 4, 7, 8, 9 |
 | R5 question 3 (ruling) | `lab.instance` is `[a-z0-9]+(-[a-z0-9]+)*`, which forbids a leading, trailing or double `-` in one rule; built by package 9c with the `--` names | 2.3 |
 
 **Not adopted, or left open, with reasons:**

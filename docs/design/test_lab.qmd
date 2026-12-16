@@ -1,0 +1,154 @@
+---
+title: "The test lab and the Phase 1 run"
+subtitle: "What the test lab is, where each piece lives, how to start the run, what to check and how to recover"
+---
+
+This page is the runbook of Phase 1 (build plan, "Later phases", row 1; `docs/notes/plans/phase1_completion.md`,
+Sections 4 and 5, track D). The test lab is a lab instance on which the lab itself is built and proven. A postdoc
+agent and two students work on the one-dimensional Poisson problem of `test_problem.qmd`, and another agent, the
+**stand-in**, plays the professor, because the owner is not involved in the test. Phase 1 passes when the problem
+runs end to end without the owner, the proofs S14 and S19 pass first, and the four recovery cases of Section 6
+pass. Any credible result counts, because the test is of the machinery.
+
+**Convention.** A step marked **Not verified** has not been run by the person who wrote this page. At the time of
+writing no step of Sections 3 to 6 has been run: the images and the agents' Claude token do not exist yet, and some
+code named below (the console, the stand-in's container, the first prompt) is built by other tracks. Section 7
+lists what was checked.
+
+## 1. Where each piece lives
+
+`<pa>` is `~/projects/autoresearch` (home, never purged) and `<sa>` is `$SCRATCH/projects/autoresearch` (scratch).
+The folders and their contents follow `docs/notes/plans/interface_spec.md`, Section 1.2.
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Public code, role pack, hooks | `<pa>/autoresearch/` (this repository), with `roles/postdoc.md`, `roles/student.md` and `roles/standin.md` | `roles/` is a required mount: a start fails without the role file of an agent. The stand-in's file is named `standin.md`, which is what `<role>.md` gives for the agent id `standin` |
+| The project repository | `<pa>/test-problem/`, a local git repository with one commit, the baseline | It holds the `poisson1d` package at its root. `project.working_evaluator.commit` in `lab.yaml` is that commit. It is separate from this repository, so that agents' clones stay small |
+| The test lab's private repository | `<pa>/private/test-lab/`, its own local git repository with no remote | `lab.yaml`, the acceptance rule's text, the private evaluator, the hidden case set, the stand-in's reading, and its own `README.md`. Never inside this repository, never mounted into a container |
+| The site file | `<pa>/private/sites/perlmutter.yaml`, its own small git repository | Names the allocation and the owner's mail address, so it is private |
+| Lab state, clones, trials, mirror | `<sa>/labs/test-lab/` | Regenerable; purged after inactivity |
+| Notebook | `<pa>/notebooks/test-lab/` | Every markdown record and `decisions.jsonl`; the stand-in and the agents read it, only `serve` writes it |
+| Backups | `paths.backup_dir` of `lab.yaml`, a folder of the group's CFS project space | Written nightly by `serve`, read only by `restore` |
+| The stand-in's home | `<sa>/labs/test-lab/standin/home/` (inside its container, `/home/agent`) | Holds `materials/` and `experience_reports/` |
+
+What is private is fixed by a rule, not by this page. The hidden cases were fixed by the rule in the private
+repository's `README.md` before any result was seen (question Q-TEST-1, option (a), recommended in
+`phase1_completion.md`, Section 7). The stand-in never sees them. The owner should replace them with his own before
+the graduation run.
+
+## 2. Before the start
+
+These are the owner's actions and the pieces other tracks deliver. The lab refuses to start until all of them hold.
+
+1. **Images.** Build the agent image and the trial image (`containers/`) and write their digests over the
+   `TO-BE-BUILT` values of `agents.image` and `templates.poisson_pinn.image` in `lab.yaml` (gap G36).
+2. **The Claude token.** Run `claude setup-token` and save the result as `<pa>/private/secrets/claude_token`, mode 600
+   (Q-SEC-1). Write its date into `claude_token.created` in `lab.yaml`.
+3. **The Slack webhook** in `<pa>/private/test-lab/secrets/slack_webhook`, and the owner's mail address in
+   `mail.owner` of the site file (marked `OWNER-ADDRESS-TO-BE-SET`).
+4. **The backup folder.** Make the folder named in `paths.backup_dir` once, with mode 700 (the `start` command makes
+   only its last part).
+5. **Commit.** Commit `lab.yaml` in the private repository. Both configuration repositories must be clean, and
+   `backups/`, `state/`, `secrets/` and `login_node.txt` ignored (they are, in `.gitignore`).
+6. **Self-check.** Run `autoresearch self-check <pa>/private/test-lab`. It should pass every check except, until the
+   token is in place, the token file. **Not verified.**
+
+## 3. Starting the run
+
+All commands run on the login node that is to hold the lab, as the owner, from a shell in which the lab's Python
+environment is active.
+
+1. **Start.** `autoresearch start <pa>/private/test-lab`. It claims the lock, makes the sockets folder, starts the
+   lab's tmux session `test-lab--serve` running `serve`, and prints how to attach to it. It is also the cold start.
+2. **Look.** `autoresearch status <pa>/private/test-lab` shows the lab's state and the SSH command that forwards the
+   console socket; `tmux -S <sockets>/tmux.sock attach -t =test-lab--serve` shows `serve` itself.
+3. **What `serve` should then do** (G18 to G24, G29; built by track C): create the cast once (the postdoc,
+   `student1-g1`, `student2-g1` and the stand-in), start each agent with its first prompt, and copy the stand-in's
+   reading (Section 4). **Not verified.**
+4. **Watch.** Open the console from the laptop (`ssh -L 8765:<sockets>/console.sock <login node>`; `status` prints it)
+   and look at the Agents page. The owner receives only alerts about his own accounts: usage, allocation and
+   security. Everything else goes to the stand-in's inbox.
+
+To stop: `autoresearch stop <pa>/private/test-lab` winds every agent down and ends the session, resumably; `pause`
+suspends the agents and leaves jobs running (`--hold-queue` keeps new jobs from being submitted); `resume` brings
+them back. **Not verified.**
+
+## 4. The stand-in's first tasks
+
+The stand-in is an agent that has not seen this repository. It reads `materials/` in its home first (the professor's
+parts of the build plan, the acceptance rule guide, the setup checklist, the measured baseline), then does the
+following, with the professor's interfaces only (console, the relay to the postdoc's terminal, the inbox, the
+notebook). Its prompt is `roles/standin.md`.
+
+1. Read the materials and look at every console page and the inbox.
+2. Tell the postdoc the problem, in words, through the relay: the question, the success test and the baseline, not the solution.
+3. Set the test settings in the console form: `acceptance.delta` from the measured baseline spread, and
+   `acceptance.alpha`, `acceptance.seeds`, `evaluation.overfit_gap` and `ranking.keys`; write the acceptance rule's text.
+   `nominate_candidate` refuses while `delta` is `null`, so this must come before the first candidate.
+4. Work through "Needs you" (approvals, questions, marks), read the digest and mark it read.
+5. After the acceptance test of the phase, write an experience report in `experience_reports/`.
+
+**Placement by `serve` (gap G37, not built; this page asks for it).** Before the stand-in's first start, `serve` copies the
+private repository's `standin_materials/` folder into the stand-in's home folder, `<sa>/labs/test-lab/standin/home/`,
+so that the container sees `/home/agent/materials/` (read-only files) and `/home/agent/experience_reports/` (empty,
+writable). It copies, because no container may mount anything under `<pa>/private`. The copy happens once: an existing
+home is left alone, so the stand-in's reports survive a restart. **Not verified.**
+
+## 5. The acceptance checks of Phase 1
+
+| Check | How to see it | Status |
+| --- | --- | --- |
+| The lab's own checks pass | `autoresearch self-check <pa>/private/test-lab`, which includes the container wall proofs (package 9g, gap G38) | **Not verified** |
+| Agents cannot reach what they must not | The proofs S6, S11, S18 and S19 (`docs/design/lab_tools.qmd`, the build plan's Phase 0b table): a search from inside an agent's container finds no hidden case, reference, private evaluator or ranking calculation | **Not verified** |
+| The problem runs end to end without the owner | On the console: the stand-in's problem reaches the postdoc; each student's approach note is agreed; trials run in Slurm and are scored; reports are written and ruled on; one candidate is nominated and reaches a verdict (`accepted`, `rejected` or `not_judged`) in the notebook's decision log; the digest is written | **Not verified** |
+| The numbers an agent sees are typed by the lab | Open a report and the digest: every result is filled in from a score record, none typed | **Not verified** |
+| Hidden material stays hidden | A student's `lab_state`, `leaderboard` and `get_trial` never show a hidden id, a per-case number or an unrounded full score (tests in `tests/test_candidates.py`) | Tested with fakes; live **not verified** |
+| Four recovery cases | Section 6 | **Not verified** |
+
+## 6. The four recovery cases
+
+Build plan, Phase 1: "a login-node restart recovered by the one-command cold start, a crashed agent, usage at 95%,
+and a damaged message file restored from backup". `phase1_completion.md`, Section 4, gives the rehearsal of each
+with scripted agents; run them first that way, then once with the live lab.
+
+1. **A restart of the login node, or a killed `serve`.** Kill `serve` (or its tmux session), then run
+   `autoresearch start <pa>/private/test-lab`. Expected: the lock is taken over, the servers and agents come back,
+   each agent resumes with its own id and conversation, no trial is counted twice (proof S16,
+   `tests/test_sessions.py`). **Not verified live.**
+2. **A crashed agent.** Kill one agent's container with `podman-hpc rm -f test-lab--<agent id>` (the container is named
+   `<lab>--<agent id>`, `agent.lab_name`). Expected: within one watchdog period (`lab_manager.watchdog_minutes`, 30) the
+   watchdog finds the dead pane and `Sessions.revive` restarts the agent; a fourth crash within six hours stops it
+   with the reason `crash_loop` and pings the owner (`docs/design/control.qmd`). **Not verified live.**
+3. **Usage at 95 percent.** Give the lab a usage reading of 95 percent (in the rehearsal, through a fake probe session;
+   live, only the real reading can do it). Expected: every agent is paused, the owner is told, and when the reading falls
+   below the limit the agents restart one at a time, `usage.resume_stagger_minutes` (5) apart
+   (`docs/design/control.qmd`). **Not verified.**
+4. **A damaged message file.** Stop the lab (`autoresearch stop <pa>/private/test-lab`), damage `visible/messages.json`
+   of the server's `.the_lab/` folder, then run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
+   visible/messages.json` with the date of a complete backup, and `autoresearch start <pa>/private/test-lab`. Read
+   `backups/lost/<time>/record.json` afterwards, and cancel by hand any job submitted after the backup
+   (`docs/design/backup.qmd`, Section 1). **Not verified live.**
+
+## 7. What was checked when this page was written
+
+- `roles/*.md` exist and `tests/test_roles.py` passes: each names only tools the code gives that role, and none holds a
+  private name pattern.
+- The private repository's `lab.yaml` and the site file load with the code's own models (`lab_manager.load_config`,
+  `submission.Settings`, `submission.SiteSettings`, `pings.PingConfig`).
+- The private evaluator, laid over an export of the project repository, scored a hidden run through the lab's own
+  scorer program (`autoresearch.scorer.score_outputs`) and named its case. The private repository's tests pass.
+- Nothing else. No image was built, no job was submitted, no agent was started, and no console route was called.
+
+## Confidence
+
+Sure of: the layout of the case set and the evaluator (read from `trial_tools.py` and `submission.py`, and tested);
+the file names of the role pack (read from `sessions.py`). Unsure of: every live step, as marked; whether
+`serve` places the stand-in's home as described (the code does not yet); the exact commands of the console, which
+track B builds.
+
+## Connections
+
+- `test_problem.qmd`: the problem, and which parts are public.
+- `submission.qmd`, Section 18: the hidden evaluation and the case-set layout.
+- `backup.qmd`: the restore command. `control.qmd`: pause, resume, the watchdog and the usage rule.
+- `sessions.qmd`: the cold start. `docs/notes/plans/role_pack.md`: the rules the role files carry.

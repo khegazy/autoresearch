@@ -113,6 +113,32 @@ cleared only at the agent's first start.
 A failed start leaves the record `stopped` with reason `start_failed`; the next cold start
 tries it again, like a `running` one.
 
+### 2.5 The stand-in's container role
+
+When `lab.professor` is `stand_in`, the stand-in is one more agent of the cast, with a different
+container (spec Section 1.3; C1 of the Phase 1 completion):
+
+- `Sessions.create("standin")` makes `scratch/standin/home/` and `scratch/standin/inbox/` and
+  registers the agent on the_lab.api (role `standin`, so the record keeps the same shape as
+  every other). It has no proxy token, no clone and no sockets folder of its own
+  (`Sessions.work_dir("standin")` is `scratch/standin`).
+- `agent_run_command` is called with `clone`, `socket_dir` and `managed_dir` all `None`; a
+  mixture is refused. The container then has no `/work`, no proxy socket, no managed settings
+  and no hooks, no `--mcp-config` (`--strict-mcp-config` stays, so it finds no server), no
+  `THE_LAB_API_URL` or `THE_LAB_USER`, and no forwarder: the command follows the image directly.
+  It mounts the notebook (read only), the inbox (read only), `<sockets>/standin` (the console's
+  socket, read only), its home, and its role file `role/standin.md`.
+- `SECRET_NAMES` has `STANDIN_CONSOLE_PASSWORD`. The env file holds it and the Claude token,
+  read from `secrets/standin_console_password` (mode 0600, a regular file; `Sessions` takes the
+  path as `standin_password`, and `start` refuses without it). The specification keeps only the
+  scrypt hash, but the container needs the plaintext, so `serve` draws a new password at every start
+  (`console.draw_standin_password`, before the stand-in can start) and writes this file and the hash.
+- `serve` copies `<private>/standin_materials/` into `standin/home/` once, when `home/materials` is
+  absent (a copy, not a mount; later starts never overwrite it, so the stand-in's reports in
+  `home/experience_reports/` stay).
+- `proxy_agent("standin")` raises, and `serve` gives the stand-in no proxy socket. Control (WP9c)
+  still counts the running stand-in as an agent; see `docs/design/control.qmd`.
+
 ### 2.3 Every tmux target is exact
 
 tmux matches a target by name prefix unless it starts with `=`: `test-lab-student1-g1` reaches
@@ -208,23 +234,30 @@ which is how the S16 test kills the process at every point.
 
 | Step | What | Where |
 | --- | --- | --- |
-| 1 | Read the configuration | here (`load_config`); the full model and the "both repositories clean" check are a hook for the configuration package |
-| 2 | Claim the lock, sockets folder | here |
-| 3 | Validate repositories | hook (configuration package) |
-| 4 | Repair the JSONL tails and notebook | hook (WP10; `JsonlLog` repairs its own tail on open) |
-| 5 | `.the_lab/preamble.sh`, `instance.id`, lifecycle lock folder | hook (WP9b) |
+| 1 | Read the configuration | here (`load_config`); the full model is a hook for the configuration package |
+| 2 | Claim the lock, sockets folder; after a forced takeover, the `takeover` decision and the `lab_manager.takeover` event | here |
+| 3 | Validate repositories | here (`check_config_repos`: `git check-ignore` on `backups/`, `state/`, `secrets/` and `login_node.txt`, and both configuration repositories clean); the pinger is made here |
+| 4 | Repair the JSONL tails and notebook | here (`recover_notebook`; `JsonlLog` repairs its own tail on open) |
+| 5 | Make what is absent: `secrets/thelab_admin`, the library repository, `mirror.git`, `project/`, `project-hidden/`; then `.the_lab/preamble.sh`, `instance.id`, lifecycle lock folder | here (`make_lab_folders`; never overwrites); the rest hook (WP9b) |
 | 6 | Start `thelab` and `thelab-hidden` on Unix sockets | here |
 | 7 | Reconcile submissions | hook (WP9b) |
 | 8 | Budget counters from run records | hook (WP9b, WP9c) |
 | 9 | Register the `lab_manager` identity; register again any agent the server lost | here |
 | 10 | Remove leftover env files; clean up scorer and fetch containers and folders | here; hook (WP9b) |
 | 11 | Start the proxy, one socket per live agent; start the control socket and the control loop | here; the console is a hook (WP10) |
-| 12 | Rewrite the managed settings, resume the agents | here |
-| 13 | Emit `lab_manager.restarted` | hook (WP10) |
+| 12 | Create the cast (after `sessions.load()`), rewrite the managed settings, resume the agents; an agent that was not resumed is an `agent.died` event with cause `not_resumed` | here |
+| 13 | Emit `lab_manager.restarted` | here |
 
-Also left as marked hooks inside `serve`: the decision-log entry and event of a takeover, the
-owner's ping for an agent that was not resumed (now logged), and the catch-up events
-(`Sessions.catch_up_events`).
+The cast is `postdoc`, `student<n>-g1` for `n` up to `students.count` of `lab.yaml`, and
+`standin` when `lab.professor` is `stand_in`; an agent that already has a record is left alone,
+so a second start changes nothing. A `lab.yaml` without a `students` section makes no cast (and
+a warning is logged), so the plan's default of 2 applies only once that section exists. The
+pinger (`pings.Pinger`), the digest scheduler (`digest.run_digests`) and the backup are tasks that run beside the submission
+loop from the end of step 13. Still a hook: the catch-up events (`Sessions.catch_up_events`).
+
+Two marked hooks remain in `serve`: `HOOK(Track A)` at the crash clean-up (old step 10) and
+`HOOK(Track B)` where the console starts (step 11). The function the console calls to
+reload the configuration is `reload` inside `serve` (`reload_config` under the lab lock).
 
 Each server is started as `<the_lab_python> -m uvicorn the_lab.app:app --uds <sockets>/<name>.sock`
 with a built environment (Section 1.5: no inherited variables; git told to ignore system and
@@ -290,6 +323,10 @@ without. If the id changes, the resume record follows. The registry cap is 64 (t
   stale socket, listening socket, death with the parent), the S16 matrix, two starts at once,
   stale lock and `--force-takeover`, a clean SIGTERM, no TCP port, the catch-up route through the
   real proxy, the hook script against a loopback server, the command line.
+- `tests/test_serve_c1.py` (fakes): the cast and the lab's folders made once and left alone
+  by a second start, the configuration check for each ignored folder, the cold-start events, the
+  pinger and the digest scheduler run by `serve`, the reload of test settings, the stand-in's
+  container, and the `lab_threads` cache filled in a worker thread.
 - `tests/test_sessions_real_server.py` (marker `the_lab_api`): registration, re-registration,
   `replace` and the `lab_manager` identity against the real, patched server.
 - `tests/site/test_sessions_site.py` (marker `site`): Section 10.
@@ -326,7 +363,7 @@ without. If the id changes, the resume record follows. The registry cap is 64 (t
   name, validates both parts, and is the only place that joins them. `load_config` checks the lab
   name and that the private folder is named as `lab.instance`.
 - **One agent-id pattern.** `records.SESSION_AGENT_RE` is the id of an agent that sessions start;
-  `records.AGENT_RE` adds `standin`, which sessions never start. The skeptic ids are
+  `records.AGENT_RE` adds `standin`, which sessions start with its own container role (Section 2.5). The skeptic ids are
   `skeptic-RP-<n>` (a research plan, three or more digits) and `skeptic-F-<n>` (the audit target,
   four or more digits), as in the specification.
 - **`write_durable` gained a `mode` argument** (creates the temporary file with that mode, so a

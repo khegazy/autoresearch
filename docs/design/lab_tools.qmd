@@ -48,11 +48,18 @@ submission. The longest path from a tool to a change is `request_postdoc` -> `op
 | Tool | Who | What it does |
 | --- | --- | --- |
 | `get_trial` | every role | One trial of the visible server: state, run record, result, working scores, the last log line and the error tail. A hidden run (`H-`, `L-`) is answered exactly like an id that does not exist (`not_found`, one sentence); the pattern refuses those ids before the lab looks, so there is no oracle |
-| `leaderboard` | every role | A problem's candidates in rank order, scores rounded to multiples of `delta`, a verdict only once released |
+| `leaderboard` | every role | A problem's candidates in rank order: `full_rounded` (the mean log score rounded to a multiple of `delta` when the lab wrote it) and `full_score` (its exponential), a verdict only once released |
 | `read_rules` | every role | The acceptance rule's text and settings and the budgets that concern the caller; never `ranking.keys` or `budget.lab_checks` |
-| `nominate_candidate` | student | Gate checks, a `Candidate` record, and 2k hidden runs: `Submission.reserve` holds one job slot per batch of the two arms, and `Submission.add_batch("full_eval", ..., src=..., reservation=...)` makes each arm; the answer has no run id |
+| `nominate_candidate` | student | Gate checks, a `Candidate` record, and two hidden jobs, one per arm, each running every (case, seed) pair of the case set in turns of `gpus_per_node`: `Submission.reserve` holds one job slot per arm (never more than `jobs.total_max`), and `Submission.add_batch("full_eval", ..., src=<case set>/inputs, reservation=...)` makes each arm; a run's case is in its `overrides`; the answer has no run id |
 
 A nomination is all or nothing. If anything fails after the reservation is made (a hidden run that cannot be created, or the candidate record that cannot be written), `Submission.release` gives the reservation up and cancels every run of its batches that is still `pending`, part-made arms included, so no hidden run is left without a candidate and the next nomination of the same candidate id succeeds. A crash between the arms and the record cannot run that cleanup, so `TrialTools.step` releases, once a step, any open reservation that has no candidate record (the lab's lock rules out a nomination in progress). This is the smaller of the two designs considered: the other, writing the record first, would need the run ids that exist only after the arms are made.
+
+**`TrialTools.step`** (once a step, under the lock) judges each candidate (`judge`: reruns of failed hidden runs,
+the acceptance test on the two `(cases, seeds)` grids of `acceptance.primary_score`, `not_judged` for a
+challenger that failed through its own code or for grids the rule refuses) and, at the release time
+(`TrialTools.released`; at once when `evaluation.verdict_release_minutes` is null), appends the one
+`acceptance` decision and releases the reservation. The whole procedure is `docs/design/submission.qmd`,
+Section 18. The case set it needs is `<private>/hidden/<case_set>/{cases.yaml, inputs/, refs/}`.
 
 A candidate has the id `C-P-001-01`, the level `alpha x 6 / (pi^2 n^2)` (Section 3.3), and
 `required_effect`, which is `acceptance.delta`. Both arms (the challenger and the current best)
@@ -64,6 +71,10 @@ candidate, else the problem's `baseline_commit`.
 
 `lab_state` gives a student its assignment, allocation, open requests and trials, gives the
 postdoc the same for every student, and gives any other role `assignment: None`.
+
+The postdoc's answer also has `digest_due`: the id of the newest digest in `digests/` that has no
+`<id>.commentary.md` yet, or `None`. The digest scheduler (`digest.run_digests`) writes the digest;
+the postdoc answers with `write_digest_commentary`.
 
 The three hooks are one script that decides what to do from the name it was started under
 (`Path(sys.argv[0]).name`). It reads the agent's socket path from the environment, shares one
@@ -171,8 +182,8 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 - **Postdoc turns** come from the journal event `postdoc.turn`; an objection window also ends
   without objections (`student_choice_stands`); the `method_disagreement` decision and event are
   written only if there are objections.
-- **Candidates:** the hidden case folder is `<private>/hidden/<case_set>`; both arms use hidden seeds
-  `0..k-1`; `acceptance.delta` is returned as `required_effect`; the record adds `challenger_runs`
+- **Candidates:** the hidden case folder is `<private>/hidden/<case_set>` with `cases.yaml`, `inputs/` and
+  `refs/`; both arms run every case with hidden seeds `0..k-1`; `acceptance.delta` is returned as `required_effect`; the record adds `challenger_runs`
   and `best_runs`. **Question** (folder and `delta`).
 - **Requests:** the reasons offered are those above, with the fields I read from Plan L410-420;
   `fault` is Phase 2; `round_cap` is 0 (no cap in Phase 1) and an extension answers `not_offered`.
@@ -214,7 +225,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 ## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
 
 The writer of the acceptance verdict, the stop gate's
-"resume with a message", the digest scheduler, the Phase 2 and 3 tools and the rule parts that
+"resume with a message", the Phase 2 and 3 tools and the rule parts that
 belong to them, and the events the console must emit.
 
 ## Confidence

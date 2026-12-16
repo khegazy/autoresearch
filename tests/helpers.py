@@ -292,6 +292,26 @@ class Lab:
             (self.scratch / name / ".the_lab").mkdir(
                 parents=True, exist_ok=True
             )  # the servers make it
+        commit_config(self)
+
+
+def commit_config(lab: Lab) -> None:
+    """Make the private repository (with the ``.gitignore`` of spec Section 1.2, unless a test wrote its own) and the site file's repository, and commit what they hold: the state step 3 of ``serve`` wants. Call it again after a test edits a configuration file."""
+    if not (lab.private / ".gitignore").exists():
+        (lab.private / ".gitignore").write_text(
+            "backups/\nstate/\nsecrets/\nlogin_node.txt\n"
+        )
+    for repo in (lab.private, lab.private.parent / "sites"):
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "-A"],
+            ["commit", "-qm", "config", "--allow-empty"],
+        ):
+            subprocess.run(
+                ["git", "-C", repo, *args],
+                check=True,
+                env={**os.environ, **GIT_IDENTITY},
+            )
 
 
 def build_lab(tmp_path: Path, bin: Path) -> Lab:
@@ -457,7 +477,9 @@ class FakeLabApi:
         if method == "POST" and path.endswith("/cancel"):
             self.cancelled.append(label)
             self.experiments[label]["status"] = "cancelled"
-            return httpx.Response(200, json={})
+            return httpx.Response(
+                200, json={"status": "cancelled"}
+            )  # as the patched route answers
         return httpx.Response(200, json=self.experiments[label])
 
 
@@ -946,6 +968,27 @@ def make_control(
     rig = Rig(None, sessions, FakeClock(), requests=lab.requests)
     rig.control = Control(
         sessions, JsonlLog(lab.state / "events.jsonl"), UsageConfig(**(usage or {})), rig.added.append,
-        lambda: "reloaded", lambda: dict(rig.progress), lab.sockets, rig.clock,
+        lambda by: "reloaded", lambda: dict(rig.progress), lab.sockets, rig.clock,
     )  # fmt: skip
     return rig
+
+
+def write_case_set(lab, cases: dict[str, dict] | None = None):
+    """Write the hidden case set a nomination needs into ``lab.cases`` (``make_phase1``): ``cases.yaml``, ``inputs/``, ``refs/``.
+
+    ``cases`` maps a case name to its Hydra overrides (default: one case, ``c1``). Each case gets
+    ``inputs/<name>/input.txt`` and ``refs/<name>/ref.txt``; the ref text is ``SECRET-REF`` so a test
+    can search a trial folder for a leaked reference.
+    """
+    import yaml
+
+    cases = {"c1": {"problem.case": "c1"}} if cases is None else cases
+    (lab.cases / "cases.yaml").write_text(yaml.safe_dump(cases))
+    for name in cases:
+        for folder, file, text in (
+            ("inputs", "input.txt", "x\n"),
+            ("refs", "ref.txt", "SECRET-REF\n"),
+        ):
+            (lab.cases / folder / name).mkdir(parents=True, exist_ok=True)
+            (lab.cases / folder / name / file).write_text(text)
+    return lab.cases

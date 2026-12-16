@@ -1,4 +1,4 @@
-"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect`` and ``rm``.
+"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect``, ``ps`` and ``rm``.
 
 State lives in ``$SCRATCH/fake_podman/`` (``SCRATCH`` is the cleaned environment's, so the
 fake finds its folder the way the real one finds its image store). ``calls.jsonl`` gets one
@@ -16,6 +16,7 @@ creates the container, which exists in state ``created`` for a moment before ``-
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -84,7 +85,13 @@ def run(args):
         for v in (args[i + 1] for i, a in enumerate(args) if a == "-v")
     }
     variables = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-e")
-    command = args[args.index("agent", args.index("-c")) + 1 :]
+    # The agents' containers run a ``bash -c`` wrapper; the stand-in's (spec Section 1.3) runs the image's command directly.
+    image = next(i for i, a in enumerate(args) if a.startswith("localhost/"))
+    command = (
+        args[args.index("agent", args.index("-c")) + 1 :]
+        if "-c" in args
+        else args[image + 1 :]
+    )
     env = {
         "PATH": f"{HERE}:/usr/bin:/bin",
         **variables,
@@ -101,7 +108,9 @@ def run(args):
         "env_file_mode": oct(os.stat(env_file).st_mode & 0o777),
     }
     save(name, info)
-    child = subprocess.Popen(command, env=env, cwd=volumes["/work"])
+    child = subprocess.Popen(
+        command, env=env, cwd=volumes.get("/work", volumes["/home/agent"])
+    )
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *a: child.terminate())
     status = child.wait()
@@ -122,6 +131,15 @@ def main(argv):
             print(f"Error: no such container {argv[4]}", file=sys.stderr)
             return 125
         print(info["status"])
+        return 0
+    if (
+        argv[0] == "ps"
+    ):  # ps --all --format {{.Names}} --filter name=<regex>: the names of the live containers that match
+        pattern = argv[argv.index("--filter") + 1].removeprefix("name=")
+        folder = ROOT / "containers"
+        for file in sorted(folder.glob("*.json")) if folder.exists() else []:
+            if record(file.stem) is not None and re.search(pattern, file.stem):
+                print(file.stem)
         return 0
     if argv[0] == "rm":
         name, wait = argv[-1], int(argv[argv.index("--time") + 1])

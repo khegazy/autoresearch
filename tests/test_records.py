@@ -1201,6 +1201,30 @@ def test_find_and_list_records_by_kind_and_a_glob_in_an_id_finds_nothing(tmp_pat
             find_record(tmp_path, Alert, bad)
 
 
+def test_every_kind_of_record_can_be_listed_a_meeting_is_found_by_its_id_and_a_digest_commentary_is_no_record(
+    tmp_path,
+):
+    """The digest lists every kind; a meeting's path has `{_slug}` after the id, which once made a glob with `**`."""
+    from autoresearch.records import (
+        KINDS,
+        find_record,
+        list_records,
+        recover_notebook,
+        write_record,
+    )
+
+    recover_notebook(tmp_path)
+    assert all(list_records(tmp_path, kind) == [] for kind in KINDS.values())
+    write_record(tmp_path, make("meeting"), "body")
+    assert [m.id for m in list_records(tmp_path, KINDS["meeting"])] == ["M-0001"]
+    assert find_record(tmp_path, KINDS["meeting"], "M-0001")[0].id == "M-0001"
+    (tmp_path / "digests").mkdir(exist_ok=True)
+    (tmp_path / "digests" / "D-2026-12-14.commentary.md").write_text(
+        "A quiet day.\n"
+    )  # the postdoc's, not a record
+    assert list_records(tmp_path, KINDS["digest"]) == []
+
+
 def test_a_state_record_is_rewritten_only_when_asked(tmp_path):
     from autoresearch.records import ApprovalRequest, Candidate, write_state_json
 

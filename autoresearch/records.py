@@ -804,8 +804,17 @@ def glob_records(
     The one place that turns a kind's ``PATH`` template into a glob, for :func:`next_id`,
     :func:`find_record` and :func:`list_records`.
     """
-    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH)
-    return sorted(root.glob(pattern.replace("{id}", ident_ or f"{cls.PREFIX}-*")))
+    pattern = re.sub(r"\{(?:date|problem|_slug)\}", "*", cls.PATH).replace(
+        "{id}", ident_ or f"{cls.PREFIX}-*"
+    )
+    # A meeting's `M-*{_slug}` would be `**`, which pathlib refuses; a digest's commentary (`D-<date>.commentary.md`) is no record.
+    # A meeting's `<date>_M-1000*` also matches M-10000: an id is never followed by a digit.
+    return sorted(
+        p
+        for p in root.glob(re.sub(r"\*+", "*", pattern))
+        if not p.name.endswith(".commentary.md")
+        and not (ident_ and re.search(rf"{re.escape(ident_)}[0-9]", p.name))
+    )
 
 
 def find_record[R: Record](root: Path, cls: type[R], ident_: str) -> tuple[R, str]:
@@ -1296,7 +1305,12 @@ class Candidate(Strict):
     bound: float | None = None
     test: str | None = None
     rule_commit: Commit | None = None
-    rounded_full_score: float | None = None
+    rounded_full_score: float | None = (
+        None  # the mean log score of the challenger arm, rounded to a multiple of ``acceptance.delta`` (log units, C-11)
+    )
+    evaluated_at: Time | None = (
+        None  # when the lab reached the verdict; the decision is released at the first release time after it
+    )
 
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of

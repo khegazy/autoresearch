@@ -261,6 +261,9 @@ nightly copy of it would add nothing; `restore` never changes it (the notebook h
 - Nothing is written to the decision log, because the decision log is in the notebook. A
   cold start that notices a restore and emits an event is left to package 10's wiring (the
   `HOOK` in `serve`).
+- A failed backup emits `backup.failed` (owner, urgent, class `operations`; the summary names
+  the exception type and the retry time) when `run_backups` is given the journal, which `serve`
+  does. The backup is tried again after its usual retry wait.
 
 ## 8. The self-check (checklist step A5)
 

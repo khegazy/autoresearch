@@ -93,6 +93,8 @@ that file can only *pause*.
 
 ## 5. The watchdog
 
+The stand-in (`role_of` is `standin`) is left out of the usage reading and of the folder check: it has no clone and its home is `scratch/standin/home`, not `scratch/agents/<id>/home`.
+
 Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usage rule and watchdog) starts after cold-start step 12, so it never races `resume_all` for an agent whose record still says `running`.
 
 - **Dead panes.** `tmux list-panes -F '#{pane_dead} #{pane_dead_status}'` for every agent whose

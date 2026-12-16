@@ -14,6 +14,8 @@ kept in a second place that a crash could lose. Delivery follows Section 8:
    hour for ``lab.paused``, which Section 8 limits to once an hour per cause).
 3. **Batch** per audience and channel: at most one Slack message and one email per
    ``pings.batch_minutes``; the first goes at once, later ones together at the window's end.
+   A Slack message or email lists at most :data:`MAX_BATCH` items and ends with ``and N more``;
+   the rest wait for the next window.
 4. **Deliver** with retry after 1, 2, 4, ... minutes up to 60; after 3 failures in a row
    ``pings.channel_failed`` goes to the audience's other channels. Events wait meanwhile.
 5. **Resume.** ``state/pings_sent.json`` holds, per audience and channel, a cursor: every
@@ -72,6 +74,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "lab_manager.restarted": ("owner", True, "operations"),
     "scorer.failed": ("owner", True, "operations"),
     "lab.io_stalled": ("owner", True, "operations"),
+    "backup.failed": ("owner", True, "operations"),  # the nightly backup failed (backup.run_backups); retried after an hour
     "agent.folder_limit": ("owner", False, "operations"),  # watchdog: an agent's folders passed the limit, or are under it again (the agent is told too)
     "agent.died": ("owner", True, "operations"),  # watchdog (WP9c): a container died or could not start
     "lab.memory_pressure": ("owner", True, "operations"),  # watchdog (WP9c): free memory below the admission limit
@@ -93,6 +96,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.stop_gate_exhausted": ("professor", False, "research"),
     "pr.opened": ("professor", False, "research"),
     "pr.conflict": ("professor", False, "research"),
+    # Journal only, never a ping (audience "journal"; Pinger.route returns None). The console writes them
+    # (spec Section 7): the first two reach the agent in ``data.agent`` through its PostToolUse hook
+    # (lab_view.ADDRESSED); ``relay.sent`` marks the stand-in present (spec Section 3.2).
+    "question.answered": ("journal", False, "research"),
+    "approval.decided": ("journal", False, "research"),
+    "relay.sent": ("journal", False, "research"),
 }  # fmt: skip
 OWNER_CLASSES = {
     "usage",
@@ -107,6 +116,7 @@ ATTACK_RULES = frozenset({"auth", "framing", "fetch_attack"})
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
+MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); the rest go in the next window
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
 # word boundaries, which an id after "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
 # is excluded, so an alert id such as AL-000123 is not taken for an L- run.
@@ -489,7 +499,7 @@ class Pinger:
     def route(self, event: Event) -> Routing | None:
         """Decide where an event goes (module docstring, step 1); None if it does not ping."""
         entry = EVENTS.get(event.event)
-        if entry is None:
+        if entry is None or entry[0] == "journal":
             return None
         audience, urgent, _ = entry
         override = self._config.routes.get(event.event)
@@ -634,7 +644,11 @@ class Pinger:
                 )
 
     def _flush(self, key: str, now: float) -> int:
-        """Send a queue if its batch window and any retry wait are over; return 1 if it sent."""
+        """Send a queue if its batch window and any retry wait are over; return 1 if it sent.
+
+        A Slack message or email lists at most :data:`MAX_BATCH` items and ends "and N more; see
+        <console>"; the others stay queued and go in the next window (Section 8, Limits 3).
+        """
         queue = self._queues[key]
         audience, channel = key.split("/")
         window = 0 if channel == "inbox" else self._config.batch_minutes * 60
@@ -644,6 +658,11 @@ class Pinger:
             or now - self._last_sent.get(key, -window) < window
         ):
             return 0
+        queue, rest = (
+            (queue, [])
+            if channel == "inbox"
+            else (queue[:MAX_BATCH], queue[MAX_BATCH:])
+        )
         count = sum(item.count for item in queue)
         medium = "slack_code" if self._config.slack_code_spans else "slack"
         try:
@@ -668,6 +687,10 @@ class Pinger:
                     self._line(item, "text" if channel == "email" else medium)
                     for item in queue
                 ]
+                if rest:
+                    lines.append(
+                        f"and {sum(item.count for item in rest)} more; see {self._url}"
+                    )
                 header = (
                     f"[{self._lab}] {queue[0].name}"
                     if len(queue) == 1
@@ -724,7 +747,7 @@ class Pinger:
             return 0
         self._failures[key] = 0
         self._last_sent[key] = now
-        self._queues[key] = []
+        self._queues[key] = rest
         for item in queue:
             self._outstanding[key] -= set(item.seqs)
         return 1

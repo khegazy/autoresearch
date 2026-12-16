@@ -117,6 +117,48 @@ def test_only_clone_and_home_are_writable_and_nothing_else_is_mounted(lab):
     )
 
 
+def test_the_stand_in_has_its_own_mounts_no_proxy_socket_no_clone_and_no_mcp(lab):
+    """Spec Section 1.3: the stand-in is the call with no clone, socket or managed settings."""
+    inbox = lab / "inbox"
+    inbox.mkdir()
+    argv = command(
+        lab, agent_id="standin", name="lab--standin", clone=None, socket_dir=None, managed_dir=None,
+        read_only_mounts={"/lab/notebook": lab / "notebook", "/lab/inbox": inbox},
+    )  # fmt: skip
+    volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    modes = {v.split(":")[1]: v.split(":")[2] for v in volumes}
+    assert modes == {
+        "/home/agent": "rw",
+        "/opt/lab/role.md": "ro",
+        "/lab/notebook": "ro",
+        "/lab/inbox": "ro",
+    }
+    assert (
+        "--mcp-config" not in argv
+        and "sh" not in argv
+        and "THE_LAB_API_URL" not in argv
+    )
+    assert argv[argv.index("-w") + 1] == "/home/agent"
+    assert "claude" in argv and "--strict-mcp-config" in argv
+    assert not any(TOKEN in a or "pw" == a for a in argv)
+
+
+@pytest.mark.parametrize("none", ["clone", "socket_dir", "managed_dir"])
+def test_a_mix_of_stand_in_and_agent_arguments_is_refused(lab, none):
+    with pytest.raises(ValueError, match=r"stand-in|all"):
+        command(lab, **{none: None})
+
+
+def test_the_stand_in_password_is_a_secret_name_and_goes_only_in_the_env_file(lab):
+    write_env_file(
+        lab / "env2",
+        {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN, "STANDIN_CONSOLE_PASSWORD": "console-pw"},
+    )
+    assert "STANDIN_CONSOLE_PASSWORD=console-pw" in (lab / "env2").read_text()
+    with pytest.raises(ValueError):
+        write_env_file(lab / "env3", {"NOT_A_SECRET": "x"})
+
+
 def test_new_session_and_resume(lab):
     new, resumed = claude_part(command(lab)), claude_part(command(lab, resume=True))
     assert (

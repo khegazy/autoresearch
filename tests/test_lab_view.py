@@ -335,6 +335,44 @@ def test_an_ack_never_moves_the_cursor_back(tmp_path):
     assert lab.cursors["student1-g1"] == 3
 
 
+def test_the_delivery_number_counts_only_visible_items_across_hidden_events_a_restart_and_forged_acks(
+    tmp_path,
+):
+    """R-VIEW (spec Sec. 3.4): ``delivery_id`` is the ordinal of the last visible item said, not a journal
+    position, so hidden events never move it; a restart neither redelivers nor skips an item."""
+    lab = make_phase1(tmp_path)
+
+    def ack(n):
+        return lab.route(
+            lab.agent, "POST", "/lab/v1/hooks/post_tool/ack", {"delivery_id": n}
+        )
+
+    def hide():
+        emit(lab.sub.events, "budget.lab_checks", "P-001", "hidden checks")
+
+    hide(), alert(lab, 1), hide(), hide(), alert(lab, 2), hide(), alert(lab, 3)
+    body = news(lab)
+    assert body["delivery_id"] == 3 and body["text"].count("alert.raised") == 3
+    assert (
+        ack(4)[1]["ok"] is False and ack(10**6)[1]["ok"] is False and lab.cursors == {}
+    )  # forged
+    assert ack(2) == (200, {"ok": True})
+    lab.view.counted.clear()  # a restart forgets the counts; they are made again from the journal
+    hide(), hide()
+    body = news(lab)
+    assert body["delivery_id"] == 3 and body["text"].count("alert.raised") == 1 and "AL-0003" in body["text"]  # fmt: skip
+    assert ack(3) == (200, {"ok": True}) and ack(1) == (
+        200,
+        {"ok": True},
+    )  # out of order: no effect
+    hide()
+    assert news(lab) == {"text": "", "delivery_id": 3}
+    alert(lab, 4)
+    hide()
+    body = news(lab)
+    assert body["delivery_id"] == 4 and "AL-0004" in body["text"] and "AL-0003" not in body["text"]  # fmt: skip
+
+
 def test_hook_routes_take_only_their_own_method(tmp_path):
     lab = make_phase1(tmp_path)
     assert lab.route(lab.agent, "POST", "/lab/v1/hooks/post_tool", {})[0] == 405

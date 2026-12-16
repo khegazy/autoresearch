@@ -873,7 +873,7 @@ class FlowTools:
         return {"alert": number}
 
     def clear_alert(self, agent: Agent, a: ClearAlert) -> dict[str, Any]:
-        """Clear an open alert (an ``alert_cleared`` decision)."""
+        """Clear an open alert (an ``alert_cleared`` decision written by the caller, as :meth:`raise_alert`'s originator is: the postdoc, or the console's ``professor`` or ``stand_in``)."""
         sub = self.sub
         alert, _ = sub.find(Alert, a.alert)
         if any(
@@ -884,7 +884,7 @@ class FlowTools:
         append_decision(
             sub.decisions,
             kind="alert_cleared",
-            by="postdoc",
+            by=agent.lab_id,
             target=alert.id,
             reason=a.reason,
         )

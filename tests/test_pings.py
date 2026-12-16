@@ -182,6 +182,8 @@ SPEC_EVENTS = {
     "pr.opened", "pr.conflict",
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
+    "backup.failed",  # run_backups: the nightly backup failed (spec Section 8 gains it with C1)
+    "question.answered", "approval.decided", "relay.sent",  # the console's journal-only events (never a ping)
 }  # fmt: skip
 
 
@@ -200,7 +202,7 @@ def test_the_event_table_has_exactly_the_events_of_section_8_and_the_watchdogs()
         ("digest.ready", "professor", False, "research"), ("scorer.failed", "owner", True, "operations"),
         ("claude_token.expiring", "owner", True, "usage"), ("agent.paused", "owner", True, "security"),
         ("agent.died", "owner", True, "operations"), ("lab.memory_pressure", "owner", True, "operations"),
-        ("agent.folder_limit", "owner", False, "operations"),
+        ("agent.folder_limit", "owner", False, "operations"), ("backup.failed", "owner", True, "operations"),
     ],
 )  # fmt: skip
 def test_table_rows(name, audience, urgent, klass):
@@ -525,6 +527,34 @@ def test_batching_first_at_once_later_ones_together_at_the_window_end(env):
     env.ev("digest.ready", "D-2", "four")
     p.step()
     assert len(env.texts()) == 3  # a new window opens and the next goes at once
+
+
+def test_a_batch_lists_at_most_50_events_and_the_rest_go_in_the_next_window_none_lost(
+    env,
+):
+    """Spec Section 8, Limits 3 (``issues/ping_batch_size_unbounded.md``): 60 waiting events are cut at 50."""
+    p = env.pinger(env.config(batch_minutes=15))
+    for n in range(60):
+        env.ev("alert.cleared", f"AL-{n:04d}", f"event {n}")
+    assert p.step() == 1
+    first = env.texts()[0].splitlines()
+    assert (
+        first[0] == "[test-lab] 50 events" and len(first) == 52
+    )  # header, 50 events, the "and N more" line
+    assert first[-1].startswith("and 10 more; see ") and "[AL-0049]" in first[-2]
+    assert (
+        p.step() == 0 and env.cursor()["professor/slack"] == 50
+    )  # the other 10 wait for the window, and the cursor stays below them
+    env.clock.advance(15 * 60)
+    assert p.step() == 1
+    second = env.texts()[1].splitlines()
+    assert (
+        second[0] == "[test-lab] 10 events"
+        and len(second) == 11
+        and "[AL-0050]" in second[1]
+        and "[AL-0059]" in second[-1]
+    )
+    assert env.cursor()["professor/slack"] == 60
 
 
 def test_email_and_slack_have_their_own_windows_and_the_batched_subject_counts_events(

@@ -49,6 +49,7 @@ from helpers import (
     GIT_IDENTITY,
     SUBMISSION_LAB,
     SUBMISSION_SITE,
+    commit_config,
     gone,
     make_control,
     make_lab,
@@ -343,6 +344,9 @@ def _edit(lab, change):
     data = yaml.safe_load(path.read_text())
     change(data)
     path.write_text(yaml.safe_dump(data))
+    commit_config(
+        lab
+    )  # serve and reload refuse uncommitted configuration (spec Section 2.1)
 
 
 @pytest.mark.parametrize(
@@ -654,9 +658,9 @@ def test_a_serve_that_fails_leaves_nothing_behind(lab, monkeypatch):
     with pytest.raises(LockHeld, match="cannot be read"):
         start(lab.private, base=lab.holder)
     (lab.state / "serve.lock").unlink()
-    (
-        lab.private / "secrets" / "thelab_admin"
-    ).unlink()  # serve fails after the folder is made
+    (lab.private / "secrets" / "thelab_admin").chmod(
+        0o644
+    )  # serve fails after the folder is made
     monkeypatch.setattr(lab_manager, "START_TIMEOUT_S", 20.0)
     with pytest.raises(LockHeld, match="did not claim"):
         start(lab.private, base=lab.holder)
@@ -737,13 +741,17 @@ def test_five_attack_refusals_at_the_proxy_pause_the_agent_through_serves_monito
     """Revision 5, R5-1: ``serve`` passes the refusal monitor to the proxy, so refusals are counted and an attacker is paused."""
     make_lab(lab, "postdoc")
     config = yaml.safe_load((lab.private / "lab.yaml").read_text())
-    inbox = {"normal": ["inbox"], "urgent": ["inbox"]}
+    quiet = {
+        "normal": [],
+        "urgent": [],
+    }  # no channel is set up in this lab; the journal still holds the events
     config["pings"] = {
         "slack": False,
-        "audiences": {"professor": inbox, "owner": inbox},
+        "audiences": {"professor": quiet, "owner": quiet},
         "attack_refusals_pause": 5,
     }
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    commit_config(lab)
     lab.sockets = start(lab.private, base=lab.holder)
     running_ok(lab, "postdoc")
     with proxy_client(lab, token="wrong-token") as client:  # noqa: S106
@@ -1156,6 +1164,9 @@ def test_reload_refuses_a_change_of_anything_else_and_keeps_the_old_settings(
 def test_reload_refuses_an_invalid_file(lab, reloading):
     config, before, rig = reloading
     (lab.private / "lab.yaml").write_text("lab: [unclosed")
+    commit_config(
+        lab
+    )  # committed, so the refusal is the file's, not the uncommitted change's
     with pytest.raises(Exception):  # noqa: B017  (yaml's own error type; the point is that nothing is applied)
         lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
     assert rig.sessions.config.watchdog_minutes == config.lab_manager.watchdog_minutes
@@ -1301,7 +1312,8 @@ def test_reload_refuses_a_change_of_a_key_the_lab_manager_model_does_not_name(
     site = yaml.safe_load(site_file.read_text())
     _edit(lab, lambda d: change(d, site))
     site_file.write_text(yaml.safe_dump(site))
-    with pytest.raises(ValueError, match="only agents, lab_manager and usage"):
+    commit_config(lab)
+    with pytest.raises(ValueError, match="only agents, lab_manager, usage"):
         lab_manager.reload_config(lab.private, *before, rig.sessions, rig.control)
 
 
@@ -1401,6 +1413,9 @@ def test_serve_ends_the_proxy_before_it_closes_the_submission_and_the_journals(
     site_file = lab.root / "pa" / "private" / "sites" / "test.yaml"
     site = yaml.safe_load(site_file.read_text())
     site_file.write_text(yaml.safe_dump(SUBMISSION_SITE | {"containers": site["containers"] | {"trial_flags": ["--network=none"]}}))  # fmt: skip
+    commit_config(
+        lab
+    )  # step 3 of serve wants both configuration repositories committed
     private_repo = (
         lab.root / "pa" / "private"
     )  # holds lab.yaml and the site file: the provenance reads its head

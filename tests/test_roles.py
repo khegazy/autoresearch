@@ -1,0 +1,82 @@
+"""The role pack (``roles/``): each prompt exists, names only tools its role has, and holds no private name.
+
+The tool names come from the code, not from this test: the tools of every tool class are listed and each
+tool carries the roles that may call it (``lab_tools.Tool.roles``). The stand-in is not a lab agent, so it has
+no tools and its prompt must name none.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from helpers import make_phase1
+
+ROLES = Path(__file__).parents[1] / "roles"
+# One word, lower case, joined by underscores, in backticks: how a prompt names a tool, an argument or a value.
+SNAKE = re.compile(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`")
+# The patterns of the private names that must never reach this public repository.
+PRIVATE = re.compile(
+    r"m4[0-9]{3}|login[0-9]|nid[0-9]|@|(?:[0-9]{1,3}\.){3}[0-9]{1,3}",
+    re.I,
+)
+
+
+def schema_words(model: type) -> set[str]:
+    """Return every property name and every enum value in a tool's input schema (arguments and the values they take)."""
+    words: set[str] = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            words.update(node.get("properties", {}))
+            words.update(v for v in node.get("enum", []) if isinstance(v, str))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(model.model_json_schema())
+    return words
+
+
+@pytest.fixture(scope="module")
+def tools(tmp_path_factory):
+    """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``)."""
+    lab = make_phase1(tmp_path_factory.mktemp("roles"))
+    return [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
+
+
+@pytest.mark.parametrize("role", ["postdoc", "student", "standin"])
+def test_role_file(role, tools):
+    text = (ROLES / f"{role}.md").read_text()
+    assert text.strip(), f"roles/{role}.md is empty"
+    assert not PRIVATE.search(text), (
+        f"private name in roles/{role}.md: {PRIVATE.search(text)[0]!r}"
+    )
+    own = {t.name for t in tools if role in t.roles}
+    every_tool = {t.name for t in tools}
+    words = set().union(*(schema_words(t.model) for t in tools))
+    named = set(SNAKE.findall(text))
+    assert not (named & every_tool) - own, (
+        f"roles/{role}.md names tools its role lacks: {sorted((named & every_tool) - own)}"
+    )
+    assert not named - every_tool - words, (
+        f"roles/{role}.md names something that is neither a tool nor an argument: {sorted(named - every_tool - words)}"
+    )
+
+
+def test_the_rules_each_role_must_carry():
+    """The rules of ``docs/notes/plans/role_pack.md`` and the spec's role-prompt duties, as phrases in the files."""
+    must = {
+        "postdoc": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop"],
+        "student": ["lab_state", "the-lab wait", "git show", "placeholder", "wind down", "Stop", "nominate_candidate",
+                    "request_postdoc", "handoff note", "tricks", "traps"],
+        "standin": ["/run/lab/standin/console.sock", "/run/lab/standin/postdoc.sock", "/lab/inbox", "experience_reports",
+                    "hidden"],
+    }  # fmt: skip
+    for role, phrases in must.items():
+        text = (ROLES / f"{role}.md").read_text()
+        assert not [p for p in phrases if p not in text], (
+            f"roles/{role}.md lacks {[p for p in phrases if p not in text]}"
+        )

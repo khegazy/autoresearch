@@ -55,7 +55,7 @@ from autoresearch.agent import (
 )
 from autoresearch.git_fetch import lab_git
 from autoresearch.proxy import _IDENT, Agent
-from autoresearch.records import SESSION_AGENT_RE
+from autoresearch.records import AGENT_RE
 from autoresearch.trial import _IMAGE, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -68,10 +68,11 @@ ADMISSION_RANK = {
     "skeptic": 2,
     "investigator": 2,
     "student": 3,
+    "standin": 4,
 }
-# Spec Section 0, "Agent ids": the one pattern of ``records.py``, without the stand-in
-# professor (no proxy socket, other mounts; Section 1.3), which the test-lab code starts.
-_AGENT_ID = re.compile(SESSION_AGENT_RE)
+# Spec Section 0, "Agent ids": the one pattern of ``records.py``. The stand-in professor
+# (test labs) is a session too, with other mounts and no proxy socket (Section 1.3).
+_AGENT_ID = re.compile(AGENT_RE)
 _MAX_ID = 64  # the proxy's identifier limit; Section 1.2 budgets the socket path for it
 # Moves a record may make (None: no record yet). ``replaced`` is final.
 TRANSITIONS: dict[str | None, set[str]] = {
@@ -183,11 +184,14 @@ class AgentsConfig(BaseModel):
     def model_for(self, agent_id: str) -> ModelEffort:
         """Return the model and effort of an agent: its override, its role's override, or its profile's."""
         role = role_of(agent_id)
+        key = (
+            "stand_in" if role == "standin" else role
+        )  # the role's name in lab.yaml (spec Section 2.3)
         entry = (
             self.overrides.get(agent_id)
-            or self.overrides.get(role)
+            or self.overrides.get(key)
             or self.profiles[self.profile][
-                role
+                key
             ]  # KeyError names the missing profile or role
         )
         if entry.model not in self.supported_models:
@@ -285,7 +289,7 @@ def role_of(agent_id: str) -> str:
     """Return an agent's role, or raise ``ValueError`` if the id is not one of Section 0's forms.
 
     ``postdoc``, ``student<slot 1-8>-g<generation>``, ``skeptic-RP-<n>`` or ``skeptic-F-<n>``
-    (the audit target), ``reviewer-RV-<n>`` and ``investigator-IV-<n>`` (``records.SESSION_AGENT_RE``);
+    (the audit target), ``reviewer-RV-<n>``, ``investigator-IV-<n>`` and ``standin`` (``records.AGENT_RE``);
     at most 64 characters.
     A tmux target, a container name, a path and a URL are all built from this string, so
     nothing else (no ``.``, ``:``, ``/``, space or line break) is accepted.
@@ -385,7 +389,8 @@ class Sessions:
     state : pathlib.Path
         ``<pa>/private/<lab>/state``; holds ``agents/<id>/{resume.json,proxy_token}``.
     root : pathlib.Path
-        ``paths.scratch`` (``<sa>/labs/<lab>``): ``agents/<id>/{clone,home}`` and ``claude-code/``.
+        ``paths.scratch`` (``<sa>/labs/<lab>``): ``agents/<id>/{clone,home}``, ``claude-code/`` and,
+        in a stand-in lab, ``standin/{home,inbox}`` (spec Section 1.2).
     sockets : pathlib.Path
         The sockets folder: ``tmux.sock``, ``env/`` and ``agents/<id>/`` (spec Section 1.2).
     podman_scratch : pathlib.Path
@@ -406,6 +411,10 @@ class Sessions:
         authentication set; Unix-socket transport in production).
     command : Sequence[str] or None
         Replaces the Claude command in the container (site tests); ``None`` runs Claude.
+    standin_password : pathlib.Path or None
+        The mode-600 file holding the stand-in professor's console password in plain text
+        (``<private>/secrets/standin_console_password``; the console keeps only its hash), given to
+        the stand-in's container as ``STANDIN_CONSOLE_PASSWORD``. Needed to start the stand-in.
     stopping : threading.Event
         Set by the lab manager at shutdown; ends the waits of :meth:`start_in_order`.
     folder_over : dict[str, str]
@@ -428,6 +437,7 @@ class Sessions:
     mounts: Mapping[str, Path]
     api: httpx.Client
     command: Sequence[str] | None = None
+    standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
     # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
@@ -497,9 +507,15 @@ class Sessions:
         )
         return new
 
+    def work_dir(self, agent_id: str) -> Path:
+        """Return the scratch folder of an agent: ``agents/<id>`` (``clone``, ``home``), or ``standin`` (``home``, ``inbox``)."""
+        return self.root / ("standin" if role_of(agent_id) == "standin" else f"agents/{agent_id}")  # fmt: skip
+
     def proxy_agent(self, agent_id: str) -> Agent:
-        """Return the proxy's view of an agent: id, role, proxy token and the_lab.api id."""
+        """Return the proxy's view of an agent: id, role, proxy token and the_lab.api id (not for the stand-in, which has no proxy socket)."""
         role = role_of(agent_id)  # first: the id becomes part of a path
+        if role == "standin":
+            raise ValueError("the stand-in has no proxy socket")
         token = (self.state / "agents" / agent_id / "proxy_token").read_text().strip()
         return Agent(agent_id, role, token, self.read_record(agent_id).lab_api_agent_id)
 
@@ -511,7 +527,9 @@ class Sessions:
     def create(self, agent_id: str) -> ResumeRecord:
         """Make a new agent: folders, proxy token, clone of the mirror, registration, record.
 
-        The record is written last, in state ``stopped`` with ``stop_reason`` ``created``
+        The stand-in professor has no proxy token and no clone (spec Section 1.3): only its
+        ``standin/home`` and ``standin/inbox`` folders, a registration (unused: it holds no
+        credential for it) and the record. The record is written last, in state ``stopped`` with ``stop_reason`` ``created``
         (never started). A crash before it leaves folders that a repeated call reuses; at
         worst one the_lab.api registration is left unused (the server allows 64).
 
@@ -520,8 +538,8 @@ class Sessions:
         FileExistsError
             If the agent has a record already.
         """
-        model = self.agents.model_for(agent_id)
-        folder, work = self.state / "agents" / agent_id, self.root / "agents" / agent_id
+        model, standin = self.agents.model_for(agent_id), role_of(agent_id) == "standin"
+        folder, work = self.state / "agents" / agent_id, self.work_dir(agent_id)
         if (folder / "resume.json").exists():
             raise FileExistsError(f"{agent_id} exists")
         for path in (
@@ -529,14 +547,14 @@ class Sessions:
             work.parent,
             folder,
             work,
-            self.sockets / "agents" / agent_id,
+            *([work / "inbox"] if standin else [self.sockets / "agents" / agent_id]),
         ):
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
             path.chmod(0o700)  # an earlier folder may have been made with another mode
-        if not (folder / "proxy_token").exists():
+        if not standin and not (folder / "proxy_token").exists():
             write_durable(folder / "proxy_token", secrets.token_hex(32), 0o600)
         # Clone beside, then rename: a crash leaves no half clone.
-        if not (work / "clone").exists():
+        if not standin and not (work / "clone").exists():
             partial = work / "clone.partial"
             if partial.exists():
                 shutil.rmtree(partial)
@@ -679,7 +697,7 @@ class Sessions:
                     f"{free:.2f} GiB free, {self.config.admission_min_free_gib} needed"
                 )
             model, name = self.agents.model_for(agent_id), self.session_name(agent_id)
-            work = self.root / "agents" / agent_id
+            work, standin = self.work_dir(agent_id), role_of(agent_id) == "standin"
             resume = any(
                 (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
             )
@@ -687,19 +705,31 @@ class Sessions:
             token = check_private(self.claude_token).read_text().strip()
             env_file.parent.mkdir(mode=0o700, exist_ok=True)
             env_file.unlink(missing_ok=True)
+            if standin:  # spec Section 1.3, stand-in row: its own mounts, no proxy socket, clone or MCP
+                if self.standin_password is None:
+                    raise ValueError("the stand-in needs standin_password")
+                (self.sockets / "standin").mkdir(
+                    mode=0o700, exist_ok=True
+                )  # the console and relay sockets are made here
+                (work / "inbox").mkdir(mode=0o700, exist_ok=True)
+                mounts = {"/lab/notebook": self.mounts["/lab/notebook"], "/run/lab/standin": self.sockets / "standin", "/lab/inbox": work / "inbox"}  # fmt: skip
+                secret = {"STANDIN_CONSOLE_PASSWORD": check_private(self.standin_password).read_text().strip()}  # fmt: skip
+            else:
+                mounts, secret = (
+                    self.mounts,
+                    {"THE_LAB_PASSWORD": self.proxy_agent(agent_id).token},
+                )
             try:
-                write_env_file(env_file, {
-                    "CLAUDE_CODE_OAUTH_TOKEN": token,
-                    "THE_LAB_PASSWORD": self.proxy_agent(agent_id).token,
-                })  # fmt: skip
+                write_env_file(env_file, {"CLAUDE_CODE_OAUTH_TOKEN": token, **secret})
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,
                     effort=model.effort, session_id=record.session_id, resume=resume,
-                    agent_flags=self.agent_flags, env_file=env_file, clone=work / "clone",
-                    home=work / "home", socket_dir=self.sockets / "agents" / agent_id,
-                    managed_dir=self.root / "claude-code",
+                    agent_flags=self.agent_flags, env_file=env_file, home=work / "home",
+                    clone=None if standin else work / "clone",
+                    socket_dir=None if standin else self.sockets / "agents" / agent_id,
+                    managed_dir=None if standin else self.root / "claude-code",
                     role_file=self.role_dir / f"{role_of(agent_id)}.md",
-                    read_only_mounts=self.mounts, command=self.command,
+                    read_only_mounts=mounts, command=self.command,
                 )  # fmt: skip
                 # A record that says ``running`` is a session the lab manager lost (a crash):
                 # that is the last stop, mid-turn, and the catch-up message must say so.

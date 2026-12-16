@@ -321,16 +321,39 @@ until a sibling ends or the walltime (measured, `docs/sites/perlmutter.qmd` Sect
 slots a nominated candidate's jobs need (`trial.reserved` is written only after the first run of its
 batch exists, so a crash between the two leaves no stale tag; `load` drops tags of batches whose runs
 are all cancelled or missing). `promote` counts a reservation's slots as running jobs against every
-other batch (student, total and QOS caps), `holding(owner)` stays true until the jobs were accepted
-and then, with `evaluation.verdict_release_minutes` set, until `filled_at + walltime_s`, even if they end
-sooner (so no wait shows when a hidden run ended); with it `null`, the default, until the jobs end
-(spec Sec. 4, rule 6). A released reservation frees its slots at
-once. The candidate's batches (made with `add_batch(..., reservation=owner)`) wait with `waiting_for:
+other batch (student, total and QOS caps), and `holding(owner)` stays true from the nomination until the verdict: with
+`evaluation.verdict_release_minutes` `null`, the default, until the reservation is released (the verdict is given, spec Sec. 4,
+rule 6); with it set, once filled, until `filled_at + walltime_s x (1 + RERUNS_PER_ARM)`, the reserved walltime of the jobs and of
+a rerun of each, even if the jobs end sooner and even if the verdict comes sooner. So a rerun of a failed hidden seed reuses
+its arm's slot and no wait a student sees shows that one happened (R-VIEW). (This changes the `null` case: the slots used to be
+freed when the jobs ended, which a rerun would have shown as a wait that returns; the verdict shows the same moment anyway,
+R5-36.) A released reservation frees its slots at once, except in the set case after the fill, where the window rules.
+The candidate's batches (made with `add_batch(..., reservation=owner)`) wait with `waiting_for:
 ["reservation"]` until all of them exist and every slot is free, and then go together
 (`trial.reservation_filled`); one that Slurm sends back to `pending` afterwards goes again on its own.
-`nominate_candidate` (package 14) calls `reserve` with one slot per batch of each of its two arms, then
-`add_batch(..., reservation=owner)` for each arm, and releases the reservation if an arm cannot be made. Rule 6's last sentence (cancel the
-accepted job of a pair whose other job failed) is **not built**.
+`nominate_candidate` calls `reserve` with **one slot per arm** (`reserve` refuses more than `jobs.total_max`), then
+`add_batch(..., reservation=owner)` for each arm, and releases the reservation if an arm cannot be made.
+**Seed reruns (rule 6, last sentence of the same paragraph).** `TrialTools.judge` makes the rerun of the failed runs of an arm
+with `add_batch(..., retry_of=..., reservation=owner)` once every run of that arm has ended (its job is over, so its slot is
+free): one batch per arm, however many runs (they take turns, as in the first job), which `promote` handles in the reserved
+branch like the pair, so it takes no slot of `jobs.total_max` outside the reservation. How the budget covers a rerun
+(decision, Q-BUDGET-2 (a)): the nomination reserves the slots and checks the project's budget for the two arms **and** one
+rerun per arm (`RERUNS_PER_ARM`, `check_budgets("seed_rerun", ...)`, project budget only); the pool and the counters an agent
+sees charge the candidate's runs at their reserved size once, and a rerun (`retry_of`) adds nothing to them. A rerun beyond
+the allowance (`add_batch` allows `RERUNS_PER_ARM` rerun jobs for each reserved job) makes the candidate `not_judged`.
+**Rule 6, last sentence.** `cancel_unpaired` (called in the reserved branch of `promote`, once the pair was filled) cancels the
+accepted job of a pair when another job of the reservation is `pending`: one that Slurm sent back for a limit, or the rerun of runs
+the server refused outright (`submit_error`; those runs are `failed` and cannot go again, so the rerun is their new
+submission). Before it cancels, the lab reads the experiment from the_lab.api (`GET /api/v1/experiments/<label>`): a job that
+is not `pending` or `queued` runs in Slurm, even if its `started` files are not written yet, and is left to `follow`. The cancel
+goes through the_lab.api, is accepted only when the reply says `cancelled` (patch 15 makes a failed `scancel` answer 502; any
+other reply is logged and tried again at the next step); the trials return to `pending` with `waiting_for: ["reservation"]`,
+their stale `started`, `exit` and `cancel` files are removed (the same folders are used again), and the batch is settled as any
+cancelled job (`settle_experiment`: `trial.batch_ended`, `hidden: true`, and its charge if the accounting is already in the
+reply). Both jobs then wait again and go together. The loop is bounded: a refused rerun fails its runs, which makes the
+candidate `not_judged` (one rerun per arm), and a job sent back for a limit waits for the back-off of D-014. A job whose trials
+started is never cancelled this way. Not settled: the charge of a job cancelled in the moment between the read and the cancel
+(its measured time arrives later from `sacct`, and the same trial ids run again).
 
 **Alert holds (gate 10).** An open alert (no `alert_cleared` decision) holds a trial, whatever its kind, when
 `scope.paths` has a glob that matches a file of the trial's commit whose blob is the blob at the alert's
@@ -400,12 +423,16 @@ is not settled until a later step: the stall is the lab's fault, not `no_exit`.
 3. **Start.** The oldest `finished` visible trial gets a child that stages the evaluator
    (`scoring.stage_evaluator`, `git archive` of `project.working_evaluator.commit`, made whole or not at all;
    it first removes the `<commit>.tmp.*` folders and archive a killed child left behind)
-   and runs `score_trial`. Hidden kinds are not scored yet (EXTENSION: they need the private evaluator and
-   the candidate's references).
+   and runs `score_trial`. **Hidden kinds** (`full_eval`, `locked_test`) are scored too, after the visible ones: the child
+   stages the private evaluator at `provenance.evaluator.private_commit` next to the working evaluator
+   (`stage_evaluator(..., private=(repo, commit))`, folder `<working commit>-<private commit>`), runs
+   `project.private_evaluator` (default `evaluator/full_eval.py`) and mounts the case set's `refs/` as the scorer's `/refs`
+   (`refs_src` of `score_trial`); the trial itself only ever had `inputs/` (Section 18). A scored hidden run stays `scored`:
+   it is not reviewed or counted, and only `TrialTools.step` reads its record.
 
 `serve` closes the scorer child at shutdown; the trial is scored again at the next start and the record
-is unchanged if the result is. Stall counters are kept in memory only. A killed child can leave a scorer container
-until the next `--replace` (the restart clean-up hook is not built).
+is unchanged if the result is. Stall counters are kept in memory only. A killed child can leave a scorer container;
+`Submission.clean_after_crash` removes it at the next start (Section 19).
 
 ## 13. Start
 
@@ -476,6 +503,11 @@ their state atomically, and test code shared by several files is in `tests/helpe
   `project.working_evaluator.commit` (Section 2.3 has it), `job_preamble` in the site file (the
   text of `.the_lab/preamble.sh`), `containers.scorer_flags` defaulting to `--network=none`, `packing.wait_minutes`,
   `evaluation.scorer_timeout_minutes` and `qos.shared` (Section 2.3 names them; this package reads them).
+- **Departures from spec Sec. 4, rule 6 (hidden follow-ups of 15 Dec 2026):** with `verdict_release_minutes` `null` the
+  reservation's slots are freed with the verdict, not "when the jobs end" (R5-36), so that a rerun reuses its arm's slot;
+  with the key set, the window is `(1 + RERUNS_PER_ARM)` times the reserved walltime, not one; a pending rerun makes the lab
+  cancel the other accepted job too, as the rule says for a refused submission. `acceptance.delta` has a lower bound,
+  `DELTA_MIN` = 1e-3 (provisional, owner question Q-TEST-4).
 - **`lab_launched` runs and a student's runs share the caps by the rules of D-014 and D-020**;
   the student cap counts only the student's own jobs.
 - **A short-QOS limit holds the batch** (`qos_limit`) instead of sending it to `full_node`, which
@@ -526,9 +558,91 @@ evaluator timeout on a legal output is the only way a trial can cost a retry.
 
 ## 17. Not built yet (`docs/notes/plans/wp9b_part2.md`)
 
-The Phase 2 kinds (8),
-gates 5, 6 and 8 (9), the last sentence of rule 6, the patch that makes `cancel`
-report a failed `scancel`, the removal of `--requeue`, and the restart clean-up of fetch and scorer containers.
+The Phase 2 kinds (8) and gates 5, 6 and 8 (9). The hidden copy under the lab's lock and the rerun slots outside the
+reservation (Section 18) are known limits.
+
+## 18. The hidden evaluation of a candidate (gaps G1 to G5, G8 to G10, G43)
+
+**Choice between two layouts (G1).** A candidate is two arms (the challenger and the current best), each with `k` seeds on
+every hidden case. Two ways to run an arm were compared:
+
+| | (a) one run per seed, its launcher loops over the cases | (b) one run per (case, seed), all runs of an arm in one job |
+| --- | --- | --- |
+| Evaluator and scorer | a nested output per case; the evaluator must see each case's overrides, which are not in the run | unchanged: one evaluator call scores one run, whose problem is in its `overrides` (spec Sec. 5 R5: one hidden case and one seed per hidden run) |
+| Failed work | one failed case fails the seed, so all its cases rerun | one (case, seed) reruns alone, with the existing `retry_of` code |
+| Quote, budget, reservation, charge | need the case count, which is gone once `cases/` is removed after scoring | from the trials of the job (`job_walltime`): cases x seeds trials in turns of `gpus_per_node`; no new field |
+| Where the case is recorded | a new field | the run record's `overrides` (and `inputs.json`) |
+| Launcher | `execv` becomes a loop in a subprocess with `/out/<case>/` | `build_script` puts the trials on `gpus_per_node` lanes that run in turn |
+| 30 min for the test problem | 4 cases of about 200 s each in one run: fits | 16 trials in 4 turns of about 200 s plus 300 s: about 18 min, fits |
+
+**Chosen: (b).** "Each arm is one job" (the owner's rule) holds, because `reserve(candidate, 2, ...)` holds two slots and
+`add_batch(..., reservation=...)` puts every run of an arm in one batch (`lanes(..., one_job=True)`). A job's walltime is
+`ceil(steps x seconds_per_step x (1 + margin) x turns) + 300` with `turns = ceil(trials / gpus_per_node)` (`walltime_s`,
+`job_walltime`), and the quote, the budget check, the reservation (`reserved_node_hours`) and the charge are all derived from
+it, so they scale with cases x steps. The memory of the node is split among the trials that run at once
+(`min(trials, gpus_per_node)`).
+
+**Case-set layout** (private, lab-only; the repository holds none): `hidden/<case_set>/cases.yaml` (case name to Hydra
+overrides), `inputs/` (copied whole into every hidden run as `cases/`, mounted `/cases`) and `refs/` (the scorer's `/refs`,
+never in a trial folder: `test_no_refs_file_reaches_a_trial_folder`, G2). A nomination refuses (`invalid`) a case set that lacks
+one of the three. Runs are made case-major: the arm's `(case, seed)` pairs are `cases x range(k)`.
+
+**The verdict (G4, `TrialTools.step`, `judge`).** Once per step, for each candidate without a verdict:
+
+1. Failed runs. A challenger run that failed through its own code (`invalid`; `failed` as `nonzero_exit`, or `walltime` after
+   it started) makes the candidate `not_judged` at once; its other hidden runs are cancelled and nothing is rerun. Any other
+   failure (a lab fault, a refused submission, any run of the current best) is rerun **once**, after every run of its arm has ended: one
+   `add_batch` call per arm with `retry_of`, under the candidate's reservation (one job per arm, however many runs; Section 10),
+   recorded in `seed_reruns`. A rerun that fails again, or one the reservation has no room for, makes it `not_judged`.
+2. When every run (or its rerun) of both arms is `scored`, the two `(cases, seeds)` grids of `acceptance.primary_score` are
+   built from the raw score records (a run's value is the mean of the measure over the cases of its record) and given to
+   `acceptance.acceptance_test` at `candidate_level(alpha, number)` and `acceptance.delta`. Unequal cases or seeds, NaN or
+   scores the rule refuses make it `not_judged` (Q-STAT-4: never judge with unequal counts).
+3. The verdict is kept in the candidate record with `evaluated_at`, and the event `candidate.evaluated` (`hidden: true`).
+   `rounded_full_score` is `delta x round(mean log S / delta)` in log units (G9: 1e-2 and 2e-2 at delta 0.1 fall in different
+   bins; the leaderboard shows `full_rounded` and `full_score = exp(full_rounded)`).
+4. **Release.** Only at the release time (`TrialTools.released`: at once with `verdict_release_minutes` null, else the latest
+   release time of the digest clock that is not before `evaluated_at`) does `step` append the one `acceptance` decision
+   `{verdict, rounded_full_score}` (so the log's time is a release time) and release the reservation.
+
+**What an agent sees (G10, G43).** An agent's pool charge counts a hidden run at its reserved size whatever happens to it
+(`spent(agent_view=True)`; Q-BUDGET-2 (a)): reruns add nothing, and a failed, cancelled or never-judged run costs the same as a
+scored one, so a counter cannot show how the evaluation went. Only the runs of a nomination given up before its two jobs were
+accepted (`release` marks them `unrun`) cost 0. The scorer takes visible runs first, so a backlog of hidden scoring does not delay an agent's own score
+in the queue; but one hidden run already being scored is not interrupted, so it can delay a visible score by up to two scorer timeouts
+(`SCORER_ATTEMPTS` attempts of `evaluation.scorer_timeout_minutes`). Every event about a candidate, a hidden batch or a reservation carries
+`data.hidden: true`, so `pings.event_class` marks it hidden; the `HB-` ids, the unrounded scores and the number of reruns
+never appear in the leaderboard, `read_rules`, `lab_state`, `get_trial` or any `submit_trial` result (tests in
+`tests/test_candidates.py`).
+
+**Hidden runs' outputs are unreadable to agents.** A hidden run's own code necessarily sees its case (its overrides are in
+`inputs.json`); the protection is that no agent can read anything a hidden run wrote, so the case parameters are not a leak,
+and what would be one is a method that writes what it saw to a place agents read. The channels checked: `get_trial` (answers a
+hidden id as an unknown one), `leaderboard`, `lab_state`, `read_rules` and every other tool (none reads a trial folder), the
+notifications of `post_tool` (hidden events never reach an agent, and the number it reads counts only visible items), the folders
+mounted into agent containers (the hooks, notebook, library and mirror: none holds or contains `trials/`), and the scratch the
+method itself could use: a trial container's only writable paths are its own `out/` and the `tmpfs` `/tmp` and `/dev/shm` that
+vanish with it, so a method's hidden and visible runs share no writable folder (tests in `tests/test_candidates_adversarial.py`:
+`test_no_agent_facing_read_path_shows_anything_a_hidden_run_wrote`, `test_no_folder_mounted_into_an_agent_container_holds_or_contains_a_trial_folder`,
+`test_a_hidden_run_and_a_visible_run_share_no_writable_folder`). My reasoning, not tested: a method that makes a visible run's
+output depend on a hidden run through a network (the containers have `--network=none`) or through the code it commits (the lab
+runs the hidden run only after the commit is fixed, so nothing the hidden run learns can enter that commit).
+
+**Known limits.** The wait a student sees on the two slots ends with the verdict (or at the fixed window), so it shows when the
+verdict came, which the verdict shows anyway. The copy of `inputs/` into each run still
+happens under the lab's lock (`EXTENSION(Track A)` in `nominate_candidate`): moving it needs a copy staged before the lock and
+a hard-link `copy_function` in `create_run`, and the call still lasts for the agent.
+
+## 19. Clean-up after a crash (G6, G41)
+
+`Submission.clean_after_crash` is one method, called once at the start of `serve` (the line is in
+`lab_manager.py`, which Track A does not edit). It removes: scorer and reader child processes whose parent is gone
+(`rread.CHILD`, `killpg`); podman containers named `<lab>--scorer-*` and `<lab>--fetch-*`; every trial's `score/`; the
+`cases/` of trials that are not `pending` or in a job, and their `methods/` too unless the trial is `finished` (a planted run waits
+in that state for its own check, not built yet, which needs them; `scored`, `failed`, `invalid`, `cancelled`, `rejected`,
+`reviewed` and `counted` are safe); and every `fetch/<id>/`. The the_lab.api lifecycle lock
+`bare.git.the-lab-lifecycle-lock` is removed by `write_lab_files`, which `serve` already calls before it starts the servers.
+Finished trials stay `finished`, so the scorer queue picks them up again.
 
 ## Confidence
 

@@ -20,7 +20,7 @@ from autoresearch.records import (
 )
 from autoresearch.submission import SubmitTrial
 
-from helpers import PROXY_AGENTS, init_project, make_phase1
+from helpers import PROXY_AGENTS, init_project, make_phase1, write_case_set
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 NOW = "2026-12-14T10:00:00Z"
@@ -35,6 +35,7 @@ def hidden(lab):
 
 
 def nominate_directly(lab):
+    write_case_set(lab)
     return lab.tools.nominate_candidate(
         lab.agent, lab.parse("nominate_candidate", approach="A-001", commit="e" * 40)
     )
@@ -269,6 +270,7 @@ def test_a_hidden_run_that_cost_nothing_still_counts_at_its_reserved_size(tmp_pa
     at once (sacct charge 0) drops out of the student's pool counters: a per-run signal."""
     lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
     submit(lab)
+    write_case_set(lab)
     lab.call(lab.agent, "nominate_candidate", approach="A-001", commit="e" * 40)
     before = lab.sub.spent(kinds={"agent", "full_eval"}, problem="P-001", agent_view=True)  # fmt: skip
     t = hidden(lab)[0]

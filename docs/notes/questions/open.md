@@ -247,3 +247,77 @@ never collide.
 - **Recommendation:** (a).
 - **Meanwhile:** the build does (a).
 - **Your answer:**
+
+---
+
+## Q-TEST-4. What is the smallest `acceptance.delta` the lab accepts?
+
+- **Asked by:** the adversarial review of the console, 15 Dec 2026.
+- **Why it is asked:** the full scores that students see are rounded to `delta` (in units of the
+  log score), so that a student cannot read small changes of the hidden score. The settings only
+  required `delta > 0`. Whoever sets it (the stand-in professor through its form, in the test
+  lab) could set a value such as 1e-300, and the rounded score would then be the exact score.
+- **Options:** (a) a fixed lower bound in the code, 1e-3 (a score step of about 0.1%). (b) A
+  lower bound that is a setting of the private repository. (c) No bound; trust whoever sets it.
+- **Trade-offs:** (a) is one constant and cannot be lowered by an agent; a project that needs a
+  finer step needs a code change. (b) adds a key that only the owner can change. (c) leaves the
+  rounding dependent on the stand-in's care.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a); the constant `DELTA_MIN` is one line.
+- **Your answer:**
+
+---
+
+## Q-CONSOLE-1. May the stand-in professor decide requests whose content it may not see?
+
+- **Asked by:** the adversarial review of the console, 15 Dec 2026.
+- **Why it is asked:** requests to change the evaluation, the acceptance criteria or the ranking
+  contain hidden facts, so the stand-in's pages hide their proposals (an agent may not see them).
+  The spec says of these three kinds: "approval closes the request, and the owner carries out the
+  change". It does not say who may approve. As first built, the stand-in could approve, reject or
+  send them back without seeing them.
+- **Options:** (a) only your console can decide these three kinds; the stand-in's console refuses.
+  (b) The stand-in may decide them blind.
+- **Trade-offs:** (a) means such a request waits for you even in the test lab, where the stand-in
+  otherwise plays your part. (b) lets an agent close a request about the hidden evaluation that
+  it cannot read, and you must carry out the change anyway.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a).
+- **Your answer:**
+
+---
+
+## Q-BUDGET-3. Should the site budget check, as agents see it, count the real cost of hidden runs?
+
+- **Asked by:** the adversarial reviews of 15 Dec 2026 (`issues/hidden_run_timing_paths.md`,
+  item 2).
+- **Why it is asked:** agents see a candidate at its reserved size only (Q-BUDGET-2). The check
+  against the site's whole budget is different: it uses the measured charges of every run,
+  including hidden runs and their reruns, because it guards real node-hours. Near the end of the
+  budget, the moment at which students' trials start being refused therefore depends on how the
+  hidden runs went.
+- **Options:** (a) keep the real charges in the site check and accept this as a known, small
+  leak (it shows only near exhaustion). (b) Use reserved sizes in what agents are told and keep a
+  second, real check that pauses the lab and tells only you. (c) Use reserved sizes only.
+- **Trade-offs:** (a) needs no code. (b) closes the leak and needs a second gate and an owner
+  event. (c) closes the leak and can overspend the allocation by the difference.
+- **Recommendation:** (a) for Phase 1, (b) before a lab runs with a tight budget.
+- **Meanwhile:** the build does (a).
+- **Your answer:**
+
+---
+
+## Q-TEST-5. Should the stand-in professor's reading material leave out the known fix for the test problem?
+
+- **Asked by:** the lead agent, 15 Dec 2026, from the test-lab track's report.
+- **Why it is asked:** the stand-in gets copies of the user-facing parts of the build plan. One
+  section ("The test problem and graduation") names the method that is known to fix the test
+  problem (multi-scale Fourier features). The stand-in's role file forbids hinting at it, but an
+  agent that knows the answer can leak it in how it judges or words things, and the test of the
+  lab is whether the students find it.
+- **Options:** (a) remove that section from the stand-in's copy. (b) Keep it and rely on the role
+  file.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a); the generator script in the private test lab keeps the list
+  of sections, so putting it back is one line.
+- **Your answer:**

@@ -40,13 +40,13 @@ from helpers import DUMMY_TOKEN
 STUDENT = "student1-g1"
 GOOD_IDS = [
     "postdoc", "student1-g1", "student8-g12", "skeptic-RP-001", "skeptic-RP-1234", "skeptic-F-0001",
-    "reviewer-RV-001", "investigator-IV-001",
+    "reviewer-RV-001", "investigator-IV-001", "standin",
 ]  # fmt: skip
 BAD_IDS = [
     "", "postdoc\n", "postdoc ", " postdoc", "Postdoc", "student", "student0-g1", "student9-g1",
     "student1", "student1-g", "student1-g1.", "student1-g1\n", "student1_g1", "skeptic", "skeptic-",
     "skeptic--x", "skeptic-x-", "reviewer-RV 001", "investigator-IV-001;ls", "../postdoc",
-    "postdoc/../x", "a:b", "a.b", "standin", "lab_manager", "x" * 65, "reviewer-" + "A" * 60,
+    "postdoc/../x", "a:b", "a.b", "lab_manager", "x" * 65, "reviewer-" + "A" * 60,
     "postdoc\x00", "pøstdoc", "student1-g1\r",
     # records.py's one pattern (issue: the agent id had two patterns): a skeptic's id names its audit target, a report or a finding
     "skeptic-T-000001", "skeptic-C-3-17", "skeptic-postdoc", "skeptic-RP-01", "skeptic-F-001", "skeptic-AU-001",
@@ -117,8 +117,9 @@ def test_role_of_refuses_everything_else(agent_id):
         role_of(agent_id)
 
 
-def test_the_admission_ranks_cover_exactly_the_proxys_roles():
-    assert set(ADMISSION_RANK) == set(ROLE_SETS)
+def test_the_admission_ranks_cover_the_proxys_roles_and_the_stand_in_comes_last():
+    assert set(ADMISSION_RANK) == set(ROLE_SETS) | {"standin"}
+    assert max(ADMISSION_RANK, key=ADMISSION_RANK.get) == "standin"
 
 
 def test_admission_order_is_postdoc_reviewers_skeptics_and_investigators_then_students():

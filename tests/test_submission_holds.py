@@ -372,7 +372,7 @@ def test_a_call_is_sized_and_built_with_one_packing_decision(tmp_path):
     first = [x["id"] for x in submit(lab, seeds=[0, 1])["trials"]]
     answer = submit(lab, seeds=[2, 3, 4])
     second = [x["id"] for x in answer["trials"]]
-    seconds = lab.sub.walltime(first[0])
+    seconds = lab.sub.walltime([first[0]])
     assert {batch_of(lab, t) for t in second}.isdisjoint({batch_of(lab, t) for t in first})  # fmt: skip
     assert all("approval" not in waiting(lab, t) for t in second) and lab.sub.approvals() == []  # fmt: skip
     assert answer["reserved_node_hours"] == lab.sub.job_milli(seconds, 3) / 1000
@@ -754,7 +754,9 @@ def test_an_alert_with_one_reserved_batch_in_its_job_and_the_other_sent_back_to_
     lab.sub.step()
     clock.advance(seconds=30)  # past its back-off
     lab.sub.step()
-    assert (lab.sub.state(a), lab.sub.state(b), waiting(lab, b)) == ("approved", "pending", ["alert"])  # fmt: skip
+    # rule 6, last sentence: the accepted job of the pair is cancelled and both wait again, held by the alert
+    assert (lab.sub.state(a), lab.sub.state(b), waiting(lab, a), waiting(lab, b)) == ("pending", "pending", ["alert"], ["alert"])  # fmt: skip
+    assert lab.hidden_api.cancelled == ["e1"]
 
 
 # --- candidate slots (item 3, rule 6) -------------------------------------------------------
@@ -800,10 +802,12 @@ def test_a_candidates_batches_wait_until_all_are_made_and_then_go_together(tmp_p
 
 
 @pytest.mark.parametrize("release", [None, 60])
-def test_a_filled_reservation_is_freed_when_its_jobs_end_unless_verdicts_are_released_at_fixed_times(
+def test_a_filled_reservation_is_held_to_the_verdict_or_to_the_walltime_of_the_jobs_and_a_rerun(
     tmp_path, release
 ):
-    """Spec Sec. 4, rule 6: ``evaluation.verdict_release_minutes`` null frees the slots when the jobs end; set, they are held to the reserved walltime."""
+    """Spec Sec. 4, rule 6, and the rerun allowance (``RERUNS_PER_ARM``): the slots stay reserved after the jobs end, so a
+    rerun of a failed hidden seed reuses its arm's slot and no wait shows that one happened. ``evaluation.verdict_release_minutes``
+    null: until the reservation is released (the verdict); set: until the reserved walltime of the job and of its rerun has passed."""
     clock = Clock(
         datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=3)
     )  # whole seconds (the journal keeps them), 3 s ahead so no record made during the test is later than the clock
@@ -833,20 +837,23 @@ def test_a_filled_reservation_is_freed_when_its_jobs_end_unless_verdicts_are_rel
     ]  # the job ended after 10 s
     a = submit(lab)["trials"][0]["id"]
     filled = datetime.fromisoformat(lab.sub.reservations["C-P-001-01"]["filled_at"])
-    clock.frozen = filled + timedelta(seconds=599)
+    clock.frozen = filled + timedelta(seconds=1199)
     lab.sub.step()
-    if release is None:
-        assert (
-            lab.sub.state(a) == "approved"
-        )  # the job ended, so the slot is free at once
-        return
     assert (lab.sub.state(a), waiting(lab, a)) == (
         "pending",
         ["total_jobs"],
-    )  # no student sees how short the hidden job was
-    clock.frozen = filled + timedelta(
-        seconds=600
-    )  # exactly the reserved walltime: the slot is free
+    )  # no student sees how short the hidden job was, or whether a rerun was made
+    if release is None:
+        clock.frozen = filled + timedelta(
+            days=1
+        )  # no time limit: only the verdict frees the slot
+        lab.sub.step()
+        assert lab.sub.state(a) == "pending"
+        lab.sub.release("C-P-001-01")
+    else:
+        clock.frozen = filled + timedelta(
+            seconds=1200
+        )  # the walltime of the job and of one rerun: the slot is free
     lab.sub.step()
     assert lab.sub.state(a) == "approved"
 
@@ -885,15 +892,21 @@ def test_a_reservation_refuses_what_it_has_no_room_for(tmp_path):
     with pytest.raises(ValueError, match="not a number of jobs"):
         lab.sub.reserve("C-P-001-02", jobs=0, walltime_s_=600)
     with pytest.raises(ValueError, match="no room"):
-        candidate_batch(
-            lab, "C-P-001-01", seeds=range(5)
-        )  # five seeds need two batches
-    with pytest.raises(ValueError, match="no room"):
         candidate_batch(lab, "C-P-001-09")  # unknown
     candidate_batch(lab, "C-P-001-01")
     with pytest.raises(ValueError, match="no room"):
         candidate_batch(lab, "C-P-001-01", seeds=[7])  # its one job is made
     assert len(lab.sub.runs) == 1  # a refused call made nothing
+
+
+def test_a_reserved_job_takes_more_trials_than_gpus_and_runs_them_in_turns(tmp_path):
+    """A candidate's arm (cases x seeds trials) is one job: five trials on four GPUs are two turns, never two batches."""
+    lab = make_submission(tmp_path)
+    lab.sub.reserve("C-P-001-01", jobs=1, walltime_s_=600)
+    trials = candidate_batch(lab, "C-P-001-01", seeds=range(5))
+    assert len(trials) == 5 and len({batch_of(lab, t) for t in trials}) == 1  # fmt: skip
+    with pytest.raises(ValueError, match="no room"):
+        candidate_batch(lab, "C-P-001-01")  # a second batch needs a second job
 
 
 def test_a_released_reservation_takes_no_more_batches(tmp_path):
