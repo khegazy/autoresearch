@@ -711,17 +711,21 @@ class Submission:
         A failed trial relabelled at its job's end (``nonzero_exit`` to ``node_fault``) is a failed-to-failed move and
         does not undo a settlement; its retry's end settles the batch again, which asks for one more summary and traps
         nobody. A retry that the budgets keep refusing holds its batch open, which asks for nothing. Each settling move
-        is one pass over the runs, so a cold start costs runs times settling events.
+        is one pass over the runs, so a cold start costs runs times settling events. Only trials announced so far (with a
+        ``trial.state`` event in :attr:`last`) count, so the replay of :meth:`load`, which reads every run record first,
+        settles a batch where the run that wrote the event settled it (a retry made later is not yet known to either).
         """
         before, run = self.last.get(trial, {}).get("state"), self.runs.get(trial)
         self.last[trial] = data
         if before == data["state"] or data["state"] not in SETTLED or run is None or run.kind != "agent" or run.approach is None:  # fmt: skip
             return
         root = self.runs[run.retry_of] if run.retry_of else run
-        retried = {r.retry_of for r in self.runs.values() if r.retry_of}
-        group = [t for t in self.approach_trials(run.approach, frozenset({"agent"})) if self.runs[self.runs[t].retry_of or t].batch == root.batch]  # the batch's trials and their retries  # fmt: skip
+        retried = {
+            r.retry_of for t, r in self.runs.items() if r.retry_of and t in self.last
+        }
+        group = [t for t in self.approach_trials(run.approach, frozenset({"agent"})) if t in self.last and self.runs[self.runs[t].retry_of or t].batch == root.batch]  # the batch's announced trials and their retries  # fmt: skip
         settled = all(
-            t in self.last and self.last[t]["state"] in SETTLED
+            self.last[t]["state"] in SETTLED
             and not (self.last[t]["state"] == "failed" and self.last[t].get("failure") in LAB_FAULTS and self.runs[t].retry_of is None and t not in retried)
             for t in group
         )  # a failed trial of a lab fault whose retry is still to be made (retry_lab_faults) holds the batch open  # fmt: skip

@@ -369,9 +369,11 @@ class LabView:
                 }
             )
             reports = list_records(sub.notebook, Report)
-            direction = next(
-                iter(reversed(list_records(sub.notebook, Direction))), None
-            )
+            direction = max(
+                list_records(sub.notebook, Direction),
+                key=lambda d: int(d.id.split("-")[1]),
+                default=None,
+            )  # by number: DIR-100 sorts before DIR-99 as text
             out |= {
                 "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held")],
                 "approaches_to_agree": [{"approach": a.id, "student": a.student, "objections": len(a.objections)} for a in list_records(sub.notebook, Approach) if a.status == "proposed"],
@@ -450,7 +452,9 @@ class LabView:
         value = lambda r: marks[r.id].value if marks[r.id] else None  # noqa: E731
         candidates = max(
             (c for c in ranked if c["approach"] == approach.id),
-            key=lambda c: c["candidate"],
+            key=lambda c: int(
+                c["candidate"].rsplit("-", 1)[1]
+            ),  # by number: C-P-001-100 sorts before C-P-001-99 as text
             default=None,
         )
         ended = next(

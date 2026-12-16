@@ -495,7 +495,7 @@ class FlowTools:
             refused until the library tools exist: only lab ids are checked.
         """
         for cited in [*prompted_by, *([] if belongs_to == "outside" else [belongs_to])]:
-            if not self.names(cited):
+            if not LAB_ID.fullmatch(cited) or not self.names(cited):  # an id, never a path or a glob pattern: ``names`` globs the notebook with it  # fmt: skip
                 raise Refusal("not_found", f"no {cited}")
         record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to)  # fmt: skip
         write_record(self.sub.notebook, record)

@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import threading
+import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -79,17 +80,23 @@ Verdict = Literal["good", "bad", "engineer", "refine"]
 
 
 ONE_LINE = r"^[^\n\r]*$"
-LAB_VOICE = re.compile(r"\s*\[(?:lab|professor|stand-in)\]", re.I)
+LAB_VOICE = re.compile(r"^\s*\[(?:lab|professor|stand-in)\]", re.I | re.M)
 
 
 def prose(text: str) -> str:
-    """Refuse agent text that starts as a message of the lab, the professor or the stand-in would (console plan R4, D-068).
+    """Refuse agent text that is blank, or that has a line starting as a message of the lab, the professor or the stand-in would (console plan R4, D-068).
 
     The one check of every new agent text field (a checkpoint's prose, an idea note, a closing summary, a direction):
-    a reader could take ``[lab] ...`` for the lab manager. Only a leading tag is refused.
+    a reader could take ``[lab] ...`` for the lab manager. The text is checked as a reader sees it: in NFKC form
+    (full-width brackets are brackets) and without format characters (zero-width spaces, a byte-order mark), so
+    neither hides a tag, and text of only spaces or format characters is blank. Letters of other scripts that look
+    Latin (``[lab]`` with a Cyrillic small a, U+0430) are not caught: a limit of the rule.
     """
-    if LAB_VOICE.match(text):
-        raise ValueError("text may not start with [lab], [professor] or [stand-in]")
+    seen = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")  # fmt: skip
+    if not seen.strip():
+        raise ValueError("text may not be blank")
+    if LAB_VOICE.search(seen):
+        raise ValueError("no line may start with [lab], [professor] or [stand-in]")
     return text
 
 
