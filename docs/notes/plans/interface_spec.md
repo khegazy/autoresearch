@@ -256,7 +256,7 @@ proven by SP-agent and S12.
 | Mounted, not baked | Managed settings, lab hooks, role file, MCP file, NERSC guard hook (Section 1.3), so one image serves every role and site |
 | IPv4 | `/etc/gai.conf` prefers IPv4 (D-009) |
 | Entrypoint | **Revised by WP3b-1:** no image entrypoint. The launcher's command is `sh -c 'socat TCP-LISTEN:8000,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/lab/sock/proxy.sock & ...; exec "$@"'` (audit §3: the bridge and CLI speak TCP only; the shell checks that `socat` survived its start), so the port and the path exist once, in `autoresearch/agent.py`. It then runs `claude --permission-mode=auto --model=<id> --effort=<level> --append-system-prompt-file=/opt/lab/role.md --mcp-config=<inline JSON> --strict-mcp-config --setting-sources=user`, plus `--session-id=<uuid>` for a new session or `--resume=<uuid> --system-prompt-snapshot=off` for a resumed one (flags from SP-cli; the `=` form is used, audit §1). A resumed session gets `--system-prompt-snapshot=off`, because otherwise it keeps the first system prompt until it compacts, so a changed role file would not reach it (SP-cli, "Not shown here"). Container flags added by WP3b-1: `--userns=keep-id:uid=1000,gid=1000` (the agent is the host user, so it opens the proxy's 0600 socket in a 0700 folder; the default user namespace is refused, measured), `--cap-drop=all`, `--security-opt=no-new-privileges`, `--init`; and by its review (`research/2026-12-13_review_wp3b1.md`): podman's seccomp profile (podman-hpc turns seccomp off), `--annotation=podman_hpc.hook_tool=false` (podman-hpc's hook mounts host folders named in the container's environment), `--read-only` with a 1 GiB `/tmp` and 64 MiB `/dev/shm`, `--memory=4g` and `--pids-limit=512` (provisional until S5). The env file holds only `CLAUDE_CODE_OAUTH_TOKEN` and `THE_LAB_PASSWORD` |
-| MCP servers | **WP3b-1:** the configuration is inline in the command (names only `${THE_LAB_API_URL}`, `${THE_LAB_USER}` and `${THE_LAB_PASSWORD}`, expanded by Claude Code from the container's environment), not a mounted `/opt/lab/mcp.json`. `the_lab` (the_lab.api bridge, which builds its tools from the proxy's filtered `/openapi.json`, `lab_api_mcp.py:113-177`) and `lab` (`autoresearch-tools`, which builds its tools from `GET /lab/v1/tools`, so the image need not change when a tool changes). `--strict-mcp-config` makes these the only MCP servers, so a `.mcp.json` in `/work` is ignored |
+| MCP servers | **WP3b-1:** the configuration is inline in the command (names only `${THE_LAB_API_URL}`, `${THE_LAB_USER}` and `${THE_LAB_PASSWORD}`, expanded by Claude Code from the container's environment), not a mounted `/opt/lab/mcp.json`. `the_lab` (the_lab.api bridge, which builds its tools from the proxy's filtered `/openapi.json`, `lab_api_mcp.py:113-177`) and `lab` (**built, D-074:** `hooks/lab_mcp`, a link to the hook script `hooks/lab_hook`, run as `/usr/bin/python3 -I /opt/lab/hooks/lab_mcp` from the read-only hooks mount, so the image is not rebuilt; it builds its tools from `GET /lab/v1/tools`, so the image need not change when a tool changes; the package name `autoresearch-tools` is not used). Claude Code lists a tool of server `lab` as `mcp__lab__<name>`. `--strict-mcp-config` makes these the only MCP servers, so a `.mcp.json` in `/work` is ignored |
 
 **Managed settings** (`/etc/claude-code/managed-settings.json`). The keys Plan L602
 requires, plus the lab's hooks:
@@ -270,6 +270,9 @@ requires, plus the lab's hooks:
 | `permissions.deny` | `["SendMessage", "ListAgents"]` | Plan L602 |
 | `hooks` | NERSC's site hook (C-21), run as `lab-guard 10 /usr/bin/python3 -I <hook>` with `"onFailure": "block"`, so that a crash, timeout or oversized call blocks (Claude Code alone lets those through; WP3b-1);  `PostToolUse`, `Stop` and `SessionStart` (sources `resume` and `compact`), each a command under `/opt/lab/hooks/` with `"timeout": 15`, so a hung hook holds an agent for 15 s instead of Claude Code's default 600 s (Section 5.4; review R3-26) | Plan L602; Section 5.4 |
 | `statusLine` | Command `/opt/lab/hooks/status_line`, which writes `~/.lab/usage.json` | Plan L848 |
+| `skipAutoPermissionPrompt` | `true` | D-074: drops the one-time auto-mode notice that blocks an unattended start; grants nothing (documented as "User or managed", settings reference) |
+
+The agent's home also gets `~/.claude.json` (`write_first_run_state`, D-074): `hasCompletedOnboarding`, `hasSeenAutoDefaultNotice` and `projects["/work"].hasTrustDialogAccepted`, created once and never rewritten.
 
 SP-cli found each key name in the 2.1.336 binary but did not test behaviour. The JSON shapes are fixed by WP3b-1 (`write_managed_settings` in `autoresearch/agent.py`); their behaviour is still SP-agent's to test.
 
@@ -954,7 +957,7 @@ message, returned by the `SessionStart` hook for the `resume` source
 (`GET /lab/v1/hooks/session_start`, Section 5.4; review R3-13), built, through R-VIEW, from `state/events.jsonl` entries after `last_event_seq`:
 trials that finished, findings and retractions, mark changes, and alerts (Plan L783, S8).
 As built by package 9a, the message first says when and why the last stop happened, whether
-it was mid-turn and how many times the session was resumed, and ends with "Call lab_state
+it was mid-turn and how many times the session was resumed, and ends with "Call mcp__lab__lab_state
 to see where things stand"; plain text, at most 8 KiB (`docs/design/sessions.qmd` Section 6).
 
 **Decision-log entry** (`notebook/decisions.jsonl`), one JSON object per line, appended only
@@ -1262,7 +1265,7 @@ record it touches so Phase 1 results stay recognizable later.
 
 ### 5.1 Transport and common behaviour
 
-- Agent side: MCP server `lab` (`autoresearch-tools` in the image) turns each tool call
+- Agent side: MCP server `lab` (`hooks/lab_mcp`, mounted with the hooks; D-074) turns each tool call
   into `POST /lab/v1/tools/<name>` with a JSON body on the agent's own proxy socket.
   `GET /lab/v1/tools` returns the tool list and JSON schemas for the caller's role.
 - Every result is `{"ok": true, ...}` or `{"ok": false, "code": <code>, "reason": <one

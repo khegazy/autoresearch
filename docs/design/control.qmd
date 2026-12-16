@@ -118,7 +118,7 @@ ended within one cycle of `write_handoff`, mid-turn. The wait is up to `stop_gra
 replacement in a worker thread and returns (`Control._retire_pool`; a student whose replacement is under way is not begun again): the
 cycle also holds the usage rule and the watchdog. The replacements run one at a time (`_replace_lock`), so students that end
 together wind down one after the other. The successor starts with the first prompt "Read the
-handoff note /lab/notebook/<path>, then call lab_state and continue." (`agent.HANDOFF_PROMPT`). A successor
+handoff note /lab/notebook/<path>, then call mcp__lab__lab_state and continue." (`agent.HANDOFF_PROMPT`). A successor
 started by the queue (memory short) or by `resume_all` after a crash gets the ordinary first prompt; `roles/student.md` tells every student to read
 the note first, so the note is read either way. A student that ends its approach and never writes the note
 is not replaced (no one writes it for it). *Not tested with a real Claude*: that a student calls `write_handoff` when told,
@@ -167,7 +167,7 @@ reply and not on the timer.
 
    `usage.lab_reading: probe_session` (G28, `control.probe_session_reading`) reads the limits the way the
    agents do: one extra tmux session `<lab>--usage-probe` runs `claude` with `--tools ""` and the
-   managed status line, in its own home (`<sessions root>/usage-reader`), with the agents' token read from
+   managed status line, in its own home (`<sessions root>/usage-reader`, with the first-run state of `agent.write_first_run_state`; the session starts in `<home>/work`, D-074), with the agents' token read from
    the token file by the shell that starts it (it is never in an argument). Each reading sends the
    one-word message `ok`, then waits until the status line has written a `.lab/usage.json` dated by the new
    reply (`hooks/status_line`, Section 4), up to `PROBE_TIMEOUT_S` (120 s). The session is kept between

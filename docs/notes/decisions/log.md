@@ -1239,3 +1239,47 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** A Slurm change that gives a shared job less than its share of memory, or a larger
   `node_memory_gib`; either makes a step ask for more than its job holds (not tested: the step would then most likely not start).
 - **Not explained.** In both runs the numbered steps were `.0` and `.2`, with no `.1`.
+
+**D-074. The lab tool server and Claude Code's first-run state (16 Dec 2026).**
+- **Why.** The dress rehearsal used scripted agents that call the lab's routes directly, so two things a real Claude
+  agent needs were never built: the MCP server `lab` that turns tool calls into `POST /lab/v1/tools/<name>` (spec
+  Section 5.1; the role files and `FIRST_PROMPT` already name its tools), and the answers to Claude Code's first-run
+  questions (an agent's home starts empty).
+- **Tool server, decision.** `hooks/lab_mcp` is a third link to `hooks/lab_hook`; the script serves MCP on standard
+  input and output when started under that name (`serve_mcp`): `initialize`, `ping`, `tools/list` (from `GET
+  /lab/v1/tools`, `input_schema` renamed `inputSchema`) and `tools/call` (`POST /lab/v1/tools/<name>`, the lab's answer
+  as one text block, unchanged; only a missing or non-200 answer is an MCP tool error). It follows MCP specification
+  2025-06-18 (Lifecycle, Transports "stdio", Server "Tools") and answers the client's version if it is one of 2025-06-18,
+  2025-03-26 and 2024-11-05. It reuses the hook script's `call`, so the login, the forwarder path and the error handling exist
+  once; `call` gained a timeout and a size limit, and the error text now holds the start of the lab's answer. The
+  agent's config registers it next to `the_lab` with the same three `${VAR}` references, so the password is only in the
+  environment; `--strict-mcp-config` stays. It is mounted with the hooks, so **the image is not rebuilt**.
+- **Why not reuse the_lab.api's bridge (option A).** Read in `lab_api_mcp.py`: it exposes only the routes of a fixed
+  table `INCLUDE` (the_lab.api's `/api/v1/...` paths, renamed there), so a spec generated from the lab tools would give no
+  tool; it always adds its own `watch_events` and `watch_keyword` tools, which poll the_lab.api's `/api/v1/events`
+  and websocket; it rewrites message fields, adds default query parameters, and keeps only part of each body schema
+  (`flatten_optional`), which would alter the lab's input models; and its health probe and hot reload assume a the_lab.api
+  server. Bending it would need more new code (a spec generator plus bridge changes) than a server of about 30 lines, and a
+  second copy of the schema rules.
+- **Tool names.** Claude Code lists an MCP tool as `mcp__<server>__<tool>` (docs, MCP, "Tool name format") and defers its
+  schema until the model searches for it. `FIRST_PROMPT`, `HANDOFF_PROMPT`, the resume catch-up text and the compaction
+  text now say `mcp__lab__lab_state`; each role file says once that tools are listed under that prefix and that the file
+  writes the short name.
+- **First-run state, decision.** `agent.write_first_run_state(home, project)` creates `home/.claude.json` (exclusively,
+  mode 600, never rewritten) with `hasCompletedOnboarding`, `hasSeenAutoDefaultNotice` and
+  `projects[<project>].hasTrustDialogAccepted`; `Sessions.start` calls it for an agent (`/work`), the usage probe for its
+  home (the probe now starts in `<home>/work`, because the trust of a home folder is session-only) and `sdk_usage_reading`
+  for its home. The auto-mode entry warning is dropped by `skipAutoPermissionPrompt: true` in the managed settings (and
+  in the probe's `--settings`), which Claude Code reads from managed, user and flag settings. Sources: the trust key
+  and `skipAutoPermissionPrompt` are documented (permissions page, "What runs before you trust a folder"; settings
+  reference); `hasCompletedOnboarding` and `hasSeenAutoDefaultNotice` are not, and come from key names in the 2.1.336
+  binary and a used `~/.claude.json` (names and booleans only). No environment variable or managed setting does the
+  onboarding or the trust job; `CLAUDE_CODE_SANDBOXED` makes the binary treat every folder as trusted but is undocumented,
+  so it was not used. Nothing here weakens a wall: no permission rule, no bypass, the managed hooks stay.
+- **What would reverse it.** A Claude Code release that documents an environment variable for first-run state; a
+  need for tools that the hook script's single-file form makes awkward (then a package in the image, as the spec first
+  said); S12 or S13 showing a dialog that these keys do not remove.
+- **Not tested.** Whether Claude Code 2.1.336 stops at no dialog with this state, and whether it connects to `lab` and
+  finds its tools through its tool search (S12 now calls `mcp__lab__lab_state` through a fake proxy; no token was used here).
+  The stand-in (working folder is its home) gets no first-run state. An agent's allow rules are empty, so in auto mode the
+  classifier judges each lab tool call; an allow rule `mcp__lab` in the managed settings would end that, and was not added.

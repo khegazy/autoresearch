@@ -115,9 +115,21 @@ cleared only at the agent's first start.
 A failed start leaves the record `stopped` with reason `start_failed`; the next cold start
 tries it again, like a `running` one.
 
+**First-run state (D-074).** An agent's home starts empty, and Claude Code 2.1.336 would stop at its welcome and
+theme screens, at the question whether to trust `/work`, and at the one-time auto-mode notice, with nobody to answer.
+Before the container is started, `agent.write_first_run_state(home, /work)` creates `home/.claude.json` with
+`hasCompletedOnboarding`, `hasSeenAutoDefaultNotice` and `projects["/work"].hasTrustDialogAccepted`. The file is
+created exclusively, mode 600, and never rewritten, so what Claude Code adds later and a resumed session are kept.
+The auto-mode notice is dropped by `skipAutoPermissionPrompt` in the managed settings, where the agent cannot undo it.
+The usage probe (`control.probe_session_reading`) gets the same file in its own home and starts in `<home>/work`, not in
+the home itself, because Claude Code keeps no trust for a home folder; it passes the same setting with `--settings`.
+The stand-in's working folder is its home, so it gets none. **UNVERIFIED with a real Claude** (S12, S13).
+
 **The first prompt (G24, Q-WAKE-1 (a)).** Every start and every resume gives `claude` one
-positional argument, the last of the command: `agent.FIRST_PROMPT`, "Call lab_state and
-continue." (`agent.STANDIN_PROMPT` for the stand-in, which has no `lab_state`). Without it an
+positional argument, the last of the command: `agent.FIRST_PROMPT`, "Call mcp__lab__lab_state and
+continue." (`agent.STANDIN_PROMPT` for the stand-in, which has no `lab_state`). The prompt gives the
+tool's full name as Claude Code lists an MCP tool (`mcp__<server>__<tool>`, the server being `lab`, D-074), because
+Claude Code defers the schemas of MCP tools until the model searches for one by name. Without it an
 interactive session waits for input. The lab resumes by session id (`--resume=<id>`) and never
 uses `--continue`, which skips sessions whose first prompt was `/loop` (plan `phase1_completion.md`,
 Section 8). **UNVERIFIED with a real Claude**: that a positional query starts a turn, and that it does so
@@ -398,7 +410,7 @@ through the `SessionStart` hook with the source `resume`:
    to standard output, which Claude Code adds to the agent's context.
 3. The lab manager's `lab_tools` handler of the proxy answers from the agent's resume record:
    when and why the last stop happened, whether it was mid-turn, how many times the session was
-   resumed, then the events after `last_event_seq` (a hook for R-VIEW), then "Call lab_state to
+   resumed, then the events after `last_event_seq` (a hook for R-VIEW), then "Call mcp__lab__lab_state to
    see where things stand." At most 8 KiB, plain text.
 4. For any other source, any error, or an unreachable lab, the script prints nothing and exits 0:
    the session starts without the message (Section 5.4).
