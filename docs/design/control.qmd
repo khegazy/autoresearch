@@ -105,7 +105,7 @@ progress.
 ### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))
 
 `FlowTools.write_handoff` (a student tool) is refused until the caller's approach has ended; the note it writes
-names the student. Each pass of `Control.cycle` runs `Control.retire`, which asks `FlowTools.finished_students`
+names the student. Each pass of `Control.cycle` runs `Control.retire`, which asks `LabView.finished_students`
 (passed to `Control` as `finished`) for the students that wrote a note and calls `Control.replace(student,
 note=...)` for each one that still runs, or whose replacement a crash left unfinished (record `replaced`,
 successor missing or `stopped` as `created`); a student already replaced with its successor started is skipped,

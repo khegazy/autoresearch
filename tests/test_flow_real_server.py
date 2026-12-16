@@ -95,6 +95,7 @@ def test_a_reply_lands_in_the_same_thread_under_the_senders_identity(real):
         request="R-0001",
         text="second answer",
         mark="warranted",
+        summary="Answered in the thread.",  # required to answer a blocked request (console plan R9)
     )["ok"]
     assert real.call(student, "reply_request", request="R-0001", text="third thanks")[
         "ok"

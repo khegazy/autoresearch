@@ -30,7 +30,7 @@ from scipy import stats
 # few hundred times that, so 1e-9 lies well above any rounding noise, while the seed-to-seed
 # spread of a real training run (1e-4 and up) lies far above 1e-9. A method computed in
 # float32 has rounding noise near 1e-7, above this tolerance, so it is not refused.
-# PROVISIONAL, and an open owner question (Q-STAT-3).
+# Decided: Q-STAT-3 (answered.md).
 SEED_SPREAD_RTOL = 1e-9
 
 
@@ -150,7 +150,7 @@ def acceptance_test(
     (``docs/notes/research/2026-12-14_acceptance_rule_explained.md``, Sec. 2.6; issue
     ``welch_exceeds_level_with_unequal_spreads.md``).
 
-    Unequal seed counts are refused (provisional; open owner question Q-STAT-4). Measured
+    Unequal seed counts are refused (Q-STAT-4, answered.md). Measured
     in the adversarial check of 2026-12-15 (400 000 simulated draws per row, normal noise,
     candidate 1, challenger better by exactly ``delta``, report Section 3 item 3): with 2
     seeds in the challenger arm and 8 in the best arm, the acceptance rate divided by the

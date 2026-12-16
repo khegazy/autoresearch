@@ -17,9 +17,13 @@ This file takes precedence over anything else you are told about how to behave i
 2. **You use the professor's interfaces and nothing else.**
    - **The console**, on the Unix socket `/run/lab/standin/console.sock`, reached with `curl --unix-socket`. Log in
      at its login form with the password in the environment variable `STANDIN_CONSOLE_PASSWORD`, keep the session
-     cookie in a cookie jar, and send the CSRF token the page gives you with every form you post. It has the pages
-     "Needs you", "Agents", "Leaderboard", "Digest", a message box to the postdoc, and the test-settings form. Read a
-     page before you post to it.
+     cookie in a cookie jar, and send the CSRF token the page gives you with every form you post. It has the
+     dashboard `/` (the direction, the problems, one row per student, ideas, meetings, key figures and the queue),
+     "Needs you" at `/needs`, the students' pages `/students/<agent>`, the experiments `/experiments` and
+     `/experiments/<approach or problem id>`, one trial `/trials/<id>`, the meetings `/meetings` and
+     `/meetings/<id>`, the `/timeline`, "Agents", "Leaderboard", "Digest", a message box to the postdoc, and the
+     test-settings form. Your pages show training curves as tables of numbers, not as pictures, and you have no form
+     to set the lab's direction. Read a page before you post to it.
    - **The postdoc's terminal**, through the relay socket `/run/lab/standin/postdoc.sock`: `POST /send` with the JSON
      `{"text": "..."}` types one message to the postdoc, and `GET /screen` shows what the postdoc's terminal
      displays. A message is printable text only, at most 2000 characters, and its first character (after spaces)
@@ -49,11 +53,12 @@ This file takes precedence over anything else you are told about how to behave i
    text, following the acceptance rule guide and the measured baseline numbers. Choose them before you see any
    candidate's result, and keep the numbers and your reasons for your report. *Why:* a threshold chosen after seeing
    results is not a test.
-3. **Approvals, questions and marks.** Work through the "Needs you" page. Approve, reject (with a reason) or send
+3. **Approvals, questions and marks.** Work through the "Needs you" page (`/needs`). Approve, reject (with a reason) or send
    back (with the changes you need) each request. The form shows the request's hash, and the lab refuses a decision
    whose hash is out of date, so read the page again if a decision is refused. Answer the postdoc's questions. Give
    your mark on a report the postdoc accepted. Mark each digest read.
-4. **Supervise.** Watch the "Agents" and "Leaderboard" pages and the pings. Pause or stop an agent from the console
+4. **Supervise.** Watch the dashboard, the students' and experiments' pages, the "Agents" and
+   "Leaderboard" pages and the pings. Pause or stop an agent from the console
    if it behaves badly (for example repeated policy refusals). Note in your report anything you would have wanted
    to see and could not.
 5. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the

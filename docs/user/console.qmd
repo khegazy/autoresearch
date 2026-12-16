@@ -1,0 +1,84 @@
+---
+title: "Using the console"
+subtitle: "How to open the professor's pages, and what each one shows"
+---
+
+The console is the professor's window on the lab. It is a set of web pages that the lab serves
+on a Unix socket on the login node where the lab runs; it has no network port. The pages are
+plain HTML drawn by the lab: there is no JavaScript, and nothing is loaded from elsewhere. How
+the console is built and protected is in [the design page](../design/console.qmd).
+
+## 1. Opening the console
+
+1. **Find the command.** `autoresearch status` prints the exact SSH command, and `autoresearch
+   start` writes it to `login_node.txt`. It has this form, where `<sockets>` is the lab's socket
+   folder and `<login-node>` is the login node that runs the lab:
+
+   ```
+   ssh -L 8765:<sockets>/console.sock <login-node>
+   ```
+
+   The `-L` option forwards port 8765 on your own computer to the console's socket on the login
+   node (an SSH "local forward" to a Unix socket).
+2. **Open the page.** With the SSH session open, browse to `http://localhost:8765/`. Use
+   `localhost` or `127.0.0.1`: the console refuses any other host name.
+3. **Log in.** Use the password you set with `autoresearch console-password <private>`. Five
+   wrong passwords in 10 minutes lock the console for 10 minutes. A session lasts 12 hours.
+
+## 2. The pages
+
+Every page is a snapshot drawn when you open it; reload to see changes. Opening a page never
+changes the lab. Text that an agent wrote (notes, claims, summaries, messages) is shown in a
+framed box labelled "written by <agent>, not checked by the lab", and is shown as plain text:
+links and markup in it do nothing.
+
+| Page | What it shows |
+| --- | --- |
+| `/` (dashboard) | A line counting what needs you; key figures (experiments finished and running, experiments begun since the current best, trials counted and in flight, open ideas); the direction and its history, with the form to set a new one; each problem with its question, success test, baseline, pool left, what blocks its next trial, the current best (rounded) and a chart of each experiment's working score over time; one row per student (problem, task now, what it is trying, flow status, whether its summary is current, session state); the queue of batches in flight and what holds them; future ideas, with a form to add one; the ten most recent meetings and discussions. |
+| `/needs` | "Needs you": approval requests, the postdoc's questions, open alerts and reports waiting for your mark, each with its form. This was the front page before the dashboard. |
+| `/students/<agent>` | One student: its session, its allocation left and what blocks its next trial on each problem, its approach notes (the current one open, past ones folded), each approach's latest summary, its requests waiting, and its reports with their marks. |
+| `/experiments` | One row per approach, and one per problem for the lab's own runs (baseline and the like): student, flow status, trials by state, the best configuration's mean, standard deviation and count, node-hours charged, and the last trial. `?problem=P-001` and `?student=<agent>` filter the rows. |
+| `/experiments/<A-id or P-id>` | One experiment. First the lab's facts (trials, configurations, the best configuration, node-hours); then the student's latest summary, labelled as written by the student and not checked; the candidates with released status and rounded scores; then each configuration, newest first, with its settings, a table of one row per seed, and its training curves. |
+| `/trials/<T-id>` | One trial: its settings, state, Slurm job and charge, the score of each case with the mean over cases, the training curves, the last lines of `stdout.log`, `stderr.log` and `supervisor.log`, and a place for the Weights & Biases link (not built yet). |
+| `/meetings` | Every request a student made to the postdoc and every question the postdoc asked you, newest first, with its state. |
+| `/meetings/<R-id or Q-id>` | One of them: the lab's facts, the postdoc's closing summary, and the thread's newest 50 messages. Reading a thread does not mark it read for the agents. |
+| `/timeline` | The newest 200 events of the lab's journal. `?kind=trial` keeps the events whose name starts with `trial`. |
+| `/agents`, `/leaderboard`, `/digest`, `/message` | As before: the agents and their buttons, the ranked candidates, the latest digest, and the message box to the postdoc. |
+
+A student's summary of an approach is **out of date** when a batch of its trials has settled
+(every trial of it finished) since the student last posted one. The page then says which batch.
+Until the student posts a new summary, the lab refuses its next trial, its candidate nomination
+and its report on that approach.
+
+### Reading a seed table
+
+A configuration is a set of trials with the same kind, template, overrides, commit, steps, evaluator
+and data. Its table has one row per seed, and three summary rows for each measure:
+
+1. **Mean.** The mean over seeds of each trial's mean over cases.
+2. **Sample standard deviation.** It divides by n − 1, so it is "not defined" when only one value
+   is counted.
+3. **n of m.** n values were counted out of m trials listed.
+
+A row is not counted when its trial is not scored, was retried (the retry is counted), was scored
+by an older evaluator version than the newest in the table (versions are never mixed in one
+mean), or repeats a seed already counted. Its note says which. Below the table, one line gives the
+same mean and standard deviation for the acceptance rule's own per-seed variable: the mean over
+cases of the natural logarithm of the primary score.
+
+## 3. What the stand-in sees
+
+In a test lab, an agent plays the professor (the stand-in) on its own console socket. It has the
+same pages, with these limits, because it types into the postdoc and must not carry the lab's
+hidden material to it:
+
+- It sees no hidden run, no hidden score and no ranking key, on any page. (In this version the
+  professor's experiment, trial and timeline pages also leave out the lab's hidden runs; his
+  candidate scores are the released, rounded ones.)
+- Training curves and score-over-time charts are shown to it as tables of numbers, not as charts.
+- It does not see what holds a trial in the queue; the "blocked by" line shows only a problem's or
+  a student's budget.
+- Its timeline holds only the events on a fixed list, and for trial states only the changes.
+- It never sees a batch's position in the journal; a summary that is due says "a batch".
+- It has no form to set the lab's direction.
+- It has a test-settings page (`/settings`) that the professor's console does not have.

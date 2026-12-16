@@ -261,3 +261,218 @@ def test_the_child_module_runs_the_requests_operation(monkeypatch, tmp_path):
     assert done.returncode == 0 and json.loads(done.stdout)["found"] == {
         "started": {"a": 1}
     }
+
+
+# ------------------------------------------------------------------ the tail and series modes
+
+
+def read_modes(
+    tmp_path, monkeypatch, content, mode, name="log", names=None, timeout=60
+):
+    """Read one file (``content`` bytes or ``None`` for none) in ``mode`` through the real child; return the one line it printed."""
+    monkeypatch.setattr(rread, "CHILD", REAL)
+    folder = tmp_path / "T1"
+    folder.mkdir(exist_ok=True)
+    (folder / "out").mkdir(exist_ok=True)
+    if content is not None:
+        (folder / "out" / "log").write_bytes(content)
+    request = {"op": "files", "cap": 4096, "as": {name: mode}, "names": names or {name: ["out", "log"]}, "items": [{"trial": "T1", "folder": str(folder)}]}  # fmt: skip
+    child = rread.Child(request, timeout)
+    child.wait()
+    assert child.returncode == 0 and not child.timed_out, child.stderr
+    return child.lines[0]
+
+
+def jsonl(*rows) -> bytes:
+    return "".join(json.dumps(r) + "\n" for r in rows).encode()
+
+
+def test_tail_gives_a_short_file_whole_and_a_long_one_by_its_last_lines(
+    tmp_path, monkeypatch
+):
+    short = read_modes(tmp_path, monkeypatch, b"one\ntwo\n", "tail")
+    assert short["found"]["log"] == {"text": "one\ntwo\n", "truncated": False}
+    many = "".join(f"line {i}\n" for i in range(1000)).encode()
+    got = read_modes(tmp_path, monkeypatch, many, "tail")["found"]["log"]
+    lines = got["text"].split("\n")
+    assert (
+        got["truncated"] and lines[-2] == "line 999" and lines[-1] == "" and len(lines) - 1 == rread.TAIL_LINES
+    )  # exactly the last 200 lines; the final newline ends line 999 and is no line of its own  # fmt: skip
+    big = b"".join(
+        b"x" * 99 + b"\n" for _ in range(2000)
+    )  # 200 KB: more bytes than the cap
+    got = read_modes(tmp_path, monkeypatch, big, "tail")["found"]["log"]
+    assert (
+        got["truncated"]
+        and len(got["text"]) <= rread.TAIL_BYTES
+        and all(len(x) in (0, 99) for x in got["text"].split("\n"))
+    )  # no cut first line
+
+
+def test_tail_decodes_bad_bytes_with_replacement_and_refuses_links_fifos_and_leaves_a_missing_file_out(
+    tmp_path, monkeypatch
+):
+    assert (
+        "�"
+        in read_modes(tmp_path, monkeypatch, b"ok \xff\xfe\n", "tail")["found"]["log"][
+            "text"
+        ]
+    )
+    (tmp_path / "T1" / "out" / "log").unlink()
+    assert read_modes(tmp_path, monkeypatch, None, "tail")["found"] == {}  # no file
+    folder = tmp_path / "T1"
+    (folder / "out" / "log").symlink_to("/etc/hostname")
+    os.mkfifo(folder / "out" / "fifo")
+    for name in ("log", "fifo"):
+        line = read_modes(
+            tmp_path, monkeypatch, None, "tail", names={"log": ["out", name]}
+        )
+        assert line["found"] == {} and len(line["bad"]) == 1 and line["io"] is None
+
+
+def test_series_reads_the_measures_sorted_by_step_the_last_value_of_a_step_and_six_significant_figures(
+    tmp_path, monkeypatch
+):
+    rows = [{"step": 2, "loss": 0.5, "lr": 1e-3}, {"step": 0, "loss": 1.23456789, "lr": 1e-3}, {"step": 2, "loss": 0.25}, {"step": 1, "loss": 123456789}]  # fmt: skip
+    found = read_modes(tmp_path, monkeypatch, jsonl(*rows), "series")["found"]["log"]
+    assert found["loss"] == {
+        "points": [[0, 1.23457], [1, 123457000.0], [2, 0.25]],
+        "dropped": 0,
+        "partial": False,
+    }
+    assert found["lr"]["points"] == [[0, 0.001], [2, 0.001]]
+
+
+def test_series_counts_and_drops_what_is_not_a_finite_number_or_a_valid_line_and_never_raises(
+    tmp_path, monkeypatch
+):
+    hostile = b"".join(
+        [
+            jsonl({"step": 0, "loss": 1.0}),
+            b'{"step": 1, "loss": NaN}\n',
+            b'{"step": 2, "loss": Infinity}\n',
+            b'{"step": 3, "loss": -Infinity}\n',
+            jsonl({"step": 4, "loss": True}),
+            jsonl({"step": 5, "loss": "0.5"}),
+            jsonl({"step": 6, "loss": [1]}),
+            jsonl({"step": 7, "loss": None}),
+            jsonl({"step": 8, "loss": 10**400}),  # too large for a float
+            jsonl({"step": True, "loss": 1}),
+            jsonl({"step": -1, "loss": 1}),
+            jsonl({"step": 1.5, "loss": 1}),
+            jsonl({"step": "1", "loss": 1}),
+            jsonl({"step": 2**60, "loss": 1}),
+            jsonl({"loss": 1}),
+            jsonl([1, 2]),
+            jsonl("text"),
+            jsonl(5),
+            b"null\n",
+            b"not json\n",
+            b"\n",
+            b"[" * 100_000 + b"\n",  # nesting
+            b'{"step": 9, "loss": ' + b"1" * 5000 + b"}\n",  # an oversized line
+            jsonl({"step": 10, "loss": 2.0}),
+        ]
+    )
+    found = read_modes(tmp_path, monkeypatch, hostile, "series")["found"]["log"]
+    assert found["loss"]["points"] == [[0, 1.0], [10, 2.0]]
+    assert found["loss"]["dropped"] > 10  # every refused line and value is counted
+
+
+def test_series_keeps_16_names_of_safe_characters_and_returns_loss_and_three_others(
+    tmp_path, monkeypatch
+):
+    row = {
+        "step": 0,
+        "loss": 1.0,
+        **{f"m{i:02d}": float(i) for i in range(30)},
+        "bad name": 1,
+        "a" * 65: 1,
+        "ok.name/x-y_z": 2,
+    }
+    found = read_modes(tmp_path, monkeypatch, jsonl(row), "series")["found"]["log"]
+    assert list(found) == ["loss", "m00", "m01", "m02"]
+    assert "bad name" not in found and "a" * 65 not in found
+    late = jsonl(
+        {"step": 0, "zz": 1, "loss": 3.0}
+    )  # loss may come after the other keys
+    assert (
+        next(iter(read_modes(tmp_path, monkeypatch, late, "series")["found"]["log"]))
+        == "loss"
+    )
+
+
+def test_series_thins_a_long_curve_to_the_extremes_of_100_buckets_and_keeps_the_first_and_last_point(
+    tmp_path, monkeypatch
+):
+    values = [1.0 + (i % 7) * 0.01 for i in range(5000)]
+    values[1234], values[4321] = 99.0, -5.0  # a spike up and one down must survive
+    rows = [{"step": i, "loss": v} for i, v in enumerate(values)]
+    points = read_modes(tmp_path, monkeypatch, jsonl(*rows), "series")["found"]["log"][
+        "loss"
+    ]["points"]
+    steps = [p[0] for p in points]
+    assert len(points) <= 2 * rread.SERIES_BUCKETS + 2 and steps == sorted(set(steps))
+    assert steps[0] == 0 and steps[-1] == 4999 and 1234 in steps and 4321 in steps
+    short = jsonl(*rows[:200])
+    assert (
+        len(
+            read_modes(tmp_path, monkeypatch, short, "series")["found"]["log"]["loss"][
+                "points"
+            ]
+        )
+        == 200
+    )  # not thinned
+
+
+def test_series_of_a_file_over_the_cap_is_its_last_part_without_the_cut_line_and_says_so(
+    tmp_path, monkeypatch
+):
+    whole = read_modes(
+        tmp_path,
+        monkeypatch,
+        b"".join(jsonl({"step": i, "loss": 1.0}) for i in range(20_000)),
+        "series",
+    )["found"]["log"]["loss"]  # 20000 short lines are under the 8 MiB
+    assert whole["partial"] is False and whole["points"][-1][0] == 19_999
+    huge = (b"#" * 1023 + b"\n") * 9000 + jsonl(
+        {"step": 1, "loss": 2.0}, {"step": 2, "loss": 3.0}
+    )  # 9 MB: the first lines are not read
+    got = read_modes(tmp_path, monkeypatch, huge, "series")["found"]["log"]["loss"]
+    assert got["partial"] is True and got["points"] == [[1, 2.0], [2, 3.0]]
+    assert (
+        got["dropped"] > 0
+    )  # the junk lines inside the part that was read are counted
+
+
+def test_series_drops_the_line_the_writer_has_not_finished_and_a_hostile_file_costs_bounded_time(
+    tmp_path, monkeypatch
+):
+    unfinished = jsonl({"step": 0, "loss": 1.0}) + b'{"step": 1, "loss": 2.'
+    assert read_modes(tmp_path, monkeypatch, unfinished, "series")["found"]["log"][
+        "loss"
+    ]["points"] == [[0, 1.0]]
+    started = time.monotonic()
+    junk = (
+        b'{"step":' * 400 + b"\n"
+    ) * 2500  # 8 MiB of lines that nest and never close
+    read_modes(tmp_path, monkeypatch, junk, "series", timeout=30)
+    tiny = b'{"step":1,"a":1}\n' * 400_000
+    read_modes(tmp_path, monkeypatch, tiny, "series", timeout=30)
+    assert time.monotonic() - started < 25
+
+
+def test_a_mode_that_does_not_exist_is_the_callers_fault_and_ends_the_child_with_an_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(rread, "CHILD", REAL)
+    request = {
+        "op": "files",
+        "cap": 4096,
+        "as": {"log": "nope"},
+        "names": {"log": ["out", "log"]},
+        "items": [],
+    }
+    child = rread.Child(request, 30)
+    child.wait()
+    assert child.returncode != 0 and "no such read mode" in child.stderr

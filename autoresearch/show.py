@@ -8,7 +8,7 @@ display the way its bytes read, then escapes it for one medium:
     A field or note on a console page: HTML-escaped, nothing else.
 ``html_markdown``
     A body on a console page: CommonMark with raw HTML, links, link definitions, autolinks,
-    images and headings turned off. A link or an image is shown as the text the agent typed,
+    images, headings and character references (``&amp;``, ``&#x202E;``) turned off. A link or an image is shown as the text the agent typed,
     with its full URL, and is never live; a heading is shown as text, so agent text cannot
     pass for a section the lab wrote (added to the spec's console rule).
 ``notebook``
@@ -50,8 +50,10 @@ _SHOWN = {"Cf", "Cs", "Zl", "Zp"}
 _MAX_BODY_LINE = (
     200  # characters; 4 bytes each, so a line stays under RFC 5322's 998 octets
 )
+# ``entity`` too: CommonMark 0.31.2 Sec. 2.5 decodes ``&#x202E;`` to the character itself, after the first step of
+# ``show`` has run, so a reference would put a raw format character on the page. Turned off, it shows as typed.
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).disable(
-    ["link", "image", "autolink", "reference", "heading", "lheading"]
+    ["link", "image", "autolink", "reference", "heading", "lheading", "entity"]
 )
 
 

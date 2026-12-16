@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1000,3 +1001,271 @@ def write_case_set(lab, cases: dict[str, dict] | None = None):
             (lab.cases / folder / name).mkdir(parents=True, exist_ok=True)
             (lab.cases / folder / name / file).write_text(text)
     return lab.cases
+
+
+# --- the planted lab of the console pages (console plan, Track A; Track B reuses it after the join) ----------------------
+
+PLANT_PATH = {  # the states a planted trial passes through (``Submission.TRANSITIONS``)
+    "pending": ["pending"], "running": ["pending", "approved", "queued", "running"], "cancelled": ["pending", "cancelled"],
+    "counted": ["pending", "approved", "queued", "running", "finished", "scored", "reviewed", "counted"],
+    "invalid": ["pending", "approved", "queued", "running", "finished", "invalid"],
+    "failed": ["pending", "approved", "queued", "running", "failed"],
+}  # fmt: skip
+LOG_ROWS = [
+    {"step": i * 10, "loss": 1.0 / (i + 1), "lr": 0.001} for i in range(20)
+]  # a train log of 20 steps
+HIDDEN_SCORE = 0.123456789  # the number that no stand-in page may show, whatever the rounding or the exponential
+
+
+def plant_run(lab, kind, seed, *, state="counted", approach=None, problem="P-001", student=None, overrides=None, batch="B-000001",
+              cases=None, version="v1", scored_at="2026-12-14T11:00:00Z", status="ok", failure=None, log=LOG_ROWS, started="2026-12-14T10:00:00Z", **record):  # fmt: skip
+    """Make one run of any kind in a lab of :func:`make_phase1`, in ``state``, with its score record, result and train log; return its id.
+
+    The run is made by ``scoring.create_run`` and moved through the states of ``Submission.TRANSITIONS`` by ``Submission.move``,
+    so the journal, ``runs`` and ``last`` are as the lab keeps them. ``cases`` maps a case name to ``{measure: value}`` and
+    writes ``state/runs/<id>/scores/<version>.json`` (with ``status``); ``log`` rows are written to ``out/train_log.jsonl``
+    (``None``: no file); ``record`` overrides run-record fields (``commit``, ``evaluator``, ``data_sha256``, ``retry_of``, ...).
+    A visible run is given ``stdout.log``, ``stderr.log`` and ``supervisor.log``.
+    """
+    from autoresearch.records import RunRecord, read_state_json
+    from autoresearch.scoring import create_run
+
+    sub = lab.sub
+    fields = run_record(
+        batch=batch, problem=problem, approach=approach, student=student, **record
+    )
+    trial = create_run(sub.state_dir, lab.root / "trials", kind, record=fields, template="poisson", image="localhost/trial@sha256:" + "d" * 64, entry=["/p"], seed_key="seed", seed=seed, steps_key="trainer.steps", steps=100, outputs={"files": []}, overrides=overrides or {}, overridable=["model.*", "optim.lr"] if kind == "agent" else None)  # fmt: skip
+    sub.runs[trial] = read_state_json(
+        sub.state_dir / "runs" / trial / "run.json", RunRecord
+    )
+    for step in PLANT_PATH[state]:
+        sub.move([trial], step, **({"failure": failure} if failure and step == state else {}), **({"waiting_for": ["qos_limit"]} if state == "pending" else {}))  # fmt: skip
+    if state not in ("pending", "cancelled"):
+        (sub.state_dir / "runs" / trial / "result.json").write_text(sub.dump_result(trial, started_at=started, finished_at=None if state == "running" else "2026-12-14T10:30:00Z", exit_code=None if state == "running" else (1 if state == "failed" else 0), charge_node_hours=0.05, server="hidden" if kind in ("full_eval", "locked_test", "planted") else "visible"))  # fmt: skip
+    if cases is not None:
+        score = {"trial": trial, "evaluator_version": version, "case_set": "sel-v1", "status": status, "invalid_reason": None, "cases": cases, "checks": {}, "outputs": {}, "scored_at": scored_at}  # fmt: skip
+        (sub.state_dir / "runs" / trial / "scores").mkdir()
+        (sub.state_dir / "runs" / trial / "scores" / f"{version}.json").write_text(
+            json.dumps(score)
+        )
+    folder = lab.root / "trials" / trial
+    if log is not None and state != "pending":
+        (folder / "out").mkdir(exist_ok=True)
+        (folder / "out" / "train_log.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in log)
+        )
+    for name in ("stdout.log", "stderr.log", "supervisor.log"):
+        (folder / name).write_text(f"{name} of {trial}\nline two\n")
+    return trial
+
+
+def plant_lab(tmp_path):
+    """The planted lab of the console tests: :func:`make_phase1` plus the records and runs below; return the lab object.
+
+    **Records** (all through ``write_record``): problems ``P-001`` (from ``make_phase1``) and ``P-002``; students
+    ``student1-g1`` (allocated on ``P-001``) and ``student2-g1`` (on ``P-002``); approaches ``A-001`` (``student1-g1``, ``P-001``, agreed),
+    ``A-002`` (``student2-g1``, ``P-002``, agreed), ``A-003`` (``student1-g1``, ``P-001``, proposed) and ``A-004``
+    (``student2-g1``, ``P-002``, abandoned); directions ``DIR-01`` and ``DIR-02``; idea notes ``N-0001`` (open, ``P-001``) and
+    ``N-0002`` (parked); a handoff note of ``P-001`` with ``next_ideas``; a checkpoint ``CP-0001`` of ``A-001``; a report ``RP-001`` of
+    ``A-001``; a request ``R-0001`` (thread 101, closed, with a ``closing_summary``) and a question ``Q-0001`` (thread 102); a candidate
+    ``C-P-001-01`` of ``A-001`` with a released ``accepted`` verdict (rounded full score ``-1.5``) and no hidden runs of its own.
+
+    **Visible runs** (rows of ``cases`` are ``{case: {rel_l2, linf}}``; ``linf`` is twice ``rel_l2``), all with a 20-step train log:
+
+    * ``A-001``, configuration X (``optim.lr=0.1``, batch ``B-000001``): seeds 0, 1, 2 counted with per-trial ``rel_l2`` means 0.2, 0.3, 0.4;
+      seed 1 again, later (``T-000004``) counted with mean 0.6, so the repeat replaces 0.3 and the counted values are 0.2, 0.6, 0.4
+      (mean 0.4, sample standard deviation 0.2); seed 3 ``invalid`` (score status ``invalid``), seed 4 ``failed``, seed 5 ``cancelled``.
+    * ``A-001``, configuration Y (``optim.lr=0.01``, batch ``B-000002``): seeds 0 and 1 counted with means 0.05 and 0.15 (evaluator ``v1``),
+      seed 2 scored only by the older version ``v0`` (mean 0.9: left out of the mean).
+    * ``A-002``, configuration Z (batch ``B-000003``): seed 0 counted with mean 0.7 (n = 1), seed 1 running.
+    * lab runs of ``P-001`` with no approach: ``baseline`` seeds 0 and 1 counted with means 1.0 and 1.2 (batch ``B-000004``).
+
+    **Not planted here** (see :func:`plant_hidden`): every hidden run. ``lab.view`` is the ``LabView``, ``lab.flow`` the ``FlowTools``.
+    Attributes added: ``trials`` (a dict of the planted ids by name: ``x0`` ... ``x5``, ``x1b``, ``y0``, ``y1``, ``y2``, ``z0``, ``z1``, ``b0``, ``b1``).
+    """
+    from autoresearch.records import (
+        Approach,
+        Candidate,
+        Checkpoint,
+        Direction,
+        Handoff,
+        IdeaNote,
+        Problem,
+        Question,
+        Request,
+        append_decision,
+        write_record,
+    )
+    from autoresearch.records import write_state_json as write_json
+    from autoresearch.trial import utc_now
+
+    lab = make_phase1(tmp_path)
+    now, base = utc_now(), {"originator": "professor", "created_at": utc_now()}
+    write_record(
+        lab.notebook,
+        Problem(
+            id="P-002",
+            question="q two",
+            success_test="s two",
+            baseline="b two",
+            site="test",
+            pool=None,
+            **base,
+        ),
+    )
+    append_decision(lab.decisions, kind="budget_allocation", by="postdoc", target="student2-g1", value={"problem": "P-002", "node_hours_milli": 5000, "trials": 50})  # fmt: skip
+    mine = {"originator": "student1-g1", "created_at": now, "first_decisive_test": "t", "kill_criterion": "k", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "pinn", "component_changed": "loss", "data_used": "none", "builds_on": [], "template": "poisson", "trial_steps": 100}  # fmt: skip
+    for ident_, student, problem, status in (("A-002", "student2-g1", "P-002", "agreed"), ("A-003", "student1-g1", "P-001", "proposed"), ("A-004", "student2-g1", "P-002", "abandoned")):  # fmt: skip
+        write_record(lab.notebook, Approach(**{**mine, "id": ident_, "originator": student, "student": student, "problem": problem, "claim": f"claim of {ident_}", "status": status, "branch": f"idea/{ident_}"}), "plan body of " + ident_)  # fmt: skip
+    for ident_, title in (
+        ("DIR-01", "first direction"),
+        ("DIR-02", "newest direction"),
+    ):
+        write_record(lab.notebook, Direction(id=ident_, title=title, goal=f"goal of {title}", **{**base, "created_at": "2026-12-14T09:00:00Z" if ident_ == "DIR-01" else now}))  # fmt: skip
+    write_record(
+        lab.notebook,
+        IdeaNote(
+            id="N-0001",
+            idea="try a wider network",
+            prompted_by=[],
+            belongs_to="P-001",
+            **base,
+        ),
+    )
+    write_record(
+        lab.notebook,
+        IdeaNote(
+            id="N-0002",
+            idea="parked idea",
+            prompted_by=[],
+            belongs_to="P-002",
+            status="parked",
+            **base,
+        ),
+    )
+    write_record(lab.notebook, Handoff(id="HO-P-001", learned=["l"], next_ideas=["next idea of the handoff"], student="student1-g1", approach="A-001", problem="P-001", **{**base, "originator": "student1-g1"}))  # fmt: skip
+    write_record(lab.notebook, Checkpoint(id="CP-0001", approach="A-001", tried=["tried one thing"], dead_ends=["a dead end"], next_step="next step text", why="because of reasons", originator="student1-g1", created_at=now), problem="P-001")  # fmt: skip
+    lab.write_report("RP-001", created_at=now)
+    write_record(lab.notebook, Request(id="R-0001", reason="approach_note", problem="P-001", student="student1-g1", judged=False, status="closed", round_cap=3, thread_id="101", closing_summary="the postdoc agreed to the approach", originator="student1-g1", created_at=now))  # fmt: skip
+    write_record(lab.notebook, Question(id="Q-0001", text="a question for the professor", thread_id="102", status="answered", originator="postdoc", created_at=now))  # fmt: skip
+
+    def cases(
+        *means,
+    ):  # two cases of 0.5 and 1.5 times ``mean`` (``linf``: 1 and 3 times), so the trial's mean over cases is ``mean`` (``linf``: twice)
+        return {
+            "c1": {"rel_l2": means[0] * 0.5, "linf": means[0]},
+            "c2": {"rel_l2": means[0] * 1.5, "linf": means[0] * 3},
+        }
+
+    x, y, z, plant = {"approach": "A-001", "student": "student1-g1", "overrides": {"optim.lr": 0.1}}, {"approach": "A-001", "student": "student1-g1", "overrides": {"optim.lr": 0.01}, "batch": "B-000002"}, {"approach": "A-002", "student": "student2-g1", "problem": "P-002", "batch": "B-000003"}, lambda *a, **k: plant_run(lab, *a, **k)  # fmt: skip
+    t = lab.trials = {}
+    t["x0"], t["x1"], t["x2"] = (plant("agent", s, cases=cases(m), scored_at=f"2026-12-14T11:0{s}:00Z", **x) for s, m in ((0, 0.2), (1, 0.3), (2, 0.4)))  # fmt: skip
+    t["x1b"] = plant(
+        "agent", 1, cases=cases(0.6), scored_at="2026-12-14T12:00:00Z", **x
+    )
+    t["x3"] = plant(
+        "agent",
+        3,
+        state="invalid",
+        cases=cases(0.5),
+        status="invalid",
+        failure="invalid_output",
+        **x,
+    )
+    t["x4"], t["x5"] = (
+        plant("agent", 4, state="failed", failure="nonzero_exit", **x),
+        plant("agent", 5, state="cancelled", **x),
+    )
+    t["y0"], t["y1"] = (
+        plant("agent", s, cases=cases(m), scored_at=f"2026-12-14T11:1{s}:00Z", **y)
+        for s, m in ((0, 0.05), (1, 0.15))
+    )
+    t["y2"] = plant(
+        "agent",
+        2,
+        cases=cases(0.9),
+        version="v0",
+        scored_at="2026-12-14T10:00:00Z",
+        **y,
+    )
+    t["z0"], t["z1"] = (
+        plant("agent", 0, cases=cases(0.7), **z),
+        plant("agent", 1, state="running", **z),
+    )
+    t["b0"], t["b1"] = (plant("baseline", s, cases=cases(m), batch="B-000004", scored_at=f"2026-12-14T11:2{s}:00Z") for s, m in ((0, 1.0), (1, 1.2)))  # fmt: skip
+    write_json(lab.view.trials.candidate_dir / "P-001" / "C-P-001-01.json", Candidate(id="C-P-001-01", problem="P-001", number=1, nominated_at=now, level=0.05, commit="e" * 40, approach="A-001", trials=[t["x0"]], best_trials=[t["b0"]], review="passed", challenger_runs=[], best_runs=[], verdict="accepted", rounded_full_score=-1.5, evaluated_at=now))  # fmt: skip
+    append_decision(
+        lab.decisions,
+        kind="acceptance",
+        by="lab_manager",
+        target="C-P-001-01",
+        value={"verdict": "accepted", "rounded_full_score": -1.5},
+    )
+    return lab
+
+
+def plant_hidden(lab, reserved_node_hours=0.0):
+    """Add hidden runs that carry approach ids to a lab of :func:`plant_lab` (console plan R1); return their ids.
+
+    As ``nominate_candidate`` makes them, the runs have an approach and no student: ``full_eval`` runs of the live
+    approach ``A-001`` (the challenger's arm, one counted, one ``running``, one rerun with ``retry_of``) and of the other
+    student's ``A-002`` (the incumbent's arm), a ``locked_test`` run of ``P-001`` with no approach and a ``planted`` run
+    (``L-``), all in ``HB-`` batches. Their score records and train logs hold :data:`HIDDEN_SCORE`, their ``stdout.log``
+    holds ``HIDDEN-CASE-MARK``, and a ``budget.lab_checks`` event is written.
+
+    ``reserved_node_hours`` is each run's reserved size. The pool every agent sees charges a nomination's hidden runs at
+    their reserved size (``Submission.spent(agent_view=True)``, Q-BUDGET-2 (a)); that figure is meant to move when a
+    candidate is nominated. A test that asserts a page is unchanged by hidden runs therefore keeps the default 0.
+    """
+    from autoresearch.pings import emit
+
+    runs = []
+    for kind, approach, seed, batch, state, extra in (
+        ("full_eval", "A-001", 0, "HB-000001", "counted", {}), ("full_eval", "A-001", 1, "HB-000001", "running", {}),
+        ("full_eval", "A-002", 0, "HB-000002", "counted", {}), ("full_eval", "A-001", 0, "HB-000003", "counted", {"retry_of": "H-000001"}),
+        ("locked_test", None, 0, "HB-000004", "counted", {}), ("planted", None, 0, "HB-000005", "failed", {}),
+    ):  # fmt: skip
+        runs.append(plant_run(lab, kind, seed, state=state, approach=approach, batch=batch, cases={"case1": {"rel_l2": HIDDEN_SCORE}}, log=[{"step": 0, "loss": HIDDEN_SCORE}], reserved_node_hours=reserved_node_hours, failure="lab_io" if state == "failed" else None, **extra))  # fmt: skip
+        (lab.root / "trials" / runs[-1] / "stdout.log").write_text("HIDDEN-CASE-MARK\n")
+    emit(lab.sub.events, "budget.lab_checks", "P-001", f"the hidden checks of P-001 cost {HIDDEN_SCORE}", data={"hidden": True})  # fmt: skip
+    return runs
+
+
+def serve_threads(lab, threads: dict[int, dict]):
+    """Give ``lab.thread_client`` (an ``httpx.Client`` on a mock of the_lab.api that answers ``GET /api/v1/threads/<n>`` from ``threads`` and
+    ``GET /api/v1/messages/search?from_agent=<id>`` with the messages of ``threads`` from that agent; any other request goes to ``lab.api``).
+
+    A thread is ``{"title", "members": [ids], "messages": [{"id", "from_agent", "text", "created_at"}]}``. ``lab.thread_calls`` records
+    ``(method, path, query)`` of every request, so a test can check that a read never acknowledges delivery (``peek=1``).
+    """
+    lab.thread_calls = []
+
+    def route(request: httpx.Request) -> httpx.Response:
+        query = dict(request.url.params)
+        lab.thread_calls.append((request.method, request.url.path, query))
+        if request.method == "GET" and (
+            found := re.fullmatch(r"/api/v1/threads/([0-9]+)", request.url.path)
+        ):
+            thread = threads.get(int(found[1]))
+            if thread is None:
+                return httpx.Response(404, json={"detail": "no such thread"})
+            return httpx.Response(200, json={"id": int(found[1]), "title": thread["title"], "members": [{"agent_id": m} for m in thread["members"]], "messages": thread["messages"], "total": len(thread["messages"])})  # fmt: skip
+        if request.method == "GET" and request.url.path == "/api/v1/messages/search":
+            sent = [
+                m
+                for th in threads.values()
+                for m in th["messages"]
+                if m["from_agent"] == query.get("from_agent")
+            ]
+            return httpx.Response(
+                200,
+                json={
+                    "messages": sent[-int(query.get("limit", 20)) :],
+                    "total": len(sent),
+                },
+            )
+        return lab.api._route(request)
+
+    lab.thread_client = httpx.Client(
+        transport=httpx.MockTransport(route), base_url="http://thelab"
+    )

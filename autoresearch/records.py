@@ -22,12 +22,14 @@ import hashlib
 import json
 import re
 import threading
+import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -75,6 +77,36 @@ Originator = Annotated[
     ),
 ]
 Verdict = Literal["good", "bad", "engineer", "refine"]
+
+
+BREAKS = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"  # every line break of ``str.splitlines``, for a regex class
+ONE_LINE = rf"^[^{BREAKS}]*$"
+LAB_VOICE = re.compile(r"\s*\[(?:lab|professor|stand-in)\]", re.I)
+
+
+def prose(text: str) -> str:
+    """Refuse agent text that is blank, or that has a line starting as a message of the lab, the professor or the stand-in would (console plan, Revision 1, R4).
+
+    The one check of every new agent text field (a checkpoint's prose, an idea note, a closing summary, a direction):
+    a reader could take ``[lab] ...`` for the lab manager. The text is checked as a reader sees it: in NFKC form
+    (full-width brackets are brackets) and without format characters (zero-width spaces, a byte-order mark), so
+    neither hides a tag, and text of only spaces or format characters is blank. Letters of other scripts that look
+    Latin (``[lab]`` with a Cyrillic small a, U+0430) are not caught: a limit of the rule.
+    """
+    seen = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")  # fmt: skip
+    if not seen.strip():
+        raise ValueError("text may not be blank")
+    if any(
+        LAB_VOICE.match(line) for line in seen.splitlines()
+    ):  # every break a view may split on, not only "\n" (as ``re.M`` would)
+        raise ValueError("no line may start with [lab], [professor] or [stand-in]")
+    return text
+
+
+Prose = Annotated[str, AfterValidator(prose)]
+Line = Annotated[
+    Prose, StringConstraints(min_length=1, max_length=240, pattern=ONE_LINE)
+]  # one line of a checkpoint's list
 
 
 def ident(prefix: str) -> type[str]:
@@ -208,13 +240,18 @@ class IdeaNote(Record):
     """Idea note (Plan L451-455, L544); no body."""
 
     KIND, PREFIX, PATH = "idea_note", "N", "idea_log/{id}.md"
-    idea: str = own("A")
-    prompted_by: list[str] = own("A", [])
+    idea: Prose = own(
+        "A",
+        min_length=1,
+        max_length=600,
+        pattern=rf"^[^{BREAKS}]*(?:\n[^{BREAKS}]*){{0,2}}$",
+    )  # at most 3 lines; digits allowed (console plan R4)
+    prompted_by: list[str] = own("A", [], max_length=8)
     belongs_to: Annotated[
         str, StringConstraints(pattern=r"^(?:P-[0-9]{3,}|DIR-[0-9]{2,}|outside)$")
     ] = own("A")
     status: Literal["open", "promoted", "parked", "dropped"] = own("P", "open")
-    status_reason: str | None = own("P", None)
+    status_reason: Prose | None = own("P", None, max_length=300)
     comments: list[Comment] = own("L", [])
 
 
@@ -302,14 +339,30 @@ class Checkpoint(Record):
 
     KIND, PREFIX, PATH = "checkpoint", "CP", "problems/{problem}/checkpoints/{id}.md"
     approach: ident("A") = own("A")
-    tried: list[str] = own("A")
+    tried: list[Line] = own(
+        "A", min_length=1, max_length=8
+    )  # prose of a student: digits allowed, shown as "not checked by the lab" (console plan R4)
     best_trial_ids: list[ident("T")] = own("A", [])
-    dead_ends: list[str] = own("A", [])
-    next_step: str = own("A")
+    dead_ends: list[Line] = own("A", [], max_length=8)
+    next_step: Prose = own("A", min_length=1, max_length=400)
+    why: Prose = own(
+        "A", min_length=1, max_length=400
+    )  # why the student does the next step (console plan R3)
     scores: dict[str, Any] = own("L", {})
     budget_used: dict[str, Any] = own("L", {})
     current_best: Any = own("L", None)
     open_questions_on_own_findings: list[str] = own("L", [])
+
+    @model_validator(mode="after")
+    def _prose_is_short(self) -> "Checkpoint":
+        if (
+            sum(
+                len(t) for t in [*self.tried, *self.dead_ends, self.next_step, self.why]
+            )
+            > 2000
+        ):
+            raise ValueError("the prose is at most 2000 characters together")
+        return self
 
 
 class Response(Strict):
@@ -530,6 +583,9 @@ class Request(Record):
     fields: dict[str, Any] = own("A", {})  # per reason (Plan L410-420)
     links: list[ident("R")] = own("A", [])
     mark: Literal["warranted", "unwarranted"] | None = own("P", None)
+    closing_summary: Prose | None = own(
+        "P", None, min_length=1, max_length=600, pattern=ONE_LINE
+    )  # what the discussion settled; the postdoc writes it (``FlowTools.reply_request``)
     student: Agent = own("L")
     judged: bool = own("L")
     status: Literal["open", "held", "answered", "closed"] = own("L", "open")
@@ -597,8 +653,8 @@ class Direction(Record):
     """Direction (Phase 3)."""
 
     KIND, PREFIX, PATH = "direction", "DIR", "directions/{id}.md"
-    title: str = own("A")
-    goal: str = own("A")
+    title: Prose = own("A", min_length=1, max_length=120, pattern=ONE_LINE)
+    goal: Prose = own("A", min_length=1, max_length=1000)
     lab_api_idea_id: str | None = own("L", None)
 
 
@@ -976,7 +1032,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     fields = yaml.safe_load(head)
     if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
         raise ValueError(f"{relative}: unknown record kind")
-    record = KINDS[fields["kind"]].model_validate(fields)
+    try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair
+        record = KINDS[fields["kind"]].model_validate(fields)
+    except ValidationError as error:
+        raise ValueError(f"{relative}: {error}") from error
     # The id is a whole path part: A-001 is not in .../A-0012.md.
     name = path_name(type(record), record.id)
     if not re.search(rf"(?:^|[/_]){re.escape(name)}[/_.]", relative):
@@ -1186,6 +1245,16 @@ def current_mark(decisions: list[Decision], target: str) -> Decision | None:
     """Return the latest ``mark`` entry of ``target`` (spec Sec. 3.2), or None."""
     marks = [d for d in decisions if d.kind == "mark" and d.target == target]
     return marks[-1] if marks else None
+
+
+def approach_ended(report: Report, mark: Decision) -> bool:
+    """Say whether ``mark`` on ``report`` ended its approach (D-050): the professor rejected it, or approved a closing report.
+
+    The one rule of the Stop gate (``LabView.stop``), of ``FlowTools.write_handoff`` and of ``Submission.summary_due``.
+    """
+    return mark.value == "rejected_by_professor" or (
+        mark.value == "approved_by_professor" and report.stage == "close"
+    )
 
 
 # ---------------------------------------------------------------------------------------

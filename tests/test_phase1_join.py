@@ -30,7 +30,7 @@ import autoresearch.lab_manager as lab_manager
 import httpx
 import pytest
 import yaml
-from autoresearch.console import draw_standin_password, password_ok
+from autoresearch.console import draw_standin_password, password_hash, password_ok
 from autoresearch.digest import run_digests, write_digest
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import (
@@ -213,6 +213,10 @@ def test_serve_starts_the_professors_console_and_a_kill_and_restart_leaves_no_st
     lab,
 ):
     templated_lab(lab)
+    (lab.private / "secrets").mkdir(mode=0o700, exist_ok=True)
+    password = lab.private / "secrets" / "console_password.scrypt"
+    password.write_text(password_hash("the owner's test password") + "\n")
+    password.chmod(0o600)
     lab.sockets = start(lab.private, base=lab.holder)
     sockets_up(lab, standin=False)
     assert not (lab.sockets / "standin").exists()  # not a stand-in lab
@@ -222,6 +226,11 @@ def test_serve_starts_the_professors_console_and_a_kill_and_restart_leaves_no_st
         page.status_code == 200
         and page.headers["content-security-policy"] == CONSOLE_CSP
     )
+    client = uds(lab.sockets / "console.sock")
+    assert log_in(client, "the owner's test password").status_code == 303
+    assert (
+        client.get("/").status_code == 200
+    )  # the dashboard calls the real rules (``student_view``, ``ideas``), not stubs
     pid = serve_pid(lab)
     os.kill(pid, signal.SIGKILL)  # no clean-up: the socket file stays
     wait_for(lambda: gone(pid), "serve to die")
@@ -270,6 +279,9 @@ def test_a_stand_in_lab_serves_its_console_and_relay_draws_a_password_at_every_s
     client = uds(lab.sockets / "standin" / "console.sock")
     assert client.get("/login").headers["content-security-policy"] == CONSOLE_CSP
     assert log_in(client, first).status_code == 303 and log_in(uds(lab.sockets / "standin" / "console.sock"), "wrong").status_code == 401  # fmt: skip
+    assert (
+        client.get("/").status_code == 200
+    )  # the stand-in's dashboard, on the real rules
     # the reading is a copy in the stand-in's home, with an empty folder for its reports
     assert (home / "materials" / "reading.md").read_text() == "what the professor reads\n" and (home / "experience_reports").is_dir()  # fmt: skip
     (home / "experience_reports" / "report1.md").write_text("my report\n")
@@ -347,7 +359,9 @@ def test_the_settings_form_in_a_real_serve_commits_first_reloads_without_deadloc
     sockets_up(lab, standin=True)
     client = uds(lab.sockets / "standin" / "console.sock")
     assert log_in(client, (lab.private / "secrets" / "standin_console_password").read_text().strip()).status_code == 303  # fmt: skip
-    csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/").text).group(1)
+    csrf = re.search(
+        r'name="csrf" value="([0-9a-f]+)"', client.get("/needs").text
+    ).group(1)
     got = client.post("/settings", data={"csrf": csrf, "acceptance.delta": "0.1", "ranking.keys": "working_mean, full_rounded", "rule_text": "Accept when better."})  # fmt: skip
     assert got.status_code == 200 and "set acceptance.delta" in got.text, (
         got.text

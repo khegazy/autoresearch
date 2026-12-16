@@ -12,7 +12,9 @@ Three operations (:data:`OPS`), each a function of the request that runs *in the
 * ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
   line per folder, so the one a stall interrupted is the first without a line); the 30 s of
   :data:`READ_TIMEOUT_S` apply to the whole batch. The watchdog reads the agents'
-  ``.lab/usage.json`` the same way.
+  ``.lab/usage.json`` the same way. ``request["as"]`` gives a label another mode than the
+  default ``json`` (:data:`MODES`): ``tail`` (the end of a log) and ``series`` (the measures of
+  a ``train_log.jsonl``), for the console's trial pages.
 * ``usage``: measure each running agent's clone and home together
   (:func:`autoresearch.trial.tree_usage`); one line per agent, same deadline for the batch.
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
@@ -28,7 +30,9 @@ from __future__ import annotations
 import contextlib
 import errno
 import json
+import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -53,6 +57,24 @@ OUTPUT_CAP = 1 << 20  # bytes of output kept; a child that prints more is killed
 PATH_KEYS = frozenset(
     {"trial_dir", "scores_dir", "eval_src", "refs_src", "podman_scratch"}
 )
+# Limits of the ``tail`` and ``series`` modes (console plan R6). A log may be any size, so these read the end of it.
+TAIL_BYTES, TAIL_LINES = (
+    32 << 10,
+    200,
+)  # the last 200 lines, from at most the last 32 KiB
+SERIES_BYTES = (
+    8 << 20
+)  # the last part of a ``train_log.jsonl`` that is read (``trial_tools.LOG_READ_CAP``)
+SERIES_LINE_BYTES = 4096  # a longer line is dropped unread (this also bounds integer strings and nesting)
+SERIES_KEYS, SERIES_KEY = (
+    16,
+    re.compile(r"[A-Za-z0-9_./-]{1,64}"),
+)  # distinct measure names kept, and what a name may be
+SERIES_BUCKETS, SERIES_MEASURES = (
+    100,
+    4,
+)  # a curve over 200 points keeps each bucket's lowest and highest; ``loss`` and the first 3 others are returned
+MAX_STEP = 2**53  # a step above this is not a step
 
 
 class Child:
@@ -170,20 +192,155 @@ class Child:
         self.poll()
 
 
+def read_end(folder: str, parts: list[str], nbytes: int) -> tuple[bytes, bool]:
+    """Return the last ``nbytes`` of a regular file (its size taken once, at open) and whether the file is longer.
+
+    The file is opened by :func:`autoresearch.scorer.open_regular` (no link followed, a FIFO or device
+    refused before anything opens it, one hard link) with no size cap, because a log may be any size.
+    A file that grows while it is read is read up to its size at open; one that shrinks gives fewer bytes.
+
+    Raises
+    ------
+    FileNotFoundError, ValueError, OSError
+        As :func:`autoresearch.scorer.open_regular`.
+    """
+    from autoresearch.scorer import open_regular
+
+    fd = open_regular(folder, parts, sys.maxsize)
+    try:
+        size = os.fstat(fd).st_size
+        start, data = max(size - nbytes, 0), bytearray()
+        while len(data) < size - start and (chunk := os.pread(fd, min(1 << 20, size - start - len(data)), start + len(data))):  # fmt: skip
+            data += chunk
+    finally:
+        os.close(fd)
+    return bytes(data), start > 0
+
+
+def read_tail(folder: str, parts: list[str]) -> dict[str, Any]:
+    """Return the ``tail`` mode's ``{"text", "truncated"}``: the last :data:`TAIL_LINES` lines of at most the last :data:`TAIL_BYTES` bytes, decoded with replacement characters.
+
+    ``truncated`` is true if the file has more than is shown; then a first line that may be cut is left out, unless
+    it is the only one (a progress bar writes carriage returns and no newline, so its whole log is one line).
+    The text has at most :data:`TAIL_BYTES` characters, so the console shows it whole.
+    """
+    data, truncated = read_end(folder, parts, TAIL_BYTES)
+    text = data.decode("utf-8", "replace")
+    end = (
+        "\n" if text.endswith("\n") else ""
+    )  # a final newline ends the last line; it starts no line of its own
+    lines = text.removesuffix("\n").split("\n")
+    if truncated and len(lines) > 1:
+        lines = lines[1:]
+    if len(lines) > TAIL_LINES:
+        lines, truncated = lines[-TAIL_LINES:], True
+    return {"text": "\n".join(lines) + end, "truncated": truncated}
+
+
+def read_series(folder: str, parts: list[str]) -> dict[str, Any]:
+    """Return the ``series`` mode's ``{measure: {"points": [[step, value], ...], "dropped": int, "partial": bool}}`` from a ``train_log.jsonl``.
+
+    Reads the last :data:`SERIES_BYTES` bytes (``partial`` is true if the file is longer: the first
+    cut line is left out) and only complete lines. A line counts only if it is at most
+    :data:`SERIES_LINE_BYTES` long, parses as a JSON object and has a ``step`` that is an integer
+    (not a bool) from 0 to :data:`MAX_STEP`; of its other entries only the first :data:`SERIES_KEYS`
+    distinct names of :data:`SERIES_KEY` are kept, each if its value is a finite ``int`` or ``float``
+    (not a bool), rounded to 6 significant figures. Per measure the points are sorted by step (the
+    last value of a repeated step is kept) and a curve of more than ``2 * SERIES_BUCKETS`` points is
+    thinned to the lowest and highest point of each of :data:`SERIES_BUCKETS` buckets, with the first and
+    last point. ``dropped`` counts, for each measure, the lines that were refused whole and the values
+    of that measure that were refused. Only ``loss`` and the first :data:`SERIES_MEASURES` - 1 other
+    measures are returned. A malformed line is counted, never raised.
+    """
+    data, partial = read_end(folder, parts, SERIES_BYTES)
+    lines = data.split(b"\n")[
+        1 if partial else 0 : -1
+    ]  # the last item is empty or a line the writer has not finished
+    points: dict[str, dict[int, float]] = {}
+    refused_lines, refused = 0, {}
+    for line in lines:
+        try:
+            row = json.loads(line) if len(line) <= SERIES_LINE_BYTES else None
+        except (ValueError, RecursionError):
+            row = None
+        step = row.get("step") if isinstance(row, dict) else None
+        if not (
+            isinstance(step, int)
+            and not isinstance(step, bool)
+            and 0 <= step <= MAX_STEP
+        ):
+            refused_lines += 1
+            continue
+        for key, value in row.items():
+            if (
+                key == "step"
+                or not SERIES_KEY.fullmatch(key)
+                or (key not in points and len(points) >= SERIES_KEYS)
+            ):
+                continue
+            points.setdefault(key, {})
+            try:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int | float)
+                    or not math.isfinite(float(value))
+                ):
+                    raise ValueError
+                points[key][step] = float(f"{value:.6g}")
+            except (ValueError, OverflowError):
+                refused[key] = refused.get(key, 0) + 1
+    found = {}
+    for key in sorted(points, key=lambda k: k != "loss")[
+        :SERIES_MEASURES
+    ]:  # a stable sort: ``loss`` first, the others as they first appeared
+        curve = sorted(points[key].items())
+        if len(curve) > 2 * SERIES_BUCKETS:
+            size, kept = len(curve) / SERIES_BUCKETS, {0, len(curve) - 1}
+            for bucket in range(SERIES_BUCKETS):
+                span = range(int(bucket * size), int((bucket + 1) * size))
+                kept |= {
+                    min(span, key=lambda i: curve[i][1]),
+                    max(span, key=lambda i: curve[i][1]),
+                }
+            curve = [curve[i] for i in sorted(kept)]
+        found[key] = {
+            "points": [list(p) for p in curve],
+            "dropped": refused_lines + refused.get(key, 0),
+            "partial": partial,
+        }
+    return found
+
+
+MODES = {
+    "tail": read_tail,
+    "series": read_series,
+}  # the modes of ``files`` besides ``json``, which is the default
+
+
 def read_files(request: dict[str, Any]) -> None:
     """Child side of ``files``: print one line ``{trial, found, bad, io}`` per folder.
 
     ``request["names"]`` maps a label to the path of a file below the folder (default:
     ``started`` and ``exit``); ``trial`` is the caller's label for the folder (a trial or an
-    agent id). ``found`` maps each label to its parsed JSON object; ``bad`` lists files
-    that R-READ refused or that are not a JSON object (a fact about the file, logged by the
-    caller); ``io`` is set to the message of an ``OSError`` other than "not found" (``EIO``, a
-    stale handle: a fault of the file system, not of the trial) and ends that trial's reads.
+    agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail`` or
+    ``series`` (:func:`read_tail`, :func:`read_series`). ``found`` maps each label to its parsed JSON
+    object or the mode's result; ``bad`` lists files that R-READ refused or that are not a JSON object
+    (a fact about the file, logged by the caller); ``io`` is set to the message of an ``OSError`` other
+    than "not found" (``EIO``, a stale handle: a fault of the file system, not of the trial) and ends
+    that trial's reads.
+
+    Raises
+    ------
+    ValueError
+        If ``request["as"]`` names a mode that does not exist (a fault of the caller, not of a file).
     """
     from autoresearch.scorer import (
         read_file,  # the light child imports only what an op needs
     )
 
+    modes = request.get("as", {})
+    if unknown := set(modes.values()) - {"json", *MODES}:
+        raise ValueError(f"no such read mode: {sorted(unknown)}")
     for item in request["items"]:
         line: dict[str, Any] = {
             "trial": item["trial"],
@@ -193,6 +350,9 @@ def read_files(request: dict[str, Any]) -> None:
         }
         for name, parts in request.get("names", {"started": ["started"], "exit": ["exit"]}).items():  # fmt: skip
             try:
+                if (mode := modes.get(name, "json")) != "json":
+                    line["found"][name] = MODES[mode](item["folder"], parts)
+                    continue
                 value = json.loads(read_file(item["folder"], parts, request["cap"]))
                 if isinstance(value, dict):
                     line["found"][name] = value

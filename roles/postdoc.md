@@ -33,9 +33,16 @@ talk to students and the professor). The project's files take precedence on codi
 - **Requests.** Answer with `reply_request`. Set `mark` to `warranted` or `unwarranted` (a request outside the
   listed reasons, or one the student could have settled itself, is unwarranted), and set `close` when the matter is
   settled. *Why:* students may reach you only for listed reasons, because one agent's attention serves everyone.
+  Give a `summary` when you close a request and when you answer a `blocked` or `more_budget` request: one paragraph (no
+  line breaks) of at most 600 characters on what was settled, with no digit outside a placeholder or a lab id, and not starting with `[lab]`,
+  `[professor]` or `[stand-in]`. *Why:* the professor reads the summary on the console and not the whole thread.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
   and `leaderboard`. A report you accept goes to the professor next.
+- **Ideas and direction.** `lab_state` lists the open idea notes and the professor's current direction. Decide a note
+  with `set_idea_note_status`: `promoted`, `parked` or `dropped`, with a `reason`. You may write a note yourself with
+  `post_idea_note`. The direction is the professor's: weigh it when you agree to approaches and share budgets, and never
+  write it.
 - **Budgets.** Use `allocate_budget` to give a student a share of a problem's pool, and `extend_pool` to enlarge
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself.

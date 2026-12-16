@@ -56,6 +56,19 @@ from `decisions.jsonl`, and commits anything left as "cold-start recovery".
   owner or professor is asked to approve (`Subject` has one table of which keys identify a
   change for each type), and `sha256`, the hash of that subject. `ApprovalRequest.issue()`
   computes the hash and a validator checks it again on read.
+- **Agent prose** (console plan R4). `records.prose` is the one check of every agent text field added for the console
+  (a checkpoint's `tried`, `dead_ends`, `next_step` and `why`, an idea note's `idea` and `status_reason`, a direction's `title` and
+  `goal`, a request's `closing_summary`): the text may not start with `[lab]`, `[professor]` or `[stand-in]` (any case, after
+  spaces), which a reader could take for the lab manager or a human. Digits are allowed in the checkpoint, idea and direction
+  fields; the console shows them as written by the author and not checked by the lab. (`FlowTools.reply_request` still refuses
+  typed digits in a closing summary, as in a digest commentary.) The caps live in the models, so a tool and the console's form
+  obey one limit: a checkpoint has 1 to 8 `tried` items and up to 8 `dead_ends`, each one line of at most 240 characters,
+  `next_step` and `why` 1 to 400, and all its prose at most 2000; an idea is at most 3 lines and 600 characters with up to 8
+  `prompted_by` entries; a direction's title is one line of at most 120 characters and its goal at most 1000; a closing summary
+  is one line of 1 to 600. No record of these kinds was written before these caps, so none fails to load.
+- **New fields.** `Checkpoint.why` (A) and `Request.closing_summary` (P). `approach_ended(report, mark)` (the one rule for
+  "this mark ended the approach") moved here from `lab_view.py`, because `Submission.summary_due` needs it and `lab_view`
+  imports `submission`.
 - **Hash encoding.** There is one encoding (`canonical_sha256`): JSON with sorted keys, no
   spaces, non-ASCII characters left as they are, encoded as UTF-8. Floats, tuples and
   non-string keys are refused, because two programs can print the same float differently.

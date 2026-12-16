@@ -85,15 +85,19 @@ from autoresearch.records import (
     PoolExtension,
     Problem,
     Record,
+    Report,
     RunRecord,
     RunResult,
     Strict,
     Subject,
     append_decision,
+    approach_ended,
     batch_change,
     canonical_sha256,
+    current_mark,
     find_record,
     ident,
+    list_records,
     next_state_id,
     read_decisions,
     read_record,
@@ -272,7 +276,7 @@ class PrimaryScore(Keys):
     positive: Literal[True] = True
 
 
-DELTA_MIN = 1e-3  # PROVISIONAL (owner question Q-TEST-4): the finest rounding step of the scores agents see (log units); a smaller delta would let the rounded score reveal the unrounded one
+DELTA_MIN = 1e-3  # Q-TEST-4 (answered.md): the finest rounding step of the scores agents see (log units); a smaller delta would let the rounded score reveal the unrounded one
 
 
 class Acceptance(Keys):
@@ -422,6 +426,9 @@ TRANSITIONS: frozenset[tuple[str | None, str]] = frozenset({
     ("scored", "reviewed"), ("reviewed", "counted"), ("counted", "reviewed"),
 })  # fmt: skip
 TERMINAL = frozenset({"rejected", "cancelled", "failed", "invalid"})
+SETTLED = TERMINAL | {
+    "counted"
+}  # the ends of an agent trial that settle its batch (:meth:`Submission.summary_due`)
 IN_JOB = (
     "approved",
     "submit_unknown",
@@ -565,6 +572,12 @@ class Submission:
         self.last: dict[
             str, dict[str, Any]
         ] = {}  # trial -> data of its last trial.state event
+        self.settled: dict[
+            str, tuple[str, int]
+        ] = {}  # approach -> (its newest settled batch, journal position of the event that settled it)
+        self.posted: dict[
+            str, int
+        ] = {}  # approach -> journal position of its newest checkpoint.posted event (set by FlowTools.post_checkpoint)
         self.results: dict[str, RunResult] = {}
         self.experiment: dict[
             str, dict[str, Any]
@@ -615,6 +628,7 @@ class Submission:
             set(),
             set(),
         )
+        self.settled, self.posted = {}, {}
         self.reservations, self.reserved_batch = {}, {}
         for entry in read_jsonl(self.events.path):
             kind, subject, data = (
@@ -625,7 +639,9 @@ class Submission:
                 },  # the mark is for event_class, not state
             )
             if kind == "trial.state":
-                self.last[subject] = data
+                self.record_state(subject, data, entry["seq"])
+            elif kind == "checkpoint.posted":
+                self.posted[subject] = entry["seq"]
             elif kind == "trial.submit_intent":
                 self.intended.add((subject, data["attempt"]))
             elif kind == "trial.experiment":
@@ -684,6 +700,38 @@ class Submission:
         """Return a trial's state (its last ``trial.state`` event)."""
         return self.last[trial]["state"]
 
+    def record_state(self, trial: str, data: dict[str, Any], seq: int) -> None:
+        """Keep ``data`` as the last state of ``trial`` (journal position ``seq``) and, if it settles a batch of an approach, note where (:meth:`summary_due`).
+
+        Called by :meth:`move` and by :meth:`load`'s replay of the journal, so a restart finds what a run found.
+        An approach's batch is settled when every ``agent`` trial of it and every retry of one is counted,
+        invalid, failed, cancelled or rejected, no failed trial of a lab fault still waits for its retry, and one
+        trial started (``started_at``): a batch that never ran, or whose lab-fault retry is coming, asks nothing
+        of the student (console plan R2). Hidden runs carry approach ids but are not ``agent`` trials, so they never settle one (R1).
+        A failed trial relabelled at its job's end (``nonzero_exit`` to ``node_fault``) is a failed-to-failed move and
+        does not undo a settlement; its retry's end settles the batch again, which asks for one more summary and traps
+        nobody. A retry that the budgets keep refusing holds its batch open, which asks for nothing. Each settling move
+        is one pass over the runs, so a cold start costs runs times settling events. Only trials announced so far (with a
+        ``trial.state`` event in :attr:`last`) count, so the replay of :meth:`load`, which reads every run record first,
+        settles a batch where the run that wrote the event settled it (a retry made later is not yet known to either).
+        """
+        before, run = self.last.get(trial, {}).get("state"), self.runs.get(trial)
+        self.last[trial] = data
+        if before == data["state"] or data["state"] not in SETTLED or run is None or run.kind != "agent" or run.approach is None:  # fmt: skip
+            return
+        root = self.runs[run.retry_of] if run.retry_of else run
+        retried = {
+            r.retry_of for t, r in self.runs.items() if r.retry_of and t in self.last
+        }
+        group = [t for t in self.approach_trials(run.approach, frozenset({"agent"})) if t in self.last and self.runs[self.runs[t].retry_of or t].batch == root.batch]  # the batch's announced trials and their retries  # fmt: skip
+        settled = all(
+            self.last[t]["state"] in SETTLED
+            and not (self.last[t]["state"] == "failed" and self.last[t].get("failure") in LAB_FAULTS and self.runs[t].retry_of is None and t not in retried)
+            for t in group
+        )  # a failed trial of a lab fault whose retry is still to be made (retry_lab_faults) holds the batch open  # fmt: skip
+        if settled and any(getattr(self.results.get(t), "started_at", None) for t in group):  # fmt: skip
+            self.settled[run.approach] = (root.batch, seq)
+
     def move(self, trials: list[str], state: str, **data: object) -> None:
         """Append ``trial.state`` events moving trials to ``state`` (Sec. 4); a pair not in :data:`TRANSITIONS` raises.
 
@@ -720,8 +768,7 @@ class Submission:
             }  # fmt: skip
             if old == new:
                 continue
-            emit(self.events, "trial.state", trial, f"{trial} is {state}", data=new)
-            self.last[trial] = new
+            self.record_state(trial, new, emit(self.events, "trial.state", trial, f"{trial} is {state}", data=new))  # fmt: skip
 
     # ---------------------------------------------------------------------------- budgets
 
@@ -914,6 +961,7 @@ class Submission:
                 "approach_not_agreed",
                 f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
             )
+        self.require_summary(agent, approach.id)
         template = self.lab.templates.get(arguments.template)
         if template is None or arguments.template != approach.template:
             raise Refusal(
@@ -1389,6 +1437,51 @@ class Submission:
         for trial in sorted(self.runs):
             found[self.runs[trial].batch].append(trial)
         return found
+
+    def approach_trials(self, approach: str, kinds: frozenset[str]) -> list[str]:
+        """Return the ids of the trials of ``approach`` whose run kind is in ``kinds``, in id order.
+
+        The one source of "the trials of an approach" (console plan R1). Hidden runs carry approach
+        ids too (:meth:`~autoresearch.trial_tools.TrialTools.nominate_candidate` gives both arms of a
+        candidate an approach, the incumbent's among them), so every rule an agent can observe passes
+        ``frozenset({"agent"})`` and a page shown to the stand-in passes ``scoring.VISIBLE_KINDS``.
+        """
+        return sorted(
+            t
+            for t, r in self.runs.items()
+            if r.approach == approach and r.kind in kinds
+        )
+
+    def summary_due(self, approach: str) -> dict[str, Any] | None:
+        """Return ``{"batch": "B-...", "seq": int}`` if the student of ``approach`` owes a summary, else ``None`` (console plan R2).
+
+        Due means: a batch of the approach's ``agent`` trials settled (:meth:`record_state`) at journal position
+        ``seq``, later than the approach's last ``checkpoint.posted`` event; the approach is ``agreed`` or
+        ``student_choice_stands`` and has not ended; and its student is not ``replaced``. Positions, not times,
+        are compared, so a checkpoint in the same second as the batch is ordered. ``seq`` moves with every
+        hidden event, so it is for the lab and the owner's console, never for an agent.
+        """
+        settled = self.settled.get(approach)
+        if settled is None or settled[1] < self.posted.get(approach, 0):
+            return None
+        record, _ = self.find(Approach, approach)
+        marks = read_decisions(self.decisions.path)
+        ended = any(approach_ended(r, m) for r in list_records(self.notebook, Report) if r.approach == approach and (m := current_mark(marks, r.id)))  # fmt: skip
+        if record.status not in ("agreed", "student_choice_stands") or ended or self.agent_state(record.student) == "replaced":  # fmt: skip
+            return None
+        return {"batch": settled[0], "seq": settled[1]}
+
+    def require_summary(self, agent: Agent, approach: str) -> None:
+        """Refuse with ``gate_checkpoint`` while ``agent`` owes a summary of ``approach``; the text names only a ``B-`` batch of its own trials.
+
+        The one refusal of ``submit_trial`` (:meth:`check_call`), ``nominate_candidate`` and ``submit_report``. A paused
+        agent is not asked: gate 4 refuses it as before. The Stop gate is not part of this rule, so the rule can
+        never keep an agent from stopping (console plan R2).
+        """
+        if (owed := self.summary_due(approach)) and self.agent_state(
+            agent.lab_id
+        ) != "paused":
+            raise Refusal("gate_checkpoint", f"batch {owed['batch']} of {approach} has settled since your last summary: call post_checkpoint (what you tried and what it showed, your dead ends, what you do next and why), then try again")  # fmt: skip
 
     def reserve(self, owner: str, jobs: int, walltime_s_: int) -> None:
         """Reserve ``jobs`` job slots for a nominated candidate's runs (spec Sec. 4, rule 6; called by ``nominate_candidate``).

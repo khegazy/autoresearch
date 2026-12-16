@@ -116,10 +116,18 @@ def test_a_failure_that_is_the_trials_own_is_not_retried(
 def test_a_nonzero_exit_and_a_refused_submission_are_not_retried(tmp_path):
     lab = make_submission(tmp_path)
     ids, _label = running_job(lab, seeds=[0])
+    other = submit(
+        lab, seeds=[1]
+    )[
+        "trials"
+    ][
+        0
+    ][
+        "id"
+    ]  # before the first batch settles: a settled batch owes a summary (gate_checkpoint)
     write_file(lab, ids[0], "started")
     write_file(lab, ids[0], "exit", exit_code=3)
     lab.sub.step()
-    other = submit(lab, seeds=[1])["trials"][0]["id"]
     lab.sub.step()
     lab.api.set(
         "e2", "failed", error="slurm submit failed: sbatch: error: invalid account"

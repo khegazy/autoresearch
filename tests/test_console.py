@@ -49,7 +49,12 @@ from autoresearch.records import (
 )
 from autoresearch.show import CONSOLE_CSP
 
-from helpers import PROXY_AGENTS, SUBMISSION_LAB, init_project, make_phase1
+from helpers import (
+    PROXY_AGENTS,
+    SUBMISSION_LAB,
+    init_project,
+    make_phase1,
+)
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 PASSWORD = "correct horse battery"  # noqa: S105
@@ -152,9 +157,9 @@ class Rig:
         return self.post("/login", {"csrf": token, "password": password}, **kw)
 
     def csrf(self):
-        return re.search(r'name="csrf" value="([0-9a-f]+)"', self.get("/").text).group(
-            1
-        )
+        return re.search(
+            r'name="csrf" value="([0-9a-f]+)"', self.get("/needs").text
+        ).group(1)
 
     def act(self, path, **fields):
         """POST a form with the session's CSRF token."""
@@ -181,7 +186,7 @@ def approval(lab, note="a note", change=None):
 
 
 def form_hash(rig, ident):
-    return re.search(rf"{ident}.*?request hash <code>([0-9a-f]{{64}})", rig.get("/").text, re.S).group(1)  # fmt: skip
+    return re.search(rf"{ident}.*?request hash <code>([0-9a-f]{{64}})", rig.get("/needs").text, re.S).group(1)  # fmt: skip
 
 
 # ------------------------------------------------------------------------------- login
@@ -195,7 +200,17 @@ def test_the_pages_need_a_session_and_a_login_gives_one(tmp_path):
     assert rig.login("wrong password").status_code == 401
     assert rig.get("/").status_code == 303
     assert rig.login().status_code == 303
-    for page in ("/", "/agents", "/leaderboard", "/digest", "/message"):
+    for page in (
+        "/",
+        "/needs",
+        "/experiments",
+        "/meetings",
+        "/timeline",
+        "/agents",
+        "/leaderboard",
+        "/digest",
+        "/message",
+    ):
         assert rig.get(page).status_code == 200, page
     assert rig.get("/settings").status_code == 404  # the stand-in's page only
     assert rig.get("/nowhere").status_code == 404
@@ -352,7 +367,7 @@ def test_an_approval_with_a_stale_hash_is_refused_and_with_the_current_hash_is_a
     lab = rig.lab
     ident = approval(lab)
     sha = form_hash(rig, ident)
-    page = rig.get("/").text
+    page = rig.get("/needs").text
     assert "beyond_ceiling" in page and "node_hours_milli" in page
     stale = rig.act("/approval", request=ident, sha256="f" * 64, button="approve")
     assert stale.status_code == 409 and rig.decisions("approval") == []
@@ -399,7 +414,7 @@ def reported(lab, **fields):
 
 def test_a_mark_is_checked_against_the_records_hash(rig):
     report, body = reported(rig.lab)
-    page = rig.get("/").text
+    page = rig.get("/needs").text
     assert "RP-001" in page and record_sha256(report, body) in page
     assert (
         rig.act("/mark", report="RP-001", sha256="0" * 64, button="approve").status_code
@@ -419,7 +434,9 @@ def test_a_mark_is_checked_against_the_records_hash(rig):
 
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
     reported(rig.lab)
-    sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/").text).group(1)
+    sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/needs").text).group(
+        1
+    )
     path = next(rig.lab.notebook.rglob("RP-001.md"))
     path.write_text(path.read_text().replace("it works", "it works differently").replace("claim: c", "claim: changed"))  # fmt: skip
     assert (
@@ -438,7 +455,7 @@ def question(lab, text="Which direction?"):
 
 def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_it(rig):
     q = question(rig.lab)
-    assert q in rig.get("/").text
+    assert q in rig.get("/needs").text
     assert rig.act("/answer", question=q, text="").status_code == 400
     assert (
         rig.act("/answer", question=q, text="Take the second one.").status_code == 200
@@ -455,7 +472,7 @@ def test_an_answer_posts_in_the_questions_thread_and_the_postdocs_hook_returns_i
     )
     assert "question.answered" not in rig.lab.route(rig.lab.agent, "GET", "/lab/v1/hooks/post_tool")[1]["text"]  # fmt: skip
     assert rig.act("/close", question=q).status_code == 200
-    assert find_record(rig.lab.notebook, Question, q)[0].status == "closed" and q not in rig.get("/").text  # fmt: skip
+    assert find_record(rig.lab.notebook, Question, q)[0].status == "closed" and q not in rig.get("/needs").text  # fmt: skip
 
 
 def test_a_message_to_the_postdoc_opens_the_thread_once_and_keeps_its_id(rig):
@@ -482,7 +499,7 @@ def test_alerts_are_raised_and_cleared_with_the_professor_as_the_actor(tmp_path)
         == 200
     )
     alert, _ = find_record(lab.notebook, Alert, "AL-0001")
-    assert alert.originator == "professor" and "AL-0001" in rig.get("/").text
+    assert alert.originator == "professor" and "AL-0001" in rig.get("/needs").text
     assert (
         rig.act("/raise", paths="nothing/*", reason="r").status_code == 409
     )  # matches no file
@@ -494,7 +511,7 @@ def test_alerts_are_raised_and_cleared_with_the_professor_as_the_actor(tmp_path)
     assert (cleared.by, cleared.reason) == ("professor", "fixed") and rig.events(
         "alert.cleared"
     )
-    assert "AL-0001" not in rig.get("/").text
+    assert "AL-0001" not in rig.get("/needs").text
 
 
 # ---------------------------------------------------------------------------- the rest
@@ -581,12 +598,22 @@ def plant_evil(lab):
 
 def assert_inert(rig):
     """Every page of ``rig``'s console shows the text of :func:`plant_evil` as inert text (R-SHOW, spec Section 7)."""
-    for page in ("/", "/agents", "/leaderboard", "/digest", "/message"):
+    for page in (
+        "/",
+        "/needs",
+        "/experiments",
+        "/meetings",
+        "/timeline",
+        "/agents",
+        "/leaderboard",
+        "/digest",
+        "/message",
+    ):
         text = rig.get(page).text
         assert "<script" not in text and "<img" not in text and "onerror=" not in text.replace("&lt;img src=x onerror", "")  # fmt: skip
         assert "‮" not in text and "\x1b" not in text, page
         assert 'href="javascript' not in text and "<a " not in text.replace("<a href=", "").split("<h1>")[1]  # fmt: skip
-    text = rig.get("/").text
+    text = rig.get("/needs").text
     assert "&lt;script&gt;" in text and "&lt;U+202E&gt;" in text.replace(
         "<U+202E>", "&lt;U+202E&gt;"
     )
@@ -621,7 +648,20 @@ def test_the_standins_pages_hold_no_hidden_id_no_unrounded_score_and_no_ranking_
     lab.sub.file_approval("postdoc", Subject(type="ranking_change", target="P-001", base="0" * 64, change={"proposal": "keys: [secret_ranking_key]"}), "see H-000999")  # fmt: skip
     approval(lab, "the H-000555 run")
     seen = ""
-    for page in ("/", "/agents", "/leaderboard", "/digest", "/message", "/settings"):
+    for page in (
+        "/",
+        "/needs",
+        "/experiments",
+        "/experiments/A-001",
+        "/experiments/P-001",
+        "/meetings",
+        "/timeline",
+        "/agents",
+        "/leaderboard",
+        "/digest",
+        "/message",
+        "/settings",
+    ):
         response = rig.get(page)
         assert response.status_code == 200, page
         seen += response.text

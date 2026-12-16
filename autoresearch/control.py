@@ -1183,7 +1183,7 @@ class Control:
         """Replace each student whose approach has ended and whose handoff note is written by a fresh one (G30, D-049, D-050, Q-FLOW-1 (a)).
 
         ``finished`` names the students that wrote a handoff note at an approach end
-        (:meth:`~autoresearch.flow_tools.FlowTools.finished_students`). One is replaced when it still runs, or when a
+        (:meth:`~autoresearch.lab_view.LabView.finished_students`). One is replaced when it still runs, or when a
         crash left its replacement unfinished (the record says ``replaced`` and the successor is missing or
         ``stopped`` as ``created``); a student already replaced and its successor started is left alone, so the
         replacement happens once. Not while the lab is paused: a successor would start through the pause. The

@@ -73,6 +73,23 @@ candidate, else the problem's `baseline_commit`.
 lab manager's wind-down message (`docs/design/control.qmd` Section 3). `lab_state` gives a student its assignment, allocation, open requests and trials, gives the
 postdoc the same for every student, and gives any other role `assignment: None`.
 
+The student part is `LabView.student_view(student)`, which `lab_state` calls and the console calls without an
+`Agent`. Each approach entry carries, besides its status, objections and trials in flight, four keys of the
+console rules (`docs/notes/plans/experiment_pages.md`, R3):
+
+- `flow_status` and `task`, worked out by `LabView.flow` from records only, by a fixed priority list (the first rule
+  that matches wins; the list is in its docstring). The session state is not part of `flow_status`; it is the first
+  rule of `task`; the last rule ("working") adds the `next_step` of the approach's newest checkpoint, shown inert. A
+  status of a later phase (engineer-round cap, refinement rounds, ablation by another agent, the locked test at
+  closing) cannot occur before that phase is built. Neither reads a hidden run or an unreleased verdict.
+- `summary_due`: `{"batch": "B-..."}` or `None` (Section 5.1). The journal position is left out because it counts
+  hidden events too.
+- `one_line`: the claim cut to its first line and 200 characters, shown inert (R-SHOW).
+
+A student's answer also lists the open `ideas` of its problems. The postdoc's answer gains `direction` (the newest
+`direction` record, or `None`) and every open idea note (console plan R9). Each idea carries `taken_by`, the approaches
+whose `builds_on` names it (derived, not stored).
+
 The postdoc's answer also has `digest_due`: the id of the newest digest in `digests/` that has no
 `<id>.commentary.md` yet, or `None`. The digest scheduler (`digest.run_digests`) writes the digest;
 the postdoc answers with `write_digest_commentary`.
@@ -123,12 +140,15 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 
 | Tool | Who | What it does |
 | --- | --- | --- |
-| `write_approach_note` | student | Writes an approach record (`A-id`, branch `idea/<n>`) and asks the postdoc to agree (an `approach_note` request) |
+| `write_approach_note` | student | Writes an approach record (`A-id`, branch `idea/<n>`) and asks the postdoc to agree (an `approach_note` request). The `claim` is one line of at most 200 characters (`invalid` otherwise); older records keep longer claims and `one_line` cuts them |
 | `agree_approach` | postdoc | Agrees, or records objections; after the window, the student's choice stands |
 | `amend_approach` | student | Appends an amendment; one that `touches` the success test, evaluation or pool is refused |
 | `write_handoff` | student | G30: rewrites the problem's one running handoff note (`HO-P-<n>`, `problems/<P>/handoff.md`; fields `learned`, `next_ideas`, `traps_in_code`, `open_items`, all together at most `communication.handoff_max_chars`, default 12000, proposed) for the caller's own approach, refused with `invalid` until a report of it was rejected by the professor or a closing report approved (the Stop gate's approach end), `too_long` over the limit. Writing it is what the lab's replacement of the student waits for (`Control.retire`) |
 | `request_postdoc` | student | A request of reason `blocked`, `problem_change`, `more_budget`, `early_kill`, `early_success`, `overlap` or `alert`, with that reason's fields |
-| `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks or closes |
+| `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks, closes or gives the `summary`. The `summary` (one line of 1 to 600 characters, results as placeholders only as in a digest commentary, no leading `[lab]`, `[professor]` or `[stand-in]`) is required to close a request and to answer a `blocked` or `more_budget` one; it is stored as `Request.closing_summary`. A refused summary posts nothing |
+| `post_checkpoint` | student | The student's summary of an `agreed` or `student_choice_stands` approach of its own (Section 5.1): `tried`, `best_trial_ids` (its own `agent` trials), `dead_ends`, `next_step`, `why`. Placeholders must resolve to a scored visible trial or a released candidate of the approach; other digits are allowed. The lab fills `scores`, `budget_used` (`spent(student, approach)`, so no hidden run) and `current_best`, writes a `checkpoint` and the journal-only event `checkpoint.posted` |
+| `post_idea_note` | student, postdoc | An `idea_note` (at most 3 lines and 600 characters, digits allowed; up to 8 `prompted_by` ids and the `belongs_to` problem or direction must name something an author may cite, so a hidden id is `not_found` like an unknown one). Calls `FlowTools.post_idea_note`, which the console's form calls too (originator `professor` or `stand_in`). The spec's similarity check (`similar_idea_notes`, `confirm_new`) stays in Phase 2, and library keys in `prompted_by` wait for the library tools |
+| `set_idea_note_status` | postdoc | `open`, `promoted`, `parked` or `dropped`; every status but `open` needs its reason |
 | `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder that resolves or the id of an existing record. A revision of a returned report is allowed once while it waits (`duplicate_open` after that) |
 | `record_verdict` | postdoc | The mark on a report, with the effects of `send_back` and `reject` |
 | `ask_professor` | postdoc | A question for the professor in a new private thread |
@@ -136,6 +156,27 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 | `allocate_budget`, `extend_pool` | postdoc | The `budget_allocation` and `pool_extension` decisions, directly when within the limits, else through an approval request that `FlowTools.step` applies after the professor approves |
 | `write_problem_statement` | postdoc | Creates a problem record |
 | `write_digest_commentary` | postdoc | Commentary beside a digest, results only as placeholders |
+
+`FlowTools.write_direction(originator, title, goal)` is not a tool: the console's form calls it for `professor` or
+`stand_in` (title one line of at most 120 characters, goal at most 1000). Each change is a new `DIR-` record, in effect at once and
+not approved (the Phase 3 `direction_change` approval is not built). `FlowTools.fill(text)` fills the placeholders the lab can
+resolve for display, with the evaluator version of each value; anything else stays as typed.
+
+### 5.1 The summary gate (console plan R1, R2)
+
+`Submission.summary_due(approach)` is `{"batch", "seq"}` or `None`: a batch of the approach's `agent` trials has settled
+after the approach's last `checkpoint.posted` event. The rule, its settled batch and its cold start are in
+`docs/design/submission.qmd` Section 3.1. It is `None` unless the approach is `agreed` or `student_choice_stands`, has not
+ended, and its student is not replaced.
+
+While it is set, `submit_trial` (in `check_call`, before any bundle or import), `nominate_candidate` and `submit_report`
+are refused with `gate_checkpoint`; the text names a `B-` batch of the student's own trials. A paused agent is refused as
+paused. **The Stop gate is not changed**: a refused or missing summary cannot keep an agent from stopping, and a usage
+pause or a wind-down is not affected. Hidden runs carry approach ids (the incumbent's arm has another student's), so
+every reader takes an approach's trials from `Submission.approach_trials(approach, kinds)` with `{"agent"}`.
+Prose of a checkpoint, an idea note and a direction may hold digits (console plan R4); a closing summary may not,
+like a digest commentary. None of the four may start with `[lab]`, `[professor]` or `[stand-in]`
+(`records.prose`, the one check).
 
 **One way to ask the postdoc.** Students cannot message the postdoc (proxy rule 2), so every tool
 that reaches the postdoc goes through `FlowTools.open_request`: a `request` record and a private
@@ -176,7 +217,8 @@ An automated review of `flow_tools.py` raised two problems. Both were checked be
 | `tests/test_trial_tools.py` | 33 | the four trial tools: R-VIEW (hidden runs look absent), the ranking, nomination gates, hidden runs, the candidate record |
 | `tests/test_lab_view.py` | 40 | `lab_state` per role, event delivery, size limit, cursor, the stop gate and its exhaustion |
 | `tests/test_hooks.py` | 37 | the real hook script against a loopback server: every source and event, every failure (down, slow, bad answer) gives silence and exit 0, deadlines |
-| `tests/test_flow_tools.py` | 185 | every flow tool: roles, each refusal code, what a refusal leaves unchanged, windows and expiry, the text rules, typed digits |
+| `tests/test_flow_tools.py` | 196 | every flow tool: roles, each refusal code, what a refusal leaves unchanged, windows and expiry, the text rules, typed digits |
+| `tests/test_summaries.py` | 108 | the summary gate and its refusals, that an agent is never trapped, hidden runs with approach ids change nothing an agent sees, a restart finds the same state, flow status and task, checkpoints, ideas, direction, closing summaries |
 | `tests/test_flow_real_server.py` | 3 | the tools that post, against the pinned, patched the_lab.api: private to the two agents, the sender's identity, a reply in the same thread |
 | `tests/test_phase1_wiring.py` | 18 | the handler `serve` builds: tool lists per role, hooks served, lent counter and text rules, one step loop |
 | `tests/test_lab_tools.py`, `test_records.py`, `test_submission.py`, `test_sessions.py`, `test_lab_manager.py`, `proxy/test_proxy_messages.py` | additions | the transport and record additions, pricing helpers, `advance_events`, the compact route, five attack refusals pausing an agent through `serve`, the counter, and `text_rules` |
@@ -223,6 +265,11 @@ Each item has a reason. Those marked **question** are listed for the owner in th
   Section 5.1 are a closed list, and two more would change the specification.
 - **Table cells and digest commentary hold no digit outside a placeholder that resolves or the id of an existing record.** The
   specification says "numbers only as placeholders"; this is that rule applied to every digit.
+- **Phase 2 tools brought forward** (console plan, Revision 1): `post_checkpoint` with the added field `why`,
+  `post_idea_note` without `similar_idea_notes` and `confirm_new`, and `set_idea_note_status`. The summary gate of
+  Section 5.1 replaces, until Phase 2, the specification's gate 6 (a checkpoint at `checkpoint_share` of the
+  allocation, C-19, D-046); D-047's screening rule is untouched. `reply_request` gains `summary`, and
+  `write_approach_note` caps the claim. The decision entry and the specification rows are pending.
 
 ## 9. Measured, and only reasoned
 
