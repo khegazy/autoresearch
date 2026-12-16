@@ -68,14 +68,33 @@ into the handler the proxy already calls for `/lab/v1/*`.
 
 | Gate | What the code does | Refusal |
 | --- | --- | --- |
-| 1 | The caller is a student (a skeptic or reviewer gets `role`, and the tool is not listed: their kinds are Phase 2). The approach exists, is the caller's, and is `agreed` or `student_choice_stands`. The template is the approach's, its steps are within `max_steps`, and there are 1 to `4 x gpus_per_node` distinct seeds of at least 0 | `role`, `not_found`, `approach_not_agreed`, `invalid` |
+| 1 | The caller is a student (a skeptic or reviewer gets `role`, and the tool is not listed: their kinds are Phase 2). The approach exists, is the caller's, and is `agreed` or `student_choice_stands`. No summary is due (`summary_due`, Section 3.1). The template is the approach's, its steps are within `max_steps`, and there are 1 to `4 x gpus_per_node` distinct seeds of at least 0 | `role`, `not_found`, `approach_not_agreed`, `gate_checkpoint`, `invalid` |
 | 2 | Every override is parsed (`trial.parse_override`) and checked (`trial.check_overrides`): no `+`, `++` or `~` prefix, no `hydra` or `_target_` part, not the seed or step key, one of the template's globs, scalar values only, no `${`, at most 64 overrides and 256 characters per value, no key twice | `invalid` |
 | 3 | `git_fetch.bundle_branch` outside the lock, then `fetch_commit`'s import under it (Section 7 below) | `fetch_refused` |
 | 4 | The caller's resume record says `paused` | `paused` |
-| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary, checkpoint, refinement or ablation gate yet | none |
+| 5, 6, 8 | Extension point (Phase 2 and 3): no key-finding, summary-acknowledgement, checkpoint-share, refinement or ablation gate yet. The summary gate of the console plan (R2) stands in for gate 6 and is part of gate 1 (Section 3.1) | none |
 | 7 | Budgets (Section 4 below), for the call as it will be built: if it joins a waiting batch it pays the growth of that job's reserved size (Section 9) | `budget_problem`, `budget_student`, `budget_site` |
 | 9 | A trial above `budget.approval.per_trial` or a call above `per_batch` files an approval request (Section 5 below) | `duplicate_open` |
 | 10 | Holds (Section 6 below); a trial the gates passed starts `pending` and moves to `approved` when nothing holds it | none (the trial waits, with `waiting_for`) |
+
+### 3.1 The summary gate (console plan R1, R2)
+
+`Submission.summary_due(approach)` says whether the student owes a summary: a batch of the approach's `agent` trials settled
+after the approach's last `checkpoint.posted` event. It is kept in two in-memory dicts beside `last`: `settled` (approach to
+its newest settled batch and the journal position of the event that settled it) and `posted` (approach to the position of its newest
+`checkpoint.posted`). `Submission.record_state` is the one function that sets `last`; it is called by `move` and by `load`'s
+replay of the journal, so a cold start finds what the run found. A batch is settled when each of its `agent` trials, and each
+retry of one, is counted, invalid, failed, cancelled or rejected, no failed trial of a lab fault still waits for its retry, and one
+trial started. Positions, not times, are compared, because a checkpoint can be written in the same second as the event that settled the batch.
+
+`check_call` calls `require_summary` right after the approach checks, so a refused call has made no bundle and no import;
+`nominate_candidate` and `submit_report` call it too. The refusal is `gate_checkpoint` and names one `B-` batch. A paused agent is
+refused as paused instead. The Stop gate does not read `summary_due`, so no refusal can trap an agent.
+
+Hidden runs carry approach ids: `nominate_candidate` gives the challenger's arm the student's approach and the incumbent's arm the
+approach of the current best, often another student's, and reruns keep it. `Submission.approach_trials(approach, kinds)` is the one
+source of "the trials of an approach"; the summary rule, `lab_state` and the checkpoint all pass `{"agent"}`, so no hidden run can
+change a refusal text, a count or a status an agent sees. A hidden event moves the journal position, so `seq` is never shown to an agent.
 
 **One packing decision per call.** The size of the call (gate 7) and the decision that it is large
 (gate 9) are computed for the packed call first; if that is large, they are computed again for the call
@@ -476,6 +495,9 @@ their state atomically, and test code shared by several files is in `tests/helpe
 
 ## 15. Where this page departs from the specification, or fills a gap
 
+- **The summary gate replaces the spec's gate 6 checkpoint share** (console plan R2; decision entry pending): a summary is due after a settled batch, not
+  at `checkpoint_share` of the allocation (C-19, D-046). The share rule can be added in Phase 2 as a second trigger. The screening rule of D-047
+  is untouched. The Stop gate is not changed (a Stop block that only a successful checkpoint clears could loop for ever, because every tool call resets the count of blocks).
 - **A trial's reserved size is the job's size divided by the trials in its batch**, so
   `per_trial` is compared with a trial's share and `per_batch` with the batch's whole size (the
   specification table calls `per_trial` a "reserved share"). The other reading, a whole node per
