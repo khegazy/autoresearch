@@ -1,4 +1,4 @@
-"""The console: the professor's pages, the stand-in's routes and the relay (Phase 1 completion, Track B).
+"""The console: the professor's pages, the stand-in's routes and the relay (Phase 1 completion, Track B; the research pages, Track A).
 
 Research-grade code. Server-rendered HTML on Unix sockets only (no TCP port anywhere, no
 JavaScript, no external asset), reached from the laptop with ``ssh -L``. One class,
@@ -29,6 +29,16 @@ id is replaced, the proposals of approval requests that change the evaluation, t
 the ranking are not shown, and the ranking keys and the rule text of the settings form are
 written but never displayed. The design, the departures and what is not built are in
 ``docs/design/console.qmd``.
+
+**The research pages** (``docs/notes/plans/experiment_pages.md`` and its Revision 1; D-068): the
+dashboard ``/``, ``/needs`` (the old first page), ``/students/<agent>``, ``/experiments`` and
+``/experiments/<A-id | P-id>``, ``/trials/<id>``, ``/meetings`` and ``/meetings/<id>``, ``/timeline``.
+All go through :meth:`Console.render`, in three steps (:meth:`Console.answer`): :meth:`Console.wanted` (under
+the lab's lock: what has to be read outside it), :meth:`Console.read` (outside the lock: the trials' files by
+:mod:`autoresearch.rread`, and the_lab.api's threads with ``peek=1``, so that looking never marks a message
+read) and :meth:`Console.render` (under the lock, from records and what was read). Curves are inline SVG
+drawn here, styled only by classes of :data:`CSS` (the CSP forbids ``style=``); the stand-in gets tables
+instead. Only runs of :data:`~autoresearch.scoring.VISIBLE_KINDS` reach any page, for both consoles (R1, R8).
 """
 
 from __future__ import annotations
@@ -43,12 +53,15 @@ import math
 import os
 import re
 import secrets
+import statistics
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
-from functools import partial
+from datetime import UTC, datetime
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
@@ -58,17 +71,24 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.pings import _HIDDEN_ID, emit
+from autoresearch.lab_view import IN_FLIGHT, approach_ended
+from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
     KINDS,
+    WIDTH,
     Alert,
+    Approach,
+    Checkpoint,
     Digest,
+    Direction,
+    Handoff,
     Problem,
     Question,
     Report,
@@ -81,6 +101,8 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
+from autoresearch.records import Request as ThreadRequest
+from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import Settings
@@ -115,19 +137,63 @@ STANDIN_HIDDEN_PROPOSALS = (
     "criteria_change",
     "ranking_change",
 )  # subject types whose proposal may name the ranking or the evaluation
-PAGES = ("/", "/agents", "/leaderboard", "/digest", "/message", "/settings")
-ACTION_PAGE = {  # POST path -> the page shown after it
-    "/approval": "/", "/mark": "/", "/answer": "/", "/close": "/", "/clear": "/", "/raise": "/",
-    "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
-    "/settings": "/settings",
+PAGES = ("/", "/needs", "/experiments", "/meetings", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings")  # fmt: skip
+# The pages with an id in the path, and what the id must look like (``records.WIDTH``). The id is checked here, before any
+# record or file is looked for, so no path is ever built from an unchecked string.
+DETAIL = {
+    "/students": r"student[1-8]-g[0-9]+",  # the student part of ``records.SESSION_AGENT_RE``
+    "/experiments": rf"(?:A-[0-9]{{{WIDTH['A']},}}|P-[0-9]{{{WIDTH['P']},}})",
+    "/trials": rf"T-[0-9]{{{WIDTH['T']},}}",  # visible runs only: an H- or L- id is an unknown page, as on get_trial
+    "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
 }  # fmt: skip
-NAMES = {"/": "Needs you", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings"}  # fmt: skip
+FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
+ACTION_PAGE = {  # POST path -> the page shown after it
+    "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
+    "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
+    "/settings": "/settings", "/direction": "/", "/idea": "/",
+}  # fmt: skip
+NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/students": "Student", "/trials": "Trial"}  # fmt: skip
+# The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
+# stays off the stand-in's page until someone decides. ``trial.state`` is shown only where the state changed.
+STANDIN_EVENTS = frozenset({
+    "trial.state", "report.marked", "report.accepted_by_postdoc", "question.answered", "alert.raised", "alert.cleared",
+    "digest.ready", "checkpoint.posted", "key_finding.posted", "key_finding.finalized",
+})  # fmt: skip
+SHOWN_MAX = 20_000  # characters of any one agent text on a page
+MAX_CONFIGS, MAX_TRIALS = (
+    8,
+    32,
+)  # configurations, and trials in all, whose curves one experiment page reads (plan Sec. 3.3)
+THREAD_TIMEOUT_S, THREAD_MESSAGES, TIMELINE_EVENTS = (
+    5.0,
+    50,
+    200,
+)  # a thread read (plan Sec. 3.7); messages and events shown
+LOGS = (
+    "stdout.log",
+    "stderr.log",
+    "supervisor.log",
+)  # the tails a trial page shows (docs/design/trials.qmd Sec. 2)
+TRAIN_LOG = ["out", "train_log.jsonl"]  # the curves (spec Sec. 4.1, ``out/`` contents)
+SVG_W, SVG_H, SVG_PAD = (
+    640,
+    240,
+    44,
+)  # viewBox of a chart, and its margin for the tick labels
 MARKS = {"approve": "approved_by_professor", "reject": "rejected_by_professor", "send_back": "sent_back_by_professor"}  # fmt: skip
 HEADERS = {  # on every response, with the Content-Security-Policy of Section 7
     "Content-Security-Policy": CONSOLE_CSP, "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store", "Referrer-Policy": "same-origin",
 }  # fmt: skip  # not no-referrer: a form POST then sends ``Origin: null`` (Fetch Standard Sec. 3.2), which the cross-origin check refuses
-CSS = "body{font-family:sans-serif;max-width:60em;margin:1em auto}nav a{margin-right:1em}article{border:1px solid #888;padding:.5em;margin:.5em 0}pre{white-space:pre-wrap}.err{color:#a00}.ok{color:#060}"
+# The stylesheet, served as /style.css (``style-src 'self'``). The chart classes are here because the CSP refuses
+# ``style=`` attributes; ``s0`` to ``s7`` differ in dash pattern as well as colour, so lines are told apart without colour.
+CSS = (
+    "body{font-family:sans-serif;max-width:60em;margin:1em auto}nav a{margin-right:1em}article{border:1px solid #888;padding:.5em;margin:.5em 0}pre{white-space:pre-wrap}.err{color:#a00}.ok{color:#060}"
+    "td,th{padding:.1em .5em;text-align:left;vertical-align:top}.by{color:#555;font-size:smaller}.agent{border-left:3px solid #aaa;padding-left:.5em}"
+    "svg.chart{width:100%;max-width:40em;border:1px solid #ccc}svg .axis{stroke:#888;stroke-width:1}svg text{font-size:10px;fill:#333}svg polyline{fill:none;stroke-width:1.5}"
+    ".s0{stroke:#1f77b4}.s1{stroke:#d62728;stroke-dasharray:6 3}.s2{stroke:#2ca02c;stroke-dasharray:2 2}.s3{stroke:#9467bd;stroke-dasharray:8 2 2 2}"
+    ".s4{stroke:#8c564b;stroke-dasharray:4 4}.s5{stroke:#e377c2;stroke-dasharray:1 3}.s6{stroke:#7f7f7f;stroke-dasharray:10 3}.s7{stroke:#bcbd22;stroke-dasharray:3 1 1 1}"
+)
 
 
 class Refused(Exception):  # noqa: N818
@@ -146,6 +212,135 @@ async def read_body(request: Request) -> bytes:
         if len(body) > BODY_MAX_BYTES:
             raise Refused(413, f"the body is larger than {BODY_MAX_BYTES} bytes")
     return body
+
+
+# ------------------------------------------------------------------------------ statistics and charts
+
+
+def fmt(value: float | None) -> str:
+    """Return a lab-computed number with 4 significant figures (plan Sec. 3.5), or ``not defined`` for ``None``."""
+    return "not defined" if value is None else f"{value:.4g}"
+
+
+def moments(values: list[float]) -> dict[str, Any]:
+    """Return ``{n, mean, sd}`` of ``values``: the arithmetic mean and the sample standard deviation, ``None`` where not defined.
+
+    Ref: Python documentation, ``statistics.stdev`` ("sample standard deviation", divisor n - 1),
+    https://docs.python.org/3/library/statistics.html#statistics.stdev. ``sd`` is ``None`` for n < 2; a result
+    that is not a finite number (an overflow, a value that is not a number) is ``None`` too.
+    """
+    n = len(values)
+    try:
+        mean = statistics.fmean(values) if n else None
+        sd = statistics.stdev(values) if n > 1 else None
+    except (
+        OverflowError,
+        ValueError,
+        TypeError,
+    ):  # a sum or square beyond float, or a value that is no number
+        mean = sd = None
+    finite = lambda v: v if v is not None and math.isfinite(v) else None  # noqa: E731
+    return {"n": n, "mean": finite(mean), "sd": finite(sd)}
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the per-seed table of one configuration: each row's note, and the mean and standard deviation of each measure (console plan R5).
+
+    Parameters
+    ----------
+    rows : list of dict
+        One per trial of the configuration: ``trial``, ``seed``, ``retry_of``, and from its score record (the one
+        ``TrialTools.score`` chooses) ``version``, ``scored_at``, ``values`` (``{measure: the trial's mean over
+        cases}``, from ``TrialTools.working_mean``; ``None`` if the record is not ``ok``) and ``primary_cases`` (the
+        primary score of each case, for the log row).
+
+    Returns
+    -------
+    dict
+        ``rows`` in seed order, each given ``note`` (``""`` if it counts); ``stats`` ({measure: :func:`moments` of
+        the counted values that are finite numbers}); ``log`` (:func:`moments` of the per-seed log values, or
+        ``None``); ``newest`` (the evaluator version of the means); ``listed`` (m in "n of m").
+
+    Notes
+    -----
+    1. A trial without an ``ok`` score is listed and not counted ("not scored", or "retried as T-..." when the lab
+       retried it, so that only the retry counts).
+    2. Evaluator versions are never mixed: the newest version is that of the latest ``scored_at``, and a trial scored
+       by another version is listed and not counted.
+    3. A repeated seed counts once: the latest scored trial of the seed; the others are "repeat, not counted".
+    4. The log row is the acceptance rule's own per-seed variable, the mean over cases of the natural log of each
+       case's primary score (``autoresearch.acceptance.acceptance_test``, "Per-seed log scores averaged over cases";
+       Eq. (1) of Build Plan Sec. 6), then :func:`moments` across seeds. It is left out (``None``) if any counted
+       case score is 0 or below or not finite, which that rule refuses too.
+    """
+    retried = {r["retry_of"]: r["trial"] for r in rows if r.get("retry_of")}
+    scored = [r for r in rows if r["values"] is not None]
+    newest = max(scored, key=lambda r: (r["scored_at"], r["trial"]))["version"] if scored else None  # fmt: skip
+    notes = {r["trial"]: f"retried as {retried[r['trial']]}" if r["trial"] in retried else "not scored" for r in rows if r["values"] is None}  # fmt: skip
+    latest: dict[int, dict[str, Any]] = {}
+    for r in sorted(scored, key=lambda r: (r["scored_at"], r["trial"])):
+        if r["version"] != newest:
+            notes[r["trial"]] = (
+                f"evaluator version {r['version']}, not the newest: not counted"
+            )
+            continue
+        if r["seed"] in latest:
+            notes[latest[r["seed"]]["trial"]] = "repeat of the seed, not counted"
+        latest[r["seed"]] = r
+    counted = list(latest.values())
+    for r in rows:
+        r["note"] = notes.get(r["trial"], "")
+    names = sorted({m for r in counted for m in r["values"]})
+    stats = {m: moments([v for r in counted if (v := r["values"].get(m)) is not None and math.isfinite(v)]) for m in names}  # fmt: skip
+    cases = [r["primary_cases"] for r in counted]
+    ok = bool(counted) and all(c and all(isinstance(v, int | float) and math.isfinite(v) and v > 0 for v in c) for c in cases)  # fmt: skip
+    log = (
+        moments([statistics.fmean(math.log(v) for v in c) for c in cases])
+        if ok
+        else None
+    )
+    return {"rows": sorted(rows, key=lambda r: (r["seed"], r["trial"])), "stats": stats, "log": log, "newest": newest, "listed": len(rows)}  # fmt: skip
+
+
+def chart_svg(
+    lines: list[list[list[float]]], title_html: str, time_x: bool = False
+) -> str:
+    """Return an inline SVG chart of ``lines`` (each a list of ``[x, y]``), one ``<polyline>`` per line, or ``""`` if no point is finite.
+
+    Everything in it is made by the lab: coordinates and tick labels are numbers it formats, a line's class is
+    ``s<index mod 8>`` (styled by :data:`CSS`), and ``title_html`` must already be escaped (:meth:`Console.t`); no
+    agent string reaches an attribute. The y axis is base-10 logarithmic when every value is above 0, else linear;
+    x is linear (a time in seconds since the epoch when ``time_x``). Each axis has 5 tick labels. A line keeps its
+    last 400 finite points (the ``series`` read already thins a curve to the extremes of 100 buckets).
+    """
+    lines = [
+        [p for p in line if math.isfinite(p[0]) and math.isfinite(p[1])][-400:]
+        for line in lines
+    ]
+    points = [p for line in lines for p in line]
+    if not points:
+        return ""
+    log = all(y > 0 for _, y in points)
+    to_y = (lambda y: math.log10(y)) if log else (lambda y: y)
+    xs, ys = [x for x, _ in points], [to_y(y) for _, y in points]
+    (x0, x1), (y0, y1) = (min(xs), max(xs)), (min(ys), max(ys))
+    x1, y1 = (x1 if x1 > x0 else x0 + 1), (y1 if y1 > y0 else y0 + 1)
+    sx = lambda x: SVG_PAD + (x - x0) / (x1 - x0) * (SVG_W - 2 * SVG_PAD)  # noqa: E731
+    sy = lambda y: SVG_H - SVG_PAD - (to_y(y) - y0) / (y1 - y0) * (SVG_H - 2 * SVG_PAD)  # noqa: E731
+    out = [f'<svg class="chart" viewBox="0 0 {SVG_W} {SVG_H}" role="img"><title>{title_html}</title>', f'<text x="{SVG_PAD}" y="14">{title_html}{" (log scale)" if log else ""}</text>']  # fmt: skip
+    out.append(f'<line class="axis" x1="{SVG_PAD}" y1="{SVG_H - SVG_PAD}" x2="{SVG_W - SVG_PAD}" y2="{SVG_H - SVG_PAD}"/><line class="axis" x1="{SVG_PAD}" y1="{SVG_PAD}" x2="{SVG_PAD}" y2="{SVG_H - SVG_PAD}"/>')  # fmt: skip
+    for k in range(5):
+        y, x = y0 + k * (y1 - y0) / 4, x0 + k * (x1 - x0) / 4
+        label = (
+            datetime.fromtimestamp(x, UTC).strftime("%m-%d %H:%M")
+            if time_x
+            else f"{x:.4g}"
+        )
+        out.append(f'<text x="2" y="{SVG_H - SVG_PAD - k * (SVG_H - 2 * SVG_PAD) / 4:.1f}">{(10**y if log else y):.3g}</text><text x="{sx(x) - 14:.1f}" y="{SVG_H - SVG_PAD + 14}">{label}</text>')  # fmt: skip
+    for i, line in enumerate(lines):
+        coordinates = " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in line)
+        out.append(f'<polyline class="s{i % 8}" fill="none" points="{coordinates}"/>')
+    return "".join(out) + "</svg>"
 
 
 # ------------------------------------------------------------------------------ secrets
@@ -262,17 +457,40 @@ class Console:
         self.locked_until = 0.0
         self.login_lock = asyncio.Lock()
         self.settings_lock = asyncio.Lock()  # one settings change at a time
+        self.stuck: rread.Child | None = (
+            None  # a reader of trial files that was killed at its deadline and has not ended (``control.read_usage_files`` does the same)
+        )
 
     def app(self) -> Starlette:
         """Return the ASGI application: one route, so every path, method and error answers through :meth:`handle` with the same headers."""
         return Starlette(routes=[Route("/{path:path}", self.handle, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])])  # fmt: skip
 
-    def t(self, value: object, markdown: bool = False) -> str:
-        """Return ``value`` as HTML-safe text: R-SHOW (``show``), and for the stand-in R-VIEW (a hidden run id is replaced)."""
+    def t(self, value: object, markdown: bool = False, limit: int = SHOWN_MAX) -> str:
+        """Return ``value`` as HTML-safe text: R-SHOW (``show``), and for the stand-in R-VIEW (a hidden run id is replaced).
+
+        At most ``limit`` characters are shown (the rest is replaced by an ellipsis), so no agent text can make a page large.
+        """
         text = str(value)
+        text = text[:limit] + "…" if len(text) > limit else text
         if self.standin:
             text = _HIDDEN_ID.sub("<hidden>", text)
         return show(text, "html_markdown" if markdown else "html_text")
+
+    def link(self, ident_: object) -> str:
+        """Return ``ident_`` as a link to its page if it is the id of a student, an approach, a problem, a visible trial, a request or a question, else as text (:meth:`t`).
+
+        Only a string that matches a pattern of :data:`DETAIL` whole becomes part of a path, so no agent string
+        can, and a hidden run id is never linked.
+        """
+        for page, pattern in DETAIL.items():
+            if re.fullmatch(pattern, str(ident_)):
+                return f'<a href="{page}/{ident_}">{ident_}</a>'
+        return self.t(ident_)
+
+    def form(self, csrf: str, action: str, hidden: dict[str, str] | None = None, inputs: str = "", buttons: tuple[str, ...] = ("OK",)) -> str:  # fmt: skip
+        """Return a POST form to ``action`` with the session's CSRF token, the ``hidden`` fields, the ``inputs`` (trusted HTML) and one button per name in ``buttons``."""
+        fields = "".join(f'<input type="hidden" name="{k}" value="{self.t(v)}">' for k, v in {"csrf": csrf, **(hidden or {})}.items())  # fmt: skip
+        return f'<form method="post" action="{action}">{fields}{inputs}' + "".join(f'<button name="button" value="{b}">{b}</button>' for b in buttons) + "</form>"  # fmt: skip
 
     def sign(self, value: str) -> str:
         """Return ``value.<HMAC-SHA256 hex>``."""
@@ -386,15 +604,27 @@ class Console:
             raise Refused(403, "the CSRF token is missing or wrong; reload the page")
         if method == "POST" and path == "/logout":
             return self.cookie(RedirectResponse("/login", 303), "session", "", 0)
-        page = path if method == "GET" else ACTION_PAGE.get(path)
-        if page not in PAGES or (page == "/settings" and not self.standin):
+        route = (
+            re.fullmatch(r"(/[a-z]+)/([A-Za-z0-9-]+)", path)
+            if method == "GET"
+            else None
+        )
+        page, ident = (route[1], route[2]) if route and route[1] in DETAIL else (path if method == "GET" else ACTION_PAGE.get(path), None)  # fmt: skip
+        if not ((page in PAGES and ident is None) or (page in DETAIL and ident and re.fullmatch(DETAIL[page], ident))) or (page == "/settings" and not self.standin):  # fmt: skip
             raise Refused(404, "no such page")
+        query = {k: v for k, v in request.query_params.items() if k in FILTERS}
+        if bad := [k for k, v in query.items() if not re.fullmatch(FILTERS[k], v)]:
+            raise Refused(400, f"the {bad[0]} filter is not an id")
         banner = ""
         if method == "POST":
             # Not under the lab's lock: a stop may take minutes, and the settings' reload takes that lock itself.
             run = asyncio.to_thread if path == "/agent" else partial(run_locked, self.settings_lock if path == "/settings" else self.lock)  # fmt: skip
             banner = await run(self.act, path, form)
-        body = await run_locked(self.lock, self.render, page, csrf)
+        # The research pages in three steps (plan Sec. 3.7): what to read, found under the lab's lock (which also
+        # refuses an unknown id); the trials' files, the thread and the journal, read outside it; the page, composed under it.
+        wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page == "/timeline") else {}  # fmt: skip
+        reads = await asyncio.to_thread(self.read, wanted) if wanted else {}
+        body = await run_locked(self.lock, self.render, page, ident, csrf, query, reads)
         nav = "".join(
             f'<a href="{p}">{NAMES[p]}</a>'
             for p in PAGES
@@ -402,7 +632,8 @@ class Console:
         )
         logout = f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button>Log out</button></form>'  # fmt: skip
         notice = f'<p class="ok">{self.t(banner)}</p>' if banner else ""
-        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>{NAMES[page]}</title><link rel="stylesheet" href="/style.css"><nav>{nav}</nav>{logout}<h1>{NAMES[page]}</h1>{notice}{body}')  # fmt: skip
+        title = self.t(f"{NAMES[page]} {ident}" if ident else NAMES[page])
+        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>{title}</title><link rel="stylesheet" href="/style.css"><nav>{nav}</nav>{logout}<h1>{title}</h1>{notice}{body}')  # fmt: skip
 
     async def login(self, request: Request, form: dict[str, str]) -> Response:
         """Show the login form (with a pre-session CSRF token in a cookie and in the form), or check a login and start the session."""
@@ -439,39 +670,57 @@ class Console:
 
     # --------------------------------------------------------------------------- pages
 
-    def render(self, page: str, csrf: str) -> str:
-        """Return the body of one page (call under the lab's lock). Every dynamic string passes :meth:`t`."""
+    def render(
+        self,
+        page: str,
+        ident: str | None,
+        csrf: str,
+        query: dict[str, str],
+        reads: dict[str, Any],
+    ) -> str:
+        """Return the body of one page (call under the lab's lock): the one page builder of every page. Every dynamic string passes :meth:`t`.
+
+        The notebook's records (``rec``, one read per kind) and the decision log are read once here and passed to the
+        page; ``reads`` is what :meth:`read` fetched outside the lock for this page. A research page shows the runs of
+        :data:`~autoresearch.scoring.VISIBLE_KINDS` only, on both consoles (console plan R1, R8).
+        """
         sub, t = self.sub, self.t
         decisions = read_decisions(sub.decisions.path)
-
-        def form(action: str, hidden: dict[str, str] | None = None, inputs: str = "", buttons: tuple[str, ...] = ("OK",)) -> str:  # fmt: skip
-            fields = "".join(f'<input type="hidden" name="{k}" value="{t(v)}">' for k, v in {"csrf": csrf, **(hidden or {})}.items())  # fmt: skip
-            return f'<form method="post" action="{action}">{fields}{inputs}' + "".join(f'<button name="button" value="{b}">{b}</button>' for b in buttons) + "</form>"  # fmt: skip
-
+        form = partial(self.form, csrf)
+        rec = cache(partial(list_records, sub.notebook))
         reason = '<p><textarea name="reason" rows="2" cols="60" placeholder="reason (required to reject or send back)"></textarea></p>'  # fmt: skip
-        out: list[str] = []
+        out: list[str] = [
+            f'<p class="err">{t(note)}</p>' for note in reads.get("notes", [])
+        ]
         if page == "/":
+            out.append(self.dashboard(form, rec, decisions))
+        elif page == "/experiments":
+            out.append(self.experiment(ident, rec, decisions, reads) if ident else self.experiments(query, rec))  # fmt: skip
+        elif page == "/students":
+            out.append(self.student_page(ident, rec))
+        elif page == "/trials":
+            out.append(self.trial_page(ident, reads))
+        elif page == "/meetings":
+            out.append(self.meetings(ident, rec, reads))
+        elif page == "/timeline":
+            out.append(self.timeline(query, reads))
+        elif page == "/needs":
+            needs = self.needs(rec, decisions)
             out.append("<h2>Approvals</h2>")
-            for request, decided in sub.approvals():
-                if decided is None:
-                    s = request.subject
-                    change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                    out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{t(request.note, True)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+            for request in needs["approvals"]:
+                s = request.subject
+                change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{t(request.note, True)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
-            for q in (
-                q for q in list_records(sub.notebook, Question) if q.status != "closed"
-            ):
+            for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
                 out.append(f"<article><h3>{t(q.id)} ({t(q.status)})</h3>{t(q.text, True)}{form('/answer', {'question': q.id}, answer, ('answer',))}{form('/close', {'question': q.id}, '', ('close',))}</article>")  # fmt: skip
             out.append("<h2>Alerts</h2>")
-            cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
-            for a in (
-                a for a in list_records(sub.notebook, Alert) if a.id not in cleared
-            ):
+            for a in needs["alerts"]:
                 out.append(f"<article><h3>{t(a.id)}</h3>{t(a.reason, True)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
-            for r in (r for r in list_records(sub.notebook, Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"):  # fmt: skip
+            for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{t(r.claim, True)}{t(r.summary, True)}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
         elif page == "/agents":
@@ -532,6 +781,615 @@ class Console:
             fields += '<p><label>ranking.keys, comma-separated (written, never shown) <input name="ranking.keys"></label></p><p><textarea name="rule_text" rows="8" cols="60" placeholder="acceptance rule text (written, never shown)"></textarea></p>'  # fmt: skip
             out.append(f"<p>A blank field is left as it is. The form is refused while a candidate has no verdict.</p>{form('/settings', None, fields, ('set',))}")  # fmt: skip
         return "".join(out)
+
+    # ------------------------------------------------------------------------ the research pages
+
+    def wanted(self, page: str, ident: str | None) -> dict[str, Any]:
+        """Return what a research page reads outside the lab's lock (call under it); refuse an id the lab does not know with 404.
+
+        Every unknown id, a hidden run's included, gets the same ``no such page`` as a malformed one, so the two
+        cannot be told apart (as ``get_trial`` answers). The result has ``files`` (a list of ``{"trials", "names"}``,
+        one :class:`autoresearch.rread.Child` each: one per configuration, so a child's output stays under
+        ``rread.OUTPUT_CAP``; console plan R6), ``thread`` (the_lab.api thread id) and ``events`` (read the journal).
+        """
+        sub, rec = self.sub, cache(partial(list_records, self.sub.notebook))
+        if page == "/timeline":
+            return {"events": True}
+        if page == "/students" and ident in self.students(rec):
+            return {}
+        if (
+            page == "/trials"
+            and (run := sub.runs.get(ident)) is not None
+            and run.kind in VISIBLE_KINDS
+        ):
+            return {"files": [{"trials": [ident], "names": {**{n: [n] for n in LOGS}, "log": TRAIN_LOG}}]}  # fmt: skip
+        if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question) for r in rec(cls) if r.id == ident]):  # fmt: skip
+            return {"thread": found[0].thread_id}
+        if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
+            return {"files": [{"trials": c["shown"], "names": {"log": TRAIN_LOG}} for c in self.configurations(subject[1]) if c["shown"]]}  # fmt: skip
+        raise Refused(404, "no such page")
+
+    def read(self, wanted: dict[str, Any]) -> dict[str, Any]:
+        """Read what :meth:`wanted` named, outside the lab's lock; never raise for what was read, say it in ``notes``.
+
+        Trial files go through :func:`autoresearch.rread.read_files` (``tail`` for logs, ``series`` for the train
+        log), in children started together, each killed at ``rread.READ_TIMEOUT_S``: that is the page's time budget,
+        after which it renders what it has. A child stuck in the kernel is remembered and nothing is read while it
+        lives (as ``control.read_usage_files`` does). The thread is read with ``peek=1``, so that looking at it never
+        marks a message delivered to anyone, and at most :data:`THREAD_MESSAGES` messages. The journal is read whole.
+
+        Returns
+        -------
+        dict
+            ``trials`` ({trial: the child's line ``{found, bad, io}``}), ``thread`` (the_lab.api's answer or
+            ``None``), ``events`` (journal lines) and ``notes`` (what could not be read, for the page to say).
+        """
+        out: dict[str, Any] = {"trials": {}, "thread": None, "events": [], "notes": []}
+        if (
+            wanted.get("files")
+            and self.stuck is not None
+            and self.stuck.proc.poll() is None
+        ):
+            out["notes"].append("The trials' files were not read: an earlier reader is still stuck on the file system.")  # fmt: skip
+        elif wanted.get("files"):
+            children = [rread.Child({
+                "op": "files", "cap": 4096, "names": f["names"], "as": {n: "series" if n == "log" else "tail" for n in f["names"]},
+                "items": [{"trial": x, "folder": str(self.sub.root / "trials" / x)} for x in f["trials"]],
+            }, rread.READ_TIMEOUT_S) for f in wanted["files"]]  # fmt: skip
+            for child in children:
+                child.wait()
+                if child.timed_out:
+                    self.stuck = child  # not waited for: a read in the kernel ends only when it returns
+                    out["notes"].append(f"Reading the trials' files took longer than {rread.READ_TIMEOUT_S:g} s; what was read is shown.")  # fmt: skip
+                elif child.returncode != 0:
+                    logger.warning(
+                        "console: the reader of trial files failed: %s", child.stderr
+                    )
+                    out["notes"].append("The reader of the trials' files failed; see the lab manager's log.")  # fmt: skip
+                out["trials"] |= {line["trial"]: line for line in child.lines}
+        if wanted.get("thread"):
+            try:
+                reply = self.control.sessions.api.get(f"/api/v1/threads/{int(wanted['thread'])}", params={"peek": 1, "limit": THREAD_MESSAGES}, timeout=THREAD_TIMEOUT_S)  # fmt: skip
+                reply.raise_for_status()
+                out["thread"] = reply.json()
+            except (httpx.HTTPError, ValueError) as error:
+                out["notes"].append(f"The thread could not be read from the lab server ({type(error).__name__}).")  # fmt: skip
+        if wanted.get("events"):
+            try:
+                out["events"] = read_jsonl(self.sub.events.path)
+            except (OSError, ValueError) as error:
+                out["notes"].append(
+                    f"The journal could not be read ({type(error).__name__})."
+                )
+        return out
+
+    def students(self, rec: Callable[[type], list]) -> dict[str, Any]:
+        """Return ``{student: its session record or None}``: the students with a session, an approach or an allocation."""
+        sessions, _ = self.control.sessions.load()
+        found = {a for a in sessions if role_of(a) == "student"} | {a.student for a in rec(Approach)} | {s for p in rec(Problem) for s in self.sub.allocations(p.id)}  # fmt: skip
+        return {s: sessions.get(s) for s in sorted(found)}
+
+    def subject(
+        self, ident: str, rec: Callable[[type], list]
+    ) -> tuple[Approach | Problem, list[str]] | None:
+        """Return the record of an experiment page (an approach, or a problem for its lab runs) and its visible trials, or ``None``.
+
+        An approach's trials come from :meth:`~autoresearch.submission.Submission.approach_trials` with
+        :data:`VISIBLE_KINDS`, the one source of an approach's trials (R1: hidden runs carry approach ids). A
+        problem's are its visible runs with no approach (baseline, noise; ``locked_test`` and ``planted`` runs are
+        hidden kinds and never listed).
+        """
+        record = next(
+            (
+                r
+                for r in rec(Approach if ident.startswith("A-") else Problem)
+                if r.id == ident
+            ),
+            None,
+        )
+        if record is None:
+            return None
+        if isinstance(record, Approach):
+            return record, self.sub.approach_trials(ident, VISIBLE_KINDS)
+        return record, sorted(x for x, r in self.sub.runs.items() if r.problem == ident and r.approach is None and r.kind in VISIBLE_KINDS)  # fmt: skip
+
+    def configurations(self, trials: list[str]) -> list[dict[str, Any]]:
+        """Group trials by configuration, newest first: ``[{"trials", "shown"}]``, ``shown`` being the trials whose curves the page reads.
+
+        A configuration is the trials that share kind, template, overrides (compared by key), commit, steps,
+        evaluator, configuration commits and data hashes, so that only the seed differs (console plan R5). It is named
+        by its first trial. The first :data:`MAX_CONFIGS` configurations are shown, up to :data:`MAX_TRIALS` trials in all.
+        """
+        groups: dict[tuple, list[str]] = defaultdict(list)
+        for x in sorted(trials):
+            r = self.sub.runs[x]
+            overrides = tuple(
+                sorted(dict(o.partition("=")[::2] for o in r.overrides).items())
+            )
+            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.model_dump_json(), r.config_commits.model_dump_json(), json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
+        out, budget = [], MAX_TRIALS
+        for i, xs in enumerate(
+            sorted(groups.values(), key=lambda xs: xs[-1], reverse=True)
+        ):
+            shown = xs[:budget] if i < MAX_CONFIGS else []
+            budget -= len(shown)
+            out.append({"trials": xs, "shown": shown})
+        return out
+
+    def seed_table(self, trials: list[str]) -> dict[str, Any]:
+        """Return :func:`summarize` of one configuration, from each trial's score record as ``TrialTools.score`` chooses it and ``TrialTools.working_mean``."""
+        tools, primary, rows = (
+            self.flow.trials,
+            self.sub.lab.acceptance.primary_score.name,
+            [],
+        )
+        for x in trials:
+            score = tools.score(x)
+            ok = score is not None and score["status"] == "ok"
+            names = (
+                sorted({m for c in (score or {}).get("cases", {}).values() for m in c})
+                if ok
+                else []
+            )
+            rows.append({
+                "trial": x, "seed": self.sub.runs[x].seed, "retry_of": self.sub.runs[x].retry_of,
+                "version": score and score["evaluator_version"], "scored_at": score and score["scored_at"],
+                "values": {m: tools.working_mean([x], m) for m in names} if ok else None,
+                "primary_cases": [c[primary] for c in score["cases"].values() if primary in c] if ok else [],
+            })  # fmt: skip
+        return summarize(rows)
+
+    def chart(
+        self, lines: list[dict[str, Any]], title: str, time_x: bool = False
+    ) -> str:
+        """Return a chart (owner only: :func:`chart_svg`) and its legend table (both consoles); each line is ``{"label" (trusted HTML), "points", "note"}``.
+
+        The stand-in reads pages as text, so it gets the legend table only (console plan R7).
+        """
+        svg = "" if self.standin else chart_svg([line["points"] for line in lines], self.t(title), time_x)  # fmt: skip
+        rows = "".join(f'<tr><td>{"" if self.standin else f"s{i % 8}"}</td><td>{line["label"]}</td><td>{len(line["points"])}</td><td>{fmt(line["points"][-1][1]) if line["points"] else "none"}</td><td>{self.t(line["note"])}</td></tr>' for i, line in enumerate(lines))  # fmt: skip
+        return f'{svg}<table><tr><th>{"" if self.standin else "line"}</th><th>{self.t(title)}</th><th>points</th><th>last value</th><th></th></tr>{rows}</table>'  # fmt: skip
+
+    def curves(self, trials: list[str], reads: dict[str, Any]) -> str:
+        """Return the training curves of ``trials`` (one chart per measure, one line per trial) from the ``series`` reads."""
+        series = {
+            x: (reads.get("trials", {}).get(x) or {}).get("found", {}).get("log") or {}
+            for x in trials
+        }
+        measures = list(dict.fromkeys(m for x in trials for m in series[x]))
+        measures = sorted(measures, key=lambda m: m != "loss")[: rread.SERIES_MEASURES]
+        missing = [x for x in trials if not series[x]]
+        out = [f"<p>No training curve was read for {', '.join(self.link(x) for x in missing)}.</p>"] if missing else []  # fmt: skip
+        for m in measures:
+            lines = [{
+                "label": f"seed {self.sub.runs[x].seed}, {self.link(x)}", "points": series[x][m]["points"],
+                "note": ", ".join(([f"{series[x][m]['dropped']} lines or values dropped"] if series[x][m]["dropped"] else []) + (["last part of the file only"] if series[x][m].get("partial") else [])),
+            } for x in trials if m in series[x]]  # fmt: skip
+            out.append(self.chart(lines, m))
+        return "".join(out)
+
+    def summary(
+        self,
+        approach: Approach,
+        due: dict[str, Any] | None,
+        rec: Callable[[type], list],
+    ) -> str:
+        """Return the student's part of an approach's summary: its newest checkpoint, filled (``FlowTools.fill``) and marked as not checked (console plan R4), and whether it is out of date."""
+        t = self.t
+        stale = "" if not due else f'<p class="err">Out of date: {"a batch" if self.standin else "batch " + t(due["batch"])} settled after this summary.</p>'  # fmt: skip
+        checkpoint = max((c for c in rec(Checkpoint) if c.approach == approach.id), key=lambda c: (c.created_at, c.id), default=None)  # fmt: skip
+        if checkpoint is None:
+            return f"{stale}<p>No summary has been posted yet.</p>"
+
+        def items(xs: list[str]) -> str:
+            return (
+                "<ul>"
+                + "".join(f"<li>{t(self.flow.fill(x))}</li>" for x in xs)
+                + "</ul>"
+            )
+
+        return f'{stale}<div class="agent"><p class="by">{t(checkpoint.id)} of {t(checkpoint.created_at)}, written by {t(checkpoint.originator)}, not checked by the lab</p><p>Tried:</p>{items(checkpoint.tried)}<p>Dead ends:</p>{items(checkpoint.dead_ends)}<p>Next step: {t(self.flow.fill(checkpoint.next_step))}</p><p>Why: {t(self.flow.fill(checkpoint.why))}</p></div>'  # fmt: skip
+
+    def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
+        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark."""
+        cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        return {
+            "approvals": [r for r, d in self.sub.approvals() if d is None],
+            "questions": [q for q in rec(Question) if q.status != "closed"],
+            "alerts": [a for a in rec(Alert) if a.id not in cleared],
+            "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
+        }  # fmt: skip
+
+    def dashboard(
+        self, form: Callable[..., str], rec: Callable[[type], list], decisions: list
+    ) -> str:
+        """Return ``/``: the counts of "Needs you", key figures, the direction, the problems (with their score over time), the students, the queue, future ideas and recent discussions (plan Sec. 3.1, R7, R9, R10)."""
+        sub, t, view, tools = self.sub, self.t, self.flow.view, self.flow.trials
+        students = self.students(rec)
+        views = {
+            s: view.student_view(s) for s in students
+        }  # once per student per page: it reads the notebook
+        entries = {e["approach"]: e for v in views.values() for e in v["approaches"]}
+        approaches, visible = (
+            rec(Approach),
+            {x: r for x, r in sub.runs.items() if r.kind in VISIBLE_KINDS},
+        )
+        needs = {k: len(v) for k, v in self.needs(rec, decisions).items()}
+        out = [f'<p class="{"err" if any(needs.values()) else "ok"}"><a href="/needs">Needs you</a>: {needs["approvals"]} approvals, {needs["questions"]} questions, {needs["alerts"]} alerts, {needs["reports"]} reports.</p>']  # fmt: skip
+        # Key figures (R10): experiments are approaches; "since the current best" counts those begun after the latest accepted verdict was released.
+        ended = {a.id for a in approaches if a.status == "abandoned" or entries.get(a.id, {}).get("flow_status", "").startswith("ended")}  # fmt: skip
+        best_at = max((d.at for d in decisions if d.kind == "acceptance" and d.value["verdict"] == "accepted"), default=None)  # fmt: skip
+        states = Counter(sub.state(x) for x in visible)
+        figures = {
+            "experiments finished": len(ended), "experiments running": sum(a.status in ("agreed", "student_choice_stands") and a.id not in ended for a in approaches),
+            "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
+            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
+        }  # fmt: skip
+        out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
+        out.append("<h2>Direction</h2>")
+        directions = sorted(rec(Direction), key=lambda d: (d.created_at, d.id))
+        if directions:
+            d = directions[-1]
+            out.append(f"<article><h3>{t(d.title)}</h3>{t(d.goal, True)}<p class=\"by\">{t(d.id)}, set by {t(d.originator)} at {t(d.created_at)}" + "".join(f"; previous: {t(p.id)} ({t(p.created_at[:10])})" for p in reversed(directions[:-1])) + "</p></article>")  # fmt: skip
+        else:
+            out.append(
+                "<p>No direction is set. The lab's work is the problems below.</p>"
+            )
+        if not self.standin:  # plan Sec. 4: the stand-in has no direction form
+            fields = '<p><input name="title" size="60" maxlength="120" placeholder="title (one line)"></p><p><textarea name="goal" rows="3" cols="60" maxlength="1000" placeholder="goal"></textarea></p>'  # fmt: skip
+            out.append(f"<p>Changes take effect at once and are not approved.</p>{form('/direction', None, fields, ('set direction',))}")  # fmt: skip
+        out.append("<h2>Problems</h2>")
+        for p in rec(Problem):
+            pv = view.problem_view(p, None)
+            gate = pv["next_trial_blocked_by"]
+            if (
+                gate
+                and self.standin
+                and gate["code"] not in ("budget_problem", "budget_student")
+            ):  # R7: the site budget counts measured hidden charges (Q-BUDGET-3)
+                gate = None
+            on = sorted(
+                {a.student for a in approaches if a.problem == p.id}
+                | set(sub.allocations(p.id))
+            )
+            best = pv["current_best"]
+            pool = pv["pool_left"]
+            out.append(f"<article><h3>{self.link(p.id)}: {t(pv['question'])}</h3><p>Success test: {t(pv['success_test'])}</p><p>Baseline: {t(p.baseline)}</p>"
+                       f"<p>Pool left: {pool['node_hours']:g} node-hours, {pool['trials']} trials, {pool['days']} days. Next trial blocked by: {t(gate['code']) if gate else 'nothing'}.</p>"
+                       f"<p>Current best: {t(best['candidate']) + ' (full score ' + fmt(best['full_rounded']) + ', rounded)' if best else 'the baseline'}. Students: {', '.join(self.link(s) for s in on) or 'none'}.</p>"
+                       f'<p><a href="/experiments?problem={p.id}">experiments</a>, <a href="/leaderboard">leaderboard</a>, lab runs: {self.link(p.id)}</p>')  # fmt: skip
+            lines: dict[str, list[list[float]]] = defaultdict(
+                list
+            )  # R10: each visible trial's working mean when it was scored
+            for x, r in sorted(visible.items()):
+                if (
+                    r.problem == p.id
+                    and (score := tools.score(x))
+                    and (value := tools.working_mean([x])) is not None
+                ):
+                    lines[r.approach or p.id].append(
+                        [datetime.fromisoformat(score["scored_at"]).timestamp(), value]
+                    )
+            chart = [{"label": self.link(k), "points": sorted(v), "note": f"lowest {fmt(min(y for _, y in v))}"} for k, v in sorted(lines.items())]  # fmt: skip
+            out.append((self.chart(chart, f"{p.id} working score over time", time_x=True) if chart else "<p>No trial is scored yet.</p>") + "</article>")  # fmt: skip
+        out.append("<h2>Students</h2><table><tr><th>student</th><th>problem</th><th>task now</th><th>trying</th><th>flow status</th><th>summary</th><th>session</th></tr>")  # fmt: skip
+        for s, session in students.items():
+            mine = views[s]["approaches"]
+            # The current approach: the newest that is agreed and has not ended, else the newest not abandoned, else the newest.
+            e = next((e for e in reversed(mine) if e["status"] in ("agreed", "student_choice_stands") and not e["flow_status"].startswith("ended")), None)  # fmt: skip
+            e = e or next(
+                (e for e in reversed(mine) if e["status"] != "abandoned"),
+                mine[-1] if mine else None,
+            )
+            problem = (
+                e["problem"]
+                if e
+                else (
+                    views[s]["problems"][0]["problem"] if views[s]["problems"] else ""
+                )
+            )
+            summary = (
+                ""
+                if e is None
+                else "current"
+                if not e["summary_due"]
+                else "out of date"
+            )
+            state = (
+                f"{session.state} {session.stop_reason or ''}"
+                if session
+                else "no session"
+            )
+            out.append(f"<tr><td>{self.link(s)}</td><td>{self.link(problem)}</td><td>{t(e['task']) if e else 'no approach yet'}</td><td>{t(e['one_line']) if e else ''}</td><td>{self.link(e['approach']) + ' ' + t(e['flow_status']) if e else ''}</td><td>{summary}</td><td>{t(state)}</td></tr>")  # fmt: skip
+        out.append("</table><h2>Queue</h2><table><tr><th>batch</th><th>problem</th><th>experiment</th><th>trials</th>" + ("" if self.standin else "<th>held by</th>") + "</tr>")  # fmt: skip
+        flying: dict[str, list[str]] = defaultdict(list)
+        for x, r in sorted(visible.items()):
+            if sub.state(x) in IN_FLIGHT:
+                flying[r.batch].append(x)
+        for batch, xs in sorted(flying.items()):
+            r, count = sub.runs[xs[0]], Counter(sub.state(x) for x in xs)
+            holds = "" if self.standin else f"<td>{t(', '.join(sorted({str(w) for x in xs for w in sub.last[x]['waiting_for']})) or 'nothing')}</td>"  # R7: the stand-in sees states only  # fmt: skip
+            out.append(f"<tr><td>{t(batch)}</td><td>{self.link(r.problem or '')}</td><td>{self.link(r.approach or r.problem or '')}</td><td>{t(', '.join(f'{n} {k}' for k, n in sorted(count.items())))}</td>{holds}</tr>")  # fmt: skip
+        out.append("</table><h2>Future ideas</h2><ul>")
+        for n in view.ideas():
+            taken = (
+                f" (taken by {', '.join(self.link(a) for a in n['taken_by'])})"
+                if n["taken_by"]
+                else ""
+            )
+            out.append(f'<li>{self.link(n["belongs_to"])}: <span class="agent">{t(n["idea"])}</span> <span class="by">{t(n["note"])}, written by {t(n["originator"])}, not checked by the lab</span>{taken}</li>')  # fmt: skip
+        for h in rec(Handoff):
+            out += [f'<li>{self.link(h.problem)}: <span class="agent">{t(i)}</span> <span class="by">from the handoff note, written by {t(h.student)}, not checked by the lab</span></li>' for i in h.next_ideas]  # fmt: skip
+        bad = {
+            r.approach
+            for r in rec(Report)
+            for d in decisions
+            if d.kind == "mark" and d.target == r.id and d.verdict == "bad"
+        }  # the revisit list: approaches the postdoc judged bad
+        out += [f'<li>{self.link(a.problem)}: revisit {self.link(a.id)}, judged bad: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.id in bad]  # fmt: skip
+        out += [f'<li>{self.link(a.problem)}: {self.link(a.id)} proposed by {self.link(a.student)}: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.status == "proposed"]  # fmt: skip
+        fields = '<p><textarea name="idea" rows="2" cols="60" placeholder="the idea, at most 3 lines"></textarea></p><p><input name="belongs_to" placeholder="P-001, DIR-01 or outside"></p>'  # fmt: skip
+        out.append(f"</ul><h3>Add an idea</h3>{form('/idea', None, fields, ('post idea',))}<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}")  # fmt: skip
+        return "".join(out)
+
+    def student_page(self, student: str, rec: Callable[[type], list]) -> str:
+        """Return ``/students/<agent>``: session, budgets, approach notes (the current first, past ones folded), each with its summary, then requests and marks (plan Sec. 3.2)."""
+        t, v = self.t, self.flow.view.student_view(student)
+        session = self.students(rec)[student]
+        state = (
+            f"{session.state} {session.stop_reason or ''}" if session else "no session"
+        )
+        out = [f"<p>Session: {t(state)}. <a href=\"/experiments?student={student}\">Its experiments</a>.</p><h2>Problems and budgets</h2>"]  # fmt: skip
+        for pv in v["problems"]:
+            gate, left = pv["next_trial_blocked_by"], pv["allocation_left"]
+            if (
+                gate
+                and self.standin
+                and gate["code"] not in ("budget_problem", "budget_student")
+            ):
+                gate = None
+            budget = (
+                f"{left['node_hours']:g} node-hours and {left['trials']} trials"
+                if left
+                else "none"
+            )
+            out.append(f"<p>{self.link(pv['problem'])}: allocation left {t(budget)}; next trial blocked by {t(gate['code']) if gate else 'nothing'}.</p>")  # fmt: skip
+        records = {a.id: a for a in rec(Approach)}
+        entries = sorted(
+            v["approaches"],
+            key=lambda e: (
+                e["status"] == "abandoned" or e["flow_status"].startswith("ended")
+            ),
+        )
+        out.append("<h2>Approaches</h2>")
+        for i, e in enumerate(entries):
+            a = records[e["approach"]]
+            _, body = self.sub.find(Approach, a.id)
+            note = "".join(f"<li>{t(x.at)}: {t(x.text)} ({t(x.reason)})</li>" for x in a.amendments) + "".join(f"<li>{t(x.at)}: objection: {t(x.reason)}</li>" for x in a.objections)  # fmt: skip
+            block = (f"<h3>{self.link(a.id)} on {self.link(a.problem)}: {t(e['flow_status'])}</h3><p>Task now: {t(e['task'])}</p>"
+                     f'<div class="agent"><p class="by">approach note, written by {t(a.student)}, not checked by the lab</p><p>Claim: {t(a.claim)}</p><p>First decisive test: {t(a.first_decisive_test)}</p><p>Kill criterion: {t(a.kill_criterion)}</p>{t(body, True)}<ul>{note}</ul></div>'
+                     f"<h4>Summary</h4>{self.summary(a, e['summary_due'], rec)}")  # fmt: skip
+            out.append(f"<article>{block}</article>" if i == 0 else f"<details><summary>{t(a.id)}: {t(e['flow_status'])}</summary>{block}</details>")  # fmt: skip
+        out.append("<h2>Waiting</h2><ul>" + "".join(f"<li>request {self.link(r['request'])} ({t(r['reason'])}, {t(r['status'])})</li>" for r in v["requests"]))  # fmt: skip
+        out.append("".join(f"<li>approval {t(r)}</li>" for r in v["approvals_waiting"]) + "</ul><h2>Reports</h2><ul>" + "".join(f"<li>{t(r)}: {t(m or 'no mark yet')}</li>" for r, m in v["report_marks"].items()) + "</ul>")  # fmt: skip
+        return "".join(out)
+
+    def experiments(self, query: dict[str, str], rec: Callable[[type], list]) -> str:
+        """Return ``/experiments``: one row per approach, and one per problem for its lab runs, filtered by ``?problem=`` and ``?student=`` (plan Sec. 3.3)."""
+        sub, t, primary = self.sub, self.t, self.sub.lab.acceptance.primary_score.name
+        problem, student = query.get("problem"), query.get("student")
+        approaches = [
+            a
+            for a in rec(Approach)
+            if problem in (None, a.problem) and student in (None, a.student)
+        ]
+        views = {
+            s: self.flow.view.student_view(s)
+            for s in sorted({a.student for a in approaches})
+        }  # once per student per page
+        entries = {e["approach"]: e for v in views.values() for e in v["approaches"]}
+        out = [f"<table><tr><th>problem</th><th>experiment</th><th>student</th><th>trying</th><th>flow status</th><th>trials</th><th>best configuration, {t(primary)} mean ± SD (n)</th><th>node-hours</th><th>summary</th><th>last trial</th></tr>"]  # fmt: skip
+        subjects = [(a, entries.get(a.id)) for a in approaches] + [(p, None) for p in rec(Problem) if problem in (None, p.id) and student is None]  # fmt: skip
+        for record, e in subjects:
+            _, trials = self.subject(record.id, rec)
+            states = Counter(sub.state(x) for x in trials)
+            tables = [self.seed_table(c["trials"]) for c in self.configurations(trials)]
+            stats = [s["stats"][primary] for s in tables if primary in s["stats"] and s["stats"][primary]["mean"] is not None]  # fmt: skip
+            best = min(
+                stats, key=lambda s: s["mean"], default=None
+            )  # scores are errors: lower is better (acceptance.py)
+            charge = sub.spent(kinds=VISIBLE_KINDS, **({"approach": record.id} if isinstance(record, Approach) else {"problem": record.id, "approach": None}))[0]  # fmt: skip
+            last = max((sub.runs[x].submitted_at for x in trials), default="")
+            is_approach = isinstance(record, Approach)
+            out.append(
+                f"<tr><td>{self.link(record.problem if is_approach else record.id)}</td><td>{self.link(record.id)}{'' if is_approach else ' (lab runs)'}</td><td>{self.link(record.student) if is_approach else ''}</td>"
+                f"<td>{t(e['one_line']) if e else ''}</td><td>{t(e['flow_status']) if e else ''}</td>"
+                f"<td>{t(', '.join(f'{n} {k}' for k, n in sorted(states.items())) or 'none')}</td>"
+                f"<td>{fmt(best['mean']) + ' ± ' + fmt(best['sd']) + ' (' + str(best['n']) + ')' if best else 'none'}</td><td>{charge / 1000:g}</td>"
+                f"<td>{'' if not e else 'out of date' if e['summary_due'] else 'current'}</td><td>{t(last)}</td></tr>"
+            )  # fmt: skip
+        return "".join(out) + "</table>"
+
+    def experiment(
+        self,
+        ident: str,
+        rec: Callable[[type], list],
+        decisions: list,
+        reads: dict[str, Any],
+    ) -> str:
+        """Return ``/experiments/<A-id | P-id>``: header, summary (the lab's facts, then the student's prose), candidates, then each configuration with its per-seed table and curves (plan Sec. 3.3, R5)."""
+        sub, t, primary = self.sub, self.t, self.sub.lab.acceptance.primary_score.name
+        record, trials = self.subject(ident, rec)
+        configurations = self.configurations(trials)
+        tables = [self.seed_table(c["trials"]) for c in configurations]
+        states = Counter(sub.state(x) for x in trials)
+        out = []
+        if isinstance(record, Approach):
+            e = next(
+                e
+                for e in self.flow.view.student_view(record.student)["approaches"]
+                if e["approach"] == ident
+            )
+            charge = sub.spent(kinds=VISIBLE_KINDS, approach=ident)[0]
+            out.append(f'<p>{self.link(record.problem)}, student {self.link(record.student)}, branch {t(record.branch)}. Flow status: {t(e["flow_status"])}. Task now: {t(e["task"])}.</p>'
+                       f'<div class="agent"><p class="by">approach note, written by {t(record.student)}, not checked by the lab</p><p>Claim: {t(record.claim)}</p><p>First decisive test: {t(record.first_decisive_test)}</p><p>Kill criterion: {t(record.kill_criterion)}</p></div>')  # fmt: skip
+        else:
+            charge = sub.spent(kinds=VISIBLE_KINDS, problem=ident, approach=None)[0]
+            out.append(
+                f"<p>The lab's own runs on {self.link(ident)} (baseline, noise and the like): {t(record.question)}</p>"
+            )
+        running = sum(
+            any(sub.state(x) in IN_FLIGHT for x in c["trials"]) for c in configurations
+        )
+        best = min(((c, s) for c, s in zip(configurations, tables, strict=True) if (s["stats"].get(primary) or {}).get("mean") is not None), key=lambda cs: cs[1]["stats"][primary]["mean"], default=None)  # fmt: skip
+        facts = {
+            "trials": ", ".join(f"{n} {k}" for k, n in sorted(states.items())) or "none",
+            "configurations": f"{len(configurations) - running} finished, {running} with trials in flight",
+            f"best configuration ({primary} mean)": f"{best[0]['trials'][0]}: {fmt(best[1]['stats'][primary]['mean'])}" if best else "none",
+            "node-hours charged": f"{charge / 1000:g}",
+        }  # fmt: skip
+        out.append("<h2>Summary</h2><p class=\"by\">composed by the lab from its records</p><table>" + "".join(f"<tr><th>{t(k)}</th><td>{t(v)}</td></tr>" for k, v in facts.items()) + "</table>")  # fmt: skip
+        if isinstance(record, Approach):
+            for report in rec(Report):
+                mark = current_mark(decisions, report.id)
+                if (
+                    report.approach == ident
+                    and mark is not None
+                    and approach_ended(report, mark)
+                ):  # an ended approach: the report that ended it comes first
+                    out.append(f'<div class="agent"><p class="by">report {t(report.id)} ({t(report.stage)}) that ended the approach, marked {t(mark.value)}; written by {t(report.originator)}, not checked by the lab</p><p>{t(self.flow.fill(report.claim))}</p>{t(self.flow.fill(report.summary), True)}</div>')  # fmt: skip
+            out.append(self.summary(record, e["summary_due"], rec))
+            ranked = [
+                c
+                for c in self.flow.trials.ranked(record.problem)
+                if c["approach"] == ident
+            ]
+            out.append("<h2>Candidates</h2><table><tr><th>candidate</th><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr>" + "".join(f"<tr><td>{t(c['candidate'])}</td><td>{t(c['status'])}</td><td>{fmt(c['full_rounded'])}</td><td>{fmt(c['working_mean'])}</td></tr>" for c in ranked) + "</table>")  # fmt: skip
+        out.append("<h2>Configurations, newest first</h2>")
+        for c, table in zip(configurations, tables, strict=True):
+            r = sub.runs[c["trials"][0]]
+            out.append(f"<article><h3>Configuration {self.link(c['trials'][0])}</h3><p>{t(r.kind)}, template {t(r.template)}, overrides {t(' '.join(r.overrides) or 'none')}, commit {t(r.commit[:12])}, {r.steps} steps, evaluator {t(r.evaluator.working_commit[:12])} on {t(r.evaluator.case_set)}, batches {t(', '.join(sorted({sub.runs[x].batch for x in c['trials']})))}.</p>")  # fmt: skip
+            names = sorted(table["stats"], key=lambda m: m != primary)
+            out.append("<table><tr><th>seed</th><th>trial</th><th>state</th><th>evaluator version</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "<th></th></tr>")  # fmt: skip
+            for row in table["rows"]:
+                x = row["trial"]
+                failure = sub.last[x].get("failure")
+                out.append(f"<tr><td>{row['seed']}</td><td>{self.link(x)}</td><td>{t(sub.state(x))}{' (' + t(failure) + ')' if failure else ''}</td><td>{t(row['version'] or '')}</td>" + "".join(f"<td>{fmt((row['values'] or {}).get(m)) if row['values'] is not None else ''}</td>" for m in names) + f"<td>{t(row['note'])}</td></tr>")  # fmt: skip
+            stats = table["stats"]
+            out.append(f"<tr><th colspan=\"4\">mean (evaluator {t(table['newest'] or 'none')})</th>" + "".join(f"<td>{fmt(stats[m]['mean'])}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">sample standard deviation (divisor n - 1)</th>" + "".join(f"<td>{fmt(stats[m]['sd']) if stats[m]['n'] > 1 else 'not defined (n = ' + str(stats[m]['n']) + ')'}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">n of m (values used, trials listed)</th>" + "".join(f"<td>{stats[m]['n']} of {table['listed']}</td>" for m in names) + "<td></td></tr></table>")  # fmt: skip
+            if table["log"] is not None:
+                log = table["log"]
+                out.append(f"<p>Per-seed mean over cases of ln({t(primary)}), the acceptance rule's variable: mean {fmt(log['mean'])}, sample standard deviation {fmt(log['sd']) if log['n'] > 1 else 'not defined (n = 1)'}, n = {log['n']}.</p>")  # fmt: skip
+            if c["shown"]:
+                out.append(self.curves(c["shown"], reads))
+            out.append("</article>")
+        return "".join(out)
+
+    def trial_page(self, trial: str, reads: dict[str, Any]) -> str:
+        """Return ``/trials/<T-id>``: settings, state, result facts, the per-case scores, the curves, the log tails and the place of the W&B link (plan Sec. 3.4)."""
+        sub, t = self.sub, self.t
+        r, result, last = sub.runs[trial], sub.results.get(trial), sub.last[trial]
+        out = [f"<table><tr><th>kind</th><td>{t(r.kind)}</td></tr><tr><th>experiment</th><td>{self.link(r.approach or r.problem or '')}</td></tr><tr><th>student</th><td>{self.link(r.student or '')}</td></tr>"
+               f"<tr><th>template</th><td>{t(r.template)}</td></tr><tr><th>overrides</th><td>{t(' '.join(r.overrides) or 'none')}</td></tr><tr><th>seed</th><td>{r.seed}</td></tr><tr><th>steps</th><td>{r.steps}</td></tr>"
+               f"<tr><th>commit</th><td>{t(r.commit)}</td></tr><tr><th>batch</th><td>{t(r.batch)}</td></tr><tr><th>retry of</th><td>{self.link(r.retry_of or 'none')}</td></tr><tr><th>submitted</th><td>{t(r.submitted_at)}</td></tr>"
+               f"<tr><th>state</th><td>{t(last['state'])}{' (' + t(last['failure']) + ')' if last.get('failure') else ''}</td></tr>"]  # fmt: skip
+        if not self.standin:  # R7: holds only for the owner
+            out.append(
+                f"<tr><th>held by</th><td>{t(', '.join(map(str, last['waiting_for'])) or 'nothing')}</td></tr>"
+            )
+        if result is not None:
+            out.append(f"<tr><th>Slurm job</th><td>{t(result.slurm_job_id or 'none')}</td></tr><tr><th>started</th><td>{t(result.started_at or 'not yet')}</td></tr><tr><th>finished</th><td>{t(result.finished_at or 'not yet')}</td></tr><tr><th>exit code</th><td>{t(result.exit_code)}</td></tr><tr><th>charge</th><td>{t(result.charge_node_hours)} node-hours ({t(result.charge_source)})</td></tr>")  # fmt: skip
+        out.append("</table><h2>Scores</h2>")
+        score = self.flow.trials.score(trial)
+        if score is None:
+            out.append("<p>Not scored.</p>")
+        else:
+            names = sorted({m for c in score["cases"].values() for m in c})
+            out.append(f"<p>Status {t(score['status'])}{', ' + t(score['invalid_reason']) if score.get('invalid_reason') else ''}; evaluator version {t(score['evaluator_version'])}, case set {t(score['case_set'])}, scored at {t(score['scored_at'])}.</p><table><tr><th>case</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "</tr>")  # fmt: skip
+            out += [f"<tr><td>{t(case)}</td>" + "".join(f"<td>{fmt(v) if isinstance((v := values.get(m)), int | float) else t(v if v is not None else '')}</td>" for m in names) + "</tr>" for case, values in sorted(score["cases"].items())]  # fmt: skip
+            out.append("<tr><th>mean over cases</th>" + "".join(f"<td>{fmt(self.flow.trials.working_mean([trial], m))}</td>" for m in names) + "</tr></table>")  # fmt: skip
+        out.append(f"<h2>Curves</h2>{self.curves([trial], reads)}<h2>Logs</h2>")
+        found = (reads.get("trials", {}).get(trial) or {}).get("found", {})
+        for name in LOGS:
+            tail = found.get(name)
+            out.append(f"<h3>{name}</h3>" + (f"<p>{'The last ' + str(rread.TAIL_LINES) + ' lines or ' + str(rread.TAIL_BYTES // 1024) + ' KiB:' if tail['truncated'] else 'The whole file:'}</p><pre>{t(tail['text'])}</pre>" if tail else "<p>Not read (absent, refused or not reached).</p>"))  # fmt: skip
+        out.append("<h2>Weights &amp; Biases</h2><p>No link: the upload is held until the owner chooses its design (console plan R11).</p>")  # fmt: skip
+        return "".join(out)
+
+    def meetings(
+        self,
+        ident: str | None,
+        rec: Callable[[type], list],
+        reads: dict[str, Any],
+        limit: int | None = None,
+    ) -> str:
+        """Return ``/meetings`` (the lab-managed threads, newest first, at most ``limit``) or ``/meetings/<R-id | Q-id>`` (plan Sec. 3.8).
+
+        The list is made from records only. A detail page shows the lab's facts, the postdoc's closing summary, and the
+        thread's newest :data:`THREAD_MESSAGES` messages as read with ``peek=1`` (:meth:`read`), all as inert text.
+        """
+        t = self.t
+        items = sorted(
+            [*rec(ThreadRequest), *rec(Question)],
+            key=lambda r: (r.created_at, r.id),
+            reverse=True,
+        )
+        if ident is None:
+            rows = "".join(
+                f"<tr><td>{t(r.created_at)}</td><td>{self.link(r.id)}</td><td>{t(r.reason if isinstance(r, ThreadRequest) else 'question')}</td>"
+                f"<td>{self.link(r.student) + ' and the postdoc' if isinstance(r, ThreadRequest) else 'the postdoc and the professor'}</td><td>{self.link(getattr(r, 'problem', None) or '')}</td>"
+                f"<td>{t(r.status)}</td><td>{'summary written' if getattr(r, 'closing_summary', None) else ''}</td></tr>"
+                for r in items[:limit]
+            )  # fmt: skip
+            return f"<table><tr><th>opened</th><th>thread</th><th>kind</th><th>between</th><th>problem</th><th>state</th><th>outcome</th></tr>{rows}</table>" + ('<p><a href="/meetings">All meetings and discussions</a></p>' if limit else "")  # fmt: skip
+        r = next(r for r in items if r.id == ident)
+        if isinstance(r, ThreadRequest):
+            out = [f"<p>Request of {self.link(r.student)} to the postdoc ({t(r.reason)}) on {self.link(r.problem)}, opened {t(r.created_at)}, {t(r.status)}.</p>"]  # fmt: skip
+            out.append(f'<div class="agent"><p class="by">closing summary, written by the postdoc, not checked by the lab</p>{t(r.closing_summary, True)}</div>' if r.closing_summary else "<p>No closing summary.</p>")  # fmt: skip
+        else:
+            out = [f'<p>Question of the postdoc to the professor, opened {t(r.created_at)}, {t(r.status)}.</p><div class="agent"><p class="by">written by {t(r.originator)}, not checked by the lab</p>{t(r.text, True)}</div>']  # fmt: skip
+        thread = reads.get("thread") or {}
+        messages = (
+            thread.get("messages") if isinstance(thread.get("messages"), list) else []
+        )
+        out.append(
+            f"<h2>Messages ({len(messages)} shown, the newest)</h2>"
+            if r.thread_id
+            else "<p>No thread.</p>"
+        )
+        for m in messages:
+            m = m if isinstance(m, dict) else {}
+            out.append(f'<div class="agent"><p class="by">{t(m.get("created_at", ""))}, written by {t(m.get("from_agent", ""))}, not checked by the lab</p><pre>{t(m.get("text", ""))}</pre></div>')  # fmt: skip
+        return "".join(out)
+
+    def timeline(self, query: dict[str, str], reads: dict[str, Any]) -> str:
+        """Return ``/timeline``: the newest :data:`TIMELINE_EVENTS` events of the journal, ``?kind=`` a prefix of the event name (plan Sec. 3.9).
+
+        Neither console shows an event of the class ``hidden`` (:func:`autoresearch.pings.event_class`; R8: no hidden
+        detail in this build). The stand-in sees only :data:`STANDIN_EVENTS`, none of an owner class, and of
+        ``trial.state`` only the events where the state changed, with no hold (R7).
+        """
+        shown, states = [], {}
+        for line in reads.get("events", []):
+            try:
+                e = Event.model_validate(line)
+            except ValueError:
+                continue
+            cls = event_class(e)
+            if cls == "hidden" or (
+                self.standin and (e.event not in STANDIN_EVENTS or cls in OWNER_CLASSES)
+            ):
+                continue
+            if self.standin and e.event == "trial.state":
+                if states.get(e.subject) == e.data.get("state"):
+                    continue
+                states[e.subject] = e.data.get("state")
+            if e.event.startswith(query.get("kind", "")):
+                shown.append(e)
+        rows = "".join(f"<tr><td>{self.t(e.at)}</td><td>{self.t(e.event)}</td><td>{self.link(e.subject)}</td><td>{self.t(e.summary)}</td></tr>" for e in reversed(shown[-TIMELINE_EVENTS:]))  # fmt: skip
+        return f"<table><tr><th>time</th><th>event</th><th>subject</th><th>summary</th></tr>{rows}</table>"
 
     # -------------------------------------------------------------------------- actions
 
@@ -641,6 +1499,19 @@ class Console:
             # raise_alert needs only ``lab_id`` of its caller, which becomes the originator (``professor`` or ``stand_in``).
             made = self.flow.raise_alert(SimpleNamespace(lab_id=who), RaiseAlert(scope=Scope(paths=lines("paths"), data=lines("data")), reason=need("reason")))  # fmt: skip
             return f"{made['alert']} raised"
+        if (
+            path == "/direction"
+        ):  # the one writer is FlowTools.write_direction (console plan R3)
+            if self.standin:
+                raise Refused(403, "the stand-in has no direction form; the owner sets the direction (plan Sec. 4)")  # fmt: skip
+            title, goal = need("title"), need("goal")
+            if "\n" in title or len(title) > 120 or len(goal) > 1000:
+                raise Refused(400, "the title is one line of at most 120 characters, the goal at most 1000 characters")  # fmt: skip
+            return f"{self.flow.write_direction(who, title, goal)} is the direction now"
+        if (
+            path == "/idea"
+        ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids
+            return f"{self.flow.post_idea_note(who, need('idea'), [], need('belongs_to'))} posted"
         if path == "/agent":
             if button not in ("pause", "stop", "resume", "replace"):
                 raise Refusal(
