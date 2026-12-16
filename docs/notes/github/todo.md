@@ -13,26 +13,18 @@ updated 2026-12-16.
 
 ## Pull requests
 
-#1 to #23 were merged by 16 Dec 2026. Open:
+#1 to #25 were merged by 16 Dec 2026. Open:
 
-1. **#24**: the owner's decided changes: trial memory (`srun --mem`) and output limits, agent
-   folder limits (Q-CTRL-8, Q-CTRL-9), `crash_loop` held, a refused `replace` that can be
-   retried. Merge it first.
-2. **#25**: the independent adversarial check (D-065): five bugs fixed by the reviewer, then the
-   hidden batch ids, the lab-fault classification, the acceptance rule's two refusals, the
-   shutdown order and a writable `/dev/shm` for trials. Stacked on #24: merge #24 first.
-3. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
+1. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
    `serve` wiring, the role files and the test lab's runbook, each with its adversarial
-   review. Stacked on #25: merge #25 first.
-4. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
+   review. Merge it first.
+2. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
    site test, the dress rehearsal and the six lab bugs it found (D-069), and the fix of the CI
    failures of tests that start a real `serve`. Stacked on #26: merge #26 first.
-5. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
+3. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
    that stop cheating. Docs only. Stacked on #27: merge #27 first.
-
-Not yet a pull request: `build/console` (the console pages plan and its adversarial review, D-068 on
-scripts, the console pages code, the summary rule, D-070) is built and joined; it will go out as one
-pull request stacked on #28: merge #28 first.
+4. **#29**: the console pages (research dashboard, students, experiments with per-seed statistics,
+   trials, meetings, timeline) and the summary rule (D-068, D-070). Stacked on #28: merge #28 first.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
