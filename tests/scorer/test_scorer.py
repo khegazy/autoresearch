@@ -162,6 +162,8 @@ def test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed(tmp_path):
 
     Each read returns the plain content or is refused; it must never return the secret. (A
     reader that opens by path and follows links fails this test within a few iterations.)
+    Reads go on until the race has really happened (100 flips, both outcomes seen), up to 60 s:
+    a fixed number of reads saw only 22 flips on a slow CI runner.
     """
     secret = tmp_path / "secret"
     secret.write_bytes(b"SECRET" * 8)
@@ -181,10 +183,8 @@ def test_a_file_swapped_for_a_link_while_it_is_read_is_never_followed(tmp_path):
     thread = threading.Thread(target=swapper, daemon=True)
     thread.start()
     plain = refused = 0
-    # Read until the race has clearly happened, not a fixed count: on a slow runner the
-    # swapper got only 80 flips in 3000 reads (CI, 16 Dec 2026). 60 s bounds a stuck run.
-    deadline = time.monotonic() + 60
     try:
+        deadline = time.monotonic() + 60
         while (
             not (flips[0] > 100 and plain > 0 and refused > 0)
             and time.monotonic() < deadline
