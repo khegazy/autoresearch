@@ -2,7 +2,8 @@
 
 State lives next to the socket path given with ``-S``: ``<socket folder>/fake_tmux/<session>.json``
 (pid of the pane's wrapper, ``dead``, ``status``, ``remain``), ``<session>.out`` (the pane's
-text) and ``<session>.clients`` (one line per attached client; tests write it). Like the real
+text), ``<session>.clients`` (one line per attached client; tests write it) and ``<session>.in`` (a FIFO that
+is the pane command's standard input; ``send-keys`` writes to it). Like the real
 tmux server, the panes outlive the process that created them: each pane is a detached wrapper
 that runs the command, writes its output and exit status, and (without ``remain-on-exit``)
 removes the session. ``new-session`` of an existing name fails as the real one does.
@@ -47,7 +48,10 @@ def pane(folder, name, command):
     """The detached wrapper: run ``command``, record how it ended."""
     state = folder / f"{name}.json"
     out = (folder / f"{name}.out").open("ab")
-    child = subprocess.Popen(command, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+    keys = (folder / f"{name}.in").open(
+        "r+b", buffering=0
+    )  # typed keys (send-keys); read-write, so it never ends
+    child = subprocess.Popen(command, stdout=out, stderr=out, stdin=keys)
     with locked(folder):
         info = json.loads(state.read_text())
         info["child"] = child.pid
@@ -96,6 +100,8 @@ def main(argv):
             if load(name) is not None:
                 print(f"duplicate session: {name}", file=sys.stderr)
                 return 1
+            if not (folder / f"{name}.in").exists():
+                os.mkfifo(folder / f"{name}.in")
             wrapper = subprocess.Popen(
                 [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -103,7 +109,17 @@ def main(argv):
             )  # fmt: skip
             save(folder / f"{name}.json", {"dead": False, "status": None, "remain": remain, "child": None, "pid": wrapper.pid})  # fmt: skip
         return 0
-    if command in {"list-panes", "capture-pane", "kill-session", "list-clients"}:
+    if command == "list-sessions":  # -F '#{session_name}': one name per line
+        for state in sorted(folder.glob("*.json")):
+            print(state.stem)
+        return 0
+    if command in {
+        "list-panes",
+        "capture-pane",
+        "kill-session",
+        "list-clients",
+        "send-keys",
+    }:
         name = session_of(args[args.index("-t") + 1])
         info = load(name)
         if info is None:
@@ -120,6 +136,19 @@ def main(argv):
             )
         elif command == "capture-pane":
             print((folder / f"{name}.out").read_text(errors="replace"))
+        elif (
+            command == "send-keys"
+        ):  # ``-l`` literal text, or key names (only ``Enter`` is known)
+            literal, keys = (
+                "-l" in args,
+                [a for a in args[args.index("-t") + 2 :] if a != "-l"],
+            )
+            with (folder / f"{name}.in").open("wb", buffering=0) as fifo:
+                fifo.write(
+                    "".join(
+                        "\n" if k == "Enter" and not literal else k for k in keys
+                    ).encode()
+                )
         elif command == "list-clients":
             clients = folder / f"{name}.clients"
             print(clients.read_text() if clients.exists() else "", end="")
@@ -130,7 +159,7 @@ def main(argv):
                 pass
             time.sleep(0.2)
             with locked(folder):
-                for suffix in ("json", "out", "clients"):
+                for suffix in ("json", "out", "clients", "in"):
                     (folder / f"{name}.{suffix}").unlink(missing_ok=True)
         return 0
     print(f"fake tmux: unsupported command {command}", file=sys.stderr)

@@ -122,6 +122,7 @@ def probe(host, network, extra_env=None, extra_args=()):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+@pytest.mark.selfcheck
 def test_agent_container_is_walled(host):
     r = probe(host, AGENT_NETWORK)
     assert r["host_paths"] == []  # no /global, /pscratch or home
@@ -178,6 +179,7 @@ print(json.dumps({t: answer(t) for t in os.environ["TARGETS"].split(",")}))
 """
 
 
+@pytest.mark.selfcheck
 def test_forwarder_in_one_container_is_private_to_it(host):
     """Spike SP-fwd (build order): an agent's TCP-to-socket forwarder listens inside its
     own container, on loopback (as the_lab.api's client expects) and, to be thorough, on

@@ -69,7 +69,8 @@ candidate, else the problem's `baseline_commit`.
 
 ## 4. `lab_state` and the three hooks (`lab_view.py`, `hooks/lab_hook`)
 
-`lab_state` gives a student its assignment, allocation, open requests and trials, gives the
+`wound_down` (G25, `LabView.wound_down`, every proxied role, no arguments) is the agent's answer to the
+lab manager's wind-down message (`docs/design/control.qmd` Section 3). `lab_state` gives a student its assignment, allocation, open requests and trials, gives the
 postdoc the same for every student, and gives any other role `assignment: None`.
 
 The postdoc's answer also has `digest_due`: the id of the newest digest in `digests/` that has no
@@ -89,6 +90,9 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    only then acknowledges (`POST .../post_tool/ack`), which moves the agent's cursor (the resume
    record's `last_event_seq`, forward only, validated as an integer from 0 to the journal's last
    sequence number). A crash between the two repeats the delivery; it never loses one.
+   The cursor move (`Sessions.advance_events`) never waits for the agent's lock: `stop`, `replace` and `start` hold
+   it for the whole wind-down or start, and the hook runs under the lab's lock. While the lock is busy the move is
+   skipped and the same news is told again at the next tool call.
    What is delivered: broadcasts, events addressed to the agent (`data.agent`:
    `report.marked`, `question.answered`, `approval.decided`) and the agent's own trial states
    (`scored`, `invalid`, `failed`, `rejected`). Events of class `hidden` (a `H-` or `L-` id, or
@@ -102,6 +106,18 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
    professor, or approved and not closing leaves the student its work, so the student is blocked. The block
    is a JSON `decision: block` with the reason. After 8 blocks in a row the ninth stop is allowed
    and the journal gets `agent.stop_gate_exhausted`; any PostToolUse call resets the count.
+   **Holds added by G26**, from the specification's rule table ("budget exhausted with an extension
+   requested ... usage pause, an approval pending, queue held"): an extension request holds like any request that awaits an
+   answer (the spec's first condition, "one of its requests awaits an answer"): while it is `open` or `held`. Once the postdoc has
+   answered it (`answered`, or `closed`), it holds nothing; an earlier build held an answered `more_budget` request until it was
+   closed, and so also when the budget was not exhausted. The spec's "budget exhausted" condition adds nothing to the open-request
+   hold (an open request holds whatever the budget), so it has no code of its own. The other hold is `control.queue_held` (the lab is
+   paused for usage, or paused with `--hold-queue`). **The count of
+   blocks is a file**, `state/agents/<id>/stop_blocks`, written durably at each block and removed by a
+   tool call, an allowed stop or the exhaustion, so a restart of `serve` keeps it; a damaged file counts as
+   zero. Every Stop call also marks the agent idle (`Sessions.idle_since`) unless it blocks, and every tool
+   call clears the mark (`docs/design/sessions.qmd` Section 2.6). `agent.stop_gate_exhausted` is now
+   delivered to the agent it names (it is the news that wakes it).
 
 ## 5. Flow tools (`flow_tools.py`)
 
@@ -110,6 +126,7 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 | `write_approach_note` | student | Writes an approach record (`A-id`, branch `idea/<n>`) and asks the postdoc to agree (an `approach_note` request) |
 | `agree_approach` | postdoc | Agrees, or records objections; after the window, the student's choice stands |
 | `amend_approach` | student | Appends an amendment; one that `touches` the success test, evaluation or pool is refused |
+| `write_handoff` | student | G30: rewrites the problem's one running handoff note (`HO-P-<n>`, `problems/<P>/handoff.md`; fields `learned`, `next_ideas`, `traps_in_code`, `open_items`, all together at most `communication.handoff_max_chars`, default 12000, proposed) for the caller's own approach, refused with `invalid` until a report of it was rejected by the professor or a closing report approved (the Stop gate's approach end), `too_long` over the limit. Writing it is what the lab's replacement of the student waits for (`Control.retire`) |
 | `request_postdoc` | student | A request of reason `blocked`, `problem_change`, `more_budget`, `early_kill`, `early_success`, `overlap` or `alert`, with that reason's fields |
 | `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks or closes |
 | `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder that resolves or the id of an existing record. A revision of a returned report is allowed once while it waits (`duplicate_open` after that) |
@@ -224,8 +241,7 @@ Each item has a reason. Those marked **question** are listed for the owner in th
 
 ## 10. Not built yet (`docs/notes/plans/wp14_part2.md`)
 
-The writer of the acceptance verdict, the stop gate's
-"resume with a message", the Phase 2 and 3 tools and the rule parts that
+The writer of the acceptance verdict, the Phase 2 and 3 tools and the rule parts that
 belong to them, and the events the console must emit.
 
 ## Confidence

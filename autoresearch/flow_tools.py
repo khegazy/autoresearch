@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import LabView
+from autoresearch.lab_view import LabView, approach_ended
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -49,6 +49,7 @@ from autoresearch.records import (
     Amendment,
     Approach,
     Digest,
+    Handoff,
     Objection,
     Problem,
     Question,
@@ -66,6 +67,7 @@ from autoresearch.records import (
     next_id,
     notebook_commit,
     read_decisions,
+    record_path,
     record_sha256,
     tool_input,
     write_record,
@@ -97,6 +99,12 @@ class WriteApproachNote(tool_input(Approach, "A")):  # type: ignore[misc]
     """The A fields of an approach and its plan."""
 
     body: str = Field(max_length=BODY_MAX_CHARS)
+
+
+class WriteHandoff(tool_input(Handoff, "A")):  # type: ignore[misc]
+    """The A fields of the handoff note, and the approach whose end it is written for."""
+
+    approach: ident("A")
 
 
 class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
@@ -333,6 +341,7 @@ class FlowTools:
             Tool("write_approach_note", s, 1, WriteApproachNote, self.write_approach_note),
             Tool("agree_approach", p, 1, AgreeApproach, self.agree_approach),
             Tool("amend_approach", s, 1, AmendApproach, self.amend_approach),
+            Tool("write_handoff", s, 1, WriteHandoff, self.write_handoff),
             Tool("request_postdoc", s, 1, RequestPostdoc, self.request_postdoc),
             Tool("reply_request", s | p, 1, ReplyRequest, self.reply_request),
             Tool("submit_report", s, 1, SubmitReport, self.submit_report),
@@ -516,6 +525,40 @@ class FlowTools:
             data={"agent": agent.lab_id},
         )
         return {"approach": number, "request": request.id, "status": record.status}
+
+    def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
+        """Rewrite the problem's one running handoff note at the end of the caller's approach (G30, spec Sec. 3.3 ``handoff``; R5-31, D-050).
+
+        The note is refused unless the approach is the caller's and has ended: a report of it was marked
+        ``rejected_by_professor``, or ``approved_by_professor`` with stage ``close`` (the same end as the
+        Stop gate's). All fields together are at most ``communication.handoff_max_chars``. Writing the note is what lets
+        the lab replace the student (:meth:`finished_students`); the student is told so in its role file.
+        """
+        sub = self.sub
+        approach = self.mine(agent, Approach, a.approach)
+        decisions = read_decisions(sub.decisions.path)
+        ended = any(r.approach == approach.id and (m := current_mark(decisions, r.id)) is not None and approach_ended(r, m) for r in list_records(sub.notebook, Report) if r.originator == agent.lab_id)  # fmt: skip
+        if not ended:
+            raise Refusal("invalid", f"{approach.id} has not ended: write the handoff after a report of it was rejected by the professor, or a closing report was approved")  # fmt: skip
+        fields = {
+            n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
+        }
+        limit = sub.lab.communication.handoff_max_chars
+        if (
+            size := sum(len(item) for items in fields.values() for item in items)
+        ) > limit:  # characters of the note, not of its encoding
+            raise Refusal("too_long", f"the note is {size} characters; the most is {limit}: keep what the next student needs and drop the rest")  # fmt: skip
+        record = self.make(Handoff, id=f"HO-{approach.problem}", originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id, approach=approach.id, problem=approach.problem, **fields)  # fmt: skip
+        write_record(sub.notebook, record)
+        # Kept in the lab's state, not read back from the note: a peer on the same problem rewrites the note's ``student``.
+        marker = sub.state_dir / "agents" / agent.lab_id / "handoff"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        write_durable(marker, record_path(record))
+        return {"handoff": record.id, "path": record_path(record)}
+
+    def finished_students(self) -> dict[str, str]:
+        """Return ``{student: notebook path of its handoff note}`` for every student that wrote one (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`)."""
+        return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff"))}  # fmt: skip
 
     def agree_approach(self, agent: Agent, a: AgreeApproach) -> dict[str, Any]:
         """Agree to an approach or object to it (the reason is required); the window of ``objection_turns`` turns is closed by :meth:`step`."""
@@ -834,7 +877,8 @@ class FlowTools:
                 f"{open_now} of your questions and approval requests are still open",
             )
         number = next_id(sub.notebook, Question)
-        thread = self.messenger.send(agent, a.text, title=f"question {number}")
+        # The lab manager is a member: the console posts the professor's answer in this thread as it.
+        thread = self.messenger.send(agent, a.text, members=["lab_manager"], title=f"question {number}")  # fmt: skip
         write_record(sub.notebook, self.make(Question, id=number, originator=agent.lab_id, created_at=utc_now(), text=a.text, links=a.links, thread_id=str(thread)), show(a.text, "notebook", heading="Question"))  # fmt: skip
         self._threads = None if self._threads is None else self._threads | {thread}
         emit(

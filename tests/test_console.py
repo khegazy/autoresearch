@@ -570,13 +570,17 @@ def test_the_leaderboard_shows_rounded_scores_and_rank_only(rig):
 # ------------------------------------------------------------------------------ R-SHOW
 
 
-def test_agent_text_is_inert_on_every_page(rig):
-    lab = rig.lab
+def plant_evil(lab):
+    """Put agent text holding every R-SHOW attack (``EVIL``) into a question, an approval, an alert, a report and an approach."""
     question(lab, EVIL)
     approval(lab, EVIL)
     write_record(lab.notebook, Alert(id="AL-0001", originator="postdoc", created_at=NOW, scope={"paths": [], "data": []}, reason=EVIL, main_commit="e" * 40), "")  # fmt: skip
     reported(lab, claim=EVIL, summary=EVIL)
     write_record(lab.notebook, Approach.model_validate({**find_record(lab.notebook, Approach, "A-001")[0].model_dump(), "id": "A-002", "originator": "professor_present", "claim": EVIL}), "b")  # fmt: skip
+
+
+def assert_inert(rig):
+    """Every page of ``rig``'s console shows the text of :func:`plant_evil` as inert text (R-SHOW, spec Section 7)."""
     for page in ("/", "/agents", "/leaderboard", "/digest", "/message"):
         text = rig.get(page).text
         assert "<script" not in text and "<img" not in text and "onerror=" not in text.replace("&lt;img src=x onerror", "")  # fmt: skip
@@ -590,6 +594,11 @@ def test_agent_text_is_inert_on_every_page(rig):
     assert (
         "http://e.example/p.png" in text
     )  # an image is shown as the text typed, never loaded
+
+
+def test_agent_text_is_inert_on_every_page(rig):
+    plant_evil(rig.lab)
+    assert_inert(rig)
 
 
 # ------------------------------------------------------------------ the stand-in's pages

@@ -50,6 +50,7 @@ from autoresearch.agent import (
     check_private,
     lab_name,
     podman_env,
+    read_claude_token,
     write_managed_settings,
 )
 from autoresearch.backup import (
@@ -65,6 +66,7 @@ from autoresearch.control import (
     Control,
     UsageConfig,
     console_command,
+    end_probe,
     progress_times,
     serve_control,
 )
@@ -269,7 +271,9 @@ def check_config_repos(private: Path, site_file: Path) -> None:
         if tracked := lab_git(private, "ls-files", "--", name.split("/")[0]):
             raise ValueError(f"{private} tracks {tracked.splitlines()[0]}; `git rm --cached` it, it must stay out of git")  # fmt: skip
     for repo in (private, site_file.parent):
-        if changes := lab_git(repo, "status", "--porcelain"):
+        # `start` writes login_node.txt as soon as serve holds the lock, which is just before
+        # this check; its temporary file (write_durable) is not an edit of the configuration.
+        if changes := lab_git(repo, "status", "--porcelain", "--", ".", ":(exclude)login_node.txt.tmp.*"):  # fmt: skip
             raise ValueError(f"{repo} has uncommitted changes; commit them before the lab starts:\n{changes[:500]}")  # fmt: skip
 
 
@@ -286,7 +290,7 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
     """Create what a first start needs and leave what exists alone (cold-start step 5; spec Section 1.2).
 
     Made when absent: ``secrets/thelab_admin`` (a random login for both the_lab.api servers,
-    mode 600), the library repository, ``mirror.git`` (a bare clone of the project's main
+    mode 600), the library repository, ``trials/`` (the parent of every trial's folder), ``mirror.git`` (a bare clone of the project's main
     branch), and the ``project/`` clone, from which ``project-hidden/`` is cloned (it takes
     commits from ``project/`` only). The notebook repository is made by
     :func:`~autoresearch.records.recover_notebook`. Each clone is made beside its name and
@@ -306,6 +310,9 @@ def make_lab_folders(private: Path, lab: LabYaml, raw: dict[str, Any]) -> None:
     if not (library / ".git").exists():
         lab_git(library, "init", "-q", "-b", "main")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "trials").mkdir(
+        mode=0o700, exist_ok=True
+    )  # every trial's folder is made inside it
     source, main = (
         raw.get("project", {}).get("repo"),
         raw.get("project", {}).get("main_branch", "main"),
@@ -581,7 +588,6 @@ async def serve(
     *,
     force_takeover: bool = False,
     after_step: Callable[[int], None] = lambda step: None,
-    agent_command: Sequence[str] | None = None,
 ) -> None:
     """Run the cold start of spec Section 9, then serve the agents' sockets until told to stop.
 
@@ -596,30 +602,40 @@ async def serve(
     after_step : Callable[[int], None]
         Called with the step number (1 to 13) after each step, including the hooks; S16 uses
         it to kill the process between steps.
-    agent_command : Sequence[str] or None
-        Replaces Claude in every agent container (site tests; no real session is started).
 
     Notes
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
-    (step 2), after the Claude token file has been checked, so a bad token stops ``serve``
-    before it holds the lock; a takeover of another host's record is a decision-log entry and the
+    (step 2), after the Claude token file has been checked against ``lab_manager.agent_command`` (the placeholder
+    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``), so a bad
+    token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
     what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
     (the postdoc, ``students.count`` students and, when ``lab.professor`` is ``stand_in``, the
     stand-in) is created if it has no records, and step 12 starts it; an agent that was not
-    resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 11 also
+    resumed is an ``agent.died`` event, and step 13 is ``lab_manager.restarted``. Step 10 also ends the probe
+    session (``<lab>--usage-probe``) a crash left. After step 12 a task finishes the wind-downs a crash
+    interrupted (:meth:`~autoresearch.control.Control.finish_wind_downs`). Step 11 also
     starts the owner's control socket and the :class:`~autoresearch.control.Control` loop (usage
     rule, watchdog; WP9c) and, in a lab with templates, the console (:func:`~autoresearch.console.serve_console`;
     in a stand-in lab ``serve`` has drawn the stand-in's password and copied its materials before). The pinger, the digest and the backup run from the end of step 13. On SIGTERM,
-    SIGINT or SIGHUP the proxy and the servers stop and the lock is released; agent sessions
+    SIGINT or SIGHUP the probe session ends, the proxy and the servers stop and the lock is released; agent sessions
     are left running in tmux (the owner's ``stop`` command winds them down), and the next
     cold start ends and resumes them.
     """
     lab, site = load_config(private)
     state, root = private / "state", lab.paths.scratch
     standin = lab.lab.get("professor", "professor") == "stand_in"
-    claude_token = check_private(private.parent / "secrets" / "claude_token")
+    claude_token = private.parent / "secrets" / "claude_token"
+    read_claude_token(
+        claude_token,
+        real_claude=lab.lab_manager.agent_command is None,
+        probe_command=lab.usage.probe_command,
+    )  # refuses a scripted command with a real token, and the reverse
+    if lab.lab_manager.agent_command is not None:
+        logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
+    if lab.usage.probe_command is not None:
+        logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
         read_admin(
             private
@@ -643,6 +659,7 @@ async def serve(
     control_socket: asyncio.Task[None] | None = None
     control_loop: asyncio.Task[None] | None = None
     console_task: asyncio.Task[None] | None = None
+    wind_downs: asyncio.Task[list[str]] | None = None
     try:
         # The one writer objects of the journal and the decision log: a second would repeat sequence numbers.
         # The decision log is opened after step 3: a refused configuration must not leave a notebook folder behind.
@@ -745,7 +762,7 @@ async def serve(
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            command=agent_command, claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
             standin_password=draw_standin_password(private / "secrets") if standin else None,  # drawn at every start, before the stand-in can start
         )  # fmt: skip
         records, found = sessions.load()
@@ -788,6 +805,7 @@ async def serve(
         ):  # the dead serve's scorer and fetch containers and folders
             await asyncio.to_thread(submission.clean_after_crash)
         shutil.rmtree(sockets / "env", ignore_errors=True)
+        end_probe(sessions)  # the dead serve's probe session, if it left one
         after_step(10)
         live = [
             sessions.proxy_agent(a)
@@ -830,6 +848,7 @@ async def serve(
         control = Control(
             sessions, events, lab.usage, add_agent, reload,
             partial(progress_times, lab.paths.notebook, state), sockets,
+            finished=parts.flow.finished_students if parts.flow is not None else dict,
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
         await sockets_up(control_socket, [sockets / "control.sock"])
@@ -842,11 +861,17 @@ async def serve(
         # Rewritten at every start (spec Section 1.4).
         write_managed_settings(root / "claude-code", site.site_hook)
         problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
+        wind_downs = asyncio.create_task(
+            asyncio.to_thread(control.finish_wind_downs)
+        )  # a wind-down a crash interrupted waits for its agent: not in the cold start's way
         for agent_id, error in problems.items():
             logger.error("agent %s was not resumed: %s", agent_id, error)
             emit(events, "agent.died", agent_id, f"{agent_id} was not resumed: {error}", data={"agent": agent_id, "cause": "not_resumed"})  # fmt: skip
         after_step(12)
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed")  # fmt: skip
+        rehearsal = (
+            lab.lab_manager.agent_command is not None
+        )  # the owner is told in the one event of every start
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
@@ -883,12 +908,23 @@ async def serve(
         for task in (control_socket, submission_task, console_task):
             if task is not None:
                 task.cancel()
-        for task in (control_socket, control_loop, submission_task, console_task):
+        for task in (
+            control_socket,
+            control_loop,
+            submission_task,
+            console_task,
+            wind_downs,
+        ):
             if (
                 task is not None
             ):  # an error of the task was raised above; the clean-up goes on
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+        if (
+            sessions is not None
+        ):  # after the control loop: nothing starts the probe again
+            with contextlib.suppress(Exception):
+                end_probe(sessions)
         for task in (
             backups,
             pinger_task,
@@ -941,7 +977,7 @@ def reload_config(
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
     the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
-    existing agent without a model. The files are compared as ``serve`` read them (``raw``,
+    existing agent without a model, and a change of ``lab_manager.agent_command`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
     new file. Nothing is applied unless every check passes, the first of which is that both
@@ -965,6 +1001,16 @@ def reload_config(
     check_config_repos(private, new.paths.site_file)
     reloadable = {"agents", "lab_manager", "usage"}
     new_raw = yaml.safe_load((private / "lab.yaml").read_text())
+    for key, was, now in (
+        (
+            "lab_manager.agent_command",
+            sessions.config.agent_command,
+            new.lab_manager.agent_command,
+        ),
+        ("usage.probe_command", control.usage.probe_command, new.usage.probe_command),
+    ):  # the token file was checked against both at the start
+        if was != now:
+            raise ValueError(f"{key} cannot change while the lab runs (the token file was checked against it); stop and start the lab")  # fmt: skip
 
     def fixed(
         file: dict[str, Any],
@@ -1170,7 +1216,7 @@ def _lab_tools(
         trials = TrialTools(submission)
         view = LabView(submission, trials, sessions)
         messenger = Messenger(
-            submission.clients["visible"], lambda agent_id: sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
+            submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger)
         gets, posts = view.routes(lock)
@@ -1223,15 +1269,19 @@ def start(
     LockHeld
         If a lab manager holds the lock, or ``serve`` did not claim it.
     autoresearch.backup.BackupError
-        If the newest restore was interrupted (the message names the command that finishes it).
+        If the parent folder of ``paths.backup_dir`` does not exist, or the newest restore was interrupted (the message names the command that finishes it).
     ValueError
         If ``paths.backup_dir`` is a link, is not yours, or has a group or other permission bit.
     """
     # Refuse a lab that serve could not read, before anything starts.
     lab, _ = load_config(private)
     # Backups hold credentials (proxy tokens, the servers' admin login): the folder must be the
-    # owner's alone, checked now rather than at the first nightly backup.
-    lab.paths.backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # owner's alone, checked now rather than at the first nightly backup. Only the last folder is made (the runbook,
+    # docs/design/test_lab.qmd Section 2): intermediate folders would get the umask's mode, not 700.
+    try:
+        lab.paths.backup_dir.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError as error:
+        raise BackupError(f"{lab.paths.backup_dir.parent} does not exist: make the parent folder of paths.backup_dir (mode 700) first; `start` makes only the last folder") from error  # fmt: skip
     check_private(lab.paths.backup_dir, folder=True)
     if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (

@@ -1088,3 +1088,70 @@ reviewed by an agent with a fresh context that wrote tests meant to fail, and th
   (YAML reads an unquoted `17:30` as the number 1050).
 - **Left open:** `issues/phase1_round1_leftovers.md`; the candidate site test is repaired and not
   yet run; nothing here has run with a real agent, browser or Slurm job.
+
+**D-067. Phase 1, round 2: sessions part 2, the images, the token-free wall proofs, and the plan
+of the dress rehearsal (15 Dec 2026).**
+- **Built** (gaps G24 to G28, G30, G36, G38, G40 of `plans/phase1_completion.md`; spec row R5-44):
+  a first prompt and the wake-up of an idle agent; wind-down as a lab tool; the Stop gate's
+  missing holds; the status-line hook and the lab's own usage reading through a probe session; a
+  fresh student at each approach end with a handoff note; the placeholder token; both images,
+  recorded by digest in the test lab; 16 wall-proof tests for S6, S11, S18 and S19, all passing on
+  a Perlmutter login node; the candidate site test, which passed on Perlmutter (two debug jobs of
+  about 82 s, 32 hidden runs scored in the real scorer container, a verdict written).
+- **Found by the reviews and fixed:** a wake-up could end an agent in the middle of a long tool
+  call; the usage probe's status line ran under the login node's Python 3.6 and could never
+  answer (the fake had hidden this); any id counted as a record once a handoff note existed; a
+  student whose note a peer rewrote was never replaced; wake-ups reset the no-progress clock, so
+  a stuck agent was never reported.
+- **Calls by the lead agent:**
+  - Wake-ups are capped at three without progress, then the existing `agent.no_progress` event
+    tells the professor. *Why:* each wake-up restarts the session and re-reads its whole context.
+    The numbers (300 s idle, 15 minutes between wake-ups, three) are provisional.
+  - A scripted agent command is accepted only with the placeholder token. *Why:* a scripted
+    command must never receive a real token, and a production lab must not run scripted agents
+    silently.
+  - A retiring student is asked to wind down before it is replaced, through the same path as the
+    owner's `replace`. What becomes of its trials, requests and questions is unchanged and is owner
+    question Q-FLOW-2.
+  - The Stop gate's budget hold follows the generic rule (an open request holds). The coding agent
+    showed that the narrower rule first asked for would contradict the spec's first condition.
+  - The site tests no longer get the fake scorer child, which had hidden the real scorer from the
+    candidate site test.
+- **Job use the owner should know:** the candidate site test was run five times, not once, so ten
+  debug jobs (79 to 141 s each) were used; the first four runs failed on a wrong interpreter and
+  on faults in the test, not in the lab.
+- **The dress rehearsal** is planned in `plans/dress_rehearsal.md` and was checked adversarially
+  (Revision 1 there: 23 corrections). It runs as its own instance on scratch with scripted agents;
+  at most 9 debug jobs, about 1.0 node-hour at most. Four owner questions (Q-REH-1 to 4); S5 is
+  not run without the owner's word.
+- **Left open:** `issues/phase1_round1_leftovers.md`, items 13 to 18. Everything that depends on
+  a real Claude session is marked not verified.
+
+**D-069. The dress rehearsal, and the six lab bugs it found (15 Dec 2026).**
+- **What ran:** the rehearsal of `plans/dress_rehearsal.md` (`tests/rehearsal/run.py`), a separate lab instance with
+  scripted programs in place of Claude, on a Perlmutter login node. No Claude tokens were used.
+- **Bugs of the lab it found, each fixed with a test:**
+  1. The pasta failure in a tmux pane shows only `netlink: Unexpected sequence number`, so the retry of a failed
+     start never fired, and the postdoc was recorded `start_failed` (`sessions._TRANSIENT`).
+  2. A new lab had no `<scratch>/trials` folder, so its first `submit_trial` answered 500 (`make_lab_folders`).
+  3. A question to the professor was a private thread without the lab manager, so the console's answer was refused by
+     the_lab.api with 400 (`ask_professor`, and the Messenger's id lookup of `lab_manager`).
+  4. A job cancelled while it was still pending kept its reserved charge (`Submission.settle_experiment`; see
+     `docs/sites/perlmutter.qmd`, Section 14).
+  5. An agent's news hook waited for the agent's own lock while a stop or a replace held it, under the lab's single
+     lock. Every agent's tools froze for the length of a wind-down, and every agent was recorded as stopped mid-turn
+     (`Sessions.advance_events` now skips when the lock is busy).
+  6. On a loaded login node, `serve` saw the temporary file of `start`'s `login_node.txt` as an uncommitted change and
+     ended (`check_config_repos`).
+- **Faults of the driver, not of the lab:** it expected the stand-in to keep running through a usage pause (the
+  spec's rule pauses every agent); it read an agent record before it existed; its scorer site test skipped for an
+  image named by digest.
+- **Result:** the last full run passed every stage. This is inferred from Slurm's records and the removed instance folder,
+  not read from its log (`docs/design/test_lab.qmd`, Section 9). Job use for all runs: 22 debug jobs, 0.51 node-hours,
+  at most 2 at once.
+- **Also fixed with it (CI only):** the crash clean-up at every `serve` start looked for `podman-hpc` on the fixed host
+  path and refused to start without it. GitHub's runners have none, so every test of a real `serve` failed there,
+  while on Perlmutter the same tests quietly ran the real `podman-hpc ps`. Without the tool, no container can have
+  been left, so the clean-up now logs a warning and goes on; a `podman-hpc ps` that fails still refuses.
+- **Left open:** `wound_down` still takes the lab's lock, so a long `Submission.step` can delay it past the grace
+  (`issues/long_waits_under_the_lab_lock.md`). S2, S5 and S9 were not run (they wait for the owner).

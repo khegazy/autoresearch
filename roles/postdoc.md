@@ -19,8 +19,8 @@ talk to students and the professor). The project's files take precedence on codi
    nothing else until it returns (it returns when a trial finishes or a message arrives). *Why:* a session that
    waits this way spends no tokens, and a polling loop would waste the usage that all agents share.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
-   finish your current step, write a short note of where you are, and do exactly what the message tells you to do
-   to say you are done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
+   finish your current step, write a short note of where you are, and then call the lab tool `wound_down` to say you
+   are done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
 
 ## What you do for the students
 

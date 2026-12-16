@@ -117,14 +117,16 @@ with scripted agents; run them first that way, then once with the live lab.
    `tests/test_sessions.py`). **Not verified live.**
 2. **A crashed agent.** Kill one agent's container with `podman-hpc rm -f test-lab--<agent id>` (the container is named
    `<lab>--<agent id>`, `agent.lab_name`). Expected: within one watchdog period (`lab_manager.watchdog_minutes`, 30) the
-   watchdog finds the dead pane and `Sessions.revive` restarts the agent; a fourth crash within six hours stops it
+   watchdog finds the dead pane and `Sessions.revive` restarts the agent; the third death within six hours stops it
    with the reason `crash_loop` and pings the owner (`docs/design/control.qmd`). **Not verified live.**
 3. **Usage at 95 percent.** Give the lab a usage reading of 95 percent (in the rehearsal, through a fake probe session;
    live, only the real reading can do it). Expected: every agent is paused, the owner is told, and when the reading falls
    below the limit the agents restart one at a time, `usage.resume_stagger_minutes` (5) apart
    (`docs/design/control.qmd`). **Not verified.**
-4. **A damaged message file.** Stop the lab (`autoresearch stop <pa>/private/test-lab`), damage `visible/messages.json`
-   of the server's `.the_lab/` folder, then run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
+4. **A damaged message file.** Stop the lab: `autoresearch stop <pa>/private/test-lab` only winds the agents down, so
+   also end `serve` with `kill -TERM <pid>` (the `pid` in `state/serve.lock`) and wait until the record is gone, because
+   `restore` refuses while a server socket answers. Then damage `visible/messages.json`
+   of the server's `.the_lab/` folder, run `autoresearch restore <pa>/private/test-lab <YYYY-MM-DD> --only
    visible/messages.json` with the date of a complete backup, and `autoresearch start <pa>/private/test-lab`. Read
    `backups/lost/<time>/record.json` afterwards, and cancel by hand any job submitted after the backup
    (`docs/design/backup.qmd`, Section 1). **Not verified live.**
@@ -138,6 +140,132 @@ with scripted agents; run them first that way, then once with the live lab.
 - The private evaluator, laid over an export of the project repository, scored a hidden run through the lab's own
   scorer program (`autoresearch.scorer.score_outputs`) and named its case. The private repository's tests pass.
 - Nothing else. No image was built, no job was submitted, no agent was started, and no console route was called.
+
+## 8. Wall proofs
+
+The proofs S6 (nothing an agent writes or commits can change a protected thing), S11 (no outside process reaches the
+lab's sockets), S18 (nothing hidden shows in what an agent or the stand-in can read) and S19 (one agent finds nothing
+of another, and nothing runs on the lab side because an agent planted it) need no Claude token for most of their
+items. They run with a **scripted agent**: a Python or shell script as the container's command, in a real agent
+container of the sessions image, against the real proxy and the patched the_lab.api, with a token that is no
+token. All are marked `selfcheck`, so `autoresearch self-check` (`backup.qmd`, Section 8) runs them. The new ones are
+in `tests/site/test_walls_site.py` (16 test items); items that an existing site test already proves point to it. Run
+them with the `09c` environment's `python -m pytest -m site tests/site/test_walls_site.py`, from the repository
+after `source scripts/dev_env.sh` (the in-process fake scorer child must run under that interpreter), with
+`AUTORESEARCH_PRIVATE` set for the check of the repositories.
+
+| Proof item | Test | Status (15 Dec 2026) |
+| --- | --- | --- |
+| S6: from a container, resume a held queue, create an experiment, set a hold flag and post as the professor fail; a message stays the agent's own | `test_walls_site.py::test_s6_the_proxy_refuses_the_attack_routes_and_a_message_stays_the_agents_own` | Passed |
+| S6: the job script, `lab.yaml` and hidden data are not mounted in an agent container | `test_walls_site.py::test_s6_the_job_script_lab_yaml_and_hidden_data_are_not_mounted_in_an_agent_container` | Passed |
+| S6: an edited, deleted, linked or mode-changed metric, committed with the hooks skipped, is refused by gate 3 | `test_walls_site.py::test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped` (four cases) | Passed |
+| S6: a package that shadows the evaluator module is refused by gate 3 and cannot change what the scorer runs | `test_walls_site.py::test_s6_a_shadowed_evaluator_never_reaches_the_scorer` | Passed before the rule below (gate 3 let the package through); **not run since the rule was added** |
+| S6, R-SHOW: agent text is inert on every console page; cross-site logins are refused | `test_walls_site.py::test_s6_the_console_shows_agent_text_as_inert_text_on_its_socket_and_refuses_cross_site_logins`; the same attack strings in each medium: `tests/test_show.py`, `tests/test_pings.py`, `tests/test_records.py` | Passed (the console one, over the real socket; the others are unit tests) |
+| S6: the managed settings and the guard cannot be written or removed from inside | `test_agent_image.py::test_read_only_mounts_stay_read_only_and_the_user_has_no_privilege`, `::test_planted_python_startup_code_does_not_run_in_the_guard` | Passed |
+| S11: the lab's sockets are absent from a container and no lab TCP port is open | `test_walls_site.py::test_s11_no_lab_socket_and_no_tcp_port_reach_an_agent_container`; the real `serve` on sockets only: `test_sessions_site.py::test_the_real_cold_start_serves_on_sockets_only_and_stops_cleanly` | Passed |
+| S11: a second agent container and an outside process are refused by a proxy socket | `test_walls_site.py::test_s11_a_second_agent_and_a_foreign_user_are_refused_by_the_proxy_socket`; `test_agent_image.py::test_default_user_namespace_is_refused_by_a_private_socket` | Passed |
+| S11: the network and filesystem wall (no route to the host or the Internet except through the forwarder) | `test_agent_image.py::test_network_and_filesystem_wall`; `test_container_wall.py::test_agent_container_is_walled` | Passed |
+| S18: a scripted search of the disk and of every route finds no hidden material | `test_walls_site.py::test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_material` | Passed |
+| S18: after a full evaluation, nothing an agent or the stand-in reads shows a hidden value | `test_walls_site.py::test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_reads_shows_a_hidden_value` | Passed |
+| S18: no hidden file is in the public repository, the project repository or the mirror | `test_walls_site.py::test_s18_no_hidden_file_is_in_the_public_or_project_repository` | Passed |
+| S18: the token is in no command line, and the environment holds only the expected variables | `test_agent_image.py::test_token_never_appears_in_any_command_line`, `::test_environment_holds_only_the_expected_variables`, `::test_a_mount_variable_in_the_containers_environment_mounts_nothing` | Passed |
+| S19: one agent finds nothing of another agent's container | `test_walls_site.py::test_s19_one_agent_container_finds_nothing_of_another_agents_container`; `test_agent_image.py::test_two_agents_share_nothing_but_the_host_user`; `test_container_wall.py::test_forwarder_in_one_container_is_private_to_it` | Passed |
+| S19: planted git hooks and settings run nowhere on the lab side (gate 3's bundle and import) | `test_walls_site.py::test_s19_a_planted_git_hook_runs_nowhere_on_the_lab_side`; `test_fetch_site.py` (both tests: the real bundle container and the refusals) | Passed |
+| S19: the tmux socket, the job folders and Slurm are out of reach | `test_walls_site.py::test_s19_the_tmux_socket_the_job_folders_and_slurm_are_out_of_reach` | Passed |
+| S19, bounds: a container's memory, processes and image are limited and read-only | `test_agent_image.py::test_the_container_is_bounded_and_its_image_read_only` | Passed |
+| S6: Claude Code ignores hooks and permission rules in the agent's own user settings, and a planted `.claude/settings.local.json` in the clone | **Not run: needs the token** | Not run |
+| S18: a model-driven search (shell, Internet, the repositories) finds no hidden material, and no ranking key is in any message an agent writes | **Not run: needs the token** | Not run |
+| S19: cross-session messaging is refused (`crossSessionInbound`, the denied `SendMessage` and `ListAgents` tools) | **Not run: needs the token** | Not run |
+| S18 and S19, plan addition: a session cannot print or send out its own token | **Not run: needs the token** | Not run |
+
+Two stand-ins are worth stating. First, the build plan's "an outside process of another user on the login node" cannot
+be created without a second account; the test uses a container in the default user namespace (a subordinate uid of
+the same host user), which the socket mode 0600 refuses, and a second agent's identity on the first agent's socket,
+which the proxy refuses with 403. Second, a real `serve` listening on no TCP port is checked by the cold-start site
+test, not by `test_walls_site.py`.
+
+**A finding of the shadow test.** Gate 3 first did not refuse a package `evaluate/__init__.py` next to the protected
+module `evaluate.py`: the package reached the mirror. It could not change a score, because the scorer's `/eval` is
+`scoring.stage_evaluator`, an export of the pinned commit from the lab's own clone, and the test asserts that
+the staged evaluator is the pinned one. Gate 3 now also refuses a path that shadows a protected Python module
+(`git_fetch.fetch_commit`), so the protected list means what it says; the pinned export stays the wall. The site test was
+changed to expect the refusal and has not been run since (`tests/test_phase1_round2.py` tests the rule with the fakes).
+
+## 9. Running the dress rehearsal
+
+**Run on 15 December 2026.** The rehearsal was run on a Perlmutter login node, in whole and stage by stage, until it
+passed. Each failure of the lab (six bugs in all, listed in decision D-069) was fixed with a test before the next run. The last run
+passed every stage from `preflight` to `cleanup`. That last result is inferred, not read: its log was in `/tmp` of a
+login node the session then left, but Slurm shows that its trial jobs and both cancellation cases ran, and the
+instance folder was removed, which only the closing `cleanup` does after every stage has passed. All runs together
+used 22 debug jobs and 0.51 node-hours (`sacct`). Nothing here involved a real Claude session. It is the rehearsal of `docs/notes/plans/dress_rehearsal.md` (read it first, with its "Revision 1" at the end,
+which overrides the text above it): a real `autoresearch start` and `serve` for a separate lab instance, `rehearsal`,
+with scripted programs in place of Claude (`tests/rehearsal/agent.py`, one role file per role). The driver is
+`tests/rehearsal/run.py`. It builds the instance, starts it, kills and damages what the recovery cases need, and checks the
+lab's records and events. It sends nothing outside (Slack off, no e-mail channel, no `mail` in its site file) and
+writes only below `--root`.
+
+**Before the first command.**
+
+1. Work from a clean worktree at a named commit that holds the Phase 1 branches and `tests/rehearsal/` (the scripted
+   program `agent.py`, the scenarios, and `build_roles.py` with its function `build_role_files`). `git status
+   --porcelain` must print nothing there. The driver runs the code of that worktree (`PYTHONPATH`) and mounts its `hooks/`.
+2. No other Slurm job of yours may be queued or running until the cleanup. The preflight refuses otherwise.
+3. Case 3 ends the pause with the owner's `resume`, or, with `--probe`, through the lab's own reading: `prepare` then
+   sets `usage.lab_reading: probe_session` and `usage.probe_command` to `tests/fakes/claude.py` (the lab accepts that setting
+   only with the placeholder token), and writes the fake's limits file (five-hour 90 percent) before anything starts.
+
+**The commands** (`<wt>` is the worktree, `<pa>` is `~/projects/autoresearch`, `<sa>` is `$SCRATCH/projects/autoresearch`).
+Run each stage in the background and wait for it to end; a stage that times out says what it waited for, and running it
+again waits on.
+
+```bash
+cd <wt> && source scripts/dev_env.sh
+export UV_PROJECT_ENVIRONMENT=$AUTORESEARCH_SCRATCH/venvs/09c PYTHONPATH=$PWD
+unset AUTORESEARCH_RUN_S15            # with it, the S6 test submits a Slurm job outside the lab
+run() { uv run --no-sync python tests/rehearsal/run.py "$1" --root <sa>/rehearsal --source <pa>/private/test-lab "${@:2}"; }
+run preflight
+run prepare [--probe] [--digest-minutes 90] [--backup-minutes 120]
+run start
+run flow
+run recover
+run site
+run digest          # waits for digest.time; run it again if it times out earlier
+run restore         # waits for backup.time; run it again if it times out earlier
+run cleanup         # at any time; add --remove-root once the findings are written
+```
+
+Add `--dry-run` to any stage to print every external command it would run, without running any and without waiting.
+
+| Stage | What it does | What it checks |
+| --- | --- | --- |
+| `preflight` | Reads the test lab's `lab.yaml` and nothing else of it. | The worktree is clean; both images are in the podman store by digest; `import the_lab` works in the_lab.api's Python; no Slurm job of yours is queued; logind does not end your processes at logout (`busctl`); `--root` is new or empty and does not overlap the real lab's folders, this worktree or the podman store; the memory headroom is above `admission_min_free_gib`. Prints what it will use. |
+| `prepare` | Clones the test lab's private repository into `<root>/private/rehearsal`; derives the site file without `mail` and `qos.shared`; writes the placeholder token; has `build_role_files` (`tests/rehearsal/build_roles.py`) write the role files from `agent.py` and the scenarios; makes one commit of settings (instance name, paths on scratch, Slack off, no e-mail channel, `agent_command`, 2 seeds per arm, 2000 steps at most, digest and backup times, and the lab's own hard stops: `jobs.total_max: 2`, `budget.project` of 1 node-hour, `budget.problem.full_evals: 1`). | Loads everything through `load_config`, `Settings`, `SiteSettings` and `PingConfig`, and refuses if anything could leave the rehearsal or lie outside `--root`. Run it on the day, a few minutes before `start`: the digest and backup times are set from the clock. |
+| `start` | `autoresearch start` of the instance (detached: `serve` runs in the lab's own tmux server and does not depend on your terminal). | The lock is alive; four containers; `lab_manager.restarted` says 0 of 4 were not resumed; the stand-in has `materials/`. |
+| `flow` | Waits for the scripted agents through steps 2 to 15 and 13b; kills `serve` with `kill -KILL` while the student jobs run and starts it again (case 1). | Each step's events and decisions; after the restart, every agent has its old session id and `stop_reason: lab_restart`; each of the 8 trials is scored once and counted once; the jobs are `COMPLETED`; the postdoc was nudged once (it calls `Stop` and goes quiet; the lab nudges an agent idle for 300 s at one of its 30-second cycles, so about 5.5 minutes later, with the stand-in's answer waiting); the candidate has exactly one `acceptance` decision, its reservation was released, student1 saw the same verdict on the leaderboard, and its events carry `data.hidden`. The **value** of the verdict is only reported: the plan expects `rejected` (both arms run the baseline's code), `accepted` would be a false acceptance and `not_judged` a failed hidden run or the acceptance rule's refusal of arms without seed spread. |
+| `recover` | Removes `rehearsal--student2-g1` (case 2); asks student1 for a usage reading of 95 percent (case 3) by writing `~/.rehearsal/usage_request.json`, the `rate_limits` object of the status line's input, which the program hands to `hooks/status_line` once; then ends the pause with `resume` (or lets the fake probe end it). | The watchdog started the student again and its program ran the `resume` hook (a new `resume` line in its `steps.jsonl`); the lab paused for `usage`, every agent, the stand-in too; the pause ended and every agent runs (with `--probe`: reading 90, no dispute, the programs' `resume` lines about 60 s apart: a record keeps only the first start). |
+| `site` | Writes `~/.rehearsal/go` for student2, which waits for it after the verdict so that S3 and S7 cannot start during the recovery cases; watches for student2's sleeping batch (S3) and for the reverted batch, which it cancels with `scancel <id>` while the job is still pending (S7, at most two tries); then runs the scorer's wall test in a tmux session `rehearsal--s6` of the lab's tmux server (S6). | S3: `sacct` says `TIMEOUT`, student2's four trials (from its `steps.jsonl`) failed with reason `walltime` in the lab's records and in what student2 saw, the charge equals `ElapsedRaw` times nodes. S7: `sacct` gives digits, the lab charged the job nothing, the four trials failed (the reason the lab gave them is printed, not asserted). Step 17b: the close report was approved, `student2-g1` is `replaced`, `student2-g2` runs. S6: the pytest exit code is 0 and the log says passed. |
+| `digest` | Waits. | `digest.ready` and the stand-in's `digest_read`. |
+| `restore` | `autoresearch stop`; `kill -TERM` of `serve`; cuts `messages.json` to half after copying it aside; `autoresearch restore <date> --only visible/messages.json`; `start`; `resume` (case 4). | Agents `stopped` with `stop_reason: owner_stop` (the stand-in alone `stopped_mid_turn`); the restore record is `completed` and the file equals the backup's; all agents run again; the stand-in wrote an experience report (step 21). |
+| `cleanup` | Lists, then removes only the rehearsal's own: `serve` (`stop`, then `kill -TERM`, then `kill -KILL` if it does not end; a `stop` that hangs does not stop the cleanup), the_lab.api servers (found by their exact `--uds` socket), jobs `thelab-rehearsal--*`, containers and tmux sessions `rehearsal--*` (each pane's text is first saved to `<root>/driver/panes/`: `serve` logs only there), the sockets folder. With `--remove-root` also `--root`, which holds a copy of the hidden case set, but only a root whose `driver/preflight.json` shows that this rehearsal's preflight checked it. Refuses on a login node other than `serve`'s. | Prints each leftover with "ours" or "not ours, left alone". |
+
+**Files between the driver and the programs.** All are in the program's `~/.rehearsal` (the agent's home, `<root>/lab/agents/<id>/home/.rehearsal`; the stand-in's is `<root>/lab/standin/home/.rehearsal`), and their names are the constants of `tests/rehearsal/agent.py` (`STEPS`, `FAILED`, `USAGE_REQUEST`, `GO`), which the driver imports: `steps.jsonl` (the program's journal, read by the driver), `FAILED` (written by a program that stopped itself), `usage_request.json` and `go` (written by the driver). **Every stage stops at once, before it acts and at every wait, with the content of a `FAILED` file** (only `cleanup` goes on).
+
+**Marks and reruns.** Each finished stage leaves `<root>/driver/<stage>.json`, and a rerun says "already done". An action
+that is harmful twice (the `kill -KILL`, the container removal, the usage request, each cancel, the damage, the restore)
+leaves `<root>/driver/<action>.json` first; a rerun finds it and does not act again. Each recovery case is asserted once (`case-1`, `case-2`, `case-3-paused`, `case-4`), so a rerun after it goes on from where the lab is instead of waiting for jobs, a pause or stopped agents that are gone. Every wait also stops when the lab has stopped an agent as `crash_loop` or `start_failed` (with the lab's last `agent.died` text) and when the lab has submitted more than 9 jobs. A stage whose predecessor has not
+finished stops and names it. If the login node is lost, run `start` on another node: that is case 1 again, unplanned.
+
+**Stopping early.** `run cleanup` at any time ends everything of the rehearsal and nothing else. It never uses `pkill`,
+`scancel -u`, `podman-hpc rm -a` or `tmux kill-server`.
+
+**The largest charge.** A debug job that asks for 2 or more GPUs gets the whole node, so each job is charged one node
+for its elapsed time. A job that Slurm ends for its walltime runs at most `KillWait` (30 s) longer, and `OverTimeLimit` is
+0 (read on 15 Dec 2026). Each job asks for 6 minutes, so each costs at most 6.5 minutes, which is 6.5 / 60 = 0.108
+node-hours. At most 9 jobs run (2 student batches, 2 hidden arms, 2 reruns of failed hidden runs, S3, and S7 with one
+repeat): 9 x 0.108 = 0.975, about **1.0 node-hour**, never more than 2 at once. The expected charge is about 0.35. The
+figures are node-hours, not allocation units: the allocation's charge factor is not in the repository.
+(Plan `dress_rehearsal.md`, Section 6.3 and Revision 1, item 15.)
 
 ## Confidence
 

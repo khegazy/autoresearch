@@ -24,7 +24,7 @@ backup.
 | Command or setting | What it does |
 | --- | --- |
 | `backup.time`, `backup.timezone`, `backup.keep` in `lab.yaml` | When the nightly backup is due (default `03:00`, `America/Los_Angeles`) and how many complete backups are kept (default 14). **Proposed**: the specification has no backup keys. |
-| `paths.backup_dir` in `lab.yaml` | Where the backups go. Required, with no default (owner, 14 Dec 2026, Q-ENV-7): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, because home is small and scratch is purged. `start` makes it with mode 700 if it is missing, and refuses a folder that is a link, not yours, or open to group or others, because backups hold credentials; `backup()` checks it again before each write. |
+| `paths.backup_dir` in `lab.yaml` | Where the backups go. Required, with no default (owner, 14 Dec 2026, Q-ENV-7): the group's CFS project folder, `<CFS>/khegazy/<project>/backups`, because home is small and scratch is purged. `start` makes the last folder with mode 700 if it is missing (its parent must exist: a missing parent is refused with a message), and refuses a folder that is a link, not yours, or open to group or others, because backups hold credentials; `backup()` checks it again before each write. |
 | `serve` | Writes `<backup_dir>/<YYYY-MM-DD>/` once a night. If the lab manager was down at the due time, it backs up as soon as it runs again. |
 | `autoresearch restore <private repo> <date> [--only NAME ...]` | Puts the backup of `<date>` back. Refuses while a lab manager may run. Moves what it replaces to `backups/lost/<time>/` and writes `record.json` there, listing what was lost. |
 | `autoresearch self-check <private repo>` | Step A5 of the setup checklist (Section 8). Exits 0 only if every check passed. |

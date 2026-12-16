@@ -1,0 +1,23 @@
+{
+ "agent": "postdoc",
+ "role": "postdoc",
+ "steps": [
+  {"name": "03-typed-line", "typed": true, "poll_s": 5, "deadline_s": 7200, "expect": {"line": {"min": 1}}, "save": {"typed": "line"}},
+  {"name": "04-problem", "tool": "write_problem_statement", "args": {"question": "${typed}", "success_test": "The new method beats the plain network on the hidden cases by more than delta.", "baseline": "The plain fully connected network on the main branch of the project.", "site": "perlmutter"}, "expect": {"problem": {"has": "P-"}}, "save": {"problem": "problem"}},
+  {"name": "05-allocate-student1", "tool": "allocate_budget", "args": {"problem": "${problem}", "student": "student1-g1", "node_hours": 8.5, "trials": 40}, "expect": {"approval": {"has": "AR-"}}},
+  {"name": "05-allocate-student2", "tool": "allocate_budget", "args": {"problem": "${problem}", "student": "student2-g1", "node_hours": 1.5, "trials": 40}, "expect": {"allocation.trials": 40}},
+  {"name": "08-wait-approaches", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches_to_agree": {"min": 2}}, "save": {"proposed": "approaches_to_agree.*.approach"}},
+  {"name": "08-agree", "each": "proposed", "tool": "agree_approach", "args": {"approach": "${item}", "decision": "agreed"}, "expect": {"status": "agreed"}},
+  {"name": "12-wait-reports", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"requests": {"min": 2}}},
+  {"name": "13-find-reports", "glob": "problems/*/reports/RP-*.md", "under": "notebook", "poll_s": 5, "deadline_s": 300, "expect": {"files": {"min": 2}}, "save": {"reports": "files|stem"}},
+  {"name": "13-verdict-refused", "tool": "record_verdict", "args": {"report": "${reports.0}", "accept": true}, "expect": {"ok": false, "code": "invalid"}},
+  {"name": "13-verdict", "each": "reports", "tool": "record_verdict", "args": {"report": "${item}", "accept": true, "verdict": "good"}, "expect": {"mark": "accepted_by_postdoc"}},
+  {"name": "13b-ask", "tool": "ask_professor", "args": {"text": "May the students go on with their next steps?"}, "expect": {"question": {"has": "Q-"}}},
+  {"name": "13b-stop", "stop": true, "expect": {"decision": "allow"}},
+  {"name": "13b-idle", "idle": true},
+  {"name": "13b-nudged", "expect": {"catch_up": {"has": "reason: nudge"}}},
+  {"name": "17b-wait-close", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"requests": {"min": 1}}},
+  {"name": "17b-find-reports", "glob": "problems/*/reports/RP-*.md", "under": "notebook", "poll_s": 5, "deadline_s": 300, "expect": {"files": {"min": 3}}, "save": {"all_reports": "files|stem"}},
+  {"name": "17b-verdict", "tool": "record_verdict", "args": {"report": "${all_reports.-1}", "accept": true, "verdict": "bad"}, "expect": {"mark": "accepted_by_postdoc"}}
+ ]
+}

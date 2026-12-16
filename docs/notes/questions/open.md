@@ -321,3 +321,92 @@ never collide.
 - **Meanwhile:** the build does (a); the generator script in the private test lab keeps the list
   of sections, so putting it back is one line.
 - **Your answer:**
+
+---
+
+## Q-FLOW-2. What becomes of a replaced student's trials, requests and questions?
+
+- **Asked by:** the lead agent, 15 Dec 2026, from the second sessions track.
+- **Why it is asked:** a student is replaced by a fresh one at each approach end (Q-FLOW-1), and
+  you can replace one with the `replace` command. Decisions D-049 and D-050 do not say what
+  happens to what the old student left: trials still queued or running, requests waiting for an
+  answer, and open questions. Today nothing is done: the trials run on under the old id, the
+  requests and questions stay open for an agent that no longer exists, and the successor sees none
+  of them.
+- **Options:** (a) trials run on and stay charged to the approach; open requests and questions are
+  closed with the reason "agent replaced", and the postdoc is told. (b) Everything moves to the
+  successor, which answers for it. (c) Leave it as it is.
+- **Trade-offs:** (a) leaves nothing addressed to a dead agent, and a fresh student starts clean,
+  which is the purpose of the replacement. (b) keeps continuity and hands a fresh agent work it
+  has no context for. (c) leaves stale items in "Needs you" and in the postdoc's view.
+- **Recommendation:** (a).
+- **Meanwhile:** (c), unchanged; both replacement paths share one code path, so the change is in
+  one place.
+- **Your answer:**
+
+---
+
+## Q-REH-1. Where does the dress rehearsal's private repository live?
+
+- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026 (`plans/dress_rehearsal.md`,
+  Section 9). The rehearsal is a real `serve` on Perlmutter with scripted agents and no token.
+- **Why it is asked:** `serve` reads the token from the folder beside the private repository, so
+  the place decides which token slot the rehearsal's placeholder token occupies.
+- **Options:** (a) on scratch, in the rehearsal's own folder (mode 700), with its own secrets
+  folder and site file; removed whole afterwards. (b) Under the private folder on home, as the
+  development guide says; the placeholder then sits in your token slot during the rehearsal and
+  the site file is shared. (c) Run the rehearsal on the test lab itself.
+- **Trade-offs:** (a) departs from the guide's rule that private repositories live on home, and a
+  copy of the hidden cases is on scratch for the day. (b) follows the rule and touches your token
+  slot and site file. (c) leaves the cast, the notebook and the server history behind for the
+  real run.
+- **Recommendation:** (a).
+- **Meanwhile:** the build does (a).
+- **Your answer:**
+
+---
+
+## Q-REH-2. How does the rehearsal end a usage pause?
+
+- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026.
+- **Why it is asked:** one recovery case is "usage at 95%". With the placeholder token the lab's
+  own usage reading refuses to run, so only your `resume` could end the pause.
+- **Options:** (a) no lab reading, and `resume` ends the pause: no new code; shows the pause but
+  not the lab's own reading or the staggered restart. (b) A new private-only setting,
+  `usage.probe_command`, accepted only with the placeholder token, which runs a fake probe
+  session: about 30 lines; shows the whole rule through the real tmux and status-line script.
+- **Trade-offs:** (b) adds a second rehearsal-only setting to the lab's code, under the same guard
+  as `lab_manager.agent_command`.
+- **Recommendation:** (b).
+- **Meanwhile:** the build does (b).
+- **Your answer:**
+
+---
+
+## Q-REH-3. May the shared QOS be turned off in the site file until S5 is measured?
+
+- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026.
+- **Why it is asked:** the site file sends every job of 1 or 2 trials to the shared QOS, whose
+  memory behaviour for a part-node job is not measured (`issues/shared_qos_step_memory.md`). That
+  includes the lab's own rerun of a hidden seed, which is often 1 or 2 runs.
+- **Options:** (a) remove `qos.shared` from the private site file now; such batches then run in
+  the debug QOS and are charged a whole node. (b) Keep it and rely on every batch having 3 or more
+  trials, which cannot be guaranteed.
+- **Recommendation:** (a), undone after S5.
+- **Meanwhile:** the rehearsal's own site file has it off. Your site file is unchanged; I will
+  not edit it without your answer.
+- **Your answer:**
+
+---
+
+## Q-REH-4. May the build run S5 after the rehearsal?
+
+- **Asked by:** the planner of the dress rehearsal, 15 Dec 2026. The build order says the build
+  stops and asks before S5.
+- **Why it is asked:** S5 is one job in the shared QOS (part of a node), about 0.08 node-hours, to
+  measure the memory a step gets there.
+- **Options:** (a) yes, right after the rehearsal's cleanup. (b) Later, before the test lab is
+  started with the token.
+- **Recommendation:** (a).
+- **Meanwhile:** S5 is not run.
+- **Your answer:**

@@ -25,7 +25,7 @@ BLOCKED = {"attempts": ["lr 1e-3", "lr 1e-4"], "searched": "board and student2"}
 @pytest.fixture
 def real(lab, api, tmp_path):
     """A phase 1 lab whose tools post to the real server; ``ids`` maps lab ids to the server's, ``agents`` are the callers with those ids."""
-    ids = {name: api.post("/api/v1/agents/register", json={"role": role}).json()["agent_id"] for name, role in (("student1-g1", "student"), ("student2-g1", "student"), ("postdoc", "postdoc"))}  # fmt: skip
+    ids = {name: api.post("/api/v1/agents/register", json={"role": role}).json()["agent_id"] for name, role in (("student1-g1", "student"), ("student2-g1", "student"), ("postdoc", "postdoc"), ("lab_manager", "postdoc"))}  # fmt: skip
     built = make_phase1(tmp_path / "lab", lab_changes={"budget": BIG_BUDGET})
     built.flow.messenger.client, built.flow.messenger.api_id = api, ids.__getitem__
     built.api_client, built.ids = api, ids
@@ -34,6 +34,7 @@ def real(lab, api, tmp_path):
             name, "postdoc" if name == "postdoc" else "student", "a" * 64, ids[name]
         )
         for name in ids
+        if name != "lab_manager"
     }
     return built
 
@@ -105,7 +106,9 @@ def test_a_reply_lands_in_the_same_thread_under_the_senders_identity(real):
     ]  # fmt: skip
 
 
-def test_a_question_for_the_professor_is_a_thread_of_the_postdoc_alone(real):
+def test_a_question_for_the_professor_is_a_thread_of_the_postdoc_and_the_lab_manager(
+    real,
+):
     postdoc = real.agents["postdoc"]
     got = real.call(postdoc, "ask_professor", text="Which direction first?")
     assert got["ok"], got
@@ -114,6 +117,18 @@ def test_a_question_for_the_professor_is_a_thread_of_the_postdoc_alone(real):
         403,
         404,
     )
-    assert [m["text"] for m in body["messages"]] == ["Which direction first?"] and [
-        m["agent_id"] for m in body["members"]
-    ] == [real.ids["postdoc"]]
+    assert [m["text"] for m in body["messages"]] == ["Which direction first?"]
+    # The lab manager is no agent: the console posts the professor's answer as it.
+    assert {m["agent_id"] for m in body["members"]} == {real.ids["postdoc"], real.ids["lab_manager"]}  # fmt: skip
+
+
+def test_the_lab_manager_can_answer_in_a_question_thread(real):
+    """The console posts the professor's answer as the lab manager (found by the dress rehearsal: it was refused, 400)."""
+    got = real.call(real.agents["postdoc"], "ask_professor", text="go on?")
+    reply = real.api_client.post(
+        "/api/v1/messages",
+        json={"thread_id": got["thread_id"], "text": "[professor] yes"},
+        headers={"X-Agent-Id": real.ids["lab_manager"]},
+    )
+    assert reply.status_code == 201, reply.text
+    assert thread(real, got["thread_id"], "student1-g1")[0] in (403, 404)

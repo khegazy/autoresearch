@@ -65,7 +65,7 @@ cleared only at the agent's first start.
 
 ### 2.2 Starting
 
-`Sessions.start(agent_id)`:
+`Sessions.start(agent_id, prompt=None)`:
 
 1. **Admission** (Section 4): refuse if free memory is below `admission_min_free_gib`.
 2. **New or resumed?** The session is resumed if `home/.claude/projects/*/<session id>.jsonl`
@@ -106,12 +106,73 @@ cleared only at the agent's first start.
    '{{.State.Status}}'` (until `running`) and `list-panes` every 0.5 s for up to 120 s. It
    waits for `running`, not for the container to exist: a start that fails in pasta first
    creates the container (state `created`), which `--rm` then removes (measured), so an
-   existence check could take a failed start for a good one and skip the retry. Only the error `pasta failed` (Section 7 of
+   existence check could take a failed start for a good one and skip the retry. Only the error `netlink: Unexpected sequence number` (pasta's failure; Section 7 of
    `docs/sites/perlmutter.qmd`, item 8: once in about thirty starts) is tried again, up to three
    attempts in all; any other error fails at once with the pane's text.
 
 A failed start leaves the record `stopped` with reason `start_failed`; the next cold start
 tries it again, like a `running` one.
+
+**The first prompt (G24, Q-WAKE-1 (a)).** Every start and every resume gives `claude` one
+positional argument, the last of the command: `agent.FIRST_PROMPT`, "Call lab_state and
+continue." (`agent.STANDIN_PROMPT` for the stand-in, which has no `lab_state`). Without it an
+interactive session waits for input. The lab resumes by session id (`--resume=<id>`) and never
+uses `--continue`, which skips sessions whose first prompt was `/loop` (plan `phase1_completion.md`,
+Section 8). **UNVERIFIED with a real Claude**: that a positional query starts a turn, and that it does so
+together with `--resume` (the CLI reference lists `claude -r "<session>" "query"`, but does not say in words
+that the query starts a turn); proof S12 must confirm both.
+
+### 2.6 Waking an idle agent: `Sessions.nudge` (G24)
+
+An agent waits for a trial in the background (`the-lab wait`); its turn has ended and it makes no tool
+call, so its `PostToolUse` hook cannot deliver news. `Sessions.nudge(agent, text)` ends such a session and
+resumes it with `text`. `Control.wake` (one part of `Control.cycle`, every 30 s) calls it for each
+agent that is idle and has news. **News** is exactly what the agent's next `PostToolUse` call would say
+(`Sessions.catch_up_events`, the filter of `LabView.items`): the end of its own trial, a mark, an answer,
+an approval, an alert, its own `agent.stop_gate_exhausted` (spec 5.4: "resumes the session with a
+message"). Messages through the_lab.api are not journal events and do not wake anyone.
+
+What `nudge` requires, all of it, else it returns `False` and changes nothing:
+
+1. The record says `running` and the tmux pane is alive (so never a paused, stopped or replaced agent).
+2. The agent's lock can be taken at once: `stop`, `start` and a wind-down hold it, so an agent that is
+   winding down is never nudged, and the cycle never waits behind one.
+3. **Idle**, defined from the only two things the lab can see of a turn: the Stop hook allowed a stop
+   (`Sessions.idle_since`, set by `LabView.stop` unless it blocks, removed by the agent's next
+   `LabView.post_tool` and by every start), *and* neither that stop nor the transcript's last write
+   (`home/.claude/projects/*/<session id>.jsonl`, `lstat`) is younger than `IDLE_SECONDS` (300 s). A turn
+   in progress writes the transcript as each message ends, so a long reply without a tool call looks
+   quiet for its length; 300 s is longer than I expect one reply to be (my reasoning, to be measured in S2).
+4. The last nudge is at least `lab_manager.nudge_min_minutes` old: **15 minutes** (provisional). A burst
+   of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
+   hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
+
+**`nudge(..., wind_down=True)`** is the one nudge `Control.wind_down` makes for an idle agent that a `stop` or `replace` is
+winding down (`control.qmd` Section 3), which would otherwise wait the whole grace for a message it cannot see. Rules 1 and 4 change:
+instead of a `running` record it requires the record of the stop (`stopped` or `replaced`) together with the `wind_down` file, so a
+paused, running or plainly stopped agent is never nudged; and the minimum interval does not apply. Rule 2 holds because the caller is
+`stop`'s own thread, which already owns the lock (it is re-entrant); rules 3 and "pane alive" are unchanged. Before the restart the
+word `nudged` is appended to the `wind_down` file (after the deadline, which is its first word), so the one nudge is never repeated,
+also after a restart of `serve`. `start(..., keep_record=True)` launches without writing the record. *Tested* with the fake `claude`;
+*not verified against a real session* (S2, S12).
+
+**A bound** (`Control.wake`, `NUDGES_WITHOUT_PROGRESS` = 3, provisional; my reasoning, not the spec). `nudge`
+only spaces nudges, so an agent that went idle again after each one would be nudged every `nudge_min_minutes` for
+ever, each time reading its whole context again, and the cycle "Stop gate exhausted, nudge" would never end. `wake`
+counts the nudges of an agent with **no progress in between**, where progress is the watchdog's own definition
+(`control.progress_times`: a trial, checkpoint, finding or report newer than the last nudge), and after three it nudges
+that agent no more and raises `agent.no_progress` once (not again if the watchdog raised it already). Progress starts the
+count again. The count and the time of the last nudge are `state/agents/<id>/nudges` (a JSON pair, written durably at
+each nudge), so a restart of `serve` keeps them; a damaged file counts as zero. A nudge is also **not a start for the
+no-progress clock**: the watchdog does not read the `stopped_at` of a record whose `stop_reason` is `nudge`, so a nudged agent
+is still reported after `no_progress_hours` (the earlier `stopped_at` is lost with the nudge's, so the clock then runs from the
+first start of the agent or its last progress).
+
+The record stays `running` through the restart (`start` with `restart_reason="nudge"`: `stop_reason`
+`nudge`, `stopped_mid_turn` false, `restarts` one more), so a crash in the middle is resumed by the next
+cold start like any other. **UNVERIFIED with a real Claude**: that the Stop hook marks the end of a turn,
+that a background `the-lab wait` can wake an idle session without the lab, and what a resume does to a
+session that sits in a half-finished background task (S2 and S12).
 
 ### 2.5 The stand-in's container role
 
@@ -160,6 +221,16 @@ words come after `--` where tmux accepts it. The fake tmux asserts the form of e
    session, even if the callback raised.
 4. Write `stopped_mid_turn: false` if the callback returned `True`.
 
+**A crash in the middle of a wind-down.** With a callback, the deadline (seconds since the epoch) is written to
+`state/agents/<id>/wind_down` before step 1 and removed after step 3. A cold start that finds the file with a record
+that is not `running` (`Sessions.pending_wind_downs`) leaves that agent's session alone in `resume_all`, and
+`Control.finish_wind_downs` (a task of `serve` after step 12) calls `stop` or `replace` for it again: `stop` finds the
+file and a record already in the wanted state, does not write the record again, and asks (again) for the time that is
+left (none, if the deadline has passed), then ends the container and removes the file. A file beside a `running` record is the crash
+before step 1 and is removed: nothing was begun. What follows is read from the record (`replaced`: the replace is repeated,
+with the student's handoff note if it wrote one; otherwise the stop is finished), so the file holds only the deadline. A
+graceful shutdown of `serve` is not covered: it cuts the wait short (`stopping`) and the stop goes on to its end.
+
 The callback is a seam. Typing into Claude Code's terminal to ask for a wind-down could answer
 a permission prompt (Enter selects the default, "Yes"), so asking the agent is the job of the
 control package ([Control](control.qmd), Section 3), which has the message channel. The
@@ -177,6 +248,38 @@ starts the agent again (a resume), and returns the text for the `agent.died` eve
 says anything else is left alone, so a stop or pause that happens at the same time is not undone.
 `paused` may now move to `paused` (the cause can change, for example when the owner pauses an
 agent the usage rule had paused).
+
+A student that finished its approach is replaced by the same `Control.replace` as the owner's, which winds it down first
+(G30; `Control.retire`, `docs/design/control.qmd` Section 3.1). `Sessions.successor` names the next
+generation of a slot, for `replace`, for that check and for `Control.resume`.
+
+### 2.7 A rehearsal without a token (G40)
+
+`lab_manager.agent_command` in `lab.yaml` (a list of strings, `LabManagerConfig.agent_command`) replaces `claude` in
+every agent container; it lives in the private repository only, because it runs inside the agents' containers with
+their mounts. This is the one setting for it: the former `Sessions.command` field and the `agent_command` argument of
+`serve` are gone, so there is one place. A rehearsal has a token file (`<pa>/private/secrets/claude_token`, mode
+600, which `serve` requires) holding the literal `REHEARSAL-NO-TOKEN` (`agent.REHEARSAL_TOKEN`) and a scripted
+command. `agent.read_claude_token` is the one reader of the token for every launch of `claude`: it refuses the
+placeholder when `agent_command` is not set, so `Sessions.start` raises and starts nothing (no env file, no
+container). The lab's own usage reading (`probe_session`, `sdk_usage`) also refuses it, with a `ValueError` that
+`Control.cycle` logs (a wrong configuration, like a token file others can read); set `usage.lab_reading: none`
+in such a lab. With the placeholder and a scripted command no real `claude` is ever run. *Tested* with the fake
+`claude` on the containers' PATH (`tests/test_sessions2.py`, G40), including `serve`.
+
+**Loud and safe.** The rule runs both ways and is one function, `read_claude_token(path, real_claude=...)`: a scripted
+`agent_command` is allowed only with the placeholder in the token file, so a scripted command, which runs with the
+agents' mounts, never receives a real token; any other token value with `agent_command` set is a `ValueError`. `serve` calls
+it at the start, before it takes the lock, so it refuses to start with that message; `Sessions.start` calls it too. At the
+start `serve` logs a warning and adds the words "REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" to
+the summary of the owner event `lab_manager.restarted` (with `data.rehearsal` true); there is no event of its own. A `reload`
+that changes `agent_command` is refused ("cannot change while the lab runs"): the token file was checked against the old value.
+
+**Rehearsal only: `usage.probe_command`.** The same rule covers this second setting (`UsageConfig.probe_command`, private repository only,
+`control.qmd` Section 4): it replaces `claude` in the lab's own usage probe session, and `read_claude_token(path, real_claude=...,
+probe_command=...)` accepts it only with the placeholder, so a real token is never handed to a scripted probe. `serve` passes both
+settings in its one call and refuses to start with a real token and either one; the reading calls it with `real_claude` false when
+`probe_command` is set; `reload` refuses a change of either setting.
 
 ## 3. The lock record and the sockets folder
 
@@ -243,9 +346,9 @@ which is how the S16 test kills the process at every point.
 | 7 | Reconcile submissions | hook (WP9b) |
 | 8 | Budget counters from run records | hook (WP9b, WP9c) |
 | 9 | Register the `lab_manager` identity; register again any agent the server lost | here |
-| 10 | Remove leftover env files; clean up scorer and fetch containers and folders | here; hook (WP9b) |
+| 10 | Remove leftover env files; clean up scorer and fetch containers and folders; end the probe session `<lab>--usage-probe` a crash left | here; hook (WP9b) |
 | 11 | Start the proxy, one socket per live agent; start the control socket and the control loop | here; the console is a hook (WP10) |
-| 12 | Create the cast (after `sessions.load()`), rewrite the managed settings, resume the agents; an agent that was not resumed is an `agent.died` event with cause `not_resumed` | here |
+| 12 | Create the cast (after `sessions.load()`), rewrite the managed settings, resume the agents; an agent that was not resumed is an `agent.died` event with cause `not_resumed`; then a task finishes the wind-downs a crash interrupted (Section 2.4) | here |
 | 13 | Emit `lab_manager.restarted` | here |
 
 The cast is `postdoc`, `student<n>-g1` for `n` up to `students.count` of `lab.yaml`, and
@@ -264,7 +367,7 @@ with a built environment (Section 1.5: no inherited variables; git told to ignor
 global configuration). It is told to die with the lab manager (`prctl(PR_SET_PDEATHSIG,
 SIGTERM)`, `prctl(2)`), so a killed `serve` leaves no server; a leftover socket file is removed, but
 a socket something still listens on is refused. On SIGTERM, SIGINT or SIGHUP `serve` stops the
-proxy and the servers and releases the lock; the agents' sessions are left running in tmux, and
+probe session, the proxy and the servers and releases the lock; the agents' sessions are left running in tmux, and
 the next cold start ends and resumes them.
 
 ### 5.1 After a crash (S16)
@@ -405,7 +508,8 @@ new one whose container is new.
 - **The proxy gives a replaced student its socket** with `Proxy.add_agent` (package 9c); `serve`
   starts the proxy only if at least one agent is live.
 - **Wind-down** is a callback (Section 2.4); [Control](control.qmd) supplies it. The way it asks
-  the agent is proposed and was not run with a real agent.
+  the agent (a message, answered by the lab tool `wound_down`) is proposed and was not run with a real agent.
+- **First prompt and nudge** (Sections 2.2 and 2.6) were tested only against the fake `claude`.
 - **A crashed `serve` loses nothing but the sessions' supervision**: the agents' tmux sessions
   survive it, and the next cold start ends and resumes them rather than adopting them. Adopting a
   live session would save the interruption of a running agent; it was not done because it

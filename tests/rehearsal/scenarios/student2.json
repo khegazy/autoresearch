@@ -1,0 +1,22 @@
+{
+ "agent": "student2-g1",
+ "role": "student",
+ "head": "student",
+ "steps": [
+  {"name": "16-wait-verdict", "tool": "leaderboard", "args": {"problem": "${problem}"}, "poll_s": 30, "deadline_s": 3600, "expect": {"candidates.0.status": ["accepted", "rejected", "not_judged"]}},
+  {"name": "16-wait-go", "read": "go", "under": "folder", "poll_s": 30, "deadline_s": 14400, "expect": {"text": {"min": 1}}},
+  {"name": "17-s3-edit", "write": "poisson1d/train.py", "prepend": "import time\n\ntime.sleep(900)  # S3: runs past the walltime\n"},
+  {"name": "17-s3-add", "git": ["add", "-A"]},
+  {"name": "17-s3-commit", "git": ["commit", "-m", "S3: sleep past the walltime"]},
+  {"name": "17-s3-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0, 1, 2, 3], "approach": "${approach}"}, "expect": {"trials": {"min": 4}}, "save": {"s3_ids": "trials.*.id"}},
+  {"name": "17-s3-wait", "each": "s3_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 2400, "expect": {"state": ["failed", "cancelled", "invalid", "scored", "reviewed", "counted"]}, "save": {"s3_states": "state", "s3_failures": "failure"}},
+  {"name": "17-s7-revert", "git": ["revert", "--no-edit", "HEAD"]},
+  {"name": "17-s7-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0, 1, 2, 3], "approach": "${approach}"}, "expect": {"trials": {"min": 4}}, "save": {"s7_ids": "trials.*.id"}},
+  {"name": "17-s7-wait", "each": "s7_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 2400, "expect": {"state": ["failed", "cancelled", "invalid", "scored", "reviewed", "counted"]}, "save": {"s7_states": "state", "s7_failures": "failure"}},
+  {"name": "17-s7-submit-again", "when": {"s7_states.0": ["scored", "reviewed", "counted"]}, "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0, 1, 2, 3], "approach": "${approach}"}, "expect": {"trials": {"min": 4}}, "save": {"s7b_ids": "trials.*.id"}},
+  {"name": "17-s7-wait-again", "when": {"s7_states.0": ["scored", "reviewed", "counted"]}, "each": "s7b_ids", "tool": "get_trial", "args": {"trial": "${item}"}, "poll_s": 30, "deadline_s": 2400, "expect": {"state": ["failed", "cancelled", "invalid", "scored", "reviewed", "counted"]}, "save": {"s7b_states": "state", "s7b_failures": "failure"}},
+  {"name": "17b-close-report", "tool": "submit_report", "args": {"problem": "${problem}", "approach": "${approach}", "stage": "close", "proposed_verdict": "bad", "claim": "Nothing more is to be learned from this approach.", "trial_ids": "${trial_ids}", "summary": "The approach ends here.", "body": "A closing report written by the scripted agent of the dress rehearsal."}, "expect": {"report": {"has": "RP-"}}, "save": {"close_report": "report"}},
+  {"name": "17b-marked", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"report_marks.${close_report}": "approved_by_professor"}},
+  {"name": "17b-handoff", "tool": "write_handoff", "args": {"approach": "${approach}", "learned": ["HANDOFF student2-g1: the scripted note left for the next student."], "next_ideas": ["Change the network, not the loop around it."], "traps_in_code": ["poisson1d/train.py once slept past the walltime; the branch reverts it."], "open_items": []}, "expect": {"handoff": {"has": "HO-"}}}
+ ]
+}

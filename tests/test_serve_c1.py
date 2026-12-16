@@ -189,6 +189,20 @@ def test_a_configuration_repository_with_uncommitted_changes_refuses_to_start(
     check_config_repos(lab.private, site_file(lab))
 
 
+def test_the_half_written_login_node_note_of_start_does_not_refuse_the_lab(lab):
+    """``start`` writes ``login_node.txt`` once serve holds the lock, and serve checks the repositories just after it took the lock.
+
+    Measured in the dress rehearsal of 15 Dec 2026 on a loaded login node: serve saw the
+    note's temporary file as an uncommitted change and ended. Any other new file still refuses.
+    """
+    make_lab(lab)
+    (lab.private / "login_node.txt.tmp.123.456").write_text("half written\n")
+    check_config_repos(lab.private, site_file(lab))
+    (lab.private / "notes.txt.tmp.123.456").write_text("not the note\n")
+    with pytest.raises(ValueError, match="uncommitted changes"):
+        check_config_repos(lab.private, site_file(lab))
+
+
 def test_serve_refuses_a_private_repository_that_does_not_ignore_state_before_it_does_anything(
     lab,
 ):

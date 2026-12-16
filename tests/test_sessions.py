@@ -19,6 +19,7 @@ from pathlib import Path
 
 import autoresearch.sessions as sessions_module
 import pytest
+from autoresearch.agent import REHEARSAL_TOKEN
 from autoresearch.proxy import ROLE_SETS
 from autoresearch.sessions import (
     ADMISSION_RANK,
@@ -947,7 +948,16 @@ def test_nothing_secret_is_on_any_command_line(lab, spy):
 
 
 def test_the_command_replaces_claude_and_nothing_else(lab):
-    sessions = lab.sessions(command=["claude", "--version"])
+    lab.token_file.write_text(
+        REHEARSAL_TOKEN + "\n"
+    )  # a scripted command goes with the placeholder only
+    sessions = lab.sessions(
+        config=sessions_module.LabManagerConfig(
+            stop_grace_minutes=0.02,
+            admission_min_free_gib=0,
+            agent_command=["claude", "--version"],
+        )
+    )
     sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
     assert claude_args(lab) == ["claude", "--version"]
@@ -970,7 +980,9 @@ def test_two_transient_failures_are_survived_and_three_are_not(lab):
     assert start(lab, sessions, STUDENT).state == "running"
     sessions.stop(STUDENT, reason="x")
     lab.control("fail_next", "3")
-    with pytest.raises(SessionStartError, match=r"attempt 3 of 3.*pasta failed"):
+    with pytest.raises(
+        SessionStartError, match=r"attempt 3 of 3.*netlink: Unexpected sequence number"
+    ):
         start(lab, sessions, STUDENT)
     assert (
         sessions.read_record(STUDENT).state == "stopped"
@@ -1513,6 +1525,26 @@ def test_advance_events_moves_the_cursor_forward_only_and_keeps_the_rest_of_the_
     assert sessions.read_record(STUDENT).last_event_seq == 9
     with pytest.raises(ValueError):
         sessions.advance_events("not an agent", 1)
+
+
+def test_advance_events_does_not_wait_for_the_lock_of_a_stop_or_a_start(lab):
+    """The cursor move is skipped while another thread holds the agent's lock (the news is told again later)."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with sessions._lock(STUDENT):
+            held.set()
+            done.wait(30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(30)
+    sessions.advance_events(STUDENT, 5)  # returns at once
+    done.set()
+    thread.join()
+    assert sessions.read_record(STUDENT).last_event_seq == 0
 
 
 # ------------------------------------------------------------------------------ revive

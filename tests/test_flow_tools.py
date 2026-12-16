@@ -15,13 +15,16 @@ from autoresearch.records import (
     Alert,
     Approach,
     Digest,
+    Handoff,
     Problem,
     Question,
     Report,
     Request,
     append_decision,
     find_record,
+    list_records,
     read_decisions,
+    read_record,
     record_sha256,
     write_record,
 )
@@ -119,6 +122,7 @@ def test_each_role_is_offered_its_own_flow_tools_and_refused_the_others(tmp_path
     students = {
         "write_approach_note",
         "amend_approach",
+        "write_handoff",
         "request_postdoc",
         "reply_request",
         "submit_report",
@@ -1692,3 +1696,85 @@ def test_no_refusal_of_these_tools_is_reported_as_an_attack(tmp_path):
     ]:  # fmt: skip
         assert lab.call(agent, tool, **args)["ok"] is False
     assert len(lab.refusals) == 7 and not [r for r in lab.refusals if r[1] in ATTACKS]
+
+
+# ------------------------------------------------------------------------- write_handoff (G30)
+
+NOTE = {"learned": ["the loss must be scaled"], "next_ideas": ["try a larger batch"], "traps_in_code": ["seed order matters"], "open_items": ["ablation of the scaling"]}  # fmt: skip
+
+
+def ended(lab, mark="rejected_by_professor", stage="screen"):
+    """An agreed approach A-001 with one report of ``stage`` that the professor marked ``mark``."""
+    a = propose(lab)
+    lab.call(POSTDOC, "agree_approach", approach=a, decision="agreed")
+    assert lab.call(lab.agent, "submit_report", **report_args(lab, stage=stage))["ok"]
+    by = "postdoc" if mark == "accepted_by_postdoc" else "professor"
+    append_decision(lab.decisions, kind="mark", by=by, target="RP-001", value=mark, record_sha256="a" * 64, **({"verdict": "good"} if by == "postdoc" else {"reason": "r"}))  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("mark", "stage"),
+    [("rejected_by_professor", "screen"), ("approved_by_professor", "close")],
+)
+def test_a_student_writes_the_problems_one_handoff_note_when_its_approach_has_ended(
+    tmp_path, mark, stage
+):
+    lab = lab_with(tmp_path)
+    ended(lab, mark, stage)
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE) == {"ok": True, "handoff": "HO-P-001", "path": "problems/P-001/handoff.md"}  # fmt: skip
+    note = read_record(lab.notebook, "problems/P-001/handoff.md")[0]
+    assert (note.student, note.approach, note.problem, note.learned) == (lab.agent.lab_id, "A-001", "P-001", NOTE["learned"])  # fmt: skip
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **{**NOTE, "learned": ["rewritten"]})["ok"]  # the one note is rewritten, not added to  # fmt: skip
+    assert [h.learned for h in list_records(lab.notebook, Handoff)] == [["rewritten"]]
+    assert lab.flow.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [
+        "accepted_by_postdoc",
+        "sent_back_by_professor",
+        "approved_by_professor",
+    ],  # an approved report of stage screen goes on
+)
+def test_a_handoff_before_the_approach_has_ended_is_refused_and_nothing_is_written(
+    tmp_path, mark
+):
+    lab = lab_with(tmp_path)
+    ended(lab, mark)
+    assert "has not ended" in refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert not list_records(lab.notebook, Handoff)
+
+
+def test_a_handoff_of_a_peers_or_an_unknown_approach_is_not_found_and_a_long_one_is_too_long(
+    tmp_path,
+):
+    lab = lab_with(tmp_path, lab_changes={"communication": {"max_open_requests": 3, "handoff_max_chars": 50}})  # fmt: skip
+    ended(lab)
+    refused(lab, lab.agent, "write_handoff", "not_found", approach="A-009", **NOTE)
+    refused(
+        lab,
+        make_agent("student2-g1"),
+        "write_handoff",
+        "not_found",
+        approach="A-001",
+        **NOTE,
+    )
+    assert "most is 50" in refused(
+        lab, lab.agent, "write_handoff", "too_long", approach="A-001", **NOTE
+    )
+    assert not list_records(lab.notebook, Handoff)
+
+
+@pytest.mark.parametrize("field", ["student", "problem", "id"])
+def test_a_student_cannot_set_the_lab_s_fields_of_the_handoff(tmp_path, field):
+    lab = lab_with(tmp_path)
+    ended(lab)
+    assert (
+        lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE, **{field: "x"})[
+            "ok"
+        ]
+        is False
+    )

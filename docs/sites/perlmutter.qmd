@@ -285,7 +285,11 @@ The agent image is built on a login node (`docs/design/agent_image.qmd`); the co
    failed with `Error: pasta failed with exit code 1: netlink: Unexpected sequence number`
    (once in about thirty starts, while other containers started on the node). A retry
    succeeded. The lab manager must retry a failed agent start; the site tests retry this one
-   error up to three times.
+   error up to three times. When the container is started as the command of a tmux pane,
+   the pane shows only the line `netlink: Unexpected sequence number (0 != 35)` and the
+   command ends with status 126; the words `pasta failed` do not appear (measured
+   2026-12-15, at the first live start of the dress rehearsal). The lab manager therefore
+   matches the netlink line, which both forms share.
 
 ## 8. The scorer container
 
@@ -446,6 +450,72 @@ most one at a time. The table gives job ids so the accounting can be checked aga
    `exit` files from a real batch (the sleeping command writes neither; the job script does, but the
    test does not read them), `NODE_FAIL` and `TIMEOUT` accounting.
 
+## 13. Images pinned by digest, and the wall proofs (15 December 2026)
+
+Measured while recording the images of the test lab (`lab.yaml`, `agents.image` and the template's `image`)
+and running `tests/site/test_walls_site.py`. Every `podman-hpc` call used the lab's cleaned environment
+(`env -i PATH=/usr/bin:/bin HOME=<scratch>/podman SCRATCH=<scratch>/podman USER=<user>`).
+
+1. **Build and record.** The agent image: `agent.build_image(<scratch>/podman, <the_lab.api clone>, tag="phase1")`
+   (733 MB, image id `bdec7d436f2b`; the first build took about 70 s, a cached one seconds). The trial image: from the
+   repository root, `podman-hpc build -f containers/trial/Containerfile -t autoresearch-trial:phase1 .` and then
+   `podman-hpc migrate localhost/autoresearch-trial:phase1` (5.79 GB, id `9e703f646db0`; 2 min 2 s with most layers
+   cached). `podman-hpc images --digests` prints the manifest digest to record.
+2. **A digest reference works for a locally built image.** `podman-hpc run --rm localhost/autoresearch-agent@sha256:<digest> claude --version`
+   printed `2.1.336 (Claude Code)`, and the same form with the trial image's digest started a container whose
+   Python imports `torch` (2.15.0+cu132), `hydra` (1.3.8) and `markdown_it`. `docs/design/trials.qmd` had called this
+   untested.
+3. **A tag can change its digest.** Building the agent image again under the same tag (the site test's fixture
+   builds `autoresearch-agent:site-test` every run) once produced a new image id, and the digest recorded
+   earlier could no longer be resolved. The cached rebuilds that followed gave the same id and digest again. Record
+   a digest only from a dedicated tag (`phase1`) that no test rebuilds, and run the reference once after every test session.
+4. **`podman-hpc image exists` is false for an image that exists only in the shared squashed store.** An image built on
+   another login node and migrated is listed by `podman-hpc images` and runs, but `podman-hpc image exists
+   localhost/autoresearch-trial:wp5` exits 1 on a node that did not build it. The site tests that check `image exists`
+   skip with "needs the image"; build it on the node you test on (`AUTORESEARCH_TRIAL_IMAGE` names the tag).
+5. **Containers see `/run/podman-init`** (from `--init`) as an extra mount; a scripted search of the mounts must allow it.
+6. **A wrong or a missing login on an agent's proxy socket.** `Authorization: Basic` with another agent's login gives
+   HTTP 403 (`auth`), no login gives 401. A message post of an agent gives 201.
+7. **The fake scorer's child must run under the test's own interpreter.** `tests/test_candidates.py` starts
+   `sys.executable -I crafted_child.py`; under the interpreter of `venvs/the_lab` the child hangs (it lacks the lab's
+   packages). Run the site tests that use the made-up lab with the `09c` environment's `python`.
+8. **Patch 15 of the_lab.api** (Slurm: no requeue, and a failed `scancel` is reported) was not in the shared
+   `venvs/the_lab` until `git am` of `vendor/the_lab_api/patches/0015-*.patch` in the pinned clone and
+   `bash scripts/install_the_lab_api.sh --no-dashboard`; the script refuses a clone with 14 patches ("plus exactly the patches").
+9. **The candidate site test, run on 15 December 2026** (`tests/site/test_candidates_site.py`, 484 s in all). Two jobs
+   (one per arm), each `QOS=gpu_debug Requeue=0 TimeLimit=00:14:00 NumNodes=1`, ran 82 s each (`sacct`
+   `ElapsedRaw`, `COMPLETED`); 32 hidden runs were scored one after the other in the real scorer container on the login
+   node, and the lab reached the verdict `rejected` (both arms ran one commit, so either verdict was acceptable).
+   The test needed three corrections before it ran as written: (a) run it with the interpreter of an environment that
+   holds NumPy (`venvs/09c`), because `rread`'s child is started with `python -I` and sees no extra `PYTHONPATH`; (b) it must
+   undo the fake `rread` child that `tests/conftest.py` puts in every test (otherwise the "scores" are empty fakes and
+   the verdict step fails with `'list' object has no attribute 'values'`); (c) the lab repository needs one commit that
+   holds a file, because `git archive` of an empty tree is an empty tar (10 240 zero bytes, measured) that `tarfile.open` refuses (the scorer's
+   `stage_evaluator` then fails with `ReadError`; a real lab always has `evaluate.py`).
+
+## 14. What the dress rehearsal measured (15 December 2026)
+
+Measured while running the dress rehearsal (`docs/design/test_lab.qmd`, Section 9) on a Perlmutter login node.
+
+1. **A job cancelled while it waits is recorded without a start.** the_lab.api's record of a job that `scancel`
+   ended while it was still pending has `slurm_state` `CANCELLED`, no start time, and neither `slurm_elapsed_s` nor
+   `slurm_nodes`. `sacct` gives `ElapsedRaw` 0 for it. The lab therefore charges such a job nothing
+   (`Submission.settle_experiment`), but only when all three facts agree; any doubt keeps the reserved charge.
+2. **The pasta failure inside a tmux pane** prints only `netlink: Unexpected sequence number` (exit status 126),
+   without the words "pasta failed" that the same failure prints in a plain shell (Section 7, item 8). The lab's
+   retry matches the pane's form.
+3. **A loaded login node exposes start-up races.** With a load average near 47, `serve` reached its check of the
+   configuration repositories while `start` was still writing `login_node.txt`, and saw the write's temporary file
+   as an uncommitted change. The check now leaves that one temporary name out.
+4. **`/tmp` belongs to one login node.** A session that moves to another login node loses what it kept in `/tmp`
+   (logs of a run included). Keep anything that must outlive the session on scratch.
+5. **Images pinned by digest.** A test that compares image names by `repository:tag` does not see an image named
+   `repository@sha256:<digest>`; compare both forms.
+6. **GitHub over SSH.** On 15 December 2026 the login node's connections to GitHub on port 22 began to time out, while
+   GitHub's SSH service on port 443 (`ssh.github.com`) answered. Its Ed25519 host key has the fingerprint GitHub publishes
+   (`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); a push through
+   `ssh://git@ssh.github.com:443/<owner>/<repo>.git` worked.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
@@ -460,3 +530,4 @@ most one at a time. The table gives job ids so the accounting can be checked aga
 - Fetch container of Section 11: `tests/site/test_fetch_site.py`.
 - Scorer measurements of Section 8: `tests/site/test_scorer_site.py` and `docs/design/scorer.qmd`.
 - Slurm jobs of Section 12: `tests/site/test_submission_site.py`.
+- Section 13: `tests/site/test_walls_site.py` and `tests/site/test_candidates_site.py`.

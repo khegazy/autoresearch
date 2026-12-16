@@ -42,3 +42,23 @@ test lab's first start.
     continuous grid.
 12. **Hidden-case copy under the lab lock** (`issues/long_waits_under_the_lab_lock.md`) is
     unchanged.
+
+## Added by round 2 (sessions part 2, images, wall proofs)
+
+13. **A retired student that is idle may never see the wind-down request.** The request arrives
+    as a message through the_lab.api, and an idle session does not look. It would then wait the
+    whole grace period and be ended. Waking it for the request (the nudge) would close this. Not
+    verified with a real Claude session.
+14. **Replacements run one at a time** (`_replace_lock`), so a long wind-down delays your `replace`
+    command and other retirements by up to the wind-down timeout each.
+15. **A graceful shutdown of `serve` during a wind-down** cuts the wait short and ends the agent.
+    A kill of `serve` is handled: the pending wind-down is kept in the lab's state and finished at
+    the next start.
+16. **What becomes of a replaced student's trials, requests and questions** is owner question
+    Q-FLOW-2.
+17. **The "idle" rule of the wake-up** (the Stop hook allowed a stop, no transcript write since,
+    300 s of quiet) is reasoning. Whether Claude Code writes its transcript while idle, or stays
+    quiet for 5 minutes in the middle of a turn, needs the supervised session.
+18. **Not run:** `autoresearch self-check` as one command; an image referenced by digest on a
+    compute node; the wall-proof row for a package that shadows a protected module, since the
+    refusal was added.

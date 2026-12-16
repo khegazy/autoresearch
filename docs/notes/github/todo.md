@@ -9,23 +9,29 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-15.
+updated 2026-12-16.
 
 ## Pull requests
 
-#1 to #22 were merged by 15 Dec 2026. Open:
+#1 to #23 were merged by 16 Dec 2026. Open:
 
-1. **#23**: a one-file fix of a timing-sensitive test (the scorer's link-swap race) that failed
-   on `main`'s Python 3.13 job after #22.
-2. **#24**: the owner's decided changes: trial memory (`srun --mem`) and output limits, agent
+1. **#24**: the owner's decided changes: trial memory (`srun --mem`) and output limits, agent
    folder limits (Q-CTRL-8, Q-CTRL-9), `crash_loop` held, a refused `replace` that can be
-   retried. The two touch different files, so either can be merged first.
-3. **#25**: the independent adversarial check (D-065): five bugs fixed by the reviewer, then the
+   retried. Merge it first.
+2. **#25**: the independent adversarial check (D-065): five bugs fixed by the reviewer, then the
    hidden batch ids, the lab-fault classification, the acceptance rule's two refusals, the
    shutdown order and a writable `/dev/shm` for trials. Stacked on #24: merge #24 first.
-4. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
+3. **#26**: Phase 1, round 1 (D-066): candidates and the hidden evaluation, the console, the
    `serve` wiring, the role files and the test lab's runbook, each with its adversarial
    review. Stacked on #25: merge #25 first.
+4. **#27**: Phase 1, round 2 (D-067): sessions part 2, the wall proofs, the repaired candidate
+   site test, the dress rehearsal and the six lab bugs it found (D-069), and the fix of the CI
+   failures of tests that start a real `serve`. Stacked on #26: merge #26 first.
+5. **#28**: the docs pages "How research flows" (seven charts) and one page per role on the limits
+   that stop cheating. Docs only. Stacked on #27: merge #27 first.
+
+Not yet a pull request: `plan/experiment-pages` (the console pages plan, its adversarial review,
+D-068 on scripts) will go out with the console pages code, which is being built.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you

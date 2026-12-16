@@ -354,3 +354,33 @@ def test_a_nonzero_exit_written_at_the_end_of_a_job_that_slurm_ended_for_walltim
     lab.api.set(label, "failed", slurm_job_id="42", slurm_state=slurm_state, slurm_elapsed_s=1800, slurm_nodes=1)  # fmt: skip
     lab.sub.step()
     assert (lab.sub.state(trial), lab.sub.last[trial]["failure"]) == ("failed", failure)
+
+
+@pytest.mark.parametrize(
+    "meta, started, charged",
+    [
+        ({"slurm_state": "CANCELLED", "slurm_first_started_at": None}, False, False),  # cancelled while it waited
+        ({"slurm_state": "CANCELLED", "slurm_first_started_at": "2026-12-15T10:00:00+00:00"}, False, True),  # Slurm says it started
+        ({"slurm_state": "CANCELLED", "slurm_first_started_at": None}, True, True),  # a trial says it started
+        ({"slurm_state": "FAILED", "slurm_first_started_at": None}, False, True),  # not a cancel
+    ],
+)  # fmt: skip
+def test_a_job_cancelled_before_it_started_costs_nothing_and_any_doubt_keeps_the_reserved_charge(
+    tmp_path, meta, started, charged
+):
+    """The executor's meta of a job cancelled while pending has no elapsed time or node count (measured at the dress rehearsal, 15 Dec 2026)."""
+    lab = make_submission(tmp_path)
+    [trial], label = running_job(lab, seeds=[0])
+    if started:
+        write_file(lab, trial, "started")
+        lab.sub.step()
+    lab.api.set(label, "failed", slurm_job_id="42", **meta)
+    lab.sub.step()
+    result = lab.sub.results[trial]
+    assert lab.sub.state(trial) == "failed"
+    assert (result.charge_source, result.charge_node_hours > 0) == (
+        ("reserved", True) if charged else ("sacct", False)
+    )
+    assert charged or (
+        result.slurm_job_id == "42" and lab.sub.charges([trial]) == {trial: 0}
+    )

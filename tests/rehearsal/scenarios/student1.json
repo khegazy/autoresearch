@@ -1,0 +1,11 @@
+{
+ "agent": "student1-g1",
+ "role": "student",
+ "head": "student",
+ "steps": [
+  {"name": "14-refused", "tool": "nominate_candidate", "args": {"approach": "${approach}", "commit": "0000000000000000000000000000000000000000"}, "expect": {"ok": false, "code": "invalid"}},
+  {"name": "14-commit", "tool": "get_trial", "args": {"trial": "${trial_ids.0}"}, "expect": {"run.commit": {"min": 40}}, "save": {"commit": "run.commit"}},
+  {"name": "14-nominate", "tool": "nominate_candidate", "args": {"approach": "${approach}", "commit": "${commit}"}, "expect": {"status": "under_evaluation"}, "save": {"candidate": "candidate"}},
+  {"name": "15-verdict", "tool": "leaderboard", "args": {"problem": "${problem}"}, "poll_s": 30, "deadline_s": 3600, "expect": {"candidates.0.status": ["accepted", "rejected", "not_judged"]}, "save": {"verdict": "candidates.0.status", "rounded": "candidates.0.full_rounded"}}
+ ]
+}

@@ -82,6 +82,12 @@ FORWARD_THEN_EXEC = (
     f"UNIX-CONNECT:{PROXY_SOCKET} & "
     'pid=$!; sleep 0.2; kill -0 "$pid" || exit 1; exec "$@"'
 )
+# The first message of every start and resume (G24; Q-WAKE-1 (a): no ``/loop``, every start carries a prompt). The
+# stand-in has no ``lab_state`` tool, so it is told to follow its role file instead.
+FIRST_PROMPT = "Call lab_state and continue."
+STANDIN_PROMPT = "Read your role file and continue."
+REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token file of a rehearsal without a Claude token (G40); no real claude may be started with it
+HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single
@@ -208,6 +214,44 @@ def check_private(path: Path, folder: bool = False) -> Path:
             f"{path} must be a {'folder' if folder else 'regular file'} of yours with mode {mode}"
         )
     return path
+
+
+def read_claude_token(
+    path: Path, *, real_claude: bool = True, probe_command: list[str] | None = None
+) -> str:
+    """Return the Claude token in the private file ``path``; the placeholder goes with a scripted command only, a real token with ``claude`` only (G40).
+
+    A lab rehearsed without a token has a token file holding :data:`REHEARSAL_TOKEN` and a scripted agent command
+    (``lab_manager.agent_command``), and may have a scripted probe session (``usage.probe_command``). The one place
+    every launch reads the token (the agents' start, the lab's own usage reading, ``serve``'s start) goes through
+    here, so that no real ``claude`` is ever started with the placeholder, and no scripted command, which runs with
+    the agents' mounts, ever receives a real token.
+
+    Parameters
+    ----------
+    path : Path
+        The token file.
+    real_claude : bool
+        False if the launch is of a scripted command (``agent_command``, or ``probe_command`` for the usage reading).
+    probe_command : list of str or None
+        ``usage.probe_command``, for ``serve``'s start, which checks both settings against the token in one call.
+
+    Raises
+    ------
+    ValueError
+        If the file is not private (:func:`check_private`), holds the placeholder and ``real_claude`` is true, or
+        holds anything else and ``real_claude`` is false or ``probe_command`` is set.
+    """
+    token = check_private(path).read_text().strip()
+    if real_claude and token == REHEARSAL_TOKEN:
+        raise ValueError(
+            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (usage.probe_command for the usage reading) or put a real token there"
+        )
+    if (not real_claude or probe_command is not None) and token != REHEARSAL_TOKEN:
+        raise ValueError(
+            f"lab_manager.agent_command and usage.probe_command replace claude, so {path} must hold the rehearsal placeholder {REHEARSAL_TOKEN}, not a real token: a scripted command must never receive a real token"
+        )
+    return token
 
 
 def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
@@ -353,6 +397,7 @@ def agent_run_command(
     role_file: Path,
     read_only_mounts: Mapping[str, Path] | None = None,
     command: Sequence[str] | None = None,
+    prompt: str | None = None,
 ) -> list[str]:
     """Return the exact ``podman-hpc run`` argument list for one agent.
 
@@ -394,6 +439,13 @@ def agent_run_command(
         (otherwise a changed role file would not reach the resumed session, SP-cli).
     resume : bool
         Whether the session exists already.
+    prompt : str or None
+        The first message of the turn that this start (or resume) begins, given to ``claude`` as its
+        positional argument; without one an interactive session waits for input (G24). ``None``:
+        :data:`FIRST_PROMPT`, or :data:`STANDIN_PROMPT` for the stand-in. Ref: Claude Code CLI
+        reference, ``claude "query"`` and ``claude -r "<session>" "query"``
+        (<https://code.claude.com/docs/en/cli-reference>, read 15 Dec 2026). UNVERIFIED with a real
+        session that the query starts a turn at a resume (proof S12).
     agent_flags : Sequence[str]
         Site flags such as ``["--network=pasta:--map-guest-addr,none"]``.
     env_file : Path
@@ -440,6 +492,9 @@ def agent_run_command(
                          f"weakens the wall: {agent_flags}")  # fmt: skip
     check_private(env_file)
     standin = clone is None
+    prompt = prompt or (STANDIN_PROMPT if standin else FIRST_PROMPT)
+    if not prompt.strip() or "\0" in prompt:
+        raise ValueError("prompt must be a non-empty text without NUL")
     if {socket_dir is None, managed_dir is None, agent_id == "standin"} != {standin}:
         raise ValueError("clone, socket_dir and managed_dir are all given (an agent) or all None (the stand-in, and only it)")  # fmt: skip
 
@@ -471,6 +526,7 @@ def agent_run_command(
         "--strict-mcp-config", "--setting-sources=user",
         *([f"--resume={session_id}", "--system-prompt-snapshot=off"] if resume
           else [f"--session-id={session_id}"]),
+        prompt,  # last: the one positional argument (every option above uses the ``=`` form)
     ]  # fmt: skip
     return [
         "podman-hpc", "run", "--rm", "--init", "--interactive", "--tty", "--name", name,

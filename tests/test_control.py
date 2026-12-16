@@ -17,6 +17,7 @@ import signal
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import autoresearch.control as control_module
 import httpx
@@ -33,10 +34,12 @@ from autoresearch.control import (
     sdk_usage_reading,
     serve_control,
 )
+from autoresearch.lab_tools import make_handler
+from autoresearch.lab_view import LabView
 from autoresearch.records import RunRecord, write_record
 from autoresearch.sessions import admission_order
 
-from helpers import make_control, wait_for
+from helpers import make_agent, make_control, wait_for
 
 POSTDOC, S1, S2 = "postdoc", "student1-g1", "student2-g1"
 HOUR = 3600.0
@@ -257,29 +260,37 @@ def test_a_pause_drops_the_agents_waiting_to_start(two):
 # -------------------------------------------------------------------------------- stop
 
 
+def call_wound_down(rig, agent_id):
+    """The agent's call of the lab tool ``wound_down`` through the real handler, as the proxy makes it; returns the JSON body."""
+    handler = make_handler(
+        LabView(None, None, rig.sessions).tools(), phase=1, lock=asyncio.Lock()
+    )
+    return asyncio.run(
+        handler(make_agent(agent_id), "POST", "/lab/v1/tools/wound_down", {})
+    )[1]
+
+
 def answer_wind_down(rig, agent_id, *, answer=True):
-    """A thread that plays the agent: reads the wind-down message and creates the file it names; returns (thread, messages seen)."""
+    """A thread that plays the agent: reads the wind-down message and calls the tool ``wound_down``; returns (thread, messages seen)."""
     seen = []
 
     def work():
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             for method, path, body in list(rig.requests):
-                found = re.search(r"wound_down\.([0-9a-f]{16})", body.get("text", ""))
                 if (
                     method == "POST"
                     and path == "/api/v1/messages"
-                    and found
+                    and "wound_down" in body.get("text", "")
                     and body["to"]
                     == f"agent:{state_of(rig, agent_id).lab_api_agent_id}"
                 ):
                     seen.append(body)
                     if answer:
-                        folder = (
-                            rig.sessions.root / "agents" / agent_id / "home" / ".lab"
-                        )
-                        folder.mkdir(parents=True, exist_ok=True)
-                        (folder / f"wound_down.{found[1]}").touch()
+                        assert call_wound_down(rig, agent_id) == {
+                            "ok": True,
+                            "acknowledged": True,
+                        }
                     return
             time.sleep(0.02)
 
@@ -306,9 +317,63 @@ def test_stop_asks_each_agent_to_finish_and_an_agent_that_answers_is_not_mid_tur
         "text"
     ].startswith("[lab]")
     assert (
-        "touch ~/.lab/wound_down." in message["text"] and "minutes" in message["text"]
+        "call the lab tool wound_down" in message["text"]
+        and "minutes" in message["text"]
     )
     assert lab.containers() == ["test-lab--postdoc"]
+
+
+@pytest.fixture
+def lab_calls(two, monkeypatch):
+    """``call(agent_id, method, path)``: the proxy's real handler (``wound_down`` and the ``post_tool`` hook, one lab lock, one event loop) over ``two``'s sessions, as ``serve`` wires it; ``call`` returns a future. The grace of a stop is 6 s."""
+    monkeypatch.setattr(two.sessions.config, "stop_grace_minutes", 0.1)
+    sub = SimpleNamespace(state_dir=two.sessions.state, events=two.control.events, runs={})  # fmt: skip
+    view, lock, loop = LabView(sub, None, two.sessions), asyncio.Lock(), asyncio.new_event_loop()  # fmt: skip
+    handler = make_handler(view.tools(), phase=1, lock=lock, hooks=view.routes(lock)[0])  # fmt: skip
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    yield lambda agent_id, method, path: asyncio.run_coroutine_threadsafe(handler(make_agent(agent_id), method, path, None), loop)  # fmt: skip
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join()
+    loop.close()
+
+
+@pytest.mark.parametrize("command", ["stop", "replace"])
+def test_an_agents_news_hook_does_not_wait_for_its_own_stop_so_its_answer_comes_in_time(
+    two, lab_calls, command
+):
+    """Dress rehearsal, 15 Dec 2026: ``post_tool`` waited for ``Sessions.stop``'s per-agent lock while holding the lab lock, so every ``wound_down`` waited for the end of the stop."""
+    answers = []
+
+    def agent():  # a session's tick: the news hook, then the messages, then the answer
+        while not answers:
+            assert lab_calls(S1, "GET", "/lab/v1/hooks/post_tool").result(30)[0] == 200
+            if any("wound_down" in body.get("text", "") for _, path, body in list(two.requests) if path == "/api/v1/messages"):  # fmt: skip
+                answers.append(
+                    lab_calls(S1, "POST", "/lab/v1/tools/wound_down").result(30)
+                )
+            time.sleep(0.02)
+
+    helper = threading.Thread(target=agent)
+    helper.start()
+    started = time.monotonic()
+    assert two.control.command(command, {"agent": S1})["ok"] is True
+    helper.join(30)
+    assert answers == [(200, {"ok": True, "acknowledged": True})]
+    assert time.monotonic() - started < 3.0  # the grace is 6 s
+    assert state_of(two, S1).stopped_mid_turn is False
+
+
+def test_a_stop_in_its_wind_down_does_not_freeze_the_tools_of_the_other_agents(two, lab_calls):  # fmt: skip
+    """The first hook of a stopping agent held the lab lock, and every other agent's tool call queued behind it."""
+    stop = threading.Thread(target=two.control.command, args=("stop", {"agent": S1}))
+    stop.start()
+    wait_for(lambda: two.sessions.wind_down_file(S1).exists() and two.sessions.winding_down, "the wind-down to begin")  # fmt: skip
+    hooks = [lab_calls(agent, "GET", "/lab/v1/hooks/post_tool") for agent in (S1, POSTDOC)]  # fmt: skip
+    assert hooks[1].result(2)[0] == 200
+    two.sessions.winding_down[S1].set()  # the agent answers: the stop ends
+    stop.join(30)
+    assert state_of(two, S1).stopped_mid_turn is False
 
 
 def test_an_agent_that_does_not_answer_is_ended_after_the_grace_and_stays_mid_turn(
@@ -380,29 +445,26 @@ def test_a_refused_wind_down_message_ends_the_agent_at_once(lab, two, monkeypatc
     )
 
 
-def test_a_file_that_is_a_link_does_not_count_as_the_agents_answer(lab, two):
-    """R-READ: the agent's home is untrusted, so an answer is a regular file below it, never a link."""
-    folder = two.sessions.root / "agents" / S1 / "home" / ".lab"
-    folder.mkdir(parents=True, exist_ok=True)
-    seen_nonce = []
-
-    def plant():
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            for _method, _path, body in list(lab.requests):
-                if found := re.search(
-                    r"wound_down\.([0-9a-f]{16})", body.get("text", "")
-                ):
-                    (folder / f"wound_down.{found[1]}").symlink_to("/etc/hostname")
-                    seen_nonce.append(found[1])
-                    return
-            time.sleep(0.02)
-
-    thread = threading.Thread(target=plant)
-    thread.start()
+def test_a_call_of_the_tool_that_the_lab_did_not_ask_for_does_not_count_as_the_agents_answer(
+    lab, two
+):
+    """The answer is bound to the stop that asked: a call made before it (the old file of an earlier stop, in the nonce days) ends nothing."""
+    assert call_wound_down(two, S1) == {"ok": True, "acknowledged": False}
+    started = time.monotonic()
     two.control.command("stop", {"agent": S1})
-    thread.join(30)
-    assert seen_nonce and state_of(two, S1).stopped_mid_turn is True
+    assert (
+        time.monotonic() - started >= 1.0 and state_of(two, S1).stopped_mid_turn is True
+    )
+    assert two.sessions.winding_down == {}  # nothing is left asked
+
+
+def test_the_tool_is_offered_to_every_proxied_role_and_the_standin_is_not_asked(lab):
+    rig = make_control(lab, start=False)
+    assert rig.control.wind_down("standin", 5.0) is False and not [r for r in rig.requests if r[1] == "/api/v1/messages"]  # fmt: skip
+    tool = next(
+        t for t in LabView(None, None, rig.sessions).tools() if t.name == "wound_down"
+    )
+    assert tool.roles == {"student", "postdoc", "skeptic", "reviewer", "investigator"}
 
 
 # ------------------------------------------------------------------------------ resume
@@ -563,7 +625,10 @@ def test_the_proxy_learns_the_successor_before_it_starts(lab, two, monkeypatch):
     monkeypatch.setattr(
         two.sessions,
         "start",
-        lambda agent_id: (order.append(f"start {agent_id}"), real(agent_id))[1],
+        lambda agent_id, prompt=None: (
+            order.append(f"start {agent_id}"),
+            real(agent_id, prompt),
+        )[1],
     )
     two.control.replace(S1)
     assert order == ["add_agent", "start student1-g2"]
@@ -1791,7 +1856,7 @@ def test_a_pause_record_is_validated_strictly(tmp_path, bad):
 def test_a_usage_config_is_validated():
     from autoresearch.control import UsageConfig
 
-    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage"}  # fmt: skip
+    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage", "probe_command": None}  # fmt: skip
     for bad in ({"pause_at": 0}, {"pause_at": 101}, {"max_reading_age_minutes": 0}, {"resume_stagger_minutes": -1}, {"lab_reading": "api"}, {"nonsense": 1}):  # fmt: skip
         with pytest.raises(ValueError):
             UsageConfig(**bad)

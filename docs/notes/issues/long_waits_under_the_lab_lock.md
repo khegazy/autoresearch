@@ -19,3 +19,5 @@ Section 3, item 6). It is not a deadlock.
 
 **Fix options.** Lower the notebook git timeout; move reads and copies before the lock is taken;
 or answer a tool call at once and apply it at the next step.
+
+The same wait can hold back an agent's `wound_down`, whose answer to a stop is due within `stop_grace_minutes`. It only sets an event and needs no lock, so it could be served outside the lock (not done: the long waits above are the cause to remove).

@@ -30,21 +30,22 @@ from helpers import ADMIN, FAKES, GIT_IDENTITY, THE_LAB_PYTHON, build_lab
 
 
 @pytest.fixture(autouse=True)
-def fake_rread_child(monkeypatch):
-    """Run ``rread``'s children as ``tests/fakes/rread_child.py`` (the real ``files`` operation, a fake ``score``); end every child at the end of the test."""
-    monkeypatch.setattr(
-        rread,
-        "CHILD",
-        [sys.executable, "-I", str(FAKES / "rread_child.py"), str(rread.ROOT)],
-    )
+def fake_rread_child(request, monkeypatch):
+    """Run ``rread``'s children as ``tests/fakes/rread_child.py`` (the real ``files`` operation, a fake ``score``); end every child at the end of the test. Not in a test marked ``site``, which runs the real child."""
     started = []
+    if not request.node.get_closest_marker("site"):
+        monkeypatch.setattr(
+            rread,
+            "CHILD",
+            [sys.executable, "-I", str(FAKES / "rread_child.py"), str(rread.ROOT)],
+        )
 
-    class Tracked(rread.Child):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            started.append(self)
+        class Tracked(rread.Child):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
 
-    monkeypatch.setattr(rread, "Child", Tracked)
+        monkeypatch.setattr(rread, "Child", Tracked)
     yield
     for child in started:
         child.close()

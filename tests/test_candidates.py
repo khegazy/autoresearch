@@ -32,6 +32,7 @@ from helpers import (
     Clock,
     make_phase1,
     submit,
+    wait_for,
     write_case_set,
     write_file,
 )
@@ -919,24 +920,24 @@ def test_the_orphaned_child_is_killed_and_a_live_one_is_left(tmp_path):
         orphan = subprocess.Popen(["bash", "-c", "setsid " + " ".join(f"'{a}'" for a in argv) + " >/dev/null 2>&1 </dev/null & echo $!"], stdout=subprocess.PIPE, text=True)  # fmt: skip
         pid = int(orphan.communicate()[0])
         live = subprocess.Popen(argv, start_new_session=True)
-        for _ in range(
-            100
-        ):  # the shell has exited: the first child's parent is init (or a subreaper)
-            if Path(f"/proc/{pid}/stat").exists():
-                break
-        parent = int(
-            Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1]
-        )
+        stat = Path(f"/proc/{pid}/stat")
+        deadline = time.monotonic() + 10
+        while (
+            (  # the shell has exited: the first child's parent becomes init (or a subreaper), a moment later
+                parent := int(stat.read_text().rpartition(")")[2].split()[1])
+            )
+            != 1
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
         if parent != 1:
             os.kill(pid, signal.SIGKILL)
             pytest.skip(
                 "this machine reparents orphans to a subreaper, not to process 1"
             )
         lab.sub.clean_after_crash()
-        for _ in range(100):
-            if gone(pid):
-                break
-        assert gone(pid) and live.poll() is None
+        wait_for(lambda: gone(pid), "the orphaned child to end", 10)
+        assert live.poll() is None
     finally:
         rread.CHILD = monkeypatched
         live.kill()
