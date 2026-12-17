@@ -1676,23 +1676,29 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
 
 
 def test_one_unreadable_record_hides_no_other_progress_and_stops_nothing(tmp_path):
-    """Review of D-078: ``progress_times`` runs in the wake-up and the watchdog pass; a request or checkpoint that does not read
-    (here frontmatter that is not YAML, which ``read_record`` once let out as ``yaml.YAMLError``) is skipped alone."""
-    import os
-
+    """Review of D-078: ``progress_times`` runs in the wake-up and the watchdog pass; a record that does not read (here
+    frontmatter that is not YAML, which ``read_record`` once let out as ``yaml.YAMLError``) is skipped alone, and a journal
+    with a broken line is skipped with a warning, never raised."""
     from autoresearch.records import recover_notebook
 
     from test_records import make
 
     notebook = tmp_path / "notebook"
     recover_notebook(notebook)
-    write_record(notebook, make("request", id="R-0002", status="answered"))
-    answered = notebook / "requests" / "R-0002.md"
-    os.utime(answered, (1_700_000_000, 1_700_000_000))
-    for bad in (notebook / "requests" / "R-0001.md", notebook / "problems" / "P-001" / "checkpoints" / "CP-0001.md"):  # fmt: skip
+    write_record(
+        notebook,
+        make("finding", originator="student2-g1", created_at="2026-12-14T11:00:00Z"),
+    )
+    for bad in (notebook / "findings" / "F-0000.md", notebook / "problems" / "P-001" / "checkpoints" / "CP-0001.md"):  # fmt: skip
         bad.parent.mkdir(parents=True, exist_ok=True)
-        bad.write_text("---\nkind: [request\n---\n")  # sorts first; not YAML
-    assert progress_times(notebook, tmp_path / "state") == {"postdoc": 1_700_000_000.0}
+        bad.write_text("---\nkind: [finding\n---\n")  # sorts first; not YAML
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "events.jsonl").write_text(
+        '{"at": "2026-12-14T10:00:00Z", "event": "request.replied", "data": {"by": "postdoc"}}\n[not json\n'
+    )
+    assert progress_times(notebook, tmp_path / "state") == {
+        "student2-g1": epoch("2026-12-14T11:00:00Z")
+    }  # the broken journal is skipped whole
 
 
 # --------------------------------------------------------------------- the control socket

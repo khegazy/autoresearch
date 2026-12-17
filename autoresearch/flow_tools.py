@@ -763,6 +763,8 @@ class FlowTools:
             self.close_request(
                 approach.student, "approach_note", "approach", approach.id, "answered"
             )
+        # The student's wake-up, and the postdoc's progress (``control.progress_times``), as for a reply (D-078).
+        emit(self.sub.events, "request.replied", approach.id, f"the postdoc {'agreed to' if a.decision == 'agreed' else 'objected to'} {approach.id}", data={"agent": approach.student, "by": agent.lab_id})  # fmt: skip
         return {
             "approach": approach.id,
             "status": "agreed" if a.decision == "agreed" else "proposed",
@@ -909,7 +911,7 @@ class FlowTools:
         self.rewrite(updated)
         # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
         to = request.student if agent.role == "postdoc" else "postdoc"
-        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to})  # fmt: skip
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports

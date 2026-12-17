@@ -8,8 +8,10 @@ the posting against the pinned server. Every refusal is checked to be a policy r
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
+from autoresearch.control import progress_times
 from autoresearch.durable import read_jsonl
 from autoresearch.records import (
     Alert,
@@ -268,6 +270,9 @@ def test_agreeing_sets_the_status_and_closes_the_note_request(tmp_path):
         find_record(lab.notebook, Approach, a)[0].status == "agreed"
         and request(lab).status == "closed"
     )
+    # D-078: the student's wake-up, and the postdoc's progress
+    assert [(e["subject"], e["data"]) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"] == [(a, {"agent": lab.agent.lab_id, "by": "postdoc"})]  # fmt: skip
+    assert "postdoc" in progress_times(lab.notebook, lab.sub.events.path.parent)  # fmt: skip
 
 
 def test_an_objection_needs_a_reason_is_recorded_and_leaves_the_approach_proposed(
@@ -1917,8 +1922,6 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
     """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up), and a student's
     follow-up one addressed to the postdoc; nobody is told of its own post. The answered request is the postdoc's progress, so a
     postdoc woken for it can be woken again."""
-    from autoresearch.control import progress_times
-
     lab, peer = lab_with(tmp_path), make_agent("student2-g1")
 
     def replied(agent):
@@ -1927,10 +1930,14 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
         ]
 
     asked(lab)
-    before = progress_times(lab.notebook, tmp_path / "no-state").get(
-        "postdoc", 0.0
-    )  # the lab's set-up may hold its decisions
+    # The journal alone (no notebook, whose set-up holds decisions of the postdoc): only the postdoc's own reply counts
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
     lab.call(lab.agent, "reply_request", request="R-0001", text="one more detail")
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
     assert replied(lab.agent.lab_id) == []  # the student's own post does not wake the student  # fmt: skip
     assert len(replied("postdoc")) == 1  # review of D-078: it wakes an idle postdoc, as the first request did  # fmt: skip
     lab.call(
@@ -1940,8 +1947,8 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
         e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"
     ]
     assert [(e["subject"], e["data"]) for e in events] == [
-        ("R-0001", {"agent": "postdoc"}),
-        ("R-0001", {"agent": lab.agent.lab_id}),
+        ("R-0001", {"agent": "postdoc", "by": lab.agent.lab_id}),
+        ("R-0001", {"agent": lab.agent.lab_id, "by": "postdoc"}),
     ]
     assert [e["summary"] for e in events] == ["student1-g1 replied in R-0001, now open", "postdoc replied in R-0001, now answered"]  # fmt: skip
     assert (
@@ -1949,25 +1956,25 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
         and replied(peer.lab_id) == []
         and len(replied("postdoc")) == 1
     )
-    assert progress_times(lab.notebook, tmp_path / "no-state")["postdoc"] > before
+    assert (
+        progress_times(tmp_path / "none", lab.sub.events.path.parent)["postdoc"]
+        == datetime.strptime(events[-1]["at"], "%Y-%m-%dT%H:%M:%SZ")
+        .replace(tzinfo=UTC)
+        .timestamp()
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known and not fixed (D-078, adversarial review (3)): progress_times dates the postdoc's answered or closed requests "
-    "by the file's age, so a request the lab closes counts as the postdoc's progress",
-)
 def test_a_request_the_lab_closes_is_not_the_postdocs_progress(tmp_path):
     """The nudge bound (``NUDGES_WITHOUT_PROGRESS``) starts again only on the postdoc's own work; a replaced student's requests,
     closed by ``close_replaced`` with no act of the postdoc, must not restart it."""
-    from autoresearch.control import progress_times
-
     lab = lab_with(tmp_path)
     asked(lab)  # R-0001, open; the postdoc never acts on it
-    before = progress_times(lab.notebook, tmp_path / "no-state").get("postdoc", 0.0)
+    before = progress_times(lab.notebook, lab.sub.events.path.parent).get(
+        "postdoc", 0.0
+    )
     lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
     assert request(lab, 1).status == "closed"
     assert (
-        progress_times(lab.notebook, tmp_path / "no-state").get("postdoc", 0.0)
+        progress_times(lab.notebook, lab.sub.events.path.parent).get("postdoc", 0.0)
         == before
     )

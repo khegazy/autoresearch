@@ -1522,18 +1522,21 @@ decisions, and what would reverse each.
 - **Both gaps the builder left, fixed by the lead.** (1) A student that stopped while a request of its own was open (the
   Stop gate allows it) was never woken by the postdoc's answer, a message in a thread. A reply of the postdoc
   (`reply_request`) now emits `request.replied`, addressed to the student that asked (`data.agent`), also in
-  `lab_view.ADDRESSED` and journal only; a student's own post emits nothing. (2) `progress_times` counted only trials,
+  `lab_view.ADDRESSED` and journal only (a student's own post too, since the review: see below). (2) `progress_times` counted only trials,
   checkpoints, findings and reports, which the postdoc never writes, so its count of nudges without progress never
   started again: after `NUDGES_WITHOUT_PROGRESS` (3) wake-ups the lab would have nudged it no more. The postdoc's
-  progress is now its newest decision with `by: postdoc` (a mark, a budget, a pool extension) or request it answered or
-  closed (the request file's age), which every agreement, verdict and reply leaves. A postdoc that is woken and does
-  nothing still stops being nudged after three.
+  progress is now its newest act: a decision with `by: postdoc` (a mark, a budget, a pool extension) or a
+  `request.replied` it caused (`data.by: postdoc`): a reply in a thread, and also an agreement or objection to an approach
+  (`agree_approach` now emits one, which also wakes a student that stopped waiting for it). A postdoc that is woken and
+  does nothing still stops being nudged after three.
 - **Adversarial review.** (1) A student's follow-up in its own request's thread (which sets it back to `open`) was a message
   only, so an idle postdoc never heard of it, the gap this decision closes for a first request. `request.replied` is now
   addressed to the other side of the thread: the postdoc for a student's reply, the student for the postdoc's. (2) A request
   file that failed to read stopped the check of every later request, and a frontmatter that is not YAML raised
   `yaml.YAMLError`, which no caller of `read_record` catches (it now raises `ValueError`, as its docstring says), so one bad
-  record stopped `progress_times`, and with it the whole wake-up and watchdog pass. Each request is now skipped alone.
-  (3) Not fixed: a request the lab closes (`close_replaced`, the end of an objection window in `expire_windows`) changes the
-  file's age, so it counts as the postdoc's progress and restarts its nudge count once (a strict `xfail` test shows it).
+  record stopped `progress_times`, and with it the whole wake-up and watchdog pass. Each record is now skipped alone.
+  (3) Progress first dated the postdoc's answered or closed requests by the file's age, so a request the lab closes on its
+  own (`close_replaced`, the end of an objection window in `expire_windows`) restarted the nudge count. Fixed by the lead:
+  the postdoc's progress is read from the journal's `request.replied` events with `data.by: postdoc` and its decisions,
+  never from a file the lab also writes (`test_a_request_the_lab_closes_is_not_the_postdocs_progress`).
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

@@ -51,12 +51,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from autoresearch import records, rread
+from autoresearch import rread
 from autoresearch.agent import FIRST_PROMPT, HANDOFF_PROMPT, lab_name, read_claude_token
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
-from autoresearch.records import RunRecord, Time, read_decisions, read_record
+from autoresearch.records import RunRecord, Time, read_record
 from autoresearch.sessions import (
     AdmissionDelayed,
     Sessions,
@@ -439,9 +439,9 @@ def progress_times(notebook: Path, state: Path) -> dict[str, float]:
     Trials are ``state/runs/*/run.json`` (the file's age is the submission; its ``student`` is
     the agent); checkpoints, findings and reports are the notebook records whose
     ``originator`` is the agent, dated by ``created_at``. The postdoc writes none of these: its progress is its
-    newest decision (a mark, a budget; ``decisions.jsonl``, ``by: postdoc``) or request it answered or closed
-    (the request file's age), which every agreement, verdict and reply leaves (D-078). A record that fails validation is
-    skipped and logged.
+    newest act, a decision (a mark, a budget; ``decisions.jsonl``, ``by: postdoc``) or a reply or agreement to a student
+    (``state/events.jsonl``, ``request.replied`` with ``data.by: postdoc``); a request the lab closes on its own is none
+    (D-078). A record that fails validation is skipped and logged.
     """
     found: dict[str, float] = {}
 
@@ -463,28 +463,27 @@ def progress_times(notebook: Path, state: Path) -> dict[str, float]:
         "problems/*/checkpoints/*.md",
         "findings/*.md",
         "problems/*/reports/*.md",
-        records.Request.PATH.format(id="*"),
     ):
         for path in notebook.glob(pattern):
             try:
                 record, _ = read_record(notebook, str(path.relative_to(notebook)))
-                if isinstance(record, records.Request):  # the postdoc's: one it answered or closed, by the file's age (D-078)  # fmt: skip
-                    if record.status in ("answered", "closed"):
-                        note("postdoc", path.stat().st_mtime)
-                else:
-                    note(record.originator, datetime.strptime(record.created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
+                note(record.originator, datetime.strptime(record.created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
             except (OSError, ValueError) as error:
                 logger.warning(
                     "%s: skipped for the progress check (%s)",
                     path,
                     type(error).__name__,
                 )
-    try:
-        for decision in read_decisions(notebook / "decisions.jsonl"):
-            if decision.by == "postdoc":
-                note("postdoc", datetime.strptime(decision.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
-    except (OSError, ValueError) as error:
-        logger.warning("the postdoc's progress check skipped its decisions (%s)", type(error).__name__)  # fmt: skip
+    for log, mine in (
+        (notebook / "decisions.jsonl", lambda d: d.get("by") == "postdoc"),
+        (state / "events.jsonl", lambda e: e.get("event") == "request.replied" and (e.get("data") or {}).get("by") == "postdoc"),
+    ):  # fmt: skip
+        try:
+            for entry in read_jsonl(log):
+                if mine(entry):
+                    note("postdoc", datetime.strptime(entry["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            logger.warning("%s: skipped for the postdoc's progress check (%s)", log, type(error).__name__)  # fmt: skip
     return found
 
 
