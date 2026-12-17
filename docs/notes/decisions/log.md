@@ -1449,3 +1449,53 @@ decisions, and what would reverse each.
   on home, which is never purged.
 - **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
   real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).
+
+**D-076. Hidden numbers on the owner's console after release (Q-UI-3 (b)) (16 Dec 2026).**
+- **The owner's answer.** Q-UI-3, "option b" (in chat, 16 Dec 2026): hidden numbers are shown on the owner's console only
+  after the verdict is released, on a separate page with no forms, and the console's message box refuses any number
+  shown on that page.
+- **What was built.** `/hidden/<C-id>` (`Console.hidden_page`, `Console.hidden`): each hidden run's score (arm, case,
+  seed, run id), the mean and sample standard deviation per arm of the run scores and of the per-seed mean log scores,
+  and the test statistic and upper bound, to 4 significant figures (Q-UI-15). The scores come from `TrialTools.grid`,
+  the acceptance test's own reader, over the runs of the new `Candidate.effective_runs` (which `TrialTools.judge` now
+  also uses, so the rerun replacement is written once). A candidate is released when it has an `acceptance` entry in the
+  decision log (new `TrialTools.released_candidates`; the settings form uses it too). Before release, for an unknown or
+  malformed id and for every address of the stand-in's console, the answer is the one 404 `no such page`, so it
+  reveals neither the candidate nor any hidden run. The stand-in's pages never link to it, and the page has no
+  `<form>` (its shell leaves out the log-out form).
+- **The refusal.** `Console.refuse_hidden_numbers`, called first in `Console.act`, checks the owner's free-text fields
+  (`console.TEXT_FIELDS`: `reason`, `text`, `paths`, `data`, `title`, `goal`, `idea`; that is the message box, answers,
+  reasons on approvals, marks and alerts, the alert form's patterns, the direction form and the idea form). It reduces
+  every number to its value and its count of significant figures (reviewed 16 Dec 2026, below) and refuses a typed
+  number that is a shown value rounded to 3 to 17 figures or truncated, or the same for 100 times a value of size 1 or
+  less (a percentage), in any notation. The stand-in's console and a lab with nothing released are not checked, so
+  a refusal never shows that hidden numbers exist. A test compares the fields of every owner form with
+  `TEXT_FIELDS`, so a new box cannot stay unguarded.
+- **Limits (the owner was told of the first).** A paraphrase ("about a third"), a number in words, a number split by
+  anything but a point, a derived value (a ratio, a difference, an exponential), a rounding to 2 figures or fewer (an
+  exact 0.5 is caught only as `0.500` or longer), a number written without its decimal point or scaled by anything but
+  1 or 100 (`1235` for 0.1235) and the percentage of a value above 1 are not caught. The guard is against a mistaken
+  paste, not a determined owner.
+- **Choices of this build, not the owner's.** Roundings count from 3 figures up, because from 2 figures up a typed
+  two-digit number would be refused most of the time; the guard covers every box that reaches an agent, not only
+  `/message`; the not-judged candidate's page shows its reason and no number. `belongs_to` is not checked, because
+  `FlowTools.post_idea_note` accepts only a record id there.
+- **What would reverse it.** The owner repeating a hidden number in other words (the check cannot see it), or choosing
+  (a) again. Then drop the route, the link and the check (`Console.hidden_page`, `Console.refuse_hidden_numbers`); the
+  `effective_runs` and `released_candidates` helpers stay useful.
+- **Changed by the adversarial review (16 Dec 2026).** The owner's answer was "any number shown on that page"; the
+  page also shows run ids and the hidden cases' overrides. Any `H-` or `L-` id (its number counts the hidden runs) and
+  any shown `key=value` override are now refused as text, and the digits of a lab id (`T-000123`) are no longer
+  compared, since an id cannot be written another way.
+- **Changed again: size as well as digits (16 Dec 2026, the lead's decision on the reviewer's finding 3).** Comparing
+  digits alone refused 15 %, 50 % and 91 % of the integers 100 to 999 after 100, 500 and 2000 random log-normal hidden
+  values, and a value such as 0.5 added the short key `5`. A typed number now matches a shown value only with the same
+  size: its value, with its own count of figures (3 or more; trailing zeros after a point count), equals the value rounded
+  to that many figures, or truncated to them, or the same for 100 times the value. The comparison is of exact decimals
+  (`console.shown_forms` builds the set once per request, `console.typed_hidden_number` reads the text; `digit_key` is
+  gone). The same simulation now refuses 0 % at 100, 500 and 2000 values (`tests/test_console_hidden.py`, fixed seed,
+  asserts under 5 %). Departure from the decision as given: the percentage form is built only for values of size 1 or
+  less, because with it every shown value above 1 refused an integer from 100 to 999 (`2.56` refused `256`), which gave
+  2 %, 6 % and 18 % refused at 100, 500 and 2000 values; a score above 1 is not written as a percentage. A number of more
+  than 17 figures is compared by its first 17. What slips through is listed under Limits.
+- **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.
