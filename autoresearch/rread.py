@@ -7,7 +7,7 @@ lab's Python with ``-I`` (no ``PYTHON*`` variable, no user site, no working fold
 JSON lines back. At its deadline ``serve`` sends ``SIGKILL`` to its process group (the child leads one) and stops waiting: a child stuck in an
 uninterruptible read ends only when the read returns, and nobody joins it.
 
-Three operations (:data:`OPS`), each a function of the request that runs *in the child*:
+Four operations (:data:`OPS`), each a function of the request that runs *in the child*:
 
 * ``files``: read named files (by default ``started`` and ``exit``) of several folders (one
   line per folder, so the one a stall interrupted is the first without a line); the 30 s of
@@ -20,6 +20,9 @@ Three operations (:data:`OPS`), each a function of the request that runs *in the
 * ``score``: score one trial (:func:`autoresearch.scoring.score_trial`), staging the evaluator
   export first (for a hidden kind with the private repository's ``evaluator/`` laid over it). It writes the score record itself and prints nothing; the deadline is the
   caller's, because the scorer container legitimately runs for minutes.
+* ``wandb``: upload runs to Weights & Biases with the W&B Python library (:func:`upload`). It is the only
+  operation that is given a secret, the key, and only through ``Child(env=...)``; it reads no trial file (the lab
+  passes it numbers that a ``files`` child read).
 
 The child imports :mod:`autoresearch` from the folder this file is in, so it works whether the
 package is installed or only on ``PYTHONPATH`` of its parent.
@@ -73,7 +76,8 @@ SERIES_KEYS, SERIES_KEY = (
 SERIES_BUCKETS, SERIES_MEASURES = (
     100,
     4,
-)  # a curve over 200 points keeps each bucket's lowest and highest; ``loss`` and the first 3 others are returned
+)  # the console's limits: a curve over 200 points keeps each bucket's lowest and highest; ``loss`` and the first 3 others are returned
+SERIES_MAX_BUCKETS = 1000  # the most buckets a caller may ask for (a curve of up to 2002 points), with ``SERIES_KEYS`` as the most measures: the W&B upload's limits (D-072, Q-UI-18)
 MAX_STEP = 2**53  # a step above this is not a step
 
 
@@ -86,11 +90,16 @@ class Child:
         JSON-serializable; ``request["op"]`` names the function of :data:`OPS` the child runs.
     timeout_s : float
         Seconds from now until :meth:`poll` kills the child.
+    output_cap : int, optional
+        Bytes of output kept (default :data:`OUTPUT_CAP`); a caller that expects more (the W&B upload's curves) says how much.
+    env : dict of str to str, optional
+        Variables added to the child's minimal environment (``PATH`` and ``LANG``), and only to this child:
+        the lab never puts a secret in its own ``os.environ``, which every other child and container would inherit.
 
     Attributes
     ----------
     timed_out : bool
-        The child was killed at its deadline (or for printing more than :data:`OUTPUT_CAP` bytes).
+        The child was killed at its deadline (or for printing more than its output cap, :data:`OUTPUT_CAP` by default).
     stderr : str
         The last 400 bytes it wrote to standard error; set when it has ended.
     lines : list of dict
@@ -99,16 +108,27 @@ class Child:
         Its exit code; ``None`` while it runs, or after a kill it has not yet been reaped for.
     """
 
-    def __init__(self, request: dict[str, Any], timeout_s: float) -> None:
+    def __init__(
+        self,
+        request: dict[str, Any],
+        timeout_s: float,
+        env: dict[str, str] | None = None,
+        output_cap: int | None = None,
+    ) -> None:
+        self.output_cap = output_cap or OUTPUT_CAP
         self.errors: IO[bytes] = tempfile.TemporaryFile()
         with (
             tempfile.TemporaryFile() as given
         ):  # a file, not a pipe: a child that never reads cannot block the write
             given.write(json.dumps(request).encode())
             given.seek(0)
-            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+            environment = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LANG": "C.UTF-8",
+                **(env or {}),
+            }
             self.proc = subprocess.Popen(  # noqa: S603  (the lab's own Python and code)
-                CHILD, stdin=given, stdout=subprocess.PIPE, stderr=self.errors, env=env, close_fds=True, start_new_session=True,
+                CHILD, stdin=given, stdout=subprocess.PIPE, stderr=self.errors, env=environment, close_fds=True, start_new_session=True,
             )  # fmt: skip
         self.deadline, self.timed_out, self.finished, self.buffer, self.stderr = (
             time.monotonic() + timeout_s, False, False, bytearray(), "",
@@ -144,7 +164,7 @@ class Child:
         ended = self.proc.poll() is not None
         try:  # the cap and the deadline end the loop too: a fast writer never leaves the pipe empty
             while (
-                len(self.buffer) <= OUTPUT_CAP
+                len(self.buffer) <= self.output_cap
                 and time.monotonic() <= self.deadline
                 and (chunk := os.read(self.fd, 1 << 16))
             ):
@@ -152,7 +172,7 @@ class Child:
         except BlockingIOError:
             pass
         self.timed_out = not ended and (
-            time.monotonic() > self.deadline or len(self.buffer) > OUTPUT_CAP
+            time.monotonic() > self.deadline or len(self.buffer) > self.output_cap
         )
         if not (ended or self.timed_out):
             return False
@@ -174,7 +194,11 @@ class Child:
             time.sleep(0.05)
 
     def kill(self) -> None:
-        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended."""
+        """Send ``SIGKILL`` to the child and everything it started (it leads its own session, so a ``podman-hpc run`` it made dies too), also after the child itself ended.
+
+        The W&B library's service process (``wandb-core``) starts a session of its own (seen with wandb 0.31.3), so a group kill does not
+        reach it; it ends by itself within a second of its parent's death (measured, and ``tests/test_wandb.py`` checks it).
+        """
         # Ref: POSIX.1-2017, Base Definitions, Sec. 4.14 "Process ID Reuse"
         # (https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap04.html): "A process
         # group ID shall not be reused by the system until the process group lifetime ends." So
@@ -237,7 +261,12 @@ def read_tail(folder: str, parts: list[str]) -> dict[str, Any]:
     return {"text": "\n".join(lines) + end, "truncated": truncated}
 
 
-def read_series(folder: str, parts: list[str]) -> dict[str, Any]:
+def read_series(
+    folder: str,
+    parts: list[str],
+    measures: int = SERIES_MEASURES,
+    buckets: int = SERIES_BUCKETS,
+) -> dict[str, Any]:
     """Return the ``series`` mode's ``{measure: {"points": [[step, value], ...], "dropped": int, "partial": bool}}`` from a ``train_log.jsonl``.
 
     Reads the last :data:`SERIES_BYTES` bytes (``partial`` is true if the file is longer: the first
@@ -246,11 +275,23 @@ def read_series(folder: str, parts: list[str]) -> dict[str, Any]:
     (not a bool) from 0 to :data:`MAX_STEP`; of its other entries only the first :data:`SERIES_KEYS`
     distinct names of :data:`SERIES_KEY` are kept, each if its value is a finite ``int`` or ``float``
     (not a bool), rounded to 6 significant figures. Per measure the points are sorted by step (the
-    last value of a repeated step is kept) and a curve of more than ``2 * SERIES_BUCKETS`` points is
-    thinned to the lowest and highest point of each of :data:`SERIES_BUCKETS` buckets, with the first and
-    last point. ``dropped`` counts, for each measure, the lines that were refused whole and the values
-    of that measure that were refused. Only ``loss`` and the first :data:`SERIES_MEASURES` - 1 other
+    last value of a repeated step is kept) and a curve of more than ``2 * buckets`` points is
+    thinned to the lowest and highest point (the first of equal ones) of each of ``buckets`` buckets (bucket ``k`` holds points ``k * n // buckets`` up to
+    ``(k + 1) * n // buckets`` of the ``n``), with the first and
+    last point (so at most ``2 * buckets + 2`` points). ``dropped`` counts, for each measure, the lines that were refused whole and the values
+    of that measure that were refused. Only ``loss`` and the first ``measures`` - 1 other
     measures are returned. A malformed line is counted, never raised.
+
+    Parameters
+    ----------
+    folder, parts : str, list of str
+        The folder and the path of the file below it (:func:`read_end`).
+    measures : int, default :data:`SERIES_MEASURES`
+        Measures returned, at most :data:`SERIES_KEYS` (the console takes the default, the W&B upload the most).
+    buckets : int, default :data:`SERIES_BUCKETS`
+        Buckets of the thinning, at most :data:`SERIES_MAX_BUCKETS`. The caller's limits change only the size of the answer: what
+        is read (:data:`SERIES_BYTES`), parsed (:data:`SERIES_LINE_BYTES`) and held (:data:`SERIES_KEYS` names) is the same for every
+        caller. :func:`read_files` checks them (a bad limit is the caller's fault, not a file's).
     """
     data, partial = read_end(folder, parts, SERIES_BYTES)
     lines = data.split(b"\n")[
@@ -291,13 +332,16 @@ def read_series(folder: str, parts: list[str]) -> dict[str, Any]:
                 refused[key] = refused.get(key, 0) + 1
     found = {}
     for key in sorted(points, key=lambda k: k != "loss")[
-        :SERIES_MEASURES
+        :measures
     ]:  # a stable sort: ``loss`` first, the others as they first appeared
         curve = sorted(points[key].items())
-        if len(curve) > 2 * SERIES_BUCKETS:
-            size, kept = len(curve) / SERIES_BUCKETS, {0, len(curve) - 1}
-            for bucket in range(SERIES_BUCKETS):
-                span = range(int(bucket * size), int((bucket + 1) * size))
+        if len(curve) > 2 * buckets:
+            kept = {0, len(curve) - 1}
+            # Integer bounds: a float ``len / buckets`` moves some bounds by one point.
+            for bucket in range(buckets):
+                span = range(
+                    bucket * len(curve) // buckets, (bucket + 1) * len(curve) // buckets
+                )
                 kept |= {
                     min(span, key=lambda i: curve[i][1]),
                     max(span, key=lambda i: curve[i][1]),
@@ -323,7 +367,8 @@ def read_files(request: dict[str, Any]) -> None:
     ``request["names"]`` maps a label to the path of a file below the folder (default:
     ``started`` and ``exit``); ``trial`` is the caller's label for the folder (a trial or an
     agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail`` or
-    ``series`` (:func:`read_tail`, :func:`read_series`). ``found`` maps each label to its parsed JSON
+    ``series`` (:func:`read_tail`, :func:`read_series`); ``request["limits"]`` may map a mode to the keyword arguments
+    its function takes (``{"series": {"measures": 16, "buckets": 1000}}``; the defaults are the console's). ``found`` maps each label to its parsed JSON
     object or the mode's result; ``bad`` lists files that R-READ refused or that are not a JSON object
     (a fact about the file, logged by the caller); ``io`` is set to the message of an ``OSError`` other
     than "not found" (``EIO``, a stale handle: a fault of the file system, not of the trial) and ends
@@ -332,7 +377,8 @@ def read_files(request: dict[str, Any]) -> None:
     Raises
     ------
     ValueError
-        If ``request["as"]`` names a mode that does not exist (a fault of the caller, not of a file).
+        If ``request["as"]`` names a mode that does not exist, or ``request["limits"]`` asks for a ``series`` of more than
+        :data:`SERIES_KEYS` measures or :data:`SERIES_MAX_BUCKETS` buckets, or for fewer than 1, or for a number that is not an ``int``, or names anything else (a fault of the caller, not of a file).
     """
     from autoresearch.scorer import (
         read_file,  # the light child imports only what an op needs
@@ -341,6 +387,16 @@ def read_files(request: dict[str, Any]) -> None:
     modes = request.get("as", {})
     if unknown := set(modes.values()) - {"json", *MODES}:
         raise ValueError(f"no such read mode: {sorted(unknown)}")
+    limits = request.get("limits", {})
+    series = limits.get("series", {})
+    if (
+        set(limits) - {"series"}
+        or set(series) - {"measures", "buckets"}
+        or any(type(value) is not int for value in series.values())  # not a bool
+        or not 1 <= series.get("measures", SERIES_MEASURES) <= SERIES_KEYS
+        or not 1 <= series.get("buckets", SERIES_BUCKETS) <= SERIES_MAX_BUCKETS
+    ):
+        raise ValueError(f"series limits out of range (1 to {SERIES_KEYS} measures, 1 to {SERIES_MAX_BUCKETS} buckets): {limits}")  # fmt: skip
     for item in request["items"]:
         line: dict[str, Any] = {
             "trial": item["trial"],
@@ -351,7 +407,9 @@ def read_files(request: dict[str, Any]) -> None:
         for name, parts in request.get("names", {"started": ["started"], "exit": ["exit"]}).items():  # fmt: skip
             try:
                 if (mode := modes.get(name, "json")) != "json":
-                    line["found"][name] = MODES[mode](item["folder"], parts)
+                    line["found"][name] = MODES[mode](
+                        item["folder"], parts, **limits.get(mode, {})
+                    )
                     continue
                 value = json.loads(read_file(item["folder"], parts, request["cap"]))
                 if isinstance(value, dict):
@@ -416,7 +474,50 @@ def score(request: dict[str, Any]) -> None:
     scoring.score_trial(**{k: Path(v) if k in PATH_KEYS and v is not None else v for k, v in request["kwargs"].items()})  # fmt: skip
 
 
-OPS = {"files": read_files, "usage": usage, "score": score}
+# What the W&B library may collect about the machine, all off. The names are those of ``wandb.Settings`` in wandb 0.31.3
+# (https://docs.wandb.ai/models/ref/python/experiments/settings: ``x_disable_stats`` "Flag to disable the collection of
+# system metrics", ``x_disable_meta`` "... of system metadata", ``disable_git``, ``disable_code``, ``save_code``, ``console``,
+# ``x_save_requirements``, ``host``; ``x_disable_machine_info`` is in the signature but has no entry on that page). The library
+# sets ``host`` to the machine's name unless told otherwise, so it gets a fixed word. What still reaches W&B: the Python and library
+# versions and the platform string (``linux-x86_64``), which the library offers no setting to drop (read from the offline run file, D-072).
+WANDB_SETTINGS = {
+    "x_disable_stats": True, "x_disable_meta": True, "x_disable_machine_info": True, "x_save_requirements": False,
+    "disable_git": True, "disable_code": True, "save_code": False, "console": "off", "host": "autoresearch", "silent": True,
+    "program": "autoresearch", "x_executable": "python",
+}  # fmt: skip
+
+
+def upload(request: dict[str, Any]) -> None:
+    """Child side of ``wandb``: upload one run per item and print ``{trial, id}`` as soon as that run is finished.
+
+    ``request`` holds ``entity``, ``project`` and ``items``, each ``{trial, id, config, summary, curves}``: ``id`` is the run id
+    the lab chose (``<lab instance>--<trial id>``, :meth:`autoresearch.submission.Settings.wandb_run`), the run's name is the trial id,
+    ``curves`` is the ``series`` read of the trial's training log (:func:`read_series`), ``config`` and ``summary`` are the lab's own
+    records of the trial. W&B's run ids may not contain ``/``, a backslash, ``#``, ``?``, ``%`` or ``:``
+    (https://docs.wandb.ai/models/ref/python/functions/init, ``id``; wandb 0.31.3's ``Settings.validate_run_id`` refuses ``:;,#?/'``);
+    an instance name is lower-case letters, digits and single hyphens (:data:`autoresearch.agent.LAB_NAME`) and a trial id is ``T-`` and digits. The trial's measures are logged as ``train_log/<measure>``, never under the lab's own names.
+    ``resume="allow"`` makes a second upload of a trial (a crash after the upload and before the lab wrote it down) continue
+    the same run. The first failure ends the child with a traceback on standard error, so the first item without a line
+    is the one that failed.
+    """
+    import wandb
+
+    settings = wandb.Settings(**WANDB_SETTINGS)
+    for item in request["items"]:
+        rows: dict[int, dict[str, float]] = {}
+        # The trial's names go under one prefix: the library copies each measure's last value into the summary when the run
+        # ends, so a bare ``elapsed_s`` or ``scores`` would replace the lab's own number (review of D-072).
+        for measure, curve in item["curves"].items():
+            for step, value in curve["points"]:
+                rows.setdefault(step, {})[f"train_log/{measure}"] = value
+        with wandb.init(entity=request["entity"], project=request["project"], id=item["id"], name=item["trial"], config=item["config"], settings=settings, resume="allow") as run:  # fmt: skip
+            for step in sorted(rows):
+                run.log(rows[step], step=step)
+            run.summary.update(item["summary"])
+        print(json.dumps({"trial": item["trial"], "id": run.id}), flush=True)
+
+
+OPS = {"files": read_files, "usage": usage, "score": score, "wandb": upload}
 
 
 def main() -> None:

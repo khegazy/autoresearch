@@ -487,7 +487,7 @@ def test_the_trial_page_shows_curves_scores_and_log_tails_and_the_standin_gets_t
     mine, theirs = owner.get(f"/trials/{x0}").text, standin.get(f"/trials/{x0}").text
     assert "<polyline" in mine and "<svg" not in theirs
     for text in (mine, theirs):
-        assert f"stdout.log of {x0}" in text and "The whole file" in text and "evaluator version v1" in text and "upload is held" in text  # fmt: skip
+        assert f"stdout.log of {x0}" in text and "The whole file" in text and "evaluator version v1" in text and "Weights" not in text  # fmt: skip
         assert "<th>loss</th>" in text and "<th>lr</th>" in text  # the legend tables
     assert (
         "<polyline" in owner.get("/experiments/A-001").text

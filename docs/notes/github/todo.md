@@ -44,6 +44,11 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   creates it with mode 700 if it is missing (its parent folders must exist; once,
   `mkdir -p <CFS project folder>/khegazy`), and refuses a folder anyone else can open.
 
+- **Weights & Biases upload (Q-UI-4, D-072); optional, off until you set it.** The steps are on the page "Your setup steps"
+  (`docs/user/setup.qmd`, Section 3). An optional check against a throwaway project: `AUTORESEARCH_WANDB_KEY_FILE=<key file>
+  AUTORESEARCH_WANDB_ENTITY=<E> AUTORESEARCH_WANDB_PROJECT=<throwaway> uv run pytest -m site tests/site/test_wandb_site.py -s`
+  (not yet run by anyone).
+
 - **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
   webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
   your email address in the site file's `mail.owner`, before the test lab starts.

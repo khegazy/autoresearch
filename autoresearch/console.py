@@ -105,7 +105,7 @@ from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
-from autoresearch.submission import CANCELLABLE, Settings
+from autoresearch.submission import CANCELLABLE, Settings, Wandb
 from autoresearch.trial import write_durable
 
 logger = logging.getLogger(__name__)
@@ -486,6 +486,22 @@ class Console:
             if re.fullmatch(pattern, str(ident_)):
                 return f'<a href="{page}/{ident_}">{ident_}</a>'
         return self.t(ident_)
+
+    @property
+    def wandb(self) -> Wandb | None:
+        """The ``wandb`` block of ``lab.yaml`` for the owner's pages; ``None`` for the stand-in's console and with the upload off (D-072, Q-UI-14)."""
+        return None if self.standin else self.sub.lab.wandb
+
+    def wandb_link(self, trial: str) -> str:
+        """Return the owner's link to a trial's Weights & Biases run (trusted HTML), or ``""`` for the stand-in, with the upload off, or before the trial was uploaded.
+
+        The address is computed here from ``lab.yaml``, the lab's instance name and the trial id
+        (:meth:`autoresearch.submission.Wandb.url`, :meth:`autoresearch.submission.Settings.wandb_run`) and is
+        stored nowhere an agent reads; the stand-in's console never shows it, nor the entity or project in it (D-072, Q-UI-14).
+        """
+        if self.wandb is None or trial not in self.sub.uploaded:
+            return ""
+        return f'<a href="{self.wandb.url(self.sub.lab.wandb_run(trial))}">Weights &amp; Biases</a>'
 
     def form(self, csrf: str, action: str, hidden: dict[str, str] | None = None, inputs: str = "", buttons: tuple[str, ...] = ("OK",)) -> str:  # fmt: skip
         """Return a POST form to ``action`` with the session's CSRF token, the ``hidden`` fields, the ``inputs`` (trusted HTML) and one button per name in ``buttons``."""
@@ -1311,15 +1327,18 @@ class Console:
             r = sub.runs[c["trials"][0]]
             out.append(f"<article><h3>Configuration {self.link(c['trials'][0])}</h3><p>{t(r.kind)}, template {t(r.template)}, overrides {t(' '.join(r.overrides) or 'none')}, commit {t(r.commit[:12])}, {r.steps} steps, evaluator {t(r.evaluator.working_commit[:12])} on {t(r.evaluator.case_set)}, batches {t(', '.join(sorted({sub.runs[x].batch for x in c['trials']})))}.</p>")  # fmt: skip
             names = sorted(table["stats"], key=lambda m: m != primary)
-            out.append("<table><tr><th>seed</th><th>trial</th><th>state</th><th>evaluator version</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "<th></th></tr>")  # fmt: skip
+            wb = (
+                "<td></td>" if self.wandb else ""
+            )  # the owner's column of links (D-072)
+            out.append("<table><tr><th>seed</th><th>trial</th><th>state</th><th>evaluator version</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "<th></th>" + (wb and "<th>W&amp;B</th>") + "</tr>")  # fmt: skip
             for row in table["rows"]:
                 x = row["trial"]
                 failure = sub.last[x].get("failure")
-                out.append(f"<tr><td>{row['seed']}</td><td>{self.link(x)}</td><td>{t(sub.state(x))}{' (' + t(failure) + ')' if failure else ''}</td><td>{t(row['version'] or '')}</td>" + "".join(f"<td>{fmt((row['values'] or {}).get(m)) if row['values'] is not None else ''}</td>" for m in names) + f"<td>{t(row['note'])}</td></tr>")  # fmt: skip
+                out.append(f"<tr><td>{row['seed']}</td><td>{self.link(x)}</td><td>{t(sub.state(x))}{' (' + t(failure) + ')' if failure else ''}</td><td>{t(row['version'] or '')}</td>" + "".join(f"<td>{fmt((row['values'] or {}).get(m)) if row['values'] is not None else ''}</td>" for m in names) + f"<td>{t(row['note'])}</td>" + (wb and f"<td>{self.wandb_link(x)}</td>") + "</tr>")  # fmt: skip
             stats = table["stats"]
-            out.append(f"<tr><th colspan=\"4\">mean (evaluator {t(table['newest'] or 'none')})</th>" + "".join(f"<td>{fmt(stats[m]['mean'])}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
-            out.append("<tr><th colspan=\"4\">sample standard deviation (divisor n - 1)</th>" + "".join(f"<td>{fmt(stats[m]['sd']) if stats[m]['n'] > 1 else 'not defined (n = ' + str(stats[m]['n']) + ')'}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
-            out.append("<tr><th colspan=\"4\">n of m (values used, trials listed)</th>" + "".join(f"<td>{stats[m]['n']} of {table['listed']}</td>" for m in names) + "<td></td></tr></table>")  # fmt: skip
+            out.append(f"<tr><th colspan=\"4\">mean (evaluator {t(table['newest'] or 'none')})</th>" + "".join(f"<td>{fmt(stats[m]['mean'])}</td>" for m in names) + "<td></td>" + wb + "</tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">sample standard deviation (divisor n - 1)</th>" + "".join(f"<td>{fmt(stats[m]['sd']) if stats[m]['n'] > 1 else 'not defined (n = ' + str(stats[m]['n']) + ')'}</td>" for m in names) + "<td></td>" + wb + "</tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">n of m (values used, trials listed)</th>" + "".join(f"<td>{stats[m]['n']} of {table['listed']}</td>" for m in names) + "<td></td>" + wb + "</tr></table>")  # fmt: skip
             if table["log"] is not None:
                 log = table["log"]
                 out.append(f"<p>Per-seed mean over cases of ln({t(primary)}), the acceptance rule's variable: mean {fmt(log['mean'])}, sample standard deviation {fmt(log['sd']) if log['n'] > 1 else 'not defined (n = 1)'}, n = {log['n']}.</p>")  # fmt: skip
@@ -1329,7 +1348,7 @@ class Console:
         return "".join(out)
 
     def trial_page(self, trial: str, reads: dict[str, Any]) -> str:
-        """Return ``/trials/<T-id>``: settings, state, result facts, the per-case scores, the curves, the log tails and the place of the W&B link (plan Sec. 3.4)."""
+        """Return ``/trials/<T-id>``: settings, state, result facts, the per-case scores, the curves, the log tails and, for the owner, the link to its W&B run once uploaded (plan Sec. 3.4, D-072)."""
         sub, t = self.sub, self.t
         r, result, last = sub.runs[trial], sub.results.get(trial), sub.last[trial]
         out = [f"<table><tr><th>kind</th><td>{t(r.kind)}</td></tr><tr><th>experiment</th><td>{self.link(r.approach or r.problem or '')}</td></tr><tr><th>student</th><td>{self.link(r.student or '')}</td></tr>"
@@ -1356,7 +1375,12 @@ class Console:
         for name in LOGS:
             tail = found.get(name)
             out.append(f"<h3>{name}</h3>" + (f"<p>{'The last ' + str(rread.TAIL_LINES) + ' lines or ' + str(rread.TAIL_BYTES // 1024) + ' KiB:' if tail['truncated'] else 'The whole file:'}</p><pre>{t(tail['text'], limit=rread.TAIL_BYTES)}</pre>" if tail else "<p>Not read (absent, refused or not reached).</p>"))  # fmt: skip
-        out.append("<h2>Weights &amp; Biases</h2><p>No link: the upload is held until the owner chooses its design (console plan R11).</p>")  # fmt: skip
+        if (
+            self.wandb
+        ):  # the stand-in's page, and a lab with the upload off, say nothing of W&B
+            out.append(
+                f"<h2>Weights &amp; Biases</h2><p>{self.wandb_link(trial) or 'Not uploaded.'}</p>"
+            )
         return "".join(out)
 
     def meetings(

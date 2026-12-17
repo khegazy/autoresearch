@@ -533,7 +533,9 @@ Smallest later step: the status line also writes `cost_usd`, the `Reading` model
 
 ---
 
-## 7. Weights & Biases (decided: option (a))
+## 7. Weights & Biases (decided: option (a); replaced by D-072, option C)
+
+*Replaced: the owner chose option C of Q-UI-4 (16 Dec 2026) and D-072 records what was built. The text below is the first design, kept as history.*
 
 The spec already reserves `wandb: {entity, project, key_file} or null` in `lab.yaml`, set to null in Phase 1. It lists the upload as an open point: "only a copy staged under R-READ, never for hidden kinds, and only in a container, because `wandb sync` follows links (review M2)" [doc: spec Section 2.3 row `wandb`; Section 12; Section 4.1 `out/` contents].
 
@@ -644,6 +646,8 @@ No two tracks edit the same function.
 - **Acceptance check:** `uv run pytest tests/test_flow_tools.py tests/test_lab_view.py tests/test_submission*.py tests/test_trial_tools.py tests/test_roles.py` passes, and the rehearsal driver's student still completes a cycle once its script posts checkpoints.
 
 ### Track C: W&B upload
+
+**Replaced by D-072 (16 Dec 2026): the owner chose option C of Q-UI-4, so the lab uploads its own numbers and there is no sync container, `stage` operation, staging or `RunResult.wandb_run`. The text below, and Section 7, are kept as the history of the first design.**
 
 - **Files:** `autoresearch/submission.py` (`Settings`: a new `WandbSettings(Keys)`; new method `Submission.sync`; `step` calls it), `autoresearch/records.py` (`RunResult.wandb_run`), `autoresearch/trial.py` (the container env lines), `autoresearch/rread.py` (new `stage` operation and its `OPS` entry), `autoresearch/scoring.py` (new `sync_wandb(stage_dir, settings, key_file, timeout_s)`, modelled on `score_trial`'s container run and kill), `autoresearch/pings.py` (`EVENTS` row `wandb.failed`), `containers/` (sync image recipe), tests, `tests/site/test_wandb_site.py` (`site` marker).
 - **Tests to write first:**
