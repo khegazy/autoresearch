@@ -860,7 +860,7 @@ def test_the_chain_runs_in_order_through_the_real_tools_to_a_close_report_a_hand
     assert {"resume", "13b-nudged", "17b-verdict"} <= set(
         postdoc
     )  # the nudge brought the postdoc back, and it went on to the close report
-    assert student2["17-s3-wait"]["s3_failures"] == ["walltime"] * 4 and student2["17-s7-wait"]["s7_failures"] == ["no_exit"] * 4  # fmt: skip
+    assert student2["17-s3-wait"]["s3_failures"] == ["walltime"] * 4 and student2["17-s7-wait"]["s7_failures"] == ["job_lost"] * 4  # fmt: skip
     assert (
         "17-s7-wait-again" not in student2
         and student2["17b-handoff"] == {}

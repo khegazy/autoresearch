@@ -155,7 +155,10 @@ flowchart TB
   Students must write code the next agent can understand, and document any trick it depends
   on (D-050, `docs/notes/plans/role_pack.md`). In the code, an approach counts as ended when
   the professor rejects a report of it or approves its closing report
-  (`autoresearch/lab_view.py`, `approach_ended`); only then is the handoff note accepted.
+  (`autoresearch/lab_view.py`, `approach_ended`); only then is the handoff note accepted. A closing report is refused while any trial of the approach is
+  still pending, queued or running, and the lab replaces the student only when none of its trials is in flight, so the replacement follows
+  the end of the work (Q-FLOW-2, D-073). When the owner replaces a student by hand, its open requests are closed with the reason "agent replaced" and the
+  postdoc is told; its trials run on.
 - **Skeptic, code reviewer and investigator.** Started by the lab manager with a fresh
   context for each report, capability or study. They arrive in Phase 2.
 - How the students are spread over the open problems is agreed in the planning discussion

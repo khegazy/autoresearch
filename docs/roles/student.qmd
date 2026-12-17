@@ -30,7 +30,7 @@ its code on hidden cases. The whole path, from idea to a fresh agent taking the 
    the current best on hidden cases and applies the acceptance rule. The student sees only a
    verdict and scores rounded to a coarse step called delta.
 4. **Report.** The student calls `submit_report`; the postdoc rules on it and the professor marks it.
-5. **Hand over.** At the end of an approach the student calls `write_handoff`, the lab manager
+5. **Hand over.** At the end of an approach (its closing report is accepted only once all its trials are done) the student calls `write_handoff`, the lab manager
    ends its session, and a fresh student starts in the slot (D-049, D-050).
 
 ## 2. What the student can see and do
@@ -125,8 +125,9 @@ the student not to, and no code checks.
 - **The skeptic, the code reviewer and the citation check are Phase 2.** In Phase 1 the code review
   and the skeptic audit are placeholders that pass automatically (spec Section 4.3), so no second
   agent yet checks a student's claim before the postdoc rules on it.
-- **What becomes of a replaced student's trials, requests and questions** is an open owner question
-  (Q-FLOW-2).
+- **What becomes of a replaced student's trials and requests** is decided (Q-FLOW-2, D-073): its trials run on and stay
+  charged to its approach, its open requests are closed with the reason "agent replaced", and the postdoc is told. The automatic
+  replacement waits until none of the student's trials is in flight, and a closing report is refused while one is.
 - **A retired student that is idle may never see the wind-down request** and then waits out the whole
   grace period (`docs/notes/issues/phase1_round1_leftovers.md`, item 13).
 

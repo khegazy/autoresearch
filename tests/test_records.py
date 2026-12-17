@@ -1010,7 +1010,7 @@ RUN = {
     "problem": "P-001", "approach": "A-003", "student": "student1-g1", "template": "poisson_pinn",
     "overrides": ["model.width=128"], "seed": 3, "steps": 2000, "commit": COMMIT, "branch": "idea/12",
     "pending_capabilities": [], "evaluator": {"working_commit": COMMIT, "private_commit": COMMIT, "case_set": "sel-v1"},
-    "config_commits": {"lab_yaml": COMMIT, "site_file": COMMIT}, "data_sha256": {}, "reserved_node_hours": 0.0625,
+    "config_commits": {"lab_yaml": COMMIT, "site_file": COMMIT}, "template_sha256": "a" * 64, "data_sha256": {}, "reserved_node_hours": 0.0625,
     "review_required": True, "submitted_at": "2026-12-14T10:00:00Z", "retry_of": None,
 }  # fmt: skip
 
@@ -1023,6 +1023,7 @@ def test_the_run_record_of_the_spec_validates_and_is_written_once(tmp_path):
     assert json.loads(path.read_text()) == RUN
     with pytest.raises(FileExistsError):
         write_state_json(path, run)
+    assert RunRecord(**{k: v for k, v in RUN.items() if k != "template_sha256"}).template_sha256 is None  # before D-073  # fmt: skip
 
 
 @pytest.mark.parametrize(

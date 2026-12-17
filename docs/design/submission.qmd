@@ -144,7 +144,7 @@ is not a whole number of milli-node-hours (`0.0004`) is refused at load.
   `docs/sites/perlmutter.qmd`, Section 12). A trial that never started (rejected, cancelled before a start, a submission
   that failed) costs nothing. The node fraction of a running job is the `share` recorded in its
   `trial.experiment` event, so a site file changed during the job does not change its charge. A lab-fault failure
-  (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) is left out of the student's counter
+  (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`) is left out of the student's counter
   and kept in the pool's and the project's, because the node-hours were used.
 - **Checks**, in this order, each against `used + this call <= limit` (a call that fits exactly
   is accepted; one milli-node-hour more is refused):
@@ -283,10 +283,13 @@ job still ran to the end of its 40 s command).
    supervisor writes when it could not start the step, so the trial never ran); a file the file system cannot give (`EIO`), or a read
    that stalls twice in a row (a read that comes back sets the count to zero), makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
    state, so an `approved` trial that stalls is also read last next time). When the experiment ends, a trial with no
-   `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or
-   `no_exit`; a trial of a `TIMEOUT` or `NODE_FAIL` job whose nonzero `exit` was written within
+   `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`), `job_lost` (a state
+   starting `CANCELLED`, `FAILED`, `PREEMPTED`, `BOOT_FAIL` or `DEADLINE`: states a trial cannot produce, since the job script ends
+   `exit 0` and the lab's own cancels are settled earlier; a lab fault, retried once and not charged; Q-CHARGE-1, D-073;
+   [Slurm's job state codes](https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES)) or
+   `no_exit` (every other state, such as `COMPLETED` or `OUT_OF_MEMORY`: charged to the student); a trial of a job of any of those states but `no_exit` whose nonzero `exit` was written within
    `JOB_END_WINDOW_S` (120 s, provisional, site check S3) of the job's end (estimated as the first `started` plus
-   `slurm_elapsed_s`) is relabelled `walltime` or `node_fault` from `nonzero_exit`, since `srun` may end before the
+   `slurm_elapsed_s`) is relabelled `walltime`, `node_fault` or `job_lost` from `nonzero_exit`, since `srun` may end before the
    supervisor's handler runs; and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
    by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
    command: only the patched the_lab.api does.
@@ -390,7 +393,7 @@ then crashed on such a batch.)
 ## 11. Automatic retries (item 6, rule 2)
 
 `retry_lab_faults` makes **one** new run of the same inputs (`retry_of` names the failed run) for each
-visible trial that failed with a lab fault (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) and has
+visible trial that failed with a lab fault (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`) and has
 none, through `add_batch`, so it takes the same states, caps, holds, back-off and alert holds. Trials of one batch
 with the same inputs retry as one batch. A `lab_io` failure of a read (no `exit` was seen) is retried only once its batch's job has ended,
 because the trial may still run in the job (its files could not be read; the process was not stopped) and an
@@ -404,12 +407,15 @@ student pays once; both are charged to the pool and the site. Hidden kinds are n
 (`TrialTools.step`, package 14) does that.
 
 Which failures can a trial cause? A failure the trial can cause must be `invalid` or `nonzero_exit`
-(`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the four lab faults, checked
+(`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the five lab faults, checked
 one by one: `node_fault` is Slurm's `NODE_FAIL`, or an `exit` with a `lab_fault` text (only the supervisor writes
 `exit`; the trial's container mounts only `out/`), written when the step could not be started; `submit_lost` and `submit_error` come from the
 submission settling; `lab_io` comes from a stalled or failing read of `started`, `exit` or of the
 scorer's files, which live in folders the trial container cannot write (only `out/` is mounted
-writable, `trial.step_command`); and `scorer_error` comes from the scorer crashing, timing out or writing no valid
+writable, `trial.step_command`); `job_lost` is a job that Slurm ended `CANCELLED`, `FAILED`, `PREEMPTED`, `BOOT_FAIL` or
+`DEADLINE` with no `exit` record, which a trial cannot cause (the job script ends `exit 0`, and the lab's own cancels are settled earlier by
+`cancel_unpaired`); the one way a trial can stop its record from being written, by filling the scratch quota with a file it deleted but keeps
+open (`docs/notes/issues/trial_disk_use_outside_names.md`), leaves the job `COMPLETED`, so that stays `no_exit`; and `scorer_error` comes from the scorer crashing, timing out or writing no valid
 record, where everything the trial's outputs can cause (missing or wrong files, size, links, an
 evaluator `ValueError`) is `invalid` in `scoring.score_trial` (tests of the scorer, D-028). What is left is an
 evaluator that is slow on a legal output (a timeout is a `scorer_error` by the specification); the worst
