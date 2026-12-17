@@ -1361,6 +1361,57 @@ def test_a_token_file_that_others_can_read_is_refused_before_claude_runs(lab):
     assert not (usage_home(lab) / "usage_run.json").exists()
 
 
+def limits_output(*limits) -> str:
+    """One stream-json line whose ``usage_report`` carries ``limits``."""
+    return json.dumps(
+        {"type": "result", "usage_report": {"rate_limits": {"limits": list(limits)}}}
+    )
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        (5, "session", None, {"kind": "session", "percent": True}, {"kind": "weekly_all", "percent": 3}),  # JSON true is no percentage
+        ({"kind": "session_5h", "percent": 1}, {"kind": "weekly_all", "percent": 3}),  # no loose match
+        ({"kind": "session", "percent": 1}, {"kind": "weekly_scoped", "percent": 3}),  # one model's meter is not the weekly one
+        ({"kind": ["session"], "percent": 1}, {"kind": "WEEKLY_ALL", "percent": 3}),
+    ],
+)  # fmt: skip
+def test_odd_meters_are_no_reading_and_never_an_exception(lab, limits):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(limits_output(*limits))
+    assert sdk_usage_reading(lab.token_file, home) is None
+
+
+def test_a_meter_that_is_no_object_is_skipped_and_the_others_still_read(lab):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(limits_output("x", [1], {"kind": "session", "percent": 10}, {"kind": "weekly_all", "percent": 3}))  # fmt: skip
+    reading = sdk_usage_reading(lab.token_file, home)
+    assert (reading.five_hour.used_percentage, reading.seven_day.used_percentage) == (
+        10.0,
+        3.0,
+    )
+
+
+def test_the_sdk_reader_trusts_the_probe_sessions_folder_in_the_home_they_share(lab):
+    """``sdk_usage`` and the probe use one home and one ``.claude.json``, which is never rewritten (D-074, review)."""
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(USAGE_OUTPUT)
+    sdk_usage_reading(lab.token_file, home)
+    assert list(json.loads((home / ".claude.json").read_text())["projects"]) == [
+        str(home / "work")
+    ]
+
+
+def test_a_home_the_reader_cannot_write_is_no_reading_not_an_exception(lab):
+    home = usage_home(lab)
+    home.chmod(0o500)
+    try:
+        assert sdk_usage_reading(lab.token_file, home) is None
+    finally:
+        home.chmod(0o700)
+
+
 # ---------------------------------------------------------------------------- the watchdog
 
 

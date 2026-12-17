@@ -484,6 +484,16 @@ def test_a_probe_session_that_does_not_answer_is_no_reading(lab, probe, monkeypa
     assert probe_session_reading(sessions) is None
 
 
+def test_a_probe_home_the_lab_cannot_write_is_no_reading_not_an_exception(lab, probe):
+    """A failure to make ``<home>/work`` or ``.claude.json`` is a failed reading, so ``usage.reading_missing`` is raised (D-074, review)."""
+    sessions, home = probe
+    home.chmod(0o500)
+    try:
+        assert probe_session_reading(sessions) is None and lab.tmux_sessions() == []
+    finally:
+        home.chmod(0o700)
+
+
 def lab_reading(rig, five=96.0, five_resets=None, seven=10.0, age=0.0):
     """The lab's last good reading, as ``usage_cycle`` keeps it in ``state/lab_reading.json``."""
     when = rig.clock.now - age
