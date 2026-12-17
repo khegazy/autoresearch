@@ -28,6 +28,7 @@ adds the lifecycle around it. The design and the measurements behind each step a
 
 from __future__ import annotations
 
+import json
 import logging
 import posixpath
 import re
@@ -46,8 +47,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoresearch.agent import (
+    AGENT_HOME,
     HOOK_SECONDS,
     LAB_NAME,
+    READ_DIRS,
     STANDIN_DESK,
     WORK_DIR,
     agent_run_command,
@@ -785,8 +788,14 @@ class Sessions:
                     {"THE_LAB_PASSWORD": self.proxy_agent(agent_id).token},
                 )
             try:
-                if standin:  # its working folder, in its home (``agent.STANDIN_DESK``)
+                if standin:  # its working folder, in its home (``agent.STANDIN_DESK``), which it reads as a working folder too
                     (work / "home" / Path(STANDIN_DESK).name).mkdir(exist_ok=True)
+                    user = (
+                        work / "home" / ".claude" / "settings.json"
+                    )  # it has no managed settings (``agent.READ_DIRS``)
+                    if not user.exists():
+                        user.parent.mkdir(exist_ok=True)
+                        user.write_text(json.dumps({"permissions": {"additionalDirectories": [*READ_DIRS, AGENT_HOME]}}, indent=2) + "\n")  # fmt: skip
                 write_first_run_state(
                     work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
                 )

@@ -33,6 +33,12 @@ AGENT_HOME = "/home/agent"
 # session only ("This is your home folder, so Yes lasts for this session only", 2.1.336, the first live run of
 # 17 Dec 2026), so a stand-in started in its home stops at the trust dialog at every start.
 STANDIN_DESK = f"{AGENT_HOME}/desk"
+# Folders an agent reads outside its working folder: working folders too, so Claude Code 2.1.336 never asks "Allow this
+# read outside the working directories?", which nobody answers (first live run, 17 Dec 2026). Set in managed or user
+# settings, not with ``--add-dir``, which asks its own trust dialog at every start: "Directories you add with
+# ``--add-dir``, ``/add-dir``, or ``additionalDirectories`` in your user or managed settings count as working
+# directories", and only a project's settings need the trust dialog (https://code.claude.com/docs/en/permissions).
+READ_DIRS = ["/lab"]
 WORK_DIR = "/work"
 SOCKET_DIR = "/run/lab/sock"
 PROXY_SOCKET = f"{SOCKET_DIR}/proxy.sock"
@@ -373,6 +379,7 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         "permissions": {
             "deny": ["SendMessage", "ListAgents"],
             "disableBypassPermissionsMode": "disable",
+            "additionalDirectories": READ_DIRS,
         },
         "hooks": hooks,
         "statusLine": command("status_line"),

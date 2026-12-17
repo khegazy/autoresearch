@@ -312,6 +312,9 @@ def test_managed_settings(tmp_path):
     # Review WP3b-1: the agent writes ~/.claude/settings.json, which is loaded.
     assert settings["allowManagedPermissionRulesOnly"] is True
     assert settings["permissions"]["disableBypassPermissionsMode"] == "disable"
+    assert settings["permissions"]["additionalDirectories"] == [
+        "/lab"
+    ]  # read without a prompt (first live run)
     assert settings["statusLine"]["command"] == "/opt/lab/hooks/status_line"
     assert set(settings["hooks"]) == {
         "PreToolUse",

@@ -583,6 +583,12 @@ def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
         and state["projects"]["/home/agent/desk"]["hasTrustDialogAccepted"]
     )
     assert (lab.scratch / "standin" / "home" / "desk").is_dir()
+    user = json.loads(
+        (lab.scratch / "standin" / "home" / ".claude" / "settings.json").read_text()
+    )
+    assert user == {
+        "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}
+    }  # its materials, the inbox, the notebook
 
 
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):
