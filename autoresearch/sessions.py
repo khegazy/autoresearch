@@ -35,6 +35,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -808,14 +809,17 @@ class Sessions:
                         ) from error
                     try:
                         try:
-                            with os.fdopen(
-                                os.open(
-                                    "settings.json",
-                                    os.O_RDONLY | os.O_NOFOLLOW,
-                                    dir_fd=home_fd,
-                                )
-                            ) as handle:
-                                user = json.load(handle)
+                            # Never blocks on a pipe the stand-in made, and reads a regular file of bounded size only.
+                            with os.fdopen(os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=home_fd), "rb") as handle:  # fmt: skip
+                                info = os.fstat(handle.fileno())
+                                if (
+                                    not stat.S_ISREG(info.st_mode)
+                                    or info.st_size > _RECORD_MAX_BYTES
+                                ):
+                                    raise ValueError(
+                                        "not a regular file of at most 64 KiB"
+                                    )
+                                user = json.loads(handle.read(_RECORD_MAX_BYTES + 1))
                         except FileNotFoundError:
                             user = {}
                         dirs = user.setdefault("permissions", {}).setdefault(
@@ -839,6 +843,7 @@ class Sessions:
                         ValueError,
                         AttributeError,
                         TypeError,
+                        RecursionError,
                     ) as error:  # a link (ELOOP), or a file that is not a settings object
                         raise ValueError(
                             f"{folder}/settings.json: not a plain settings file the lab can add its folders to ({error})"

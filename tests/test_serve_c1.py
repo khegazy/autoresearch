@@ -612,6 +612,12 @@ def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
     assert (
         not (outside / "planted.json").exists() and not launched
     )  # nothing written through the link
+    (home / ".claude" / "settings.json").unlink()
+    os.mkfifo(
+        home / ".claude" / "settings.json"
+    )  # a pipe must not hang the start (security review)
+    with pytest.raises(Exception, match="not a plain settings file"):
+        sessions.start("standin")
     # A file Claude Code wrote (its theme) keeps what it holds and gains the folders (the first live run)
     (home / ".claude" / "settings.json").unlink()
     (home / ".claude" / "settings.json").write_text('{"theme": "auto"}')
