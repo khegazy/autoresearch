@@ -607,10 +607,16 @@ def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
     (home / ".claude").unlink()
     (home / ".claude").mkdir()
     (home / ".claude" / "settings.json").symlink_to(outside / "planted.json")
+    with pytest.raises(Exception, match="not a plain settings file"):
+        sessions.start("standin")
+    assert (
+        not (outside / "planted.json").exists() and not launched
+    )  # nothing written through the link
+    # A file Claude Code wrote (its theme) keeps what it holds and gains the folders (the first live run)
+    (home / ".claude" / "settings.json").unlink()
+    (home / ".claude" / "settings.json").write_text('{"theme": "auto"}')
     sessions.start("standin")
-    assert not (
-        outside / "planted.json"
-    ).exists()  # the link is left as it is, nothing written through it
+    assert json.loads((home / ".claude" / "settings.json").read_text()) == {"theme": "auto", "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}}  # fmt: skip
 
 
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):

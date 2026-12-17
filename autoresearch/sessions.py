@@ -796,7 +796,8 @@ class Sessions:
                     )  # it has no managed settings (``agent.READ_DIRS``)
                     folder.mkdir(exist_ok=True)
                     # The stand-in writes its home: never follow a link it made. The folder is opened without following one and the
-                    # file made relative to that handle, so no link can appear in between (as ``write_first_run_state``: made once).
+                    # file read and replaced relative to that handle, so no link can appear in between. Claude Code writes this file
+                    # too (its theme), so the folders are added to what is there (the first live run, 17 Dec 2026).
                     try:
                         home_fd = os.open(
                             folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -806,14 +807,44 @@ class Sessions:
                             f"{folder} is a symbolic link or not a folder"
                         ) from error
                     try:
-                        fd = os.open("settings.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd)  # fmt: skip
-                    except FileExistsError:
-                        fd = None
+                        try:
+                            with os.fdopen(
+                                os.open(
+                                    "settings.json",
+                                    os.O_RDONLY | os.O_NOFOLLOW,
+                                    dir_fd=home_fd,
+                                )
+                            ) as handle:
+                                user = json.load(handle)
+                        except FileNotFoundError:
+                            user = {}
+                        dirs = user.setdefault("permissions", {}).setdefault(
+                            "additionalDirectories", []
+                        )
+                        if missing := [
+                            d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs
+                        ]:
+                            dirs += missing
+                            temporary = f".settings.json.{secrets.token_hex(4)}"
+                            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd), "w") as handle:  # fmt: skip
+                                json.dump(user, handle, indent=2)
+                            os.replace(
+                                temporary,
+                                "settings.json",
+                                src_dir_fd=home_fd,
+                                dst_dir_fd=home_fd,
+                            )  # a link there is replaced, never followed
+                    except (
+                        OSError,
+                        ValueError,
+                        AttributeError,
+                        TypeError,
+                    ) as error:  # a link (ELOOP), or a file that is not a settings object
+                        raise ValueError(
+                            f"{folder}/settings.json: not a plain settings file the lab can add its folders to ({error})"
+                        ) from error
                     finally:
                         os.close(home_fd)
-                    if fd is not None:
-                        with os.fdopen(fd, "w") as handle:
-                            json.dump({"permissions": {"additionalDirectories": [*READ_DIRS, AGENT_HOME]}}, handle, indent=2)  # fmt: skip
                 write_first_run_state(
                     work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
                 )
