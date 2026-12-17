@@ -1677,4 +1677,12 @@ decisions, and what would reverse each.
   `/home/agent/desk` (`agent.STANDIN_DESK`), which `Sessions.start` makes, and gets the same first-run state as the
   other agents. Its role file names only absolute paths, so nothing else changed. The rehearsal could not show this:
   its stand-in is a scripted program, not Claude Code.
+- **Fault 3: a read outside the working folder asked a question.** In `/home/agent/desk` the stand-in's first read of
+  its own materials stopped at "Allow this read outside the working directories?". Tried first: `--add-dir`, which
+  in an interactive session asks its own trust dialog for each folder at every start ("Your answer holds for this
+  session"; the docs: "Claude Code asks you to trust it first"), for the students too; reverted. Fixed:
+  `permissions.additionalDirectories` lists `/lab` in the agents' managed settings and `/lab` and the home in the
+  stand-in's user settings (it has none managed), which the lab creates once and never through a link (it writes
+  its home). Folders listed in user or managed settings "count as working directories", and only a project's
+  settings need the trust dialog (https://code.claude.com/docs/en/permissions).
 - **No step for the owner.** Nothing needs doing by hand.
