@@ -838,8 +838,10 @@ class Sessions:
             text = "the container did not appear in time"
             while time.monotonic() < deadline:
                 # "running", not merely existing: a start that fails in the network helper
-                # creates the container first ("created", then removed by --rm; measured).
-                status = self._podman("container", "inspect", "--format", "{{.State.Status}}", name, check=False)  # fmt: skip
+                # creates the container first ("created", then removed by --rm; measured). `ps`, not
+                # `container inspect`: inspect fails on a login node other than the one that built the
+                # image ("getting graph driver info"; measured 16 Dec 2026, perlmutter.qmd Section 16).
+                status = self._podman("ps", "--all", "--filter", f"name=^{re.escape(name)}$", "--format", "{{.State}}", check=False)  # fmt: skip
                 if status.stdout.strip() == "running":
                     return
                 if pane_dead(self.sockets, name) is not False:  # the command has ended

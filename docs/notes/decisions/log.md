@@ -1334,3 +1334,14 @@ decisions, and what would reverse each.
     student as it skips a `paused` one. `lab_view.IN_FLIGHT` was the same tuple as `submission.CANCELLABLE`: it is removed, and its users
     import `CANCELLABLE`.
   - *Open:* a batch held for the professor's approval holds the replacement until the professor decides.
+
+**D-075. The test lab's backups go to scratch (16 Dec 2026).**
+- **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
+  his scratch folder instead (in chat, 16 Dec 2026: "let's use my scratch directory instead"). The test lab's
+  private `lab.yaml` now names `paths.backup_dir` under the build's scratch folder (mode 700). No code changes:
+  `paths.backup_dir` is any absolute path the owner owns.
+- **The cost.** Scratch is purged after a period without access (`docs/sites/perlmutter.qmd`, Section 1), so
+  backups there are not safe for months. For the test lab this is accepted; the private repository itself stays
+  on home, which is never purged.
+- **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
+  real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).

@@ -1697,7 +1697,7 @@ def control_socket(lab, two):
     thread = threading.Thread(target=run)
     thread.start()
     path = lab.sockets / "control.sock"
-    wait_for(path.is_socket, "the control socket")
+    wait_for(lambda: path.is_socket() and path.stat().st_mode & 0o777 == 0o600, "the control socket, mode 0600")  # fmt: skip  # serve_unix binds, then chmods: wait for both
     yield path
     loop.call_soon_threadsafe(task_holder[0].cancel)
     thread.join(30)

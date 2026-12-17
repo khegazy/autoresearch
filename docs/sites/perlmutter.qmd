@@ -538,6 +538,22 @@ run twice (one job each, about 170 s), after the owner's yes to Q-REH-4. The lab
 5. **Not explained:** in both runs the job's numbered steps were `.0` and `.2`, with no `.1` in `sacct`. Both trials' steps
    ran, so nothing was lost, but the cause is not known.
 
+## 16. Containers of the shared image seen from another login node (16 December 2026)
+
+Found while preparing the first real-Claude test (S12). The agent image had been built on one
+login node and moved to the shared image store (`podman-hpc migrate`); the test ran on another.
+
+1. **`podman-hpc run` works and `podman-hpc ps` shows the container as `running`.**
+2. **`podman-hpc container inspect` fails for that running container:** `Error: getting graph
+   driver info "<id>": readlink /images/<uid>_hpc/storage/overlay/l/<link>: no such file or
+   directory`. `/images/` is storage local to each login node, so the link it looks for exists
+   only on the node that built the image (reasoning from the path; not checked on the building
+   node). `podman-hpc image exists` fails the same way, as Section 13 found.
+3. **What the lab does:** it reads a container's state with `podman-hpc ps --all --filter
+   name=^<name>$ --format '{{.State}}'`, which printed `running` here, and never with `inspect`.
+   Before this fix, an agent could not be started on any login node but the one that built its
+   image.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by
