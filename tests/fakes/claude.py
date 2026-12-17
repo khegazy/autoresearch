@@ -60,7 +60,8 @@ if not (new or old) and "--settings" in args:
     # with the ``rate_limits`` of ``$HOME/probe_limits.json`` (a test writes it; without it the session stays silent).
     # ``$HOME/probe_run.json`` holds its arguments and environment.
     write_atomically(
-        home / "probe_run.json", json.dumps({"args": args, "env": dict(os.environ)})
+        home / "probe_run.json",
+        json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd()}),
     )
     status_line = json.loads(args[args.index("--settings") + 1])["statusLine"][
         "command"

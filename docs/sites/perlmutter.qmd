@@ -554,6 +554,17 @@ login node and moved to the shared image store (`podman-hpc migrate`); the test 
    Before this fix, an agent could not be started on any login node but the one that built its
    image.
 
+## 17. The first real Claude sessions (16 December 2026)
+
+Run with `tests/site/test_claude_site.py` and the owner's `setup-token` token (D-077).
+
+1. **An agent starts and works in about 11 s**, with no welcome or trust dialog, once the lab writes Claude Code's
+   first-run state (D-074). It reaches the lab's tools as `mcp__lab__<tool>` through `ToolSearch`.
+2. **Usage with a token.** `claude -p /usage` returns no limits with a `setup-token` token; it returns them with an
+   interactive login. The status line of a session run with the token does receive `rate_limits` (`five_hour`,
+   `seven_day`), so the lab reads usage through a small session of its own (`usage.lab_reading: probe_session`).
+3. **The status line's time follows replies,** not a timer: it did not change during 40 s without a reply.
+
 ## Sources
 
 - Perlmutter site test of 13 December 2026, tests T4b to T4f and T5 (kept privately by

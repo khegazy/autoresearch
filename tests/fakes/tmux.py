@@ -93,7 +93,7 @@ def main(argv):
 
     if command == "new-session":
         name = args[args.index("-s") + 1]
-        rest = args[args.index("--") + 1 :]
+        before, rest = args[: args.index("--")], args[args.index("--") + 1 :]
         end = rest.index(";") if ";" in rest else len(rest)
         remain = "remain-on-exit" in rest[end:]
         with locked(folder):  # the pane cannot touch the state until it holds the pid
@@ -105,8 +105,8 @@ def main(argv):
             wrapper = subprocess.Popen(
                 [sys.executable, __file__, "--pane", str(folder), name, *rest[:end]],
                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )  # fmt: skip
+                stderr=subprocess.DEVNULL, cwd=before[before.index("-c") + 1] if "-c" in before else None,
+            )  # fmt: skip  # ``-c``: the start directory
             save(folder / f"{name}.json", {"dead": False, "status": None, "remain": remain, "child": None, "pid": wrapper.pid})  # fmt: skip
         return 0
     if command == "list-sessions":  # -F '#{session_name}': one name per line

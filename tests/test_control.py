@@ -924,7 +924,7 @@ def paused_for_usage(lab, monkeypatch):
     readings = []
     monkeypatch.setattr(
         control_module,
-        "sdk_usage_reading",
+        "probe_session_reading",
         lambda *a: readings.pop(0) if readings else None,
     )
     rig.write_usage(S1, 97, 5)
@@ -968,7 +968,7 @@ def test_the_lab_unpauses_on_its_own_reading_and_the_agents_come_back_one_at_a_t
 
 def test_the_stagger_is_a_setting(lab, monkeypatch):
     rig = make_control(lab, POSTDOC, S1, usage={"resume_stagger_minutes": 1})
-    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(90))
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: own(90))
     rig.write_usage(S1, 99)
     rig.control.usage_cycle()
     rig.control.usage_cycle()
@@ -981,8 +981,8 @@ def test_the_lab_takes_its_own_reading_every_fifteen_minutes_and_not_more_often(
     rig = paused_for_usage
     rig.readings += [own(99), own(99), own(99), own(10)]
     calls = []
-    real = control_module.sdk_usage_reading
-    control_module.sdk_usage_reading = lambda *a: (
+    real = control_module.probe_session_reading
+    control_module.probe_session_reading = lambda *a: (
         calls.append(rig.clock.now),
         real(*a),
     )[1]
@@ -991,7 +991,7 @@ def test_the_lab_takes_its_own_reading_every_fifteen_minutes_and_not_more_often(
             rig.control.usage_cycle()
             rig.clock.advance(30)
     finally:
-        control_module.sdk_usage_reading = real
+        control_module.probe_session_reading = real
     assert (
         len(calls) == 2
         and calls[1] - calls[0] == 900
@@ -1029,7 +1029,7 @@ def test_with_no_lab_reading_only_the_owners_resume_unpauses(lab, monkeypatch):
     rig = make_control(lab, POSTDOC, S1, usage={"lab_reading": "none"})
     monkeypatch.setattr(
         control_module,
-        "sdk_usage_reading",
+        "probe_session_reading",
         lambda *a: pytest.fail("no lab reading was asked for"),
     )
     rig.write_usage(S1, 99)
@@ -1144,7 +1144,7 @@ def test_a_dispute_that_names_the_other_window_compares_that_window(lab, monkeyp
     rig = make_control(lab, POSTDOC, S1)
     rig.write_usage(S1, 10, 96)
     monkeypatch.setattr(
-        control_module, "sdk_usage_reading", lambda *a: own(96, 80)
+        control_module, "probe_session_reading", lambda *a: own(96, 80)
     )  # five_hour is high at the lab, seven_day low
     rig.control.usage_cycle()
     assert read_pause(rig.sessions.state).trigger["window"] == "seven_day"
@@ -1159,7 +1159,7 @@ def test_an_own_reading_that_still_says_paused_does_not_dispute_even_if_the_othe
 ):
     rig = make_control(lab, POSTDOC, S1)
     rig.write_usage(S1, 10, 96)
-    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(5, 99))
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: own(5, 99))
     rig.control.usage_cycle()
     rig.control.usage_cycle()
     assert read_pause(rig.sessions.state) is not None and not rig.events(
@@ -1246,9 +1246,10 @@ USAGE_OUTPUT = "\n".join(
     for line in (
         {"type": "system", "subtype": "init"},
         {"type": "result", "usage_report": {"rate_limits": {"limits": [
-            {"kind": "five_hour", "percent": 42.5, "resets_at": 1},
-            {"kind": "seven_day", "percent": 7, "resets_at": 2},
-        ]}}},
+            {"kind": "session", "group": "session", "percent": 42.5, "resets_at": "2026-12-16T16:19:59+00:00"},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 99, "scope": {"model": {"display_name": "one model"}}},
+            {"kind": "weekly_all", "group": "weekly", "percent": 7, "resets_at": "2026-12-17T12:59:59+00:00"},
+        ]}}},  # the form S13 read with the owner's login (D-077); the one-model meter is not the plan's
     )
 )  # fmt: skip
 
@@ -1292,6 +1293,10 @@ def test_the_lab_reads_its_own_usage_from_claude_outside_every_container(lab):
         "_",
     }
     assert run["cwd"] == str(home)
+    assert (
+        json.loads((home / ".claude.json").read_text())["hasCompletedOnboarding"]
+        is True
+    )
 
 
 @pytest.mark.parametrize(
@@ -1354,6 +1359,57 @@ def test_a_token_file_that_others_can_read_is_refused_before_claude_runs(lab):
     with pytest.raises(ValueError, match="mode 600"):
         sdk_usage_reading(lab.token_file, usage_home(lab))
     assert not (usage_home(lab) / "usage_run.json").exists()
+
+
+def limits_output(*limits) -> str:
+    """One stream-json line whose ``usage_report`` carries ``limits``."""
+    return json.dumps(
+        {"type": "result", "usage_report": {"rate_limits": {"limits": list(limits)}}}
+    )
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        (5, "session", None, {"kind": "session", "percent": True}, {"kind": "weekly_all", "percent": 3}),  # JSON true is no percentage
+        ({"kind": "session_5h", "percent": 1}, {"kind": "weekly_all", "percent": 3}),  # no loose match
+        ({"kind": "session", "percent": 1}, {"kind": "weekly_scoped", "percent": 3}),  # one model's meter is not the weekly one
+        ({"kind": ["session"], "percent": 1}, {"kind": "WEEKLY_ALL", "percent": 3}),
+    ],
+)  # fmt: skip
+def test_odd_meters_are_no_reading_and_never_an_exception(lab, limits):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(limits_output(*limits))
+    assert sdk_usage_reading(lab.token_file, home) is None
+
+
+def test_a_meter_that_is_no_object_is_skipped_and_the_others_still_read(lab):
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(limits_output("x", [1], {"kind": "session", "percent": 10}, {"kind": "weekly_all", "percent": 3}))  # fmt: skip
+    reading = sdk_usage_reading(lab.token_file, home)
+    assert (reading.five_hour.used_percentage, reading.seven_day.used_percentage) == (
+        10.0,
+        3.0,
+    )
+
+
+def test_the_sdk_reader_trusts_the_probe_sessions_folder_in_the_home_they_share(lab):
+    """``sdk_usage`` and the probe use one home and one ``.claude.json``, which is never rewritten (D-074, review)."""
+    home = usage_home(lab)
+    (home / "usage_output.txt").write_text(USAGE_OUTPUT)
+    sdk_usage_reading(lab.token_file, home)
+    assert list(json.loads((home / ".claude.json").read_text())["projects"]) == [
+        str(home / "work")
+    ]
+
+
+def test_a_home_the_reader_cannot_write_is_no_reading_not_an_exception(lab):
+    home = usage_home(lab)
+    home.chmod(0o500)
+    try:
+        assert sdk_usage_reading(lab.token_file, home) is None
+    finally:
+        home.chmod(0o700)
 
 
 # ---------------------------------------------------------------------------- the watchdog
@@ -1856,7 +1912,7 @@ def test_a_pause_record_is_validated_strictly(tmp_path, bad):
 def test_a_usage_config_is_validated():
     from autoresearch.control import UsageConfig
 
-    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "sdk_usage", "probe_command": None}  # fmt: skip
+    assert UsageConfig().model_dump() == {"pause_at": 95, "max_reading_age_minutes": 30, "resume_stagger_minutes": 5, "lab_reading": "probe_session", "probe_command": None}  # fmt: skip
     for bad in ({"pause_at": 0}, {"pause_at": 101}, {"max_reading_age_minutes": 0}, {"resume_stagger_minutes": -1}, {"lab_reading": "api"}, {"nonsense": 1}):  # fmt: skip
         with pytest.raises(ValueError):
             UsageConfig(**bad)
@@ -1921,7 +1977,7 @@ def test_a_usage_pause_and_its_end_leave_an_agent_the_owner_paused_alone(
     lab, monkeypatch
 ):
     rig = make_control(lab, POSTDOC, S1, S2)
-    monkeypatch.setattr(control_module, "sdk_usage_reading", lambda *a: own(90))
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: own(90))
     rig.control.pause(S2)
     rig.write_usage(S1, 97)
     rig.control.usage_cycle()
@@ -2417,7 +2473,7 @@ def test_an_owners_pause_during_the_labs_own_reading_is_not_undone_by_the_unpaus
         assert answer["ok"], answer
         return Reading(at="2026-12-14T10:00:00Z", five_hour=control_module.Window(used_percentage=90), seven_day=control_module.Window(used_percentage=10))  # fmt: skip
 
-    monkeypatch.setattr(control_module, "sdk_usage_reading", reading_while_the_owner_acts)  # fmt: skip
+    monkeypatch.setattr(control_module, "probe_session_reading", reading_while_the_owner_acts)  # fmt: skip
     rig.control.usage_cycle()
     rig.control.drain()
     pause = read_pause(rig.sessions.state)

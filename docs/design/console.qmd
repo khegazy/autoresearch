@@ -43,6 +43,7 @@ Revision 1) sit beside the Phase 1 pages; what each shows is in [the user page](
 | `/trials/<T-id>` | `Console.trial_page` | The run's records, `TrialTools.score`, `rread` modes `series` and `tail`. |
 | `/meetings`, `/meetings/<R-id or Q-id>` | `Console.meetings` | Records; the thread with `GET /api/v1/threads/{id}?peek=1&limit=50`, 5 s timeout. |
 | `/timeline` | `Console.timeline` | The journal (`events.jsonl`), read outside the lock. |
+| `/hidden/<C-id>` (owner only, after release) | `Console.hidden_page`, `Console.hidden` | `TrialTools.released_candidates`, the candidate record, `Candidate.effective_runs` and `TrialTools.grid`, the reader the acceptance test uses for the hidden scores. See "Hidden numbers after release" below. |
 
 All pages go through one builder, `Console.render`, which escapes every agent string with
 `Console.t` (`show`, R-SHOW). An id in a URL must match the lab's id pattern for its page
@@ -65,12 +66,66 @@ shown as "not defined". The per-seed log row uses the acceptance rule's variable
 cases of ln(primary score) (`acceptance.py`); the per-case means use
 `TrialTools.working_mean(trials, measure)`, the lab's one mean over cases.
 
-**What the stand-in's pages leave out** (R1, R7, R8). Both consoles show only runs of
-`VISIBLE_KINDS`, and released, rounded candidate scores. The stand-in's pages also leave out the
+**What the stand-in's pages leave out** (R1, R7, R8). Except for the owner's hidden-detail page below, both
+consoles show only runs of `VISIBLE_KINDS`, and released, rounded candidate scores. The stand-in's pages also leave out the
 SVG charts, the queue's and a trial's holds (`waiting_for`), every "blocked by" gate except
 `budget_problem` and `budget_student`, every journal event not in `console.STANDIN_EVENTS` or of
 an owner class, repeated `trial.state` events, the batch id of a due summary, and the direction
 form.
+
+**Hidden numbers after release** (owner question Q-UI-3, answer (b); decision D-076). The owner's console, and
+never the stand-in's, shows a candidate's hidden numbers once its verdict is released. The rules:
+
+1. **When the page exists.** `/hidden/<C-id>` exists only for a candidate that has an `acceptance` entry in the
+   decision log (`TrialTools.released_candidates`). That log is the one source of what an agent may know of a
+   verdict, and the entry is written only at a release time (`TrialTools.step`,
+   `evaluation.verdict_release_minutes`), so the page cannot appear before the verdict does for the agents. For
+   every other address (an unknown candidate, a candidate not yet released, a malformed id, and every address on the
+   stand-in's console) `Console.wanted` raises the 404 `no such page` that any unknown page gets, so the status,
+   headers and body are identical, and the answer does not say whether the candidate exists, whether hidden runs
+   exist or how many. No page the stand-in can read links to it: `Console.link` does not link a candidate id for the
+   stand-in, and the owner's candidate tables link only released candidates.
+2. **What it shows.** One row per hidden run (arm, case as the run's overrides, seed, run id and score of
+   `acceptance.primary_score`; each run is one case and one seed). For each arm, the mean and sample standard
+   deviation of the run scores and of the per-seed mean log scores (the acceptance rule's own variable). The test's
+   statistic Delta and its upper confidence bound, from the candidate record. The scores are read by
+   `TrialTools.grid` from the runs `Candidate.effective_runs` names (a failed run is replaced by its rerun): the same
+   reader and the same runs as the acceptance test. Values have 4 significant figures (`console.fmt`, Q-UI-15); the
+   unrounded floats are kept for the refusal check. A candidate that was not judged shows its verdict and reason and
+   no number.
+3. **No form.** The page's shell leaves out the log-out form (the one form every other page carries), and its links
+   go only to the navigation pages and the leaderboard.
+4. **The refusal.** `Console.act` calls `Console.refuse_hidden_numbers` first. It reads the fields of
+   `console.TEXT_FIELDS` (`reason`, `text`, `paths`, `data`, `title`, `goal`, `idea`), which are every box whose text
+   reaches an agent: the reasons of an approval, a mark, an alert and its clearing, an alert's patterns, the answer to
+   a question, the direction's title and goal, an idea, and the message to the postdoc. A test lists the fields of
+   every owner page against that tuple, so a box added later cannot stay unguarded. Ids and hashes are not checked
+   (their digits would give false refusals); `belongs_to` is checked as an id by `FlowTools.post_idea_note`. The rule
+   compares exact decimal values and the number of figures, not number formats. Each hidden value of every released
+   candidate is rounded to every count of significant figures from 3 to 17 (`console.MIN_SIGNIFICANT`,
+   `console.MAX_SIGNIFICANT`) and truncated to the same counts, and, when its size is 1 or less, the same is done for
+   100 times the value (a percentage); `console.shown_forms` builds this set once per request. Each number typed
+   (digits with an optional point and exponent, a trailing `%` ignored, digits of any script) has a value and a count of
+   figures as written (trailing zeros after a point count, leading zeros do not; at least 3 are needed), and
+   `console.typed_hidden_number` refuses it if that value, at that count, is in the set. So `0.1235`, `.1235`,
+   `12.35%` and `1.235e-1` are one number, while `123`, `1.235` and `1235` are not the hidden 0.1234. The digits of a
+   lab id (`T-000123`, `C-P-001-01`) are not read, because an id names a record and could not be written another way. The page's other
+   numbers are refused as text: any `H-` or `L-` run id (its number counts the hidden runs) and any `key=value`
+   override of a hidden case the page shows. The message names the box and what was typed, never the value it
+   matched.
+5. **What it cannot catch.** A paraphrase ("about a third", "twice the baseline's"), a number in words, a number split
+   by anything but a decimal point, a value worked out from the shown ones (a ratio, a difference, an exponential),
+   a rounding to 2 figures or fewer (an exact 0.5 is caught only as `0.500` or longer), a number written without its
+   decimal point or scaled by anything but 1 or 100 (`1235` for 0.1235), and the percentage of a value above 1. The
+   guard is against a mistaken paste, not a determined owner; the owner was told of the first limit when he chose (b).
+   Because the size must agree, a plain number is refused only when it is also a rounding of a shown value. The first
+   version compared digits alone and refused 15 %, 50 % and 91 % of the integers 100 to 999 after 100, 500 and 2000
+   random log-normal hidden values (review of 16 Dec 2026; a candidate shows about 2 x cases x seeds + 10 values); the
+   rule above refuses none of them in the same simulation (a test asserts under 5 % at 2000 values). Without the
+   restriction of the percentage to values of size 1 or less it would refuse 2 %, 6 % and 18 %, because a value of 2.56
+   would refuse `256`.
+6. **Where the refusal is off.** For the stand-in's console, because a refusal there would show that hidden numbers
+   exist. While no verdict is released only run ids are refused, since no other hidden value is shown. So a refusal tells the owner nothing he has not already seen.
 
 The Phase 1 pages:
 
@@ -179,7 +234,12 @@ with the cookie rules over an `ssh -L` tunnel (not tried with a real browser); t
 `acceptance/rule.md` (the spec names the folder only); whether the lab server's thread calls accept the
 payload as written (`FakeLabApi` stands in; `Messenger.send` uses the same payload); whether the
 console's identity on the lab server may read every thread with `peek=1`; how the inline SVG
-charts look in a real browser (not tried).
+charts look in a real browser (not tried). Sure of the hidden-detail page's rules 1 to 3 (tests attack each route, error page and form of
+both consoles) and that the refusal catches every way of typing a number that the tests try (exact, rounded, with and without the leading
+zero, scientific, percentage, wide digits). Unsure of: whether 3 significant figures is the right floor for a rounding (2 would also catch
+"about 0.12" for 0.1234, and would refuse many two-digit numbers; this is this build's choice, not the owner's), and whether
+refusing the percentage form only for values of size 1 or less (this build's choice, not the lead's decision as first given)
+lets through a score above 1 written as a percentage, which seems unlikely.
 
 ## Connections
 

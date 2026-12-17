@@ -925,6 +925,24 @@ def test_start_gives_every_agent_its_own_clone_home_and_socket_folder(lab):
     assert mounts["postdoc"]["/work"] != mounts[STUDENT]["/work"]
 
 
+def test_start_writes_the_first_run_state_once_and_a_resume_keeps_what_claude_added(
+    lab,
+):
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    state = sessions.work_dir(STUDENT) / "home" / ".claude.json"
+    assert not state.exists()
+    start(lab, sessions, STUDENT)
+    assert json.loads(state.read_text())["projects"]["/work"] == {
+        "hasTrustDialogAccepted": True
+    }
+    assert state.stat().st_mode & 0o777 == 0o600
+    state.write_text('{"numStartups": 5}')  # what Claude Code writes in a session
+    sessions.stop(STUDENT, reason="x")
+    start(lab, sessions, STUDENT)
+    assert state.read_text() == '{"numStartups": 5}'
+
+
 def test_nothing_secret_is_on_any_command_line(lab, spy):
     sessions = lab.sessions()
     sessions.create(STUDENT)

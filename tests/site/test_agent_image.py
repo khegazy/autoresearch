@@ -53,13 +53,24 @@ class FakeProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     daemon_threads = True
     requests: list
+    posts: list  # (path, JSON body) of every POST
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.server.requests.append((self.path, dict(self.headers)))
-            body = json.dumps({"status": "ok", "label": "x", "done": False}).encode()
+            answer = {"ok": True, "tools": [{"name": "lab_state", "description": "View.", "input_schema": {"type": "object", "properties": {}}}]} if self.path == "/lab/v1/tools" else {"status": "ok", "label": "x", "done": False}  # fmt: skip
+            body = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            self.server.requests.append((self.path, dict(self.headers)))
+            self.server.posts.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))  # fmt: skip
+            body = json.dumps({"ok": True, "state": "pelican"}).encode()
+            self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -108,7 +119,7 @@ def lab(tmp_path_factory, scratch, image):
     """
     root = agent_root(tmp_path_factory.mktemp("agent"), DUMMY_PASSWORD)
     proxy = FakeProxy(str(root / "sock" / "proxy.sock"), FakeProxy.Handler)
-    proxy.requests = []
+    proxy.requests, proxy.posts = [], []
     (root / "sock" / "proxy.sock").chmod(0o600)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     yield {"root": root, "image": image, "env": podman_env(scratch[0]), "proxy": proxy}
@@ -252,6 +263,43 @@ def test_forwarder_carries_the_labs_own_client_to_a_private_socket(lab):
     assert paths == ["/api/v1/experiments/x", "/api/v1/wait?experiment_id=x&timeout=1"]
     login = base64.b64encode(f"{AGENT_ID}:{DUMMY_PASSWORD}".encode()).decode()
     assert {h["Authorization"] for _, h in lab["proxy"].requests} == {f"Basic {login}"}
+
+
+def test_the_lab_tool_server_lists_and_calls_through_the_forwarder_with_the_agents_login(
+    lab,
+):
+    """``hooks/lab_mcp`` (mounted read-only like the hooks, so the image needs no rebuild) runs on the image's own
+    ``/usr/bin/python3 -I``: its ``tools/list`` is the proxy's ``GET /lab/v1/tools``, its ``tools/call`` a ``POST`` with the
+    arguments as the body whose answer comes back unchanged, and the password is in no command line. (A refusal
+    passes through as an ordinary result: ``tests/test_lab_mcp.py``.)"""
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "lab_state", "arguments": {"a": 1}}},
+    ]  # fmt: skip
+    lines = "".join(json.dumps(m) + "\n" for m in messages)
+    lab["proxy"].requests.clear()
+    lab["proxy"].posts.clear()
+    result = run(lab, ["sh", "-c", f"printf '%s' '{lines}' | /usr/bin/python3 -I /opt/lab/hooks/lab_mcp"], read_only_mounts={"/opt/lab/hooks": Path(__file__).parents[2] / "hooks"})  # fmt: skip
+    assert result.returncode == 0, result
+    replies = [
+        json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")
+    ]
+    assert [r["id"] for r in replies] == [1, 2, 3] and replies[0]["result"][
+        "protocolVersion"
+    ] == "2025-06-18"
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["lab_state"]
+    assert json.loads(replies[2]["result"]["content"][0]["text"]) == {"ok": True, "state": "pelican"} and "isError" not in replies[2]["result"]  # fmt: skip
+    assert lab["proxy"].posts == [("/lab/v1/tools/lab_state", {"a": 1})]
+    login = base64.b64encode(f"{AGENT_ID}:{DUMMY_PASSWORD}".encode()).decode()
+    assert {h["Authorization"] for _, h in lab["proxy"].requests} == {f"Basic {login}"}
+    assert (
+        DUMMY_PASSWORD
+        not in subprocess.run(
+            ["ps", "-eo", "args"], capture_output=True, text=True
+        ).stdout
+    )
 
 
 @pytest.mark.selfcheck
@@ -595,7 +643,7 @@ def test_two_agents_share_nothing_but_the_host_user(lab, tmp_path):
     password_b = "dummy-b-" + uuid.uuid4().hex
     agent_root(other, password_b)
     proxy_b = FakeProxy(str(other / "sock" / "proxy.sock"), FakeProxy.Handler)
-    proxy_b.requests = []
+    proxy_b.requests, proxy_b.posts = [], []
     threading.Thread(target=proxy_b.serve_forever, daemon=True).start()
     lab_b = {**lab, "root": other}
     name_b = f"site-agent-b-{uuid.uuid4().hex[:8]}"

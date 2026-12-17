@@ -166,7 +166,9 @@ call and a normal allow.
 so permission rules there must not count; both names are in the 2.1.336 binary),
 `crossSessionInbound: "refuse"`, `permissions.deny: ["SendMessage", "ListAgents"]`, hooks
 (`PreToolUse` guard, `PostToolUse`, `Stop`, and `SessionStart` with matchers `compact` and `resume`, each a
-command under `/opt/lab/hooks/`), and `statusLine`. The shape of the NERSC entry is copied
+command under `/opt/lab/hooks/`), `statusLine`, and `skipAutoPermissionPrompt: true` (D-074: it only drops the
+one-time auto-mode notice, which would stop an unattended start; the 2.1.336 binary reads it from managed, user and
+`--settings` files, and the settings reference lists it as "User or managed"). The shape of the NERSC entry is copied
 from NERSC's own managed settings on Perlmutter. The scripts under `/opt/lab/hooks/` are a
 later work package; until they exist, only the guard entry is meaningful. The function refuses
 a non-empty drop-in folder and a site-hook path with anything but plain path characters.
@@ -191,18 +193,28 @@ accepts `--setting-sources=` with an empty value (it parses; what it does is not
 2. Which `--setting-sources` value excludes project settings and whether the empty value is
    accepted *and* drops `user` too; whether `CLAUDE.md` in `/work` is still loaded.
 3. That `--strict-mcp-config` ignores a `.mcp.json` in `/work`, and that Claude Code expands
-   `${NAME}` in the inline `--mcp-config` so that the bridge receives its three variables.
+   `${NAME}` in the inline `--mcp-config` so that the bridge and the `lab` tool server (`hooks/lab_mcp`, D-074)
+   receive their three variables. The `lab` server is checked without a token in a container with a fake proxy
+   (`test_the_lab_tool_server_lists_and_calls_through_the_forwarder_with_the_agents_login`); that Claude Code
+   connects to it, finds `mcp__lab__lab_state` through its tool search and calls it is S12 (`test_claude_site.py`).
 4. That `--resume=<id>` with `--system-prompt-snapshot=off` picks up a changed role file.
 5. That the token in `CLAUDE_CODE_OAUTH_TOKEN` works, and that a session started with
    `--session-id` is found by `--resume` after the container is recreated.
 6. That the status-line script receives `rate_limits`.
 7. That Claude Code reaches Anthropic over IPv4 (the test checks the resolver and a TCP
    connect, not Claude Code's own client), with `DISABLE_AUTOUPDATER` honoured.
-8. That `socat` is up before Claude Code's MCP bridge first connects (the shell waits 0.2 s).
+8. That `socat` is up before Claude Code's MCP servers first connect (the shell waits 0.2 s). The `lab` server reads
+   its tool list once, at its first `tools/list`; a lab that is down then leaves the session without lab tools until
+   the next start.
 9. That Claude Code runs a full session with the review's limits (`--read-only` with a 1 GiB
    `/tmp`, 4 GiB of memory, 512 processes, seccomp on); and whether any path it reads with
    managed precedence is still writable (only `/work`, `/home/agent`, `/tmp` and `/dev/shm`
    are).
+11. That an agent's first start shows no first-run dialog (welcome and theme, trust of `/work`, auto mode) with the
+    state of `write_first_run_state` and `skipAutoPermissionPrompt` (D-074; S12 and S13). The keys come from Claude
+    Code's documentation (`projects[<path>].hasTrustDialogAccepted`, `skipAutoPermissionPrompt`) and from key names
+    in the 2.1.336 binary and a used `~/.claude.json` (`hasCompletedOnboarding`, `hasSeenAutoDefaultNotice`, which
+    the documentation does not list); none has been tried with a real session.
 10. That `allowManagedPermissionRulesOnly` and `disableBypassPermissionsMode` ignore allow
     rules and a bypass mode written into `~/.claude/settings.json`, and what else the user
     settings the agent writes can change (`env`, `apiKeyHelper`, model).
@@ -214,12 +226,15 @@ accepts `--setting-sources=` with an empty value (it parses; what it does is not
   `agent.py`, and the image needs no script.
 - **MCP file.** The specification mounts `/opt/lab/mcp.json`. The configuration is inline in
   the command, generated from the same constants.
+- **Tool server `lab`.** The specification lists a package `autoresearch-tools` in the image. The server is
+  `hooks/lab_mcp`, a link to `hooks/lab_hook` that speaks MCP on standard input and output (stdlib only,
+  specification 2025-06-18), mounted read-only with the hooks, so the image is not rebuilt and the call to the lab
+  exists once (`call` of the hook script). the_lab.api's bridge was not reused: its tool list is a fixed table of
+  the_lab.api routes (`INCLUDE`) and it always adds its own event-watching tools (D-074).
 - **`HOME` of the podman call.** The site file's `containers.base_env` gives `HOME=/tmp`
   (D-009); the launcher uses the lab's podman folder for `HOME` and `SCRATCH`, so
   podman-hpc's own state stays out of the shared `/tmp`.
 - **User namespace, capabilities, `--init`.** Added (section 3).
-- **Python package.** The specification lists `autoresearch-tools` in the image; it does not
-  exist yet and is added with its work package.
 
 ## Confidence
 

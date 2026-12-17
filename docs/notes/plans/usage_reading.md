@@ -1,7 +1,7 @@
 ---
 kind: plan
 area: control
-status: draft; to be settled by proof S13
+status: built; settled by proof S13 (D-077)
 opened: 2026-12-14
 ---
 
@@ -50,9 +50,8 @@ subscribers" (<https://code.claude.com/docs/en/statusline>); this test shows a T
 it too. The same test's agent read that headless `-p` output, hook inputs, OpenTelemetry
 metrics and `claude auth status` carry no usage fields (documentation, not tested). The
 lab's current reading, `claude -p /usage --output-format stream-json`, rests on a different
-documentation page, the Agent SDK's `usage_report`, which the issue
-`usage_reading_needs_profile_scope.md` says a `setup-token` token may not receive. Neither has
-been run.
+documentation page, the Agent SDK's `usage_report`, which a `setup-token` token does not
+receive (S13, Section 5).
 
 ## 2. The agents' status line (`hooks/status_line`, not yet written)
 
@@ -98,19 +97,22 @@ whichever S13 shows to work.
   changes the rule "the lab never schedules by `resets_at`" (`control.Reading`) for the lab's
   own readings only; agents' `resets_at` stays ignored.
 
-## 5. What S13 must now show
+## 5. What S13 showed (16 Dec 2026, D-077)
 
-1. Whether `claude -p /usage` returns the usage, with the owner's login and with a
-   `setup-token` token.
-2. Whether the status line receives `rate_limits` in an agent container run with the token
-   (the T7 test used the owner's interactive login).
-3. That the transcript's modification time changes at each reply and not on the timer.
-4. One probe-session reading end to end: message, reply, file.
+1. `claude -p /usage` returns the usage with the owner's interactive login, as
+   `rate_limits.limits[]` with kinds `session`, `weekly_all` and `weekly_scoped` (one model), and
+   nothing with a `setup-token` token.
+2. The status line in an agent container run with the token receives `rate_limits`
+   (`five_hour`, `seven_day`).
+3. The transcript's modification time changed with the reply and not during 40 s without one.
+4. One probe-session reading worked end to end in 4 s.
+
+So the lab reads through the probe session by default (`usage.lab_reading: probe_session`).
 
 ## Confidence
 
-- **Sure (observed by the owner):** the input fields, their agreement with `/usage`, the
-  absence before the first reply, and that the numbers change only on the session's own reply.
-- **Unsure:** whether a `setup-token` token gets `rate_limits`; whether `claude -p /usage` works
-  at all; why the weekly figure lagged `/usage` by a point; the transcript-time design
-  (mine).
+- **Sure (measured):** the input fields and their agreement with `/usage` (T7); that a
+  `setup-token` token gets `rate_limits` in the status line but none from `claude -p /usage`,
+  and the probe reading end to end (S13).
+- **Unsure:** why the weekly figure lagged `/usage` by a point (T7); whether the weekly
+  `group` will gain other kinds later. The transcript-time design is mine.

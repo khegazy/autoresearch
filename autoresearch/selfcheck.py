@@ -115,8 +115,13 @@ def self_check(
             return f"{dates[-1]}: {len(manifest.files)} files verified, {age:.1f} hours old"
 
         step("the newest backup is recent and verifies", newest_backup)
+    # Only the files that hold attack tests: a module of other tests skipped at import (no torch, no the_lab.api
+    # in this Python) is reported as skipped before the marker selects, and would fail the check for nothing.
+    files = sorted(
+        str(f) for f in tests.rglob("test_*.py") if "selfcheck" in f.read_text()
+    )
     attack = subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "pytest", "-m", "selfcheck", "-q", "--no-header", "-p", "no:cacheprovider", str(tests)],
+        [sys.executable, "-m", "pytest", "-m", "selfcheck", "-q", "--no-header", "-p", "no:cacheprovider", *(files or [str(tests)])],
         capture_output=True, text=True, cwd=tests, env={**os.environ, "AUTORESEARCH_PRIVATE": str(private)},
     )  # fmt: skip
     summary = (attack.stdout.strip().splitlines() or [""])[-1]
