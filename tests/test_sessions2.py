@@ -27,7 +27,15 @@ from autoresearch.agent import (
 from autoresearch.control import Reading, read_pause
 from autoresearch.sessions import LabManagerConfig
 
-from helpers import events, make_control, make_phase1, run_serve, stop_serve, wait_for
+from helpers import (
+    PROXY_AGENTS,
+    events,
+    make_control,
+    make_phase1,
+    run_serve,
+    stop_serve,
+    wait_for,
+)
 from test_sessions import STUDENT, claude_args, start
 
 POSTDOC, S1, S2 = "postdoc", "student1-g1", "student2-g1"
@@ -741,3 +749,32 @@ def test_serve_starts_a_rehearsal_lab_on_the_placeholder_token_and_the_lab_yaml_
     no_real_claude(lab)
     stop_serve(lab)
     process.wait(timeout=60)
+
+
+@pytest.mark.parametrize("what", ["request", "report", "approach"])
+def test_an_idle_postdoc_is_woken_by_a_students_request_report_or_approach_note(lab, quick, tmp_path, what):  # fmt: skip
+    """D-078: ``Control.wake`` with the real filter of ``LabView.items`` over a real journal: the postdoc is nudged once the student sends it something."""
+    from test_flow_tools import BLOCKED, lab_with, propose, report_args
+
+    rig, flow = make_control(lab, POSTDOC), lab_with(tmp_path / "flow")
+    rig.sessions.catch_up_events = flow.view.catch_up
+    wait_for(lambda: (lab.scratch / "agents" / POSTDOC / "home" / "claude_run.json").exists(), "the fake claude")  # fmt: skip
+    idle(rig, POSTDOC)
+    before = run_calls(lab)
+    rig.control.wake()
+    assert run_calls(lab) == before  # nothing sent yet
+    if what == "request":
+        assert flow.call(flow.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # fmt: skip
+    elif what == "approach":
+        assert propose(flow)
+    else:
+        propose(flow)
+        flow.call(
+            PROXY_AGENTS["postdoc"],
+            "agree_approach",
+            approach="A-001",
+            decision="agreed",
+        )
+        assert flow.call(flow.agent, "submit_report", **report_args(flow))["ok"]
+    rig.control.wake()
+    wait_for(lambda: run_calls(lab) == before + 1, "the nudge")

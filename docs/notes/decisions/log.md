@@ -1585,3 +1585,44 @@ decisions, and what would reverse each.
   The review made the mapping robust to odd input: an entry that is not an object is skipped (it raised
   `AttributeError` before, which ended the reading without `usage.reading_missing`), and a percentage of JSON `true` is
   no percentage.
+
+**D-078. The postdoc is woken for its students' requests (17 Dec 2026).**
+- **What was wrong.** The lead found, before the first live run of real agents, that an idle postdoc was never woken for
+  its students. `Control.wake` nudges an agent that has ended its turn when `LabView.items` finds journal news for it, and
+  the postdoc's news was only the answers and notices addressed to it. Everything a student sends the postdoc goes through
+  `FlowTools.open_request` (a request, a report, an approach note), which posted a message to the postdoc's thread and
+  wrote no journal event; the postdoc, always allowed to stop, would have waited for ever. The roles also told the postdoc to
+  wait with a bare `the-lab wait`, which needs an experiment label: without one it fails at once with exit code 2 ("wait
+  again"), so an obedient postdoc would have looped and spent tokens.
+- **The fix.** `open_request` also emits the journal event `request.opened`, subject the request id, `data` of the
+  agent `postdoc` and the reason, summary "<reason> request from <student>" (nothing hidden, no request text). It is in
+  `lab_view.ADDRESSED`, so the one rule of `LabView.items` (addressed to the agent through `data.agent`) delivers it to the
+  postdoc and to no student; it is journal only, never a ping (`pings.EVENTS`, class `research`, audience `journal`), and
+  never hidden. A proposed approach needed no second rule: `write_approach_note` opens its approach note as a request, so it
+  emits the same event with the reason `approach_note`. `roles/postdoc.md` now says to end the turn and wait for the lab's
+  `[lab]` message and never to run `the-lab wait`; `roles/student.md` says to wait with `the-lab wait <label>`, the label
+  being `result.experiment_label` in the answer of `get_trial`, and to end the turn while a trial is still pending.
+- **What would reverse it.** A way for an idle agent to be woken by a message in the_lab.api itself (then the event is
+  redundant), or the postdoc being woken so often that the nudge bound (`NUDGES_WITHOUT_PROGRESS`) fires: then one
+  event for a burst, or a longer `nudge_min_minutes` for the postdoc.
+- **Both gaps the builder left, fixed by the lead.** (1) A student that stopped while a request of its own was open (the
+  Stop gate allows it) was never woken by the postdoc's answer, a message in a thread. A reply of the postdoc
+  (`reply_request`) now emits `request.replied`, addressed to the student that asked (`data.agent`), also in
+  `lab_view.ADDRESSED` and journal only (a student's own post too, since the review: see below). (2) `progress_times` counted only trials,
+  checkpoints, findings and reports, which the postdoc never writes, so its count of nudges without progress never
+  started again: after `NUDGES_WITHOUT_PROGRESS` (3) wake-ups the lab would have nudged it no more. The postdoc's
+  progress is now its newest act: a decision with `by: postdoc` (a mark, a budget, a pool extension) or a
+  `request.replied` it caused (`data.by: postdoc`): a reply in a thread, and also an agreement or objection to an approach
+  (`agree_approach` now emits one, which also wakes a student that stopped waiting for it). A postdoc that is woken and
+  does nothing still stops being nudged after three.
+- **Adversarial review.** (1) A student's follow-up in its own request's thread (which sets it back to `open`) was a message
+  only, so an idle postdoc never heard of it, the gap this decision closes for a first request. `request.replied` is now
+  addressed to the other side of the thread: the postdoc for a student's reply, the student for the postdoc's. (2) A request
+  file that failed to read stopped the check of every later request, and a frontmatter that is not YAML raised
+  `yaml.YAMLError`, which no caller of `read_record` catches (it now raises `ValueError`, as its docstring says), so one bad
+  record stopped `progress_times`, and with it the whole wake-up and watchdog pass. Each record is now skipped alone.
+  (3) Progress first dated the postdoc's answered or closed requests by the file's age, so a request the lab closes on its
+  own (`close_replaced`, the end of an objection window in `expire_windows`) restarted the nudge count. Fixed by the lead:
+  the postdoc's progress is read from the journal's `request.replied` events with `data.by: postdoc` and its decisions,
+  never from a file the lab also writes (`test_a_request_the_lab_closes_is_not_the_postdocs_progress`).
+- **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

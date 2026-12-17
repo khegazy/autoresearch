@@ -554,6 +554,9 @@ class FlowTools:
     ) -> Request:
         """Write a ``request`` to the postdoc and its thread, with ``text`` posted as the caller; return the record.
 
+        Also emits the journal event ``request.opened`` addressed to the postdoc, whose summary names only the reason and the
+        requester (it is what wakes an idle postdoc, D-078). Every approach note, report and ``request_postdoc`` comes through here.
+
         Raises
         ------
         Refusal
@@ -581,6 +584,8 @@ class FlowTools:
             show(body or text, "notebook", heading=f"Request from {agent.lab_id}"),
         )
         self._threads = None if self._threads is None else self._threads | {thread}
+        # The postdoc's wake-up: a message in a thread is no journal event, so an idle postdoc would never hear of it (D-078).
+        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={"agent": "postdoc", "reason": reason})  # fmt: skip
         return record
 
     def rewrite(
@@ -758,6 +763,8 @@ class FlowTools:
             self.close_request(
                 approach.student, "approach_note", "approach", approach.id, "answered"
             )
+        # The student's wake-up, and the postdoc's progress (``control.progress_times``), as for a reply (D-078).
+        emit(self.sub.events, "request.replied", approach.id, f"the postdoc {'agreed to' if a.decision == 'agreed' else 'objected to'} {approach.id}", data={"agent": approach.student, "by": agent.lab_id})  # fmt: skip
         return {
             "approach": approach.id,
             "status": "agreed" if a.decision == "agreed" else "proposed",
@@ -902,6 +909,9 @@ class FlowTools:
         )  # before the post: a refused summary posts nothing
         self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
         self.rewrite(updated)
+        # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
+        to = request.student if agent.role == "postdoc" else "postdoc"
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports

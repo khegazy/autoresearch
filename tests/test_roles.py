@@ -66,6 +66,13 @@ def test_role_file(role, tools):
     )
 
 
+def test_the_roles_say_how_each_agent_waits():
+    """D-078: a student waits for a trial with the experiment's label; the postdoc has none and is woken by the lab."""
+    student, postdoc = ((ROLES / f"{r}.md").read_text() for r in ("student", "postdoc"))
+    assert "the-lab wait <label>" in student and "result.experiment_label" in student
+    assert "`[lab]` message" in postdoc and "Do not run `the-lab wait`" in postdoc
+
+
 def test_the_rules_each_role_must_carry():
     """The rules of ``docs/notes/plans/role_pack.md`` and the spec's role-prompt duties, as phrases in the files."""
     must = {

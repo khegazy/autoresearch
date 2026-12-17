@@ -34,9 +34,10 @@ from autoresearch.control import (
     sdk_usage_reading,
     serve_control,
 )
+from autoresearch.durable import JsonlLog
 from autoresearch.lab_tools import make_handler
 from autoresearch.lab_view import LabView
-from autoresearch.records import RunRecord, write_record
+from autoresearch.records import RunRecord, append_decision, write_record
 from autoresearch.sessions import admission_order
 
 from helpers import make_agent, make_control, wait_for
@@ -1713,12 +1714,47 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
     (state / "runs" / "T-000124" / "run.json").write_text(
         "{broken"
     )  # skipped, not fatal
+    log = JsonlLog(notebook / "decisions.jsonl")
+    for by, at in (
+        ("postdoc", "2026-12-14T08:00:00Z"),
+        ("lab_manager", "2026-12-15T08:00:00Z"),
+    ):  # only the postdoc's own count
+        append_decision(log, kind="budget_allocation", by=by, target="student1-g1", value={"problem": "P-001", "node_hours_milli": 1000, "trials": 10}, at=at)  # fmt: skip
     found = progress_times(notebook, state)
     run_time = (state / "runs" / "T-000123" / "run.json").stat().st_mtime
     assert found == {
         "student1-g1": max(epoch("2026-12-14T12:00:00Z"), run_time),
         "student2-g1": epoch("2026-12-14T11:00:00Z"),
+        "postdoc": epoch(
+            "2026-12-14T08:00:00Z"
+        ),  # D-078: its decisions (and the requests it answered, test_flow_tools)
     }
+
+
+def test_one_unreadable_record_hides_no_other_progress_and_stops_nothing(tmp_path):
+    """Review of D-078: ``progress_times`` runs in the wake-up and the watchdog pass; a record that does not read (here
+    frontmatter that is not YAML, which ``read_record`` once let out as ``yaml.YAMLError``) is skipped alone, and a journal
+    with a broken line is skipped with a warning, never raised."""
+    from autoresearch.records import recover_notebook
+
+    from test_records import make
+
+    notebook = tmp_path / "notebook"
+    recover_notebook(notebook)
+    write_record(
+        notebook,
+        make("finding", originator="student2-g1", created_at="2026-12-14T11:00:00Z"),
+    )
+    for bad in (notebook / "findings" / "F-0000.md", notebook / "problems" / "P-001" / "checkpoints" / "CP-0001.md"):  # fmt: skip
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("---\nkind: [finding\n---\n")  # sorts first; not YAML
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "events.jsonl").write_text(
+        '{"at": "2026-12-14T10:00:00Z", "event": "request.replied", "data": {"by": "postdoc"}}\n[not json\n'
+    )
+    assert progress_times(notebook, tmp_path / "state") == {
+        "student2-g1": epoch("2026-12-14T11:00:00Z")
+    }  # the broken journal is skipped whole
 
 
 # --------------------------------------------------------------------- the control socket

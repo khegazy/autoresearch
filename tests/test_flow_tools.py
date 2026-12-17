@@ -8,8 +8,10 @@ the posting against the pinned server. Every refusal is checked to be a policy r
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
+from autoresearch.control import progress_times
 from autoresearch.durable import read_jsonl
 from autoresearch.records import (
     Alert,
@@ -268,6 +270,9 @@ def test_agreeing_sets_the_status_and_closes_the_note_request(tmp_path):
         find_record(lab.notebook, Approach, a)[0].status == "agreed"
         and request(lab).status == "closed"
     )
+    # D-078: the student's wake-up, and the postdoc's progress
+    assert [(e["subject"], e["data"]) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"] == [(a, {"agent": lab.agent.lab_id, "by": "postdoc"})]  # fmt: skip
+    assert "postdoc" in progress_times(lab.notebook, lab.sub.events.path.parent)  # fmt: skip
 
 
 def test_an_objection_needs_a_reason_is_recorded_and_leaves_the_approach_proposed(
@@ -1873,3 +1878,103 @@ def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary
     assert request(lab, 1).status == "answered"
     lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
     assert (request(lab, 1).status, request(lab, 1).closing_summary) == ("closed", "Settled: use the smaller grid.")  # fmt: skip
+
+
+def test_a_students_request_report_or_approach_note_is_news_for_the_postdoc_only(tmp_path):  # fmt: skip
+    """D-078: ``open_request`` emits ``request.opened`` addressed to the postdoc; an idle postdoc is woken by it. Nobody else hears of it."""
+    from autoresearch.pings import Event, event_class
+
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def postdoc():  # the lines of ``request.opened`` that the postdoc's next tool call says
+        return [
+            line
+            for _, _, line in lab.view.items("postdoc", 0)[1]
+            if "request.opened" in line
+        ]
+
+    assert postdoc() == []
+    reasons = []
+    propose(lab)  # an approach note: the request of reason approach_note
+    reasons.append("approach_note")
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="my private body H-0001")["ok"]  # fmt: skip
+    reasons.append("blocked")
+    lab.call(POSTDOC, "agree_approach", approach="A-001", decision="agreed")
+    assert lab.call(lab.agent, "submit_report", **report_args(lab))["ok"]
+    reasons.append("report_verdict")
+    events = [Event.model_validate(e) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.opened"]  # fmt: skip
+    assert [e.subject for e in events] == ["R-0001", "R-0002", "R-0003"]
+    for event, reason in zip(events, reasons, strict=True):
+        assert event.data == {
+            "agent": "postdoc",
+            "reason": reason,
+        }  # nothing but the reason, and whom it is for
+        assert event.summary == f"{reason} request from student1-g1" and event_class(event) == "research"  # fmt: skip
+    assert len(postdoc()) == 3 and not any("private body" in line for line in postdoc())
+    for student in (
+        lab.agent.lab_id,
+        peer.lab_id,
+    ):  # a student is told of none of them, its own included
+        assert not [line for line in lab.view.catch_up(student, 0) if "request.opened" in line]  # fmt: skip
+
+
+def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the_postdocs_progress(tmp_path):  # fmt: skip
+    """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up), and a student's
+    follow-up one addressed to the postdoc; nobody is told of its own post. The answered request is the postdoc's progress, so a
+    postdoc woken for it can be woken again."""
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def replied(agent):
+        return [
+            line for line in lab.view.catch_up(agent, 0) if "request.replied" in line
+        ]
+
+    asked(lab)
+    # The journal alone (no notebook, whose set-up holds decisions of the postdoc): only the postdoc's own reply counts
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
+    lab.call(lab.agent, "reply_request", request="R-0001", text="one more detail")
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
+    assert replied(lab.agent.lab_id) == []  # the student's own post does not wake the student  # fmt: skip
+    assert len(replied("postdoc")) == 1  # review of D-078: it wakes an idle postdoc, as the first request did  # fmt: skip
+    lab.call(
+        POSTDOC, "reply_request", request="R-0001", text="try Adam", summary="Use Adam."
+    )
+    events = [
+        e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"
+    ]
+    assert [(e["subject"], e["data"]) for e in events] == [
+        ("R-0001", {"agent": "postdoc", "by": lab.agent.lab_id}),
+        ("R-0001", {"agent": lab.agent.lab_id, "by": "postdoc"}),
+    ]
+    assert [e["summary"] for e in events] == ["student1-g1 replied in R-0001, now open", "postdoc replied in R-0001, now answered"]  # fmt: skip
+    assert (
+        len(replied(lab.agent.lab_id)) == 1
+        and replied(peer.lab_id) == []
+        and len(replied("postdoc")) == 1
+    )
+    assert (
+        progress_times(tmp_path / "none", lab.sub.events.path.parent)["postdoc"]
+        == datetime.strptime(events[-1]["at"], "%Y-%m-%dT%H:%M:%SZ")
+        .replace(tzinfo=UTC)
+        .timestamp()
+    )
+
+
+def test_a_request_the_lab_closes_is_not_the_postdocs_progress(tmp_path):
+    """The nudge bound (``NUDGES_WITHOUT_PROGRESS``) starts again only on the postdoc's own work; a replaced student's requests,
+    closed by ``close_replaced`` with no act of the postdoc, must not restart it."""
+    lab = lab_with(tmp_path)
+    asked(lab)  # R-0001, open; the postdoc never acts on it
+    before = progress_times(lab.notebook, lab.sub.events.path.parent).get(
+        "postdoc", 0.0
+    )
+    lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert request(lab, 1).status == "closed"
+    assert (
+        progress_times(lab.notebook, lab.sub.events.path.parent).get("postdoc", 0.0)
+        == before
+    )
