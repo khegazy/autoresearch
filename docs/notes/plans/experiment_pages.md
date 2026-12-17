@@ -495,7 +495,7 @@ It writes the record with one notebook commit, as `write_record` does.
 
 Definitions, for approach A:
 
-- A **settled batch** of A is a batch that holds trials of A, none of which is in `IN_FLIGHT` [code: `lab_view.py`, `IN_FLIGHT`].
+- A **settled batch** of A is a batch that holds trials of A, none of which is in `CANCELLABLE` [code: `submission.py`, `CANCELLABLE`].
 - Its **time** is the latest `trial.state` event among those trials.
 - `summary_at(A)` is the `created_at` of A's newest checkpoint.
 - `FlowTools.summary_due(A) -> {"since": time, "batch": B-id} | None` is not `None` when A has a settled batch newer than `summary_at(A)`. Hidden runs are never A's (they have `H-` ids and the candidate's arms), so the rule reveals nothing about hidden timing [reasoning].
@@ -815,7 +815,7 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 ## Connections
 
 - `autoresearch/console.py` (pages, `Console.t`), `show.py` (`show`, `CONSOLE_CSP`).
-- `lab_view.py` (`lab_state`, `problem_view`, `stop`, `approach_ended`, `IN_FLIGHT`), `trial_tools.py` (`ranked`, `score`, `grid`, `get_trial`), `scoring.py` (`VISIBLE_KINDS`, `agent_view`, the container-run pattern).
+- `lab_view.py` (`lab_state`, `problem_view`, `stop`, `approach_ended`; `submission.CANCELLABLE`), `trial_tools.py` (`ranked`, `score`, `grid`, `get_trial`), `scoring.py` (`VISIBLE_KINDS`, `agent_view`, the container-run pattern).
 - `submission.py` (`runs`, `last`, `results`, `experiment`, `spent`, `step`, `submit_trial`, `launch`), `rread.py` (`Child`, `read_files`), `scorer.py` (`read_file`, `list_tree`, limits), `durable.py` (`read_jsonl`).
 - `flow_tools.py` (`typed_digits`, `resolve`, `reply_request`, `write_approach_note`, `lab_threads`), `records.py` (`Checkpoint`, `IdeaNote`, `Meeting`, `Direction`, `Request`, `RunResult`), `pings.py` (`event_class`, `OWNER_CLASSES`, `EVENTS`), `control.py` (`read_usage_files`, `Reading`), `trial.py` (container env).
 - Spec Sections 2.3, 3.3, 3.4, 4.1, 5.2 to 5.4, 7, 8 and 12; `docs/design/console.qmd`, `trials.qmd`, `the_lab_api.qmd`; `docs/notes/plans/research_flow.md`; `docs/notes/issues/long_waits_under_the_lab_lock.md`.
@@ -906,7 +906,7 @@ leading `[lab]`, `[professor]` or `[stand-in]`.
   row is left out if any score is 0 or below.
 - A repeated seed counts once: the latest scored trial of that seed; the others are listed as
   "repeat, not counted".
-- The configuration key also holds `evaluator`, `config_commits` and `data_sha256`. Scores of
+- The configuration key also holds the working evaluator's commit and case set, `template_sha256` (the `lab.yaml` commit for an old record), the site file's commit and `data_sha256` (changed from `evaluator` and `config_commits` by Q-UI-16, D-073). Scores of
   different evaluator versions are never mixed in one mean: the version is a column, and rows
   that differ from the newest version are left out of the mean. Overrides are compared by key.
 - Each table says "n of m" (values used, trials listed).

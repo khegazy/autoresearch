@@ -51,7 +51,9 @@ whom you may ask). The project's files take precedence on coding conventions.
    that only work on what you have seen.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
-   `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a returned report may be resubmitted with `revises`.
+   `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a returned report may be resubmitted with `revises`. The lab refuses a `close` report while any trial of
+   the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
+   and your trials should be done by then.
 
 ## Your summary
 

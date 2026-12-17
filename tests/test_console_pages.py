@@ -269,6 +269,50 @@ def test_a_settled_batch_marks_the_summary_out_of_date_and_only_the_owner_is_tol
 # ------------------------------------------------------------------------------ statistics (R5)
 
 
+def test_a_configuration_splits_on_the_template_and_the_working_evaluator_and_not_on_the_private_repository(tmp_path, monkeypatch):  # fmt: skip
+    """Q-UI-16 (D-073): the key holds the working evaluator's commit and case set, the template's hash and the site file's commit."""
+    rig = rig_for(tmp_path, monkeypatch)
+    runs, (a, b) = rig.lab.sub.runs, (rig.lab.trials["x0"], rig.lab.trials["x2"])
+
+    def groups() -> int:
+        """How many configurations hold both trials."""
+        return len([g for g in rig.console.configurations([a, b]) if set(g["trials"]) == {a, b}])  # fmt: skip
+
+    runs[a] = runs[a].model_copy(update={"template_sha256": "1" * 64})
+    runs[b] = runs[b].model_copy(update={"template_sha256": "1" * 64})
+    assert groups() == 1
+    other = runs[b].config_commits.model_copy(update={"lab_yaml": "d" * 40})
+    private = runs[b].evaluator.model_copy(update={"private_commit": "d" * 40})
+    runs[b] = runs[b].model_copy(update={"config_commits": other, "evaluator": private})
+    assert (
+        groups() == 1
+    )  # the private repository's commit changed: the same configuration
+    for change in (
+        {"template_sha256": "2" * 64},
+        {
+            "config_commits": runs[b].config_commits.model_copy(
+                update={"site_file": "e" * 40}
+            )
+        },
+        {
+            "evaluator": runs[b].evaluator.model_copy(
+                update={"working_commit": "e" * 40}
+            )
+        },
+        {"evaluator": runs[b].evaluator.model_copy(update={"case_set": "sel-v2"})},
+    ):
+        split = runs[b]
+        runs[b] = split.model_copy(update=change)
+        assert groups() == 0, change
+        runs[b] = split
+    # Old records have no template hash: they group by the lab.yaml commit, as before.
+    runs[a] = runs[a].model_copy(update={"template_sha256": None})
+    runs[b] = runs[b].model_copy(update={"template_sha256": None})
+    assert groups() == 0  # the lab.yaml commits differ
+    runs[b] = runs[b].model_copy(update={"config_commits": runs[a].config_commits})
+    assert groups() == 1
+
+
 def test_the_seed_tables_of_the_planted_configurations_match_hand_computed_values(
     tmp_path, monkeypatch
 ):

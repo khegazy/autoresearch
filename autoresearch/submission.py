@@ -188,6 +188,14 @@ class Template(Keys):
         return outputs
 
 
+# The template's keys that can change a visible score: what the trial runs and is given, and what it must leave.
+# A run record hashes only these (``template_sha256``), so re-measuring ``seconds_per_step`` or widening
+# ``overridable`` does not split a configuration on the experiment pages (Q-UI-16, D-073 review).
+SCORED_TEMPLATE_KEYS = frozenset(
+    {"entry", "image", "seed_key", "steps_key", "outputs", "data"}
+)
+
+
 class PoolSize(Keys):
     """``{node_hours, trials, days}`` of a problem pool (``node_hours`` in milli-node-hours)."""
 
@@ -435,10 +443,18 @@ IN_JOB = (
     "queued",
     "running",
 )  # the states of a trial whose job exists or is about to
-CANCELLABLE = ("pending", *IN_JOB)
+CANCELLABLE = (
+    "pending",
+    *IN_JOB,
+)  # also the trials "in flight" (lab_view, flow_tools, console)
 LAB_FAULTS = frozenset(
-    {"node_fault", "submit_lost", "scorer_error", "lab_io"}
+    {"node_fault", "submit_lost", "scorer_error", "lab_io", "job_lost"}
 )  # not charged to the student
+# Slurm job states in which a job ended with no ``exit`` record that a trial cannot cause: the job script ends
+# ``exit 0`` and the lab's own cancels are settled earlier (``Submission.cancel_unpaired``), so these are preemption,
+# an administrator's cancel, a failed boot, a failed job or a missed deadline (D-073, Q-CHARGE-1).
+# Ref: https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES
+JOB_LOST_STATES = ("CANCELLED", "FAILED", "PREEMPTED", "BOOT_FAIL", "DEADLINE")
 # Slurm's own limits, as the patched executor's error text reports them (my reading of
 # slurm.conf and sacctmgr documentation: not measured on Perlmutter; ``approved -> pending``).
 SLURM_LIMIT = re.compile(
@@ -462,7 +478,7 @@ FILE_CAP = 4096  # bytes of a started or exit file
 # PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
 # to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
 # trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
-# instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
+# (and ``job_lost`` for the states of ``JOB_LOST_STATES``) instead of ``nonzero_exit`` (``settle_experiment``). It has to cover ``KillWait`` (30 s by default), and
 # the lag between the job's start and its first trial's ``started``, which the estimate of the job's end ignores.
 JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
@@ -1289,6 +1305,7 @@ class Submission:
                     "approach": approach, "student": student, "commit": commit, "branch": branch,
                     "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
+                    "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json", include=SCORED_TEMPLATE_KEYS), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
                     "reserved_node_hours": reserved_milli(self.job_walltime(tpl, steps, before + len(new)), before + len(new), self.node_share(before + len(new))) / 1000,
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats),
                 }  # fmt: skip
@@ -2000,8 +2017,9 @@ class Submission:
            applied once it settles.
         3. **Trial folders:** ``started`` makes a queued trial ``running``; ``exit`` makes it ``finished``
            or ``failed`` (``nonzero_exit``); a file that cannot be read makes it ``failed`` (``lab_io``).
-        4. **End of the experiment:** trials still ``queued`` or ``running`` fail (``walltime``, ``node_fault``
-           or ``no_exit``), unless a read of one of them stalled in this pass (the batch is settled at a later
+        4. **End of the experiment:** trials still ``queued`` or ``running`` fail (``walltime``, ``node_fault``,
+           ``job_lost`` for a job Slurm ended ``CANCELLED``, ``FAILED``, ``PREEMPTED``, ``BOOT_FAIL`` or ``DEADLINE``,
+           else ``no_exit``, charged to the student), unless a read of one of them stalled in this pass (the batch is settled at a later
            step, after its files were read: a stall is the lab's fault, not the trial's); the batch frees its slot; the job's charge (``slurm_elapsed_s`` x nodes x f),
            shared by the trials that started, replaces the reserved size in each ``result.json``.
         5. **A batch whose trials are all cancelled** has its experiment cancelled through the_lab.api
@@ -2176,12 +2194,12 @@ class Submission:
         before it started has no accounting and costs nothing.
         """
         slurm_state = str(meta.get("slurm_state", ""))
-        failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "no_exit"  # fmt: skip
+        failure = "walltime" if slurm_state.startswith("TIMEOUT") else "node_fault" if slurm_state.startswith("NODE_FAIL") else "job_lost" if slurm_state.startswith(JOB_LOST_STATES) else "no_exit"  # fmt: skip
         for trial in [t for t in trials if self.state(t) in ("queued", "running")]:
             self.move([trial], "failed", failure=failure)
         # At the walltime Slurm signals the job's processes: if ``srun`` ends before the supervisor's
         # handler runs, the handler writes ``exit`` with ``srun``'s nonzero code (the same for a dying
-        # node), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
+        # node, a preemption or a cancel: ``job_lost``), and the trial was settled ``nonzero_exit`` from that file. A trial whose nonzero exit was
         # written within ``JOB_END_WINDOW_S`` of the job's end gets the job's label. The meta has no end
         # time, so the end is estimated as the first ``started`` of the job plus its elapsed time (gap: the
         # start lag, covered by the window; the end time ``sacct`` has is not in the executor's meta).
@@ -2234,7 +2252,7 @@ class Submission:
 
         A retry is a new run of the same inputs (``retry_of`` names the failed one) through
         :meth:`add_batch`. It passes the gates the student's own call would meet again, so a
-        failure never buys compute the caps do not allow: a paused student (gate 4) gets no retry until resumed,
+        failure never buys compute the caps do not allow: a paused student (gate 4) gets no retry until resumed, a replaced one none,
         and a retry the budgets of gate 7 would refuse (:meth:`check_budgets`: the problem pool, which counts
         the failed original too, the student's allocation and the site's budget) waits, and is made
         at a later pass if the budget allows. The approval of gate 9 is not asked again: the call was
@@ -2254,8 +2272,8 @@ class Submission:
             if self.last[trial]["state"] == "failed" and self.last[trial].get("failure") in LAB_FAULTS and run.retry_of is None and trial not in done and run.kind not in RUN_PREFIX and (self.last[trial]["failure"] != "lab_io" or getattr(self.results.get(trial), "finished_at", True) or self.experiment.get(run.batch, {}).get("ended", True)):  # fmt: skip
                 groups[(run.kind, run.template, tuple(run.overrides), run.steps, run.commit, run.branch, run.problem, run.approach, run.student)].append(trial)  # fmt: skip
         for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
-            if self.agent_state(student) == "paused":
-                continue  # gate 4
+            if self.agent_state(student) in ("paused", "replaced"):
+                continue  # gate 4; a replaced student's retry is never made (D-073 review)
             seconds, size = self.walltime(trials[:1]), self.site.gpus_per_node
             need = sum(self.job_milli(seconds, len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
             try:

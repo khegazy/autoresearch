@@ -77,7 +77,6 @@ from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.lab_view import IN_FLIGHT
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -106,7 +105,7 @@ from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
-from autoresearch.submission import Settings
+from autoresearch.submission import CANCELLABLE, Settings
 from autoresearch.trial import write_durable
 
 logger = logging.getLogger(__name__)
@@ -925,7 +924,9 @@ class Console:
         """Group trials by configuration, newest first: ``[{"trials", "shown"}]``, ``shown`` being the trials whose curves the page reads.
 
         A configuration is the trials that share kind, template, overrides (compared by key), commit, steps,
-        evaluator, configuration commits and data hashes, so that only the seed differs (console plan R5). It is named
+        the working evaluator's commit and case set, the template's hash (``config_commits.lab_yaml`` for a record
+        that has none), the site file's commit and data hashes, so that only the seed differs (console plan R5). The
+        private repository's commit is not in the key: it would show that something private changed (Q-UI-16, D-073). It is named
         by its first trial. The first :data:`MAX_CONFIGS` configurations are shown, up to :data:`MAX_TRIALS` trials in all.
         """
         groups: dict[tuple, list[str]] = defaultdict(list)
@@ -934,7 +935,7 @@ class Console:
             overrides = tuple(
                 sorted(dict(o.partition("=")[::2] for o in r.overrides).items())
             )
-            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.model_dump_json(), r.config_commits.model_dump_json(), json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
+            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.working_commit, r.evaluator.case_set, r.template_sha256 or r.config_commits.lab_yaml, r.config_commits.site_file, json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
         out, budget = [], MAX_TRIALS
         for i, xs in enumerate(
             sorted(groups.values(), key=lambda xs: xs[-1], reverse=True)
@@ -1076,7 +1077,7 @@ class Console:
         figures = {
             "experiments finished": len(ended), "experiments running": sum(a.status in ("agreed", "student_choice_stands") and a.id not in ended for a in approaches),
             "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
-            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
+            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in CANCELLABLE), "open ideas": len(view.ideas()),
         }  # fmt: skip
         out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
         out.append("<h2>Direction</h2>")
@@ -1145,7 +1146,7 @@ class Console:
         out.append("</table><h2>Queue</h2><table><tr><th>batch</th><th>problem</th><th>experiment</th><th>trials</th>" + ("" if self.standin else "<th>held by</th>") + "</tr>")  # fmt: skip
         flying: dict[str, list[str]] = defaultdict(list)
         for x, r in sorted(visible.items()):
-            if sub.state(x) in IN_FLIGHT:
+            if sub.state(x) in CANCELLABLE:
                 flying[r.batch].append(x)
         for batch, xs in sorted(flying.items()):
             r, count = sub.runs[xs[0]], Counter(sub.state(x) for x in xs)
@@ -1278,7 +1279,8 @@ class Console:
                 f"<p>The lab's own runs on {self.link(ident)} (baseline, noise and the like): {t(record.question)}</p>"
             )
         running = sum(
-            any(sub.state(x) in IN_FLIGHT for x in c["trials"]) for c in configurations
+            any(sub.state(x) in CANCELLABLE for x in c["trials"])
+            for c in configurations
         )
         best = min(((c, s) for c, s in zip(configurations, tables, strict=True) if (s["stats"].get(primary) or {}).get("mean") is not None), key=lambda cs: cs[1]["stats"][primary]["mean"], default=None)  # fmt: skip
         facts = {

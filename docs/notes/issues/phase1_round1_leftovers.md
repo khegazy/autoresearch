@@ -54,8 +54,8 @@ test lab's first start.
 15. **A graceful shutdown of `serve` during a wind-down** cuts the wait short and ends the agent.
     A kill of `serve` is handled: the pending wind-down is kept in the lab's state and finished at
     the next start.
-16. **What becomes of a replaced student's trials, requests and questions** is owner question
-    Q-FLOW-2.
+16. **What becomes of a replaced student's trials, requests and questions** was owner question
+    Q-FLOW-2; decided and built (D-073).
 17. **The "idle" rule of the wake-up** (the Stop hook allowed a stop, no transcript write since,
     300 s of quiet) is reasoning. Whether Claude Code writes its transcript while idle, or stays
     quiet for 5 minutes in the middle of a turn, needs the supervised session.
