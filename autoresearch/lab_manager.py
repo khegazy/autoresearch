@@ -1069,24 +1069,37 @@ def reload_config(
     return f"reloaded agents, lab_manager and usage{' and ' + ', '.join(changed) if changed else ''}; running agents keep their model until they restart"  # fmt: skip
 
 
+CONTROL_WAIT_S = 300.0  # longer than a start of serve up to its control socket (step 10: the_lab.api servers and proxy)
+
+
 def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
     """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer.
 
     The socket is found from the lock record (``state/serve.lock``), which names the sockets
-    folder. A ``stop`` may take as long as the wind-down grace, so the call waits for an hour.
+    folder. ``serve`` opens it at step 10 of its start, after its servers, so a command sent just after ``start``
+    waits up to :data:`CONTROL_WAIT_S` for it (the rehearsal's ``resume`` right after ``start`` failed with ENOENT,
+    17 Dec 2026). A ``stop`` may take as long as the wind-down grace, so the call waits for an hour.
 
     Raises
     ------
     LockHeld
         If no lab manager of this host runs (a record of another host names a socket this node
-        cannot reach).
+        cannot reach), or it has not opened its control socket within :data:`CONTROL_WAIT_S`.
     """
     status, record = lock_status(private / "state")
     if status != "alive" or record is None:
         raise LockHeld(
             f"no lab manager runs on this host ({status}); commands reach only a running one"
         )
-    transport = httpx.HTTPTransport(uds=str(Path(record["sockets"]) / "control.sock"))
+    path, deadline = (
+        Path(record["sockets"]) / "control.sock",
+        time.monotonic() + CONTROL_WAIT_S,
+    )
+    while not path.is_socket():
+        if time.monotonic() > deadline or lock_status(private / "state")[0] != "alive":
+            raise LockHeld(f"the lab manager (pid {record['pid']}) has not opened {path} after {CONTROL_WAIT_S:g} s; `autoresearch status` and its tmux session say why")  # fmt: skip
+        time.sleep(0.5)
+    transport = httpx.HTTPTransport(uds=str(path))
     with httpx.Client(
         transport=transport, base_url="http://control", timeout=3600
     ) as client:
