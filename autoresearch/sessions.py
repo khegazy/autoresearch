@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from autoresearch.agent import (
     HOOK_SECONDS,
     LAB_NAME,
+    STANDIN_DESK,
     WORK_DIR,
     agent_run_command,
     check_private,
@@ -784,8 +785,11 @@ class Sessions:
                     {"THE_LAB_PASSWORD": self.proxy_agent(agent_id).token},
                 )
             try:
-                if not standin:  # the stand-in works in its home, whose trust Claude Code never keeps
-                    write_first_run_state(work / "home", Path(WORK_DIR))
+                if standin:  # its working folder, in its home (``agent.STANDIN_DESK``)
+                    (work / "home" / Path(STANDIN_DESK).name).mkdir(exist_ok=True)
+                write_first_run_state(
+                    work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
+                )
                 write_env_file(env_file, {"CLAUDE_CODE_OAUTH_TOKEN": token, **secret})
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,

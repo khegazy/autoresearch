@@ -1301,6 +1301,12 @@ class FlowTools:
             n: getattr(a, n) for n in WriteProblemStatement.model_fields if n != "body"
         }
         write_record(sub.notebook, self.make(Problem, id=number, originator=agent.lab_id, created_at=utc_now(), baseline_commit=self.main_commit(), **fields), show(a.body, "notebook", heading="Statement"))  # fmt: skip
+        emit(
+            sub.events,
+            "problem.opened",
+            number,
+            f"the postdoc opened {number}; read it with lab_state",
+        )  # wakes the idle students (``lab_view.BROADCAST``)
         return {"problem": number}
 
     def write_digest_commentary(

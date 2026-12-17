@@ -1978,3 +1978,24 @@ def test_a_request_the_lab_closes_is_not_the_postdocs_progress(tmp_path):
         progress_times(lab.notebook, lab.sub.events.path.parent).get("postdoc", 0.0)
         == before
     )
+
+
+def test_a_student_may_stop_while_the_lab_has_no_problem_and_the_first_problem_wakes_it(
+    tmp_path,
+):
+    """The first live run (17 Dec 2026): students started before the postdoc's first problem were blocked by the Stop gate
+    eight times at each wake-up. With no problem a student may stop; ``problem.opened`` is news for it, which wakes it."""
+    lab = alert_lab(tmp_path)
+    for path in lab.notebook.glob("problems/*/problem.md"):
+        path.unlink()
+    status, body = lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")
+    assert status == 200 and body["decision"] == "allow"
+    assert lab.call(POSTDOC, "write_problem_statement", **problem_args())["ok"]
+    news = [
+        line
+        for line in lab.view.catch_up(lab.agent.lab_id, 0)
+        if "problem.opened" in line
+    ]
+    assert len(news) == 1 and "P-001" in news[0]
+    status, body = lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")
+    assert body["decision"] == "block"  # a problem exists: the student has work again

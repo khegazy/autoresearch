@@ -181,7 +181,7 @@ def test_the_stand_in_has_its_own_mounts_no_proxy_socket_no_clone_and_no_mcp(lab
         and "sh" not in argv
         and "THE_LAB_API_URL" not in argv
     )
-    assert argv[argv.index("-w") + 1] == "/home/agent"
+    assert argv[argv.index("-w") + 1] == "/home/agent/desk"
     assert "claude" in argv and "--strict-mcp-config" in argv
     assert not any(TOKEN in a or "pw" == a for a in argv)
 

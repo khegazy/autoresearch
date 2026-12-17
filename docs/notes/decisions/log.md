@@ -1655,3 +1655,26 @@ decisions, and what would reverse each.
   stage's marker `restore` was the stage's own mark file, so the rerun after that failure skipped the stage's last
   checks (renamed; those checks then passed: every agent runs after `resume`, and the stand-in wrote its report).
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.
+
+**D-080. What the first live start of the test lab showed (17 Dec 2026).**
+- **The start.** `autoresearch start` of the test lab, from a worktree pinned to the fix branch, with the agents' own
+  account. The self-check passed every item but the backup (none yet, as expected for a lab that never ran; `serve`
+  wrote the first one at its start). The first start was refused at step 3 because `mail.owner` in the site file was
+  still the placeholder; the owner gave the address, and the setup page, which had marked it done, now says so.
+- **Models and efforts match `lab.yaml` (S9, in part).** The four containers ran `--permission-mode=auto` with the
+  postdoc `claude-sonnet-5-5` low, both students `claude-haiku-5-5` low and the stand-in `claude-sonnet-5-5` medium,
+  the testing profile exactly.
+- **Fault 1: the students had no problem and the Stop gate kept them.** The postdoc writes the first problem only after
+  the stand-in describes it, but the students start at once. With no problem a student has no trial, request or
+  report, so the Stop gate blocked it eight times in about 20 s and let it go (`agent.stop_gate_exhausted`), which
+  wakes it again five minutes later: eight model requests per wake-up for nothing. Fixed: a student may stop while the
+  notebook holds no problem (`LabView.stop`), and `write_problem_statement` emits `problem.opened`, a broadcast
+  (`lab_view.BROADCAST`, journal only), which wakes the idle students.
+- **Fault 2: the stand-in stopped at Claude Code's first-run screens.** It started in its home, so the lab wrote no
+  first-run state for it (the trust of a home folder is kept for one session only), and it showed the theme screen,
+  the security notes and then the trust dialog: "This is your home folder, so Yes lasts for this session only".
+  Nothing could answer them, and the whole lab waits for the stand-in. Fixed: the stand-in works in
+  `/home/agent/desk` (`agent.STANDIN_DESK`), which `Sessions.start` makes, and gets the same first-run state as the
+  other agents. Its role file names only absolute paths, so nothing else changed. The rehearsal could not show this:
+  its stand-in is a scripted program, not Claude Code.
+- **No step for the owner.** Nothing needs doing by hand.

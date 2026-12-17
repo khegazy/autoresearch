@@ -575,7 +575,14 @@ def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
         assert absent not in text, absent
     assert dict(line.split("=", 1) for line in env.splitlines()).keys() == {"CLAUDE_CODE_OAUTH_TOKEN", "STANDIN_CONSOLE_PASSWORD"}  # fmt: skip
     assert "pw-of-the-standin" in env and "pw-of-the-standin" not in text
-    assert argv[argv.index("-w") + 1] == "/home/agent" and "claude" in argv
+    assert argv[argv.index("-w") + 1] == "/home/agent/desk" and "claude" in argv
+    # The first live run (17 Dec 2026): a stand-in in its home stopped at the theme and the session-only trust dialog
+    state = json.loads((lab.scratch / "standin" / "home" / ".claude.json").read_text())
+    assert (
+        state["hasCompletedOnboarding"]
+        and state["projects"]["/home/agent/desk"]["hasTrustDialogAccepted"]
+    )
+    assert (lab.scratch / "standin" / "home" / "desk").is_dir()
 
 
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):

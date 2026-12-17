@@ -71,6 +71,7 @@ TRIAL_NEWS = (
 )  # an own trial's states an agent is told of
 BROADCAST = frozenset({
     "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.finalized", "finding.retracted",
+    "problem.opened",
 })  # fmt: skip
 ADDRESSED = frozenset(
     {
@@ -288,7 +289,9 @@ class LabView:
         in flight, a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
-        with an extension requested ... usage pause, an approval pending, queue held"), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
+        with an extension requested ... usage pause, an approval pending, queue held"), the lab has no problem yet (the first
+        live run, 17 Dec 2026: students started before the postdoc's first problem were blocked until the gate let them go,
+        at every nudge; ``problem.opened`` wakes them), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
         The count of blocks is a file (:meth:`blocks_file`).
         """
@@ -317,6 +320,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
+            or not list_records(sub.notebook, Problem)  # no problem yet: nothing to work on; ``problem.opened`` wakes it (live run, 17 Dec 2026)
         )  # fmt: skip
         counter = self.blocks_file(me)
         try:
