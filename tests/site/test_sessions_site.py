@@ -65,7 +65,8 @@ def exists(name: str) -> bool:
 
 @pytest.fixture(scope="module", autouse=True)
 def image():
-    if podman("image", "exists", IMAGE).returncode != 0:
+    """Skip unless the agent image is known to podman-hpc (``image exists`` does not see an image migrated on another node, perlmutter.qmd Section 16)."""
+    if IMAGE not in podman("images", "--format", "{{.Repository}}:{{.Tag}}").stdout.split():  # fmt: skip
         pytest.skip(
             f"needs the image {IMAGE} (run tests/site/test_agent_image.py first)"
         )

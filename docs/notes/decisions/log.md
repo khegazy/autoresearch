@@ -1438,6 +1438,60 @@ decisions, and what would reverse each.
     import `CANCELLABLE`.
   - *Open:* a batch held for the professor's approval holds the replacement until the professor decides.
 
+**D-074. The lab tool server and Claude Code's first-run state (16 Dec 2026).**
+- **Why.** The dress rehearsal used scripted agents that call the lab's routes directly, so two things a real Claude
+  agent needs were never built: the MCP server `lab` that turns tool calls into `POST /lab/v1/tools/<name>` (spec
+  Section 5.1; the role files and `FIRST_PROMPT` already name its tools), and the answers to Claude Code's first-run
+  questions (an agent's home starts empty).
+- **Tool server, decision.** `hooks/lab_mcp` is a third link to `hooks/lab_hook`; the script serves MCP on standard
+  input and output when started under that name (`serve_mcp`): `initialize`, `ping`, `tools/list` (from `GET
+  /lab/v1/tools`, `input_schema` renamed `inputSchema`) and `tools/call` (`POST /lab/v1/tools/<name>`, the lab's answer
+  as one text block, unchanged; only a missing or non-200 answer is an MCP tool error). It follows MCP specification
+  2025-06-18 (Lifecycle, Transports "stdio", Server "Tools") and answers the client's version if it is one of 2025-06-18,
+  2025-03-26 and 2024-11-05. It reuses the hook script's `call`, so the login, the forwarder path and the error handling exist
+  once; `call` gained a timeout and a size limit, and the error text now holds the start of the lab's answer. The
+  agent's config registers it next to `the_lab` with the same three `${VAR}` references, so the password is only in the
+  environment; `--strict-mcp-config` stays. It is mounted with the hooks, so **the image is not rebuilt**.
+- **Why not reuse the_lab.api's bridge (option A).** Read in `lab_api_mcp.py`: it exposes only the routes of a fixed
+  table `INCLUDE` (the_lab.api's `/api/v1/...` paths, renamed there), so a spec generated from the lab tools would give no
+  tool; it always adds its own `watch_events` and `watch_keyword` tools, which poll the_lab.api's `/api/v1/events`
+  and websocket; it rewrites message fields, adds default query parameters, and keeps only part of each body schema
+  (`flatten_optional`), which would alter the lab's input models; and its health probe and hot reload assume a the_lab.api
+  server. Bending it would need more new code (a spec generator plus bridge changes) than a server of about 30 lines, and a
+  second copy of the schema rules.
+- **Tool names.** Claude Code lists an MCP tool as `mcp__<server>__<tool>` (docs, MCP, "Tool name format") and defers its
+  schema until the model searches for it. `FIRST_PROMPT`, `HANDOFF_PROMPT`, the resume catch-up text and the compaction
+  text now say `mcp__lab__lab_state`; each role file says once that tools are listed under that prefix and that the file
+  writes the short name.
+- **First-run state, decision.** `agent.write_first_run_state(home, project)` creates `home/.claude.json` (exclusively,
+  mode 600, never rewritten) with `hasCompletedOnboarding`, `hasSeenAutoDefaultNotice` and
+  `projects[<project>].hasTrustDialogAccepted`; `Sessions.start` calls it for an agent (`/work`), the usage probe for its
+  home (the probe now starts in `<home>/work`, because the trust of a home folder is session-only) and `sdk_usage_reading`
+  for its home. The auto-mode entry warning is dropped by `skipAutoPermissionPrompt: true` in the managed settings (and
+  in the probe's `--settings`), which Claude Code reads from managed, user and flag settings. Sources: the trust key
+  and `skipAutoPermissionPrompt` are documented (permissions page, "What runs before you trust a folder"; settings
+  reference); `hasCompletedOnboarding` and `hasSeenAutoDefaultNotice` are not, and come from key names in the 2.1.336
+  binary and a used `~/.claude.json` (names and booleans only). No environment variable or managed setting does the
+  onboarding or the trust job; `CLAUDE_CODE_SANDBOXED` makes the binary treat every folder as trusted but is undocumented,
+  so it was not used. Nothing here weakens a wall: no permission rule, no bypass, the managed hooks stay.
+- **What would reverse it.** A Claude Code release that documents an environment variable for first-run state; a
+  need for tools that the hook script's single-file form makes awkward (then a package in the image, as the spec first
+  said); S12 or S13 showing a dialog that these keys do not remove.
+- **Not tested.** Whether Claude Code 2.1.336 stops at no dialog with this state, and whether it connects to `lab` and
+  finds its tools through its tool search (S12 now calls `mcp__lab__lab_state` through a fake proxy; no token was used here).
+  The stand-in (working folder is its home) gets no first-run state. An agent's allow rules are empty, so in auto mode the
+  classifier judges each lab tool call; an allow rule `mcp__lab` in the managed settings would end that, and was not added.
+- **Review (16 Dec 2026, adversarial).** The tool server reaches only the agent's own proxy socket with the agent's own
+  login, and the proxy checks the role and phase of every call, so it gives an agent nothing it could not reach before.
+  Three fixes: a message that is not a JSON object (a batch, a string) was dropped without a reply and is now answered
+  with an error; a line that is not UTF-8 ended the server and is now one bad message; a tool name must be a plain ASCII
+  word. And `sdk_usage_reading` wrote the same `.claude.json` as the probe (one home, `usage-reader`) but trusted the
+  home instead of `<home>/work`; since the file is never rewritten, a probe that ran after `sdk_usage` started without
+  its folder's trust. Both readers now trust `<home>/work`. A failure to write that file (or to make the folder) is
+  now a failed reading (`usage.reading_missing`) instead of an exception that only the log saw. Left as it is: the
+  server answers one request at a time and ignores `notifications/cancelled`, so a long `submit_trial` holds the next
+  call (up to `TOOL_TIMEOUT_S`, 600 s, per socket operation).
+
 
 **D-075. The test lab's backups go to scratch (16 Dec 2026).**
 - **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
@@ -1499,3 +1553,35 @@ decisions, and what would reverse each.
   2 %, 6 % and 18 % refused at 100, 500 and 2000 values; a score above 1 is not written as a percentage. A number of more
   than 17 figures is compared by its first 17. What slips through is listed under Limits.
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.
+
+**D-077. What the first real Claude sessions showed (S12, S13, G24, Q-WAKE-1, S6, S19; 16 Dec 2026).**
+- **How it was run.** `tests/site/test_claude_site.py`, by the lead, with the owner's `setup-token` token (Q-SEC-1),
+  on the agent image `site-test` with the lab tool server and the first-run state of D-074. About 9 turns, nearly all
+  on the small model. Log: `<sa>/s12_run1.log` (scratch).
+- **S12 passed.** A real agent's first reply came 11 s after the start, with no dialog: the first-run state works.
+  It found `mcp__lab__lab_state` through `ToolSearch`, called it once (`POST /lab/v1/tools/lab_state`) and quoted
+  the planted answer. The token was in no command line and no transcript.
+- **S13, the usage reading.**
+  - `claude -p /usage` gives the limits with the owner's interactive login (a `limits` list with kinds `session`,
+    `weekly_all` and `weekly_scoped`, each with `percent` and `resets_at`), but none with the `setup-token` token.
+  - The status line in an agent container gets `rate_limits` with the token: `five_hour` and `seven_day`.
+  - The status line's time follows the replies: after 40 s idle it was unchanged, and it moved with the next reply.
+  - The probe session took a full reading in 4 s.
+  - **So `usage.lab_reading` now defaults to `probe_session`**, and the test lab uses it. `sdk_usage` is kept for a
+    login that returns the limits; with a token it reads nothing.
+- **G24 passed:** a positional first prompt starts a turn, and so does a resume with a prompt.
+- **Q-WAKE-1:** `/loop` works as a first prompt. The lab still uses its own wake-up (Q-WAKE-1 (a)).
+- **S6 passed:** a hook and a deny rule planted in the user settings were ignored; only the managed Stop hook ran.
+- **S19:** the agent has neither `SendMessage` nor `ListAgents`. The test first failed because it counted the
+  agent's `ToolSearch` call as a cross-session call; it now counts only those two tools.
+- **Also fixed:** the container-wall tests left a listening TCP port open for the rest of the test process, which
+  made the self-check's S11 test fail when both ran together; the port is now closed at the end of the module.
+- **What would reverse it.** A token that `claude -p /usage` answers with limits, which would make `sdk_usage`
+  the cheaper reader again (it starts no session).
+- **The kinds of the meters.** `sdk_usage` now maps the kinds S13 read, `session` to the five-hour window and
+  `weekly_all` to the weekly one, and ignores `weekly_scoped` (one model). Its old loose match missed `session`
+  and could have taken the one-model meter as the weekly one. This closes the issue
+  `usage_reading_needs_profile_scope.md`, now deleted.
+  The review made the mapping robust to odd input: an entry that is not an object is skipped (it raised
+  `AttributeError` before, which ended the reading without `usage.reading_missing`), and a percentage of JSON `true` is
+  no percentage.

@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
-"""The lab's three hooks, run inside the agent container (spec Section 5.4).
+"""The lab's three hooks and its tool server, run inside the agent container (spec Sections 5.1 and 5.4).
 
-``session_start``, ``post_tool`` and ``stop`` are links to this one script, which does what
+``session_start``, ``post_tool``, ``stop`` and ``lab_mcp`` are links to this one script, which does what
 the name it was started under says (one copy of the call to the lab, so they cannot drift apart).
 Claude Code runs a hook with a JSON object on standard input and reads standard output:
 
@@ -16,8 +16,19 @@ Claude Code runs a hook with a JSON object on standard input and reads standard 
 * ``stop``: asks whether the agent may stop (``GET /lab/v1/hooks/stop``); to refuse prints
   ``{"decision": "block", "reason": ...}``, else nothing.
 
+``lab_mcp`` is the MCP server named ``lab`` (spec Section 5.1): a Model Context Protocol server on standard
+input and output that Claude Code starts (``--mcp-config``). It builds its tool list from ``GET /lab/v1/tools``,
+which the lab answers for the agent's own role and phase, so the image never changes when a tool does, and turns
+each tool call into ``POST /lab/v1/tools/<name>`` with the arguments as the JSON body. The lab's answer, a result
+(``{"ok": true, ...}``) or a refusal (``{"ok": false, "code": ...}``), is given to the agent unchanged as text.
+Only a failure to get an answer at all (the lab is unreachable, a non-200 status) is an MCP tool error. It speaks
+the MCP specification of 2025-06-18 (<https://modelcontextprotocol.io/specification/2025-06-18>: Lifecycle,
+Transports "stdio", Server "Tools"), the part a tool server needs: ``initialize``, ``tools/list``, ``tools/call``
+and ``ping``. Unlike a hook it has no deadline of :data:`TIMEOUT_S`: a tool such as ``submit_trial`` may run a
+container step for minutes (:data:`TOOL_TIMEOUT_S`).
+
 Standard library only. Every call goes through the container's forwarder to the agent's own proxy
-socket, with the agent's credential. Whatever goes wrong (the lab is unreachable, slow, answers an
+socket, with the agent's credential. For a hook, whatever goes wrong (the lab is unreachable, slow, answers an
 error or nonsense) the script prints nothing, writes one line to standard error and exits 0: the
 session starts without the message, the news waits for the next call, the agent may stop (spec
 Section 5.4, "serve unreachable"). The whole run takes at most :data:`TIMEOUT_S` seconds, inside the
@@ -29,20 +40,36 @@ import base64
 import http.client
 import json
 import os
+import re
 import signal
 import sys
 from pathlib import Path
 
 TIMEOUT_S = 10
+TOOL_TIMEOUT_S = (
+    600  # one tool call of ``lab_mcp``; the lab holds no limit of its own on a tool
+)
+# MCP revisions this server can speak: its three methods and the shape of a tool are the same in all of them
+# (spec 2025-06-18 "Lifecycle, Version Negotiation": the server answers the client's version if it supports it).
+MCP_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 # The lab caps the text at 8 KiB; as JSON a control character takes 6 bytes ("\u0001").
 REPLY_MAX_BYTES = 6 * 8192 + 1024
+TOOL_REPLY_MAX_BYTES = (
+    4 * 2**20
+)  # the biggest answer of a tool (``lab_state``, ``leaderboard``) that ``lab_mcp`` reads
 
 
-def call(method: str, path: str, body: dict | None = None) -> dict:
-    """Return the JSON answer of the lab to one request, or raise if it is not a 200 with a JSON object."""
+def call(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    timeout: float = TIMEOUT_S,
+    limit: int = REPLY_MAX_BYTES,
+) -> dict:
+    """Return the JSON answer of the lab to one request, or raise if it is not a 200 with a JSON object (at most ``limit`` bytes, within ``timeout`` seconds per socket operation)."""
     login = f"{os.environ['THE_LAB_USER']}:{os.environ['THE_LAB_PASSWORD']}"
     host, _, port = os.environ["THE_LAB_API_URL"].removeprefix("http://").partition(":")
-    connection = http.client.HTTPConnection(host, int(port), timeout=TIMEOUT_S)
+    connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
     headers = {"Authorization": "Basic " + base64.b64encode(login.encode()).decode()}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -51,8 +78,10 @@ def call(method: str, path: str, body: dict | None = None) -> dict:
     )
     reply = connection.getresponse()
     if reply.status != 200:
-        raise RuntimeError(f"the lab answered {reply.status}")
-    answer = json.loads(reply.read(REPLY_MAX_BYTES))
+        raise RuntimeError(
+            f"the lab answered {reply.status}: {reply.read(300).decode(errors='replace')}"
+        )
+    answer = json.loads(reply.read(limit))
     if not isinstance(answer, dict):
         raise RuntimeError("the lab's answer is not a JSON object")
     return answer
@@ -61,6 +90,60 @@ def call(method: str, path: str, body: dict | None = None) -> dict:
 def expire(*_: object) -> None:
     """End the run when the alarm fires, whatever socket operation it is blocked in."""
     raise TimeoutError(f"the lab did not finish within {TIMEOUT_S} s")
+
+
+def serve_mcp() -> None:
+    """Serve the MCP server ``lab`` on standard input and output until the client closes it (one JSON-RPC 2.0 message per line)."""
+    for line in (
+        sys.stdin.buffer
+    ):  # bytes: a line that is not UTF-8 is one bad message, not the end of the server
+        reply = {"jsonrpc": "2.0", "id": None}
+        try:
+            message = json.loads(line)
+            if not isinstance(
+                message, dict
+            ):  # a batch (gone in 2025-06-18), a string, a number: answered, not dropped
+                raise ValueError("a message must be a JSON object")
+            if (
+                "id" not in message
+            ):  # a notification (``notifications/initialized``, ``notifications/cancelled``)
+                continue
+            reply["id"], method, params = message["id"], message["method"], message.get("params") or {}  # fmt: skip
+            if method == "initialize":
+                version = params.get("protocolVersion")
+                reply["result"] = {"protocolVersion": version if version in MCP_VERSIONS else MCP_VERSIONS[0], "capabilities": {"tools": {}}, "serverInfo": {"name": "lab", "version": "1"}}  # fmt: skip
+            elif method == "ping":
+                reply["result"] = {}
+            elif method == "tools/list":
+                tools = call("GET", "/lab/v1/tools", limit=TOOL_REPLY_MAX_BYTES)[
+                    "tools"
+                ]
+                reply["result"] = {"tools": [{"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"]} for t in tools]}  # fmt: skip
+            elif method == "tools/call":
+                try:
+                    if not re.fullmatch(r"[A-Za-z0-9_]+", params["name"]):
+                        raise ValueError(f"{params['name']!r} is not a tool name")
+                    answer = call("POST", f"/lab/v1/tools/{params['name']}", params.get("arguments") or {}, TOOL_TIMEOUT_S, TOOL_REPLY_MAX_BYTES)  # fmt: skip
+                    reply["result"] = {
+                        "content": [{"type": "text", "text": json.dumps(answer)}]
+                    }
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    http.client.HTTPException,
+                ) as error:  # no answer from the lab: a tool error
+                    reply["result"] = {"content": [{"type": "text", "text": f"lab_mcp: {error}"}], "isError": True}  # fmt: skip
+            else:
+                reply["error"] = {
+                    "code": -32601,
+                    "message": f"method not found: {method}",
+                }
+        except (
+            Exception
+        ) as error:  # one bad message or a failed tools/list must not end the server
+            reply = {"jsonrpc": "2.0", "id": reply["id"], "error": {"code": -32603, "message": f"lab_mcp: {type(error).__name__}: {error}"}}  # fmt: skip
+        print(json.dumps(reply), flush=True)
 
 
 def main(name: str) -> None:
@@ -93,7 +176,7 @@ def main(name: str) -> None:
             print(json.dumps({"decision": "block", "reason": answer["reason"]}))
     else:
         raise ValueError(
-            f"this script is started as session_start, post_tool or stop, not {name!r}"
+            f"this script is started as session_start, post_tool, stop or lab_mcp, not {name!r}"
         )
 
 
@@ -102,6 +185,6 @@ if (
 ):  # importable: the dress rehearsal's scripted agents reuse ``call``
     NAME = Path(sys.argv[0]).name
     try:
-        main(NAME)
+        serve_mcp() if NAME == "lab_mcp" else main(NAME)
     except Exception as error:
         print(f"{NAME} hook: {error}", file=sys.stderr)

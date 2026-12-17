@@ -96,6 +96,17 @@ def test_a_skipped_or_xfailed_attack_test_is_not_a_pass(ready, capsys, body):
     assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "FAIL"
 
 
+def test_a_module_of_other_tests_skipped_at_import_does_not_fail_the_self_check(
+    ready, capsys
+):
+    # The self-check of 16 Dec 2026 failed on 8 such modules (no torch, no the_lab.api in the lab's Python).
+    (ready.attack_tests / "test_needs_torch.py").write_text(
+        "import pytest\n\npytest.importorskip('no_such_module_anywhere')\n\ndef test_x():\n    pass\n"
+    )
+    assert self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["attack tests (proofs S6, S11, S18, S19)"] == "PASS"
+
+
 def test_unmarked_tests_are_not_attack_tests(ready, capsys):
     (ready.attack_tests / "test_attack.py").write_text(
         "def test_other():\n    assert True\n"

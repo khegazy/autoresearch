@@ -7,6 +7,7 @@ are written up in ``docs/sites/perlmutter.qmd``; rerun this after any podman-hpc
 on a new site, or before trusting a new container flag.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -94,7 +95,10 @@ def host(tmp_path_factory):
 
         def serve(s=server):
             while True:
-                conn, _ = s.accept()
+                try:
+                    conn, _ = s.accept()
+                except OSError:  # closed at the end of the module
+                    return
                 conn.sendall(b"pong")
                 conn.close()
 
@@ -105,7 +109,15 @@ def host(tmp_path_factory):
     subprocess.run(
         ["podman-hpc", "pull", IMAGE], env=env, check=True, capture_output=True
     )
-    return {"port": servers[0].getsockname()[1], "sock_dir": sock_dir, "env": env}
+    yield {"port": servers[0].getsockname()[1], "sock_dir": sock_dir, "env": env}
+    for server in (
+        servers
+    ):  # a listener left open fails S11's check that this process holds no TCP port
+        with contextlib.suppress(OSError):
+            server.shutdown(
+                socket.SHUT_RDWR
+            )  # wakes the accept() of its thread (close() alone does not on Linux)
+        server.close()
 
 
 def probe(host, network, extra_env=None, extra_args=()):
