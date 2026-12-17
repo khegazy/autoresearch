@@ -307,10 +307,13 @@ def test_a_retired_student_is_asked_to_wind_down_by_the_one_path_of_the_owners_r
     """D-049/D-050: the old student is replaced at its approach end. It was ended within a cycle of ``write_handoff``,
     mid-turn. ``Control.retire`` now calls ``Control.replace``, which asks it to wind down (``wound_down``, within
     ``stop_grace_minutes``) and then replaces it, as the owner's ``replace`` does: both give the same result; the note
-    only points the successor at the handoff. Nothing is done for the old student's trials, requests or questions on either path."""
+    only points the successor at the handoff. On either path the lab then closes the old student's open requests and tells
+    the postdoc (``abandon``, once; Q-FLOW-2), and does nothing to its trials."""
     monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
+    abandoned = []
+    rig.control.abandon = lambda old, new: abandoned.append((old, new)) or ""
     helper = threading.Thread(target=answer, args=(rig, S1))
     helper.start()
     if how == "retire":
@@ -329,6 +332,7 @@ def test_a_retired_student_is_asked_to_wind_down_by_the_one_path_of_the_owners_r
         rig.sessions.read_record(S1).stopped_mid_turn is False
     )  # it answered: it had finished its step
     assert not rig.sessions.wind_down_file(S1).exists()
+    assert abandoned == [(S1, "student1-g2")]
 
 
 def test_the_retirement_waits_in_a_worker_thread_not_in_the_cycle_and_is_begun_once(

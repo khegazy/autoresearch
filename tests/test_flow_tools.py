@@ -28,7 +28,7 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
-from autoresearch.submission import SubmitTrial
+from autoresearch.submission import CANCELLABLE, SubmitTrial
 
 from helpers import (
     PROXY_AGENTS,
@@ -1734,7 +1734,11 @@ def ended(lab, mark="rejected_by_professor", stage="screen"):
     """An agreed approach A-001 with one report of ``stage`` that the professor marked ``mark``."""
     a = propose(lab)
     lab.call(POSTDOC, "agree_approach", approach=a, decision="agreed")
-    assert lab.call(lab.agent, "submit_report", **report_args(lab, stage=stage))["ok"]
+    args = report_args(lab, stage=stage)
+    lab.sub.move(
+        args["trial_ids"], "cancelled"
+    )  # a closing report waits for every trial to be done
+    assert lab.call(lab.agent, "submit_report", **args)["ok"]
     by = "postdoc" if mark == "accepted_by_postdoc" else "professor"
     append_decision(lab.decisions, kind="mark", by=by, target="RP-001", value=mark, record_sha256="a" * 64, **({"verdict": "good"} if by == "postdoc" else {"reason": "r"}))  # fmt: skip
 
@@ -1805,3 +1809,67 @@ def test_a_student_cannot_set_the_lab_s_fields_of_the_handoff(tmp_path, field):
         ]
         is False
     )
+
+
+# ------------------------------------------------- a student is replaced after its trials are done (Q-FLOW-2, D-073)
+
+
+def test_a_closing_report_waits_for_every_trial_of_the_approach_but_other_reports_do_not(tmp_path):  # fmt: skip
+    lab = lab_with(tmp_path)
+    a = propose(lab)
+    lab.call(POSTDOC, "agree_approach", approach=a, decision="agreed")
+    args = report_args(lab, stage="close")  # its trial is still ``approved``
+    trial = args["trial_ids"][0]
+    reason = refused(lab, lab.agent, "submit_report", "invalid", **args)
+    assert trial in reason and "wait for it to end or cancel it" in reason
+    assert not list_records(lab.notebook, Report)
+    assert lab.call(lab.agent, "submit_report", **{**args, "stage": "screen"})["ok"]  # fmt: skip
+    lab.sub.move([trial], "cancelled")
+    assert lab.call(lab.agent, "submit_report", **args)["ok"]
+
+
+def test_a_student_with_a_trial_in_flight_is_not_finished_even_with_its_handoff_note(tmp_path):  # fmt: skip
+    lab = lab_with(tmp_path)
+    ended(lab)
+    assert lab.call(lab.agent, "write_handoff", approach="A-001", **NOTE)["ok"]
+    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+    trial = one_trial(
+        lab
+    )  # a new trial of the student: the report that ended the approach does not matter
+    assert lab.view.finished_students() == {}
+    lab.sub.move([trial], "cancelled")
+    assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+
+
+def test_a_replaced_students_open_requests_are_closed_and_the_postdoc_is_told_once(tmp_path):  # fmt: skip
+    lab = lab_with(tmp_path)
+    propose(lab)  # R-0001, the approach note's request, still open
+    trial = one_trial(lab, scored=False)
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # R-0002, open  # fmt: skip
+    other = make_agent("student2-g1")
+    assert lab.call(other, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="t")["ok"]  # R-0003  # fmt: skip
+    states = {t: lab.sub.state(t) for t in lab.sub.runs}
+    text = lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert request(lab, 1).status == "closed" and request(lab, 1).closing_summary == "agent replaced"  # fmt: skip
+    assert (
+        request(lab, 2).status == "closed" and request(lab, 3).status == "open"
+    )  # a peer's request is not touched
+    assert {t: lab.sub.state(t) for t in lab.sub.runs} == states and lab.sub.state(trial) in CANCELLABLE  # fmt: skip
+    notices = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]  # fmt: skip
+    assert len(notices) == 1 and notices[0]["data"] == {"agent": "postdoc"}
+    assert all(x in notices[0]["summary"] for x in ("student1-g1", "student1-g2", "R-0001", "R-0002", "agent replaced"))  # fmt: skip
+    assert "R-0003" not in text and text.startswith("student1-g1 was replaced")
+    told = [line for _, _, line in lab.view.items("postdoc", 0)[1] if "agent.replaced" in line]  # fmt: skip
+    assert len(told) == 1  # what the postdoc's next tool call says
+    assert lab.flow.close_replaced(lab.agent.lab_id, "student1-g2") == ""  # a repeated replace tells nothing more  # fmt: skip
+    assert len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]) == 1  # fmt: skip
+
+
+def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary(tmp_path):  # fmt: skip
+    """Review of D-073: the postdoc's summary of a request it answered is what the discussion settled; "agent replaced" must not overwrite it."""
+    lab = lab_with(tmp_path)
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="stuck")["ok"]  # fmt: skip
+    assert lab.call(POSTDOC, "reply_request", request="R-0001", text="try this", summary="Settled: use the smaller grid.")["ok"]  # fmt: skip
+    assert request(lab, 1).status == "answered"
+    lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert (request(lab, 1).status, request(lab, 1).closing_summary) == ("closed", "Settled: use the smaller grid.")  # fmt: skip

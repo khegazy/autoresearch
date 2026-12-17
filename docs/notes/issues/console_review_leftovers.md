@@ -34,8 +34,8 @@ Found by the two adversarial reviews of the console branch (Track B, and the joi
    `gate_checkpoint`. The next rehearsal on the console branch will show whether this happens; if it does, the
    scenario should post a summary whenever the refusal names a batch.
 5. **Two questions for the owner shape the pages** (`questions/open.md`): `Q-UI-15` (how many significant figures
-   the tables show) and `Q-UI-16` (a configuration key that a private commit can split). The pages follow the
-   recommendations until they are answered.
+   the tables show) and `Q-UI-16` (a configuration key that a private commit can split). `Q-UI-16` is decided and built (D-073); the pages follow
+   the recommendation for `Q-UI-15` until it is answered.
 6. **Agents can see the private repository's commit.** `get_trial` returns the whole run record, with
    `config_commits` and the evaluator's `private_commit`, to every student (`trial_tools.py`, `get_trial`), and
    each `config_reload` entry of the decision log names the commits. An agent learns only when the private

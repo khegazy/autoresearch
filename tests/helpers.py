@@ -1059,7 +1059,7 @@ def plant_run(lab, kind, seed, *, state="counted", approach=None, problem="P-001
     return trial
 
 
-def plant_lab(tmp_path):
+def plant_lab(tmp_path, **kwargs):
     """The planted lab of the console tests: :func:`make_phase1` plus the records and runs below; return the lab object.
 
     **Records** (all through ``write_record``): problems ``P-001`` (from ``make_phase1``) and ``P-002``; students
@@ -1099,7 +1099,9 @@ def plant_lab(tmp_path):
     from autoresearch.records import write_state_json as write_json
     from autoresearch.trial import utc_now
 
-    lab = make_phase1(tmp_path)
+    lab = make_phase1(
+        tmp_path, **kwargs
+    )  # ``kwargs`` as ``make_submission`` takes them (``lab_changes``, ``clock``)
     now, base = utc_now(), {"originator": "professor", "created_at": utc_now()}
     write_record(
         lab.notebook,

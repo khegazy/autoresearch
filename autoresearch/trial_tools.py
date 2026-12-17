@@ -213,6 +213,19 @@ class TrialTools:
             key=lambda c: (c.problem, c.number),
         )
 
+    def released_candidates(self) -> list[Candidate]:
+        """Return the candidates whose verdict is released, that is, that have an ``acceptance`` entry in the decision log, in number order.
+
+        The log is the one source of what an agent may know of a verdict (module docstring), and the entry is appended only at a release
+        time (:meth:`step`), so this is also what the owner's console uses to decide whether a candidate's hidden numbers may be shown.
+        """
+        given = {
+            d.target
+            for d in read_decisions(self.sub.decisions.path)
+            if d.kind == "acceptance"
+        }
+        return [c for c in self.candidates() if c.id in given]
+
     def ranked(self, problem: str) -> list[dict[str, Any]]:
         """Return a problem's candidates as an agent may see them, best first (R-VIEW, spec Sec. 3.4 and 5.2).
 
@@ -580,10 +593,7 @@ class TrialTools:
                 c.seed_reruns.append(SeedRerun(failed=r, retry=retried[r]))
                 changed = True
         if reason is None:
-            effective = {
-                arm: [t for r in runs for t in [rerun.get(r, r)]]
-                for arm, runs in arms.items()
-            }
+            effective = c.effective_runs()
             if all(sub.state(t) == "scored" for ts in effective.values() for t in ts):
                 try:
                     new, best = (self.grid(ts) for ts in effective.values())

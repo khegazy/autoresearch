@@ -485,7 +485,7 @@ queue (`submission.py:1580-1581`), so "pending" can only be Slurm's ordinary que
 
 Assert: `sacct -j <id> --format=ElapsedRaw,NNodes -P -n` gives digits for both (`research/...:390-391`); the lab's
 charge for the job is 0; and how the lab settles the 4 trials (my reading of `submission.py:2082` is `no_exit`,
-charged to the student, which is Q-CHARGE-1's case). If the job starts before the cancel (the queue wait was 42
+charged to the student, which was Q-CHARGE-1's case; since D-073 a job cancelled while pending ends `CANCELLED`, so its trials are `job_lost`, a lab fault that the lab retries once, and the retry is one more job). If the job starts before the cancel (the queue wait was 42
 to 53 s), the step is repeated once; the second try is the last. The driver writes the job id into its own log
 before it cancels, so a rerun of the stage finds it and does not submit again.
 
@@ -733,7 +733,7 @@ job, which holds only the failed runs and so is often 1 or 2 runs (R19); the lab
 - **My reasoning, not from a source:** the role-file mechanism; the separate instance and its place (Q-REH-1); the
   timings and the expected charge; that 2 seeds keep the hidden arm inside its walltime; the S7 procedure with
   `scontrol hold` (dropped in Revision 1); that the trials of a job cancelled while pending are settled `no_exit`
-  (verified in Revision 1).
+  (verified in Revision 1; `job_lost`, retried once, since D-073).
 - **Unsure:** whether both images are in the store seen from the login node of the run (R8); whether the relay's
   Enter arrives as a line end in the container; whether `scontrol hold` is allowed for a user's own job on
   Perlmutter (Slurm allows it in general, but I did not check the site); whether login nodes end processes at
@@ -743,7 +743,7 @@ job, which holds only the failed runs and so is often 1 or 2 runs (R19); the lab
   the settings of Section 2.2 load through the lab's models; `record_verdict` needs a verdict; the reservation
   blocks student jobs until the verdict; Slurm job ids reach the records only at settlement; the lab never
   cancels a job Slurm already has; a job cancelled while queued settles its trials `no_exit`
-  (`submission.py:2082-2084`), which moves that item out of "my reasoning"; the stand-in is never asked to wind
+  (`submission.py:2082-2084`; `job_lost` since D-073), which moves that item out of "my reasoning"; the stand-in is never asked to wind
   down; the first own usage reading comes at the first cycle of a pause; `research-flow` has uncommitted edits.
 - **Revision 1, my reasoning:** that the scripted wait without `Stop` matches a real agent's `the-lab wait`; the
   expected verdict `rejected`; that a killed tmux pane leaves the container running; the job and charge bound

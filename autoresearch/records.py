@@ -1280,6 +1280,10 @@ class ConfigCommits(Strict):
 class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
+    ``template_sha256`` is the SHA-256 of the trial template's settings that can change a score
+    (:data:`autoresearch.submission.SCORED_TEMPLATE_KEYS`) as the lab read them, with the working evaluator's path (:meth:`autoresearch.submission.Submission.add_batch`); the console groups on it, not on the private
+    repository's commit (Q-UI-16, D-073).
+
     ``full_eval`` and ``locked_test`` runs take ``H-`` ids, ``planted`` runs ``L-`` ids and
     every other kind ``T-`` ids. The batches of those hidden kinds take ``HB-`` ids, their own
     sequence, so the ``B-`` ids an agent reads (``get_trial``) show nothing of when hidden
@@ -1307,6 +1311,9 @@ class RunRecord(Strict):
     pending_capabilities: list[str]
     evaluator: Evaluator
     config_commits: ConfigCommits
+    template_sha256: Sha256 | None = (
+        None  # None in records written before D-073; the console then keys on ``config_commits.lab_yaml``
+    )
     data_sha256: dict[str, Sha256]
     reserved_node_hours: float = Field(ge=0, allow_inf_nan=False)
     review_required: bool
@@ -1398,6 +1405,11 @@ class Candidate(Strict):
     evaluated_at: Time | None = (
         None  # when the lab reached the verdict; the decision is released at the first release time after it
     )
+
+    def effective_runs(self) -> dict[str, list[str]]:
+        """Return each arm's runs with every failed run replaced by its rerun: ``{"challenger": [...], "best": [...]}``, the runs whose scores are tested (Sec. 4, "Failed seeds in a candidate")."""
+        rerun = {s.failed: s.retry for s in self.seed_reruns}
+        return {"challenger": [rerun.get(r, r) for r in self.challenger_runs], "best": [rerun.get(r, r) for r in self.best_runs]}  # fmt: skip
 
 
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of

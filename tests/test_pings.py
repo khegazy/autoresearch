@@ -183,7 +183,8 @@ SPEC_EVENTS = {
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
     "backup.failed",  # run_backups: the nightly backup failed (spec Section 8 gains it with C1)
-    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted",  # the journal-only events (never a ping)
+    "wandb.failed",  # Submission.upload: the lab's upload to Weights & Biases failed four times in a row (D-072)
+    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced",  # the journal-only events (never a ping)
 }  # fmt: skip
 
 
@@ -203,6 +204,7 @@ def test_the_event_table_has_exactly_the_events_of_section_8_and_the_watchdogs()
         ("claude_token.expiring", "owner", True, "usage"), ("agent.paused", "owner", True, "security"),
         ("agent.died", "owner", True, "operations"), ("lab.memory_pressure", "owner", True, "operations"),
         ("agent.folder_limit", "owner", False, "operations"), ("backup.failed", "owner", True, "operations"),
+        ("wandb.failed", "owner", False, "operations"),
     ],
 )  # fmt: skip
 def test_table_rows(name, audience, urgent, klass):

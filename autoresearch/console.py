@@ -38,7 +38,10 @@ the lab's lock: what has to be read outside it), :meth:`Console.read` (outside t
 :mod:`autoresearch.rread`, and the_lab.api's threads with ``peek=1``, so that looking never marks a message
 read) and :meth:`Console.render` (under the lock, from records and what was read). Curves are inline SVG
 drawn here, styled only by classes of :data:`CSS` (the CSP forbids ``style=``); the stand-in gets tables
-instead. Only runs of :data:`~autoresearch.scoring.VISIBLE_KINDS` reach any page, for both consoles (R1, R8).
+instead. Only runs of :data:`~autoresearch.scoring.VISIBLE_KINDS` reach any page, for both consoles (R1, R8), with one
+exception: **the owner's hidden-detail page** ``/hidden/<C-id>`` (Q-UI-3 (b), D-076), which exists on the professor's console
+only, only after the candidate's verdict is released, and has no form. To keep what it shows from reaching an agent, every
+owner text box refuses a typed number that matches a number on it (:meth:`Console.refuse_hidden_numbers`).
 """
 
 from __future__ import annotations
@@ -56,8 +59,9 @@ import secrets
 import statistics
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
+from decimal import ROUND_DOWN, Context, Decimal
 from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +69,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
+import numpy as np
 import yaml
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -77,7 +82,6 @@ from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.lab_view import IN_FLIGHT
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -85,6 +89,7 @@ from autoresearch.records import (
     WIDTH,
     Alert,
     Approach,
+    Candidate,
     Checkpoint,
     Digest,
     Direction,
@@ -106,7 +111,7 @@ from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
-from autoresearch.submission import Settings
+from autoresearch.submission import CANCELLABLE, Settings, Wandb
 from autoresearch.trial import write_durable
 
 logger = logging.getLogger(__name__)
@@ -146,6 +151,7 @@ DETAIL = {
     "/experiments": rf"(?:A-[0-9]{{{WIDTH['A']},}}|P-[0-9]{{{WIDTH['P']},}})",
     "/trials": rf"T-[0-9]{{{WIDTH['T']},}}",  # visible runs only: an H- or L- id is an unknown page, as on get_trial
     "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
+    "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-[0-9]{{2,}}",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
@@ -153,7 +159,7 @@ ACTION_PAGE = {  # POST path -> the page shown after it
     "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
     "/settings": "/settings", "/direction": "/", "/idea": "/",
 }  # fmt: skip
-NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/students": "Student", "/trials": "Trial"}  # fmt: skip
+NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
 # stays off the stand-in's page until someone decides. ``trial.state`` is shown only where the state changed.
 STANDIN_EVENTS = frozenset({
@@ -161,6 +167,21 @@ STANDIN_EVENTS = frozenset({
     "digest.ready", "checkpoint.posted", "key_finding.posted", "key_finding.finalized",
 })  # fmt: skip
 SHOWN_MAX = 20_000  # characters of any one agent text on a page
+# The owner's boxes whose text reaches an agent (a reply, a reason on an approval or a mark, an alert's reason and patterns, the
+# direction, an idea, the message to the postdoc); :meth:`Console.refuse_hidden_numbers` reads exactly these fields. The other
+# fields of a form are ids and hashes (``belongs_to`` is checked as an id by ``FlowTools.post_idea_note``); a test lists the
+# fields of every owner form against this tuple, so a box added later cannot stay unguarded.
+TEXT_FIELDS = ("reason", "text", "paths", "data", "title", "goal", "idea")
+MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
+    3,
+    17,
+)  # the fewest and most significant figures at which a typed number counts as a rounding of a hidden number (17 tells any two floats apart)
+NUMBER = re.compile(
+    r"(\d+\.?\d*|\.\d+)(?:[eE]([+-]?\d{1,3}))?"
+)  # a typed number: mantissa, optional exponent (a sign and a trailing ``%`` are not part of it)
+LAB_ID = re.compile(
+    r"\b[A-Z]{1,4}-[0-9][0-9-]*"
+)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number
 MAX_CONFIGS, MAX_TRIALS = (
     8,
     32,
@@ -221,6 +242,62 @@ async def read_body(request: Request) -> bytes:
 def fmt(value: float | None) -> str:
     """Return a lab-computed number with 4 significant figures (plan Sec. 3.5), or ``not defined`` for ``None``."""
     return "not defined" if value is None else f"{value:.4g}"
+
+
+def shown_forms(values: Iterable[float | None]) -> set[tuple[int, Decimal]]:
+    """Return every way a hidden number is recognised when typed again, as ``(figures, value)`` pairs (D-076).
+
+    For each finite nonzero value ``v`` and each ``d`` from :data:`MIN_SIGNIFICANT` to :data:`MAX_SIGNIFICANT`: ``v`` rounded to ``d``
+    significant figures, ``v`` truncated to ``d`` figures, and, when ``|v| <= 1``, the same for ``100 v`` (a percentage; a
+    value above 1 is not written as one, and counting it would refuse every integer from 100 to 999 once a tenth of the
+    values exceed 1). The values are :class:`~decimal.Decimal`, so a match is exact. The rounding is the one ``format(v, ".<d-1>e")`` gives, which for ``d = 4`` is
+    what :func:`fmt` shows on the page (also at an exact tie, which a rounding of ``repr(v)`` would settle the other way); the
+    truncation is of ``repr(v)``, the shortest text that reads back as ``v``. Scaling by 100 commutes with both.
+
+    Parameters
+    ----------
+    values : iterable of float or None
+        The numbers a hidden-detail page shows, signs ignored; ``None``, zero and non-finite values are skipped.
+    """
+    forms: set[tuple[int, Decimal]] = set()
+    for value in values:
+        if value is None or not math.isfinite(value) or value == 0:
+            continue
+        exact = Decimal(repr(abs(float(value))))
+        for d in range(MIN_SIGNIFICANT, MAX_SIGNIFICANT + 1):
+            for form in (
+                Decimal(f"{abs(value):.{d - 1}e}"),
+                Context(prec=d, rounding=ROUND_DOWN).plus(exact),
+            ):
+                forms |= (
+                    {(d, form), (d, form.scaleb(2))} if abs(value) <= 1 else {(d, form)}
+                )
+    return forms
+
+
+def typed_hidden_number(text: str, forms: set[tuple[int, Decimal]]) -> str | None:
+    """Return the first number in ``text``, as written, that is one of ``forms`` (:func:`shown_forms`), or ``None``.
+
+    A number is a mantissa (digits with an optional point, ``.5`` and ``5.`` included) and an optional exponent of at most 3
+    digits, so ``1.235e-1``, ``12.35%`` and ``0.1235`` are read as 0.1235, 12.35 and 0.1235. Its figures ``d`` are the digits
+    of the mantissa after the leading zeros, trailing zeros included (``0.100`` has 3, ``1000`` has 4), and it counts only
+    if ``d`` is at least :data:`MIN_SIGNIFICANT`. It matches when its value, with ``d`` figures (at most
+    :data:`MAX_SIGNIFICANT`, the rest of a longer number rounded off), is in ``forms``. So the size must agree: ``123`` does
+    not match 0.1234, ``1.234`` does not, ``12.34`` does (the percentage). Lab ids (``T-000123``) are left out first.
+    ``text`` must hold ASCII digits only (the caller converts other scripts).
+    """
+    for m in NUMBER.finditer(LAB_ID.sub(" ", text)):
+        d = len(re.sub(r"\D", "", m[1]).lstrip("0"))
+        if (
+            d >= MIN_SIGNIFICANT
+            and (
+                min(d, MAX_SIGNIFICANT),
+                Context(prec=MAX_SIGNIFICANT).plus(Decimal(f"{m[1]}e{m[2] or 0}")),
+            )
+            in forms
+        ):
+            return m[0]
+    return None
 
 
 def moments(values: list[float]) -> dict[str, Any]:
@@ -481,12 +558,31 @@ class Console:
         """Return ``ident_`` as a link to its page if it is the id of a student, an approach, a problem, a visible trial, a request or a question, else as text (:meth:`t`).
 
         Only a string that matches a pattern of :data:`DETAIL` whole becomes part of a path, so no agent string
-        can, and a hidden run id is never linked.
+        can, and a hidden run id is never linked. A candidate id is linked to its hidden-detail page for the owner
+        only, and only where the caller knows the verdict is released (the page is a 404 before that).
         """
         for page, pattern in DETAIL.items():
-            if re.fullmatch(pattern, str(ident_)):
+            if re.fullmatch(pattern, str(ident_)) and not (
+                self.standin and page == "/hidden"
+            ):
                 return f'<a href="{page}/{ident_}">{ident_}</a>'
         return self.t(ident_)
+
+    @property
+    def wandb(self) -> Wandb | None:
+        """The ``wandb`` block of ``lab.yaml`` for the owner's pages; ``None`` for the stand-in's console and with the upload off (D-072, Q-UI-14)."""
+        return None if self.standin else self.sub.lab.wandb
+
+    def wandb_link(self, trial: str) -> str:
+        """Return the owner's link to a trial's Weights & Biases run (trusted HTML), or ``""`` for the stand-in, with the upload off, or before the trial was uploaded.
+
+        The address is computed here from ``lab.yaml``, the lab's instance name and the trial id
+        (:meth:`autoresearch.submission.Wandb.url`, :meth:`autoresearch.submission.Settings.wandb_run`) and is
+        stored nowhere an agent reads; the stand-in's console never shows it, nor the entity or project in it (D-072, Q-UI-14).
+        """
+        if self.wandb is None or trial not in self.sub.uploaded:
+            return ""
+        return f'<a href="{self.wandb.url(self.sub.lab.wandb_run(trial))}">Weights &amp; Biases</a>'
 
     def form(self, csrf: str, action: str, hidden: dict[str, str] | None = None, inputs: str = "", buttons: tuple[str, ...] = ("OK",)) -> str:  # fmt: skip
         """Return a POST form to ``action`` with the session's CSRF token, the ``hidden`` fields, the ``inputs`` (trusted HTML) and one button per name in ``buttons``."""
@@ -631,7 +727,7 @@ class Console:
             for p in PAGES
             if p != "/settings" or self.standin
         )
-        logout = f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button>Log out</button></form>'  # fmt: skip
+        logout = "" if page == "/hidden" else f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button>Log out</button></form>'  # fmt: skip  # the hidden-detail page holds no form
         notice = f'<p class="ok">{self.t(banner)}</p>' if banner else ""
         title = self.t(f"{NAMES[page]} {ident}" if ident else NAMES[page])
         return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>{title}</title><link rel="stylesheet" href="/style.css"><nav>{nav}</nav>{logout}<h1>{title}</h1>{notice}{body}')  # fmt: skip
@@ -705,6 +801,8 @@ class Console:
             out.append(self.meetings(ident, rec, reads))
         elif page == "/timeline":
             out.append(self.timeline(query, reads))
+        elif page == "/hidden":
+            out.append(self.hidden_page(ident))
         elif page == "/needs":
             needs = self.needs(rec, decisions)
 
@@ -761,7 +859,7 @@ class Console:
         elif page == "/leaderboard":
             for p in list_records(sub.notebook, Problem):
                 out.append(f"<h2>{t(p.id)}</h2><table><tr><th>rank</th><th>candidate</th><th>approach</th><th>status</th><th>full score (rounded to delta)</th><th>working mean</th></tr>")  # fmt: skip
-                out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
+                out += [f"<tr><td>{t(r['rank'])}</td><td>{t(r['candidate']) if r['status'] == 'under_evaluation' else self.link(r['candidate'])}</td><td>{t(r['approach'])}</td><td>{t(r['status'])}</td><td>{t(r['full_rounded'])}</td><td>{t(r['working_mean'])}</td></tr>" for r in self.flow.trials.ranked(p.id)]  # fmt: skip
                 out.append("</table>")
         elif page == "/digest":
             digests = list_records(sub.notebook, Digest)
@@ -810,6 +908,12 @@ class Console:
             and run.kind in VISIBLE_KINDS
         ):
             return {"files": [{"trials": [ident], "names": {**{n: [n] for n in LOGS}, "log": TRAIN_LOG}}]}  # fmt: skip
+        if (
+            page == "/hidden"
+            and not self.standin
+            and ident in {c.id for c in self.flow.trials.released_candidates()}
+        ):  # the owner's, after release
+            return {}
         if page == "/meetings" and (found := [r for cls in (ThreadRequest, Question) for r in rec(cls) if r.id == ident]):  # fmt: skip
             return {"thread": found[0].thread_id}
         if page == "/experiments" and (subject := self.subject(ident, rec)) is not None:
@@ -925,7 +1029,9 @@ class Console:
         """Group trials by configuration, newest first: ``[{"trials", "shown"}]``, ``shown`` being the trials whose curves the page reads.
 
         A configuration is the trials that share kind, template, overrides (compared by key), commit, steps,
-        evaluator, configuration commits and data hashes, so that only the seed differs (console plan R5). It is named
+        the working evaluator's commit and case set, the template's hash (``config_commits.lab_yaml`` for a record
+        that has none), the site file's commit and data hashes, so that only the seed differs (console plan R5). The
+        private repository's commit is not in the key: it would show that something private changed (Q-UI-16, D-073). It is named
         by its first trial. The first :data:`MAX_CONFIGS` configurations are shown, up to :data:`MAX_TRIALS` trials in all.
         """
         groups: dict[tuple, list[str]] = defaultdict(list)
@@ -934,7 +1040,7 @@ class Console:
             overrides = tuple(
                 sorted(dict(o.partition("=")[::2] for o in r.overrides).items())
             )
-            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.model_dump_json(), r.config_commits.model_dump_json(), json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
+            groups[(r.kind, r.template, overrides, r.commit, r.steps, r.evaluator.working_commit, r.evaluator.case_set, r.template_sha256 or r.config_commits.lab_yaml, r.config_commits.site_file, json.dumps(r.data_sha256, sort_keys=True))].append(x)  # fmt: skip
         out, budget = [], MAX_TRIALS
         for i, xs in enumerate(
             sorted(groups.values(), key=lambda xs: xs[-1], reverse=True)
@@ -1076,7 +1182,7 @@ class Console:
         figures = {
             "experiments finished": len(ended), "experiments running": sum(a.status in ("agreed", "student_choice_stands") and a.id not in ended for a in approaches),
             "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
-            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
+            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in CANCELLABLE), "open ideas": len(view.ideas()),
         }  # fmt: skip
         out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
         out.append("<h2>Direction</h2>")
@@ -1145,7 +1251,7 @@ class Console:
         out.append("</table><h2>Queue</h2><table><tr><th>batch</th><th>problem</th><th>experiment</th><th>trials</th>" + ("" if self.standin else "<th>held by</th>") + "</tr>")  # fmt: skip
         flying: dict[str, list[str]] = defaultdict(list)
         for x, r in sorted(visible.items()):
-            if sub.state(x) in IN_FLIGHT:
+            if sub.state(x) in CANCELLABLE:
                 flying[r.batch].append(x)
         for batch, xs in sorted(flying.items()):
             r, count = sub.runs[xs[0]], Counter(sub.state(x) for x in xs)
@@ -1278,7 +1384,8 @@ class Console:
                 f"<p>The lab's own runs on {self.link(ident)} (baseline, noise and the like): {t(record.question)}</p>"
             )
         running = sum(
-            any(sub.state(x) in IN_FLIGHT for x in c["trials"]) for c in configurations
+            any(sub.state(x) in CANCELLABLE for x in c["trials"])
+            for c in configurations
         )
         best = min(((c, s) for c, s in zip(configurations, tables, strict=True) if (s["stats"].get(primary) or {}).get("mean") is not None), key=lambda cs: cs[1]["stats"][primary]["mean"], default=None)  # fmt: skip
         facts = {
@@ -1303,21 +1410,24 @@ class Console:
                 for c in self.flow.trials.ranked(record.problem)
                 if c["approach"] == ident
             ]
-            out.append("<h2>Candidates</h2><table><tr><th>candidate</th><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr>" + "".join(f"<tr><td>{t(c['candidate'])}</td><td>{t(c['status'])}</td><td>{fmt(c['full_rounded'])}</td><td>{fmt(c['working_mean'])}</td></tr>" for c in ranked) + "</table>")  # fmt: skip
+            out.append("<h2>Candidates</h2><table><tr><th>candidate</th><th>status (released only)</th><th>full score (rounded)</th><th>working mean</th></tr>" + "".join(f"<tr><td>{t(c['candidate']) if c['status'] == 'under_evaluation' else self.link(c['candidate'])}</td><td>{t(c['status'])}</td><td>{fmt(c['full_rounded'])}</td><td>{fmt(c['working_mean'])}</td></tr>" for c in ranked) + "</table>")  # fmt: skip
         out.append("<h2>Configurations, newest first</h2>")
         for c, table in zip(configurations, tables, strict=True):
             r = sub.runs[c["trials"][0]]
             out.append(f"<article><h3>Configuration {self.link(c['trials'][0])}</h3><p>{t(r.kind)}, template {t(r.template)}, overrides {t(' '.join(r.overrides) or 'none')}, commit {t(r.commit[:12])}, {r.steps} steps, evaluator {t(r.evaluator.working_commit[:12])} on {t(r.evaluator.case_set)}, batches {t(', '.join(sorted({sub.runs[x].batch for x in c['trials']})))}.</p>")  # fmt: skip
             names = sorted(table["stats"], key=lambda m: m != primary)
-            out.append("<table><tr><th>seed</th><th>trial</th><th>state</th><th>evaluator version</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "<th></th></tr>")  # fmt: skip
+            wb = (
+                "<td></td>" if self.wandb else ""
+            )  # the owner's column of links (D-072)
+            out.append("<table><tr><th>seed</th><th>trial</th><th>state</th><th>evaluator version</th>" + "".join(f"<th>{t(m)}</th>" for m in names) + "<th></th>" + (wb and "<th>W&amp;B</th>") + "</tr>")  # fmt: skip
             for row in table["rows"]:
                 x = row["trial"]
                 failure = sub.last[x].get("failure")
-                out.append(f"<tr><td>{row['seed']}</td><td>{self.link(x)}</td><td>{t(sub.state(x))}{' (' + t(failure) + ')' if failure else ''}</td><td>{t(row['version'] or '')}</td>" + "".join(f"<td>{fmt((row['values'] or {}).get(m)) if row['values'] is not None else ''}</td>" for m in names) + f"<td>{t(row['note'])}</td></tr>")  # fmt: skip
+                out.append(f"<tr><td>{row['seed']}</td><td>{self.link(x)}</td><td>{t(sub.state(x))}{' (' + t(failure) + ')' if failure else ''}</td><td>{t(row['version'] or '')}</td>" + "".join(f"<td>{fmt((row['values'] or {}).get(m)) if row['values'] is not None else ''}</td>" for m in names) + f"<td>{t(row['note'])}</td>" + (wb and f"<td>{self.wandb_link(x)}</td>") + "</tr>")  # fmt: skip
             stats = table["stats"]
-            out.append(f"<tr><th colspan=\"4\">mean (evaluator {t(table['newest'] or 'none')})</th>" + "".join(f"<td>{fmt(stats[m]['mean'])}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
-            out.append("<tr><th colspan=\"4\">sample standard deviation (divisor n - 1)</th>" + "".join(f"<td>{fmt(stats[m]['sd']) if stats[m]['n'] > 1 else 'not defined (n = ' + str(stats[m]['n']) + ')'}</td>" for m in names) + "<td></td></tr>")  # fmt: skip
-            out.append("<tr><th colspan=\"4\">n of m (values used, trials listed)</th>" + "".join(f"<td>{stats[m]['n']} of {table['listed']}</td>" for m in names) + "<td></td></tr></table>")  # fmt: skip
+            out.append(f"<tr><th colspan=\"4\">mean (evaluator {t(table['newest'] or 'none')})</th>" + "".join(f"<td>{fmt(stats[m]['mean'])}</td>" for m in names) + "<td></td>" + wb + "</tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">sample standard deviation (divisor n - 1)</th>" + "".join(f"<td>{fmt(stats[m]['sd']) if stats[m]['n'] > 1 else 'not defined (n = ' + str(stats[m]['n']) + ')'}</td>" for m in names) + "<td></td>" + wb + "</tr>")  # fmt: skip
+            out.append("<tr><th colspan=\"4\">n of m (values used, trials listed)</th>" + "".join(f"<td>{stats[m]['n']} of {table['listed']}</td>" for m in names) + "<td></td>" + wb + "</tr></table>")  # fmt: skip
             if table["log"] is not None:
                 log = table["log"]
                 out.append(f"<p>Per-seed mean over cases of ln({t(primary)}), the acceptance rule's variable: mean {fmt(log['mean'])}, sample standard deviation {fmt(log['sd']) if log['n'] > 1 else 'not defined (n = 1)'}, n = {log['n']}.</p>")  # fmt: skip
@@ -1327,7 +1437,7 @@ class Console:
         return "".join(out)
 
     def trial_page(self, trial: str, reads: dict[str, Any]) -> str:
-        """Return ``/trials/<T-id>``: settings, state, result facts, the per-case scores, the curves, the log tails and the place of the W&B link (plan Sec. 3.4)."""
+        """Return ``/trials/<T-id>``: settings, state, result facts, the per-case scores, the curves, the log tails and, for the owner, the link to its W&B run once uploaded (plan Sec. 3.4, D-072)."""
         sub, t = self.sub, self.t
         r, result, last = sub.runs[trial], sub.results.get(trial), sub.last[trial]
         out = [f"<table><tr><th>kind</th><td>{t(r.kind)}</td></tr><tr><th>experiment</th><td>{self.link(r.approach or r.problem or '')}</td></tr><tr><th>student</th><td>{self.link(r.student or '')}</td></tr>"
@@ -1354,7 +1464,12 @@ class Console:
         for name in LOGS:
             tail = found.get(name)
             out.append(f"<h3>{name}</h3>" + (f"<p>{'The last ' + str(rread.TAIL_LINES) + ' lines or ' + str(rread.TAIL_BYTES // 1024) + ' KiB:' if tail['truncated'] else 'The whole file:'}</p><pre>{t(tail['text'], limit=rread.TAIL_BYTES)}</pre>" if tail else "<p>Not read (absent, refused or not reached).</p>"))  # fmt: skip
-        out.append("<h2>Weights &amp; Biases</h2><p>No link: the upload is held until the owner chooses its design (console plan R11).</p>")  # fmt: skip
+        if (
+            self.wandb
+        ):  # the stand-in's page, and a lab with the upload off, say nothing of W&B
+            out.append(
+                f"<h2>Weights &amp; Biases</h2><p>{self.wandb_link(trial) or 'Not uploaded.'}</p>"
+            )
         return "".join(out)
 
     def meetings(
@@ -1419,7 +1534,121 @@ class Console:
         rows = "".join(f"<tr><td>{self.t(e.at)}</td><td>{self.t(e.event)}</td><td>{self.link(e.subject)}</td><td>{self.t(e.summary)}</td></tr>" for e in reversed(shown[-TIMELINE_EVENTS:]))  # fmt: skip
         return f"<table><tr><th>time</th><th>event</th><th>subject</th><th>summary</th></tr>{rows}</table>"
 
+    def hidden(self, c: Candidate) -> dict[str, list]:
+        """Return the hidden numbers of a candidate whose verdict is released (call under the lab's lock): the one reader of them, for :meth:`hidden_page` and :meth:`refuse_hidden_numbers`.
+
+        The scores are read by :meth:`~autoresearch.trial_tools.TrialTools.grid`, the reader of the acceptance test itself, from the
+        runs that test used (:meth:`~autoresearch.records.Candidate.effective_runs`: a failed run is replaced by its rerun). A hidden
+        run is one case and one seed, so its score is the score of that case under that seed.
+
+        Returns
+        -------
+        dict
+            ``runs``: ``(arm, case, seed, run id, score)`` for every hidden run, ``arm`` being ``challenger`` or ``best``, ``case``
+            the run's overrides; ``stats``: ``(group, quantity, value)`` for each arm's mean and sample standard deviation
+            (:func:`moments`) of its run scores and of its per-seed mean log scores (the acceptance rule's own variable), and for the
+            test (``statistic``, ``bound``, from the candidate record). Both are empty for a candidate that was not judged.
+        """
+        sub, runs, stats = self.sub, [], []
+        if c.statistic is None:
+            return {"runs": runs, "stats": stats}
+        for arm, ids in c.effective_runs().items():
+            grid = self.flow.trials.grid(
+                ids
+            )  # (cases, seeds); rows by sorted overrides, columns by sorted seed (its docstring)
+            cases, seeds = sorted({tuple(sub.runs[t].overrides) for t in ids}), sorted({sub.runs[t].seed for t in ids})  # fmt: skip
+            runs += [(arm, " ".join(sub.runs[t].overrides), sub.runs[t].seed, t, float(grid[cases.index(tuple(sub.runs[t].overrides)), seeds.index(sub.runs[t].seed)])) for t in ids]  # fmt: skip
+            for name, values in (
+                ("run scores", grid.ravel()),
+                ("per-seed mean log scores", np.log(grid).mean(axis=0)),
+            ):
+                m = moments(values.tolist())
+                stats += [(arm, f"mean of the {name}", m["mean"]), (arm, f"sample standard deviation of the {name}", m["sd"])]  # fmt: skip
+        stats += [("test", "statistic Delta (mean log ratio, challenger minus best)", c.statistic), ("test", "upper confidence bound on Delta", c.bound)]  # fmt: skip
+        return {"runs": runs, "stats": stats}
+
+    def hidden_page(self, ident: str) -> str:
+        """Return ``/hidden/<C-id>``: a released candidate's hidden numbers, for the owner only, with no form (Q-UI-3 (b); decision D-076).
+
+        It exists only after the verdict is released (:meth:`wanted` refuses every other id, and the stand-in's console every id, with
+        the 404 of an unknown page). Its links go to owner pages only. Every value is shown with 4 significant figures (:func:`fmt`),
+        and :meth:`refuse_hidden_numbers` refuses a typed number that matches one of them.
+        """
+        t = self.t
+        c = next(c for c in self.flow.trials.released_candidates() if c.id == ident)
+        d, delta = self.hidden(c), self.sub.lab.acceptance.delta
+        out = [f'<p class="err">Hidden: owner only. Never quote these numbers, or say them in other words, in a message to the lab. The console\'s message boxes refuse the numbers on this page, but cannot catch a paraphrase such as "about a third".</p>'
+               f"<p>Candidate {t(c.id)} of {self.link(c.approach)} on {self.link(c.problem)}: verdict {t(c.verdict)}{' (' + t(c.not_judged_reason) + ')' if c.not_judged_reason else ''}; "
+               f'level spent {fmt(c.level)}, delta {fmt(delta)} (log units). <a href="/leaderboard">The leaderboard</a>.</p>']  # fmt: skip
+        if not d["runs"]:
+            return (
+                "".join(out)
+                + "<p>No hidden score is shown: the acceptance test did not run.</p>"
+            )
+        out.append(f"<h2>Hidden runs</h2><p>Each is one case and one seed; the score is {t(self.sub.lab.acceptance.primary_score.name)}.</p><table><tr><th>arm</th><th>case (overrides)</th><th>seed</th><th>run</th><th>score</th></tr>")  # fmt: skip
+        out += [f"<tr><td>{t(arm)}</td><td>{t(case)}</td><td>{seed}</td><td>{t(run)}</td><td>{fmt(score)}</td></tr>" for arm, case, seed, run, score in sorted(d["runs"], key=lambda r: r[:3])]  # fmt: skip
+        out.append(
+            "</table><h2>Mean and spread</h2><table><tr><th>arm</th><th>quantity</th><th>value</th></tr>"
+        )
+        out += [
+            f"<tr><td>{t(group)}</td><td>{t(name)}</td><td>{fmt(value)}</td></tr>"
+            for group, name, value in d["stats"]
+        ]
+        return (
+            "".join(out)
+            + f"</table><p>The challenger is accepted when the upper bound is below minus delta, {fmt(-delta)}.</p>"
+        )
+
     # -------------------------------------------------------------------------- actions
+
+    def refuse_hidden_numbers(self, form: dict[str, str]) -> None:
+        """Refuse (400) an owner's text, in any box of :data:`TEXT_FIELDS`, that contains a number shown on a hidden-detail page (Q-UI-3 (b); D-076). Call under the lab's lock.
+
+        The rule compares digits and size, not number formats. The numbers shown are those of every released candidate
+        (:meth:`hidden`). A typed number is refused when it has at least :data:`MIN_SIGNIFICANT` figures as written and its value
+        is a shown value rounded to that many figures, or truncated to them, or the same for 100 times a value of size 1 or less (a
+        percentage, written with or without ``%``); the comparison is of exact decimals (:func:`shown_forms`, :func:`typed_hidden_number`).
+        So ``0.1235``, ``.1235``, ``12.35%``, ``1.235e-1`` and ``0.123457`` are all refused for the shown value 0.1234567: a
+        value typed with a few figures more than the page shows, or fewer (down to 3), is caught, and ``123``, ``1.235`` and
+        ``1235`` are not.
+
+        What it cannot catch (the owner was told, Q-UI-3, of the first two): a paraphrase ("about a third", "twice the
+        baseline's"); a number in words; a number split by something other than a point ("0.12 35"); a value worked out from the
+        ones shown (a ratio, a difference, an exponential); a rounding to 2 figures or fewer (so an exact 0.5 is caught only as
+        ``0.500`` or longer); a number written without its decimal point or scaled by anything but 1 or 100 (``1235`` for
+        0.1235), and the percentage of a value above 1. The guard is against a mistaken paste, not a determined owner. Because the size must agree, an unrelated
+        number is refused only if it is also a rounding of a shown value, so false refusals stay rare however many values are
+        released (a lab id such as ``T-000123`` is never compared, because an id names a record and cannot be written otherwise).
+
+        The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
+        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``). Nothing is refused for
+        the stand-in's console, so no refusal shows it that hidden numbers exist.
+
+        Raises
+        ------
+        Refused
+            400, naming the box and the number or id as typed, never the hidden value it matched.
+        """
+        texts = {k: form[k] for k in TEXT_FIELDS if form.get(k)}
+        if self.standin or not texts:
+            return
+        values: list[float | None] = []
+        cases: set[str] = (
+            set()
+        )  # each ``key=value`` override of a hidden case a page shows
+        for c in self.flow.trials.released_candidates():
+            d = self.hidden(c)
+            cases |= {o for r in d["runs"] for o in self.sub.runs[r[3]].overrides}
+            values += [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]
+        forms = shown_forms(values)
+        for field, text in texts.items():
+            text = re.sub(
+                r"\d", lambda m: str(int(m[0])), text
+            )  # any script's digits become 0 to 9 first
+            if found := [m[0] for m in re.finditer(rf"\b[HL]-[0-9]{{{WIDTH['H']},}}", text)] + sorted(o for o in cases if o in text):  # fmt: skip
+                raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
+            if number := typed_hidden_number(text, forms):
+                raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
 
     def post(self, text: str, thread: int | None = None) -> int:
         """Post ``text`` as ``lab_manager`` (spec Section 6, "Messages the lab writes"), prefixed ``[professor]`` or ``[stand-in]``; return the thread id.
@@ -1452,10 +1681,12 @@ class Console:
         Raises
         ------
         Refused
-            For a stale hash, a request that is already closed, a missing field or an action the
-            lab's rules do not allow.
+            For a stale hash, a request that is already closed, a missing field, an action the
+            lab's rules do not allow, or (the owner's text boxes only) a number shown on a hidden-detail page
+            (:meth:`refuse_hidden_numbers`).
         """
         sub, who, button = self.sub, self.who, form.get("button", "")
+        self.refuse_hidden_numbers(form)
 
         def need(name: str) -> str:
             if not form.get(name, "").strip():
@@ -1592,11 +1823,7 @@ class Console:
                 400,
                 f"the form sets only {', '.join(SETTING_KEYS)}; not {sorted(extra)[0]!r}",
             )
-        released = {
-            d.target
-            for d in read_decisions(self.sub.decisions.path)
-            if d.kind == "acceptance"
-        }
+        released = {c.id for c in self.flow.trials.released_candidates()}
         if waiting := [
             c.id for c in self.flow.trials.candidates() if c.id not in released
         ]:

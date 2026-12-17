@@ -517,6 +517,12 @@ class Control:
         Seconds since the epoch; a fake in tests. ``serve`` passes ``time.time``.
     sockets : pathlib.Path
         The sockets folder, for ``status``.
+    finished : Callable[[], Mapping[str, str]]
+        ``{student: handoff note path}`` of the students to replace at an approach end
+        (:meth:`~autoresearch.lab_view.LabView.finished_students`), :meth:`retire`.
+    abandon : Callable[[str, str], str]
+        Called with the old and the new student id when a student is replaced: closes the requests the old one left open and tells the
+        postdoc (:meth:`~autoresearch.flow_tools.FlowTools.close_replaced`, under the lab's lock). Returns the notice, or ``""``.
 
     Attributes
     ----------
@@ -536,12 +542,14 @@ class Control:
         sockets: Path,
         clock: Callable[[], float] = time.time,
         finished: Callable[[], Mapping[str, str]] = dict,
+        abandon: Callable[[str, str], str] = lambda old, new: "",
     ) -> None:
-        self.sessions, self.events, self.usage, self.finished = (
+        self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
             events,
             usage,
             finished,
+            abandon,
         )
         self.add_agent, self.reload, self.progress, self.sockets, self.clock = (
             add_agent,
@@ -869,9 +877,10 @@ class Control:
 
         The student is asked to wind down first, and has ``stop_grace_minutes`` to answer (:meth:`wind_down`,
         :data:`REPLACE_TEXT`), whoever asks: the owner's command, or :meth:`retire` at an approach end (G30). Nothing
-        else is done for the old student: the code touches neither its trials nor its open requests and questions,
-        and the successor starts with none of them (D-049 and D-050 say nothing of them; open point, see
-        ``docs/design/control.qmd``). With ``note`` (the path of the problem's handoff note in the notebook) the
+        else is done for the old student: its trials run on, stay charged to its approach and are not touched; its open
+        requests are closed with the reason "agent replaced" and the postdoc is told, once
+        (``abandon``, :meth:`~autoresearch.flow_tools.FlowTools.close_replaced`; Q-FLOW-2, D-073); the successor starts with none
+        of them. With ``note`` (the path of the problem's handoff note in the notebook) the
         successor's first prompt points at the note (:data:`~autoresearch.agent.HANDOFF_PROMPT`).
 
         If the successor's socket cannot be made, only this command fails: the owner is told
@@ -892,6 +901,7 @@ class Control:
         """
         with self._replace_lock:
             new = self.sessions.replace(agent, wind_down=self.wind_down)
+            self.abandon(agent, new)
             try:
                 self.add_agent(self.sessions.proxy_agent(new))
             except Exception as error:

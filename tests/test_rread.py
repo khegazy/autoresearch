@@ -7,6 +7,7 @@ only changes ``score``; ``REAL`` is the lab's own child.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -267,18 +268,28 @@ def test_the_child_module_runs_the_requests_operation(monkeypatch, tmp_path):
 
 
 def read_modes(
-    tmp_path, monkeypatch, content, mode, name="log", names=None, timeout=60
+    tmp_path,
+    monkeypatch,
+    content,
+    mode,
+    name="log",
+    names=None,
+    timeout=60,
+    limits=None,
+    expect_fail=False,
 ):
-    """Read one file (``content`` bytes or ``None`` for none) in ``mode`` through the real child; return the one line it printed."""
+    """Read one file (``content`` bytes or ``None`` for none) in ``mode`` through the real child; return the one line it printed (or, with ``expect_fail``, the child, which must have ended with an error)."""
     monkeypatch.setattr(rread, "CHILD", REAL)
     folder = tmp_path / "T1"
     folder.mkdir(exist_ok=True)
     (folder / "out").mkdir(exist_ok=True)
     if content is not None:
         (folder / "out" / "log").write_bytes(content)
-    request = {"op": "files", "cap": 4096, "as": {name: mode}, "names": names or {name: ["out", "log"]}, "items": [{"trial": "T1", "folder": str(folder)}]}  # fmt: skip
+    request = {"op": "files", "cap": 4096, "as": {name: mode}, "names": names or {name: ["out", "log"]}, "items": [{"trial": "T1", "folder": str(folder)}], **({"limits": limits} if limits else {})}  # fmt: skip
     child = rread.Child(request, timeout)
     child.wait()
+    if expect_fail:
+        return child
     assert child.returncode == 0 and not child.timed_out, child.stderr
     return child.lines[0]
 
@@ -460,6 +471,208 @@ def test_series_drops_the_line_the_writer_has_not_finished_and_a_hostile_file_co
     tiny = b'{"step":1,"a":1}\n' * 400_000
     read_modes(tmp_path, monkeypatch, tiny, "series", timeout=30)
     assert time.monotonic() - started < 25
+
+
+UPLOAD = {
+    "series": {"measures": rread.SERIES_KEYS, "buckets": rread.SERIES_MAX_BUCKETS}
+}  # the W&B upload's limits (submission.Submission.upload)
+
+
+def test_series_with_the_uploads_limits_keeps_16_measures_and_up_to_2002_points_and_the_default_stays_the_consoles(
+    tmp_path, monkeypatch
+):
+    values = [1.0 + (i % 7) * 0.01 for i in range(9000)]
+    values[1234], values[8321] = (
+        99.0,
+        -5.0,
+    )  # a spike up and one down must survive the thinning
+    rows = [
+        {"step": i, "loss": v, **{f"m{k:02d}": float(k + i % 5) for k in range(20)}}
+        for i, v in enumerate(values)
+    ]
+    data = jsonl(*rows)
+    big = read_modes(tmp_path, monkeypatch, data, "series", limits=UPLOAD)["found"][
+        "log"
+    ]
+    assert list(big) == [
+        "loss",
+        *(f"m{k:02d}" for k in range(15)),
+    ]  # loss and the first 15 others
+    steps = [p[0] for p in big["loss"]["points"]]
+    assert (
+        1000 < len(steps) <= 2002
+        and steps[0] == 0
+        and steps[-1] == 8999
+        and 1234 in steps
+        and 8321 in steps
+    )
+    assert all(len(c["points"]) <= 2002 for c in big.values())
+    small = read_modes(tmp_path, monkeypatch, data, "series")["found"][
+        "log"
+    ]  # no limits: the console's
+    assert list(small) == ["loss", "m00", "m01", "m02"]
+    assert all(len(c["points"]) <= 2 * rread.SERIES_BUCKETS + 2 for c in small.values())
+    two = read_modes(
+        tmp_path, monkeypatch, data, "series", limits={"series": {"measures": 2}}
+    )["found"]["log"]
+    assert (
+        list(two) == ["loss", "m00"]
+        and len(two["loss"]["points"]) <= 2 * rread.SERIES_BUCKETS + 2
+    )  # each limit has its own default
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"series": {"measures": rread.SERIES_KEYS + 1}},
+        {"series": {"buckets": rread.SERIES_MAX_BUCKETS + 1}},
+        {"series": {"measures": 0}},
+        {"series": {"buckets": 0}},
+        {"series": {"points": 10}},
+        {"tail": {"lines": 3}},
+    ],
+)
+def test_limits_beyond_what_a_caller_may_ask_are_the_callers_fault_and_end_the_child_with_an_error(
+    tmp_path, monkeypatch, limits
+):
+    child = read_modes(
+        tmp_path,
+        monkeypatch,
+        jsonl({"step": 0, "loss": 1.0}),
+        "series",
+        limits=limits,
+        expect_fail=True,
+    )
+    assert (
+        child.returncode != 0
+        and "series limits out of range" in child.stderr
+        and not child.lines
+    )
+
+
+def test_the_larger_limits_cost_the_same_time_and_a_bounded_answer_for_a_hostile_or_dense_file(
+    tmp_path, monkeypatch
+):
+    started = time.monotonic()
+    junk = (
+        b'{"step":' * 400 + b"\n"
+    ) * 2500  # 8 MiB of lines that nest and never close
+    read_modes(tmp_path, monkeypatch, junk, "series", timeout=30, limits=UPLOAD)
+    dense = "".join(
+        json.dumps(
+            {
+                "step": i,
+                "loss": 1 / (i + 1),
+                **{f"m{k:02d}": i * 0.5 + k for k in range(20)},
+            }
+        )
+        + "\n"
+        for i in range(40_000)
+    ).encode()  # about 6 MiB, 21 measures, every point distinct
+    line = read_modes(tmp_path, monkeypatch, dense, "series", timeout=30, limits=UPLOAD)
+    found = line["found"]["log"]
+    assert len(found) == rread.SERIES_KEYS and all(
+        len(c["points"]) <= 2 * rread.SERIES_MAX_BUCKETS + 2 for c in found.values()
+    )
+    assert (
+        len(json.dumps(line)) < 1_200_000
+    )  # the most one trial can print: 16 measures x 2002 points x about 35 bytes
+    assert time.monotonic() - started < 25
+
+
+def test_a_child_may_be_given_a_larger_output_cap_than_the_default(monkeypatch):
+    monkeypatch.setattr(rread, "OUTPUT_CAP", 1000)
+    code = "import sys, time\nsys.stdout.write(('x' * 99 + '\\n') * 30)\nsys.stdout.flush()\ntime.sleep(1)"  # 3000 bytes, then a second of work
+    monkeypatch.setattr(rread, "CHILD", python(code))
+    default, larger = (
+        rread.Child({"op": "x"}, 30),
+        rread.Child({"op": "x"}, 30, output_cap=10_000),
+    )
+    for child in (default, larger):
+        child.wait()
+    assert default.timed_out  # past the cap of 1000
+    assert (
+        not larger.timed_out and larger.returncode == 0 and len(larger.buffer) == 3000
+    )
+    default.close(), larger.close()
+
+
+@pytest.mark.parametrize("buckets", [1, 2, 7, rread.SERIES_MAX_BUCKETS])
+def test_the_thinning_keeps_exactly_the_first_last_lowest_and_highest_point_of_equal_buckets(
+    tmp_path, buckets
+):
+    """Compare the kept points with a NumPy reference: bucket k holds indices ``k*n//B`` to ``(k+1)*n//B`` (review of Q-UI-18)."""
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(buckets)
+    (tmp_path / "out").mkdir()
+    for n in sorted(
+        {
+            2 * buckets,
+            2 * buckets + 1,
+            2 * buckets + 2,
+            3 * buckets + 1,
+            10 * buckets + 3,
+            4567,
+        }
+    ):
+        values = rng.integers(0, 50, n).astype(
+            float
+        )  # many ties: the first lowest and highest of a bucket are kept
+        (tmp_path / "out" / "log").write_bytes(
+            jsonl(*({"step": 3 * i, "loss": v} for i, v in enumerate(values.tolist())))
+        )
+        found = rread.read_series(str(tmp_path), ["out", "log"], 1, buckets)["loss"][
+            "points"
+        ]
+        if n <= 2 * buckets:
+            assert len(found) == n
+            continue
+        bounds = np.arange(buckets + 1) * n // buckets
+        kept = {0, n - 1} | {
+            int(lo + f(values[lo:hi]))
+            for lo, hi in itertools.pairwise(bounds.tolist())
+            for f in (np.argmin, np.argmax)
+        }
+        assert found == [[3 * i, values[i]] for i in sorted(kept)], (buckets, n)
+        assert len(found) <= 2 * buckets + 2
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{"measures": True}, {"buckets": 2.5}, {"measures": "16"}, {"buckets": None}],
+)
+def test_a_limit_that_is_not_a_whole_number_is_the_callers_fault(
+    tmp_path, monkeypatch, limits
+):
+    child = read_modes(
+        tmp_path,
+        monkeypatch,
+        jsonl(*({"step": i, "loss": 1.0} for i in range(10))),
+        "series",
+        limits={"series": limits},
+        expect_fail=True,
+    )
+    assert (
+        child.returncode != 0
+        and "series limits out of range" in child.stderr
+        and not child.lines
+    )
+
+
+def test_a_larger_output_cap_still_bounds_what_an_endless_writer_leaves_in_memory(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        rread,
+        "CHILD",
+        python("import sys\nwhile True: sys.stdout.write('x' * 1000 + '\\n')"),
+    )
+    child = rread.Child({"op": "x"}, 30, output_cap=300_000)
+    child.wait()
+    assert child.timed_out and 300_000 < len(child.buffer) <= 300_000 + (
+        1 << 16
+    )  # one read past the cap, no more
+    child.close()
 
 
 def test_a_mode_that_does_not_exist_is_the_callers_fault_and_ends_the_child_with_an_error(

@@ -285,7 +285,7 @@ The dashboard lists open ideas, grouped by problem: idea notes, then each handof
    - charge.
 
    Then the student's latest checkpoint (Section 5): `tried`, `dead_ends`, `next_step`, `why`, placeholders filled by `FlowTools.fill`, with its time and staleness. For an ended approach, the report that ended it comes first: claim, summary and tables filled, verdict and marks.
-3. **Candidates:** rows from `TrialTools.ranked` for this approach. The owner also sees a collapsed hidden block (Section 4, Q-UI-3).
+3. **Candidates:** rows from `TrialTools.ranked` for this approach. For a released candidate the owner's row links to the hidden-detail page (R8; D-076).
 4. **Configurations, newest first.** Each has:
    - settings: template, overrides (inert), commit (12 characters), steps, batch ids;
    - the per-seed table (Section 3.5);
@@ -423,9 +423,9 @@ The stand-in is an agent; the owner is not. The rules extend `Console.t`, `STAND
 | Item | Owner console | Stand-in console |
 | --- | --- | --- |
 | Visible trials (`T-`, kinds in `scoring.VISIBLE_KINDS`): settings, scores, curves, logs, W&B link | Yes | Yes. Visible working scores are already shown to agents unrounded [code: `trial_tools.py`, `working_mean` docstring] |
-| Hidden runs (`H-`, `L-`; kinds `full_eval`, `locked_test`, `planted`), batches (`HB-`) | Yes, in a collapsed `<details>` block per candidate (Q-UI-3), headed "Hidden: owner only; never quote these in a message to the lab" | Never: no id, no count, no time, no charge, no log |
+| Hidden runs (`H-`, `L-`; kinds `full_eval`, `locked_test`, `planted`), batches (`HB-`) | Yes, but only after the candidate's verdict is released, on the separate page `/hidden/<C-id>` with no form (R8; D-076; the collapsed block of the first draft was dropped) | Never: no id, no count, no time, no charge, no log |
 | `/trials/H-…`, `/trials/L-…` | Shown | 404 with exactly the text of an unknown id ("no such trial"), so the two cannot be told apart (as `get_trial` does) |
-| Candidate status and score | Released verdict and rounded score from `ranked`. Before release, the owner also sees the unreleased statistic, bound and verdict inside the hidden block (Q-UI-3) | `ranked` only: released verdicts, rounded scores |
+| Candidate status and score | Released verdict and rounded score from `ranked`. Before release the owner sees nothing more (R8; D-076); after release, the hidden-detail page adds the statistic, bound and run scores | `ranked` only: released verdicts, rounded scores |
 | Ranking keys, acceptance rule text | Not on these pages (they are on the owner's own files) | Never |
 | Pool spent | Measured and agent-view | Agent-view only (`problem_view`) |
 | Events (timeline, student page) | All | Not `hidden` and not owner classes |
@@ -495,7 +495,7 @@ It writes the record with one notebook commit, as `write_record` does.
 
 Definitions, for approach A:
 
-- A **settled batch** of A is a batch that holds trials of A, none of which is in `IN_FLIGHT` [code: `lab_view.py`, `IN_FLIGHT`].
+- A **settled batch** of A is a batch that holds trials of A, none of which is in `CANCELLABLE` [code: `submission.py`, `CANCELLABLE`].
 - Its **time** is the latest `trial.state` event among those trials.
 - `summary_at(A)` is the `created_at` of A's newest checkpoint.
 - `FlowTools.summary_due(A) -> {"since": time, "batch": B-id} | None` is not `None` when A has a settled batch newer than `summary_at(A)`. Hidden runs are never A's (they have `H-` ids and the candidate's arms), so the rule reveals nothing about hidden timing [reasoning].
@@ -533,7 +533,9 @@ Smallest later step: the status line also writes `cost_usd`, the `Reading` model
 
 ---
 
-## 7. Weights & Biases (decided: option (a))
+## 7. Weights & Biases (decided: option (a); replaced by D-072, option C)
+
+*Replaced: the owner chose option C of Q-UI-4 (16 Dec 2026) and D-072 records what was built. The text below is the first design, kept as history.*
 
 The spec already reserves `wandb: {entity, project, key_file} or null` in `lab.yaml`, set to null in Phase 1. It lists the upload as an open point: "only a copy staged under R-READ, never for hidden kinds, and only in a container, because `wandb sync` follows links (review M2)" [doc: spec Section 2.3 row `wandb`; Section 12; Section 4.1 `out/` contents].
 
@@ -644,6 +646,8 @@ No two tracks edit the same function.
 - **Acceptance check:** `uv run pytest tests/test_flow_tools.py tests/test_lab_view.py tests/test_submission*.py tests/test_trial_tools.py tests/test_roles.py` passes, and the rehearsal driver's student still completes a cycle once its script posts checkpoints.
 
 ### Track C: W&B upload
+
+**Replaced by D-072 (16 Dec 2026): the owner chose option C of Q-UI-4, so the lab uploads its own numbers and there is no sync container, `stage` operation, staging or `RunResult.wandb_run`. The text below, and Section 7, are kept as the history of the first design.**
 
 - **Files:** `autoresearch/submission.py` (`Settings`: a new `WandbSettings(Keys)`; new method `Submission.sync`; `step` calls it), `autoresearch/records.py` (`RunResult.wandb_run`), `autoresearch/trial.py` (the container env lines), `autoresearch/rread.py` (new `stage` operation and its `OPS` entry), `autoresearch/scoring.py` (new `sync_wandb(stage_dir, settings, key_file, timeout_s)`, modelled on `score_trial`'s container run and kill), `autoresearch/pings.py` (`EVENTS` row `wandb.failed`), `containers/` (sync image recipe), tests, `tests/site/test_wandb_site.py` (`site` marker).
 - **Tests to write first:**
@@ -815,7 +819,7 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 ## Connections
 
 - `autoresearch/console.py` (pages, `Console.t`), `show.py` (`show`, `CONSOLE_CSP`).
-- `lab_view.py` (`lab_state`, `problem_view`, `stop`, `approach_ended`, `IN_FLIGHT`), `trial_tools.py` (`ranked`, `score`, `grid`, `get_trial`), `scoring.py` (`VISIBLE_KINDS`, `agent_view`, the container-run pattern).
+- `lab_view.py` (`lab_state`, `problem_view`, `stop`, `approach_ended`; `submission.CANCELLABLE`), `trial_tools.py` (`ranked`, `score`, `grid`, `get_trial`), `scoring.py` (`VISIBLE_KINDS`, `agent_view`, the container-run pattern).
 - `submission.py` (`runs`, `last`, `results`, `experiment`, `spent`, `step`, `submit_trial`, `launch`), `rread.py` (`Child`, `read_files`), `scorer.py` (`read_file`, `list_tree`, limits), `durable.py` (`read_jsonl`).
 - `flow_tools.py` (`typed_digits`, `resolve`, `reply_request`, `write_approach_note`, `lab_threads`), `records.py` (`Checkpoint`, `IdeaNote`, `Meeting`, `Direction`, `Request`, `RunResult`), `pings.py` (`event_class`, `OWNER_CLASSES`, `EVENTS`), `control.py` (`read_usage_files`, `Reading`), `trial.py` (container env).
 - Spec Sections 2.3, 3.3, 3.4, 4.1, 5.2 to 5.4, 7, 8 and 12; `docs/design/console.qmd`, `trials.qmd`, `the_lab_api.qmd`; `docs/notes/plans/research_flow.md`; `docs/notes/issues/long_waits_under_the_lab_lock.md`.
@@ -906,7 +910,7 @@ leading `[lab]`, `[professor]` or `[stand-in]`.
   row is left out if any score is 0 or below.
 - A repeated seed counts once: the latest scored trial of that seed; the others are listed as
   "repeat, not counted".
-- The configuration key also holds `evaluator`, `config_commits` and `data_sha256`. Scores of
+- The configuration key also holds the working evaluator's commit and case set, `template_sha256` (the `lab.yaml` commit for an old record), the site file's commit and `data_sha256` (changed from `evaluator` and `config_commits` by Q-UI-16, D-073). Scores of
   different evaluator versions are never mixed in one mean: the version is a column, and rows
   that differ from the newest version are left out of the mean. Overrides are compared by key.
 - Each table says "n of m" (values used, trials listed).
@@ -943,8 +947,8 @@ leading `[lab]`, `[professor]` or `[stand-in]`.
 Each hidden run is one case and one seed, so "per-run values" are per-case values: options (b)
 and (c) were the same. New recommendation: hidden numbers appear only **after the verdict is
 released**, on a separate page `/hidden` with no forms; `/message` refuses text that contains a
-number shown on that page. Not built until the owner answers; the first build shows released,
-rounded values only, as today.
+number shown on that page. The owner chose this, option (b), on 16 Dec 2026; it is built as
+`/hidden/<C-id>` and every owner text box (`console.TEXT_FIELDS`), not only `/message` (D-076).
 
 ### R9. Direction, ideas and discussion summaries must reach the lab
 

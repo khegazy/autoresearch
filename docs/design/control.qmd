@@ -107,7 +107,7 @@ progress.
 `FlowTools.write_handoff` (a student tool) is refused until the caller's approach has ended; the note it writes
 names the student. Each pass of `Control.cycle` runs `Control.retire`, which asks `LabView.finished_students`
 (passed to `Control` as `finished`) for the students that wrote a note and calls `Control.replace(student,
-note=...)` for each one that still runs, or whose replacement a crash left unfinished (record `replaced`,
+note=...)` for each one that still runs (`finished_students` leaves out a student that has any `agent` trial in flight, of any approach, so the replacement waits and is tried again at the next cycle: Q-FLOW-2, D-073), or whose replacement a crash left unfinished (record `replaced`,
 successor missing or `stopped` as `created`); a student already replaced with its successor started is skipped,
 so the replacement happens once. It does not run while the lab is paused.
 
@@ -125,14 +125,19 @@ is not replaced (no one writes it for it). *Not tested with a real Claude*: that
 and that a student that has gone idle after its handoff reads the wind-down message (it arrives through the_lab.api;
 an idle session does not look, so such a student waits out the whole grace and is then ended).
 
-**What becomes of the old student's trials, open requests and open questions: nothing is done, on either path.**
-D-049 and D-050 say only that a fresh agent takes the slot and reads the problem's handoff note; they do not say. The
-owner's `replace` (`Sessions.replace`, `Control.replace`) never touched them, and the lab's replacement is that same
-code, so the two behave alike: the student's queued and running trials go on and keep its id (a student may stop with a
-trial in flight, Stop rule, so this is the usual case); its open requests and questions stay open, addressed to an agent that
-no longer exists; the successor has none of them in its `lab_state`. **Open point for the owner**: whether the lab should
-cancel them, close them as stale, or hand them to the successor. Until then the successor learns of the old student's
-trials only from the handoff note (`open_items`).
+**What becomes of the old student's trials and open requests (Q-FLOW-2 (a), D-073), on either path.** `Control.replace`
+calls `Control.abandon` (`FlowTools.close_replaced`, run under the lab's lock) as soon as the successor exists. Every unclosed request of the old
+student is closed through `FlowTools.close_request`, with the closing summary "agent replaced", and the postdoc gets one journal event,
+`agent.replaced`, naming the old and the new student and the closed requests; it is addressed to the postdoc, so the postdoc's next tool call
+says it (`lab_view.ADDRESSED`). A repeated `replace` (after a refused socket or a crash) finds nothing open and says nothing more. The old
+student's trials are not touched: they run on and stay charged to its approach, and the successor has none of the closed requests in its
+`lab_state`; it learns of the trials from the handoff note (`open_items`). A student owns no `Question` record (`ask_professor` is the postdoc's
+tool), so there are no questions to close; what a student asks the postdoc is a request.
+
+**The automatic replacement waits for the trials.** A closing report is refused while any `agent` trial of its approach is in flight
+(`FlowTools.submit_report`), so the approach ends with its trials done. The professor may still reject a report while trials run, so
+`finished_students` also leaves out a student with any `agent` trial in flight, of any approach, and `retire` tries again at the next cycle.
+Only the owner's `replace` command, for a stuck or misbehaving agent, replaces a student with trials in flight.
 
 ## 4. The usage rule
 
