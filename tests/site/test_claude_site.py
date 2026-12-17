@@ -486,7 +486,7 @@ def test_s2_a_background_wait_spends_nothing_and_its_end_wakes_the_agent(site): 
         started = time.monotonic()
         while time.monotonic() - started < hold and sessions.is_running(AGENT):
             time.sleep(30)
-        entries = transcript(sessions, AGENT)[1]
+        held, entries = time.monotonic() - started, transcript(sessions, AGENT)[1]
         during = {e["message"]["id"]: e["message"].get("usage", {}) for e in entries if e.get("type") == "assistant" and e["message"]["id"] not in asleep}  # fmt: skip
         proxy.release.set()
         released = time.monotonic()
@@ -494,7 +494,7 @@ def test_s2_a_background_wait_spends_nothing_and_its_end_wakes_the_agent(site): 
         latency = time.monotonic() - released
         entries = wait_turns(sessions, AGENT, 2, required=False)
         print(
-            f"S2: held {hold:.0f} s; model requests while waiting={len(during)} tokens={sum(u.get('input_tokens', 0) + u.get('output_tokens', 0) for u in during.values())}; "
+            f"S2: held {held:.0f} of {hold:.0f} s; model requests while waiting={len(during)} tokens={sum(u.get('input_tokens', 0) + u.get('output_tokens', 0) for u in during.values())}; "
             f"woke {f'after {latency:.0f} s' if woke else 'NOT within 300 s'}; reply={blocks(entries, 'text')[-1]['text']!r}; {summary(entries)}"
         )  # fmt: skip
         sessions.end(AGENT)
@@ -502,6 +502,9 @@ def test_s2_a_background_wait_spends_nothing_and_its_end_wakes_the_agent(site): 
         proxy.release.set()
         proxy.shutdown()
         proxy.server_close()
+    assert held >= hold, (
+        f"the container ended after {held:.0f} s of the {hold:.0f} s wait"
+    )
     assert not during, f"the agent made {len(during)} model requests while it waited"
     assert woke and latency <= 120, f"woke={bool(woke)} after {latency:.0f} s"
     assert "completed" in blocks(entries, "text")[-1]["text"].lower()
