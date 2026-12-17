@@ -591,6 +591,28 @@ def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
     }  # its materials, the inbox, the notebook
 
 
+def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
+    lab, monkeypatch, tmp_path
+):
+    """The stand-in writes its own home, so a link at ``.claude`` or at ``.claude/settings.json`` must not make the lab
+    write elsewhere as the owner (security review of the first live run's fix)."""
+    sessions, launched = standin_sessions(lab, monkeypatch)
+    sessions.create("standin")
+    home, outside = lab.scratch / "standin" / "home", tmp_path / "outside"
+    outside.mkdir()
+    (home / ".claude").symlink_to(outside)
+    with pytest.raises(Exception, match="symbolic link"):
+        sessions.start("standin")
+    assert not list(outside.iterdir()) and not launched
+    (home / ".claude").unlink()
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").symlink_to(outside / "planted.json")
+    sessions.start("standin")
+    assert not (
+        outside / "planted.json"
+    ).exists()  # the link is left as it is, nothing written through it
+
+
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):
     sessions, launched = standin_sessions(lab, monkeypatch)
     sessions.create("standin")

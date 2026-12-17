@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import posixpath
 import re
 import secrets
@@ -790,12 +791,21 @@ class Sessions:
             try:
                 if standin:  # its working folder, in its home (``agent.STANDIN_DESK``), which it reads as a working folder too
                     (work / "home" / Path(STANDIN_DESK).name).mkdir(exist_ok=True)
-                    user = (
-                        work / "home" / ".claude" / "settings.json"
+                    folder = (
+                        work / "home" / ".claude"
                     )  # it has no managed settings (``agent.READ_DIRS``)
-                    if not user.exists():
-                        user.parent.mkdir(exist_ok=True)
-                        user.write_text(json.dumps({"permissions": {"additionalDirectories": [*READ_DIRS, AGENT_HOME]}}, indent=2) + "\n")  # fmt: skip
+                    folder.mkdir(exist_ok=True)
+                    if (
+                        folder.is_symlink()
+                    ):  # the stand-in writes its home: never follow a link it made
+                        raise ValueError(f"{folder} is a symbolic link")
+                    try:  # as ``write_first_run_state``: created once, never through a link, then left to the agent
+                        fd = os.open(folder / "settings.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)  # fmt: skip
+                    except FileExistsError:
+                        pass
+                    else:
+                        with os.fdopen(fd, "w") as handle:
+                            json.dump({"permissions": {"additionalDirectories": [*READ_DIRS, AGENT_HOME]}}, handle, indent=2)  # fmt: skip
                 write_first_run_state(
                     work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
                 )
