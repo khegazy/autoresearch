@@ -9,14 +9,15 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-16.
+updated 2026-12-17.
 
 ## Pull requests
 
-#1 to #29 were merged by 16 Dec 2026. Open:
+#1 to #34 were merged by 17 Dec 2026. Open:
 
-1. **#30**: agents start on any login node (a container's state is read with `ps`, not `inspect`); the
-   page "Your setup steps" on the docs site; the test lab's backups on scratch (D-075).
+1. **(next)**: the postdoc is woken for its students' requests (D-078); the rehearsal's
+   student2 waits for the lab's retry before closing; the setup page marks the agents' own
+   Claude account as done.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
@@ -31,13 +32,6 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
 - **Home is 95% full.** `myquota` showed 38.1 of 40.0 GiB (95.2%) on 14 Dec 2026. Backups no
   longer go to home (`paths.backup_dir`, D-058), but each lab's private repository and Claude
   Code's own files do, so a few GiB of headroom would help.
-
-- **Q-SEC-1, the agents' Claude account.** You will create a separate account and provide
-  its keys (your answer of 14 Dec 2026). Until then S12, S13 and the short S2 wait, and so does
-  the Phase 1 run with S2 for one hour and S9 for one day (Q-PLAN-5; S5 is folded into your
-  first week of use, Q-PLAN-15). The token goes in
-  `projects/autoresearch/private/secrets/claude_token` with mode 600, in a folder with mode
-  700 (outside this repository, never committed), as in Q-SEC-1's step 2.
 
 - **Backup folder (Q-ENV-7).** Each lab's `lab.yaml` must name its backup folder, for example
   `paths.backup_dir: <CFS project folder>/khegazy/<project>/backups`. `autoresearch start`
