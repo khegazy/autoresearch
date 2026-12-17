@@ -1,0 +1,59 @@
+---
+title: "Your setup steps"
+subtitle: "Every step the owner takes by hand: once per account, once per lab, before a graduation run, and while a lab runs"
+---
+
+This page is the one list of the steps that only you, the owner, can take. The build adds a step here as soon as
+it finds one, and marks each step's state for the test lab. `<pa>` is `~/projects/autoresearch` (home, never purged)
+and `<sa>` is `$SCRATCH/projects/autoresearch` (scratch, purged after a period without access). A private file named
+here is never committed to this repository; the names of allocations and login nodes are kept out of it on purpose.
+
+## 1. Once for your account and the site
+
+| Step | What to do | Test lab (16 Dec 2026) |
+| --- | --- | --- |
+| Claude token for the agents | On a login node, run `claude setup-token`, open the address it prints, log in, and paste the code back. Save the token it prints without echoing it: `mkdir -m 700 -p <pa>/private/secrets`, then `(umask 077; cat > <pa>/private/secrets/claude_token)`, paste, Enter, Ctrl-D. The lab refuses a token file anyone else can read. Write the date into `claude_token.created` of each lab's `lab.yaml`. The token is valid for one year (Q-SEC-1). | Done: your own account's token. Its date is in `lab.yaml` |
+| Usage reading | Nothing: the lab reads your account's usage with your own Claude Code login on the login node, which never enters a container (Q-SEC-1, step 3). | Done |
+| Site file | `<pa>/private/sites/perlmutter.yaml`, its own small git repository: the GPU allocation to charge, the QOS names, `mail.owner` (your address) and `mail.sendmail`. | Done |
+| Branch protection | Protect `main` of this repository on GitHub. Only you merge. | Done |
+| Home space | Keep a few GiB free on home: each lab's private repository and Claude Code's own files live there (`myquota`). | Done: 79% used after you freed 7 GiB |
+| A folder for backups | Backups hold credentials, so the folder must be yours alone (mode 700). The design's place is the group's CFS project folder, which needs someone with rights there (for example the project's PI) to make `<CFS project folder>/khegazy` for you. Until then, use scratch (D-075). | Done on scratch: `<sa>/backups/test-lab`, mode 700. Scratch is purged, so move real labs to CFS |
+
+## 2. Once for each lab
+
+| Step | What to do | Test lab (16 Dec 2026) |
+| --- | --- | --- |
+| Private repository | `<pa>/private/<lab>/`, a local git repository with no remote: `lab.yaml`, the acceptance rule, the private evaluator and the hidden cases. Never inside this repository; never mounted into a container. | Done by the build (`docs/design/test_lab.qmd`, Section 1) |
+| Hidden cases | Set the hidden cases yourself, so the lab is not judged by a test its builder chose (Q-TEST-1). About 10 minutes. | The build set them by a rule for Phase 1. **Yours before the graduation run** |
+| Images | Build the agent and trial images (`containers/`) and write their digests into `agents.image` and the templates' `image` in `lab.yaml`. The build does this for the test lab and tells you when an image must be rebuilt. | Done by the build |
+| Backup folder | Name it in `paths.backup_dir` of `lab.yaml`; `start` makes its last part with mode 700 and refuses one that others can open. | Done |
+| Pings | Make a Slack incoming webhook and save its address in `<pa>/private/<lab>/secrets/slack_webhook` (mode 600, folder mode 700). Then set `pings.slack: true` and the owner's audience to `{normal: [slack], urgent: [slack, email]}`. Without Slack, set `slack: false` and list only `email`; normal pings are then not sent, and the console still shows what needs you. | **Pending (you, 17 Dec).** Meanwhile `slack: false`: urgent pings by email, normal ones not sent |
+| Commit | Commit `lab.yaml` in the private repository: the lab refuses a configuration repository with uncommitted changes. | Done |
+| Self-check and start | `autoresearch self-check <pa>/private/<lab>`, then `autoresearch start <pa>/private/<lab>` on the login node that is to hold the lab (`docs/design/test_lab.qmd`, Section 3). | The build runs these for the tests |
+
+## 3. Optional, when you want them
+
+| Step | What to do | State |
+| --- | --- | --- |
+| Weights & Biases uploads | The lab uploads its own numbers of visible trials (Q-UI-4, option C). You need: a W&B entity; a **private** project; a team-scoped service account in a team that holds only that project, since W&B documents no key limited to one project (Q-UI-17); its key in `<pa>/private/<lab>/secrets/wandb_key` (mode 600); and a `wandb:` block in `lab.yaml` with `entity`, `project`, `key_file` and `every_minutes`. Agents are never told the entity or project (Q-UI-14). | Built on branch `build/wandb-upload`, under review; off until you set it |
+| A separate Claude seat for the agents | Before week-long runs, give the agents their own Claude account, so their use and a leaked token never touch your own seat (Q-SEC-1, option (b)). Replace the token file and the usage login. | Not now: your own account is used |
+| Shared QOS | Batches of 1 or 2 trials go to the shared QOS when the site file has `qos.shared`. S5 showed that it works (`docs/sites/perlmutter.qmd`, Section 15). Keep `node_memory_gib` at 224. | On in your site file |
+
+## 4. While a lab runs
+
+- **Merge the pull requests** the build opens, in the order `docs/notes/github/todo.md` lists, with "Create a merge
+  commit", then "Delete branch". The build brings the next branch up to date after each merge.
+- **Answer the questions** in `docs/notes/questions/open.md` that need you. The build decides the others and
+  records each answer in `answered.md`.
+- **Read urgent pings** (email, and Slack once set). In the test lab you get only those about your accounts (usage,
+  allocation, security); everything else goes to the stand-in.
+- **Decide on the console** what only you may decide: requests that change the evaluation, the acceptance
+  criteria or the ranking (Q-CONSOLE-1), and anything on the "Needs you" page.
+- **Renew the Claude token** each year, before `claude_token.created` plus `lifetime_days`.
+
+## Confidence
+
+- **Sure:** each step above is one the lab's code or design requires, and each test-lab state was checked on
+  16 December 2026 (files, modes, `myquota`, the site file).
+- **Unsure:** the W&B steps are from a branch still under review, and whether W&B lets a key reach only one
+  project is not documented (Q-UI-17).

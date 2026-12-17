@@ -1,4 +1,4 @@
-"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``container inspect``, ``images``, ``ps`` and ``rm``.
+"""A fake ``podman-hpc`` for the session tests: ``run``, ``container exists``, ``images``, ``ps`` and ``rm``.
 
 State lives in ``$SCRATCH/fake_podman/`` (``SCRATCH`` is the cleaned environment's, so the
 fake finds its folder the way the real one finds its image store). ``calls.jsonl`` gets one
@@ -126,13 +126,6 @@ def main(argv):
         return run(argv[1:])
     if argv[:2] == ["container", "exists"]:
         return 0 if record(argv[2]) is not None else 1
-    if argv[:4] == ["container", "inspect", "--format", "{{.State.Status}}"]:
-        info = record(argv[4])
-        if info is None:
-            print(f"Error: no such container {argv[4]}", file=sys.stderr)
-            return 125
-        print(info["status"])
-        return 0
     if (
         argv[0] == "images"
     ):  # images --digests --format ...: the lines of the file ``images`` (a test writes them), one per image
@@ -142,7 +135,7 @@ def main(argv):
         return 0
     if (
         argv[0] == "ps"
-    ):  # ps --all --format {{.Names}} [--filter name=<regex>]: the names of the live containers that match
+    ):  # ps --all --format {{.Names}}|{{.State}} [--filter name=<regex>]: the names, or states, of the containers that match
         pattern = (
             argv[argv.index("--filter") + 1].removeprefix("name=")
             if "--filter" in argv
@@ -150,8 +143,10 @@ def main(argv):
         )
         folder = ROOT / "containers"
         for file in sorted(folder.glob("*.json")) if folder.exists() else []:
-            if record(file.stem) is not None and re.search(pattern, file.stem):
-                print(file.stem)
+            if (info := record(file.stem)) is not None and re.search(
+                pattern, file.stem
+            ):
+                print(info["status"] if "{{.State}}" in argv else file.stem)
         return 0
     if argv[0] == "rm":
         name, wait = argv[-1], int(argv[argv.index("--time") + 1])

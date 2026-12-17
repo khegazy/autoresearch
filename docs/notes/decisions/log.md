@@ -1239,3 +1239,14 @@ because all pages share one address and cookie. The full reasoning, the alternat
 - **What would reverse it.** A Slurm change that gives a shared job less than its share of memory, or a larger
   `node_memory_gib`; either makes a step ask for more than its job holds (not tested: the step would then most likely not start).
 - **Not explained.** In both runs the numbered steps were `.0` and `.2`, with no `.1`.
+
+**D-075. The test lab's backups go to scratch (16 Dec 2026).**
+- **What changed.** The owner has no permission to make a folder in the group's CFS project folder, and chose
+  his scratch folder instead (in chat, 16 Dec 2026: "let's use my scratch directory instead"). The test lab's
+  private `lab.yaml` now names `paths.backup_dir` under the build's scratch folder (mode 700). No code changes:
+  `paths.backup_dir` is any absolute path the owner owns.
+- **The cost.** Scratch is purged after a period without access (`docs/sites/perlmutter.qmd`, Section 1), so
+  backups there are not safe for months. For the test lab this is accepted; the private repository itself stays
+  on home, which is never purged.
+- **What would reverse it.** A CFS folder the owner can write (for example one made by the project's PI), which a
+  real lab's `lab.yaml` should name instead (Q-ENV-7, `docs/design/backup.qmd`).

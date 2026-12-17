@@ -102,8 +102,10 @@ cleared only at the agent's first start.
 
    The container's name is the session's name, so one name finds both. `remain-on-exit` keeps
    a finished pane, so the podman error can be read and `#{pane_dead_status}` gives the
-   exit code. The lab manager polls `podman-hpc container inspect --format
-   '{{.State.Status}}'` (until `running`) and `list-panes` every 0.5 s for up to 120 s. It
+   exit code. The lab manager polls `podman-hpc ps --all --filter name=^<name>$ --format
+   '{{.State}}'` (until `running`) and `list-panes` every 0.5 s for up to 120 s. Not
+   `container inspect`: on a login node other than the one that built the image, it fails for a
+   running container (Section 16 of `docs/sites/perlmutter.qmd`). It
    waits for `running`, not for the container to exist: a start that fails in pasta first
    creates the container (state `created`), which `--rm` then removes (measured), so an
    existence check could take a failed start for a good one and skip the retry. Only the error `netlink: Unexpected sequence number` (pasta's failure; Section 7 of
