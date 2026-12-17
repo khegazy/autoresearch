@@ -1528,4 +1528,12 @@ decisions, and what would reverse each.
   progress is now its newest decision with `by: postdoc` (a mark, a budget, a pool extension) or request it answered or
   closed (the request file's age), which every agreement, verdict and reply leaves. A postdoc that is woken and does
   nothing still stops being nudged after three.
+- **Adversarial review.** (1) A student's follow-up in its own request's thread (which sets it back to `open`) was a message
+  only, so an idle postdoc never heard of it, the gap this decision closes for a first request. `request.replied` is now
+  addressed to the other side of the thread: the postdoc for a student's reply, the student for the postdoc's. (2) A request
+  file that failed to read stopped the check of every later request, and a frontmatter that is not YAML raised
+  `yaml.YAMLError`, which no caller of `read_record` catches (it now raises `ValueError`, as its docstring says), so one bad
+  record stopped `progress_times`, and with it the whole wake-up and watchdog pass. Each request is now skipped alone.
+  (3) Not fixed: a request the lab closes (`close_replaced`, the end of an objection window in `expire_windows`) changes the
+  file's age, so it counts as the postdoc's progress and restarts its nudge count once (a strict `xfail` test shows it).
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

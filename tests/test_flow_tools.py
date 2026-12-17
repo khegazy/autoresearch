@@ -1914,8 +1914,9 @@ def test_a_students_request_report_or_approach_note_is_news_for_the_postdoc_only
 
 
 def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the_postdocs_progress(tmp_path):  # fmt: skip
-    """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up); a student's own
-    post emits nothing. The answered request is the postdoc's progress, so a postdoc woken for it can be woken again."""
+    """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up), and a student's
+    follow-up one addressed to the postdoc; nobody is told of its own post. The answered request is the postdoc's progress, so a
+    postdoc woken for it can be woken again."""
     from autoresearch.control import progress_times
 
     lab, peer = lab_with(tmp_path), make_agent("student2-g1")
@@ -1930,7 +1931,8 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
         "postdoc", 0.0
     )  # the lab's set-up may hold its decisions
     lab.call(lab.agent, "reply_request", request="R-0001", text="one more detail")
-    assert replied(lab.agent.lab_id) == []  # the student's own post wakes nobody
+    assert replied(lab.agent.lab_id) == []  # the student's own post does not wake the student  # fmt: skip
+    assert len(replied("postdoc")) == 1  # review of D-078: it wakes an idle postdoc, as the first request did  # fmt: skip
     lab.call(
         POSTDOC, "reply_request", request="R-0001", text="try Adam", summary="Use Adam."
     )
@@ -1938,11 +1940,34 @@ def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the
         e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"
     ]
     assert [(e["subject"], e["data"]) for e in events] == [
-        ("R-0001", {"agent": lab.agent.lab_id})
+        ("R-0001", {"agent": "postdoc"}),
+        ("R-0001", {"agent": lab.agent.lab_id}),
     ]
+    assert [e["summary"] for e in events] == ["student1-g1 replied in R-0001, now open", "postdoc replied in R-0001, now answered"]  # fmt: skip
     assert (
         len(replied(lab.agent.lab_id)) == 1
         and replied(peer.lab_id) == []
-        and replied("postdoc") == []
+        and len(replied("postdoc")) == 1
     )
     assert progress_times(lab.notebook, tmp_path / "no-state")["postdoc"] > before
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known and not fixed (D-078, adversarial review (3)): progress_times dates the postdoc's answered or closed requests "
+    "by the file's age, so a request the lab closes counts as the postdoc's progress",
+)
+def test_a_request_the_lab_closes_is_not_the_postdocs_progress(tmp_path):
+    """The nudge bound (``NUDGES_WITHOUT_PROGRESS``) starts again only on the postdoc's own work; a replaced student's requests,
+    closed by ``close_replaced`` with no act of the postdoc, must not restart it."""
+    from autoresearch.control import progress_times
+
+    lab = lab_with(tmp_path)
+    asked(lab)  # R-0001, open; the postdoc never acts on it
+    before = progress_times(lab.notebook, tmp_path / "no-state").get("postdoc", 0.0)
+    lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert request(lab, 1).status == "closed"
+    assert (
+        progress_times(lab.notebook, tmp_path / "no-state").get("postdoc", 0.0)
+        == before
+    )

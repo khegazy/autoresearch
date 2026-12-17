@@ -1675,6 +1675,26 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
     }
 
 
+def test_one_unreadable_record_hides_no_other_progress_and_stops_nothing(tmp_path):
+    """Review of D-078: ``progress_times`` runs in the wake-up and the watchdog pass; a request or checkpoint that does not read
+    (here frontmatter that is not YAML, which ``read_record`` once let out as ``yaml.YAMLError``) is skipped alone."""
+    import os
+
+    from autoresearch.records import recover_notebook
+
+    from test_records import make
+
+    notebook = tmp_path / "notebook"
+    recover_notebook(notebook)
+    write_record(notebook, make("request", id="R-0002", status="answered"))
+    answered = notebook / "requests" / "R-0002.md"
+    os.utime(answered, (1_700_000_000, 1_700_000_000))
+    for bad in (notebook / "requests" / "R-0001.md", notebook / "problems" / "P-001" / "checkpoints" / "CP-0001.md"):  # fmt: skip
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("---\nkind: [request\n---\n")  # sorts first; not YAML
+    assert progress_times(notebook, tmp_path / "state") == {"postdoc": 1_700_000_000.0}
+
+
 # --------------------------------------------------------------------- the control socket
 
 
