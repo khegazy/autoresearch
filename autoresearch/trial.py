@@ -737,7 +737,7 @@ def run_step(
     When run as the main thread, ``SIGTERM`` (Slurm sends it at the walltime and kills after
     ``KillWait``) rewrites the logs at once and ends the process. It writes ``exit`` only if
     the step has already returned, with the step's own code; otherwise there is no ``exit``
-    and the lab settles the trial from Slurm's state (``walltime``, ``no_exit``). The handler
+    and the lab settles the trial from Slurm's state (``walltime``, ``job_lost``, ``no_exit``). The handler
     stays until the final record is written. The reader threads are given at most ``poll_s``
     seconds to finish after the step ends: a leftover process holding the pipe must not hold
     the supervisor.

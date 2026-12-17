@@ -56,8 +56,9 @@ are inline SVG drawn on the server with presentation attributes and the styleshe
 of numbers.
 
 **Statistics of a configuration** (`summarize`). A configuration's key is the run's kind, template,
-sorted overrides, commit, steps, evaluator (working commit and case set), `config_commits` and
-`data_sha256`. Of its trials, one value per seed is counted: a retried trial yields to its retry, a
+sorted overrides, commit, steps, the working evaluator's commit and case set, the SHA-256 of the trial
+template's settings (`template_sha256` of the run record; the `lab.yaml` commit for a record that has none), the site file's commit and
+`data_sha256`. The private repository's commit is not in the key (Q-UI-16, D-073). Of its trials, one value per seed is counted: a retried trial yields to its retry, a
 trial scored by an older evaluator version than the newest in the configuration is not counted,
 and a repeated seed counts once. The mean is `statistics.fmean` and the sample standard deviation
 `statistics.stdev` (divisor n - 1; "not defined" for n = 1); a non-finite value or result is
@@ -214,6 +215,11 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   (`=<lab>--postdoc:`) because a pane is meant (`sessions.run_tmux` documents the rule).
 - **`attach`** takes the private repository as the other commands do: `autoresearch attach <private> postdoc`.
 
+- **The W&B link (D-072).** The owner's trial page, and a column of the owner's per-seed table, link to
+  `https://wandb.ai/<entity>/<project>/runs/<lab instance>--<trial>` once the lab has uploaded the trial (`Console.wandb_link`). The address is
+  computed from `lab.yaml`, the lab's instance name and the trial id and kept nowhere an agent reads. The stand-in's console shows no link, no column, no
+  "Weights & Biases" heading and neither the entity nor the project, and its timeline lists no `wandb.*` event. With
+  `wandb: null` the owner's pages have no such column or heading.
 - **Experiment pages: departures from the plan.** The meetings list shows no message counts (it is
   made from records only, so that it reads no thread); the trial page has no state history; the
   student page has no recent events and no count of messages sent; a thread shows its newest 50

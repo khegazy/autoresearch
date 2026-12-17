@@ -328,7 +328,8 @@ fail. The site tests were not mutation-checked.
 - A `failed` record gets one automatic retry as a *new trial* (spec Section 4, rule 2), made by
   `Submission.retry_lab_faults` (`docs/design/submission.qmd`, Section 11), not by the scorer.
 - Whether a symbolic link inside a W&B offline folder should make a whole trial `invalid`
-  (the specification says it does) is untested against a real W&B run.
+  (the specification says it does) is untested against a real W&B run. The lab itself never reads the
+  folder: it uploads its own numbers instead (D-072).
 - The test lab's hidden evaluator (`full_eval.py`) is adapted to the scorer's contract in the
   private repository; its hidden-case file is still the placeholder, which it refuses. The case set
   layout the lab now needs is `cases.yaml` (case name to overrides), `inputs/` and `refs/`

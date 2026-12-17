@@ -24,7 +24,7 @@ path from a tool to a state change goes through `submit_trial` -> `add_batch` ->
 | --- | --- | --- |
 | Transport | `lab_tools.py` | `GET /lab/v1/tools` and `POST /lab/v1/tools/<name>`: role, phase and argument checks, one result shape, one lock |
 | Submission | `submission.py`, class `Submission` | gates, budgets, caps, approvals, packing, holds, reservations, cancel, batches, launch, follow, retries and scoring |
-| Killable child | `rread.py`, class `Child` | the R-READ child process that reads `started` and `exit` and scores a trial, killed after a deadline (spec Sec. 9, step 6) |
+| Killable child | `rread.py`, class `Child` | the R-READ child process that reads `started` and `exit`, scores a trial, and uploads to Weights & Biases (the only child given a secret, in its `env`), killed after a deadline (spec Sec. 9, step 6) |
 | Run creation | `scoring.create_run` | the one function that makes a run (record, folder, inputs) for every kind |
 | Commit fetch (gate 3) | `git_fetch.bundle_branch`, `git_fetch.fetch_commit` | bundle in a throwaway container (outside the lock), import, tree check, publish |
 | Wiring | `lab_manager.serve` | cold-start steps 5, 7 and 8, the step loop, the tool handler, closing the scorer child at shutdown |
@@ -144,7 +144,7 @@ is not a whole number of milli-node-hours (`0.0004`) is refused at load.
   `docs/sites/perlmutter.qmd`, Section 12). A trial that never started (rejected, cancelled before a start, a submission
   that failed) costs nothing. The node fraction of a running job is the `share` recorded in its
   `trial.experiment` event, so a site file changed during the job does not change its charge. A lab-fault failure
-  (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) is left out of the student's counter
+  (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`) is left out of the student's counter
   and kept in the pool's and the project's, because the node-hours were used.
 - **Checks**, in this order, each against `used + this call <= limit` (a call that fits exactly
   is accepted; one milli-node-hour more is refused):
@@ -283,10 +283,13 @@ job still ran to the end of its 40 s command).
    supervisor writes when it could not start the step, so the trial never ran); a file the file system cannot give (`EIO`), or a read
    that stalls twice in a row (a read that comes back sets the count to zero), makes it `failed: lab_io` (a stall is counted for the trial that stalled, whatever its
    state, so an `approved` trial that stalls is also read last next time). When the experiment ends, a trial with no
-   `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`) or
-   `no_exit`; a trial of a `TIMEOUT` or `NODE_FAIL` job whose nonzero `exit` was written within
+   `exit` file fails as `walltime` (Slurm state `TIMEOUT`), `node_fault` (`NODE_FAIL`), `job_lost` (a state
+   starting `CANCELLED`, `FAILED`, `PREEMPTED`, `BOOT_FAIL` or `DEADLINE`: states a trial cannot produce, since the job script ends
+   `exit 0` and the lab's own cancels are settled earlier; a lab fault, retried once and not charged; Q-CHARGE-1, D-073;
+   [Slurm's job state codes](https://slurm.schedmd.com/sacct.html#SECTION_JOB-STATE-CODES)) or
+   `no_exit` (every other state, such as `COMPLETED` or `OUT_OF_MEMORY`: charged to the student); a trial of a job of any of those states but `no_exit` whose nonzero `exit` was written within
    `JOB_END_WINDOW_S` (120 s, provisional, site check S3) of the job's end (estimated as the first `started` plus
-   `slurm_elapsed_s`) is relabelled `walltime` or `node_fault` from `nonzero_exit`, since `srun` may end before the
+   `slurm_elapsed_s`) is relabelled `walltime`, `node_fault` or `job_lost` from `nonzero_exit`, since `srun` may end before the
    supervisor's handler runs; and the job's charge (`slurm_nodes x slurm_elapsed_s`, rounded up to milli) is shared
    by the trials that were in the job and did not cancel before a start. The lab runs no Slurm
    command: only the patched the_lab.api does.
@@ -390,7 +393,7 @@ then crashed on such a batch.)
 ## 11. Automatic retries (item 6, rule 2)
 
 `retry_lab_faults` makes **one** new run of the same inputs (`retry_of` names the failed run) for each
-visible trial that failed with a lab fault (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`) and has
+visible trial that failed with a lab fault (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`) and has
 none, through `add_batch`, so it takes the same states, caps, holds, back-off and alert holds. Trials of one batch
 with the same inputs retry as one batch. A `lab_io` failure of a read (no `exit` was seen) is retried only once its batch's job has ended,
 because the trial may still run in the job (its files could not be read; the process was not stopped) and an
@@ -404,12 +407,15 @@ student pays once; both are charged to the pool and the site. Hidden kinds are n
 (`TrialTools.step`, package 14) does that.
 
 Which failures can a trial cause? A failure the trial can cause must be `invalid` or `nonzero_exit`
-(`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the four lab faults, checked
+(`walltime`, `no_exit`), never a lab fault (spec Sec. 4, D-028). The paths into the five lab faults, checked
 one by one: `node_fault` is Slurm's `NODE_FAIL`, or an `exit` with a `lab_fault` text (only the supervisor writes
 `exit`; the trial's container mounts only `out/`), written when the step could not be started; `submit_lost` and `submit_error` come from the
 submission settling; `lab_io` comes from a stalled or failing read of `started`, `exit` or of the
 scorer's files, which live in folders the trial container cannot write (only `out/` is mounted
-writable, `trial.step_command`); and `scorer_error` comes from the scorer crashing, timing out or writing no valid
+writable, `trial.step_command`); `job_lost` is a job that Slurm ended `CANCELLED`, `FAILED`, `PREEMPTED`, `BOOT_FAIL` or
+`DEADLINE` with no `exit` record, which a trial cannot cause (the job script ends `exit 0`, and the lab's own cancels are settled earlier by
+`cancel_unpaired`); the one way a trial can stop its record from being written, by filling the scratch quota with a file it deleted but keeps
+open (`docs/notes/issues/trial_disk_use_outside_names.md`), leaves the job `COMPLETED`, so that stays `no_exit`; and `scorer_error` comes from the scorer crashing, timing out or writing no valid
 record, where everything the trial's outputs can cause (missing or wrong files, size, links, an
 evaluator `ValueError`) is `invalid` in `scoring.score_trial` (tests of the scorer, D-028). What is left is an
 evaluator that is slow on a legal output (a timeout is a `scorer_error` by the specification); the worst
@@ -667,6 +673,62 @@ in that state for its own check, not built yet, which needs them; `scored`, `fai
 `reviewed` and `counted` are safe); and every `fetch/<id>/`. The the_lab.api lifecycle lock
 `bare.git.the-lab-lifecycle-lock` is removed by `write_lab_files`, which `serve` already calls before it starts the servers.
 Finished trials stay `finished`, so the scorer queue picks them up again.
+
+## 20. Upload to Weights & Biases (D-072)
+
+`lab.yaml` may have `wandb: {entity, project, key_file, every_minutes}` (`submission.Wandb`; `null` is the default and means
+the lab never starts a W&B child, sets a `WANDB_*` variable or writes a W&B folder). `Submission.upload` is polled at the end of
+every `step`, after `score`, like the scorer, and keeps one pass at a time.
+
+1. **Which trials.** A trial whose id starts with `T-`, whose kind is in `scoring.VISIBLE_KINDS`, in `scored`, `counted`, `failed`
+   or `invalid`, and not in a `wandb.uploaded` event. Hidden kinds and `H-`, `L-` ids are never chosen, whatever files they wrote.
+   Nothing about the upload is written to a trial's state, score, charge or `result.json`; the only record is the journal's
+   `wandb.uploaded` event (a list of trial ids per pass), which no agent is shown (`LabView.items` passes only trial ends,
+   broadcasts and events addressed to the agent), and which the stand-in's timeline does not list (`console.STANDIN_EVENTS`).
+2. **When.** At fixed times: the first step after each multiple of `every_minutes` since midnight UTC. The start of the lab is not
+   one (`upload_slot` is set by the first step), and a trial that finishes does not start a pass, so the times show nothing about
+   when a hidden run was scored (review finding 1.5, item 5).
+3. **Two children, so that the key never meets a file a trial wrote.** The first is the existing `files` child with
+   `as: series` on `out/train_log.jsonl` (bounded, killable, 30 s; `Submission.read_files` takes the request). The request's
+   `limits` ask for the most the read allows, 16 measures (`rread.SERIES_KEYS`) and 1000 buckets (`rread.SERIES_MAX_BUCKETS`,
+   so at most 2002 points a curve), where the console's charts take the defaults of 4 measures and 100 buckets (Q-UI-18).
+   `rread.read_files` refuses a limit above those two as the caller's fault; the read's own bounds (the last 8 MiB, lines of at
+   most 4 KiB, 16 names) do not depend on the caller, so only the size of the answer grows. One trial can then print about 1.1 MB, more
+   than the child's usual 1 MiB cap, so this read has its own cap of `UPLOAD_READ_CAP` (32 MiB); a read killed at the cap is handled
+   as one killed at its deadline (the trials after the last complete line wait for the next pass). The second is
+   `rread.upload`, which gets only the lab's own records of each trial (settings from `run.json`, the score record as
+   `TrialTools.score` chooses it, charge and times from `result.json`) and the curves the first child returned, and is the only
+   process that receives `WANDB_API_KEY`, in its own environment (`Child(env=...)`). The key is read from `wandb.key_file` with
+   `check_private` (regular file, owner, mode 600) at the start of the lab and at every pass, and is never in `os.environ`, in a
+   request, an argument list or a log. Every other child and container takes its environment from a dict built for it or
+   from `os.environ`; `tests/test_wandb.py` records every process started during a trial's life and an upload and finds the key in
+   exactly one.
+4. **What the library may touch.** `WANDB_DIR`, `WANDB_CONFIG_DIR`, `WANDB_CACHE_DIR`, `WANDB_DATA_DIR` and `HOME` are `<scratch>/wandb`
+   (mode 700, emptied at the start of each pass); `wandb.login` is never called, so no `~/.netrc` is written. `rread.WANDB_SETTINGS`
+   turns off system metrics, system metadata, machine info, git and code capture, console capture and the requirements file, sets
+   the host name to a fixed word, and `WANDB_ERROR_REPORTING=false` turns off the library's error reports. What still reaches W&B
+   (read from an offline run file): the Python version, the library version and the platform string.
+5. **The run.** The run id is `<lab instance>--<trial id>` (`Settings.wandb_run`, for example `test-lab--T-000012`; Q-UI-19) and the run's name is the
+   trial id. Every lab instance numbers its trials from `T-000001`, so the trial id alone would let two labs that share a W&B project continue each
+   other's runs. An instance name is lower-case letters, digits and single hyphens (`agent.LAB_NAME`), so it has none of the characters
+   W&B refuses in an id (`/ \ # ? % :` on W&B's page, and `:;,#?/'` in wandb 0.31.3's code) and the `--` splits an id into lab and trial without doubt.
+   What stays possible: a lab rebuilt under the same instance name, in the same project, restarts at `T-000001` and continues its predecessor's runs;
+   the owner's page says to use a new project (or a new instance name) for a rebuilt lab. `resume="allow"` so that an
+   upload repeated after a crash continues the same run. Each logged row is one step with every measure that has a point there, named `train_log/<measure>` (a bare name such as `elapsed_s` would replace the lab's own number in the summary, which the library fills from the last logged values when the run ends)
+   (up to 16 measures and 2002 points each: Q-UI-18); the summary holds `scores` (the cases and the
+   mean per measure, only for an `ok` record), `charge_node_hours` and `elapsed_s`; the config holds kind, problem, approach,
+   student, template, overrides, seed, steps and state.
+6. **Failure.** The child stops at its first failure, so the first trial of the pass without a line is the one that failed (it goes
+   last in the next pass, `upload_stalls`). The pass is tried again after 1, 4 and 16 minutes; the fourth failure in a row raises
+   `wandb.failed` (owner, operations, not urgent), and the next fixed time tries again without a second ping. A key file that is no
+   longer mode 600 counts as a failure too. A pass has at most `UPLOAD_MAX` (100) trials and 120 s for each trial, counted again
+   from each trial the child finishes (so a hang is found in about two minutes, not after the whole pass's time); the rest wait for the next fixed time. `Submission.close` kills a running upload child with the scorer's. Nothing here can stop the step loop.
+7. **The console.** `Console.wandb_link` gives the owner's trial page and per-seed table a link `https://wandb.ai/<entity>/<project>/runs/<lab instance>--<trial>`
+   (`Wandb.url`, `Settings.wandb_run`), only for a trial in `Submission.uploaded`; the stand-in's console shows no link, column, entity or project.
+
+**Tests.** `tests/test_wandb.py` runs the real library offline (`WANDB_MODE=offline` in the upload child's environment) and reads
+the run file as bytes (W&B documents no reader of it). `tests/site/test_wandb_site.py` uploads one run for real when a key file
+is named; it has not been run.
 
 ## Confidence
 

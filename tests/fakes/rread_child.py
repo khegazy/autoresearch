@@ -17,6 +17,10 @@ the record atomically like ``score_trial``:
 * ``count``: like ``ok``, after appending one line to ``<trial folder>/fake_score_runs``.
 
 Every ``score`` call also writes its request to ``<trial folder>/fake_score_request.json``.
+
+``wandb`` is the real operation (the real W&B library; a test puts ``WANDB_MODE=offline`` in the child's environment), except
+that ``FAKE_WANDB`` in the child's environment can say ``fail`` (exit with code 3, no line) or ``hang`` (start the library's
+service process with a real ``wandb.init``, then sleep until killed).
 """
 
 import json
@@ -54,7 +58,7 @@ def fake_score(request: dict) -> None:
         "trial": folder.name, "evaluator_version": kwargs["version"], "case_set": kwargs["case_set"],
         "status": status, "invalid_reason": "fake" if status == "invalid" else None,
         "failure": "scorer_error" if status == "failed" else None,
-        "detail": "fake failure" if status == "failed" else "", "cases": [], "checks": [], "outputs": {},
+        "detail": "fake failure" if status == "failed" else "", "cases": {}, "checks": {}, "outputs": {},
         "scored_at": "2026-12-13T00:00:00Z",
     }  # fmt: skip
     scores = Path(kwargs["scores_dir"])
@@ -101,9 +105,27 @@ def raced_tree_usage(real):
     return run
 
 
+def faulty_wandb(real):
+    """Wrap the real ``wandb`` operation with the ``FAKE_WANDB`` modes (see the module docstring)."""
+
+    def run(request: dict) -> None:
+        mode = os.environ.get("FAKE_WANDB")
+        if mode == "fail":
+            sys.exit(3)
+        if mode == "hang":
+            import wandb
+
+            wandb.init(project="p", settings=wandb.Settings(console="off", silent=True))
+            time.sleep(3600)
+        real(request)
+
+    return run
+
+
 from autoresearch import trial  # noqa: E402
 
 trial.tree_usage = raced_tree_usage(trial.tree_usage)
 rread.OPS["score"] = fake_score
 rread.OPS["files"] = hanging(rread.OPS["files"])
+rread.OPS["wandb"] = faulty_wandb(rread.OPS["wandb"])
 rread.main()

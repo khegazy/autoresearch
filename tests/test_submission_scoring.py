@@ -332,9 +332,9 @@ def test_a_trial_that_stalled_before_is_read_last_so_it_cannot_starve_the_others
     original = rread.Child
 
     class Spy(original):
-        def __init__(self, request, timeout_s):
+        def __init__(self, request, timeout_s, **kwargs):
             seen.append([i["trial"] for i in request["items"]])
-            super().__init__(request, timeout_s)
+            super().__init__(request, timeout_s, **kwargs)
 
     monkeypatch.setattr(rread, "Child", Spy)
     lab.sub.read_files(ids)
@@ -419,8 +419,8 @@ def test_the_files_of_many_trials_are_read_in_one_child_per_step(tmp_path, monke
     monkeypatch.setattr(
         rread,
         "Child",
-        lambda request, timeout: (
-            made.append(request["op"]) or original(request, timeout)
+        lambda request, timeout, **kwargs: (
+            made.append(request["op"]) or original(request, timeout, **kwargs)
         ),
     )
     lab.sub.step()

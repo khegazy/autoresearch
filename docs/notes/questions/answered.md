@@ -1956,3 +1956,41 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
 - **Recorded as:** (b). Hidden numbers (each hidden run's score, the mean and spread per arm, the test statistic
   and its bound) are shown on your console only after the verdict is released, on a separate page with no forms,
   and the console's message box refuses any number shown on that page. Built (D-076).
+
+---
+
+## Q-UI-17. Can the lab's W&B key be limited to one project?
+
+- **Asked by:** the build of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** the lab's key is read only by the upload child and is never given to an agent, a trial or a container, but anyone who got hold of it could use it as widely as W&B lets that key act. W&B's page on service accounts (`https://docs.wandb.ai/platform/hosting/iam/service-accounts`, which redirects to `docs.coreweave.com`; read 16 Dec 2026) describes two scopes: an organization-scoped account reads and writes every project of the organization, and a team-scoped account is limited to one team, "to limit automation to a single team's projects". It says that neither scope reaches a *restricted* project unless a project admin explicitly adds the service account to that project. The page does not say that a key can be limited to one project directly, so the narrowest documented setup is a team-scoped service account in a team whose projects are all restricted or that holds only this project.
+- **Options, with the recommendation marked:** (a) Make a team-scoped service account in a team that holds only the lab's project, and use its key. **Recommended**: it costs a few minutes, nothing in the lab changes, and a leaked key then reaches that one project (and, W&B's page suggests, open projects of other teams; I did not verify that last point). (b) Make the project restricted and add the service account to it explicitly, in a team that also holds other projects. Narrower, but more to set up and I could not confirm the exact behaviour.
+- **Meanwhile:** the lab refuses a key file that is not mode 600 and uses the key only in the upload child; nothing waits on the answer.
+- **Decided by the lead agent, 16 Dec 2026**, on the owner's instruction of 16 Dec 2026 ("Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me."). Answer: (a), a team-scoped service account in a team that holds only the lab's project, and its key as the lab's key. This is an owner setup step, now on the page "Your setup steps" (`docs/user/setup.qmd`, Section 3). W&B documents team scope and restricted projects but no key limited to one project, so this is the narrowest setup that is documented, it costs a few minutes and changes nothing in the lab, and (b) adds set-up whose exact behaviour could not be confirmed.
+
+---
+
+## Q-UI-18. How much of each training curve goes to W&B?
+
+- **Asked by:** the build of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** you asked that every measure's curve be uploaded through the existing bounded `series` read of `rread.py`. That read was written for the console's charts: it returns `loss` and the first three other measures only (`rread.SERIES_MEASURES`), and thins a curve of more than 200 points to the lowest and highest point of each of 100 buckets (`rread.SERIES_BUCKETS`). So W&B shows at most 4 measures and about 200 points each, not every logged step.
+- **Options, with the recommendation marked:** (a) Keep it as built: one reader, one set of limits, nothing new to check. **Recommended** until you see that a curve is cut where you need it. (b) Let the caller of the read ask for more (up to the 16 measure names it already keeps, and more points); the console keeps its smaller limits. It is a small change but the read's memory and time bounds then depend on the caller, so its tests grow.
+- **Meanwhile:** (a) is what is built.
+- **Decided by the lead agent, 16 Dec 2026**, on the owner's instruction of 16 Dec 2026 ("Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me."). Answer: (b), built (D-072, "Built after the review"). W&B should hold fuller curves than the console's charts. The `series` read of `rread.py` takes its measure and point limits from the caller: the console keeps 4 measures and about 200 points, the upload asks for the 16 measure names the read already keeps and up to 2002 points per curve (1000 buckets). It stays one function, and its memory and time bounds do not depend on the caller (the last 8 MiB read, the 4 KiB line, the 16 names, the 30 s deadline); the larger answer needed a larger output cap for the upload's read, and tests cover both.
+
+---
+
+## Q-UI-19. May two lab instances share one W&B project?
+
+- **Asked by:** the adversarial review of the W&B upload (D-072), 16 Dec 2026.
+- **Why:** the W&B run id is the trial id, as you chose, and every lab instance numbers its trials from `T-000001`. Uploads use
+  `resume="allow"`, which "resumes from the last step" of an existing run with that id (W&B's `wandb.init` reference,
+  https://docs.coreweave.com/models/ref/python/functions/init, read 16 Dec 2026). So if two instances, or a test lab that is rebuilt,
+  upload to the same project, the second lab's `T-000001` is written into the first lab's run: its earlier steps are dropped and its
+  summary and settings replace the first lab's, with no error. The same page says a deleted run's id "cannot be reused", so deleting
+  the old runs instead makes every later upload of those ids fail.
+- **Options, with the recommendation marked:** (a) One W&B project per lab instance, written in the user page; no code change.
+  **Recommended**: nothing to build, and the console's link stays as it is. (b) Run id `<instance>--<trial>` (the name stays the trial
+  id): safe even when a project is shared, but the id is no longer the trial id you chose, and an instance name would have to be
+  checked against W&B's id rules.
+- **Meanwhile:** (a): the user page `docs/user/console.qmd` says so; the code is unchanged.
+- **Decided by the lead agent, 16 Dec 2026**, on the owner's instruction of 16 Dec 2026 ("Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me."). Answer: (b), built (D-072, "Built after the review"). The W&B run id is `<lab instance>--<trial id>` (the run name stays the trial id), so two labs in one project can never write into each other's runs. An instance name is lower-case letters, digits and single hyphens (`agent.LAB_NAME`), so it holds none of the characters W&B refuses in an id and `--` cannot occur inside it. The one case left, a lab rebuilt under the same instance name in the same project, is documented on "Your setup steps" (use a new project for a rebuilt lab), not coded; the page also asks for one W&B project per lab instance.

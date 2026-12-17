@@ -39,7 +39,7 @@ links and markup in it do nothing.
 | `/students/<agent>` | One student: its session, its allocation left and what blocks its next trial on each problem, its approach notes (the current one open, past ones folded), each approach's latest summary, its requests waiting, and its reports with their marks. |
 | `/experiments` | One row per approach, and one per problem for the lab's own runs (baseline and the like): student, flow status, trials by state, the best configuration's mean, standard deviation and count, node-hours charged, and the last trial. `?problem=P-001` and `?student=<agent>` filter the rows. |
 | `/experiments/<A-id or P-id>` | One experiment. First the lab's facts (trials, configurations, the best configuration, node-hours); then the student's latest summary, labelled as written by the student and not checked; the candidates with released status and rounded scores; then each configuration, newest first, with its settings, a table of one row per seed, and its training curves. |
-| `/trials/<T-id>` | One trial: its settings, state, Slurm job and charge, the score of each case with the mean over cases, the training curves, the last lines of `stdout.log`, `stderr.log` and `supervisor.log`, and a place for the Weights & Biases link (not built yet). |
+| `/trials/<T-id>` | One trial: its settings, state, Slurm job and charge, the score of each case with the mean over cases, the training curves, the last lines of `stdout.log`, `stderr.log` and `supervisor.log`, and, if the lab uploads to Weights & Biases (`wandb` in `lab.yaml`), a link to the trial's W&B run once it was uploaded (the W&B run id is `<lab instance>--<trial id>`, so two labs never write into each other's runs; give a rebuilt lab a new project: Q-UI-19). |
 | `/meetings` | Every request a student made to the postdoc and every question the postdoc asked you, newest first, with its state. |
 | `/meetings/<R-id or Q-id>` | One of them: the lab's facts, the postdoc's closing summary, and the thread's newest 50 messages. Reading a thread does not mark it read for the agents. |
 | `/timeline` | The newest 200 events of the lab's journal. `?kind=trial` keeps the events whose name starts with `trial`. |
@@ -60,6 +60,8 @@ and data. Its table has one row per seed, and three summary rows for each measur
 2. **Sample standard deviation.** It divides by n − 1, so it is "not defined" when only one value
    is counted.
 3. **n of m.** n values were counted out of m trials listed.
+
+With the W&B upload on, the table has a last column with the link to each uploaded trial's run. The lab uploads at fixed times (by default on the hour), so a finished trial has no link for up to an hour.
 
 A row is not counted when its trial is not scored, was retried (the retry is counted), was scored
 by an older evaluator version than the newest in the table (versions are never mixed in one
@@ -117,4 +119,5 @@ hidden material to it:
 - Its timeline holds only the events on a fixed list, and for trial states only the changes.
 - It never sees a batch's position in the journal; a summary that is due says "a batch".
 - It has no form to set the lab's direction.
+- It sees no Weights & Biases link, and neither the entity nor the project: the W&B project is the owner's, and agents are not told its name.
 - It has a test-settings page (`/settings`) that the professor's console does not have.

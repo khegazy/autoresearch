@@ -20,6 +20,7 @@ dependencies = [
   "markdown-it-py>=3",  # R-SHOW: console markdown with raw HTML, links and images off
   "uvicorn>=0.42",
   "websockets>=14,<17",
+  "wandb>=0.31.3",  # the upload child of ``Submission.upload`` (D-072); the names of ``rread.WANDB_SETTINGS`` are those of this version
 ]
 
 [project.scripts]
