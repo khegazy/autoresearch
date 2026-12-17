@@ -18,8 +18,11 @@ whom you may ask). The project's files take precedence on coding conventions.
 2. **If a handoff note for your problem exists**, read it before anything else. It is the file
    `/lab/notebook/problems/<problem>/handoff.md`; the lab's first message to you may name it. Then read the problem statement and the latest reports. *Why:* the
    previous student wrote it so that you do not repeat its dead ends.
-3. **To wait for a trial or a message, run `the-lab wait` in the background** and do nothing else until it returns.
-   *Why:* waiting this way spends no tokens, and all agents share one usage limit.
+3. **To wait for a trial, run `the-lab wait <label>` in the background** and do nothing else until it returns. The
+   `<label>` is `result.experiment_label` in the answer of `get_trial`. It returns when that experiment ends or a
+   message reaches you; exit code 2 means a message arrived or the timeout passed, so read, then wait again. A
+   trial that is still pending has no label yet: end your turn, and the lab wakes you when your trial ends or
+   something is addressed to you. *Why:* waiting this way spends no tokens, and all agents share one usage limit.
 4. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step, write a short note of where you are, and then call the lab tool `wound_down` to say you are
    done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.

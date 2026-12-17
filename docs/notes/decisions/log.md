@@ -1499,3 +1499,29 @@ decisions, and what would reverse each.
   2 %, 6 % and 18 % refused at 100, 500 and 2000 values; a score above 1 is not written as a percentage. A number of more
   than 17 figures is compared by its first 17. What slips through is listed under Limits.
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.
+
+**D-078. The postdoc is woken for its students' requests (17 Dec 2026).**
+- **What was wrong.** The lead found, before the first live run of real agents, that an idle postdoc was never woken for
+  its students. `Control.wake` nudges an agent that has ended its turn when `LabView.items` finds journal news for it, and
+  the postdoc's news was only the answers and notices addressed to it. Everything a student sends the postdoc goes through
+  `FlowTools.open_request` (a request, a report, an approach note), which posted a message to the postdoc's thread and
+  wrote no journal event; the postdoc, always allowed to stop, would have waited for ever. The roles also told the postdoc to
+  wait with a bare `the-lab wait`, which needs an experiment label: without one it fails at once with exit code 2 ("wait
+  again"), so an obedient postdoc would have looped and spent tokens.
+- **The fix.** `open_request` also emits the journal event `request.opened`, subject the request id, `data` of the
+  agent `postdoc` and the reason, summary "<reason> request from <student>" (nothing hidden, no request text). It is in
+  `lab_view.ADDRESSED`, so the one rule of `LabView.items` (addressed to the agent through `data.agent`) delivers it to the
+  postdoc and to no student; it is journal only, never a ping (`pings.EVENTS`, class `research`, audience `journal`), and
+  never hidden. A proposed approach needed no second rule: `write_approach_note` opens its approach note as a request, so it
+  emits the same event with the reason `approach_note`. `roles/postdoc.md` now says to end the turn and wait for the lab's
+  `[lab]` message and never to run `the-lab wait`; `roles/student.md` says to wait with `the-lab wait <label>`, the label
+  being `result.experiment_label` in the answer of `get_trial`, and to end the turn while a trial is still pending.
+- **What would reverse it.** A way for an idle agent to be woken by a message in the_lab.api itself (then the event is
+  redundant), or the postdoc being woken so often that the nudge bound (`NUDGES_WITHOUT_PROGRESS`) fires: then one
+  event for a burst, or a longer `nudge_min_minutes` for the postdoc.
+- **Not fixed here.** A student that has stopped because a request of its own is open (the Stop gate allows it) is not woken by
+  the postdoc's answer: `reply_request` writes no journal event for it. Also not fixed: `progress_times` counts only trials,
+  checkpoints, findings and reports of an agent, and the postdoc writes none of them, so its count of nudges without progress
+  never starts again, and after `NUDGES_WITHOUT_PROGRESS` wake-ups the lab nudges the postdoc no more and raises
+  `agent.no_progress`. The lead decides what counts as the postdoc's progress (for example its own marks and agreements in the decision log).
+- **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

@@ -1873,3 +1873,41 @@ def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary
     assert request(lab, 1).status == "answered"
     lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
     assert (request(lab, 1).status, request(lab, 1).closing_summary) == ("closed", "Settled: use the smaller grid.")  # fmt: skip
+
+
+def test_a_students_request_report_or_approach_note_is_news_for_the_postdoc_only(tmp_path):  # fmt: skip
+    """D-078: ``open_request`` emits ``request.opened`` addressed to the postdoc; an idle postdoc is woken by it. Nobody else hears of it."""
+    from autoresearch.pings import Event, event_class
+
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def postdoc():  # the lines of ``request.opened`` that the postdoc's next tool call says
+        return [
+            line
+            for _, _, line in lab.view.items("postdoc", 0)[1]
+            if "request.opened" in line
+        ]
+
+    assert postdoc() == []
+    reasons = []
+    propose(lab)  # an approach note: the request of reason approach_note
+    reasons.append("approach_note")
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="my private body H-0001")["ok"]  # fmt: skip
+    reasons.append("blocked")
+    lab.call(POSTDOC, "agree_approach", approach="A-001", decision="agreed")
+    assert lab.call(lab.agent, "submit_report", **report_args(lab))["ok"]
+    reasons.append("report_verdict")
+    events = [Event.model_validate(e) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.opened"]  # fmt: skip
+    assert [e.subject for e in events] == ["R-0001", "R-0002", "R-0003"]
+    for event, reason in zip(events, reasons, strict=True):
+        assert event.data == {
+            "agent": "postdoc",
+            "reason": reason,
+        }  # nothing but the reason, and whom it is for
+        assert event.summary == f"{reason} request from student1-g1" and event_class(event) == "research"  # fmt: skip
+    assert len(postdoc()) == 3 and not any("private body" in line for line in postdoc())
+    for student in (
+        lab.agent.lab_id,
+        peer.lab_id,
+    ):  # a student is told of none of them, its own included
+        assert not [line for line in lab.view.catch_up(student, 0) if "request.opened" in line]  # fmt: skip

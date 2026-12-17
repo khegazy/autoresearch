@@ -554,6 +554,9 @@ class FlowTools:
     ) -> Request:
         """Write a ``request`` to the postdoc and its thread, with ``text`` posted as the caller; return the record.
 
+        Also emits the journal event ``request.opened`` addressed to the postdoc, whose summary names only the reason and the
+        requester (it is what wakes an idle postdoc, D-078). Every approach note, report and ``request_postdoc`` comes through here.
+
         Raises
         ------
         Refusal
@@ -581,6 +584,8 @@ class FlowTools:
             show(body or text, "notebook", heading=f"Request from {agent.lab_id}"),
         )
         self._threads = None if self._threads is None else self._threads | {thread}
+        # The postdoc's wake-up: a message in a thread is no journal event, so an idle postdoc would never hear of it (D-078).
+        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={"agent": "postdoc", "reason": reason})  # fmt: skip
         return record
 
     def rewrite(

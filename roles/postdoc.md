@@ -15,9 +15,10 @@ talk to students and the professor). The project's files take precedence on codi
    It is the lab's own account of your situation: requests waiting, approaches awaiting agreement, questions to
    the professor and their answers, and a table of your students. *Why:* your conversation can be compacted or
    restarted at any time, and the lab, not your memory, holds the truth.
-2. **Work through what `lab_state` lists, then wait.** To wait, run `the-lab wait` in the background and do
-   nothing else until it returns (it returns when a trial finishes or a message arrives). *Why:* a session that
-   waits this way spends no tokens, and a polling loop would waste the usage that all agents share.
+2. **Work through what `lab_state` lists, then end your turn.** The lab wakes you with a `[lab]` message when a
+   student sends a request, a report or an approach note, or when an answer arrives. Do not run `the-lab wait`:
+   it needs an experiment label, and you have none, so it fails at once and a loop of it wastes usage. *Why:* a
+   session that has ended its turn spends no tokens, and a polling loop would waste the usage that all agents share.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your current step, write a short note of where you are, and then call the lab tool `wound_down` to say you
    are done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
