@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoresearch.agent import (
     HOOK_SECONDS,
@@ -191,7 +191,8 @@ class AgentsConfig(BaseModel):
     overrides : dict
         ``{role or agent id: ModelEffort}``; an agent id wins over a role.
     supported_models : list[str]
-        Full model ids accepted for auto mode; any other is refused.
+        Full model ids accepted for auto mode. A model of the active profile or of an override that is not one of
+        them refuses the whole section, so ``autoresearch start`` stops before any agent runs (proof S9).
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -203,24 +204,30 @@ class AgentsConfig(BaseModel):
         "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
     ]  # fmt: skip
 
+    @model_validator(mode="after")
+    def _supported(self) -> AgentsConfig:
+        if self.profile not in self.profiles:
+            raise ValueError(f"profile {self.profile!r} is not in profiles")
+        named = {**{f"profile {self.profile}, {r}": e for r, e in self.profiles[self.profile].items()}, **{f"override {k}": e for k, e in self.overrides.items()}}  # fmt: skip
+        if bad := [
+            f"{where}: {e.model!r}"
+            for where, e in named.items()
+            if e.model not in self.supported_models
+        ]:
+            raise ValueError(f"models not in supported_models: {'; '.join(bad)}")
+        return self
+
     def model_for(self, agent_id: str) -> ModelEffort:
         """Return the model and effort of an agent: its override, its role's override, or its profile's."""
         role = role_of(agent_id)
         key = (
             "stand_in" if role == "standin" else role
         )  # the role's name in lab.yaml (spec Section 2.3)
-        entry = (
+        return (
             self.overrides.get(agent_id)
             or self.overrides.get(key)
-            or self.profiles[self.profile][
-                key
-            ]  # KeyError names the missing profile or role
+            or self.profiles[self.profile][key]  # KeyError names the missing role
         )
-        if entry.model not in self.supported_models:
-            raise ValueError(
-                f"{agent_id}: model {entry.model!r} is not in supported_models"
-            )
-        return entry
 
 
 class ResumeRecord(BaseModel):

@@ -360,8 +360,9 @@ def _edit(lab, change):
         lambda d: d["lab_manager"].update(mystery=1),
         lambda d: d.pop("agents"),
         lambda d: d["agents"].update(image=3),
+        lambda d: d["agents"].update(supported_models=["claude-opus-5-5"]),  # S9: the profile's models are not supported
     ],
-    ids=["instance", "no-scratch", "relative", "negative-memory", "zero-grace", "unknown-key", "no-agents", "image-type"],
+    ids=["instance", "no-scratch", "relative", "negative-memory", "zero-grace", "unknown-key", "no-agents", "image-type", "unsupported-model"],
 )  # fmt: skip
 def test_a_bad_configuration_is_refused_before_anything_starts(lab, change):
     lab.write_config()
