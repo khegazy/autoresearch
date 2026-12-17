@@ -59,6 +59,9 @@ class FakeProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         def do_GET(self):
             self.server.requests.append((self.path, dict(self.headers)))
             answer = {"ok": True, "tools": [{"name": "lab_state", "description": "View.", "input_schema": {"type": "object", "properties": {}}}]} if self.path == "/lab/v1/tools" else {"status": "ok", "label": "x", "done": False}  # fmt: skip
+            if self.path.startswith("/api/v1/wait") and getattr(self.server, "release", None):  # fmt: skip
+                self.server.release.wait()  # S2: the long poll of ``the-lab wait`` is held until the test releases it
+                answer = {"experiment": {"status": "completed", "label": "x"}}
             body = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
