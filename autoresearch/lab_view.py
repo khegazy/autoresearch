@@ -81,8 +81,9 @@ ADDRESSED = frozenset(
         "agent.stop_gate_exhausted",
         "agent.replaced",
         "request.opened",
+        "request.replied",
     }
-)  # with ``data.agent``; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` (always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc (D-078)
+)  # with ``data.agent``; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, the postdoc's reply, wakes the student that asked; D-078)
 ROLE_SUMMARY = {
     "student": "You are a student: you work on an approach to a problem, submit trials, and report to the postdoc.",
     "postdoc": "You are the postdoc: you agree to approaches, answer the students, judge reports and share the budget.",

@@ -99,8 +99,9 @@ A pause has no wind-down: it is used when usage is near the limit, where waiting
 
 **Waking (G24).** `Control.wake` is the fourth part of `Control.cycle`; it nudges idle agents that have
 news (`docs/design/sessions.qmd` Section 2.6); for the postdoc, which has no experiment to wait on and ends its turn, the news is
-the journal event `request.opened` that every student request, report and approach note emits (D-078). It nudges an agent at most three times in a row with no progress in
-between (`NUDGES_WITHOUT_PROGRESS`); then it raises `agent.no_progress` and nudges that agent no more until it makes
+the journal event `request.opened` that every student request, report and approach note emits, and for a student the
+postdoc's reply, `request.replied` (D-078). It nudges an agent at most three times in a row with no progress in
+between (`NUDGES_WITHOUT_PROGRESS`; the postdoc's progress is its newest decision or answered request, `progress_times`); then it raises `agent.no_progress` and nudges that agent no more until it makes
 progress.
 
 ### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))

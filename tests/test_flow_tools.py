@@ -1911,3 +1911,38 @@ def test_a_students_request_report_or_approach_note_is_news_for_the_postdoc_only
         peer.lab_id,
     ):  # a student is told of none of them, its own included
         assert not [line for line in lab.view.catch_up(student, 0) if "request.opened" in line]  # fmt: skip
+
+
+def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the_postdocs_progress(tmp_path):  # fmt: skip
+    """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up); a student's own
+    post emits nothing. The answered request is the postdoc's progress, so a postdoc woken for it can be woken again."""
+    from autoresearch.control import progress_times
+
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def replied(agent):
+        return [
+            line for line in lab.view.catch_up(agent, 0) if "request.replied" in line
+        ]
+
+    asked(lab)
+    before = progress_times(lab.notebook, tmp_path / "no-state").get(
+        "postdoc", 0.0
+    )  # the lab's set-up may hold its decisions
+    lab.call(lab.agent, "reply_request", request="R-0001", text="one more detail")
+    assert replied(lab.agent.lab_id) == []  # the student's own post wakes nobody
+    lab.call(
+        POSTDOC, "reply_request", request="R-0001", text="try Adam", summary="Use Adam."
+    )
+    events = [
+        e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"
+    ]
+    assert [(e["subject"], e["data"]) for e in events] == [
+        ("R-0001", {"agent": lab.agent.lab_id})
+    ]
+    assert (
+        len(replied(lab.agent.lab_id)) == 1
+        and replied(peer.lab_id) == []
+        and replied("postdoc") == []
+    )
+    assert progress_times(lab.notebook, tmp_path / "no-state")["postdoc"] > before

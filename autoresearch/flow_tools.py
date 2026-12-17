@@ -907,6 +907,10 @@ class FlowTools:
         )  # before the post: a refused summary posts nothing
         self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
         self.rewrite(updated)
+        if (
+            agent.role == "postdoc"
+        ):  # the student's wake-up, as request.opened is the postdoc's (D-078)
+            emit(self.sub.events, "request.replied", request.id, f"the postdoc {status} {request.id}", data={"agent": request.student})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports

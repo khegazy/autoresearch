@@ -1519,9 +1519,13 @@ decisions, and what would reverse each.
 - **What would reverse it.** A way for an idle agent to be woken by a message in the_lab.api itself (then the event is
   redundant), or the postdoc being woken so often that the nudge bound (`NUDGES_WITHOUT_PROGRESS`) fires: then one
   event for a burst, or a longer `nudge_min_minutes` for the postdoc.
-- **Not fixed here.** A student that has stopped because a request of its own is open (the Stop gate allows it) is not woken by
-  the postdoc's answer: `reply_request` writes no journal event for it. Also not fixed: `progress_times` counts only trials,
-  checkpoints, findings and reports of an agent, and the postdoc writes none of them, so its count of nudges without progress
-  never starts again, and after `NUDGES_WITHOUT_PROGRESS` wake-ups the lab nudges the postdoc no more and raises
-  `agent.no_progress`. The lead decides what counts as the postdoc's progress (for example its own marks and agreements in the decision log).
+- **Both gaps the builder left, fixed by the lead.** (1) A student that stopped while a request of its own was open (the
+  Stop gate allows it) was never woken by the postdoc's answer, a message in a thread. A reply of the postdoc
+  (`reply_request`) now emits `request.replied`, addressed to the student that asked (`data.agent`), also in
+  `lab_view.ADDRESSED` and journal only; a student's own post emits nothing. (2) `progress_times` counted only trials,
+  checkpoints, findings and reports, which the postdoc never writes, so its count of nudges without progress never
+  started again: after `NUDGES_WITHOUT_PROGRESS` (3) wake-ups the lab would have nudged it no more. The postdoc's
+  progress is now its newest decision with `by: postdoc` (a mark, a budget, a pool extension) or request it answered or
+  closed (the request file's age), which every agreement, verdict and reply leaves. A postdoc that is woken and does
+  nothing still stops being nudged after three.
 - **No step for the owner.** Nothing needs doing by hand, so `docs/user/setup.qmd` is unchanged.

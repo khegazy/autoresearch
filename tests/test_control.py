@@ -34,9 +34,10 @@ from autoresearch.control import (
     sdk_usage_reading,
     serve_control,
 )
+from autoresearch.durable import JsonlLog
 from autoresearch.lab_tools import make_handler
 from autoresearch.lab_view import LabView
-from autoresearch.records import RunRecord, write_record
+from autoresearch.records import RunRecord, append_decision, write_record
 from autoresearch.sessions import admission_order
 
 from helpers import make_agent, make_control, wait_for
@@ -1657,11 +1658,20 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
     (state / "runs" / "T-000124" / "run.json").write_text(
         "{broken"
     )  # skipped, not fatal
+    log = JsonlLog(notebook / "decisions.jsonl")
+    for by, at in (
+        ("postdoc", "2026-12-14T08:00:00Z"),
+        ("lab_manager", "2026-12-15T08:00:00Z"),
+    ):  # only the postdoc's own count
+        append_decision(log, kind="budget_allocation", by=by, target="student1-g1", value={"problem": "P-001", "node_hours_milli": 1000, "trials": 10}, at=at)  # fmt: skip
     found = progress_times(notebook, state)
     run_time = (state / "runs" / "T-000123" / "run.json").stat().st_mtime
     assert found == {
         "student1-g1": max(epoch("2026-12-14T12:00:00Z"), run_time),
         "student2-g1": epoch("2026-12-14T11:00:00Z"),
+        "postdoc": epoch(
+            "2026-12-14T08:00:00Z"
+        ),  # D-078: its decisions (and the requests it answered, test_flow_tools)
     }
 
 

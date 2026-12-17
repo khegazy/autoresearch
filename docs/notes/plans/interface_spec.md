@@ -1805,6 +1805,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `question.answered`, `approval.decided`, `relay.sent` | journal only, never a ping | no | none | Section 7; the hooks read the first two (R5-43) |
 | `agent.replaced` | journal only, never a ping; addressed to the postdoc (`data.agent: postdoc`), whose hook reads it | no | none | `Control.replace`: the old student's open requests were closed with the reason "agent replaced" (`FlowTools.close_replaced`; Q-FLOW-2, D-073) |
 | `request.opened` | journal only, never a ping; addressed to the postdoc (`data.agent: postdoc`), whose hook reads it | no | none | `FlowTools.open_request`: a student's request, report or approach note reached the postdoc; the summary names only the reason and the requester; wakes an idle postdoc (D-078) |
+| `request.replied` | journal only, never a ping; addressed to the student who asked (`data.agent`), whose hook reads it | no | none | `FlowTools.reply_request` by the postdoc: the request is answered or closed; the summary names only the request id and its new status; wakes an idle student (D-078) |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 

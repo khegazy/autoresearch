@@ -103,6 +103,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "question.answered": ("journal", False, "research"),
     "approval.decided": ("journal", False, "research"),
     "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a replaced student's open requests and questions were closed (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
+    "request.replied": ("journal", False, "research"),  # the postdoc answered or closed a student's request: wakes that idle student (``FlowTools.reply_request``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
     "relay.sent": ("journal", False, "research"),
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
