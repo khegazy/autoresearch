@@ -795,15 +795,23 @@ class Sessions:
                         work / "home" / ".claude"
                     )  # it has no managed settings (``agent.READ_DIRS``)
                     folder.mkdir(exist_ok=True)
-                    if (
-                        folder.is_symlink()
-                    ):  # the stand-in writes its home: never follow a link it made
-                        raise ValueError(f"{folder} is a symbolic link")
-                    try:  # as ``write_first_run_state``: created once, never through a link, then left to the agent
-                        fd = os.open(folder / "settings.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)  # fmt: skip
+                    # The stand-in writes its home: never follow a link it made. The folder is opened without following one and the
+                    # file made relative to that handle, so no link can appear in between (as ``write_first_run_state``: made once).
+                    try:
+                        home_fd = os.open(
+                            folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                        )
+                    except OSError as error:
+                        raise ValueError(
+                            f"{folder} is a symbolic link or not a folder"
+                        ) from error
+                    try:
+                        fd = os.open("settings.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd)  # fmt: skip
                     except FileExistsError:
-                        pass
-                    else:
+                        fd = None
+                    finally:
+                        os.close(home_fd)
+                    if fd is not None:
                         with os.fdopen(fd, "w") as handle:
                             json.dump({"permissions": {"additionalDirectories": [*READ_DIRS, AGENT_HOME]}}, handle, indent=2)  # fmt: skip
                 write_first_run_state(
