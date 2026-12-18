@@ -597,7 +597,7 @@ templates:
     entry: ["/usr/local/bin/python", "-m", "poisson1d.train"]   # as run by WP5's site test
     image: <trial image>@sha256:<digest>
     workdir: examples              # proposed in revision 5; default "."
-    overridable: ["model.*", "train.lr", "train.lr_decay", "train.lr_decay_every", "train.n_residual"]
+    overridable: ["model", "model.*", "train.lr", "train.lr_decay", "train.lr_decay_every", "train.n_residual"]   # "model": the group choice (model=mlp), so the baseline runs on any commit (D-081)
     seed_key: seed
     steps_key: train.steps
     max_steps: 20000

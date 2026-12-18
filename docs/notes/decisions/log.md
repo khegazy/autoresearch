@@ -1730,6 +1730,12 @@ decisions, and what would reverse each.
   progress too (`control.progress_times` reads `requests/*.md`); an approach note, a report and a question to the
   postdoc each open one. The no-progress watchdog reads the same times, so a student that only files requests is not
   reported as stuck; the postdoc's marks of unwarranted requests, and their allowances from phase 3, bound that case.
+- **Fault 9: a student could not run the baseline on its own commit.** student1 made its model the default of its
+  branch, and then asked how to compare with the baseline on the same seeds: the template allowed `model.*` but not
+  the group key `model`, so `model=mlp` was refused (gate 2 matches the key against the globs, and `model` matches no
+  `model.*`). The spec's example template had the same gap, although its own text names a group choice
+  (`model=fourier_multi`) as the way to pick a committed model. Fixed in the spec's example and the test lab's
+  `lab.yaml`: `overridable` lists `model` as well. No code change; the lab's tests already listed both.
 - **The review (Opus, fresh context) found four more faults, all fixed.**
   1. The ping table's test was not told of the new event.
   2. A student with no share and no approach was missing from the postdoc's `lab_state`, so nobody would ever wake
