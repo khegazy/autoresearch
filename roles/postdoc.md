@@ -49,7 +49,9 @@ talk to students and the professor). The project's files take precedence on codi
   the pool with a `reason`. Beyond the limits in `lab.yaml` these become approval requests for the professor, and
   the lab applies them once the professor approves. You never raise a limit yourself.
 - **Problems.** `write_problem_statement` writes a problem: the question, the success test, the baseline, the
-  site, and optionally a pool. The professor's own items are locked to you.
+  site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
+  student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems` list
+  is empty is waiting for you. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`.
 

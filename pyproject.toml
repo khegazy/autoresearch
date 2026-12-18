@@ -21,6 +21,7 @@ dependencies = [
   "uvicorn>=0.42",
   "websockets>=14,<17",
   "wandb>=0.31.3",  # the upload child of ``Submission.upload`` (D-072); the names of ``rread.WANDB_SETTINGS`` are those of this version
+  "ruamel-yaml>=0.18",
 ]
 
 [project.scripts]

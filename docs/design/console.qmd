@@ -205,7 +205,9 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
 - **Token use** on the Agents page ("when a lab-side reading exists") is not shown; `Control` does not keep
   the last reading in a form the console can read.
 - **The sentence a `professor_present` item quotes** is not shown: no record stores `professor_words` yet.
-- **Comments in `lab.yaml`** are lost when the settings form rewrites it (`yaml.safe_dump`).
+- **Comments in `lab.yaml`** stay when the settings form changes it: it reads and writes the file round trip
+  (`ruamel.yaml`), so only the changed values differ, apart from extra spaces that aligned values after a key
+  (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed).
 - **`resume`** is a button although the spec lists pause, stop and replace: a paused agent could otherwise
   only be restarted from the command line.
 - **The stand-in's password** is drawn by `serve`, not by `autoresearch start` as the spec says; the effect

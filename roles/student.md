@@ -33,7 +33,8 @@ whom you may ask). The project's files take precedence on coding conventions.
 1. **Choose an approach.** It is your own choice; nobody hands you a method. State it with `write_approach_note`: a
    `claim` that an experiment could show false (one line of at most 200 characters; the professor reads it as your
    one-sentence summary), the `first_decisive_test`, your own `kill_criterion`, the
-   `budget_request`, the `template` and `trial_steps` of your trials, and what it builds on. The note goes to the
+   `budget_request`, the `template` and `trial_steps` of your trials (`read_rules` lists the lab's templates, the keys
+   each lets you override and its most steps), and what it builds on. The note goes to the
    postdoc, who agrees to it or objects. If the postdoc objects you may still proceed after the objection
    window, and the objection is recorded. Change the plan later with `amend_approach`; touching the success test,
    the evaluation or the pool needs the postdoc.
@@ -84,7 +85,8 @@ after you.
 You may reach the postdoc only through `request_postdoc`, and `reply_request` inside the thread that opens. Give
 the `reason` (one of `approach_note`, `report_verdict`, `blocked`, `problem_change`, `more_budget`, `early_kill`,
 `early_success`, `overlap`, `alert`, `fault`), the `problem`, the `fields` that reason needs, and a short `text`.
-Call `request_postdoc` with reason `blocked` when you are stuck, saying what you tried and where you searched.
+Call `request_postdoc` with reason `blocked` when you are stuck: `attempts` is a list of at least two things you
+tried, and `searched` is where you looked, one sentence or a list of them.
 *Why:* one postdoc serves every student, so requests are for the listed reasons only; do not report small steps.
 
 ## Numbers: never type a result

@@ -1686,3 +1686,45 @@ decisions, and what would reverse each.
   its home). Folders listed in user or managed settings "count as working directories", and only a project's
   settings need the trust dialog (https://code.claude.com/docs/en/permissions).
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-081. What the test lab's first problem showed (17 Dec 2026).**
+- **The wake-up chain worked.** After the restart on the D-080 fixes, the stand-in described the problem to the
+  postdoc (`relay.sent`), the postdoc opened P-001, student1 asked a `blocked` request and the postdoc answered it
+  within a minute (`request.opened`, `request.replied`).
+- **Fault 4: a new problem woke students that could not see it.** A student sees a problem once it has an approach to it
+  or a share of its pool (`lab_state`, spec Sec. 5.4), and the postdoc had given no share yet. Woken by `problem.opened`
+  (D-080), student1 found `"problems": []` three times and asked the postdoc where P-001 was; the postdoc answered by
+  giving it a share. Fixed: `LabView.problems_of` is the one rule for what a student sees, which `student_view` and
+  the Stop gate both call, so a student may stop while it sees no problem, not only while the lab has none.
+  `problem.opened` is no longer news for any agent. A share is: `allocate_budget`, and the step that applies an
+  approved `large_compute` share, emit `budget.allocated` addressed to the student (`lab_view.ADDRESSED`), which wakes it.
+- **Fault 5: no tool named the lab's trial templates.** An approach note needs a `template` and `trial_steps`, and the
+  note is refused unless the template is one of `lab.yaml`'s and the steps within its `max_steps`. Neither
+  `lab_state` nor `read_rules` returned the templates, although the spec says agents read settings through those two
+  tools (the "one home per value" rule). student2 guessed the project's name twice, was refused twice, and could not
+  go on. Fixed: `read_rules` returns each template by name with what an agent chooses within (`overridable`,
+  `max_steps`, `seconds_per_step`, `data`); not its `entry` or `image`, which only the lab uses. The student role file
+  says where to find them.
+- **Fault 6: the `blocked` request refused a natural shape and said the wrong thing.** `attempts` had to be a list and
+  `searched` a single sentence, but nothing told the agent so, and a list in `searched` was refused with "every field
+  of blocked is a non-empty sentence", which contradicts the list `attempts`. student2 tried six shapes, gave up, and
+  the Stop gate then blocked it eight times. Fixed: `searched` is one sentence or a list of them, every entry of both
+  must be a non-empty string, and the refusal states both shapes; the student role file states them too.
+- **Fault 7: the settings form erased the owner's notes in `lab.yaml`.** The stand-in set `acceptance.delta`,
+  `acceptance.seeds` and `evaluation.overfit_gap` through the console, as its role allows, and each write dumped the
+  whole file with `yaml.safe_dump`: every comment (why `max_steps` is 40000, where `seconds_per_step` was measured,
+  the Slack plan) was gone, and the layout too. It was a known limit (`docs/design/console.qmd`). Fixed with
+  `ruamel.yaml` (a new dependency), which reads and writes the file round trip: comments, order, quotes and flow
+  style stay, `null` stays `null`, and only extra spaces that aligned values are lost. The settings are validated as
+  written. The test lab's comments are back from its commit of 17 Dec 2026 06:56, with the stand-in's values kept.
+- **The review (Opus, fresh context) found four more faults, all fixed.**
+  1. The ping table's test was not told of the new event.
+  2. A student with no share and no approach was missing from the postdoc's `lab_state`, so nobody would ever wake
+     it; a replaced student's successor starts with no share and was in the same place. Now the postdoc's `students`
+     lists every registered student with the `problems` it sees (empty: it waits for a share), the postdoc role file
+     says to give shares after opening a problem, and `close_replaced` tells the postdoc of every replace (once,
+     found in the journal), naming the successor's need for a share, even when no request was open.
+  3. A zero share (how the postdoc takes one back) counted as seeing the problem, so the Stop gate kept a student
+     with nothing to run. 4. A zero share also sent `budget.allocated`. Both now go through `lab_view.has_work`: a share
+     counts only with trials and node-hours above zero. The review's tests are kept in `tests/test_d081_review.py`.
+- **No step for the owner.** Nothing needs doing by hand.

@@ -146,7 +146,7 @@ agent that is idle and has news. **News** is exactly what the agent's next `Post
 (`Sessions.catch_up_events`, the filter of `LabView.items`): the end of its own trial, a mark, an answer,
 an approval, an alert, its own `agent.stop_gate_exhausted` (spec 5.4: "resumes the session with a
 message"), and for the postdoc `request.opened`, which `FlowTools.open_request` emits for each request, report and approach note a
-student sends, and `request.replied`, which a reply in a request's thread emits for the other side: the student that asked, or the postdoc (D-078). Messages through the_lab.api are not journal events and do not wake anyone; only a student's
+student sends, and `request.replied`, which a reply in a request's thread emits for the other side: the student that asked, or the postdoc (D-078), and for a student `budget.allocated`, its share of a problem (D-081). Messages through the_lab.api are not journal events and do not wake anyone; only a student's
 `the-lab wait <label>` returns on one.
 
 What `nudge` requires, all of it, else it returns `False` and changes nothing:

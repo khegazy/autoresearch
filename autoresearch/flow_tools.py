@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import LabView
+from autoresearch.lab_view import LabView, has_work
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -639,19 +639,23 @@ class FlowTools:
         return closed
 
     def close_replaced(self, old: str, new: str) -> str:
-        """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if nothing was open.
+        """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if it was given already.
 
         Every unclosed request of ``old`` is closed with the closing summary "agent replaced", unless the postdoc already wrote one
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
         what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
-        (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. A second call for the
-        same student finds nothing open and says nothing, so a replace that is repeated after a crash tells once.
+        (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
+        nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then
+        (D-081). A second call for the same student finds the notice in the journal and says nothing, so a replace that is
+        repeated after a crash tells once.
         """
-        if not (ids := self.close_request(old, summary=CLOSED_BY_REPLACE)):
+        if any(e["event"] == "agent.replaced" and e["subject"] == old for e in read_jsonl(self.sub.events.path)):  # fmt: skip
             return ""
-        text = f"{old} was replaced by {new}; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}. Its trials run on."  # fmt: skip
+        ids = self.close_request(old, summary=CLOSED_BY_REPLACE)
+        closed = f"; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}" if ids else ""  # fmt: skip
+        text = f"{old} was replaced by {new}{closed}. Its trials run on. {new} sees no problem until you give it a share (allocate_budget)."  # fmt: skip
         emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
         return text
 
@@ -835,15 +839,12 @@ class FlowTools:
         sub = self.sub
         sub.find(Problem, a.problem)
         values = [a.fields[k] for k in wanted]
-        if a.reason == "blocked" and not (
-            isinstance(values[0], list)
-            and len([x for x in values[0] if isinstance(x, str) and x.strip()]) >= 2
-        ):
-            raise Refusal(
-                "invalid",
-                "blocked needs attempts: a list of at least two things you tried",
-            )
-        if a.reason in ("early_kill", "early_success"):
+        if a.reason == "blocked":
+            attempts, searched = values
+            searched = [searched] if isinstance(searched, str) else searched
+            if not (isinstance(attempts, list) and len(attempts) >= 2 and isinstance(searched, list) and searched and all(isinstance(x, str) and x.strip() for x in attempts + searched)):  # fmt: skip
+                raise Refusal("invalid", "blocked needs attempts: a list of at least two sentences, each a thing you tried; and searched: where you looked, one sentence or a list of them")  # fmt: skip
+        elif a.reason in ("early_kill", "early_success"):
             mine = {
                 t
                 for t, r in sub.runs.items()
@@ -855,12 +856,10 @@ class FlowTools:
                 and all(t in mine for t in values[0])
             ):
                 raise Refusal("invalid", "trials is a list of your own trial ids")
-        elif not all(
-            isinstance(v, str) and v.strip()
-            for v in (values if a.reason != "blocked" else values[1:])
-        ):
+        elif not all(isinstance(v, str) and v.strip() for v in values):
             raise Refusal(
-                "invalid", f"every field of {a.reason} is a non-empty sentence"
+                "invalid",
+                f"every field of {a.reason} ({', '.join(wanted)}) is a non-empty sentence",
             )
         record = self.open_request(
             agent, a.reason, a.problem, a.fields, a.links, a.text
@@ -1189,6 +1188,8 @@ class FlowTools:
                 target=a.student,
                 value=change,
             )
+            if has_work(change):
+                emit(sub.events, "budget.allocated", problem.id, f"the postdoc gave {a.student} a share of {problem.id}", data={"agent": a.student})  # fmt: skip
             return {"allocation": {**change, "node_hours": a.node_hours}}
         return self.ask_approval(
             agent,
@@ -1305,8 +1306,8 @@ class FlowTools:
             sub.events,
             "problem.opened",
             number,
-            f"the postdoc opened {number}; read it with lab_state",
-        )  # wakes the idle students (``lab_view.BROADCAST``)
+            f"the postdoc opened {number}",
+        )  # journal only: a student sees a problem once it has a share of it, and ``budget.allocated`` wakes it
         return {"problem": number}
 
     def write_digest_commentary(
@@ -1359,6 +1360,8 @@ class FlowTools:
                 append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
                 continue
             append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
+            if kind == "budget_allocation" and has_work(subject.change):
+                emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
 
     def step(self) -> None:
         """One pass of what moves by itself: objection windows, then approved budgets (call under the lab's lock)."""

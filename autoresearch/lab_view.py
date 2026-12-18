@@ -52,7 +52,7 @@ from autoresearch.records import (
     list_records,
     read_decisions,
 )
-from autoresearch.sessions import Sessions
+from autoresearch.sessions import Sessions, role_of
 from autoresearch.show import show
 from autoresearch.submission import CANCELLABLE, POOLED, Submission
 from autoresearch.trial import write_durable
@@ -71,7 +71,6 @@ TRIAL_NEWS = (
 )  # an own trial's states an agent is told of
 BROADCAST = frozenset({
     "alert.raised", "alert.cleared", "key_finding.posted", "key_finding.finalized", "finding.retracted",
-    "problem.opened",
 })  # fmt: skip
 ADDRESSED = frozenset(
     {
@@ -83,8 +82,20 @@ ADDRESSED = frozenset(
         "agent.replaced",
         "request.opened",
         "request.replied",
+        "budget.allocated",
     }
-)  # with ``data.agent``; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
+)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
+
+
+def has_work(share: dict[str, Any]) -> bool:
+    """Say whether a share of a problem (a ``budget_allocation`` value) lets a student run anything: trials and node-hours both above zero.
+
+    A zero share is how the postdoc takes one back (the newest decision counts), so it neither shows the problem to the
+    student nor wakes it (review of D-081).
+    """
+    return bool(share.get("trials")) and bool(share.get("node_hours_milli"))
+
+
 ROLE_SUMMARY = {
     "student": "You are a student: you work on an approach to a problem, submit trials, and report to the postdoc.",
     "postdoc": "You are the postdoc: you agree to approaches, answer the students, judge reports and share the budget.",
@@ -289,9 +300,9 @@ class LabView:
         in flight, a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
-        with an extension requested ... usage pause, an approval pending, queue held"), the lab has no problem yet (the first
+        with an extension requested ... usage pause, an approval pending, queue held"), it sees no problem (:meth:`problems_of`; the first
         live run, 17 Dec 2026: students started before the postdoc's first problem were blocked until the gate let them go,
-        at every nudge; ``problem.opened`` wakes them), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
+        at every nudge; ``budget.allocated`` wakes them), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
         The count of blocks is a file (:meth:`blocks_file`).
         """
@@ -320,7 +331,7 @@ class LabView:
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
-            or not list_records(sub.notebook, Problem)  # no problem yet: nothing to work on; ``problem.opened`` wakes it (live run, 17 Dec 2026)
+            or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
         )  # fmt: skip
         counter = self.blocks_file(me)
         try:
@@ -372,7 +383,10 @@ class LabView:
                 (d.id for d in list_records(sub.notebook, Digest)), default=None
             )
             students = sorted(
-                {a.student for a in list_records(sub.notebook, Approach)}
+                {
+                    a for a in self.sessions.load()[0] if role_of(a) == "student"
+                }  # one with no share yet too: it waits for one (D-081)
+                | {a.student for a in list_records(sub.notebook, Approach)}
                 | {
                     s
                     for p in list_records(sub.notebook, Problem)
@@ -402,6 +416,7 @@ class LabView:
                     "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in CANCELLABLE),
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                     "paused": sub.agent_state(s) == "paused",
+                    "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
                 } for s in students],
             }  # fmt: skip
         else:
@@ -582,7 +597,7 @@ class LabView:
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
         mine = [a for a in list_records(sub.notebook, Approach) if a.student == student]
-        problems = [p for p in list_records(sub.notebook, Problem) if p.id in {a.problem for a in mine} or student in sub.allocations(p.id)]  # fmt: skip
+        problems = self.problems_of(student)
         reports = [
             r for r in list_records(sub.notebook, Report) if r.originator == student
         ]
@@ -626,6 +641,12 @@ class LabView:
         if asked is not None:
             asked.set()
         return {"acknowledged": asked is not None}
+
+    def problems_of(self, student: str) -> list[Problem]:
+        """Return the problems ``student`` sees: those of its own approaches and those it has a share of (spec Sec. 5.4) that is not zero (:func:`has_work`)."""
+        sub = self.sub
+        own = {a.problem for a in list_records(sub.notebook, Approach) if a.student == student}  # fmt: skip
+        return [p for p in list_records(sub.notebook, Problem) if p.id in own or has_work(sub.allocations(p.id).get(student, {}))]  # fmt: skip
 
     def problem_view(self, problem: Problem, student: str | None) -> dict[str, Any]:
         """Return one problem as a student sees it: question, success test, pool and allocation left, the gate that would refuse the next trial, the current best (rounded).

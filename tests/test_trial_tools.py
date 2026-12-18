@@ -351,6 +351,15 @@ def test_read_rules_shows_the_rule_the_settings_and_the_callers_budgets_never_th
         "trials": 4000,
         "days": 14,
     }
+    template = lab.sub.lab.templates["poisson"]
+    assert mine["templates"] == {
+        "poisson": {
+            "overridable": template.overridable,
+            "max_steps": template.max_steps,
+            "seconds_per_step": template.seconds_per_step,
+            "data": [str(d) for d in template.data],
+        }
+    }  # the names a student writes in an approach note (live run, 17 Dec 2026)
     assert lab.call(PEER, "read_rules")["budgets"]["allocations"] == {}
     assert (
         lab.call(POSTDOC, "read_rules")["budgets"]["allocations"]

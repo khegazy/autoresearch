@@ -50,6 +50,7 @@ import asyncio
 import getpass
 import hashlib
 import hmac
+import io
 import json
 import logging
 import math
@@ -71,6 +72,7 @@ from urllib.parse import parse_qs
 import httpx
 import numpy as np
 import yaml
+from ruamel.yaml import YAML
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -1835,7 +1837,12 @@ class Console:
         if not changes:
             raise Refused(400, "no field was filled in")
         file = self.private / "lab.yaml"
-        raw = yaml.safe_load(file.read_text())
+        # Round trip, so that the owner's comments, order and flow style stay (the first live run, 17 Dec 2026,
+        # lost every comment of lab.yaml to safe_dump); only the extra spaces that align values are not kept.
+        rt = YAML()
+        rt.preserve_quotes, rt.width = True, 4096
+        rt.representer.add_representer(type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null"))  # fmt: skip
+        raw = rt.load(file.read_text())
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -1849,9 +1856,11 @@ class Console:
                 ):
                     raise Refused(400, f"{key} must be a finite number{', not negative' if key == 'evaluation.overfit_gap' else ''}")  # fmt: skip
             raw.setdefault(section, {})[name] = value
+        buffer = io.StringIO()
+        rt.dump(raw, buffer)
         Settings.model_validate(
-            raw
-        )  # delta > 0, alpha in (0, 1), seeds >= 2, ranking keys known
+            yaml.safe_load(buffer.getvalue())
+        )  # what is written: delta > 0, alpha in (0, 1), seeds >= 2, ranking keys known
         if "ranking.keys" in changes and not raw["ranking"]["keys"]:
             raise Refused(400, "ranking.keys names at least one key")
         if len(changes.get("rule_text", "")) > BODY_MAX_CHARS:
@@ -1860,7 +1869,7 @@ class Console:
             [self.private / "acceptance" / "rule.md"] if "rule_text" in changes else []
         )
         before = {p: p.read_text() if p.exists() else None for p in paths}
-        write_durable(file, yaml.safe_dump(raw, sort_keys=False), 0o600)
+        write_durable(file, buffer.getvalue(), 0o600)
         if "rule_text" in changes:
             paths[1].parent.mkdir(exist_ok=True)
             write_durable(paths[1], changes["rule_text"] + "\n", 0o600)

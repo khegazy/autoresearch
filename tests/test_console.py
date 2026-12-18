@@ -729,6 +729,28 @@ def test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits
     assert "working_mean" not in rig.get("/settings").text and "Accept when better" not in rig.get("/settings").text  # fmt: skip
 
 
+def test_the_settings_form_keeps_the_owners_comments_and_changes_only_its_lines(
+    tmp_path,
+):
+    """The first live run (17 Dec 2026): the form rewrote lab.yaml with ``yaml.safe_dump`` and lost every comment of it."""
+    rig = settings_rig(tmp_path)
+    file = rig.lab.private / "lab.yaml"
+    text = "# The owner's notes on this lab.\n" + file.read_text()
+    lines = text.splitlines(keepends=True)
+    at = next(i for i, line in enumerate(lines) if line.startswith("  delta:"))
+    lines[at] = lines[at].rstrip("\n") + "   # set from the baseline's spread\n"
+    file.write_text("".join(lines))
+    subprocess.run(["git", "-C", rig.lab.private, "commit", "-qam", "comments"], check=True)  # fmt: skip
+    assert rig.act("/settings", **{"acceptance.delta": "0.25"}).status_code == 200
+    after = file.read_text().splitlines(keepends=True)
+    changed = [(x, y) for x, y in zip(lines, after, strict=True) if x != y]
+    assert after[0] == "# The owner's notes on this lab.\n" and len(changed) == 1
+    assert changed[0][1].startswith("  delta: 0.25") and changed[0][1].endswith(
+        "# set from the baseline's spread\n"
+    )
+    assert lab_yaml(rig)["acceptance"]["delta"] == 0.25
+
+
 @pytest.mark.parametrize("key", ["lab.phase", "acceptance.primary_score", "budget.lab_checks", "evaluation.scorer_timeout_minutes", "paths.scratch", "ranking", "csrf2"])  # fmt: skip
 def test_the_settings_form_refuses_every_key_outside_its_six(tmp_path, key):
     rig = settings_rig(tmp_path)

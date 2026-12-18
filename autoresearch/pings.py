@@ -64,7 +64,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "meeting.professor_requested": ("professor", True, "research"),
     "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close"
     "alert.raised": ("professor", True, "research"),
-    "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement: news for every agent, which wakes the idle students (``FlowTools.write_problem_statement``; ``lab_view.BROADCAST``)
+    "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement (``FlowTools.write_problem_statement``); no agent's news: a student sees a problem once it has a share
+    "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it
     "alert.cleared": ("professor", False, "research"),
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),
@@ -103,7 +104,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     # (lab_view.ADDRESSED); ``relay.sent`` marks the stand-in present (spec Section 3.2).
     "question.answered": ("journal", False, "research"),
     "approval.decided": ("journal", False, "research"),
-    "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a replaced student's open requests and questions were closed (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
+    "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a student was replaced, that its open requests were closed, and that the successor needs a share (D-081) (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
     "relay.sent": ("journal", False, "research"),

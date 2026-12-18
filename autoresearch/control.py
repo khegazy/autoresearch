@@ -1182,7 +1182,7 @@ class Control:
         "Something addressed to it" is what the agent's ``PostToolUse`` hook would say at its next tool call
         (``Sessions.catch_up_events``, the one filter of ``LabView.items``: the end of its own trial, a mark, an
         answer, an approval, an alert, its own ``agent.stop_gate_exhausted``, and for the postdoc ``request.opened``: a
-        student's request, report or approach note, and ``request.replied``, a reply in a request's thread, for the other side; D-078); an idle agent makes no tool call,
+        student's request, report or approach note, and ``request.replied``, a reply in a request's thread, for the other side; D-078; and for a student ``budget.allocated``, its share of a problem, before which it may stop; D-081); an idle agent makes no tool call,
         so the lab resumes it instead. :meth:`Sessions.nudge` decides whether the agent is idle and keeps the
         minimum interval, so N events in a burst give one nudge. Messages through the_lab.api are not
         journal events and are not seen here (a student's ``the-lab wait <experiment label>`` returns on one; S2).
