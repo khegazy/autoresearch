@@ -18,7 +18,9 @@ updated 2026-12-17.
 1. **#35**: agents are woken when there is news for them (the postdoc for its students' requests, a student for the
    postdoc's answer; D-078); an unsupported model is refused at start-up (S9); the S2 and S9 site tests; a command
    just after `start` waits for the lab manager; two rehearsal fixes; the faults the first live run of the test lab
-   found (D-080 to D-083). Ready to merge once CI is green.
+   found (D-080 to D-085). Ready to merge once CI is green.
+2. **#36** (stacked on #35): the postdoc's notes record the professor's own words when it says an idea came from
+   the professor, and those words are shown in the console and the digest (D-086). Merge after #35.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
