@@ -575,7 +575,54 @@ def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
         assert absent not in text, absent
     assert dict(line.split("=", 1) for line in env.splitlines()).keys() == {"CLAUDE_CODE_OAUTH_TOKEN", "STANDIN_CONSOLE_PASSWORD"}  # fmt: skip
     assert "pw-of-the-standin" in env and "pw-of-the-standin" not in text
-    assert argv[argv.index("-w") + 1] == "/home/agent" and "claude" in argv
+    assert argv[argv.index("-w") + 1] == "/home/agent/desk" and "claude" in argv
+    # The first live run (17 Dec 2026): a stand-in in its home stopped at the theme and the session-only trust dialog
+    state = json.loads((lab.scratch / "standin" / "home" / ".claude.json").read_text())
+    assert (
+        state["hasCompletedOnboarding"]
+        and state["projects"]["/home/agent/desk"]["hasTrustDialogAccepted"]
+    )
+    assert (lab.scratch / "standin" / "home" / "desk").is_dir()
+    user = json.loads(
+        (lab.scratch / "standin" / "home" / ".claude" / "settings.json").read_text()
+    )
+    assert user == {
+        "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}
+    }  # its materials, the inbox, the notebook
+
+
+def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
+    lab, monkeypatch, tmp_path
+):
+    """The stand-in writes its own home, so a link at ``.claude`` or at ``.claude/settings.json`` must not make the lab
+    write elsewhere as the owner (security review of the first live run's fix)."""
+    sessions, launched = standin_sessions(lab, monkeypatch)
+    sessions.create("standin")
+    home, outside = lab.scratch / "standin" / "home", tmp_path / "outside"
+    outside.mkdir()
+    (home / ".claude").symlink_to(outside)
+    with pytest.raises(Exception, match="symbolic link"):
+        sessions.start("standin")
+    assert not list(outside.iterdir()) and not launched
+    (home / ".claude").unlink()
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").symlink_to(outside / "planted.json")
+    with pytest.raises(Exception, match="not a plain settings file"):
+        sessions.start("standin")
+    assert (
+        not (outside / "planted.json").exists() and not launched
+    )  # nothing written through the link
+    (home / ".claude" / "settings.json").unlink()
+    os.mkfifo(
+        home / ".claude" / "settings.json"
+    )  # a pipe must not hang the start (security review)
+    with pytest.raises(Exception, match="not a plain settings file"):
+        sessions.start("standin")
+    # A file Claude Code wrote (its theme) keeps what it holds and gains the folders (the first live run)
+    (home / ".claude" / "settings.json").unlink()
+    (home / ".claude" / "settings.json").write_text('{"theme": "auto"}')
+    sessions.start("standin")
+    assert json.loads((home / ".claude" / "settings.json").read_text()) == {"theme": "auto", "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}}  # fmt: skip
 
 
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):

@@ -138,13 +138,16 @@ that the query starts a turn); proof S12 must confirm both.
 
 ### 2.6 Waking an idle agent: `Sessions.nudge` (G24)
 
-An agent waits for a trial in the background (`the-lab wait`); its turn has ended and it makes no tool
-call, so its `PostToolUse` hook cannot deliver news. `Sessions.nudge(agent, text)` ends such a session and
+A student waits for a trial in the background (`the-lab wait <label>`, the label being `result.experiment_label` in the answer
+of `get_trial`; it needs a label, and a trial still pending has none); the postdoc has no label and ends its turn. Either way
+its turn has ended and it makes no tool call, so its `PostToolUse` hook cannot deliver news. `Sessions.nudge(agent, text)` ends such a session and
 resumes it with `text`. `Control.wake` (one part of `Control.cycle`, every 30 s) calls it for each
 agent that is idle and has news. **News** is exactly what the agent's next `PostToolUse` call would say
 (`Sessions.catch_up_events`, the filter of `LabView.items`): the end of its own trial, a mark, an answer,
 an approval, an alert, its own `agent.stop_gate_exhausted` (spec 5.4: "resumes the session with a
-message"). Messages through the_lab.api are not journal events and do not wake anyone.
+message"), and for the postdoc `request.opened`, which `FlowTools.open_request` emits for each request, report and approach note a
+student sends, and `request.replied`, which a reply in a request's thread emits for the other side: the student that asked, or the postdoc (D-078), and for a student `budget.allocated`, its share of a problem (D-081). Messages through the_lab.api are not journal events and do not wake anyone; only a student's
+`the-lab wait <label>` returns on one.
 
 What `nudge` requires, all of it, else it returns `False` and changes nothing:
 
@@ -304,7 +307,7 @@ time differs is a reused pid, so the record is stale.
 
 | Lock record | `autoresearch start` | `serve` |
 | --- | --- | --- |
-| none | goes on | creates it exclusively: a finished temporary file is `os.link`ed, so the record is never half written and two nodes sharing the file system cannot both create it |
+| none | goes on; after a clean stop, which moved the record to `serve.lock.last`, reuses that sockets folder on the same host as below, so it ends what the stopped lab manager left in its tmux server (D-083) | creates it exclusively: a finished temporary file is `os.link`ed, so the record is never half written and two nodes sharing the file system cannot both create it |
 | process of this host is alive | refuses | refuses, even with `--force-takeover` |
 | process of this host is gone | goes on; reuses the recorded sockets folder if it is a real folder of yours with mode exactly 0700 | replaces it |
 | another host | refuses | replaces it only with `--force-takeover`, and keeps the old record inside the new one as `took_over_from` |

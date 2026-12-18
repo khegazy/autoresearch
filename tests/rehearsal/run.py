@@ -833,7 +833,7 @@ def restore(ctx: Ctx) -> None:
             if not ctx.dry_run:
                 shutil.copy2(file, ctx.root / "driver" / "messages.before.json")
                 file.write_bytes(file.read_bytes()[: file.stat().st_size // 2])
-        if marker(ctx, "restore"):
+        if marker(ctx, "case-4-restore"):  # never a stage's name: driver/restore.json is the stage's own mark (17 Dec 2026)
             lab_cli(ctx, "restore", date, "--only", "visible/messages.json")
         if not ctx.dry_run:
             lost = sorted((backups / "lost").glob("*/record.json"))

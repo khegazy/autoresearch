@@ -29,6 +29,16 @@ IMAGE_NAME = "localhost/autoresearch-agent"
 
 # Paths inside the container (interface specification, Sections 1.3 and 1.4).
 AGENT_HOME = "/home/agent"
+# The stand-in's working folder: a folder of its home, because Claude Code keeps the trust of a home folder for one
+# session only ("This is your home folder, so Yes lasts for this session only", 2.1.336, the first live run of
+# 17 Dec 2026), so a stand-in started in its home stops at the trust dialog at every start.
+STANDIN_DESK = f"{AGENT_HOME}/desk"
+# Folders an agent reads outside its working folder: working folders too, so Claude Code 2.1.336 never asks "Allow this
+# read outside the working directories?", which nobody answers (first live run, 17 Dec 2026). Set in managed or user
+# settings, not with ``--add-dir``, which asks its own trust dialog at every start: "Directories you add with
+# ``--add-dir``, ``/add-dir``, or ``additionalDirectories`` in your user or managed settings count as working
+# directories", and only a project's settings need the trust dialog (https://code.claude.com/docs/en/permissions).
+READ_DIRS = ["/lab"]
 WORK_DIR = "/work"
 SOCKET_DIR = "/run/lab/sock"
 PROXY_SOCKET = f"{SOCKET_DIR}/proxy.sock"
@@ -369,6 +379,7 @@ def write_managed_settings(folder: Path, site_hook: Path | None = None) -> None:
         "permissions": {
             "deny": ["SendMessage", "ListAgents"],
             "disableBypassPermissionsMode": "disable",
+            "additionalDirectories": READ_DIRS,
         },
         "hooks": hooks,
         "statusLine": command("status_line"),
@@ -588,6 +599,6 @@ def agent_run_command(
         "-e", f"HOME={AGENT_HOME}",
         *([] if standin else ["-e", f"THE_LAB_API_URL={API_URL}", "-e", f"THE_LAB_USER={agent_id}"]),
         "-e", "DISABLE_AUTOUPDATER=1",
-        *volume_flags, "-w", AGENT_HOME if standin else WORK_DIR, image,
+        *volume_flags, "-w", STANDIN_DESK if standin else WORK_DIR, image,
         *((command or claude) if standin else ("sh", "-c", FORWARD_THEN_EXEC, "agent", *(command or claude))),
     ]  # fmt: skip

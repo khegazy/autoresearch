@@ -38,7 +38,7 @@ from pydantic import Field, ValidationError
 from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
-from autoresearch.lab_view import LabView
+from autoresearch.lab_view import LabView, has_work
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -554,6 +554,9 @@ class FlowTools:
     ) -> Request:
         """Write a ``request`` to the postdoc and its thread, with ``text`` posted as the caller; return the record.
 
+        Also emits the journal event ``request.opened`` addressed to the postdoc, whose summary names only the reason and the
+        requester (it is what wakes an idle postdoc, D-078). Every approach note, report and ``request_postdoc`` comes through here.
+
         Raises
         ------
         Refusal
@@ -581,6 +584,8 @@ class FlowTools:
             show(body or text, "notebook", heading=f"Request from {agent.lab_id}"),
         )
         self._threads = None if self._threads is None else self._threads | {thread}
+        # The postdoc's wake-up: a message in a thread is no journal event, so an idle postdoc would never hear of it (D-078).
+        emit(self.sub.events, "request.opened", record.id, f"{reason} request from {agent.lab_id}", data={"agent": "postdoc", "reason": reason})  # fmt: skip
         return record
 
     def rewrite(
@@ -634,19 +639,23 @@ class FlowTools:
         return closed
 
     def close_replaced(self, old: str, new: str) -> str:
-        """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if nothing was open.
+        """Close the open requests of a replaced student and tell the postdoc once (Q-FLOW-2 (a), D-073); return the notice, or ``""`` if it was given already.
 
         Every unclosed request of ``old`` is closed with the closing summary "agent replaced", unless the postdoc already wrote one
         when it answered (:meth:`close_request`). A
         student owns no ``Question`` record (:meth:`ask_professor` is the postdoc's tool), so there are no questions to close;
         what a student asks the postdoc is a request. Its trials are not touched: they run on and stay charged to the approach.
         The postdoc is told by the journal event ``agent.replaced`` addressed to it, which its next tool call delivers
-        (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. A second call for the
-        same student finds nothing open and says nothing, so a replace that is repeated after a crash tells once.
+        (:data:`~autoresearch.lab_view.ADDRESSED`), the way the lab tells an agent of a mark or an answer. It is told even when
+        nothing was open, because the successor sees no problem until the postdoc gives it a share, and may stop until then
+        (D-081). A second call for the same student finds the notice in the journal and says nothing, so a replace that is
+        repeated after a crash tells once.
         """
-        if not (ids := self.close_request(old, summary=CLOSED_BY_REPLACE)):
+        if any(e["event"] == "agent.replaced" and e["subject"] == old for e in read_jsonl(self.sub.events.path)):  # fmt: skip
             return ""
-        text = f"{old} was replaced by {new}; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}. Its trials run on."  # fmt: skip
+        ids = self.close_request(old, summary=CLOSED_BY_REPLACE)
+        closed = f"; its open requests were closed with the reason \"{CLOSED_BY_REPLACE}\": {', '.join(ids)}" if ids else ""  # fmt: skip
+        text = f"{old} was replaced by {new}{closed}. Its trials run on. {new} sees no problem until you give it a share (allocate_budget)."  # fmt: skip
         emit(self.sub.events, "agent.replaced", old, text, data={"agent": "postdoc"})
         return text
 
@@ -664,6 +673,9 @@ class FlowTools:
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
         """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters."""
         sub = self.sub
+        # the marker of write_handoff: the successor proposes the next approach (D-084)
+        if (sub.state_dir / "agents" / agent.lab_id / "handoff").exists():
+            raise Refusal("invalid", "you wrote your handoff note: the lab replaces you with a fresh student, who proposes the next approach; stop now")  # fmt: skip
         problem, _ = sub.find(Problem, a.problem)
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:
@@ -758,6 +770,8 @@ class FlowTools:
             self.close_request(
                 approach.student, "approach_note", "approach", approach.id, "answered"
             )
+        # The student's wake-up, and the postdoc's progress (``control.progress_times``), as for a reply (D-078).
+        emit(self.sub.events, "request.replied", approach.id, f"the postdoc {'agreed to' if a.decision == 'agreed' else 'objected to'} {approach.id}", data={"agent": approach.student, "by": agent.lab_id})  # fmt: skip
         return {
             "approach": approach.id,
             "status": "agreed" if a.decision == "agreed" else "proposed",
@@ -828,15 +842,12 @@ class FlowTools:
         sub = self.sub
         sub.find(Problem, a.problem)
         values = [a.fields[k] for k in wanted]
-        if a.reason == "blocked" and not (
-            isinstance(values[0], list)
-            and len([x for x in values[0] if isinstance(x, str) and x.strip()]) >= 2
-        ):
-            raise Refusal(
-                "invalid",
-                "blocked needs attempts: a list of at least two things you tried",
-            )
-        if a.reason in ("early_kill", "early_success"):
+        if a.reason == "blocked":
+            attempts, searched = values
+            searched = [searched] if isinstance(searched, str) else searched
+            if not (isinstance(attempts, list) and len(attempts) >= 2 and isinstance(searched, list) and searched and all(isinstance(x, str) and x.strip() for x in attempts + searched)):  # fmt: skip
+                raise Refusal("invalid", "blocked needs attempts: a list of at least two sentences, each a thing you tried; and searched: where you looked, one sentence or a list of them")  # fmt: skip
+        elif a.reason in ("early_kill", "early_success"):
             mine = {
                 t
                 for t, r in sub.runs.items()
@@ -848,12 +859,10 @@ class FlowTools:
                 and all(t in mine for t in values[0])
             ):
                 raise Refusal("invalid", "trials is a list of your own trial ids")
-        elif not all(
-            isinstance(v, str) and v.strip()
-            for v in (values if a.reason != "blocked" else values[1:])
-        ):
+        elif not all(isinstance(v, str) and v.strip() for v in values):
             raise Refusal(
-                "invalid", f"every field of {a.reason} is a non-empty sentence"
+                "invalid",
+                f"every field of {a.reason} ({', '.join(wanted)}) is a non-empty sentence",
             )
         record = self.open_request(
             agent, a.reason, a.problem, a.fields, a.links, a.text
@@ -902,6 +911,9 @@ class FlowTools:
         )  # before the post: a refused summary posts nothing
         self.messenger.send(agent, a.text, thread=int(request.thread_id or 0))
         self.rewrite(updated)
+        # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
+        to = request.student if agent.role == "postdoc" else "postdoc"
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports
@@ -1179,6 +1191,8 @@ class FlowTools:
                 target=a.student,
                 value=change,
             )
+            if has_work(change):
+                emit(sub.events, "budget.allocated", problem.id, f"the postdoc gave {a.student} a share of {problem.id}", data={"agent": a.student})  # fmt: skip
             return {"allocation": {**change, "node_hours": a.node_hours}}
         return self.ask_approval(
             agent,
@@ -1291,6 +1305,12 @@ class FlowTools:
             n: getattr(a, n) for n in WriteProblemStatement.model_fields if n != "body"
         }
         write_record(sub.notebook, self.make(Problem, id=number, originator=agent.lab_id, created_at=utc_now(), baseline_commit=self.main_commit(), **fields), show(a.body, "notebook", heading="Statement"))  # fmt: skip
+        emit(
+            sub.events,
+            "problem.opened",
+            number,
+            f"the postdoc opened {number}",
+        )  # journal only: a student sees a problem once it has a share of it, and ``budget.allocated`` wakes it
         return {"problem": number}
 
     def write_digest_commentary(
@@ -1343,6 +1363,8 @@ class FlowTools:
                 append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
                 continue
             append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
+            if kind == "budget_allocation" and has_work(subject.change):
+                emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
 
     def step(self) -> None:
         """One pass of what moves by itself: objection windows, then approved budgets (call under the lab's lock)."""

@@ -26,6 +26,7 @@ from autoresearch.sessions import (
     MIRROR_MOUNT,
     TRANSITIONS,
     AdmissionDelayed,
+    AgentsConfig,
     ModelEffort,
     ResumeRecordError,
     Sessions,
@@ -1095,14 +1096,22 @@ def test_a_leftover_env_file_from_a_crash_is_replaced(lab):
     assert start(lab, sessions, STUDENT).state == "running"
 
 
-def test_an_unsupported_model_is_refused(lab):
-    sessions = lab.sessions()
-    sessions.create(STUDENT)
-    bad = sessions.agents.model_copy(
-        update={"overrides": {"student": ModelEffort(model="gpt-9", effort="low")}}
-    )
-    with pytest.raises(ValueError, match="supported_models"):
-        lab.sessions(agents=bad).start(STUDENT)
+@pytest.mark.parametrize("where", ["profile", "override", "missing profile"])
+def test_an_unsupported_model_refuses_the_agents_section_before_any_agent_starts(
+    lab, where
+):
+    """S9: a profile or override naming a model outside ``supported_models``, or an active profile that does not exist, is refused when ``lab.yaml`` loads."""
+    raw = lab.sessions().agents.model_dump()
+    if where == "profile":
+        raw["profiles"][raw["profile"]]["student"]["model"] = "gpt-9"
+    elif where == "override":
+        raw["overrides"] = {"student1-g1": {"model": "gpt-9", "effort": "low"}}
+    else:
+        raw["profile"] = "nowhere"
+    with pytest.raises(
+        ValueError, match="gpt-9" if where != "missing profile" else "nowhere"
+    ):
+        AgentsConfig.model_validate(raw)
 
 
 def test_overrides_win_in_the_order_agent_then_role_then_profile(lab):

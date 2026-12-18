@@ -597,7 +597,7 @@ templates:
     entry: ["/usr/local/bin/python", "-m", "poisson1d.train"]   # as run by WP5's site test
     image: <trial image>@sha256:<digest>
     workdir: examples              # proposed in revision 5; default "."
-    overridable: ["model.*", "train.lr", "train.lr_decay", "train.lr_decay_every", "train.n_residual"]
+    overridable: ["model", "model.*", "train.lr", "train.lr_decay", "train.lr_decay_every", "train.n_residual"]   # "model": the group choice (model=mlp), so the baseline runs on any commit (D-081)
     seed_key: seed
     steps_key: train.steps
     max_steps: 20000
@@ -1326,7 +1326,7 @@ Section 5.3.
 | `nominate_candidate` (S) | `approach`, `commit`, `problem` (optional; default the approach's problem) | `{candidate: C-id, number: i, level, required_effect, status: under_evaluation}`; the lab reserves two job slots and launches the challenger and current-best seeds on the hidden server (Plan L238; Section 4, rule 6). No run ids are returned | Approach agreed; commit fetched and in a passed review range (C-31), or the Phase 1 placeholder pass (Section 4.3); `budget.problem.full_evals` not used up; pool covers 2·k trials. A `problem` other than the approach's own must be one its intent answered `addresses`; that problem's candidate numbering, `full_evals`, pool, current best and acceptance rule apply (R5-24) |
 | `leaderboard` (all) | `problem` | Candidates in rank order, full-evaluation scores rounded to multiples of delta, ties shown as ties within a bin (C-11), working scores, marks, and each candidate's status (`under_evaluation`, or after its release time the verdict, `not_judged` included, without a reason; Section 3.4) | — |
 | `what_if` (I) | `proposal: {acceptance-rule parameters}`, `trials: [T-ids]` | Accept/reject outcomes and rounded scores under the proposal; no references (Plan L990) | One open study per problem (Plan L1009). Evaluator patches are not accepted in Phase 1 (review F9; Section 12) |
-| `read_rules` (all) | — | The acceptance rule text, `acceptance.*`, budgets that concern the caller, allowances left | The ranking calculation is never returned (Plan L1024); nor is `budget.lab_checks` |
+| `read_rules` (all) | — | The acceptance rule text, `acceptance.*`, the trial templates by name (`overridable`, `max_steps`, `seconds_per_step`, `data`; D-081), budgets that concern the caller, allowances left | The ranking calculation is never returned (Plan L1024); nor is `budget.lab_checks` |
 
 **Phase 1 minimum and who builds it** (review W7). The "From" column gives the phase in
 which a tool must exist. The Phase 1 tools of the next two tables, `lab_state`, the lab's
@@ -1404,7 +1404,7 @@ call to it is refused with `not_offered`.
 | `library_verify` (all) | `key` | `verified`, `mismatch` | Lab-side lookup in the arXiv API or Crossref REST API; title and author surnames must match after normalization; plain URLs are verified only by the professor in the console. Results cached in the library (C-65) | 2 |
 | `add_evidence_card` (all) | `key`, `place`, `claim` | path | Key verified (Plan L542) | 2 |
 | `library_search` (all) | `query` | entries | — | 2 |
-| `lab_state` (all) | — | The caller's view (Section 5.4). Each approach of a student carries `flow_status` (where the approach is in the flow, from records only), `task` (what the student does or waits for), `summary_due` (`{batch: B-id}` or `null`; never the journal position `seq`, which moves with every hidden event) and `one_line` (the claim cut to its first line and 200 characters); a student also gets `ideas` (the open notes of its problems, each with `taken_by`); the postdoc also gets `direction` (the newest) and `ideas` (all open notes). Built once, by `LabView.student_view`, which the console also calls | — | 1 |
+| `lab_state` (all) | — | The caller's view (Section 5.4). Each approach of a student carries `flow_status` (where the approach is in the flow, from records only), `task` (what the student does or waits for), `summary_due` (`{batch: B-id}` or `null`; never the journal position `seq`, which moves with every hidden event) and `one_line` (the claim cut to its first line and 200 characters); a student also gets `ideas` (the open notes of its problems, each with `taken_by`) and `mark_reasons` (the reason of each current mark of its reports that has one, the changes asked for; D-082); the postdoc also gets `direction` (the newest) and `ideas` (all open notes). Built once, by `LabView.student_view`, which the console also calls | — | 1 |
 
 **The professor's share** (Plan L292; review W24; **Proposed**, Phase 3). For a problem, the
 professor's share is the node-hours allocated to approaches that descend from an item
@@ -1559,7 +1559,7 @@ holds, otherwise `block` with the reason shown.
 
 | Role | Phase | Allow when | Reason given on `block` |
 | --- | --- | --- | --- |
-| Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. Continue your approach, or call `request_postdoc` with reason `blocked` if you are stuck." |
+| Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; a candidate of its approach is under hidden evaluation (D-085; `verdict.released` wakes it); it sees no problem; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. Continue your approach, or call `request_postdoc` with reason `blocked` if you are stuck." |
 | Student | 2 on | As Phase 1, or its checkpoint is in date; but never while a question on its own key finding is unanswered (Plan L401) | As Phase 1, or "Answer the open question on your finding F-…" |
 | Postdoc | all | Always | — |
 | Skeptic, reviewer, investigator | 2 on | Its assigned audit, review or investigation is submitted | "Your assignment <id> is not submitted yet." |
@@ -1807,6 +1807,11 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `backup.failed` | owner | yes | operations | D-058; built with Phase 1's `serve` wiring (R5-43) |
 | `question.answered`, `approval.decided`, `relay.sent` | journal only, never a ping | no | none | Section 7; the hooks read the first two (R5-43) |
 | `agent.replaced` | journal only, never a ping; addressed to the postdoc (`data.agent: postdoc`), whose hook reads it | no | none | `Control.replace`: the old student's open requests were closed with the reason "agent replaced" (`FlowTools.close_replaced`; Q-FLOW-2, D-073) |
+| `request.opened` | journal only, never a ping; addressed to the postdoc (`data.agent: postdoc`), whose hook reads it | no | none | `FlowTools.open_request`: a student's request, report or approach note reached the postdoc; the summary names only the reason and the requester; wakes an idle postdoc (D-078) |
+| `problem.opened` | journal only, never a ping; no agent's news | no | none | `FlowTools.write_problem_statement`: the summary names only the problem id. A student sees a problem once it has a share of it or an approach to it (`LabView.problems_of`), so a new problem is not its news (D-081) |
+| `budget.allocated` | journal only, never a ping; addressed to the student given the share (`data.agent`) | no | none | `FlowTools.allocate_budget`, and `FlowTools.apply_approved` for an approved `large_compute` share: the summary names only the student and the problem id; wakes the idle student, who may stop while it sees no problem (D-081) |
+| `verdict.released` | professor; addressed to the student of the candidate's approach (`data.agent`), which wakes it | no | research | `TrialTools.step`, at the verdict's release time, with the `acceptance` entry: the summary names the candidate and its verdict only, no score (D-085). The one event naming a candidate that is not `hidden`: it says nothing the released entry does not |
+| `request.replied` | journal only, never a ping; addressed to the other side of the thread (`data.agent`): the student who asked, or the postdoc | no | none | `FlowTools.reply_request` and `FlowTools.agree_approach` (subject the approach): the summary names only who replied, the request or approach id and its new status; `data.by` is who acted (the postdoc's are its progress, `control.progress_times`); wakes the idle student, or the idle postdoc for a student's follow-up (D-078) |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 
@@ -1978,7 +1983,8 @@ nodes, so the lock lives there.
    `started_at` and the sockets folder path. As built, a finished temporary file is
    `os.link`ed onto the name, so the record is never half written and two nodes sharing
    home cannot both create it; races on one host are serialized by `flock` on
-   `serve.lock.claim` (`docs/design/sessions.qmd` Section 3; D-029). A clean `stop` removes it.
+   `serve.lock.claim` (`docs/design/sessions.qmd` Section 3; D-029). A clean `stop` moves it to `serve.lock.last`, whose sockets folder
+   the next `start` on the same host reuses (D-083).
 2. If it exists and names this host: the old copy is alive if that pid runs with the same
    `process_start`; then `start` refuses. Otherwise the record is stale and is replaced.
 3. If it names another host: `start` refuses, saying which host. The owner runs

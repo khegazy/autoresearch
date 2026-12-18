@@ -360,8 +360,9 @@ def _edit(lab, change):
         lambda d: d["lab_manager"].update(mystery=1),
         lambda d: d.pop("agents"),
         lambda d: d["agents"].update(image=3),
+        lambda d: d["agents"].update(supported_models=["claude-opus-5-5"]),  # S9: the profile's models are not supported
     ],
-    ids=["instance", "no-scratch", "relative", "negative-memory", "zero-grace", "unknown-key", "no-agents", "image-type"],
+    ids=["instance", "no-scratch", "relative", "negative-memory", "zero-grace", "unknown-key", "no-agents", "image-type", "unsupported-model"],
 )  # fmt: skip
 def test_a_bad_configuration_is_refused_before_anything_starts(lab, change):
     lab.write_config()
@@ -1194,6 +1195,25 @@ def test_a_command_to_a_lab_that_is_not_running_says_so(lab):
     with pytest.raises(SystemExit) as error:
         lab_manager.main(["pause", str(lab.private)])
     assert "no lab manager runs" in str(error.value.code)
+
+
+def test_a_command_sent_while_serve_starts_waits_for_its_socket_then_says_why(
+    tmp_path, monkeypatch
+):
+    """A command just after ``start`` found no ``control.sock`` yet and failed with a bare ENOENT (rehearsal, 17 Dec 2026):
+    it now waits for the socket while the lock is alive, and names the missing socket when the wait ends."""
+    monkeypatch.setattr(
+        lab_manager,
+        "lock_status",
+        lambda state: ("alive", {"sockets": str(tmp_path), "pid": 4242}),
+    )
+    monkeypatch.setattr(lab_manager, "CONTROL_WAIT_S", 1.0)
+    started = time.monotonic()
+    with pytest.raises(
+        LockHeld, match=r"pid 4242\) has not opened .*control.sock after 1 s"
+    ):
+        lab_manager.send_command(tmp_path, "resume", {})
+    assert 1.0 <= time.monotonic() - started < 5.0
 
 
 def test_the_owner_pauses_resumes_and_replaces_through_the_control_socket(lab, capsys):

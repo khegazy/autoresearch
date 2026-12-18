@@ -54,7 +54,9 @@ from helpers import (
     SUBMISSION_LAB,
     init_project,
     make_phase1,
+    submit,
 )
+from test_flow_tools import score
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 PASSWORD = "correct horse battery"  # noqa: S105
@@ -432,6 +434,19 @@ def test_a_mark_is_checked_against_the_records_hash(rig):
     assert "report.marked RP-001" in text and "approved_by_professor" in text
 
 
+def test_the_needs_page_fills_a_reports_placeholders_and_says_what_phase_1_does_not_check(
+    rig,
+):
+    """The live run of 18 Dec 2026 (D-082): the professor marked reports on /needs, saw ``{{T-...:rel_l2}}`` where the score
+    should be, asked the student to type the number, and waited for an audit that phase 1 never runs."""
+    [trial] = [t["id"] for t in submit(rig.lab)["trials"]]
+    score(rig.lab, trial, c1=0.25, c2=0.5)
+    reported(rig.lab, summary=f"rel_l2 is {{{{{trial}:rel_l2}}}}")
+    page = rig.get("/needs").text
+    assert "rel_l2 is 0.375 (evaluator v1)" in page and "{{" not in page
+    assert "Phase 1 runs no code review, skeptic audit" in page
+
+
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):
     reported(rig.lab)
     sha = re.search(r"record hash <code>([0-9a-f]{64})", rig.get("/needs").text).group(
@@ -683,18 +698,25 @@ def test_a_standin_decision_is_by_stand_in(tmp_path):
 # ---------------------------------------------------------------------- test settings
 
 
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
+
+
+def owner_commit(rig, message: str) -> None:
+    """Commit the private repository's changes as the owner would by hand (CI has no git identity of its own)."""
+    subprocess.run(["git", "-C", rig.lab.private, "commit", "-qam", message], check=True, env={**os.environ, **GIT_ENV})  # fmt: skip
+
+
 def settings_rig(tmp_path):
     rig = standin_rig(tmp_path)
     private = rig.lab.private
     (private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
     for args in (
         ["init", "-q", "-b", "main"],
         ["add", "lab.yaml"],
         ["commit", "-q", "-m", "base"],
     ):
         subprocess.run(
-            ["git", "-C", private, *args], check=True, env={**os.environ, **env}
+            ["git", "-C", private, *args], check=True, env={**os.environ, **GIT_ENV}
         )
     return rig
 
@@ -729,6 +751,28 @@ def test_the_settings_form_sets_its_six_keys_writes_lab_yaml_reloads_and_commits
     assert "working_mean" not in rig.get("/settings").text and "Accept when better" not in rig.get("/settings").text  # fmt: skip
 
 
+def test_the_settings_form_keeps_the_owners_comments_and_changes_only_its_lines(
+    tmp_path,
+):
+    """The first live run (17 Dec 2026): the form rewrote lab.yaml with ``yaml.safe_dump`` and lost every comment of it."""
+    rig = settings_rig(tmp_path)
+    file = rig.lab.private / "lab.yaml"
+    text = "# The owner's notes on this lab.\n" + file.read_text()
+    lines = text.splitlines(keepends=True)
+    at = next(i for i, line in enumerate(lines) if line.startswith("  delta:"))
+    lines[at] = lines[at].rstrip("\n") + "   # set from the baseline's spread\n"
+    file.write_text("".join(lines))
+    owner_commit(rig, "comments")
+    assert rig.act("/settings", **{"acceptance.delta": "0.25"}).status_code == 200
+    after = file.read_text().splitlines(keepends=True)
+    changed = [(x, y) for x, y in zip(lines, after, strict=True) if x != y]
+    assert after[0] == "# The owner's notes on this lab.\n" and len(changed) == 1
+    assert changed[0][1].startswith("  delta: 0.25") and changed[0][1].endswith(
+        "# set from the baseline's spread\n"
+    )
+    assert lab_yaml(rig)["acceptance"]["delta"] == 0.25
+
+
 @pytest.mark.parametrize("key", ["lab.phase", "acceptance.primary_score", "budget.lab_checks", "evaluation.scorer_timeout_minutes", "paths.scratch", "ranking", "csrf2"])  # fmt: skip
 def test_the_settings_form_refuses_every_key_outside_its_six(tmp_path, key):
     rig = settings_rig(tmp_path)
@@ -759,10 +803,22 @@ def test_the_settings_form_refuses_every_key_outside_its_six(tmp_path, key):
 def test_the_settings_form_refuses_invalid_values(tmp_path, fields):
     rig = settings_rig(tmp_path)
     before = (rig.lab.private / "lab.yaml").read_text()
-    assert rig.act("/settings", **fields).status_code == 400
+    got = rig.act("/settings", **fields)
+    assert got.status_code == 400 and "bad request" not in got.text  # says why
     assert (rig.lab.private / "lab.yaml").read_text() == before and rig.decisions(
         "config_reload"
     ) == []
+
+
+def test_a_settings_refusal_names_the_field_and_what_it_takes(tmp_path):
+    """The stand-in's first run (18 Dec 2026) saw only "bad request" for an unknown ranking key."""
+    rig = settings_rig(tmp_path)
+    got = rig.act("/settings", **{"ranking.keys": "rel_l2"})
+    assert got.status_code == 400 and "ranking.keys.0" in got.text
+    assert all(k in got.text for k in ("full_rounded", "working_mean", "nominated_at"))
+    assert (
+        "acceptance.alpha" in rig.act("/settings", **{"acceptance.alpha": "1.5"}).text
+    )
 
 
 def test_the_settings_form_is_refused_while_a_candidate_has_no_verdict(tmp_path):

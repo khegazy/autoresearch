@@ -8,8 +8,10 @@ the posting against the pinned server. Every refusal is checked to be a policy r
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
+from autoresearch.control import progress_times
 from autoresearch.durable import read_jsonl
 from autoresearch.records import (
     Alert,
@@ -268,6 +270,9 @@ def test_agreeing_sets_the_status_and_closes_the_note_request(tmp_path):
         find_record(lab.notebook, Approach, a)[0].status == "agreed"
         and request(lab).status == "closed"
     )
+    # D-078: the student's wake-up, and the postdoc's progress
+    assert [(e["subject"], e["data"]) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"] == [(a, {"agent": lab.agent.lab_id, "by": "postdoc"})]  # fmt: skip
+    assert "postdoc" in progress_times(lab.notebook, lab.sub.events.path.parent)  # fmt: skip
 
 
 def test_an_objection_needs_a_reason_is_recorded_and_leaves_the_approach_proposed(
@@ -543,6 +548,9 @@ def test_the_reasons_with_a_tool_of_their_own_are_not_given_here(tmp_path, reaso
         {"attempts": "ab", "searched": "s"},
         {"attempts": ["a", "b"], "searched": ""},
         {"attempts": ["a", "b"], "searched": 3},
+        {"attempts": ["a", "b"], "searched": []},
+        {"attempts": ["a", "b"], "searched": ["c", " "]},
+        {"attempts": ["a", 3], "searched": "s"},
     ],
 )
 def test_a_blocked_request_needs_two_attempts_and_the_search_and_nothing_else(
@@ -560,6 +568,14 @@ def test_a_blocked_request_needs_two_attempts_and_the_search_and_nothing_else(
         text="t",
     )
     assert lab.posts == []
+
+
+def test_a_blocked_request_takes_the_search_as_a_list_too(tmp_path):
+    """The live run of 17 Dec 2026: a student sent ``searched`` as a list beside the list ``attempts`` and was refused six times."""
+    lab = lab_with(tmp_path)
+    fields = {"attempts": ["Template poisson1d was refused.", "Template poisson1d.train was refused."], "searched": ["The README.", "read_rules and lab_state."]}  # fmt: skip
+    got = lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=fields, text="Which template?")  # fmt: skip
+    assert got["ok"] and got["status"] == "open"
 
 
 def test_early_kill_names_only_the_callers_own_visible_trials_and_hidden_ones_look_unknown(
@@ -1021,9 +1037,9 @@ def test_accepting_marks_the_report_with_its_hash_tells_the_student_and_the_prof
     assert lab.call(POSTDOC, "lab_state")["waiting_for_professor"]["reports"] == [
         "RP-001"
     ]
-    assert lab.call(lab.agent, "lab_state")["report_marks"] == {
-        "RP-001": "accepted_by_postdoc"
-    }
+    state = lab.call(lab.agent, "lab_state")
+    assert state["report_marks"] == {"RP-001": "accepted_by_postdoc"}
+    assert state["mark_reasons"] == {}  # an accepting mark with no reason
 
 
 def test_returning_needs_a_reason_and_lets_the_student_revise(tmp_path):
@@ -1043,6 +1059,8 @@ def test_returning_needs_a_reason_and_lets_the_student_revise(tmp_path):
         "the baseline is missing",
     )
     assert lab.call(POSTDOC, "lab_state")["waiting_for_professor"]["reports"] == []
+    # D-082: the student reads what was asked for; the live run's student saw only "sent_back_by_professor" twice
+    assert "the baseline is missing" in lab.call(lab.agent, "lab_state")["mark_reasons"]["RP-001"]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -1433,6 +1451,10 @@ def test_an_allocation_above_per_student_files_one_approval_request_that_the_ste
         and applied.by == "lab_manager"
     )
     assert lab.sub.allocations("P-001")["student2-g1"]["node_hours_milli"] == 9000
+    shares = [line for line in lab.view.catch_up(PEER.lab_id, 0) if "budget.allocated" in line]  # fmt: skip
+    assert (
+        len(shares) == 1 and "P-001" in shares[0]
+    )  # the applied share wakes the student once
 
 
 @pytest.mark.parametrize("value", ["reject", "send_back"])
@@ -1758,6 +1780,10 @@ def test_a_student_writes_the_problems_one_handoff_note_when_its_approach_has_en
     assert lab.call(lab.agent, "write_handoff", approach="A-001", **{**NOTE, "learned": ["rewritten"]})["ok"]  # the one note is rewritten, not added to  # fmt: skip
     assert [h.learned for h in list_records(lab.notebook, Handoff)] == [["rewritten"]]
     assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+    # D-084: the live lab's student2-g2 proposed A-004 six seconds after its handoff, and was replaced with it agreed
+    assert "handoff" in refused(
+        lab, lab.agent, "write_approach_note", "invalid", **APPROACH
+    )
 
 
 @pytest.mark.parametrize(
@@ -1863,6 +1889,16 @@ def test_a_replaced_students_open_requests_are_closed_and_the_postdoc_is_told_on
     assert len(told) == 1  # what the postdoc's next tool call says
     assert lab.flow.close_replaced(lab.agent.lab_id, "student1-g2") == ""  # a repeated replace tells nothing more  # fmt: skip
     assert len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]) == 1  # fmt: skip
+    text = lab.flow.close_replaced("student2-g1", "student2-g2")  # D-081: nothing of student2 open, yet its successor needs a share  # fmt: skip
+    assert (
+        "R-0003" in text and "allocate_budget" in text
+    )  # its R-0003 was open after all: closed and named
+    quiet = lab.flow.close_replaced("student3-g1", "student3-g2")
+    assert (
+        "closed" not in quiet
+        and "student3-g2 sees no problem until you give it a share" in quiet
+    )
+    assert len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "agent.replaced"]) == 3  # fmt: skip
 
 
 def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary(tmp_path):  # fmt: skip
@@ -1873,3 +1909,128 @@ def test_closing_a_replaced_students_answered_request_keeps_the_postdocs_summary
     assert request(lab, 1).status == "answered"
     lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
     assert (request(lab, 1).status, request(lab, 1).closing_summary) == ("closed", "Settled: use the smaller grid.")  # fmt: skip
+
+
+def test_a_students_request_report_or_approach_note_is_news_for_the_postdoc_only(tmp_path):  # fmt: skip
+    """D-078: ``open_request`` emits ``request.opened`` addressed to the postdoc; an idle postdoc is woken by it. Nobody else hears of it."""
+    from autoresearch.pings import Event, event_class
+
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def postdoc():  # the lines of ``request.opened`` that the postdoc's next tool call says
+        return [
+            line
+            for _, _, line in lab.view.items("postdoc", 0)[1]
+            if "request.opened" in line
+        ]
+
+    assert postdoc() == []
+    reasons = []
+    propose(lab)  # an approach note: the request of reason approach_note
+    reasons.append("approach_note")
+    assert lab.call(lab.agent, "request_postdoc", reason="blocked", problem="P-001", fields=BLOCKED, text="my private body H-0001")["ok"]  # fmt: skip
+    reasons.append("blocked")
+    lab.call(POSTDOC, "agree_approach", approach="A-001", decision="agreed")
+    assert lab.call(lab.agent, "submit_report", **report_args(lab))["ok"]
+    reasons.append("report_verdict")
+    events = [Event.model_validate(e) for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.opened"]  # fmt: skip
+    assert [e.subject for e in events] == ["R-0001", "R-0002", "R-0003"]
+    for event, reason in zip(events, reasons, strict=True):
+        assert event.data == {
+            "agent": "postdoc",
+            "reason": reason,
+        }  # nothing but the reason, and whom it is for
+        assert event.summary == f"{reason} request from student1-g1" and event_class(event) == "research"  # fmt: skip
+    assert len(postdoc()) == 3 and not any("private body" in line for line in postdoc())
+    for student in (
+        lab.agent.lab_id,
+        peer.lab_id,
+    ):  # a student is told of none of them, its own included
+        assert not [line for line in lab.view.catch_up(student, 0) if "request.opened" in line]  # fmt: skip
+
+
+def test_the_postdocs_reply_is_news_for_the_student_that_asked_and_counts_as_the_postdocs_progress(tmp_path):  # fmt: skip
+    """D-078: a reply of the postdoc emits ``request.replied`` addressed to the student that asked (its wake-up), and a student's
+    follow-up one addressed to the postdoc; nobody is told of its own post. The answered request is the postdoc's progress, so a
+    postdoc woken for it can be woken again."""
+    lab, peer = lab_with(tmp_path), make_agent("student2-g1")
+
+    def replied(agent):
+        return [
+            line for line in lab.view.catch_up(agent, 0) if "request.replied" in line
+        ]
+
+    asked(lab)
+    # The journal alone (no notebook, whose set-up holds decisions of the postdoc): only the postdoc's own reply counts
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
+    lab.call(lab.agent, "reply_request", request="R-0001", text="one more detail")
+    assert "postdoc" not in progress_times(
+        tmp_path / "none", lab.sub.events.path.parent
+    )
+    assert replied(lab.agent.lab_id) == []  # the student's own post does not wake the student  # fmt: skip
+    assert len(replied("postdoc")) == 1  # review of D-078: it wakes an idle postdoc, as the first request did  # fmt: skip
+    lab.call(
+        POSTDOC, "reply_request", request="R-0001", text="try Adam", summary="Use Adam."
+    )
+    events = [
+        e for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"
+    ]
+    assert [(e["subject"], e["data"]) for e in events] == [
+        ("R-0001", {"agent": "postdoc", "by": lab.agent.lab_id}),
+        ("R-0001", {"agent": lab.agent.lab_id, "by": "postdoc"}),
+    ]
+    assert [e["summary"] for e in events] == ["student1-g1 replied in R-0001, now open", "postdoc replied in R-0001, now answered"]  # fmt: skip
+    assert (
+        len(replied(lab.agent.lab_id)) == 1
+        and replied(peer.lab_id) == []
+        and len(replied("postdoc")) == 1
+    )
+    assert (
+        progress_times(tmp_path / "none", lab.sub.events.path.parent)["postdoc"]
+        == datetime.strptime(events[-1]["at"], "%Y-%m-%dT%H:%M:%SZ")
+        .replace(tzinfo=UTC)
+        .timestamp()
+    )
+
+
+def test_a_request_the_lab_closes_is_not_the_postdocs_progress(tmp_path):
+    """The nudge bound (``NUDGES_WITHOUT_PROGRESS``) starts again only on the postdoc's own work; a replaced student's requests,
+    closed by ``close_replaced`` with no act of the postdoc, must not restart it."""
+    lab = lab_with(tmp_path)
+    asked(lab)  # R-0001, open; the postdoc never acts on it
+    before = progress_times(lab.notebook, lab.sub.events.path.parent).get(
+        "postdoc", 0.0
+    )
+    lab.flow.close_replaced(lab.agent.lab_id, "student1-g2")
+    assert request(lab, 1).status == "closed"
+    assert (
+        progress_times(lab.notebook, lab.sub.events.path.parent).get("postdoc", 0.0)
+        == before
+    )
+
+
+def test_a_student_may_stop_while_it_sees_no_problem_and_its_first_share_wakes_it(
+    tmp_path,
+):
+    """The first live run (17 Dec 2026): students started before the postdoc's first problem were blocked by the Stop gate
+    eight times at each wake-up, and a new problem woke students that could not see it yet. A student sees a problem once
+    it has a share of it (``LabView.problems_of``): until then it may stop, and ``budget.allocated`` is the news that wakes it."""
+    lab = alert_lab(
+        tmp_path
+    )  # P-001 exists; student1 has a share of it, student2 (PEER) has none
+    status, body = lab.route(PEER, "GET", "/lab/v1/hooks/stop")
+    assert status == 200 and body["decision"] == "allow"
+    assert lab.route(lab.agent, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"
+    assert lab.call(POSTDOC, "write_problem_statement", **problem_args())["ok"]
+    assert not [line for line in lab.view.catch_up(PEER.lab_id, 0) if "problem.opened" in line]  # fmt: skip
+    assert lab.route(PEER, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "allow"
+    assert lab.call(POSTDOC, "allocate_budget", problem="P-002", student=PEER.lab_id, node_hours=1, trials=2)["ok"]  # fmt: skip
+    news = [line for line in lab.view.catch_up(PEER.lab_id, 0) if "budget.allocated" in line]  # fmt: skip
+    assert len(news) == 1 and "P-002" in news[0]
+    assert not [line for line in lab.view.catch_up(lab.agent.lab_id, 0) if "budget.allocated" in line]  # fmt: skip
+    assert [p["problem"] for p in lab.call(PEER, "lab_state")["problems"]] == ["P-002"]
+    assert (
+        lab.route(PEER, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"
+    )  # it has work now

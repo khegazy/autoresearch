@@ -28,11 +28,14 @@ adds the lifecycle around it. The design and the measurements behind each step a
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import posixpath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -43,11 +46,14 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoresearch.agent import (
+    AGENT_HOME,
     HOOK_SECONDS,
     LAB_NAME,
+    READ_DIRS,
+    STANDIN_DESK,
     WORK_DIR,
     agent_run_command,
     check_private,
@@ -193,7 +199,8 @@ class AgentsConfig(BaseModel):
     overrides : dict
         ``{role or agent id: ModelEffort}``; an agent id wins over a role.
     supported_models : list[str]
-        Full model ids accepted for auto mode; any other is refused.
+        Full model ids accepted for auto mode. A model of the active profile or of an override that is not one of
+        them refuses the whole section, so ``autoresearch start`` stops before any agent runs (proof S9).
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -205,24 +212,30 @@ class AgentsConfig(BaseModel):
         "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
     ]  # fmt: skip
 
+    @model_validator(mode="after")
+    def _supported(self) -> AgentsConfig:
+        if self.profile not in self.profiles:
+            raise ValueError(f"profile {self.profile!r} is not in profiles")
+        named = {**{f"profile {self.profile}, {r}": e for r, e in self.profiles[self.profile].items()}, **{f"override {k}": e for k, e in self.overrides.items()}}  # fmt: skip
+        if bad := [
+            f"{where}: {e.model!r}"
+            for where, e in named.items()
+            if e.model not in self.supported_models
+        ]:
+            raise ValueError(f"models not in supported_models: {'; '.join(bad)}")
+        return self
+
     def model_for(self, agent_id: str) -> ModelEffort:
         """Return the model and effort of an agent: its override, its role's override, or its profile's."""
         role = role_of(agent_id)
         key = (
             "stand_in" if role == "standin" else role
         )  # the role's name in lab.yaml (spec Section 2.3)
-        entry = (
+        return (
             self.overrides.get(agent_id)
             or self.overrides.get(key)
-            or self.profiles[self.profile][
-                key
-            ]  # KeyError names the missing profile or role
+            or self.profiles[self.profile][key]  # KeyError names the missing role
         )
-        if entry.model not in self.supported_models:
-            raise ValueError(
-                f"{agent_id}: model {entry.model!r} is not in supported_models"
-            )
-        return entry
 
 
 class ResumeRecord(BaseModel):
@@ -777,8 +790,69 @@ class Sessions:
                     {"THE_LAB_PASSWORD": self.proxy_agent(agent_id).token},
                 )
             try:
-                if not standin:  # the stand-in works in its home, whose trust Claude Code never keeps
-                    write_first_run_state(work / "home", Path(WORK_DIR))
+                if standin:  # its working folder, in its home (``agent.STANDIN_DESK``), which it reads as a working folder too
+                    (work / "home" / Path(STANDIN_DESK).name).mkdir(exist_ok=True)
+                    folder = (
+                        work / "home" / ".claude"
+                    )  # it has no managed settings (``agent.READ_DIRS``)
+                    folder.mkdir(exist_ok=True)
+                    # The stand-in writes its home: never follow a link it made. The folder is opened without following one and the
+                    # file read and replaced relative to that handle, so no link can appear in between. Claude Code writes this file
+                    # too (its theme), so the folders are added to what is there (the first live run, 17 Dec 2026).
+                    try:
+                        home_fd = os.open(
+                            folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                        )
+                    except OSError as error:
+                        raise ValueError(
+                            f"{folder} is a symbolic link or not a folder"
+                        ) from error
+                    try:
+                        try:
+                            # Never blocks on a pipe the stand-in made, and reads a regular file of bounded size only.
+                            with os.fdopen(os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=home_fd), "rb") as handle:  # fmt: skip
+                                info = os.fstat(handle.fileno())
+                                if (
+                                    not stat.S_ISREG(info.st_mode)
+                                    or info.st_size > _RECORD_MAX_BYTES
+                                ):
+                                    raise ValueError(
+                                        "not a regular file of at most 64 KiB"
+                                    )
+                                user = json.loads(handle.read(_RECORD_MAX_BYTES + 1))
+                        except FileNotFoundError:
+                            user = {}
+                        dirs = user.setdefault("permissions", {}).setdefault(
+                            "additionalDirectories", []
+                        )
+                        if missing := [
+                            d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs
+                        ]:
+                            dirs += missing
+                            temporary = f".settings.json.{secrets.token_hex(4)}"
+                            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd), "w") as handle:  # fmt: skip
+                                json.dump(user, handle, indent=2)
+                            os.replace(
+                                temporary,
+                                "settings.json",
+                                src_dir_fd=home_fd,
+                                dst_dir_fd=home_fd,
+                            )  # a link there is replaced, never followed
+                    except (
+                        OSError,
+                        ValueError,
+                        AttributeError,
+                        TypeError,
+                        RecursionError,
+                    ) as error:  # a link (ELOOP), or a file that is not a settings object
+                        raise ValueError(
+                            f"{folder}/settings.json: not a plain settings file the lab can add its folders to ({error})"
+                        ) from error
+                    finally:
+                        os.close(home_fd)
+                write_first_run_state(
+                    work / "home", Path(STANDIN_DESK if standin else WORK_DIR)
+                )
                 write_env_file(env_file, {"CLAUDE_CODE_OAUTH_TOKEN": token, **secret})
                 argv = agent_run_command(
                     image=self.agents.image, name=name, agent_id=agent_id, model=model.model,

@@ -456,10 +456,14 @@ def claim_lock(
 
 
 def release_lock(state: Path, record: dict[str, Any]) -> None:
-    """Remove ``state/serve.lock`` if it is still this process's record (a clean stop)."""
+    """Move ``state/serve.lock`` to ``serve.lock.last`` if it is still this process's record (a clean stop).
+
+    The next :func:`start` on this host reuses the sockets folder it names, as after a crash, so it finds what this
+    process left in its tmux server (its dead pane, the agents' sessions) and ends it (D-083).
+    """
     status, current = lock_status(state)
     if status == "alive" and current is not None and current["pid"] == record["pid"]:
-        (state / "serve.lock").unlink(missing_ok=True)
+        (state / "serve.lock").replace(state / "serve.lock.last")
 
 
 # ----------------------------------------------------------------------- sockets folder
@@ -1069,24 +1073,37 @@ def reload_config(
     return f"reloaded agents, lab_manager and usage{' and ' + ', '.join(changed) if changed else ''}; running agents keep their model until they restart"  # fmt: skip
 
 
+CONTROL_WAIT_S = 300.0  # longer than a start of serve up to its control socket (step 10: the_lab.api servers and proxy)
+
+
 def send_command(private: Path, command: str, args: dict[str, Any]) -> dict[str, Any]:
     """Send one command to the running lab manager's ``control.sock`` and return its ``{"ok", "reason"}`` answer.
 
     The socket is found from the lock record (``state/serve.lock``), which names the sockets
-    folder. A ``stop`` may take as long as the wind-down grace, so the call waits for an hour.
+    folder. ``serve`` opens it at step 10 of its start, after its servers, so a command sent just after ``start``
+    waits up to :data:`CONTROL_WAIT_S` for it (the rehearsal's ``resume`` right after ``start`` failed with ENOENT,
+    17 Dec 2026). A ``stop`` may take as long as the wind-down grace, so the call waits for an hour.
 
     Raises
     ------
     LockHeld
         If no lab manager of this host runs (a record of another host names a socket this node
-        cannot reach).
+        cannot reach), or it has not opened its control socket within :data:`CONTROL_WAIT_S`.
     """
     status, record = lock_status(private / "state")
     if status != "alive" or record is None:
         raise LockHeld(
             f"no lab manager runs on this host ({status}); commands reach only a running one"
         )
-    transport = httpx.HTTPTransport(uds=str(Path(record["sockets"]) / "control.sock"))
+    path, deadline = (
+        Path(record["sockets"]) / "control.sock",
+        time.monotonic() + CONTROL_WAIT_S,
+    )
+    while not path.is_socket():
+        if time.monotonic() > deadline or lock_status(private / "state")[0] != "alive":
+            raise LockHeld(f"the lab manager (pid {record['pid']}) has not opened {path} after {CONTROL_WAIT_S:g} s; `autoresearch status` and its tmux session say why")  # fmt: skip
+        time.sleep(0.5)
+    transport = httpx.HTTPTransport(uds=str(path))
     with httpx.Client(
         transport=transport, base_url="http://control", timeout=3600
     ) as client:
@@ -1303,6 +1320,17 @@ def start(
         raise LockHeld(
             f"a lab manager may run on {old['host']}; if that node is down, use --force-takeover"
         )
+    if (
+        old is None
+    ):  # a clean stop's record (release_lock): its folder is reused on its host, as a crash's is
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            last = json.loads((state / "serve.lock.last").read_bytes()[:65536])
+            old = (
+                last
+                if last["host"] == socket.gethostname()
+                and isinstance(last["sockets"], str)
+                else None
+            )
     sockets, created = choose_sockets(
         old["sockets"] if old and status != "other_host" else None, base
     )

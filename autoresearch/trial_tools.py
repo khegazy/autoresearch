@@ -285,7 +285,10 @@ class TrialTools:
         }
 
     def read_rules(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:
-        """Return the acceptance rule's text, ``acceptance.*``, the budgets that concern the caller and the allowances left.
+        """Return the acceptance rule's text, ``acceptance.*``, the trial templates, the budgets that concern the caller and the allowances left.
+
+        A template is given by name with what an agent chooses within: ``overridable``, ``max_steps``, ``seconds_per_step``
+        and ``data`` (the live run of 17 Dec 2026 found no tool that named a template, so a student could not write an approach note).
 
         Never the ranking (``ranking.keys``) and never ``budget.lab_checks`` (spec Sec. 5.2).
         """
@@ -308,6 +311,13 @@ class TrialTools:
                 p.read_text() for p in sorted(folder.glob("*.md"))
             ),
             "acceptance": lab.acceptance.model_dump(mode="json"),
+            "templates": {
+                name: t.model_dump(
+                    mode="json",
+                    include={"overridable", "max_steps", "seconds_per_step", "data"},
+                )
+                for name, t in lab.templates.items()
+            },
             "budgets": {
                 "approval": {
                     k: v / 1000 for k, v in lab.budget.approval.model_dump().items()
@@ -528,6 +538,9 @@ class TrialTools:
             ):
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
                 given.add(c.id)
+                # News for the student of the approach, which may have stopped to wait for it (D-085); at the release time, as the entry
+                student = sub.find(Approach, c.approach)[0].student
+                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}", data={"agent": student})  # fmt: skip
             if (
                 c.id in given
             ):  # also after a crash between the two writes: a second release does nothing

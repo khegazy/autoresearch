@@ -1029,7 +1029,10 @@ def read_record(root: Path, relative: str) -> tuple[Record, str]:
     head, found, body = text.removeprefix("---\n").partition("\n---\n")
     if not text.startswith("---\n") or not found:
         raise ValueError(f"{relative}: no frontmatter between --- lines")
-    fields = yaml.safe_load(head)
+    try:  # a YAML error is no ValueError: the callers that skip a bad record would be stopped by it
+        fields = yaml.safe_load(head)
+    except yaml.YAMLError as error:
+        raise ValueError(f"{relative}: its frontmatter is not YAML ({type(error).__name__})") from error  # fmt: skip
     if not isinstance(fields, dict) or fields.get("kind") not in KINDS:
         raise ValueError(f"{relative}: unknown record kind")
     try:  # pydantic's error has no args and no path: name the file, so a page that refuses says what to repair

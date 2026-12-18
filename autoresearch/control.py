@@ -59,7 +59,7 @@ from autoresearch.agent import (
     read_claude_token,
     write_first_run_state,
 )
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
 from autoresearch.records import RunRecord, Time, read_record
@@ -453,12 +453,16 @@ def probe_session_reading(
 
 
 def progress_times(notebook: Path, state: Path) -> dict[str, float]:
-    """Return each agent's newest trial, checkpoint, finding or report, in seconds since the epoch (Plan L1088).
+    """Return each agent's newest trial, checkpoint, finding, report or request, in seconds since the epoch (Plan L1088).
 
     Trials are ``state/runs/*/run.json`` (the file's age is the submission; its ``student`` is
-    the agent); checkpoints, findings and reports are the notebook records whose
-    ``originator`` is the agent, dated by ``created_at``. A record that fails validation is
-    skipped and logged.
+    the agent); checkpoints, findings, reports and requests are the notebook records whose
+    ``originator`` is the agent, dated by ``created_at``. A request (an approach note, a report or a question to the
+    postdoc opens one) is not in the plan's list; without it a student that waited on the postdoc through three nudges
+    was never woken again, not even by the postdoc's answer (the live run of 18 Dec 2026, D-081). The postdoc writes none of these: its progress is its
+    newest act, a decision (a mark, a budget; ``decisions.jsonl``, ``by: postdoc``) or a reply or agreement to a student
+    (``state/events.jsonl``, ``request.replied`` with ``data.by: postdoc``); a request the lab closes on its own is none
+    (D-078). A record that fails validation is skipped and logged.
     """
     found: dict[str, float] = {}
 
@@ -480,6 +484,7 @@ def progress_times(notebook: Path, state: Path) -> dict[str, float]:
         "problems/*/checkpoints/*.md",
         "findings/*.md",
         "problems/*/reports/*.md",
+        "requests/*.md",
     ):
         for path in notebook.glob(pattern):
             try:
@@ -491,6 +496,16 @@ def progress_times(notebook: Path, state: Path) -> dict[str, float]:
                     path,
                     type(error).__name__,
                 )
+    for log, mine in (
+        (notebook / "decisions.jsonl", lambda d: d.get("by") == "postdoc"),
+        (state / "events.jsonl", lambda e: e.get("event") == "request.replied" and (e.get("data") or {}).get("by") == "postdoc"),
+    ):  # fmt: skip
+        try:
+            for entry in read_jsonl(log):
+                if mine(entry):
+                    note("postdoc", datetime.strptime(entry["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp())  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            logger.warning("%s: skipped for the postdoc's progress check (%s)", log, type(error).__name__)  # fmt: skip
     return found
 
 
@@ -1169,10 +1184,11 @@ class Control:
 
         "Something addressed to it" is what the agent's ``PostToolUse`` hook would say at its next tool call
         (``Sessions.catch_up_events``, the one filter of ``LabView.items``: the end of its own trial, a mark, an
-        answer, an approval, an alert, its own ``agent.stop_gate_exhausted``); an idle agent makes no tool call,
+        answer, an approval, an alert, its own ``agent.stop_gate_exhausted``, and for the postdoc ``request.opened``: a
+        student's request, report or approach note, and ``request.replied``, a reply in a request's thread, for the other side; D-078; and for a student ``budget.allocated``, its share of a problem, before which it may stop; D-081); an idle agent makes no tool call,
         so the lab resumes it instead. :meth:`Sessions.nudge` decides whether the agent is idle and keeps the
         minimum interval, so N events in a burst give one nudge. Messages through the_lab.api are not
-        journal events and are not seen here (the agent's own ``the-lab wait`` is their wake-up; S2).
+        journal events and are not seen here (a student's ``the-lab wait <experiment label>`` returns on one; S2).
 
         **A bound.** An agent that is nudged and goes idle again with no progress (:func:`progress_times`, the
         watchdog's own definition) would be nudged for ever, each time reading its whole context again, and

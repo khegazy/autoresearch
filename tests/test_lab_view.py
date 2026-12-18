@@ -168,12 +168,14 @@ def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_studen
     lab = make_phase1(tmp_path, approach={"status": "proposed"})
     got = lab.call(POSTDOC, "lab_state")
     assert [a["approach"] for a in got["approaches_to_agree"]] == ["A-001"]
-    [row] = got["students"]
+    row, waiting = got["students"]
     assert (
         row["student"] == "student1-g1"
         and row["trials_in_flight"] == 0
         and row["approaches"] == {"A-001": "proposed"}
+        and row["problems"] == ["P-001"]
     )
+    assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, [])  # a session, no share yet: it waits for one (D-081)  # fmt: skip
     assert (
         got["requests"] == []
         and got["questions"] == []

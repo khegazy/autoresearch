@@ -237,9 +237,9 @@ def test_a_rerun_of_a_hidden_seed_changes_nothing_a_student_sees_at_any_step(tmp
         advance(
             lab,
             scores(),
-            code=lambda lab, t, fails=fails, failed=failed: 1
-            if fails and t == failed
-            else 0,
+            code=lambda lab, t, fails=fails, failed=failed: (
+                1 if fails and t == failed else 0
+            ),
         )
         lab.tools.step()
         advance(lab, scores())  # the rerun, if any, ends and is scored

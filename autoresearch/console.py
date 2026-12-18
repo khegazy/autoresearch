@@ -50,6 +50,7 @@ import asyncio
 import getpass
 import hashlib
 import hmac
+import io
 import json
 import logging
 import math
@@ -70,7 +71,10 @@ from urllib.parse import parse_qs
 
 import httpx
 import numpy as np
+import ruamel.yaml
 import yaml
+from pydantic import ValidationError
+from ruamel.yaml.representer import RoundTripRepresenter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -138,6 +142,18 @@ HOST = re.compile(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
 # ``acceptance/rule.md``, is a file of the private repository, not a ``lab.yaml`` key.
 TEST_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys")  # fmt: skip
 SETTING_KEYS = (*TEST_KEYS, "rule_text")
+
+
+class LabYamlRepresenter(RoundTripRepresenter):
+    """Write the settings form's values so that PyYAML, which reads ``lab.yaml``, reads them back.
+
+    ``null`` (not an empty value) and a float in PyYAML's own form (``5.0e-05``; ruamel's ``5e-05`` is a string to
+    PyYAML's YAML 1.1). A subclass, so that ruamel's own representers stay as they are (review of D-081).
+    """
+
+
+LabYamlRepresenter.add_representer(type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null"))  # fmt: skip
+LabYamlRepresenter.add_representer(float, lambda r, value: r.represent_scalar("tag:yaml.org,2002:float", yaml.safe_dump(value).splitlines()[0]))  # fmt: skip
 STANDIN_HIDDEN_PROPOSALS = (
     "evaluation_change",
     "criteria_change",
@@ -641,10 +657,11 @@ class Console:
             response = self.error(refused.status, refused.message)
         except Refusal as refusal:  # a lab rule said no
             response = self.error(409, refusal.reason)
-        except (
-            ValueError,
-            KeyError,
-        ) as error:  # bad input, including pydantic's validation errors
+        # pydantic's error has empty args: name the field, as lab_tools does
+        except ValidationError as error:
+            first = error.errors()[0]
+            response = self.error(400, f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")  # fmt: skip
+        except (ValueError, KeyError) as error:  # other bad input
             response = self.error(
                 400, str(error.args[0]) if error.args else "bad request"
             )
@@ -825,9 +842,11 @@ class Console:
                 out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
+            # The live run of 18 Dec 2026: a professor told nothing waited for an audit phase 1 never runs (D-082).
+            phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, r.claim + "\n\n" + r.summary)}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
         elif page == "/agents":
             records, _ = self.control.sessions.load()
             last: dict[str, str] = {}
@@ -883,7 +902,7 @@ class Console:
                 for k in SETTING_KEYS[:4]
             }
             fields = "".join(f'<p><label>{k} (now {t(shown[k])}) <input name="{k}"></label></p>' for k in SETTING_KEYS[:4])  # fmt: skip
-            fields += '<p><label>ranking.keys, comma-separated (written, never shown) <input name="ranking.keys"></label></p><p><textarea name="rule_text" rows="8" cols="60" placeholder="acceptance rule text (written, never shown)"></textarea></p>'  # fmt: skip
+            fields += '<p><label>ranking.keys, comma-separated (written, never shown) <input name="ranking.keys"></label></p><p><label>acceptance rule text (written, never shown)<br><textarea name="rule_text" rows="8" cols="60"></textarea></label></p>'  # fmt: skip
             out.append(f"<p>A blank field is left as it is. The form is refused while a candidate has no verdict.</p>{form('/settings', None, fields, ('set',))}")  # fmt: skip
         return "".join(out)
 
@@ -1645,7 +1664,7 @@ class Console:
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
-            if found := [m[0] for m in re.finditer(rf"\b[HL]-[0-9]{{{WIDTH['H']},}}", text)] + sorted(o for o in cases if o in text):  # fmt: skip
+            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if o in text):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
@@ -1835,7 +1854,14 @@ class Console:
         if not changes:
             raise Refused(400, "no field was filled in")
         file = self.private / "lab.yaml"
-        raw = yaml.safe_load(file.read_text())
+        # Round trip, so that the owner's comments, order and flow style stay (the first live run, 17 Dec 2026,
+        # lost every comment of lab.yaml to safe_dump); only the extra spaces that align values are not kept.
+        rt = ruamel.yaml.YAML()
+        rt.Representer, rt.preserve_quotes, rt.width = LabYamlRepresenter, True, 4096
+        try:
+            raw = rt.load(file.read_text())
+        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: fix it by hand
+            raise Refused(409, f"lab.yaml cannot be changed here until it is fixed by hand: {error}") from None  # fmt: skip
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -1848,10 +1874,14 @@ class Console:
                     key == "evaluation.overfit_gap" and value < 0
                 ):
                     raise Refused(400, f"{key} must be a finite number{', not negative' if key == 'evaluation.overfit_gap' else ''}")  # fmt: skip
-            raw.setdefault(section, {})[name] = value
+            if raw.get(section) is None:  # missing, or written as an empty section
+                raw[section] = {}
+            raw[section][name] = value
+        buffer = io.StringIO()
+        rt.dump(raw, buffer)
         Settings.model_validate(
-            raw
-        )  # delta > 0, alpha in (0, 1), seeds >= 2, ranking keys known
+            yaml.safe_load(buffer.getvalue())
+        )  # what is written: delta > 0, alpha in (0, 1), seeds >= 2, ranking keys known
         if "ranking.keys" in changes and not raw["ranking"]["keys"]:
             raise Refused(400, "ranking.keys names at least one key")
         if len(changes.get("rule_text", "")) > BODY_MAX_CHARS:
@@ -1860,7 +1890,7 @@ class Console:
             [self.private / "acceptance" / "rule.md"] if "rule_text" in changes else []
         )
         before = {p: p.read_text() if p.exists() else None for p in paths}
-        write_durable(file, yaml.safe_dump(raw, sort_keys=False), 0o600)
+        write_durable(file, buffer.getvalue(), 0o600)
         if "rule_text" in changes:
             paths[1].parent.mkdir(exist_ok=True)
             write_durable(paths[1], changes["rule_text"] + "\n", 0o600)

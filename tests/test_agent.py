@@ -181,7 +181,7 @@ def test_the_stand_in_has_its_own_mounts_no_proxy_socket_no_clone_and_no_mcp(lab
         and "sh" not in argv
         and "THE_LAB_API_URL" not in argv
     )
-    assert argv[argv.index("-w") + 1] == "/home/agent"
+    assert argv[argv.index("-w") + 1] == "/home/agent/desk"
     assert "claude" in argv and "--strict-mcp-config" in argv
     assert not any(TOKEN in a or "pw" == a for a in argv)
 
@@ -312,6 +312,9 @@ def test_managed_settings(tmp_path):
     # Review WP3b-1: the agent writes ~/.claude/settings.json, which is loaded.
     assert settings["allowManagedPermissionRulesOnly"] is True
     assert settings["permissions"]["disableBypassPermissionsMode"] == "disable"
+    assert settings["permissions"]["additionalDirectories"] == [
+        "/lab"
+    ]  # read without a prompt (first live run)
     assert settings["statusLine"]["command"] == "/opt/lab/hooks/status_line"
     assert set(settings["hooks"]) == {
         "PreToolUse",

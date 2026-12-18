@@ -40,7 +40,7 @@ test lab the stand-in does these jobs (`roles/standin.md`, "What you do"):
 
 | Interface | Where | What it allows |
 | --- | --- | --- |
-| The stand-in's own console | A Unix socket at `/run/lab/standin/console.sock`, reached with `curl --unix-socket`, with its own password in the environment | The same pages as the professor's console: "Needs you", "Agents", "Leaderboard", "Digest", a message box to the postdoc, and a form for the six test settings. Everything it shows passes the lab's rules for what agents may see (spec Section 7, "Stand-in") |
+| The stand-in's own console | A Unix socket at `/run/lab/standin/console.sock`, reached with Python's `http.client` (the image has no curl), with its own password in the environment | The same pages as the professor's console: "Needs you", "Agents", "Leaderboard", "Digest", a message box to the postdoc, and a form for the six test settings. Everything it shows passes the lab's rules for what agents may see (spec Section 7, "Stand-in") |
 | The postdoc relay | A Unix socket at `/run/lab/standin/postdoc.sock` | `POST /send` types one message into the postdoc's terminal; `GET /screen` reads what the terminal shows |
 | Pings | `/lab/inbox`, read only | One JSON file per notification to the professor audience |
 | The notebook | `/lab/notebook`, read only | The lab's markdown records: digests, reports, meeting requests |

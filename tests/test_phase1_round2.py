@@ -343,8 +343,8 @@ def test_the_retirement_waits_in_a_worker_thread_not_in_the_cycle_and_is_begun_o
     rig = make_control(lab, POSTDOC, S1)
     rig.control.finished = lambda: {S1: NOTE_PATH}
     held, release = threading.Event(), threading.Event()
-    rig.control.wind_down = (
-        lambda agent, seconds: held.set() or release.wait(60) or True
+    rig.control.wind_down = lambda agent, seconds: (
+        held.set() or release.wait(60) or True
     )
     started = time.monotonic()
     futures = rig.control.retire()
@@ -439,8 +439,8 @@ def restart(lab, request, finished=None):
 def killed_rig(lab, request, monkeypatch, finished=None):
     monkeypatch.setattr(control_module, "WIND_DOWN_POLL_S", 0.02)
     rig = make_control(lab, POSTDOC, S1, config=GRACE)
-    rig.control.finished = (
-        lambda: finished or {}
+    rig.control.finished = lambda: (
+        finished or {}
     )  # the students that wrote a handoff note
     return rig, Killed(request, rig)
 
