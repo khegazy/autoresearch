@@ -207,7 +207,10 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
 - **The sentence a `professor_present` item quotes** is not shown: no record stores `professor_words` yet.
 - **Comments in `lab.yaml`** stay when the settings form changes it: it reads and writes the file round trip
   (`ruamel.yaml`), so only the changed values differ, apart from extra spaces that aligned values after a key
-  (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed).
+  (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed). A key the form adds to
+  a section that lacks it is written after the comment line that heads the next section (ruamel keeps that comment
+  with the section before it); the value is right, the comment sits one line off. A file with a key twice is refused
+  (409) until it is fixed by hand, because ruamel will not choose between them.
 - **`resume`** is a button although the spec lists pause, stop and replace: a paused agent could otherwise
   only be restarted from the command line.
 - **The stand-in's password** is drawn by `serve`, not by `autoresearch start` as the spec says; the effect

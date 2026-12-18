@@ -1716,7 +1716,10 @@ decisions, and what would reverse each.
   the Slack plan) was gone, and the layout too. It was a known limit (`docs/design/console.qmd`). Fixed with
   `ruamel.yaml` (a new dependency), which reads and writes the file round trip: comments, order, quotes and flow
   style stay, `null` stays `null`, and only extra spaces that aligned values are lost. The settings are validated as
-  written. The test lab's comments are back from its commit of 17 Dec 2026 06:56, with the stand-in's values kept.
+  written. The test lab's comments are back from its commit of 17 Dec 2026 06:56, with the stand-in's values kept. A second review found that floats were written as ruamel writes them (`5e-05`, a string to PyYAML), that a
+  key written twice gave a 500, and that the `null` representer was changed for the whole process; fixed with a
+  representer subclass of the lab's own (`console.LabYamlRepresenter`) and a 409 refusal. Kept as a known limit: a
+  key the form adds lands after the next section's heading comment (`docs/design/console.qmd`).
 - **The review (Opus, fresh context) found four more faults, all fixed.**
   1. The ping table's test was not told of the new event.
   2. A student with no share and no approach was missing from the postdoc's `lab_state`, so nobody would ever wake

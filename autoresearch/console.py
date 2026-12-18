@@ -71,8 +71,9 @@ from urllib.parse import parse_qs
 
 import httpx
 import numpy as np
+import ruamel.yaml
 import yaml
-from ruamel.yaml import YAML
+from ruamel.yaml.representer import RoundTripRepresenter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -140,6 +141,18 @@ HOST = re.compile(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?")
 # ``acceptance/rule.md``, is a file of the private repository, not a ``lab.yaml`` key.
 TEST_KEYS = ("acceptance.delta", "acceptance.alpha", "acceptance.seeds", "evaluation.overfit_gap", "ranking.keys")  # fmt: skip
 SETTING_KEYS = (*TEST_KEYS, "rule_text")
+
+
+class LabYamlRepresenter(RoundTripRepresenter):
+    """Write the settings form's values so that PyYAML, which reads ``lab.yaml``, reads them back.
+
+    ``null`` (not an empty value) and a float in PyYAML's own form (``5.0e-05``; ruamel's ``5e-05`` is a string to
+    PyYAML's YAML 1.1). A subclass, so that ruamel's own representers stay as they are (review of D-081).
+    """
+
+
+LabYamlRepresenter.add_representer(type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null"))  # fmt: skip
+LabYamlRepresenter.add_representer(float, lambda r, value: r.represent_scalar("tag:yaml.org,2002:float", yaml.safe_dump(value).splitlines()[0]))  # fmt: skip
 STANDIN_HIDDEN_PROPOSALS = (
     "evaluation_change",
     "criteria_change",
@@ -1839,10 +1852,12 @@ class Console:
         file = self.private / "lab.yaml"
         # Round trip, so that the owner's comments, order and flow style stay (the first live run, 17 Dec 2026,
         # lost every comment of lab.yaml to safe_dump); only the extra spaces that align values are not kept.
-        rt = YAML()
-        rt.preserve_quotes, rt.width = True, 4096
-        rt.representer.add_representer(type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null"))  # fmt: skip
-        raw = rt.load(file.read_text())
+        rt = ruamel.yaml.YAML()
+        rt.Representer, rt.preserve_quotes, rt.width = LabYamlRepresenter, True, 4096
+        try:
+            raw = rt.load(file.read_text())
+        except ruamel.yaml.YAMLError as error:  # a key twice, which PyYAML takes and ruamel refuses: fix it by hand
+            raise Refused(409, f"lab.yaml cannot be changed here until it is fixed by hand: {error}") from None  # fmt: skip
         for key, text in changes.items():
             section, _, name = key.partition(".")
             if key == "rule_text":
@@ -1855,7 +1870,9 @@ class Console:
                     key == "evaluation.overfit_gap" and value < 0
                 ):
                     raise Refused(400, f"{key} must be a finite number{', not negative' if key == 'evaluation.overfit_gap' else ''}")  # fmt: skip
-            raw.setdefault(section, {})[name] = value
+            if raw.get(section) is None:  # missing, or written as an empty section
+                raw[section] = {}
+            raw[section][name] = value
         buffer = io.StringIO()
         rt.dump(raw, buffer)
         Settings.model_validate(
