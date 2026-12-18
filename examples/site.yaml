@@ -20,7 +20,7 @@ qos:
   short: {name: debug, max_minutes: 30, max_running: 2, max_queued: 5}
   # Optional. A QOS that charges part of a node, used for batches of up to max_gpus trials.
   shared: {name: shared, max_gpus: 2}
-# Required. A Python 3.12 on scratch that runs on compute nodes: the output of `uv python find 3.12`.
+# Required. A Python 3.12 on scratch that runs on compute nodes: the output of `uv python find --managed-python 3.12`.
 job_python: <job-python>
 # Required.
 containers:

@@ -175,7 +175,7 @@ git repository so that every run can name its exact version.
    | Line | What to write |
    | --- | --- |
    | `account` | Your GPU allocation, `<gpu-allocation>`. |
-   | `job_python` | The full path printed by `uv python find 3.12` (run it after `source scripts/dev_env.sh`). It must be on scratch, so that compute nodes can run it. |
+   | `job_python` | A Python 3.12 that uv keeps on scratch, so that compute nodes can run it. After `source scripts/dev_env.sh`, run `uv python install 3.12`, then write the full path that `uv python find --managed-python 3.12` prints. |
    | `containers.podman_scratch` | The full path of `<sa>/podman` (print it with `echo $AUTORESEARCH_SCRATCH/podman`). |
    | `mail.owner` | Your email address. Delete the whole `mail` block if you will not use email pings. |
 
