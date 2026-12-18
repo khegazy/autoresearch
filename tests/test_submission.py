@@ -14,6 +14,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from autoresearch import scoring
 from autoresearch.lab_tools import TOOLS_PATH, Refusal, make_handler
 from autoresearch.records import (
     RunRecord,
@@ -154,6 +155,26 @@ def test_observed_time_is_the_shortest_clean_run_of_the_same_commit_template_and
     assert sub.observed_s("0" * 40, "poisson", 100) is None  # another commit
     assert sub.observed_s(commit, "poisson", 99) is None  # other steps
     assert sub.observed_s(commit, "other", 100) is None  # another template
+
+
+def test_a_hidden_runs_time_never_sizes_what_an_agent_sees_and_a_reservation_never_looks_it_up(
+    tmp_path,
+):
+    """Security review of D-088. (1) An agent's quote and charge come from visible runs only: a hidden run's duration
+    moving them would tell the agent when hidden runs of its commit ran and how long they took. (2) A batch made under
+    a reservation asks exactly what the reservation was sized with: ``observed_s=None`` there means "none known", and
+    looking the history up again could ask a longer walltime than the reservation holds."""
+    lab = make_submission(tmp_path)
+    sub = lab.sub
+    [hidden] = sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+    sub.dump_result(hidden, started_at="2026-12-14T10:00:00Z", finished_at="2026-12-14T10:04:05Z", exit_code=0)  # fmt: skip
+    assert sub.observed_s("e" * 40, "poisson", 100) == 245.0
+    assert sub.observed_s("e" * 40, "poisson", 100, scoring.VISIBLE_KINDS) is None
+    [visible] = sub.add_batch("baseline", template="poisson", overrides={}, seeds=[1], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+    assert sub.runs[visible].observed_s is None and sub.walltime([visible]) == 435
+    sub.reserve("C-P-001-01", 1, 435)
+    [held] = sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[2], steps=100, commit="e" * 40, branch="main", reservation="C-P-001-01")  # fmt: skip
+    assert sub.runs[held].observed_s is None and sub.walltime([held]) == 435
 
 
 def test_a_slow_commit_gets_a_longer_walltime_and_it_stays_what_the_run_was_made_with(

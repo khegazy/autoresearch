@@ -1912,3 +1912,24 @@ decisions, and what would reverse each.
   which differ in their overrides, share one value; a case slower than the commit's visible trials is not covered. A commit
   with no finished run has no better number than the estimate. A resubmitted batch whose commit has since shown a longer
   run asks for more walltime, so its approval hash changes and it needs a new approval.
+- **Security review, two changes.** (1) A size an agent can see (its quote, its charge, the walltime of its batches) is
+  made from runs of `scoring.VISIBLE_KINDS` only (`observed_s(..., kinds)`): with hidden runs in the history, a student's
+  quote would have moved when hidden runs of its commit finished, which tells it their timing. A nomination still uses
+  every kind; its sizes are not shown to agents. (2) Under a reservation, `add_batch` never looks the history up:
+  `observed_s=None` there means "none was known when the reservation was made", so a job never asks more than its
+  reservation holds. Before, `observed_s or self.observed_s(...)` could do so when the arms had no history at nomination.
+
+**D-089. An agent is idle by its transcript's newest entry, not by the file's time (18 Dec 2026).**
+- **What failed on the live test lab.** student1's turn ended at 04:11, and its Stop hook allowed the stop. At 05:11 the
+  transcript's file time moved, with no entry added (the newest entry was still the 04:11 turn's end; the untimed entries,
+  `mode`, `permission-mode` and `atis-latch`, are Claude Code's own). `Sessions.nudge` read a write after the stop as a
+  new turn that had made no tool call yet, so it never nudged student1 again, not even for its candidate's
+  `verdict.released` at 05:49. Nothing else would wake it: only a new Stop hook resets the test, and an idle agent makes
+  none.
+- **The fix.** The time of a transcript's last write is the newest `timestamp` among the JSON entries of its last
+  `TRANSCRIPT_TAIL_BYTES` (1 MiB, read with `durable.tail_jsonl`); the file's time stands in only when that tail holds no
+  timestamp (a very large last entry) or cannot be read. A turn in progress writes a timestamped entry as each message
+  ends, and what the owner types is one, so the rule of the adversarial test `a nudge never ends a turn that began after
+  the stop` still holds.
+- **Unknown.** What moved the file's time is not known (my guess: Claude Code rewrites its session metadata). The fix
+  does not depend on it.

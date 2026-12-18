@@ -8,12 +8,14 @@ import json
 import os
 import sys
 import time
+from datetime import UTC, datetime
 
 import autoresearch.sessions as sessions_module
 import pytest
 from autoresearch.control import probe_session_reading
 from autoresearch.records import Handoff, find_record, write_record
 
+from helpers import wait_for
 from test_flow_tools import NOTE, ended, lab_with
 from test_sessions2 import (  # noqa: F401 - fixtures
     S1,
@@ -42,6 +44,36 @@ def test_a_nudge_never_ends_a_turn_that_began_after_the_stop(lab, one, monkeypat
     before = run_calls(lab)
     assert one.sessions.nudge(S1, "Wake up.") is False
     assert run_calls(lab) == before
+
+
+def _stamp(seconds_ago: float) -> str:
+    """Return Claude Code's transcript timestamp ``seconds_ago`` seconds before now (``2026-12-18T04:11:16.672Z``)."""
+    return datetime.fromtimestamp(time.time() - seconds_ago, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # fmt: skip
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_nudge_reads_the_newest_entry_not_the_file_time(lab, one, monkeypatch, fresh):  # noqa: F811
+    """The live run of 18 Dec 2026 (D-089): an idle student's transcript file time moved an hour after its turn ended,
+    with no entry added, and the lab never woke it again, not even for its candidate's verdict. A file time alone is
+    not a turn; a timestamped entry after the stop is one (the turn of the test above)."""
+    monkeypatch.setattr(sessions_module, "IDLE_SECONDS", 300.0)
+    idle(one, S1, seconds=2000.0)
+    (transcript,) = (one.sessions.work_dir(S1) / "home").glob(
+        ".claude/projects/*/*.jsonl"
+    )
+    entry = {"type": "assistant", "timestamp": _stamp(600 if fresh else 2001)}
+    with transcript.open("a") as f:
+        f.write(
+            json.dumps(entry) + "\n" + json.dumps({"type": "permission-mode"}) + "\n"
+        )
+    when = time.time() - 400  # the file time moved after the stop, with no turn
+    os.utime(transcript, (when, when))
+    before = run_calls(lab)
+    assert one.sessions.nudge(S1, "Wake up.") is (not fresh)
+    if fresh:
+        assert run_calls(lab) == before
+    else:
+        wait_for(lambda: run_calls(lab) == before + 1, "the resumed container")
 
 
 # ------------------------------------------------------------------------------------ the probe session

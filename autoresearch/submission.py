@@ -1149,7 +1149,7 @@ class Submission:
         # Gate 7: budgets. The call joins a batch of the same commit that is still waiting for company (packing),
         # so it is charged the growth of that job's reserved size, not a whole job.
         problem, _ = self.find(Problem, approach.problem)
-        limits, observed = self.lab.budget.approval, self.observed_s(commit, arguments.template, approach.trial_steps)  # fmt: skip
+        limits, observed = self.lab.budget.approval, self.observed_s(commit, arguments.template, approach.trial_steps, scoring.VISIBLE_KINDS)  # fmt: skip
         for pack in (
             True,
             False,
@@ -1226,18 +1226,22 @@ class Submission:
         """
         return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
 
-    def observed_s(self, commit: str, template: str, steps: int) -> float | None:
+    def observed_s(
+        self, commit: str, template: str, steps: int, kinds: set[str] | None = None
+    ) -> float | None:
         """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
 
         A clean run ended with exit code 0 and has both ``started_at`` and ``finished_at``, whatever its
         kind or server. The shortest is used because the trials of a job that runs in turns all report the
         job's start as ``started_at``, so a second-turn trial's ``finished_at - started_at`` covers two
         turns: only the first turn's duration is one run. A run that failed or was cut off is left out.
+        ``kinds`` keeps only runs of those kinds: a size an agent can see (its quote, its charge) is made from
+        :data:`~autoresearch.scoring.VISIBLE_KINDS` alone, so that it never moves with a hidden run's timing.
         """
         spans = [
             (datetime.fromisoformat(r.finished_at) - datetime.fromisoformat(r.started_at)).total_seconds()
             for t, run in self.runs.items()
-            if (run.commit, run.template, run.steps) == (commit, template, steps)
+            if (run.commit, run.template, run.steps) == (commit, template, steps) and (kinds is None or run.kind in kinds)
             and (r := self.results.get(t)) and r.exit_code == 0 and r.started_at and r.finished_at
         ]  # fmt: skip
         return min((s for s in spans if s > 0), default=None)
@@ -1380,7 +1384,9 @@ class Submission:
         observed_s : float, optional
             The per-run seconds the job is sized with, given when the caller has already made a
             reservation with it (``nominate_candidate``: the slower of the two arms, so both jobs
-            ask the reserved walltime). Default: :meth:`observed_s` of this commit, template and steps.
+            ask the reserved walltime; ``None`` there means none was known, never "look it up": the job must
+            ask exactly what the reservation holds). Default without a reservation: :meth:`observed_s` of this
+            commit, template and steps among the visible runs.
 
         Returns
         -------
@@ -1394,7 +1400,8 @@ class Submission:
             seeds need more batches than it reserved jobs (or reruns, with ``retry_of``).
         """
         tpl, made = self.lab.templates[template], []
-        observed_s = observed_s or self.observed_s(commit, template, steps)
+        if observed_s is None and reservation is None:
+            observed_s = self.observed_s(commit, template, steps, scoring.VISIBLE_KINDS)
         lanes = self.lanes((kind, student, commit, template, steps), seeds, pack, reservation is not None)  # fmt: skip
         if reservation is not None:
             held, mine = self.reservations.get(reservation), [b for b, o in self.reserved_batch.items() if o == reservation]  # fmt: skip
