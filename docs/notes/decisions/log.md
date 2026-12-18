@@ -1810,3 +1810,13 @@ decisions, and what would reverse each.
   to print them in their logs (Q-0002). The scorer contract already takes several measures per case and a `checks`
   map (`scorer.py`); **a project's scorer should return every number its success test names.**
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-084. A student that wrote its handoff note cannot propose another approach (18 Dec 2026).**
+- **What the live lab showed.** student2-g2 wrote its handoff note for A-003 and, six seconds later, proposed A-004.
+  The lab began its replacement 20 seconds after the note, the postdoc agreed to A-004 nine seconds after that, and
+  `student2-g3` started with A-004 agreed but owned by a student that was gone.
+- **Fixed.** `write_approach_note` refuses a student whose handoff marker (`state/agents/<id>/handoff`, written by
+  `write_handoff`) exists, and says that the successor proposes the next approach. The student role file says to put
+  next ideas in the note and stop. A-004 of the test lab stays an agreed approach with no trials; its successor gets
+  its own share from the postdoc.
+- **No step for the owner.** Nothing needs doing by hand.

@@ -1780,6 +1780,10 @@ def test_a_student_writes_the_problems_one_handoff_note_when_its_approach_has_en
     assert lab.call(lab.agent, "write_handoff", approach="A-001", **{**NOTE, "learned": ["rewritten"]})["ok"]  # the one note is rewritten, not added to  # fmt: skip
     assert [h.learned for h in list_records(lab.notebook, Handoff)] == [["rewritten"]]
     assert lab.view.finished_students() == {lab.agent.lab_id: "problems/P-001/handoff.md"}  # fmt: skip
+    # D-084: the live lab's student2-g2 proposed A-004 six seconds after its handoff, and was replaced with it agreed
+    assert "handoff" in refused(
+        lab, lab.agent, "write_approach_note", "invalid", **APPROACH
+    )
 
 
 @pytest.mark.parametrize(
