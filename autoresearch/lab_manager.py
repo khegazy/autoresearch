@@ -822,7 +822,7 @@ async def serve(
         parts = _lab_tools(
             sessions, submission, lock, settings.lab.phase if settings else 1,
             on_refusal=monitor, charge=lambda agent: proxy.charge_write(agent),
-            rules=lambda agent, body: proxy.text_rules(agent, body),
+            rules=lambda agent, body: proxy.text_rules(agent, body), standin=standin,
         )  # fmt: skip
         # The proxy asks for the lab's threads on its event loop at every message: read them once here,
         # in a worker thread, so it never does the blocking read (the first call fills the cache).
@@ -1208,14 +1208,15 @@ def _refusal_monitor(
 def _lab_tools(
     sessions: Sessions, submission: Submission | None, lock: asyncio.Lock, phase: int, *,
     on_refusal: Callable[[str, str, str], None] | None = None, charge: Callable[[Agent], None] = lambda agent: None,
-    rules: Callable[[Agent, dict[str, Any]], set[str]] = lambda agent, body: set(),
+    rules: Callable[[Agent, dict[str, Any]], set[str]] = lambda agent, body: set(), standin: bool = False,
 ) -> LabParts:  # fmt: skip
     """Build the proxy's ``/lab/v1/*`` handler: the submission, trial, state and flow tools and the hooks of spec Sec. 5.4.
 
     ``GET /lab/v1/hooks/session_start`` answers the ``resume`` source with the catch-up message
     (``Sessions.catch_up_text``, whose event lines :meth:`LabView.catch_up` supplies). With no
     submission (a ``lab.yaml`` without ``templates``) only that hook is served. ``charge`` and ``rules`` are
-    the proxy's per-agent message counter and text rules, lent to the tools that post messages.
+    the proxy's per-agent message counter and text rules, lent to the tools that post messages. ``standin`` (a stand-in lab)
+    makes the postdoc's ``professor_words`` check the stand-in's relay messages and not tmux clients (``Sessions.professor_typed``).
     """
 
     async def session_start(agent: Agent) -> Json:
@@ -1236,7 +1237,7 @@ def _lab_tools(
         messenger = Messenger(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip
-        flow = FlowTools(submission, trials, view, messenger)
+        flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
         gets, posts = view.routes(lock)
         hooks |= gets
         tools = [*submission.tools(), *trials.tools(), *view.tools(), *flow.tools()]

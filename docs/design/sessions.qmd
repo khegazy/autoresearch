@@ -191,6 +191,21 @@ cold start like any other. **UNVERIFIED with a real Claude**: that the Stop hook
 that a background `the-lab wait` can wake an idle session without the lab, and what a resume does to a
 session that sits in a half-finished background task (S2 and S12).
 
+### 2.8 What the professor typed: `Sessions.professor_typed` (C-12 (d), R5-35)
+
+`professor_typed(events=None)` returns what the professor typed to the postdoc in the last 30 minutes (`PROFESSOR_WINDOW_S`), for `FlowTools.originator`.
+Any failure (a damaged, missing or oversized file, a dead tmux, a bad record) reads as `[]`, logged, so an item then stays the postdoc's. Only the last
+8 MiB (`PROFESSOR_TAIL_BYTES`) of a file is read, through `durable.tail_jsonl`.
+
+- **Stand-in lab** (`serve` passes `state/events.jsonl`): the `text` of each `relay.sent` event of the window. Tmux clients are the owner's and are ignored.
+- **Owner's lab:** only if `tmux list-clients -t =<lab>--postdoc -F '#{client_activity}'` shows a client with keyboard input in the window (measured in S10:
+  the time moves on a client's keys, not on pane output, `resize-window` or `send-keys`). Then the entries of the postdoc's transcript with `type` `user`,
+  `origin` `{"kind": "human"}`, a string `message.content` and a `timestamp` in the window. The lab's own prompts carry the same mark and are left out:
+  every text that starts with `[lab]` (the wind-down and replace texts of `control.py`, the resume message of `catch_up_text`) and `FIRST_PROMPT`
+  (`HANDOFF_PROMPT` is only a student's). Tool results have list content and never count.
+- **Limit:** the postdoc's home is writable by the postdoc, so a postdoc that edits its own transcript could forge a typed line within a window in which
+  the owner really typed; check 1 (read outside the container) bounds that to such windows.
+
 ### 2.5 The stand-in's container role
 
 When `lab.professor` is `stand_in`, the stand-in is one more agent of the cast, with a different

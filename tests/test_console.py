@@ -570,8 +570,14 @@ def test_the_digest_page_marks_read_and_disowns_items(rig):
     write_record(rig.lab.notebook, digest, "Digest body line.\n")
     approach = Approach.model_validate({**find_record(rig.lab.notebook, Approach, "A-001")[0].model_dump(), "id": "A-002", "originator": "professor_present"})  # fmt: skip
     write_record(rig.lab.notebook, approach, "body")
+    from autoresearch.records import IdeaNote
+
+    write_record(rig.lab.notebook, IdeaNote(id="N-0009", originator="professor_present", created_at=NOW, idea="i", belongs_to="outside", professor_words="look at the boundary"), "")  # fmt: skip
     page = rig.get("/digest").text
     assert "Digest body line." in page and "A-002" in page
+    assert (
+        "N-0009, from your words: <q>look at the boundary</q>" in page
+    )  # the sentence it quotes
     assert rig.act("/digest_read", digest="D-2026-12-14").status_code == 200
     assert rig.decisions("digest_read")[0].target == "D-2026-12-14"
     assert (

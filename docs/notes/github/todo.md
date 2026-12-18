@@ -13,12 +13,10 @@ updated 2026-12-17.
 
 ## Pull requests
 
-#1 to #34 were merged by 17 Dec 2026. Open:
+#1 to #35 were merged by 18 Dec 2026. Open:
 
-1. **#35**: agents are woken when there is news for them (the postdoc for its students' requests, a student for the
-   postdoc's answer; D-078); an unsupported model is refused at start-up (S9); the S2 and S9 site tests; a command
-   just after `start` waits for the lab manager; two rehearsal fixes; the faults the first live run of the test lab
-   found (D-080 to D-083). Ready to merge once CI is green.
+1. **#36**: the postdoc's notes record the professor's own words when it says an idea came from
+   the professor, and those words are shown in the console and the digest (D-086). Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you

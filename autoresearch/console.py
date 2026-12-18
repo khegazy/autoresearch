@@ -891,7 +891,7 @@ class Console:
             disowned = {d.target for d in decisions if d.kind == "originator_disowned"}
             out.append("<h2>Items the postdoc made from your words</h2>")
             for r in (r for cls in KINDS.values() for r in list_records(sub.notebook, cls) if r.originator == "professor_present" and r.id not in disowned):  # fmt: skip
-                out.append(f"<article>{t(r.kind)} {t(r.id)}{form('/disown', {'item': r.id}, '', ('not mine',))}</article>")  # fmt: skip
+                out.append(f"<article>{t(r.kind)} {t(r.id)}{f", from your words: <q>{t(r.professor_words)}</q>" if getattr(r, "professor_words", None) else ""}{form('/disown', {'item': r.id}, '', ('not mine',))}</article>")  # fmt: skip
         elif page == "/message":
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
             out.append(f"<p>Sent as the lab manager in the thread with the postdoc. The postdoc answers by asking a question that links it.</p>{form('/message', None, box, ('send',))}")  # fmt: skip

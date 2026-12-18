@@ -42,6 +42,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -50,6 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from autoresearch.agent import (
     AGENT_HOME,
+    FIRST_PROMPT,
     HOOK_SECONDS,
     LAB_NAME,
     READ_DIRS,
@@ -63,6 +65,7 @@ from autoresearch.agent import (
     write_env_file,
     write_first_run_state,
 )
+from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE
@@ -101,6 +104,10 @@ TRANSITIONS: dict[str | None, set[str]] = {
 # stop nor the transcript's last write is younger than this: longer than one long model reply, which writes
 # nothing to the transcript until it ends (my reasoning, to be measured in S2; PROVISIONAL).
 IDLE_SECONDS = 300.0
+# Spec Sec. 3.2 (``professor_present``, C-12 (d), R5-35): how recent the professor's typing must be, and how much of the end of the
+# postdoc's transcript or of the event journal is read to find it (a bound: older text is not looked at).
+PROFESSOR_WINDOW_S = 30 * 60
+PROFESSOR_TAIL_BYTES = 8 * 1024 * 1024
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
@@ -700,6 +707,71 @@ class Sessions:
         lines += self.catch_up_events(agent_id, record.last_event_seq)
         lines.append("Call mcp__lab__lab_state to see where things stand.")
         return "\n".join(lines).encode()[:8192].decode(errors="ignore")
+
+    def professor_typed(self, events: Path | None = None) -> list[str]:
+        """Return what the professor typed to the postdoc in the last :data:`PROFESSOR_WINDOW_S` seconds, oldest first (spec Sec. 3.2, ``professor_present``).
+
+        Any failure reads as nothing typed (``[]``, logged), so an item then stays the postdoc's. Only the last
+        :data:`PROFESSOR_TAIL_BYTES` of a file are read.
+
+        * **Stand-in lab** (``events`` given: ``state/events.jsonl``): the ``text`` of each ``relay.sent`` event of the window.
+          Tmux clients are the owner's and are ignored.
+        * **Owner's lab** (``events`` is ``None``): only if a tmux client of ``<lab>--postdoc`` had keyboard input in the window
+          (``#{client_activity}``, measured in S10: it moves on a client's keys and not on output, ``resize-window`` or
+          ``send-keys``, which is how the lab types); then every entry of the postdoc's current transcript
+          (``<home>/.claude/projects/*/<session id>.jsonl``) that Claude Code marks ``origin.kind == "human"`` with a string
+          ``message.content``, which is typed text (tool results, where students' text arrives, have list content). The lab's
+          own prompts carry the same mark, so they are left out: every text that starts with ``[lab]`` (the wind-down and
+          replace texts of :mod:`autoresearch.control`, the resume message) and :data:`~autoresearch.agent.FIRST_PROMPT`.
+          (A student's :data:`~autoresearch.agent.HANDOFF_PROMPT` never reaches the postdoc.)
+        """
+        now = time.time()
+
+        def recent(stamp: object) -> bool:
+            try:
+                age = now - datetime.fromisoformat(stamp).timestamp()  # type: ignore[arg-type]
+                return (
+                    0 <= age <= PROFESSOR_WINDOW_S
+                )  # a time in the future is not recent
+            except (TypeError, ValueError):
+                return False
+
+        try:
+            if events is not None:
+                return [e["data"]["text"] for e in tail_jsonl(events, PROFESSOR_TAIL_BYTES) if e.get("event") == "relay.sent" and recent(e.get("at"))]  # fmt: skip
+            keys = run_tmux(self.sockets, "list-clients", "-t", f"={self.session_name('postdoc')}", "-F", "#{client_activity}", check=False)  # fmt: skip
+            if not any(
+                now - int(t) <= PROFESSOR_WINDOW_S
+                for t in keys.stdout.split()
+                if t.isdigit()
+            ):
+                return []
+            record = self.read_record("postdoc")
+            transcript = next(iter((self.work_dir("postdoc") / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")), None)  # fmt: skip
+            # One damaged entry is skipped, not all; a compaction summary or other entry Claude Code writes itself is left out.
+            typed = [
+                m["content"] for e in (tail_jsonl(transcript, PROFESSOR_TAIL_BYTES) if transcript else [])
+                if e.get("type") == "user" and e.get("origin") == {"kind": "human"} and recent(e.get("timestamp"))
+                and not any(e.get(k) for k in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"))
+                and isinstance(m := e.get("message"), dict) and isinstance(m.get("content"), str)
+            ]  # fmt: skip
+            return [
+                t
+                for t in typed
+                if t != FIRST_PROMPT and not t.lstrip().startswith("[lab]")
+            ]
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as error:  # ResumeRecordError is a RuntimeError
+            logger.warning(
+                "professor_typed read nothing (%s: %s)", type(error).__name__, error
+            )
+            return []
 
     def is_running(self, agent_id: str) -> bool:
         """Return whether the agent's tmux session exists and its command is still running."""

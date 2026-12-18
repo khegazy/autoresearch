@@ -236,6 +236,11 @@ class Comment(Strict):
     link: str | None = None
 
 
+# The sentence a ``professor_present`` item quotes, kept by the lab (spec Sec. 3.2, C-12 (d)); the console and the digest show
+# it. One definition, used by the kinds the postdoc may make from the professor's words (problem, idea note, alert).
+QUOTE = own("L", None)
+
+
 class IdeaNote(Record):
     """Idea note (Plan L451-455, L544); no body."""
 
@@ -251,6 +256,7 @@ class IdeaNote(Record):
         str, StringConstraints(pattern=r"^(?:P-[0-9]{3,}|DIR-[0-9]{2,}|outside)$")
     ] = own("A")
     status: Literal["open", "promoted", "parked", "dropped"] = own("P", "open")
+    professor_words: str | None = QUOTE
     status_reason: Prose | None = own("P", None, max_length=300)
     comments: list[Comment] = own("L", [])
 
@@ -291,6 +297,7 @@ class Problem(Record):
     references: list[str] = own("A", [])
     baseline_commit: Commit | None = own("L", None)
     lab_api_idea_id: str | None = own("L", None)
+    professor_words: str | None = QUOTE
 
 
 class Amendment(Strict):
@@ -637,6 +644,7 @@ class Alert(Record):
     scope: Scope = own("A")
     reason: str = own("A")
     main_commit: Commit = own("L")
+    professor_words: str | None = QUOTE
 
 
 class Question(Record):
