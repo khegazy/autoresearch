@@ -54,7 +54,9 @@ from helpers import (
     SUBMISSION_LAB,
     init_project,
     make_phase1,
+    submit,
 )
+from test_flow_tools import score
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 PASSWORD = "correct horse battery"  # noqa: S105
@@ -430,6 +432,19 @@ def test_a_mark_is_checked_against_the_records_hash(rig):
     assert rig.act("/mark", report="RP-001", sha256=record_sha256(report, body), button="approve").status_code == 409  # fmt: skip
     text = rig.lab.route(rig.lab.agent, "GET", "/lab/v1/hooks/post_tool")[1]["text"]
     assert "report.marked RP-001" in text and "approved_by_professor" in text
+
+
+def test_the_needs_page_fills_a_reports_placeholders_and_says_what_phase_1_does_not_check(
+    rig,
+):
+    """The live run of 18 Dec 2026 (D-082): the professor marked reports on /needs, saw ``{{T-...:rel_l2}}`` where the score
+    should be, asked the student to type the number, and waited for an audit that phase 1 never runs."""
+    [trial] = [t["id"] for t in submit(rig.lab)["trials"]]
+    score(rig.lab, trial, c1=0.25, c2=0.5)
+    reported(rig.lab, summary=f"rel_l2 is {{{{{trial}:rel_l2}}}}")
+    page = rig.get("/needs").text
+    assert "rel_l2 is 0.375 (evaluator v1)" in page and "{{" not in page
+    assert "Phase 1 runs no code review, skeptic audit" in page
 
 
 def test_a_report_changed_after_the_page_was_drawn_is_not_marked(rig):

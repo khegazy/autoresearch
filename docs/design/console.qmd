@@ -228,8 +228,9 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
 - **Experiment pages: departures from the plan.** The meetings list shows no message counts (it is
   made from records only, so that it reads no thread); the trial page has no state history; the
   student page has no recent events and no count of messages sent; a thread shows its newest 50
-  messages and is not paged; the journal is read whole (outside the lock) for the timeline;
-  `/needs` does not fill a report's placeholders.
+  messages and is not paged; the journal is read whole (outside the lock) for the timeline.
+  `/needs` fills a report's placeholders (`FlowTools.fill`) since D-082, and in phase 1 says that no review, audit or
+  checks run, so their fields read placeholder.
 
 ## Confidence
 

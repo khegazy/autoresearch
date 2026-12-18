@@ -840,9 +840,11 @@ class Console:
                 out.append(f"<article><h3>{t(a.id)}</h3>{by(a.originator, a.reason)}<pre>{t(a.scope.model_dump_json(indent=1))}</pre>{form('/clear', {'alert': a.id}, reason, ('clear',))}</article>")  # fmt: skip
             raising = '<p><textarea name="paths" rows="2" cols="60" placeholder="file patterns, one per line"></textarea></p><p><textarea name="data" rows="2" cols="60" placeholder="data paths, one per line"></textarea></p><p><textarea name="reason" rows="2" cols="60" placeholder="reason"></textarea></p>'  # fmt: skip
             out += ["<h3>Raise an alert</h3>", form("/raise", None, raising, ("raise",)), "<h2>Reports awaiting your mark</h2>"]  # fmt: skip
+            # The live run of 18 Dec 2026: a professor told nothing waited for an audit phase 1 never runs (D-082).
+            phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, r.claim + "\n\n" + r.summary)}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
         elif page == "/agents":
             records, _ = self.control.sessions.load()
             last: dict[str, str] = {}

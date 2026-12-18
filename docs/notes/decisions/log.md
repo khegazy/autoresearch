@@ -1762,4 +1762,10 @@ decisions, and what would reverse each.
   owner's console already refuses a typed number in `reason` that matches a released hidden value
   (`console.TEXT_FIELDS`). `report_marks` keeps its shape, which the console and the rehearsal read. The student role
   file says where the reason is.
+- **Fault 11: the professor marked reports it could not read.** `/needs`, where the professor marks a report, left its
+  placeholders unfilled (a departure of D-073), so the stand-in saw `{{T-000001:rel_l2}}`, looked the number up on the
+  trial page, and asked the student to type the number in plain text, which the lab refuses in a report. It also sent
+  the report back for its "review, audit and checks" fields, which read `placeholder` because phase 1 runs none
+  (spec Sec. 4.3); a real professor reading the plan would wait for them too. Fixed: `/needs` fills the claim and
+  summary as the experiment pages do, and in phase 1 says beside each report that no review, audit or checks run.
 - **No step for the owner.** Nothing needs doing by hand.
