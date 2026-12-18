@@ -1709,6 +1709,11 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
         notebook,
         make("question", originator="student1-g1", created_at="2026-12-15T00:00:00Z"),
     )  # not progress
+    write_record(
+        notebook,
+        make("request", originator="student3-g1", created_at="2026-12-14T07:00:00Z"),
+        "",
+    )  # D-081: an approach note, a report or a question to the postdoc is a request, and progress
     write_state_json(state / "runs" / "T-000123" / "run.json", RunRecord(**RUN))
     (state / "runs" / "T-000124").mkdir()
     (state / "runs" / "T-000124" / "run.json").write_text(
@@ -1725,6 +1730,7 @@ def test_progress_is_the_newest_trial_checkpoint_finding_or_report_of_each_agent
     assert found == {
         "student1-g1": max(epoch("2026-12-14T12:00:00Z"), run_time),
         "student2-g1": epoch("2026-12-14T11:00:00Z"),
+        "student3-g1": epoch("2026-12-14T07:00:00Z"),
         "postdoc": epoch(
             "2026-12-14T08:00:00Z"
         ),  # D-078: its decisions (and the requests it answered, test_flow_tools)

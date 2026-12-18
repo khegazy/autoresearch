@@ -1720,6 +1720,16 @@ decisions, and what would reverse each.
   key written twice gave a 500, and that the `null` representer was changed for the whole process; fixed with a
   representer subclass of the lab's own (`console.LabYamlRepresenter`) and a 409 refusal. Kept as a known limit: a
   key the form adds lands after the next section's heading comment (`docs/design/console.qmd`).
+- **After the restart on these fixes** the postdoc gave student2 a share at once (the role file's new line),
+  `budget.allocated` woke it, it proposed A-001 ten seconds later, and the postdoc agreed. student1 learned the
+  template name from the postdoc's answer to its third `blocked` request.
+- **Fault 8: a student that waited on the postdoc was never woken again.** The wake-up stops nudging an agent after
+  three nudges with no progress in between, and a student's progress was only a trial, checkpoint, finding or report
+  (Plan L1088). Both students had been nudged three times while they waited for answers, so the postdoc's agreement to
+  A-001 and its answer to student1 woke neither: both sat idle with news addressed to them. Fixed: a request is
+  progress too (`control.progress_times` reads `requests/*.md`); an approach note, a report and a question to the
+  postdoc each open one. The no-progress watchdog reads the same times, so a student that only files requests is not
+  reported as stuck; the postdoc's marks of unwarranted requests, and their allowances from phase 3, bound that case.
 - **The review (Opus, fresh context) found four more faults, all fixed.**
   1. The ping table's test was not told of the new event.
   2. A student with no share and no approach was missing from the postdoc's `lab_state`, so nobody would ever wake

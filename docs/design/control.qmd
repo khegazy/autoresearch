@@ -102,7 +102,7 @@ news (`docs/design/sessions.qmd` Section 2.6); for the postdoc, which has no exp
 the journal event `request.opened` that every student request, report and approach note emits, and `request.replied`, a
 reply in a request's thread, wakes the other side: the student that asked, or the postdoc (D-078); a student's first
 news is `budget.allocated`, its share of a problem, before which it sees no problem and may stop (D-081). It nudges an agent at most three times in a row with no progress in
-between (`NUDGES_WITHOUT_PROGRESS`; the postdoc's progress is its newest decision or its own `request.replied`, `progress_times`); then it raises `agent.no_progress` and nudges that agent no more until it makes
+between (`NUDGES_WITHOUT_PROGRESS`; a student's progress includes its requests, D-081, and the postdoc's is its newest decision or its own `request.replied`, `progress_times`); then it raises `agent.no_progress` and nudges that agent no more until it makes
 progress.
 
 ### 3.1 A fresh student at each approach end (G30; D-049, D-050, Q-FLOW-1 (a))
@@ -220,7 +220,7 @@ Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usa
   agent and gives the owner an `agent.died` event with the pane's last text. Three deaths of one
   agent within six hours stop it with the reason `crash_loop`, because a fourth start would
   repeat the failure.
-- **No progress.** A student with no new trial, checkpoint, finding or report for
+- **No progress.** A student with no new trial, checkpoint, finding, report or request (D-081) for
   `no_progress_hours` gets one `agent.no_progress` event. The clock runs from its newest progress, its first start or its last
   stop, and a nudge is not a stop for it (`stop_reason` `nudge`), so an agent that is nudged again and again is still reported.
 - **Folders** (Q-ENV-5 (a), Q-CTRL-8). Each running agent's clone and home are measured *together*

@@ -453,11 +453,13 @@ def probe_session_reading(
 
 
 def progress_times(notebook: Path, state: Path) -> dict[str, float]:
-    """Return each agent's newest trial, checkpoint, finding or report, in seconds since the epoch (Plan L1088).
+    """Return each agent's newest trial, checkpoint, finding, report or request, in seconds since the epoch (Plan L1088).
 
     Trials are ``state/runs/*/run.json`` (the file's age is the submission; its ``student`` is
-    the agent); checkpoints, findings and reports are the notebook records whose
-    ``originator`` is the agent, dated by ``created_at``. The postdoc writes none of these: its progress is its
+    the agent); checkpoints, findings, reports and requests are the notebook records whose
+    ``originator`` is the agent, dated by ``created_at``. A request (an approach note, a report or a question to the
+    postdoc opens one) is not in the plan's list; without it a student that waited on the postdoc through three nudges
+    was never woken again, not even by the postdoc's answer (the live run of 18 Dec 2026, D-081). The postdoc writes none of these: its progress is its
     newest act, a decision (a mark, a budget; ``decisions.jsonl``, ``by: postdoc``) or a reply or agreement to a student
     (``state/events.jsonl``, ``request.replied`` with ``data.by: postdoc``); a request the lab closes on its own is none
     (D-078). A record that fails validation is skipped and logged.
@@ -482,6 +484,7 @@ def progress_times(notebook: Path, state: Path) -> dict[str, float]:
         "problems/*/checkpoints/*.md",
         "findings/*.md",
         "problems/*/reports/*.md",
+        "requests/*.md",
     ):
         for path in notebook.glob(pattern):
             try:
