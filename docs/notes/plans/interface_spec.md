@@ -1982,7 +1982,8 @@ nodes, so the lock lives there.
    `started_at` and the sockets folder path. As built, a finished temporary file is
    `os.link`ed onto the name, so the record is never half written and two nodes sharing
    home cannot both create it; races on one host are serialized by `flock` on
-   `serve.lock.claim` (`docs/design/sessions.qmd` Section 3; D-029). A clean `stop` removes it.
+   `serve.lock.claim` (`docs/design/sessions.qmd` Section 3; D-029). A clean `stop` moves it to `serve.lock.last`, whose sockets folder
+   the next `start` on the same host reuses (D-083).
 2. If it exists and names this host: the old copy is alive if that pid runs with the same
    `process_start`; then `start` refuses. Otherwise the record is stale and is replaced.
 3. If it names another host: `start` refuses, saying which host. The owner runs

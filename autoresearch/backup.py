@@ -48,7 +48,7 @@ MANIFEST = "MANIFEST.json"
 # Left out of the copy: the lock files (a restored lock record would claim a dead process), the
 # lab's own temporary files of an unfinished write, and the_lab.api's per-experiment git checkouts
 # (`runner.py:204`, regenerable from git and large).
-_EXCLUDED_TOP = {"serve.lock", "serve.lock.claim", "worktrees"}
+_EXCLUDED_TOP = {"serve.lock", "serve.lock.last", "serve.lock.claim", "worktrees"}
 _TEMPORARY = re.compile(
     r"\.tmp(\.\d+)*$"
 )  # `<name>.tmp.<pid>.<thread id>` (write_durable), `.<name>.<random>.tmp` (jsonio)

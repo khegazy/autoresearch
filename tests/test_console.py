@@ -803,10 +803,22 @@ def test_the_settings_form_refuses_every_key_outside_its_six(tmp_path, key):
 def test_the_settings_form_refuses_invalid_values(tmp_path, fields):
     rig = settings_rig(tmp_path)
     before = (rig.lab.private / "lab.yaml").read_text()
-    assert rig.act("/settings", **fields).status_code == 400
+    got = rig.act("/settings", **fields)
+    assert got.status_code == 400 and "bad request" not in got.text  # says why
     assert (rig.lab.private / "lab.yaml").read_text() == before and rig.decisions(
         "config_reload"
     ) == []
+
+
+def test_a_settings_refusal_names_the_field_and_what_it_takes(tmp_path):
+    """The stand-in's first run (18 Dec 2026) saw only "bad request" for an unknown ranking key."""
+    rig = settings_rig(tmp_path)
+    got = rig.act("/settings", **{"ranking.keys": "rel_l2"})
+    assert got.status_code == 400 and "ranking.keys.0" in got.text
+    assert all(k in got.text for k in ("full_rounded", "working_mean", "nominated_at"))
+    assert (
+        "acceptance.alpha" in rig.act("/settings", **{"acceptance.alpha": "1.5"}).text
+    )
 
 
 def test_the_settings_form_is_refused_while_a_candidate_has_no_verdict(tmp_path):

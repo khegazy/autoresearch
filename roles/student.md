@@ -18,7 +18,9 @@ whom you may ask). The project's files take precedence on coding conventions.
    your conversation can be compacted or restarted at any time, and the lab, not your memory, holds the truth.
 2. **If a handoff note for your problem exists**, read it before anything else. It is the file
    `/lab/notebook/problems/<problem>/handoff.md`; the lab's first message to you may name it. Then read the problem statement and the latest reports. *Why:* the
-   previous student wrote it so that you do not repeat its dead ends.
+   previous student wrote it so that you do not repeat its dead ends. The previous student's approach ended with it and
+   is not yours; you see the problem once the postdoc gives you a share, which the lab tells you about. Until then
+   there is nothing to run: stop, and do not ask for a share. *Why:* the lab has already told the postdoc.
 3. **To wait for a trial, run `the-lab wait <label>` in the background** and do nothing else until it returns. The
    `<label>` is `result.experiment_label` in the answer of `get_trial`. It returns when that experiment ends or a
    message reaches you; exit code 2 means a message arrived or the timeout passed, so read, then wait again. A
@@ -57,7 +59,7 @@ whom you may ask). The project's files take precedence on coding conventions.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
-   `revises`, and `lab_state`'s `mark_reasons` says what was asked for. The lab refuses a `close` report while any trial of
+   `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.
 

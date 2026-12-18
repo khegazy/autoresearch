@@ -307,7 +307,7 @@ time differs is a reused pid, so the record is stale.
 
 | Lock record | `autoresearch start` | `serve` |
 | --- | --- | --- |
-| none | goes on | creates it exclusively: a finished temporary file is `os.link`ed, so the record is never half written and two nodes sharing the file system cannot both create it |
+| none | goes on; after a clean stop, which moved the record to `serve.lock.last`, reuses that sockets folder on the same host as below, so it ends what the stopped lab manager left in its tmux server (D-083) | creates it exclusively: a finished temporary file is `os.link`ed, so the record is never half written and two nodes sharing the file system cannot both create it |
 | process of this host is alive | refuses | refuses, even with `--force-takeover` |
 | process of this host is gone | goes on; reuses the recorded sockets folder if it is a real folder of yours with mode exactly 0700 | replaces it |
 | another host | refuses | replaces it only with `--force-takeover`, and keeps the old record inside the new one as `took_over_from` |

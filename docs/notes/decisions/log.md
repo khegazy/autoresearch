@@ -1777,3 +1777,36 @@ decisions, and what would reverse each.
 - **CI:** the settings tests that commit in the private repository by hand had no git identity on the CI runner;
   they now commit through one helper with the same identity as `settings_rig` (`test_console.owner_commit`).
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-083. The stand-in's first experience report, and the first replacement at an approach end (18 Dec 2026).**
+- **The replacement ran end to end.** student2 wrote its handoff note after its A-001 report was accepted; the lab
+  asked it to wind down, waited the `stop_grace_minutes` (10), made `student2-g2`, started it with the note and told
+  the postdoc (`agent.replaced`, two seconds after the grace). The successor saw no problem, as designed (a share comes
+  from the postdoc), and within 20 seconds filed a `blocked` request asking which approach was its own. The student
+  role file now says that a successor sees its problem once the postdoc gives it a share, and stops until then.
+- **Fault 12: the test-settings form refused an unknown ranking key with "bad request".** The console's 400 handler
+  printed `error.args[0]`, and a pydantic `ValidationError` has no args. Fixed: it names the field and pydantic's
+  message, as `lab_tools` does (`ranking.keys.0: Input should be 'full_rounded', 'working_mean' or 'nominated_at'`).
+  The rule-text field, which had only a placeholder, now has a visible label.
+- **Fault 13: the stand-in's role file told it to use `curl --unix-socket`, which its image removes** after it
+  downloads Claude Code. It now says to use Python's `http.client` over an `AF_UNIX` socket, as the rehearsal does
+  (host `localhost`, a `connect()` that reconnects to the socket, cookies sent back by hand); rebuilding the image to
+  keep curl would change its digest for one convenience.
+- **Fault 14: every clean restart left a tmux server running** (ten of them by 18 Dec). A clean stop removed
+  `serve.lock`, so the next start made a new sockets folder, and the old tmux server stayed up with the dead panes
+  that `remain-on-exit` keeps: serve's own and those of the agents the cold start ended. Fixed: a clean stop moves
+  the record to `serve.lock.last` (not backed up), and the next start on the same host reuses its folder, as after
+  a crash, so it finds and ends what was left there. Serve's last log stays readable in its pane until then.
+- **The review (Opus, fresh context)** found the first fix (serve turned `remain-on-exit` off for its own window at a
+  clean exit) wrong twice: the agents' dead sessions still kept the old server, and serve's pane, its only log, was
+  thrown away. It also found the stand-in's documentation page still saying curl, and the role file silent on the
+  `Host` the console takes and on reconnection. All fixed; the console's new message was checked and echoes no value
+  typed (pydantic's `loc` and `msg` only) and is escaped. Its tests are kept in `tests/test_d083_review.py`.
+- **Not faults.** The answer to the stand-in's question reached the postdoc about 10 minutes later: an idle agent is
+  nudged at most every `nudge_min_minutes` (15), which is tuning. The "owner_stop" states and the
+  `lab_manager.restarted` pings it saw came from the build's own restarts.
+- **A test-problem gap, not a lab gap.** The test problem's success test names the PDE residual and the boundary
+  error on fresh points, but its scorer returns only `rel_l2`, so the postdoc could not check them and asked students
+  to print them in their logs (Q-0002). The scorer contract already takes several measures per case and a `checks`
+  map (`scorer.py`); **a project's scorer should return every number its success test names.**
+- **No step for the owner.** Nothing needs doing by hand.

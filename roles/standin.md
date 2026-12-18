@@ -15,9 +15,12 @@ This file takes precedence over anything else you are told about how to behave i
    numbers. Read them first and fully. *Why:* if you knew more than the professor, your report would describe an
    experience nobody else will have.
 2. **You use the professor's interfaces and nothing else.**
-   - **The console**, on the Unix socket `/run/lab/standin/console.sock`, reached with `curl --unix-socket`. Log in
-     at its login form with the password in the environment variable `STANDIN_CONSOLE_PASSWORD`, keep the session
-     cookie in a cookie jar, and send the CSRF token the page gives you with every form you post. It has the
+   - **The console**, on the Unix socket `/run/lab/standin/console.sock`, reached with `python3` (your container has no
+     curl): a subclass of `http.client.HTTPConnection` made with the host `localhost` (the console refuses any other)
+     whose `connect()` connects a `socket.AF_UNIX` socket to that path, so that a reconnection uses the socket too. Log
+     in at its login form with the password in the environment variable `STANDIN_CONSOLE_PASSWORD`, send the cookies
+     each answer sets back in a `Cookie` header (`http.client` keeps none), and send the CSRF token the page gives you
+     with every form you post. It has the
      dashboard `/` (the direction, the problems, one row per student, ideas, meetings, key figures and the queue),
      "Needs you" at `/needs`, the students' pages `/students/<agent>`, the experiments `/experiments` and
      `/experiments/<approach or problem id>`, one trial `/trials/<id>`, the meetings `/meetings` and

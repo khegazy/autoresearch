@@ -73,6 +73,7 @@ import httpx
 import numpy as np
 import ruamel.yaml
 import yaml
+from pydantic import ValidationError
 from ruamel.yaml.representer import RoundTripRepresenter
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -656,10 +657,11 @@ class Console:
             response = self.error(refused.status, refused.message)
         except Refusal as refusal:  # a lab rule said no
             response = self.error(409, refusal.reason)
-        except (
-            ValueError,
-            KeyError,
-        ) as error:  # bad input, including pydantic's validation errors
+        # pydantic's error has empty args: name the field, as lab_tools does
+        except ValidationError as error:
+            first = error.errors()[0]
+            response = self.error(400, f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")  # fmt: skip
+        except (ValueError, KeyError) as error:  # other bad input
             response = self.error(
                 400, str(error.args[0]) if error.args else "bad request"
             )
@@ -900,7 +902,7 @@ class Console:
                 for k in SETTING_KEYS[:4]
             }
             fields = "".join(f'<p><label>{k} (now {t(shown[k])}) <input name="{k}"></label></p>' for k in SETTING_KEYS[:4])  # fmt: skip
-            fields += '<p><label>ranking.keys, comma-separated (written, never shown) <input name="ranking.keys"></label></p><p><textarea name="rule_text" rows="8" cols="60" placeholder="acceptance rule text (written, never shown)"></textarea></p>'  # fmt: skip
+            fields += '<p><label>ranking.keys, comma-separated (written, never shown) <input name="ranking.keys"></label></p><p><label>acceptance rule text (written, never shown)<br><textarea name="rule_text" rows="8" cols="60"></textarea></label></p>'  # fmt: skip
             out.append(f"<p>A blank field is left as it is. The form is refused while a candidate has no verdict.</p>{form('/settings', None, fields, ('set',))}")  # fmt: skip
         return "".join(out)
 

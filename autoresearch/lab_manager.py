@@ -456,10 +456,14 @@ def claim_lock(
 
 
 def release_lock(state: Path, record: dict[str, Any]) -> None:
-    """Remove ``state/serve.lock`` if it is still this process's record (a clean stop)."""
+    """Move ``state/serve.lock`` to ``serve.lock.last`` if it is still this process's record (a clean stop).
+
+    The next :func:`start` on this host reuses the sockets folder it names, as after a crash, so it finds what this
+    process left in its tmux server (its dead pane, the agents' sessions) and ends it (D-083).
+    """
     status, current = lock_status(state)
     if status == "alive" and current is not None and current["pid"] == record["pid"]:
-        (state / "serve.lock").unlink(missing_ok=True)
+        (state / "serve.lock").replace(state / "serve.lock.last")
 
 
 # ----------------------------------------------------------------------- sockets folder
@@ -1316,6 +1320,17 @@ def start(
         raise LockHeld(
             f"a lab manager may run on {old['host']}; if that node is down, use --force-takeover"
         )
+    if (
+        old is None
+    ):  # a clean stop's record (release_lock): its folder is reused on its host, as a crash's is
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            last = json.loads((state / "serve.lock.last").read_bytes()[:65536])
+            old = (
+                last
+                if last["host"] == socket.gethostname()
+                and isinstance(last["sockets"], str)
+                else None
+            )
     sockets, created = choose_sockets(
         old["sockets"] if old and status != "other_host" else None, base
     )
