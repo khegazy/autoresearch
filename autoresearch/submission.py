@@ -1149,7 +1149,7 @@ class Submission:
         # Gate 7: budgets. The call joins a batch of the same commit that is still waiting for company (packing),
         # so it is charged the growth of that job's reserved size, not a whole job.
         problem, _ = self.find(Problem, approach.problem)
-        limits, observed = self.lab.budget.approval, self.observed_s(commit, arguments.template, approach.trial_steps, scoring.VISIBLE_KINDS)  # fmt: skip
+        limits, observed = self.lab.budget.approval, self.observed_s(commit, arguments.template, approach.trial_steps)  # fmt: skip
         for pack in (
             True,
             False,
@@ -1195,10 +1195,13 @@ class Submission:
         the size grows with the number of turns, :meth:`job_walltime`). ``observed_s`` is the per-run time
         the runs will be made with (:meth:`observed_s`; ``add_batch`` takes the same).
         """
-        lanes = self.lanes(key, seeds, pack, one_job)
-        secs = [self.job_walltime(template, steps, before + len(new), observed_s) for _, before, new in lanes]  # fmt: skip
+        lanes, batches = self.lanes(key, seeds, pack, one_job), self.batches()
+        # A joined job runs at the slowest ``observed_s`` of all its trials (:meth:`walltime`), so a join is priced as
+        # the growth from the job as it is to the job with the new trials (adversarial review of D-088).
+        old = [max((o for t in batches[b] if (o := self.runs[t].observed_s)), default=None) if b else None for b, _, _ in lanes]  # fmt: skip
+        secs = [self.job_walltime(template, steps, before + len(new), max((o for o in (observed_s, was) if o), default=None)) for (_, before, new), was in zip(lanes, old, strict=True)]  # fmt: skip
         per_trial = [reserved_milli(s, before + len(new), self.node_share(before + len(new))) for s, (_, before, new) in zip(secs, lanes, strict=True)]  # fmt: skip
-        total = sum(max(self.job_milli(s, before + len(new)) - self.job_milli(s, before), 0) for s, (_, before, new) in zip(secs, lanes, strict=True))  # fmt: skip
+        total = sum(max(self.job_milli(s, before + len(new)) - self.job_milli(self.job_walltime(template, steps, before, was), before), 0) for s, (_, before, new), was in zip(secs, lanes, old, strict=True))  # fmt: skip
         return per_trial, total
 
     def node_share(self, trials: int) -> Fraction:
@@ -1226,22 +1229,20 @@ class Submission:
         """
         return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
 
-    def observed_s(
-        self, commit: str, template: str, steps: int, kinds: set[str] | None = None
-    ) -> float | None:
+    def observed_s(self, commit: str, template: str, steps: int) -> float | None:
         """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
 
-        A clean run ended with exit code 0 and has both ``started_at`` and ``finished_at``, whatever its
-        kind or server. The shortest is used because the trials of a job that runs in turns all report the
+        A clean run ended with exit code 0 and has both ``started_at`` and ``finished_at``, on any server. The shortest is used because the trials of a job that runs in turns all report the
         job's start as ``started_at``, so a second-turn trial's ``finished_at - started_at`` covers two
         turns: only the first turn's duration is one run. A run that failed or was cut off is left out.
-        ``kinds`` keeps only runs of those kinds: a size an agent can see (its quote, its charge) is made from
-        :data:`~autoresearch.scoring.VISIBLE_KINDS` alone, so that it never moves with a hidden run's timing.
+        Only runs of :data:`~autoresearch.scoring.VISIBLE_KINDS` count: every size made from this number reaches an
+        agent (its quote and charge, and a nomination's reserved node-hours, which its pool counts), so a hidden
+        run's timing must never move it (security review and adversarial review of D-088).
         """
         spans = [
             (datetime.fromisoformat(r.finished_at) - datetime.fromisoformat(r.started_at)).total_seconds()
             for t, run in self.runs.items()
-            if (run.commit, run.template, run.steps) == (commit, template, steps) and (kinds is None or run.kind in kinds)
+            if (run.commit, run.template, run.steps) == (commit, template, steps) and run.kind in scoring.VISIBLE_KINDS
             and (r := self.results.get(t)) and r.exit_code == 0 and r.started_at and r.finished_at
         ]  # fmt: skip
         return min((s for s in spans if s > 0), default=None)
@@ -1386,7 +1387,7 @@ class Submission:
             reservation with it (``nominate_candidate``: the slower of the two arms, so both jobs
             ask the reserved walltime; ``None`` there means none was known, never "look it up": the job must
             ask exactly what the reservation holds). Default without a reservation: :meth:`observed_s` of this
-            commit, template and steps among the visible runs.
+            commit, template and steps.
 
         Returns
         -------
@@ -1401,7 +1402,7 @@ class Submission:
         """
         tpl, made = self.lab.templates[template], []
         if observed_s is None and reservation is None:
-            observed_s = self.observed_s(commit, template, steps, scoring.VISIBLE_KINDS)
+            observed_s = self.observed_s(commit, template, steps)
         lanes = self.lanes((kind, student, commit, template, steps), seeds, pack, reservation is not None)  # fmt: skip
         if reservation is not None:
             held, mine = self.reservations.get(reservation), [b for b, o in self.reserved_batch.items() if o == reservation]  # fmt: skip
@@ -2407,8 +2408,12 @@ class Submission:
         for (kind, template, overrides, steps, commit, branch, problem, approach, student), trials in groups.items():  # fmt: skip
             if self.agent_state(student) in ("paused", "replaced"):
                 continue  # gate 4; a replaced student's retry is never made (D-073 review)
-            seconds, size = self.walltime(trials[:1]), self.site.gpus_per_node
-            need = sum(self.job_milli(seconds, len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
+            # The budget is checked with the walltime the retry is made with (the history now, as ``add_batch`` takes it).
+            size, observed = (
+                self.site.gpus_per_node,
+                self.observed_s(commit, template, steps),
+            )
+            need = sum(self.job_milli(self.job_walltime(self.lab.templates[template], steps, len(trials[i : i + size]), observed), len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
             try:
                 self.check_budgets(kind, self.find(Problem, problem)[0], student, need, len(trials))  # fmt: skip
             except Refusal as refusal:
@@ -2416,7 +2421,7 @@ class Submission:
                     self.retry_refused.add(trials[0])
                     logger.warning("no retry of %s yet: %s", trials[0], refusal)
                 continue
-            self.add_batch(kind, template=template, overrides=dict(parse_override(o) for o in overrides), seeds=[self.runs[t].seed for t in trials], steps=steps, commit=commit, branch=branch, problem=problem, approach=approach, student=student, retry_of=trials)  # fmt: skip
+            self.add_batch(kind, template=template, overrides=dict(parse_override(o) for o in overrides), seeds=[self.runs[t].seed for t in trials], steps=steps, commit=commit, branch=branch, problem=problem, approach=approach, student=student, retry_of=trials, observed_s=observed)  # fmt: skip
 
     # ------------------------------------------------------------------------------ scoring
 

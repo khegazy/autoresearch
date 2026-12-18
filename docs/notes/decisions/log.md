@@ -1912,12 +1912,17 @@ decisions, and what would reverse each.
   which differ in their overrides, share one value; a case slower than the commit's visible trials is not covered. A commit
   with no finished run has no better number than the estimate. A resubmitted batch whose commit has since shown a longer
   run asks for more walltime, so its approval hash changes and it needs a new approval.
-- **Security review, two changes.** (1) A size an agent can see (its quote, its charge, the walltime of its batches) is
-  made from runs of `scoring.VISIBLE_KINDS` only (`observed_s(..., kinds)`): with hidden runs in the history, a student's
-  quote would have moved when hidden runs of its commit finished, which tells it their timing. A nomination still uses
-  every kind; its sizes are not shown to agents. (2) Under a reservation, `add_batch` never looks the history up:
-  `observed_s=None` there means "none was known when the reservation was made", so a job never asks more than its
-  reservation holds. Before, `observed_s or self.observed_s(...)` could do so when the arms had no history at nomination.
+- **Security review and adversarial review, four changes.** (1) `observed_s` counts runs of `scoring.VISIBLE_KINDS`
+  only, for every size: a student's quote and charge, and also a nomination's, whose reserved node-hours the pool a
+  student sees counts (`spent(agent_view=True)`), and whose walltime sets when its slots are free. With hidden runs in
+  the history, a hidden run's duration would have moved numbers an agent reads. The cost: a slowness seen only in hidden
+  runs is not covered; the live case was seen in the challenger's own visible trials. (2) Under a reservation,
+  `add_batch` never looks the history up: `observed_s=None` there means "none was known when the reservation was made",
+  so a job never asks more than its reservation holds (before, `observed_s or self.observed_s(...)` could). (3) A trial
+  that joins a waiting batch is quoted the growth of the job from its present walltime (the slowest `observed_s` of its
+  trials) to its walltime with the new trial; before, both ends were priced with the new trial's value and the quote
+  could miss the growth. (4) A lab-fault retry checks its budget with the walltime it is made with, from the history
+  now, and passes that value to `add_batch`.
 
 **D-089. An agent is idle by its transcript's newest entry, not by the file's time (18 Dec 2026).**
 - **What failed on the live test lab.** student1's turn ended at 04:11, and its Stop hook allowed the stop. At 05:11 the

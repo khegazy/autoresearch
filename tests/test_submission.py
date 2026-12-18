@@ -14,7 +14,6 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from autoresearch import scoring
 from autoresearch.lab_tools import TOOLS_PATH, Refusal, make_handler
 from autoresearch.records import (
     RunRecord,
@@ -168,8 +167,9 @@ def test_a_hidden_runs_time_never_sizes_what_an_agent_sees_and_a_reservation_nev
     sub = lab.sub
     [hidden] = sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main")  # fmt: skip
     sub.dump_result(hidden, started_at="2026-12-14T10:00:00Z", finished_at="2026-12-14T10:04:05Z", exit_code=0)  # fmt: skip
-    assert sub.observed_s("e" * 40, "poisson", 100) == 245.0
-    assert sub.observed_s("e" * 40, "poisson", 100, scoring.VISIBLE_KINDS) is None
+    assert (
+        sub.observed_s("e" * 40, "poisson", 100) is None
+    )  # a hidden run is never counted
     [visible] = sub.add_batch("baseline", template="poisson", overrides={}, seeds=[1], steps=100, commit="e" * 40, branch="main")  # fmt: skip
     assert sub.runs[visible].observed_s is None and sub.walltime([visible]) == 435
     sub.reserve("C-P-001-01", 1, 435)
