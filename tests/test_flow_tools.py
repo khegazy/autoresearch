@@ -1037,9 +1037,9 @@ def test_accepting_marks_the_report_with_its_hash_tells_the_student_and_the_prof
     assert lab.call(POSTDOC, "lab_state")["waiting_for_professor"]["reports"] == [
         "RP-001"
     ]
-    assert lab.call(lab.agent, "lab_state")["report_marks"] == {
-        "RP-001": "accepted_by_postdoc"
-    }
+    state = lab.call(lab.agent, "lab_state")
+    assert state["report_marks"] == {"RP-001": "accepted_by_postdoc"}
+    assert state["mark_reasons"] == {}  # an accepting mark with no reason
 
 
 def test_returning_needs_a_reason_and_lets_the_student_revise(tmp_path):
@@ -1059,6 +1059,8 @@ def test_returning_needs_a_reason_and_lets_the_student_revise(tmp_path):
         "the baseline is missing",
     )
     assert lab.call(POSTDOC, "lab_state")["waiting_for_professor"]["reports"] == []
+    # D-082: the student reads what was asked for; the live run's student saw only "sent_back_by_professor" twice
+    assert "the baseline is missing" in lab.call(lab.agent, "lab_state")["mark_reasons"]["RP-001"]  # fmt: skip
 
 
 @pytest.mark.parametrize(

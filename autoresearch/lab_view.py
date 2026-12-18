@@ -592,7 +592,8 @@ class LabView:
         ``trials_in_flight``, and from :meth:`flow` ``flow_status`` and ``task``; ``summary_due`` is ``{"batch": "B-..."}``
         or ``None`` (:meth:`~autoresearch.submission.Submission.summary_due` without its journal position, which
         moves with every hidden event); ``one_line`` is the claim cut to its first line and 200 characters),
-        ``requests`` (open or held), ``approvals_waiting``, ``report_marks`` and the open ``ideas`` of its problems.
+        ``requests`` (open or held), ``approvals_waiting``, ``report_marks``, ``mark_reasons`` (the reason of each current mark that has
+        one: the changes the professor or postdoc asked for) and the open ``ideas`` of its problems.
         """
         sub = self.sub
         decisions = read_decisions(sub.decisions.path)
@@ -622,12 +623,15 @@ class LabView:
                 "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
                 "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
             })  # fmt: skip
+        marks = {r.id: current_mark(decisions, r.id) for r in reports}
         return {
             "problems": [self.problem_view(p, student) for p in problems],
             "approaches": entries,
             "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held")],
             "approvals_waiting": [r.id for r in approvals],
-            "report_marks": {r.id: (m.value if (m := current_mark(decisions, r.id)) else None) for r in reports},
+            "report_marks": {r: m and m.value for r, m in marks.items()},
+            # What the marker asked for: a report sent back or returned is revised from it (spec Sec. 3.2, ``reason``; D-082)
+            "mark_reasons": {r: show(m.reason, "text") for r, m in marks.items() if m and m.reason},
             "ideas": self.ideas({p.id for p in problems}),
         }  # fmt: skip
 

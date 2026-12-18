@@ -1747,3 +1747,19 @@ decisions, and what would reverse each.
      with nothing to run. 4. A zero share also sent `budget.allocated`. Both now go through `lab_view.has_work`: a share
      counts only with trials and node-hours above zero. The review's tests are kept in `tests/test_d081_review.py`.
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-082. What the test lab's first reports showed (18 Dec 2026).**
+- **The research loop ran.** Two approaches were agreed (the postdoc objected to the first version of A-002 as
+  a copy of A-001, and student1 changed its method), five trials ran on the GPU QOS and were scored, and student2
+  reported A-001 as `bad`. The postdoc accepted the report; the professor (the stand-in) sent it back twice, with
+  reasons a reviewer would give: one seed cannot falsify a claim, and A-002 seems to use the same boundary ansatz
+  with a better score, so the two must be reconciled.
+- **Fault 10: the student never saw why its report was sent back.** The mark's `reason` (spec Sec. 3.2: "the
+  changes asked for") was written to the decision log, and the student was told only "RP-001 was marked
+  sent_back_by_professor"; `lab_state` showed the status alone. student2 revised blind once and then asked the
+  postdoc for the reason (`blocked`). Fixed: `lab_state` gives a student `mark_reasons`, the reason of each current
+  mark of its reports that has one (the postdoc's return and the professor's send-back), shown under R-SHOW; the
+  owner's console already refuses a typed number in `reason` that matches a released hidden value
+  (`console.TEXT_FIELDS`). `report_marks` keeps its shape, which the console and the rehearsal read. The student role
+  file says where the reason is.
+- **No step for the owner.** Nothing needs doing by hand.
