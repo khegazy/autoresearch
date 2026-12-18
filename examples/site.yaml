@@ -1,0 +1,38 @@
+# Site file: facts about the cluster and your allocation, shared by all your labs.
+# Copy it to <pa>/private/sites/perlmutter.yaml, replace each <...>, and commit it in its
+# own git repository. Write every path in full: `~` and `$SCRATCH` are not expanded.
+
+# Required. The site's name. `lab.site` in lab.yaml and the key of `budget.project` must equal it.
+site: perlmutter
+# Required. The Slurm account that GPU jobs are charged to.
+account: <gpu-allocation>
+# Required. The Slurm constraint that selects GPU nodes.
+constraint: gpu
+# Required. GPUs on one node.
+gpus_per_node: 4
+# Required, no default. GiB of one node that trials may use.
+node_memory_gib: 224
+# Required. The Slurm QOS (queue classes) the lab may use.
+qos:
+  # Required. QOS for whole-node jobs (the hidden evaluations).
+  full_node: regular
+  # Required. QOS for short jobs: its name, longest job in minutes, and most jobs running and queued.
+  short: {name: debug, max_minutes: 30, max_running: 2, max_queued: 5}
+  # Optional. A QOS that charges part of a node, used for batches of up to max_gpus trials.
+  shared: {name: shared, max_gpus: 2}
+# Required. A Python 3.12 on scratch that runs on compute nodes: the output of `uv python find 3.12`.
+job_python: <job-python>
+# Required.
+containers:
+  # Required. Folder that holds the lab's container images (podman-hpc storage).
+  podman_scratch: <sa>/podman
+  # Required. Extra podman flags for agent containers.
+  agent_flags: ["--network=pasta:--map-guest-addr,none"]
+  # Required. Extra podman flags for trial containers. The lab sets memory itself, so give no memory flag.
+  trial_flags: ["--network=none", "--gpu"]
+# Optional. Needed only if a ping audience in lab.yaml lists `email`.
+mail:
+  # The mail program, as an absolute path.
+  sendmail: /usr/sbin/sendmail
+  # Your address.
+  owner: <your address>
