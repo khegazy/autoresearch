@@ -8,7 +8,7 @@ import stat
 import threading
 
 import pytest
-from autoresearch.durable import JsonlLog
+from autoresearch.durable import JsonlLog, tail_jsonl
 
 
 def test_records_are_one_fsynced_line_each_with_a_rising_seq(tmp_path, monkeypatch):
@@ -154,3 +154,12 @@ def test_an_append_after_close_is_refused_and_never_reaches_another_file(tmp_pat
         os.close(other)
     assert (tmp_path / "events.jsonl").read_text().count("\n") == 1
     log.close()  # a second close is harmless
+
+
+def test_tail_jsonl_reads_only_the_end_and_skips_what_is_not_an_object(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_bytes(b'{"a": 1}\n{"b": 2}\n\xff\xfe\n[3]\n{"c": 3}\n{"d"')
+    assert tail_jsonl(path, 10_000) == [{"a": 1}, {"b": 2}, {"c": 3}]
+    assert tail_jsonl(path, 15) == [{"c": 3}]  # the line the cut falls in is dropped
+    with pytest.raises(OSError):
+        tail_jsonl(tmp_path / "missing", 10)

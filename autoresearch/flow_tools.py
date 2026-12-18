@@ -137,8 +137,17 @@ class PostCheckpoint(tool_input(Checkpoint, "A")):  # type: ignore[misc]
     """The A fields of a checkpoint: what the student tried, its best trials, its dead ends, what it does next and why."""
 
 
+QUOTE_MIN_WORDS = 3  # a shorter quote, such as "yes", is in almost any typed text (D-086, the lead's choice)
+WORDS = Field(
+    None,
+    description=f"Postdoc only: when the item comes from the professor's own words, the sentence he typed to you (at least {QUOTE_MIN_WORDS} words, copied exactly).",
+)  # the one ``professor_words`` field of the postdoc's item-creating tools (spec Sec. 3.2, C-12 (d)); :meth:`FlowTools.originator` checks it
+
+
 class PostIdeaNote(tool_input(IdeaNote, "A")):  # type: ignore[misc]
     """The A fields of an idea note."""
+
+    professor_words: str | None = WORDS
 
 
 class SetIdeaNoteStatus(Strict):
@@ -197,6 +206,7 @@ class RaiseAlert(Strict):
 
     scope: Scope
     reason: str
+    professor_words: str | None = WORDS
 
 
 class ClearAlert(Strict):
@@ -229,6 +239,7 @@ class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
     """The A fields of a problem and its body."""
 
     body: str = Field("", max_length=BODY_MAX_CHARS)
+    professor_words: str | None = WORDS
 
 
 class WriteDigestCommentary(Strict):
@@ -352,12 +363,17 @@ class FlowTools:
         For the postdoc turns that end an objection window.
     messenger : Messenger
         Posts the messages of the tools.
+    professor_typed : callable
+        ``() -> list[str]``: what the professor typed to the postdoc in the last 30 minutes
+        (:meth:`~autoresearch.sessions.Sessions.professor_typed`); default: nothing, so no item is ``professor_present``.
     """
 
     def __init__(
-        self, sub: Submission, trials: TrialTools, view: LabView, messenger: Messenger
-    ) -> None:
+        self, sub: Submission, trials: TrialTools, view: LabView, messenger: Messenger,
+        professor_typed: Callable[[], list[str]] = lambda: [],
+    ) -> None:  # fmt: skip
         self.sub, self.trials, self.view, self.messenger = sub, trials, view, messenger
+        self.professor_typed = professor_typed
         self._threads: set[int] | None = None  # the lab-managed threads, for the proxy
 
     def tools(self) -> list[Tool]:
@@ -372,7 +388,7 @@ class FlowTools:
             Tool("reply_request", s | p, 1, ReplyRequest, self.reply_request),
             Tool("submit_report", s, 1, SubmitReport, self.submit_report),
             Tool("post_checkpoint", s, 1, PostCheckpoint, self.post_checkpoint),
-            Tool("post_idea_note", s | p, 1, PostIdeaNote, lambda agent, a: {"note": self.post_idea_note(agent.lab_id, a.idea, a.prompted_by, a.belongs_to)}),
+            Tool("post_idea_note", s | p, 1, PostIdeaNote, self.post_idea_note_tool),
             Tool("set_idea_note_status", p, 1, SetIdeaNoteStatus, self.set_idea_note_status),
             Tool("record_verdict", p, 1, RecordVerdict, self.record_verdict),
             Tool("ask_professor", p, 1, AskProfessor, self.ask_professor),
@@ -478,9 +494,64 @@ class FlowTools:
         sub.posted[approach.id] = emit(sub.events, "checkpoint.posted", approach.id, f"{agent.lab_id} posted {record.id} on {approach.id}", data={"agent": agent.lab_id, "checkpoint": record.id})  # fmt: skip
         return {"checkpoint": record.id, "scores": record.scores, "budget_used": record.budget_used, "current_best": record.current_best}  # fmt: skip
 
+    def originator(
+        self, agent: Agent, words: str | None
+    ) -> tuple[str, str | None, dict[str, str]]:
+        """Return the originator of an item the postdoc creates, the quote the item keeps (``professor_words``, or ``None``), and what the tool adds to its answer (spec Sec. 3.2, ``professor_present``; C-12 (d), R5-35).
+
+        With no ``words`` the item is the caller's. With ``words`` (the sentence the professor typed, as the postdoc quotes it) the
+        item is ``professor_present`` only if the words, as whole words in the same order with case and punctuation kept,
+        have at least 3 words and lie inside one text of :attr:`professor_typed` (what the professor typed in the last 30 minutes,
+        checked by the lab outside the agent's container). Otherwise the item is the caller's and the answer says why.
+
+        Raises
+        ------
+        Refusal
+            ``invalid`` for ``words`` from anyone but the postdoc, or over ``communication.message_max_chars``.
+        """
+        if words is None:
+            return agent.lab_id, None, {}
+        if (
+            agent.role != "postdoc"
+            or len(words) > self.sub.lab.communication.message_max_chars
+        ):
+            raise Refusal("invalid", f"professor_words is for the postdoc, at most {self.sub.lab.communication.message_max_chars} characters")  # fmt: skip
+        quote = " ".join(words.split())
+        # Whole words in order, punctuation kept as its own token: "freeze the encoder" is not in "unfreeze the encoder".
+        tokens = lambda text: "\0" + "\0".join(re.findall(r"\w+|[^\w\s]", text)) + "\0"  # noqa: E731
+        if len(re.findall(r"\w+", quote)) < QUOTE_MIN_WORDS:
+            why = f"it has fewer than {QUOTE_MIN_WORDS} words"
+        elif not (typed := self.professor_typed()):
+            why = "the lab saw no typing by the professor to you in the last 30 minutes"
+        elif not any(tokens(quote) in tokens(t) for t in typed):
+            why = "those words are in nothing the professor typed to you in the last 30 minutes"
+        else:
+            return (
+                "professor_present",
+                quote,
+                {
+                    "professor_words": "accepted: the item is marked as the professor's own words"
+                },
+            )
+        return (
+            agent.lab_id,
+            None,
+            {"professor_words": f"not accepted ({why}); the item is yours"},
+        )
+
+    def post_idea_note_tool(self, agent: Agent, a: PostIdeaNote) -> dict[str, Any]:
+        """Write the note of the tool ``post_idea_note`` for the caller, or as ``professor_present`` for the postdoc's accepted ``professor_words`` (:meth:`originator`)."""
+        who, quote, said = self.originator(agent, a.professor_words)
+        return {
+            "note": self.post_idea_note(
+                who, a.idea, a.prompted_by, a.belongs_to, quote
+            ),
+            **said,
+        }
+
     def post_idea_note(
-        self, originator: str, idea: str, prompted_by: list[str], belongs_to: str
-    ) -> str:
+        self, originator: str, idea: str, prompted_by: list[str], belongs_to: str, professor_words: str | None = None
+    ) -> str:  # fmt: skip
         """Write an ``idea_note`` for ``originator`` (an agent, ``professor`` or ``stand_in``) and return its ``N-`` id.
 
         The one writer of the record: the agent tool and the console's form both call it. ``prompted_by`` and
@@ -498,7 +569,7 @@ class FlowTools:
         for cited in [*prompted_by, *([] if belongs_to == "outside" else [belongs_to])]:
             if not LAB_ID.fullmatch(cited) or not self.names(cited):  # an id, never a path or a glob pattern: ``names`` globs the notebook with it  # fmt: skip
                 raise Refusal("not_found", f"no {cited}")
-        record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to)  # fmt: skip
+        record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to, professor_words=professor_words)  # fmt: skip
         write_record(self.sub.notebook, record)
         return record.id
 
@@ -1105,8 +1176,9 @@ class FlowTools:
     # ------------------------------------------------------------------------------ alerts
 
     def raise_alert(self, agent: Agent, a: RaiseAlert) -> dict[str, Any]:
-        """Raise an alert; each glob must match a file of ``main`` and each data path must be one a template reads (spec Sec. 3.2)."""
+        """Raise an alert; each glob must match a file of ``main`` and each data path must be one a template reads (spec Sec. 3.2). ``professor_words`` as in :meth:`originator`."""
         sub = self.sub
+        who, quote, said = self.originator(agent, a.professor_words)
         main = self.main_commit()
         files = [
             p
@@ -1125,9 +1197,9 @@ class FlowTools:
         if not a.scope.paths and not a.scope.data:
             raise Refusal("invalid", "an alert holds something: give paths or data")
         number = next_id(sub.notebook, Alert)
-        write_record(sub.notebook, self.make(Alert, id=number, originator=agent.lab_id, created_at=utc_now(), scope=a.scope, reason=a.reason, main_commit=main), show(a.reason, "notebook", heading="Reason"))  # fmt: skip
+        write_record(sub.notebook, self.make(Alert, id=number, originator=who, created_at=utc_now(), scope=a.scope, reason=a.reason, main_commit=main, professor_words=quote), show(a.reason, "notebook", heading="Reason"))  # fmt: skip
         emit(sub.events, "alert.raised", number, f"alert {number} raised: {a.reason}")
-        return {"alert": number}
+        return {"alert": number, **said}
 
     def clear_alert(self, agent: Agent, a: ClearAlert) -> dict[str, Any]:
         """Clear an open alert (an ``alert_cleared`` decision written by the caller, as :meth:`raise_alert`'s originator is: the postdoc, or the console's ``professor`` or ``stand_in``)."""
@@ -1278,8 +1350,9 @@ class FlowTools:
     def write_problem_statement(
         self, agent: Agent, a: WriteProblemStatement
     ) -> dict[str, Any]:
-        """Write a new problem statement; a pool above ``budget.problem.ceiling`` is ``invalid`` (``extend_pool`` goes beyond it, with approval)."""
+        """Write a new problem statement; a pool above ``budget.problem.ceiling`` is ``invalid`` (``extend_pool`` goes beyond it, with approval). ``professor_words`` as in :meth:`originator`."""
         sub = self.sub
+        who, quote, said = self.originator(agent, a.professor_words)
         ceiling = sub.lab.budget.problem.ceiling
         if a.direction is not None:
             raise Refusal(
@@ -1299,16 +1372,18 @@ class FlowTools:
             )
         number = next_id(sub.notebook, Problem)
         fields = {
-            n: getattr(a, n) for n in WriteProblemStatement.model_fields if n != "body"
+            n: getattr(a, n)
+            for n in WriteProblemStatement.model_fields
+            if n not in ("body", "professor_words")
         }
-        write_record(sub.notebook, self.make(Problem, id=number, originator=agent.lab_id, created_at=utc_now(), baseline_commit=self.main_commit(), **fields), show(a.body, "notebook", heading="Statement"))  # fmt: skip
+        write_record(sub.notebook, self.make(Problem, id=number, originator=who, created_at=utc_now(), baseline_commit=self.main_commit(), professor_words=quote, **fields), show(a.body, "notebook", heading="Statement"))  # fmt: skip
         emit(
             sub.events,
             "problem.opened",
             number,
             f"the postdoc opened {number}",
         )  # journal only: a student sees a problem once it has a share of it, and ``budget.allocated`` wakes it
-        return {"problem": number}
+        return {"problem": number, **said}
 
     def write_digest_commentary(
         self, agent: Agent, a: WriteDigestCommentary

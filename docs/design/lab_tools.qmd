@@ -147,15 +147,22 @@ writes one line to stderr and exits 0, so a lab fault never stops an agent.
 | `request_postdoc` | student | A request of reason `blocked`, `problem_change`, `more_budget`, `early_kill`, `early_success`, `overlap` or `alert`, with that reason's fields |
 | `reply_request` | student, postdoc | A reply in the request's thread; only the postdoc marks, closes or gives the `summary`. The `summary` (one line of 1 to 600 characters, results as placeholders only as in a digest commentary, no leading `[lab]`, `[professor]` or `[stand-in]`) is required to close a request and to answer a `blocked` or `more_budget` one; it is stored as `Request.closing_summary`. A refused summary posts nothing |
 | `post_checkpoint` | student | The student's summary of an `agreed` or `student_choice_stands` approach of its own (Section 5.1): `tried`, `best_trial_ids` (its own `agent` trials), `dead_ends`, `next_step`, `why`. Placeholders must resolve to a scored visible trial or a released candidate of the approach; other digits are allowed. The lab fills `scores`, `budget_used` (`spent(student, approach)`, so no hidden run) and `current_best`, writes a `checkpoint` and the journal-only event `checkpoint.posted` |
-| `post_idea_note` | student, postdoc | An `idea_note` (at most 3 lines and 600 characters, digits allowed; up to 8 `prompted_by` ids and the `belongs_to` problem or direction must name something an author may cite, so a hidden id is `not_found` like an unknown one). Calls `FlowTools.post_idea_note`, which the console's form calls too (originator `professor` or `stand_in`). The spec's similarity check (`similar_idea_notes`, `confirm_new`) stays in Phase 2, and library keys in `prompted_by` wait for the library tools |
+| `post_idea_note` | student, postdoc | An `idea_note` (at most 3 lines and 600 characters, digits allowed; up to 8 `prompted_by` ids and the `belongs_to` problem or direction must name something an author may cite, so a hidden id is `not_found` like an unknown one). Calls `FlowTools.post_idea_note`, which the console's form calls too (originator `professor` or `stand_in`). The spec's similarity check (`similar_idea_notes`, `confirm_new`) stays in Phase 2, and library keys in `prompted_by` wait for the library tools. The postdoc's `professor_words` is described below the table; a student's is `invalid` |
 | `set_idea_note_status` | postdoc | `open`, `promoted`, `parked` or `dropped`; every status but `open` needs its reason |
 | `submit_report` | student | A report; every placeholder must resolve, trial ids must belong to the approach, table cells hold no digit outside a placeholder that resolves or the id of an existing record. A revision of a returned report is allowed once while it waits (`duplicate_open` after that) |
 | `record_verdict` | postdoc | The mark on a report, with the effects of `send_back` and `reject` |
 | `ask_professor` | postdoc | A question for the professor in a new private thread |
-| `raise_alert`, `clear_alert` | postdoc | An alert on `scope.paths` and `scope.data` of `main` |
+| `raise_alert`, `clear_alert` | postdoc | An alert on `scope.paths` and `scope.data` of `main` (`raise_alert` takes `professor_words`, below) |
 | `allocate_budget`, `extend_pool` | postdoc | The `budget_allocation` and `pool_extension` decisions, directly when within the limits, else through an approval request that `FlowTools.step` applies after the professor approves |
-| `write_problem_statement` | postdoc | Creates a problem record |
+| `write_problem_statement` | postdoc | Creates a problem record (`professor_words`, below) |
 | `write_digest_commentary` | postdoc | Commentary beside a digest, results only as placeholders |
+
+**`professor_words`** (spec Section 3.2, C-12 (d), R5-35) is an optional argument of the three postdoc tools that create an item with an originator:
+`write_problem_statement`, `post_idea_note` and `raise_alert` (not `ask_professor`: a question to the professor cannot come from his words). `FlowTools.originator`
+makes the item `professor_present` only if the quoted words, as whole words in the same order with case and punctuation kept (so "freeze the encoder" is not in "unfreeze the encoder"), have at least 3 words and lie inside one text that
+`Sessions.professor_typed` returns (what the professor typed to the postdoc in the last 30 minutes; `docs/design/sessions.qmd` Section 2.8); otherwise the item is the
+postdoc's and the answer's `professor_words` says why (fewer than 3 words, nothing typed in the window, words not found). A student passing it, or words longer than
+`communication.message_max_chars`, is refused `invalid`. An accepted sentence is kept in the item's lab-set field `professor_words`, which the console's digest page and the digest show beside the item.
 
 `FlowTools.write_direction(originator, title, goal)` is not a tool: the console's form calls it for `professor` or
 `stand_in` (title one line of at most 120 characters, goal at most 1000). Each change is a new `DIR-` record, in effect at once and

@@ -664,7 +664,8 @@ def make_phase1(tmp_path: Path, **kwargs):
     messenger = Messenger(
         lab.api.client, lambda member: "api-" + member, proxy.text_rules, charge
     )
-    lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger)
+    lab.typed = []  # what the professor typed to the postdoc in the last 30 minutes (Sessions.professor_typed)
+    lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger, lambda: lab.typed)
     tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
     by_name = {t.name: t for t in tools}
     lock = asyncio.Lock()

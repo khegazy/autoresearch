@@ -132,6 +132,42 @@ class JsonlLog:
                 self._fd, self._broken = -1, OSError("the log is closed")
 
 
+def tail_jsonl(path: Path, max_bytes: int) -> list[dict[str, Any]]:
+    """Read the JSON objects on the last ``max_bytes`` of a JSONL file that something else writes, and never raise on its content.
+
+    For a file the lab does not own or that may be damaged or huge (an agent's Claude Code transcript): a line that is
+    cut off (the first, when the file is longer than ``max_bytes``, or a half-written last one), is not valid
+    JSON, or is not an object is skipped. Unlike :func:`read_jsonl`, which reads a log the lab wrote whole.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The file; ``OSError`` if it cannot be opened.
+    max_bytes : int
+        How much of the end of the file is read.
+
+    Returns
+    -------
+    list of dict
+        One object per good line, in file order.
+    """
+    with path.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        start = max(0, size - max_bytes)
+        # one byte before the cut: a line that starts exactly there is kept whole
+        handle.seek(max(0, start - 1))
+        lines = handle.read().split(b"\n")
+    objects = []
+    for line in lines[1 if start else 0 :]:
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(entry, dict):
+            objects.append(entry)
+    return objects
+
+
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Read every complete line of a JSONL log written by :class:`JsonlLog`.
 

@@ -1810,3 +1810,49 @@ decisions, and what would reverse each.
   to print them in their logs (Q-0002). The scorer contract already takes several measures per case and a `checks`
   map (`scorer.py`); **a project's scorer should return every number its success test names.**
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-086. S10, and an item made from the professor's own words (`professor_words`; 18 Dec 2026).**
+- **The gap.** The spec (Sec. 3.2, `professor_present`; the owner's C-12 (d), R5-35) says an item the postdoc makes counts
+  as the professor's only if it quotes words he typed, checked against his keyboard input of the last 30 minutes and
+  the postdoc's transcript. The console and the digest listed such items, with a "not mine" action, but no tool made
+  one: the check waited for S10, which had not run, and the Phase 1 gap list (`plans/phase1_completion.md`) did not
+  name it.
+- **S10, run by the lead on Perlmutter.**
+  1. **tmux's `#{client_activity}` moves only on a client's keyboard input** (and once at attach): a client attached
+     through a pseudo-terminal to a pane printing every second kept its time for 12 s of output, moved on one key,
+     and did not move on `resize-window` or on `send-keys`, which is how the lab types. So check 1 holds.
+  2. **The transcript does not separate the professor's typing from the lab's.** In the live postdoc's transcript every
+     typed prompt is `"type": "user"` with string content and `origin: {"kind": "human"}`: the stand-in's relay text,
+     and also the lab's first prompt and its `[lab]` wind-down messages. Tool results, the only way students' text
+     reaches the postdoc, have list content. So check 2 holds once the lab leaves out its own prompts, which are fixed
+     texts: `agent.FIRST_PROMPT` and every text that starts with `[lab]`.
+- **Built.** `Sessions.professor_typed` returns what the professor typed to the postdoc in the last 30 minutes: in a
+  stand-in lab the relay's `relay.sent` texts (tmux clients there are the owner's); otherwise, only if a client of
+  `<lab>--postdoc` had keyboard input in the window, the human prompts of the postdoc's current transcript in the
+  window, without the lab's own. Only the last 8 MiB of a file are read (`durable.tail_jsonl`), and any failure reads as
+  nothing typed. The postdoc's `write_problem_statement`, `post_idea_note` and `raise_alert` take `professor_words`
+  (not `ask_professor`); `FlowTools.originator` makes the item `professor_present` when the words, white space
+  are whole words in the same order (case and punctuation kept), have at least 3 words and lie inside one typed text.
+  Otherwise the item is the postdoc's
+  and the answer says why. A student giving `professor_words` is refused. The item keeps the accepted sentence in a
+  lab-set field `professor_words` (problem, idea note, alert; not in the approval hash), and the console's digest page
+  and the digest show it beside the item, as the spec asks.
+- **My choices, not in the spec:** the 3-word floor (a short quote such as "yes" matches almost any typed text) and
+  the 8 MiB bound.
+- **A known limit.** The postdoc can write its own transcript, so a postdoc that forged a human line could pass
+  check 2 while the owner really had a tmux client active (check 1 is read outside the container). The "not mine"
+  action stays the professor's remedy, and the item shows the sentence it claims.
+- **Pasted text counts as typed.** Claude Code wraps a long paste in `<pasted_content>`, and the stand-in's relay
+  messages arrive that way too, so a paste counts as the professor's input. A sentence of a student's that the professor
+  pastes to ask about it could therefore become his; the item shows the sentence, and "not mine" undoes it. **The owner
+  decided (18 Dec 2026) that pasted text counts as typed.**
+- **The review (Opus, fresh context)** found six faults, all fixed, its tests kept in `tests/test_professor_words_review.py`:
+  a quote matched inside a longer word ("freeze the encoder" in "unfreeze the encoder"), now whole words in order; a
+  future time counted as recent; one damaged transcript line hid every typed text; `durable.tail_jsonl` dropped a line
+  that began exactly at the cut; the quote field came first in every problem, idea note and alert file (now one shared
+  field definition, `records.QUOTE`, after each kind's own fields); and the console showed an empty quote. Entries that
+  Claude Code marks `isMeta`, `isCompactSummary` or `isVisibleInTranscriptOnly` are left out, in case a compaction
+  summary, which may hold students' text, carries the human mark (not seen yet; my conjecture). It confirmed that no
+  path of the lab types into the postdoc except the excluded prompts and the stand-in's relay, and that the console's
+  `/message` reaches the postdoc through the_lab.api, never as typed text.
+- **No step for the owner.** Nothing needs doing by hand.

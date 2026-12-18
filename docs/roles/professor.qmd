@@ -65,8 +65,7 @@ the stand-in's, see [the stand-in page](standin.qmd)).
 
 - **The console in a real browser.** The console was tested with a scripted client. The ssh-tunnel path
   with a real browser and the cookie rules has not been tried (`docs/design/console.qmd`, Confidence).
-- **Not shown on the console:** the token use on the Agents page, and the sentence a `professor_present`
-  item should quote, because no record stores it yet (`docs/design/console.qmd`, Section 5).
+- **Not shown on the console:** the token use on the Agents page (`docs/design/console.qmd`, Section 5).
 - **Not built (Phase 2 and 3):** meetings, the professor being away, and professor-owned items that the
   postdoc cannot change. These are in the specification and decision log (D-040, D-041, D-055) and have
   no code yet.

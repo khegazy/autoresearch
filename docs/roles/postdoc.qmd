@@ -32,7 +32,8 @@ agent shared by every problem. Its work is:
    `extend_pool` enlarges the pool. Amounts above the configured limits become approval requests for
    the professor.
 5. **Open problems.** `write_problem_statement` writes a problem (the question, the success test,
-   the baseline and the pool).
+   the baseline and the pool). When a problem, an idea note or an alert comes from the professor's own
+   words, the postdoc passes the sentence he typed as `professor_words`.
 6. **Speak to the professor.** `ask_professor` asks a question; `raise_alert` and `clear_alert`
    warn every agent about a suspected fault in shared code or data; `write_digest_commentary` adds
    remarks beside the daily digest, which the lab itself builds.
@@ -92,10 +93,11 @@ call; **instruction only** means the role file asks and no code checks.
 - **No second opinion on verdicts yet.** In Phase 1 the skeptic audit and the code review are
   placeholders that pass automatically, so the postdoc decides a verdict alone (spec Section 4.3).
 - **The professor's own items are not locked.** The role file says "the professor's own items are
-  locked to you". The mechanism for that (an item counts as the professor's only if the postdoc
-  quotes his typed words, checked against the terminal input and the transcript) is Phase 3 (spec
-  Section 3.2, `professor_present`; D-055). In the code, nothing writes the originator
-  `professor_present` yet, and `write_problem_statement` only creates problems.
+  locked to you". An item counts as the professor's (`professor_present`) only if the postdoc passes
+  `professor_words`, the sentence he typed in the last 30 minutes, to `write_problem_statement`,
+  `post_idea_note` or `raise_alert`, and the lab finds it in what he typed (spec Section 3.2; D-055;
+  `FlowTools.originator`). The item keeps the quoted sentence, which the console and the digest show
+  beside it. The lock that stops the postdoc editing such an item is Phase 3.
 - **Phase 2 and 3 tools do not exist yet:** `propose_move`, `set_waiting`, `request_study`,
   `request_professor_meeting`, `write_direction`, `promote_finding` and the others of spec
   Section 5.2 whose "From" column is 2 or 3. None exists in the code yet, and the specification says a tool of a later phase is not offered while `lab.phase` is lower.

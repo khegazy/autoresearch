@@ -251,13 +251,13 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             and getattr(current_mark(decisions, r.id), "value", None)
             == "accepted_by_postdoc"
         ],
-        "professor_present_items": [
-            r.id
+        "professor_present_items": {  # each item beside the sentence it quotes (spec Sec. 3.2)
+            r.id: getattr(r, "professor_words", None)
             for r in records
             if r.originator == "professor_present"
             and in_period(r.created_at)
             and r.id not in disowned
-        ],
+        },
     }
 
     # 5. Counts only, never details.
@@ -326,9 +326,11 @@ def _text(digest: Digest) -> str:
               f"- Reports accepted: {', '.join(pd['reports_accepted']) or 'none'}; returned: {', '.join(pd['reports_returned']) or 'none'}.",
               f"- Budget allocations: {pd['budget_allocations']}; pool extensions: {pd['pool_extensions']}.",
               "", "## Waiting for the professor", ""]  # fmt: skip
+    # a professor_present item beside the sentence it quotes
     for name, ids in f["waiting"].items():
+        shown = [f'{i} ("{ids[i]}")' if isinstance(ids, dict) and ids[i] else i for i in ids]  # fmt: skip
         lines.append(
-            f"- {name.replace('_', ' ').capitalize()}: {', '.join(ids) or 'none'}."
+            f"- {name.replace('_', ' ').capitalize()}: {', '.join(shown) or 'none'}."
         )
     lines += ["", "## Refusals and security events (counts only)", ""]
     for title, counts in (

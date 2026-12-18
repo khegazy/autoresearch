@@ -360,9 +360,9 @@ def test_what_waits_for_the_professor():
         "reports_awaiting_mark": [
             "RP-001"
         ],  # RP-002 was sent back; RP-003 was returned by the postdoc
-        "professor_present_items": [
-            "N-0001"
-        ],  # N-0002 disowned, N-0003 before the period
+        "professor_present_items": {
+            "N-0001": None
+        },  # N-0002 disowned, N-0003 before the period; no quote kept in the fixture
     }
 
 

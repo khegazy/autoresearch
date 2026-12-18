@@ -204,7 +204,6 @@ On only when `serve_console(..., standin=True)`, which `serve` sets from `lab.pr
   is the mark of a finished copy; never overwritten, because the stand-in's reports are written there).
 - **Token use** on the Agents page ("when a lab-side reading exists") is not shown; `Control` does not keep
   the last reading in a form the console can read.
-- **The sentence a `professor_present` item quotes** is not shown: no record stores `professor_words` yet.
 - **Comments in `lab.yaml`** stay when the settings form changes it: it reads and writes the file round trip
   (`ruamel.yaml`), so only the changed values differ, apart from extra spaces that aligned values after a key
   (D-081; until then `yaml.safe_dump` lost every comment, which the first live run showed). A key the form adds to

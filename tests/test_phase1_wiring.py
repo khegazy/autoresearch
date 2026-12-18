@@ -315,3 +315,31 @@ def test_a_lab_without_a_pings_section_warns_that_nothing_counts_refusals(
     with caplog.at_level(logging.WARNING):
         assert _refusal_monitor(None, lab.sub.events, None) is None
     assert "no pings section" in caplog.text
+
+
+@pytest.mark.parametrize("standin", [False, True])
+def test_the_postdocs_professor_words_read_the_relay_events_only_in_a_stand_in_lab(
+    tmp_path, standin
+):
+    """``serve`` gives the flow tools ``Sessions.professor_typed`` with the events file in a stand-in lab and without it otherwise."""
+    lab = make_submission(tmp_path)
+    asked = []
+    lab.sessions = Sessions()
+    lab.sessions.professor_typed = lambda events: asked.append(events) or [
+        "go and try a wider network"
+    ]
+    parts = _lab_tools(lab.sessions, lab.sub, asyncio.Lock(), 1, standin=standin)
+    body = {
+        "idea": "a note",
+        "prompted_by": [],
+        "belongs_to": "outside",
+        "professor_words": "try a wider network",
+    }
+    status, got = asyncio.run(
+        parts.handler(POSTDOC, "POST", "/lab/v1/tools/post_idea_note", body)
+    )
+    assert (
+        status == 200
+        and got["professor_words"].startswith("accepted")
+        and asked == [lab.events.path if standin else None]
+    )
