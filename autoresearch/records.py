@@ -1300,6 +1300,12 @@ class RunRecord(Strict):
     sequence, so the ``B-`` ids an agent reads (``get_trial``) show nothing of when hidden
     batches were made. Lab-launched kinds have no student, and may have no problem
     or approach (departure: the spec's example is an agent trial).
+
+    ``observed_s`` is the shortest clean run time in seconds that the lab had seen of this commit,
+    template and step count when the run was made (:meth:`autoresearch.submission.Submission.observed_s`),
+    or ``None`` if it had seen none (and in records written before D-088). The job's requested walltime
+    is derived from it, so every later read of that walltime (approval hash, QOS, charge, launch) gives
+    the number the run was made with, however the lab's history grows.
     """
 
     trial: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")]
@@ -1327,6 +1333,7 @@ class RunRecord(Strict):
     )
     data_sha256: dict[str, Sha256]
     reserved_node_hours: float = Field(ge=0, allow_inf_nan=False)
+    observed_s: float | None = Field(None, gt=0, allow_inf_nan=False)
     review_required: bool
     submitted_at: Time
     retry_of: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")] | None

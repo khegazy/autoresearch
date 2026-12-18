@@ -541,20 +541,24 @@ UPLOAD_ATTEMPTS = 4  # a pass and its retries after 1, 4 and 16 minutes; the fou
 MAX_BACKOFF_S = 3600  # longest wait before a batch refused by a Slurm limit is submitted again (D-014, issue slurm_limit_resubmits_without_backoff)
 
 
-def walltime_s(template: Template, steps: int, turns: int = 1) -> int:
-    """Return the requested walltime in whole seconds: ``turns x steps x seconds_per_step x (1 + margin) + 5 minutes`` (Sec. 2.3), rounded up.
+def walltime_s(
+    template: Template, steps: int, turns: int = 1, observed_s: float | None = None
+) -> int:
+    """Return the requested walltime in whole seconds: ``turns x run x (1 + margin) + 5 minutes`` (Sec. 2.3), rounded up.
+
+    ``run`` is the seconds one run takes: ``max(steps x seconds_per_step, observed_s)``, the template's
+    estimate (measured on the baseline) or, if the commit is slower, the shortest clean run time the lab
+    has seen of it (:meth:`Submission.observed_s`; D-088).
 
     ``turns`` is how many trials run one after the other on each GPU of the job (:meth:`Submission.job_walltime`).
 
     Computed with ``Decimal`` so that a boundary such as 1000 x 0.9 x 1.5 is not moved by float error.
     """
-    exact = (
-        Decimal(steps)
-        * Decimal(str(template.seconds_per_step))
-        * (1 + Decimal(str(template.walltime_margin)))
-        * turns
+    run = max(
+        Decimal(steps) * Decimal(str(template.seconds_per_step)),
+        Decimal(str(observed_s or 0)),
     )
-    return math.ceil(exact) + 300
+    return math.ceil(run * (1 + Decimal(str(template.walltime_margin))) * turns) + 300
 
 
 def reserved_milli(seconds: int, trials: int, share: Fraction = Fraction(1)) -> int:
@@ -1145,12 +1149,12 @@ class Submission:
         # Gate 7: budgets. The call joins a batch of the same commit that is still waiting for company (packing),
         # so it is charged the growth of that job's reserved size, not a whole job.
         problem, _ = self.find(Problem, approach.problem)
-        limits = self.lab.budget.approval
+        limits, observed = self.lab.budget.approval, self.observed_s(commit, arguments.template, approach.trial_steps)  # fmt: skip
         for pack in (
             True,
             False,
         ):  # one decision: pack unless the packed call is large; then size the unpacked one
-            per_trial, total = self.quote(template, approach.trial_steps, seeds, ("agent", agent.lab_id, commit, arguments.template, approach.trial_steps), pack)  # fmt: skip
+            per_trial, total = self.quote(template, approach.trial_steps, seeds, ("agent", agent.lab_id, commit, arguments.template, approach.trial_steps), pack, observed_s=observed)  # fmt: skip
             large = max(per_trial) > limits.per_trial or total > limits.per_batch
             if not large:
                 break
@@ -1181,16 +1185,18 @@ class Submission:
         key: tuple[str, str | None, str, str, int] | None = None,
         pack: bool = False,
         one_job: bool = False,
+        observed_s: float | None = None,
     ) -> tuple[list[int], int]:
         """Return the reserved sizes of a call, in milli-node-hours: ``([one trial's size in each batch], what the call adds to the reservations)``.
 
         The one arithmetic for a student's ``submit_trial`` (with its ``key`` and ``pack``, see
         :meth:`lanes`) and for a candidate's hidden runs (``nominate_candidate``: no packing, and
         with ``one_job`` every trial of the call in one job, which then runs them in turn, so
-        the size grows with the number of turns, :meth:`job_walltime`).
+        the size grows with the number of turns, :meth:`job_walltime`). ``observed_s`` is the per-run time
+        the runs will be made with (:meth:`observed_s`; ``add_batch`` takes the same).
         """
         lanes = self.lanes(key, seeds, pack, one_job)
-        secs = [self.job_walltime(template, steps, before + len(new)) for _, before, new in lanes]  # fmt: skip
+        secs = [self.job_walltime(template, steps, before + len(new), observed_s) for _, before, new in lanes]  # fmt: skip
         per_trial = [reserved_milli(s, before + len(new), self.node_share(before + len(new))) for s, (_, before, new) in zip(secs, lanes, strict=True)]  # fmt: skip
         total = sum(max(self.job_milli(s, before + len(new)) - self.job_milli(s, before), 0) for s, (_, before, new) in zip(secs, lanes, strict=True))  # fmt: skip
         return per_trial, total
@@ -1220,20 +1226,49 @@ class Submission:
         """
         return [t for t in trials if self.state(t) != "cancelled" or (self.results.get(t) is not None and self.results[t].experiment_label)]  # fmt: skip
 
-    def job_walltime(self, template: Template, steps: int, trials: int) -> int:
-        """Return the requested walltime in seconds of a job of ``trials`` trials: they run ``gpus_per_node`` at a time, so ``ceil(trials / gpus_per_node)`` turns (:func:`walltime_s`).
+    def observed_s(self, commit: str, template: str, steps: int) -> float | None:
+        """Return the shortest clean run time in seconds of this commit, template and step count among the runs the lab has seen, or ``None`` if it has seen none (D-088).
+
+        A clean run ended with exit code 0 and has both ``started_at`` and ``finished_at``, whatever its
+        kind or server. The shortest is used because the trials of a job that runs in turns all report the
+        job's start as ``started_at``, so a second-turn trial's ``finished_at - started_at`` covers two
+        turns: only the first turn's duration is one run. A run that failed or was cut off is left out.
+        """
+        spans = [
+            (datetime.fromisoformat(r.finished_at) - datetime.fromisoformat(r.started_at)).total_seconds()
+            for t, run in self.runs.items()
+            if (run.commit, run.template, run.steps) == (commit, template, steps)
+            and (r := self.results.get(t)) and r.exit_code == 0 and r.started_at and r.finished_at
+        ]  # fmt: skip
+        return min((s for s in spans if s > 0), default=None)
+
+    def job_walltime(
+        self,
+        template: Template,
+        steps: int,
+        trials: int,
+        observed_s: float | None = None,
+    ) -> int:
+        """Return the requested walltime in seconds of a job of ``trials`` trials: they run ``gpus_per_node`` at a time, so ``ceil(trials / gpus_per_node)`` turns (:func:`walltime_s`, with ``observed_s``).
 
         A student's batch has at most ``gpus_per_node`` trials (one turn); a candidate's hidden runs,
         one per case and seed, share one job per arm (``nominate_candidate``).
         """
         return walltime_s(
-            template, steps, max(1, -(-trials // self.site.gpus_per_node))
+            template, steps, max(1, -(-trials // self.site.gpus_per_node)), observed_s
         )
 
     def walltime(self, trials: list[str]) -> int:
-        """Return the requested walltime in seconds of the job of a batch (its template, steps and trials :meth:`in_job`, Sec. 2.3)."""
+        """Return the requested walltime in seconds of the job of a batch (its template, steps, trials :meth:`in_job` and the ``observed_s`` its runs were made with, Sec. 2.3).
+
+        Read from the run records, not from the lab's history now, so it is the same at every call
+        (approval hash, QOS, charge, launch). A batch that trials joined has the slowest of their ``observed_s``.
+        """
         run = self.runs[trials[0]]
-        return self.job_walltime(self.lab.templates[run.template], run.steps, len(self.in_job(trials)))  # fmt: skip
+        observed = max(
+            (o for t in trials if (o := self.runs[t].observed_s)), default=None
+        )
+        return self.job_walltime(self.lab.templates[run.template], run.steps, len(self.in_job(trials)), observed)  # fmt: skip
 
     def qos_of(self, seconds: int, trials: int) -> str:
         """Return the QOS of a job of ``trials`` trials (at most ``gpus_per_node`` GPUs at once) and this walltime: the shared one if it applies, else the short one if the walltime fits, else ``full_node``.
@@ -1298,7 +1333,7 @@ class Submission:
         self, kind: str, *, template: str, overrides: dict[str, bool | int | float | str] | list[dict[str, bool | int | float | str]], seeds: list[int],
         steps: int, commit: str, branch: str, problem: str | None = None, approach: str | None = None,
         student: str | None = None, retry_of: list[str] | None = None, src: Path | None = None,
-        pack: bool = False, reservation: str | None = None,
+        pack: bool = False, reservation: str | None = None, observed_s: float | None = None,
     ) -> list[str]:  # fmt: skip
         """Create the runs of one submission, every trial ``pending`` (the one path for agent and lab-launched kinds).
 
@@ -1342,6 +1377,10 @@ class Submission:
             slots; the batches go to Slurm together (spec Sec. 4, rule 6). With ``retry_of`` it is a
             rerun of failed hidden seeds, made after the reservation was filled: one job per arm that
             reuses the arm's slot, at most :data:`RERUNS_PER_ARM` times for each of the reserved jobs.
+        observed_s : float, optional
+            The per-run seconds the job is sized with, given when the caller has already made a
+            reservation with it (``nominate_candidate``: the slower of the two arms, so both jobs
+            ask the reserved walltime). Default: :meth:`observed_s` of this commit, template and steps.
 
         Returns
         -------
@@ -1355,6 +1394,7 @@ class Submission:
             seeds need more batches than it reserved jobs (or reruns, with ``retry_of``).
         """
         tpl, made = self.lab.templates[template], []
+        observed_s = observed_s or self.observed_s(commit, template, steps)
         lanes = self.lanes((kind, student, commit, template, steps), seeds, pack, reservation is not None)  # fmt: skip
         if reservation is not None:
             held, mine = self.reservations.get(reservation), [b for b, o in self.reserved_batch.items() if o == reservation]  # fmt: skip
@@ -1382,7 +1422,8 @@ class Submission:
                     "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
                     "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json", include=SCORED_TEMPLATE_KEYS), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
-                    "reserved_node_hours": reserved_milli(self.job_walltime(tpl, steps, before + len(new)), before + len(new), self.node_share(before + len(new))) / 1000,
+                    "observed_s": observed_s,
+                    "reserved_node_hours": reserved_milli(self.job_walltime(tpl, steps, before + len(new), observed_s), before + len(new), self.node_share(before + len(new))) / 1000,
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats),
                 }  # fmt: skip
                 trial = create_run(

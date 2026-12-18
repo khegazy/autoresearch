@@ -416,9 +416,6 @@ class TrialTools:
             list(range(k)) * len(cases),
             [o for o in cases.values() for _ in range(k)],
         )  # one run per (case, seed), case-major
-        _, total = sub.quote(template, approach.trial_steps, seeds, one_job=True)
-        sub.check_budgets("full_eval", problem, None, 2 * total, 2 * len(seeds))
-        sub.check_budgets("seed_rerun", problem, None, (2 + 2 * RERUNS_PER_ARM) * total, 0)  # the reruns the reservation allows: the project's budget only; the pool agents see charges the reserved size once (Q-BUDGET-2 (a))  # fmt: skip
         number = len(existing) + 1
         candidate_id = f"C-{problem.id}-{number:02d}"
         best = self.current_best(problem)
@@ -436,15 +433,22 @@ class TrialTools:
             raise Refusal(
                 "invalid", f"{problem.id} has no baseline commit to compare against"
             )
+        # Both arms' jobs ask the walltime of the slower commit, so one reservation, the QOS, the charge and each job's request are one number (D-088).
+        observed = max((o for c, _, _ in arms if (o := sub.observed_s(c, approach.template, approach.trial_steps))), default=None)  # fmt: skip
+        _, total = sub.quote(
+            template, approach.trial_steps, seeds, one_job=True, observed_s=observed
+        )
+        sub.check_budgets("full_eval", problem, None, 2 * total, 2 * len(seeds))
+        sub.check_budgets("seed_rerun", problem, None, (2 + 2 * RERUNS_PER_ARM) * total, 0)  # the reruns the reservation allows: the project's budget only; the pool agents see charges the reserved size once (Q-BUDGET-2 (a))  # fmt: skip
         sub.reserve(
             candidate_id,
             2,
-            sub.job_walltime(template, approach.trial_steps, len(seeds)),
+            sub.job_walltime(template, approach.trial_steps, len(seeds), observed),
         )  # one job per arm
         try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
             # EXTENSION(Track A): add_batch copies the case inputs (src) into every run under the lab lock, so this call lasts
             # as long as the copies, which grow with the hidden inputs and which an agent can time; link them from one staged copy instead.
-            made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=case_dir / "inputs", reservation=candidate_id) for commit, branch, arm_approach in arms]  # fmt: skip
+            made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=case_dir / "inputs", reservation=candidate_id, observed_s=observed) for commit, branch, arm_approach in arms]  # fmt: skip
             scored = [
                 t for t in own if sub.state(t) in ("scored", "reviewed", "counted")
             ]
@@ -597,7 +601,7 @@ class TrialTools:
                 first = sub.runs[fresh[0]]
                 # The case as the failed run got it (``inputs.json``): re-parsing its ``key=value`` text could change it ("1e-3" -> 0.001).
                 try:
-                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh, reservation=c.id)  # fmt: skip
+                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh, reservation=c.id, observed_s=first.observed_s)  # fmt: skip
                 except ValueError as error:  # more reruns than the reservation made at the nomination allows
                     reason = f"no seed rerun left: {error}"
                 else:

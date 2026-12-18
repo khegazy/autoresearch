@@ -1882,3 +1882,33 @@ decisions, and what would reverse each.
   path of the lab types into the postdoc except the excluded prompts and the stand-in's relay, and that the console's
   `/message` reaches the postdoc through the_lab.api, never as typed text.
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-088. A job's walltime follows the commit's own run time, not only the template's estimate (18 Dec 2026).**
+- **What failed on the live test lab.** A student's commit (the challenger) ran about 245 s per run on one GPU, its own
+  visible trials showed it; the template's `seconds_per_step` (0.0035 over 40000 steps, margin 0.5) was measured on the
+  baseline and gives about 140 s a run. The candidate's hidden job held 40 runs on a 4-GPU node, which is 10 turns, so the
+  lab asked for 10 x 140 x 1.5 + 300 = 2400 s. The job needed about 2450 s and Slurm ended it with `TIMEOUT`. Rule 1 of
+  `TrialTools.judge` counts a challenger run that ended `walltime` after it started as a failure through its own code, so the
+  candidate was `not_judged`. A single-turn visible job of the same commit finished within 9 s of its 510 s limit.
+- **Cause.** Every walltime came from the template alone (`walltime_s(template, steps, turns)`), so a commit slower than the
+  baseline was sized as if it were the baseline, and the lab ignored run times it had already measured.
+- **The fix.** `walltime_s` and `Submission.job_walltime` take `observed_s`; the seconds of one run are
+  `max(steps x seconds_per_step, observed_s)`, then the margin, the turns and the 300 s apply as before.
+  `Submission.observed_s(commit, template, steps)` is the one place that finds it: the shortest `finished_at - started_at`
+  among the lab's runs of that commit, template and steps that ended with exit code 0, of any kind and server; none seen
+  means the template's estimate alone. A nomination sizes both arms with the slower arm's value, so the reservation, each
+  job's request, the QOS and the reserved node-hours charged are one number, and the reservation can never be below a job's
+  request (`add_batch(..., observed_s=)` takes the value the nomination used; the seed rerun takes the failed run's).
+- **Why the shortest duration.** In a job whose trials run in turns every trial's `started_at` is the job's start, so a
+  second-turn trial's `finished_at - started_at` covers two turns (seen in one job: 156 s and 405 s). The shortest finished
+  duration of a commit is therefore its clean one-run time; the mean or the maximum is inflated. A failed or cut-off run is
+  left out, because its time is not that of a whole run.
+- **My addition to the lead's design: the value is stored in the run record.** The walltime is read again at the approval
+  hash (`Submission.subject`), the slot count of `promote`, the charge and the launch, each time later than the call that
+  made the run. Computed from the lab's history every time, it would change as runs finish, and a changed walltime in the
+  hash of an approval request would break the match with the request. `RunRecord.observed_s` (`None` in older records,
+  which then read as the template estimate) holds the value the run was made with, and `Submission.walltime` reads that.
+- **Limits, not fixed.** The key is commit, template and steps, not the overrides, so the hidden cases of one candidate,
+  which differ in their overrides, share one value; a case slower than the commit's visible trials is not covered. A commit
+  with no finished run has no better number than the estimate. A resubmitted batch whose commit has since shown a longer
+  run asks for more walltime, so its approval hash changes and it needs a new approval.

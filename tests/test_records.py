@@ -1010,7 +1010,7 @@ RUN = {
     "problem": "P-001", "approach": "A-003", "student": "student1-g1", "template": "poisson_pinn",
     "overrides": ["model.width=128"], "seed": 3, "steps": 2000, "commit": COMMIT, "branch": "idea/12",
     "pending_capabilities": [], "evaluator": {"working_commit": COMMIT, "private_commit": COMMIT, "case_set": "sel-v1"},
-    "config_commits": {"lab_yaml": COMMIT, "site_file": COMMIT}, "template_sha256": "a" * 64, "data_sha256": {}, "reserved_node_hours": 0.0625,
+    "config_commits": {"lab_yaml": COMMIT, "site_file": COMMIT}, "template_sha256": "a" * 64, "data_sha256": {}, "reserved_node_hours": 0.0625, "observed_s": None,
     "review_required": True, "submitted_at": "2026-12-14T10:00:00Z", "retry_of": None,
 }  # fmt: skip
 
@@ -1031,7 +1031,7 @@ def test_the_run_record_of_the_spec_validates_and_is_written_once(tmp_path):
     [
         {"surprise": 1}, {"kind": "mystery"}, {"trial": "X-000001"}, {"trial": "H-000001"},  # agent run with an H- id
         {"kind": "full_eval"}, {"kind": "planted", "trial": "T-000001"}, {"commit": "abc"}, {"steps": 0},
-        {"reserved_node_hours": float("nan")}, {"reserved_node_hours": -1}, {"submitted_at": "yesterday"},
+        {"reserved_node_hours": float("nan")}, {"reserved_node_hours": -1}, {"observed_s": 0}, {"observed_s": float("nan")}, {"submitted_at": "yesterday"},
         {"data_sha256": {"f": "nothex"}}, {"batch": "B-1"}, {"student": "student0-g1"},
         {"retry_of": "H-000001"}, {"retry_of": "X-000001"}, {"retry_of": "T-1"},
     ],
