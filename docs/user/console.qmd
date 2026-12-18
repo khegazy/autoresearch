@@ -1,5 +1,5 @@
 ---
-title: "Using the console"
+title: "The console"
 subtitle: "How to open the professor's pages, and what each one shows"
 ---
 
@@ -8,24 +8,11 @@ on a Unix socket on the login node where the lab runs; it has no network port. T
 plain HTML drawn by the lab: there is no JavaScript, and nothing is loaded from elsewhere. How
 the console is built and protected is in [the design page](../design/console.qmd).
 
-## 1. Opening the console
+The console exists only for a lab whose `lab.yaml` has `templates`, and it needs a password first
+([Set up a lab, step 12](setup.qmd#console-password)). To reach it from your laptop through an SSH tunnel, follow
+[Run a lab, step 3](run.qmd#console).
 
-1. **Find the command.** `autoresearch status` prints the exact SSH command, and `autoresearch
-   start` writes it to `login_node.txt`. It has this form, where `<sockets>` is the lab's socket
-   folder and `<login-node>` is the login node that runs the lab:
-
-   ```
-   ssh -L 8765:<sockets>/console.sock <login-node>
-   ```
-
-   The `-L` option forwards port 8765 on your own computer to the console's socket on the login
-   node (an SSH "local forward" to a Unix socket).
-2. **Open the page.** With the SSH session open, browse to `http://localhost:8765/`. Use
-   `localhost` or `127.0.0.1`: the console refuses any other host name.
-3. **Log in.** Use the password you set with `autoresearch console-password <private>`. Five
-   wrong passwords in 10 minutes lock the console for 10 minutes. A session lasts 12 hours.
-
-## 2. The pages
+## The pages
 
 Every page is a snapshot drawn when you open it; reload to see changes. Opening a page never
 changes the lab. Text that an agent wrote (notes, claims, summaries, messages) is shown in a
@@ -35,16 +22,19 @@ links and markup in it do nothing.
 | Page | What it shows |
 | --- | --- |
 | `/` (dashboard) | A line counting what needs you; key figures (experiments finished and running, experiments begun since the current best, trials counted and in flight, open ideas); the direction and its history, with the form to set a new one; each problem with its question, success test, baseline, pool left, what blocks its next trial, the current best (rounded) and a chart of each experiment's working score over time; one row per student (problem, task now, what it is trying, flow status, whether its summary is current, session state); the queue of batches in flight and what holds them; future ideas, with a form to add one; the ten most recent meetings and discussions. |
-| `/needs` | "Needs you": approval requests, the postdoc's questions, open alerts and reports waiting for your mark, each with its form. This was the front page before the dashboard. |
+| `/needs` | "Needs you": approval requests, the postdoc's questions, open alerts and reports waiting for your mark, each with its form. |
 | `/students/<agent>` | One student: its session, its allocation left and what blocks its next trial on each problem, its approach notes (the current one open, past ones folded), each approach's latest summary, its requests waiting, and its reports with their marks. |
 | `/experiments` | One row per approach, and one per problem for the lab's own runs (baseline and the like): student, flow status, trials by state, the best configuration's mean, standard deviation and count, node-hours charged, and the last trial. `?problem=P-001` and `?student=<agent>` filter the rows. |
 | `/experiments/<A-id or P-id>` | One experiment. First the lab's facts (trials, configurations, the best configuration, node-hours); then the student's latest summary, labelled as written by the student and not checked; the candidates with released status and rounded scores; then each configuration, newest first, with its settings, a table of one row per seed, and its training curves. |
-| `/trials/<T-id>` | One trial: its settings, state, Slurm job and charge, the score of each case with the mean over cases, the training curves, the last lines of `stdout.log`, `stderr.log` and `supervisor.log`, and, if the lab uploads to Weights & Biases (`wandb` in `lab.yaml`), a link to the trial's W&B run once it was uploaded (the W&B run id is `<lab instance>--<trial id>`, so two labs never write into each other's runs; give a rebuilt lab a new project: Q-UI-19). |
+| `/trials/<T-id>` | One trial: its settings, state, Slurm job and charge, the score of each case with the mean over cases, the training curves, the last lines of `stdout.log`, `stderr.log` and `supervisor.log`, and, if the lab uploads to Weights & Biases (`wandb` in `lab.yaml`), a link to the trial's W&B run once it was uploaded (the W&B run id is `<lab instance>--<trial id>`). |
 | `/meetings` | Every request a student made to the postdoc and every question the postdoc asked you, newest first, with its state. |
 | `/meetings/<R-id or Q-id>` | One of them: the lab's facts, the postdoc's closing summary, and the thread's newest 50 messages. Reading a thread does not mark it read for the agents. |
 | `/timeline` | The newest 200 events of the lab's journal. `?kind=trial` keeps the events whose name starts with `trial`. |
-| `/hidden/<C-id>` | Only after a candidate's verdict is released: that candidate's hidden numbers (section 3). It is linked from the candidate's row on the experiment page and on `/leaderboard`. |
-| `/agents`, `/leaderboard`, `/digest`, `/message` | As before: the agents and their buttons, the ranked candidates, the latest digest, and the message box to the postdoc. |
+| `/hidden/<C-id>` | Only after a candidate's verdict is released: that candidate's hidden numbers (see [below](#hidden)). It is linked from the candidate's row on the experiment page and on `/leaderboard`. |
+| `/agents` | One row per agent: role, state, last activity and a count of refusals by rule (counts only), with the buttons to pause, stop and resume it (and to replace it, for a student). |
+| `/leaderboard` | Each problem's candidates in rank order, with rounded scores and, once the verdict is released, the verdict and a link to `/hidden/<C-id>`. |
+| `/digest` | The latest daily digest with the postdoc's commentary, a button to mark it read, and, for each item the postdoc made from your words, a "not mine" button. |
+| `/message` | A box to write to the postdoc. The lab posts it as `[professor]`. |
 
 A student's summary of an approach is **out of date** when a batch of its trials has settled
 (every trial of it finished) since the student last posted one. The page then says which batch.
@@ -69,7 +59,7 @@ mean), or repeats a seed already counted. Its note says which. Below the table, 
 same mean and standard deviation for the acceptance rule's own per-seed variable: the mean over
 cases of the natural logarithm of the primary score.
 
-## 3. Hidden numbers after release
+## Hidden numbers after release {#hidden}
 
 Once a candidate's verdict is released (the moment the agents can see it), its row on the experiment page and on
 `/leaderboard` links to `/hidden/<C-id>`, a page with no form that shows:
@@ -85,39 +75,31 @@ Values have 4 significant figures, as in the other tables. Before the release th
 answers "no such page", exactly as an address that was never a candidate does, so nothing shows whether hidden runs
 exist or when they end. A candidate that the test could not judge shows its reason and no numbers.
 
-**The risk, and what the console does about it.** These numbers describe the hidden cases. If you repeat one to the
-postdoc, even in other words, the agents learn something about those cases, and the hidden evaluation is no longer
-hidden. So every box that sends your text to an agent (replies, the reasons on approvals, marks and alerts, an
-alert's patterns, the direction, ideas, and the message to the postdoc) refuses a text that contains a number shown on
-that page. The check compares the value, not the format: `0.1235`, `.1235`, `12.35%` and `1.235e-1` are the same number to
-it, and so is a rounding or a cut-off of it to 3 or more figures. The run ids (`H-...`) and the hidden cases' overrides shown on
-the page are refused too; other ids such as `T-000123` are never refused for their digits. Its limits:
+::: {.callout-warning}
+These numbers describe the hidden cases. If you repeat one to the postdoc, even in other words, the agents learn
+something about those cases, and the hidden evaluation is no longer hidden. Every box that sends your text to an
+agent refuses a text that contains a number shown on that page, but the check cannot catch a paraphrase. Keeping the
+numbers out is up to you.
+:::
+
+::: {.callout-note collapse="true" title="What the check refuses, and what it cannot catch"}
+The boxes that are checked are every one that sends your text to an agent: replies, the reasons on approvals, marks
+and alerts, an alert's patterns, the direction, ideas, and the message to the postdoc. The check compares the value, not
+the format: `0.1235`, `.1235`, `12.35%` and `1.235e-1` are the same number to it, and so is a rounding or a cut-off of
+it to 3 or more figures. The run ids (`H-...`) and the hidden cases' overrides shown on the page are refused too; other
+ids such as `T-000123` are never refused for their digits.
 
 1. **It cannot catch other words.** "About a third", "twice as bad as the baseline", a number spelled out, a number
    worked out from the shown ones (a ratio, a difference) and a rounding to 2 figures or fewer all pass. So does a
    number written without its decimal point or scaled by anything but 1 or 100 (`1235` for a hidden 0.1235). The check
-   guards against pasting a number by mistake, not against a determined effort. Keeping them out is up to you.
+   guards against pasting a number by mistake, not against a determined effort.
 2. **It rarely refuses a number that is not hidden.** The number has to match a shown value in size as well as in digits
    (`123` and `1.234` are not refused for a hidden 0.1234; `12.34` and `0.123` are). If it does refuse one, the message
    names the box and the number; write it another way.
 3. **Before the release it refuses only run ids**, since no other hidden value is shown yet.
+:::
 
-The stand-in's console has none of this: it never gets the page, and its text boxes are not checked.
+## The stand-in's console
 
-## 4. What the stand-in sees
-
-In a test lab, an agent plays the professor (the stand-in) on its own console socket. It has the
-same pages, with these limits, because it types into the postdoc and must not carry the lab's
-hidden material to it:
-
-- It sees no hidden run, no hidden score and no ranking key, on any page. (Your experiment, trial and
-  timeline pages also leave out the lab's hidden runs; the only place you see hidden numbers is the page
-  of section 3, after release. The stand-in's candidate scores are the released, rounded ones.)
-- Training curves and score-over-time charts are shown to it as tables of numbers, not as charts.
-- It does not see what holds a trial in the queue; the "blocked by" line shows only a problem's or
-  a student's budget.
-- Its timeline holds only the events on a fixed list, and for trial states only the changes.
-- It never sees a batch's position in the journal; a summary that is due says "a batch".
-- It has no form to set the lab's direction.
-- It sees no Weights & Biases link, and neither the entity nor the project: the W&B project is the owner's, and agents are not told its name.
-- It has a test-settings page (`/settings`) that the professor's console does not have.
+In a test lab an agent plays the professor, and its console shows less than yours. That is described on
+[the stand-in's page](../roles/standin.qmd).

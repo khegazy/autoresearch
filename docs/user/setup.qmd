@@ -1,59 +1,444 @@
 ---
-title: "Your setup steps"
-subtitle: "Every step the owner takes by hand: once per account, once per lab, before a graduation run, and while a lab runs"
+title: "Set up a lab"
+subtitle: "Install the code once, then prepare each research problem"
 ---
 
-This page is the one list of the steps that only you, the owner, can take. The build adds a step here as soon as
-it finds one, and marks each step's state for the test lab. `<pa>` is `~/projects/autoresearch` (home, never purged)
-and `<sa>` is `$SCRATCH/projects/autoresearch` (scratch, purged after a period without access). A private file named
-here is never committed to this repository; the names of allocations and login nodes are kept out of it on purpose.
+A lab is a small group of AI agents, one postdoc and a few students, that run in containers on a
+Perlmutter login node. They write code for your research problem and submit training runs
+("trials") to Slurm on your GPU allocation. You are the professor: you set the problem, judge the
+results and approve large spending. A plain program, the lab manager, keeps the agents within their
+budgets and keeps the hidden test cases away from them (see [the overview](../index.qmd) and
+[how research flows](../design/research_flow.qmd)).
 
-## 1. Once for your account and the site
+When you finish this page you will have the code installed, one lab prepared for your problem, and a
+lab that is ready to start. [Run a lab](run.qmd) then covers starting and using it.
 
-| Step | What to do | Test lab (16 Dec 2026) |
+Throughout this page, `<pa>` is `~/projects/autoresearch` on your home folder (never purged) and `<sa>` is
+`$SCRATCH/projects/autoresearch` on scratch (purged after a period without access, so nothing there is
+irreplaceable). Commands run on a Perlmutter login node. Each step has a short summary and a closed box
+"Exact steps": click it to see every command.
+
+The steps:
+
+*Once for your account*
+
+1. [Check what you need](#check)
+2. [Install the code](#install)
+3. [Install the pinned the_lab.api](#the-lab-api)
+4. [Save the agents' Claude token](#token)
+5. [Write the site file](#site-file)
+6. [Choose a backup folder](#backup-folder)
+
+*Once for each lab (one research problem)*
+
+7. [Prepare your project repository](#project)
+8. [Make the lab's private repository](#private-repo)
+9. [Write the private evaluator and the hidden cases](#hidden)
+10. [Build the two container images](#images)
+11. [Write lab.yaml](#lab-yaml)
+12. [Set the console password](#console-password)
+13. [Optional: pings by email or Slack](#pings)
+14. [Optional: Weights & Biases uploads](#wandb)
+
+Where things live:
+
+| What | Where | Notes |
 | --- | --- | --- |
-| Claude token for the agents | On a login node, run `claude setup-token`, open the address it prints, log in, and paste the code back. Save the token it prints without echoing it: `mkdir -m 700 -p <pa>/private/secrets`, then `(umask 077; cat > <pa>/private/secrets/claude_token)`, paste, Enter, Ctrl-D. The lab refuses a token file anyone else can read. Write the date into `claude_token.created` of each lab's `lab.yaml`. The token is valid for one year (Q-SEC-1). | Done: since 17 Dec 2026, the token of a separate account for the agents (row "A separate Claude seat" below). Its date is in `lab.yaml`. S12 and S13 passed with it |
-| Usage reading | Nothing: the lab reads your account's usage with your own Claude Code login on the login node, which never enters a container (Q-SEC-1, step 3). | Done |
-| Site file | `<pa>/private/sites/perlmutter.yaml`, its own small git repository: the GPU allocation to charge, the QOS names, `mail.owner` (your address) and `mail.sendmail`. | Done (`mail.owner` written with the owner's address on 17 Dec 2026; `start` refuses the placeholder `OWNER-ADDRESS-TO-BE-SET`, so a new site file needs it too) |
-| Branch protection | Protect `main` of this repository on GitHub. Only you merge. | Done |
-| Home space | Keep a few GiB free on home: each lab's private repository and Claude Code's own files live there (`myquota`). | Done: 79% used after you freed 7 GiB |
-| A folder for backups | Backups hold credentials, so the folder must be yours alone (mode 700). The design's place is the group's CFS project folder, which needs someone with rights there (for example the project's PI) to make `<CFS project folder>/khegazy` for you. Until then, use scratch (D-075). | Done on scratch: `<sa>/backups/test-lab`, mode 700. Scratch is purged, so move real labs to CFS |
+| This code | `<pa>/autoresearch/` | The public repository. |
+| The agents' Claude token | `<pa>/private/secrets/claude_token` | Shared by all your labs. |
+| The site file | `<pa>/private/sites/perlmutter.yaml` | Its own git repository. |
+| One lab's private repository | `<pa>/private/<lab>/` | `lab.yaml`, the evaluator, the hidden cases and secrets. Never published and never visible to an agent. |
+| Lab notebook | `<pa>/notebooks/<lab>/` | The records the agents write through the lab. |
+| Library | `<pa>/library/` | Shared references. |
+| Lab working files | `<sa>/labs/<lab>/` | Clones and trials. They can be made again. |
+| Backups | A folder only you can open | Not scratch, for a real lab. |
 
-## 2. Once for each lab
+## Once for your account
 
-| Step | What to do | Test lab (16 Dec 2026) |
-| --- | --- | --- |
-| Private repository | `<pa>/private/<lab>/`, a local git repository with no remote: `lab.yaml`, the acceptance rule, the private evaluator and the hidden cases. Never inside this repository; never mounted into a container. | Done by the build (`docs/design/test_lab.qmd`, Section 1) |
-| Hidden cases | Set the hidden cases yourself, so the lab is not judged by a test its builder chose (Q-TEST-1). About 10 minutes. | The build set them by a rule for Phase 1. **Yours before the graduation run** |
-| Images | Build the agent and trial images (`containers/`) and write their digests into `agents.image` and the templates' `image` in `lab.yaml`. The build does this for the test lab and tells you when an image must be rebuilt. | Done by the build |
-| Backup folder | Name it in `paths.backup_dir` of `lab.yaml`; `start` makes its last part with mode 700 and refuses one that others can open. | Done |
-| Pings | Make a Slack incoming webhook and save its address in `<pa>/private/<lab>/secrets/slack_webhook` (mode 600, folder mode 700). Then set `pings.slack: true` and the owner's audience to `{normal: [slack], urgent: [slack, email]}`. Without Slack, set `slack: false` and list only `email`; normal pings are then not sent, and the console still shows what needs you. | **Pending (you, 17 Dec).** Meanwhile `slack: false`: urgent pings by email, normal ones not sent |
-| Commit | Commit `lab.yaml` in the private repository: the lab refuses a configuration repository with uncommitted changes. | Done |
-| Self-check and start | `autoresearch self-check <pa>/private/<lab>`, then `autoresearch start <pa>/private/<lab>` on the login node that is to hold the lab (`docs/design/test_lab.qmd`, Section 3). | The build runs these for the tests |
+### 1. Check what you need {#check}
 
-## 3. Optional, when you want them
+You need a NERSC account with a GPU allocation, a few tools on the login node, and a separate Claude
+account for the agents.
 
-| Step | What to do | State |
-| --- | --- | --- |
-| Weights & Biases uploads | The lab uploads its own numbers of finished visible trials (Q-UI-4, option C): the training curves (up to 16 measures and about 2000 points each), the scores, the charge, the elapsed time and the settings. Steps, in order: (1) Pick a W&B entity (your user or a team) and make a **private** project in it, **one project for each lab instance**. The run id is `<lab instance>--<trial id>`, so two labs cannot write into each other's runs, but a lab you rebuild under the same instance name restarts at `T-000001` and would continue the old lab's runs, so give a rebuilt lab a new project (Q-UI-19). (2) Make a **team-scoped service account in a team that holds only that project**; W&B documents team scope and restricted projects, not a key limited to one project, so this is the narrowest setup (Q-UI-17, option (a)). (3) Save its key in `<pa>/private/<lab>/secrets/wandb_key`: `(umask 077; cat > <pa>/private/<lab>/secrets/wandb_key)`, paste, Enter, Ctrl-D. It must be a regular file of yours, not a link, with mode 600; the lab refuses to start otherwise and fails an upload pass if the mode changes later. (4) Add to `lab.yaml`: `wandb: {entity: <entity>, project: <project>, key_file: secrets/wandb_key, every_minutes: 60}`, then commit it. `entity` and `project` are the W&B names (letters, digits, `_`, `.`, `-`; at most 128). `key_file` is the key file's path relative to the private repository. `every_minutes` (default 60) is the spacing of the upload times, counted from midnight UTC. Unknown keys are refused. Agents are never told the entity or project (Q-UI-14). | Built on branch `build/wandb-upload`, in review. **Off until you set the `wandb:` block** (`wandb: null` is the default); nothing is uploaded and no W&B file or variable is made without it |
-| A separate Claude seat for the agents | Before week-long runs, give the agents their own Claude account, so their use and a leaked token never touch your own seat (Q-SEC-1, option (b)). Replace the token file and the usage login. | Done (17 Dec 2026): the agents have their own account. The lab's usage reading and pause now measure that account, not yours |
-| Shared QOS | Batches of 1 or 2 trials go to the shared QOS when the site file has `qos.shared`. S5 showed that it works (`docs/sites/perlmutter.qmd`, Section 15). Keep `node_memory_gib` at 224. | On in your site file |
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Find the name of the GPU allocation you may charge. It appears below as `<gpu-allocation>`.
+2. Check the free space on your home folder. The private repository, the notebook and Claude Code's own files
+   live there, so keep a few GiB free.
+   ```bash
+   myquota
+   ```
+3. Check that the tools are installed. Each name must print a path.
+   ```bash
+   command -v podman-hpc tmux git uv claude
+   ```
+   - `uv` (Python environments): [installation](https://docs.astral.sh/uv/getting-started/installation/).
+   - `claude` (Claude Code): [Anthropic's installation instructions](https://code.claude.com/docs/en/setup).
+     The lab needs it on the login node to make the agents' token (step 4) and to read the agents' usage.
+4. Have a Claude account **only for the agents**, separate from your own. Their usage and a leaked token then
+   never touch your own seat, and the lab's usage pause measures that account.
+:::
 
-## 4. While a lab runs
+### 2. Install the code {#install}
 
-- **Merge the pull requests** the build opens, in the order `docs/notes/github/todo.md` lists, with "Create a merge
-  commit", then "Delete branch". The build brings the next branch up to date after each merge.
-- **Answer the questions** in `docs/notes/questions/open.md` that need you. The build decides the others and
-  records each answer in `answered.md`.
-- **Read urgent pings** (email, and Slack once set). In the test lab you get only those about your accounts (usage,
-  allocation, security); everything else goes to the stand-in.
-- **Decide on the console** what only you may decide: requests that change the evaluation, the acceptance
-  criteria or the ranking (Q-CONSOLE-1), and anything on the "Needs you" page.
-- **Renew the Claude token** each year, before `claude_token.created` plus `lifetime_days`.
+You clone this repository and build its Python environment on scratch.
 
-## Confidence
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Clone the repository.
+   ```bash
+   mkdir -p ~/projects/autoresearch && cd ~/projects/autoresearch
+   git clone https://github.com/khegazy/autoresearch.git
+   cd autoresearch
+   ```
+2. Point uv and its caches at scratch, then build the environment.
+   ```bash
+   source scripts/dev_env.sh
+   uv sync
+   ```
+   `uv sync` also installs the test tools that the self-check needs.
+3. Check that the command works.
+   ```bash
+   uv run autoresearch --help
+   ```
+4. In every later shell, start with the same two lines, then run commands as `uv run autoresearch ...`.
+   ```bash
+   cd ~/projects/autoresearch/autoresearch
+   source scripts/dev_env.sh
+   ```
+:::
 
-- **Sure:** each step above is one the lab's code or design requires, and each test-lab state was checked on
-  16 December 2026 (files, modes, `myquota`, the site file).
-- **Unsure:** the W&B steps are from a branch still under review, and whether W&B lets a key reach only one
-  project is not documented (Q-UI-17).
+### 3. Install the pinned the_lab.api {#the-lab-api}
+
+The lab runs Lambda's [the_lab.api](https://github.com/LambdaLabsML/the_lab.api) servers at one fixed
+version, with this repository's patches applied.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. From the repository root (after `source scripts/dev_env.sh`), run the installer.
+   ```bash
+   bash scripts/install_the_lab_api.sh --no-dashboard
+   ```
+   It clones the pinned version into `<sa>/vendor/the_lab.api-pinned`, applies the patches, and makes a Python
+   environment in `<sa>/venvs/the_lab`. It is safe to run again. If it refuses an existing clone, delete that
+   clone and run it again.
+2. The Python you will name in `lab.yaml` is `<sa>/venvs/the_lab/bin/python`. Print its full path:
+   ```bash
+   echo $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python
+   ```
+
+How it works: [the pinned the_lab.api](../design/the_lab_api.qmd).
+:::
+
+### 4. Save the agents' Claude token {#token}
+
+The agents log in to Claude with a long-lived token. You keep it in a file that only you can read.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Make the folder.
+   ```bash
+   mkdir -m 700 -p ~/projects/autoresearch/private/secrets
+   ```
+2. Make the token. Run the command, open the address it prints, log in **as the agents' Claude account**, and
+   paste the code back into the terminal. It prints the token.
+   ```bash
+   claude setup-token
+   ```
+3. Save the token without showing it on screen. Run the command, paste the token, press Enter, then press
+   Ctrl-D.
+   ```bash
+   (umask 077; cat > ~/projects/autoresearch/private/secrets/claude_token)
+   ```
+4. Check the file. It must show `-rw-------`, be yours, and not be a link. The lab refuses any other file.
+   ```bash
+   ls -l ~/projects/autoresearch/private/secrets/claude_token
+   ```
+5. A token made this way lasts one year, and nothing in the lab warns you before it ends. Note the renewal date in
+   your calendar. To renew, repeat steps 2 and 3, then run `autoresearch stop` and `autoresearch resume` for each
+   running lab ([Run a lab](run.qmd#stop)) so that the agents restart with the new token.
+:::
+
+### 5. Write the site file {#site-file}
+
+The site file holds facts about Perlmutter and your allocation. All your labs share it, and it lives in its own
+git repository so that every run can name its exact version.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Make the folder and its git repository.
+   ```bash
+   mkdir -m 700 -p ~/projects/autoresearch/private/sites
+   cd ~/projects/autoresearch/private/sites
+   git init -b main
+   ```
+2. Copy the example, then open `perlmutter.yaml` and replace each `<...>`. Every key is explained in the file.
+   ```bash
+   cp ~/projects/autoresearch/autoresearch/examples/site.yaml perlmutter.yaml
+   ```
+
+   | Line | What to write |
+   | --- | --- |
+   | `account` | Your GPU allocation, `<gpu-allocation>`. |
+   | `job_python` | The full path printed by `uv python find 3.12` (run it after `source scripts/dev_env.sh`). It must be on scratch, so that compute nodes can run it. |
+   | `containers.podman_scratch` | The full path of `<sa>/podman` (print it with `echo $AUTORESEARCH_SCRATCH/podman`). |
+   | `mail.owner` | Your email address. Delete the whole `mail` block if you will not use email pings. |
+
+   Write every path in full: `~` and `$SCRATCH` are not expanded in these files. The QOS limits in the example
+   (`debug` takes 30 minutes at most, 2 running and 5 queued jobs) match NERSC's `debug` QOS; compare yours with
+   `sacctmgr show qos`.
+3. Make the container folder that the file names, with mode 700.
+   ```bash
+   mkdir -m 700 -p $AUTORESEARCH_SCRATCH/podman
+   ```
+4. Commit the file. The lab refuses to start while this repository has uncommitted changes.
+   ```bash
+   cd ~/projects/autoresearch/private/sites
+   git add perlmutter.yaml && git commit -m "site file"
+   ```
+   If git asks who you are, set `git config --global user.name "<your name>"` and
+   `git config --global user.email "<your address>"` first.
+5. Never put this file in the public repository: it names your allocation and your address.
+:::
+
+### 6. Choose a backup folder {#backup-folder}
+
+The lab copies its state every night to a folder that only you can open, because the copies hold credentials.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Pick a folder on CFS, your group's project space. Do not use home (too small) or scratch (purged).
+2. Make its parent once, with mode 700. The lab makes only the last folder and refuses to start if the parent is
+   missing.
+   ```bash
+   mkdir -m 700 -p <cfs-project-folder>/<your user name>
+   ```
+3. The folder you will name in `lab.yaml` as `paths.backup_dir` is
+   `<cfs-project-folder>/<your user name>/<lab>-backups`. At start the lab makes it with mode 700 and refuses a
+   folder that is a link, that is not yours, or that others can open.
+4. If you have no CFS folder yet, a folder on scratch works for a trial lab. Move it to CFS before you rely on the
+   lab, because scratch is purged.
+
+How it works: [backup and restore](../design/backup.qmd).
+:::
+
+## Once for each lab
+
+Every research problem needs four things before agents can work on it: a project repository whose baseline
+trains with Hydra, a working evaluator that the agents can see, a private evaluator with hidden test cases
+that they never see, and a `lab.yaml`. The repository's `examples/poisson1d/` and
+[the test problem](../design/test_problem.qmd) show a complete public side.
+
+### 7. Prepare your project repository {#project}
+
+The project repository holds the code the agents will change. The lab clones it, so it must be reachable by path
+or URL and have a commit that holds the baseline.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Make the baseline training program a Hydra program (`@hydra.main`; see `examples/poisson1d/train.py`). The lab
+   runs your entry command with the overrides that agents choose, then the seed, the number of steps and
+   `hydra.run.dir=/out`. The command runs in the root of the checkout of your repository.
+2. Make the program write its outputs into the Hydra run folder (`/out` in a trial):
+   - The arrays the scorer reads. Only the `npy` format is supported (see [the scorer](../design/scorer.qmd)).
+   - Optionally `train_log.jsonl`, one JSON object per line with an integer `step` and the numbers to plot. The
+     console draws its training curves from it.
+3. Write the working evaluator, a file with this function, which scores one trial for the agents to see:
+   ```python
+   def evaluate(arrays: dict, trial: dict, refs) -> dict:
+       return {"cases": {"<case name>": {"<measure name>": value}}, "checks": {}}
+   ```
+   The score must be positive, and lower must mean better. `examples/poisson1d/score.py` is a model.
+4. Commit everything on branch `main` (or name another branch in `project.main_branch`). Then print the commit that
+   holds the working evaluator; it goes into `project.working_evaluator.commit` (40 hexadecimal characters).
+   ```bash
+   git rev-parse HEAD
+   ```
+5. The trial image holds the Python packages listed in this repository's `uv.lock` with the `examples` extra
+   (PyTorch, Hydra and the lab's own packages). If your project needs another package, add it to `pyproject.toml`
+   in your clone of this repository, run `uv lock`, and rebuild the trial image (step 10).
+
+How it works: [trials](../design/trials.qmd) and [the scorer](../design/scorer.qmd).
+:::
+
+### 8. Make the lab's private repository {#private-repo}
+
+Each lab has one private git repository, never published and never visible to an agent. It holds the lab's
+settings and the hidden material.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Choose the lab's name `<lab>`: lower-case letters and digits, with words joined by single hyphens (for
+   example `poisson-1d`). It must be the same as the folder name and as `lab.instance`.
+2. Make the repository.
+   ```bash
+   mkdir -m 700 -p ~/projects/autoresearch/private/<lab>
+   cd ~/projects/autoresearch/private/<lab>
+   git init -b main
+   ```
+3. Tell git to ignore what must stay out of it. The lab refuses to start if the `.gitignore` lacks these four
+   lines.
+   ```bash
+   printf 'backups/\nstate/\nsecrets/\nlogin_node.txt\n' > .gitignore
+   mkdir -m 700 secrets
+   ```
+:::
+
+### 9. Write the private evaluator and the hidden cases {#hidden}
+
+The lab judges a candidate by a test the agents never see. Set it yourself, not the agent that wrote the code,
+and choose the cases before you see any result.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Write `evaluator/full_eval.py` in the private repository. It has the same `evaluate(arrays, trial, refs)`
+   function as the working evaluator and returns the same kind of answer. The lab lays this folder over an export of
+   the working evaluator's commit, so the file can import your public package. The measure's name must be the name
+   you give in `acceptance.primary_score.name`.
+2. Make the hidden case set, a folder `hidden/<case-set>/` with three parts. A nomination is refused unless all three
+   exist.
+   - `cases.yaml`: a mapping from each case's name to that case's Hydra overrides (itself a mapping). The overrides
+     of any two cases must differ.
+   - `inputs/`: files copied into every hidden run (they appear as `/cases`).
+   - `refs/`: reference files that only the scorer reads.
+3. Commit them.
+   ```bash
+   cd ~/projects/autoresearch/private/<lab>
+   git add -A && git commit -m "evaluator and hidden cases"
+   ```
+
+How it works: [the scorer](../design/scorer.qmd), "Hidden scoring".
+:::
+
+### 10. Build the two container images {#images}
+
+The agents run in one image and the trials in another. The lab names each by its exact digest, so a rebuilt image
+never changes a running lab by accident.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Run both builds from the repository root, after `source scripts/dev_env.sh`. Use a tag that nothing else
+   rebuilds (`<tag>`, for example `v1`): rebuilding under one tag can change the digest.
+2. Build the trial image, in the lab's clean environment, then make it visible to compute nodes.
+   ```bash
+   cd ~/projects/autoresearch/autoresearch
+   P=$AUTORESEARCH_SCRATCH/podman
+   env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P USER=$USER podman-hpc build -f containers/trial/Containerfile -t autoresearch-trial:<tag> .
+   env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P USER=$USER podman-hpc migrate localhost/autoresearch-trial:<tag>
+   ```
+3. Build the agent image. No command-line tool builds it; call the function that does (it uses the same clean
+   environment itself).
+   ```bash
+   uv run python -c 'import os, sys; from pathlib import Path; from autoresearch.agent import build_image; s = Path(os.environ["AUTORESEARCH_SCRATCH"]); print(build_image(s / "podman", s / "vendor" / "the_lab.api-pinned", tag=sys.argv[1]))' <tag>
+   ```
+4. List the images with their digests (in the same shell, so that `P` is still set).
+   ```bash
+   env -i PATH=/usr/bin:/bin HOME=$P SCRATCH=$P USER=$USER podman-hpc images --digests
+   ```
+   Copy the 64 hexadecimal characters after `sha256:` for each image. They go into `lab.yaml` as
+   `localhost/autoresearch-trial@sha256:<trial-digest>` and `localhost/autoresearch-agent@sha256:<agent-digest>`.
+
+How it works: [the agent image](../design/agent_image.qmd) and the site notes on
+[images](../sites/perlmutter.qmd).
+:::
+
+### 11. Write lab.yaml {#lab-yaml}
+
+One file holds every setting of the lab. You start from the example and change the marked lines.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Copy the example into the private repository.
+   ```bash
+   cp ~/projects/autoresearch/autoresearch/examples/lab.yaml ~/projects/autoresearch/private/<lab>/lab.yaml
+   ```
+2. Open it and replace each `<...>`. Each key has a comment that says what it is and whether it is required. Write
+   every path in full: print `<pa>` and `<sa>` with
+   ```bash
+   echo ~/projects/autoresearch; echo $AUTORESEARCH_SCRATCH
+   ```
+
+   | Placeholder | What to write |
+   | --- | --- |
+   | `<lab>` | The lab's name (step 8). |
+   | `<pa>`, `<sa>` | The two full paths printed above. |
+   | `<backup-folder>` | The backup folder (step 6). |
+   | `<project-repo>` | The full path or the URL of your project repository (step 7). |
+   | `<evaluator-path>`, `<evaluator-commit>` | The working evaluator's file in the project and the commit from step 7. |
+   | `<case-set>` | The name of the folder under `hidden/` (step 9). |
+   | `<template-name>`, `<package>`, `<hydra-key>` | A name for the kind of run, the Python package of your training program, and the Hydra keys the agents may change. |
+   | `<trial-digest>`, `<agent-digest>` | The digests from step 10. |
+   | `<seconds-per-step>` | The seconds one training step takes on a GPU. No lab command measures it. Train your baseline once on a GPU node for a known number of steps and divide the training time by the steps. |
+   | `<measure-name>` | The measure your evaluator returns (step 9). |
+   | `<project-node-hours>` | Your ceiling, in node-hours, for the whole project. |
+
+   Also review `entry`, `max_steps`, `outputs`, the budget numbers, the models and `students.count`. Leave
+   `acceptance.delta: null` for now ([Run a lab](run.qmd#delta)).
+3. A misspelt key in most sections is ignored without a message, and the lab uses its default. Compare your file
+   with the example. The sections `agents`, `lab_manager`, `usage`, `backup`, `digest` and `wandb` refuse unknown
+   keys.
+4. Commit it.
+   ```bash
+   cd ~/projects/autoresearch/private/<lab>
+   git add lab.yaml .gitignore && git commit -m "lab.yaml"
+   ```
+5. Only model names from the lab's supported list are accepted: `claude-opus-5-5`, `claude-sonnet-5-5`,
+   `claude-haiku-5-5` and `claude-fable-5-2`. `agents.supported_models` can change the list.
+
+Settings you can add later, all with defaults: `lab_manager.stop_grace_minutes` (10), `usage.pause_at` (95),
+`backup.time` (`03:00`) and `backup.keep` (14), `digest.time` (`07:00`), `students.max_jobs` (2) and
+`jobs.total_max` (4). The example file lists the rest.
+:::
+
+### 12. Set the console password {#console-password}
+
+The console is the web page you use to watch and steer the lab. It is protected by a password you choose.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Run the command, then type the password twice. It needs at least 12 characters.
+   ```bash
+   uv run autoresearch console-password ~/projects/autoresearch/private/<lab>
+   ```
+2. It writes `secrets/console_password.scrypt` (a hash of the password) and `secrets/console_key`, both with mode 600.
+   Nothing is committed: `secrets/` is ignored.
+3. The console exists only for a lab whose `lab.yaml` has `templates`.
+:::
+
+### 13. Optional: pings by email or Slack {#pings}
+
+A ping is a short message the lab sends you when something needs you, such as a request for approval or a usage
+alert. Without a `pings` section nothing is sent, and the console still shows what needs you.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. For email, keep the `mail` block in the site file (step 5), and list `email` in `pings.audiences` of `lab.yaml`.
+   The example does this.
+2. For Slack, make an incoming webhook in Slack, then save its address, which must start with `https://`.
+   ```bash
+   (umask 077; cat > ~/projects/autoresearch/private/<lab>/secrets/slack_webhook)
+   ```
+   Paste the address, press Enter, then press Ctrl-D. Then set `pings.slack: true` in `lab.yaml` and list `slack`
+   in the audiences, for example `owner: {normal: [slack], urgent: [slack, email]}`.
+3. The lab refuses to start if a listed channel is not set up, or if `mail.owner` is not a well-formed address.
+4. Commit `lab.yaml` again. Pings arrive in batches, by default every 15 minutes (`pings.batch_minutes`).
+
+How it works: [records and pings](../design/records.qmd).
+:::
+
+### 14. Optional: Weights & Biases uploads {#wandb}
+
+The lab can upload the numbers of each finished trial to a private W&B project: training curves, scores, the charge,
+the elapsed time and the settings. Nothing is uploaded unless you add a `wandb` block.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. In W&B, choose an entity (your user or a team) and make a **private** project in it. Make one project per lab.
+   The run id is `<lab>--<trial id>`, and a lab you rebuild under the same name starts again at `T-000001`, so give a
+   rebuilt lab a new project.
+2. Make a service account in a team that holds only that project, and make its key. W&B documents team scope and
+   restricted projects but not a key limited to one project, so this is the narrowest setup.
+3. Save the key.
+   ```bash
+   (umask 077; cat > ~/projects/autoresearch/private/<lab>/secrets/wandb_key)
+   ```
+   Paste the key, press Enter, then press Ctrl-D. It must be a regular file of yours with mode 600; the lab
+   refuses to start otherwise.
+4. Add this block to `lab.yaml`, then commit. Unknown keys are refused.
+   ```yaml
+   wandb: {entity: <entity>, project: <project>, key_file: secrets/wandb_key, every_minutes: 60}
+   ```
+   `entity` and `project` are the W&B names (letters, digits, `_`, `.`, `-`; at most 128). `every_minutes` is the
+   spacing of the upload times, counted from midnight UTC, so a finished trial has no link for up to an hour.
+5. Agents are never told the entity or the project.
+:::
+
+## What next
+
+The lab is ready. [Run a lab](run.qmd) shows how to start it, give it its problem and use it every day.

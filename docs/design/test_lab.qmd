@@ -38,9 +38,10 @@ the graduation run.
 
 ## 2. Before the start
 
-The owner's steps (the Claude token, the site file, the backup folder, pings, the images, committing `lab.yaml`
-and the self-check) are listed once, with their state for the test lab, on
-[Your setup steps](../user/setup.qmd), Sections 1 and 2. The lab refuses to start until those of Section 2 hold.
+The owner's steps (the Claude token, the site file, the backup folder, the private repository, the images,
+`lab.yaml`, pings and the console password) are listed once on [Set up a lab](../user/setup.qmd), and the
+self-check is in [Run a lab](../user/run.qmd#self-check). The lab refuses to start until the private repository and
+the site file are committed and `lab.yaml` loads.
 
 ## 3. Starting the run
 

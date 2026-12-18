@@ -1,0 +1,330 @@
+---
+title: "Run a lab"
+subtitle: "Start a prepared lab, give it its problem, and look after it"
+---
+
+When you finish the first steps of this page you will have a running lab, the console open in your browser, and
+the problem handed to the postdoc. The later steps cover what you do every day, and how to pause, stop, restart,
+check and restore the lab. The lab must first be prepared as in [Set up a lab](setup.qmd).
+
+Terms used here. The *lab manager* is the plain program (`serve`) that runs the lab, enforces the budgets and
+holds the hidden test cases. A *trial* is one training run submitted to Slurm. A *candidate* is a commit that a
+student nominates for a full test on the hidden cases. The *private repository* is `<pa>/private/<lab>`, where
+`<pa>` is `~/projects/autoresearch`. In every command, replace `<lab>` by your lab's name, and begin each new
+shell with
+```bash
+cd ~/projects/autoresearch/autoresearch && source scripts/dev_env.sh
+```
+
+The steps:
+
+1. [Start the lab](#start)
+2. [Check that it is running](#check)
+3. [Open the console from your laptop](#console)
+4. [Give the lab its problem](#problem)
+5. [Set the acceptance threshold](#delta)
+6. [Read what needs you](#daily)
+7. [Pause, resume or replace agents](#pause)
+8. [Stop the lab](#stop)
+9. [Restart the lab](#restart)
+10. [Run the self-check](#self-check)
+11. [Restore from a backup](#restore)
+12. [Change a setting](#change)
+
+### 1. Start the lab {#start}
+
+One command starts the lab manager in a tmux session on the login node you are on. On a new lab it also makes the
+postdoc and the students and starts them.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Log in to the login node that should hold the lab, and note its name. The lab stays on that node: its
+   sockets live in a folder `/tmp/ar-<hash>` on that node, so every later command, tmux session and console tunnel
+   must go to that node.
+   ```bash
+   hostname
+   ```
+2. Start it.
+   ```bash
+   uv run autoresearch start ~/projects/autoresearch/private/<lab>
+   ```
+   It prints the sockets folder (`<sockets>` below) and a `tmux ... attach` line, and writes the node and two SSH
+   commands to `<pa>/private/<lab>/login_node.txt`.
+3. Always check the result with step 2 below. `start` reports success as soon as the lab manager has claimed its
+   lock, which is before the lab manager checks your repositories and settings. A problem found there appears
+   only in the lab manager's log.
+4. On a new lab the first start makes the postdoc and the number of students in `students.count` and starts them.
+   You do not run `resume`. After a `stop`, `start` alone does not bring the agents back ([step 9](#restart)).
+5. An agent waits to start while free memory on the node is below `lab_manager.admission_min_free_gib` (4 GiB).
+
+How it works: [sessions](../design/sessions.qmd) and [control](../design/control.qmd).
+:::
+
+### 2. Check that it is running {#check}
+
+`status` lists the agents and prints the console's SSH line. If it fails, the lab manager's log says why.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Ask for the status.
+   ```bash
+   uv run autoresearch status ~/projects/autoresearch/private/<lab>
+   ```
+   It shows whether the lab is paused, each agent's state, who waits to start, the free memory, and the console's
+   SSH command.
+2. If `status` fails, read the lab manager's log. Use the `<sockets>` folder that `start` printed (it is also in
+   `login_node.txt`).
+   ```bash
+   tmux -S <sockets>/tmux.sock capture-pane -p -S -200 -t =<lab>--serve:
+   ```
+   To watch it live, attach with `tmux -S <sockets>/tmux.sock attach -t =<lab>--serve`, and detach with Ctrl-b, then
+   d. The usual causes are in [the table of messages](#messages).
+3. To watch any agent's session, attach the same way to `=<lab>--<agent>`, for example `=<lab>--postdoc` or
+   `=<lab>--student1-g1`. Watching is safe. The agents' ids are `postdoc`, `student1-g1`, `student2-g1`, and so on.
+:::
+
+### 3. Open the console from your laptop {#console}
+
+The console is a set of web pages served on a Unix socket on the lab's login node. You reach it through an SSH tunnel.
+[The console](console.qmd) describes each page.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. On your laptop, run the command that `status` printed. It has this form, and it must stay open.
+   ```bash
+   ssh -L 8765:<sockets>/console.sock <login-node>
+   ```
+2. From outside NERSC, go through the public login host, and name your user on both:
+   ```bash
+   ssh -J <user>@perlmutter.nersc.gov -L 8765:<sockets>/console.sock <user>@<login-node>
+   ```
+   NERSC's multi-factor login applies.
+3. Open `http://localhost:8765/`. Use `localhost` or `127.0.0.1`: the console refuses any other host name.
+4. Log in with the password from [setup step 12](setup.qmd#console-password). Five wrong passwords lock the console
+   for 10 minutes, and a login lasts 12 hours.
+:::
+
+### 4. Give the lab its problem {#problem}
+
+You tell the postdoc the research question in words. The postdoc writes it up as a problem record and shares the
+budget with the students.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Decide what to say: the question, the success test and the baseline to beat. Do not give a solution.
+2. Send it in one of these ways.
+   - On the console dashboard, use the form that sets the lab's direction. It takes effect at once and needs no
+     approval.
+   - On the console, use the message box ("Message to the postdoc").
+   - Type it into the postdoc's session. Detach with Ctrl-b, then d.
+     ```bash
+     uv run autoresearch attach ~/projects/autoresearch/private/<lab> postdoc
+     ```
+3. What you type in the postdoc's session in the last 30 minutes is recorded. When the postdoc writes a problem, an
+   idea note or an alert that comes from you, it must quote at least three consecutive words of what you typed,
+   and the lab then marks the item as yours. A pasted text counts as typed. A message sent from the console does
+   not count as typed.
+4. The postdoc writes the problem, and gives each student a share of its budget. A student starts on a problem
+   only once it has a share. Watch the console dashboard and `/needs` for the postdoc's questions.
+5. Nothing is judged until you set the acceptance threshold (step 5): a candidate is refused while
+   `acceptance.delta` is `null`.
+
+How it works: [how research flows](../design/research_flow.qmd).
+:::
+
+### 5. Set the acceptance threshold {#delta}
+
+Before any candidate can be judged you set `acceptance.delta`, the smallest improvement that counts. It is in log
+units of the score, and at least 0.001. It is also the rounding step of the scores that agents see.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Measure the baseline's spread. Train the baseline with several seeds (the way
+   [the test problem](../design/test_problem.qmd) runs its baseline), score each run with your evaluator, and take
+   the standard deviation across seeds of the natural logarithm of the score. The lab does not do this for you.
+2. Choose `delta` against that spread. It is your decision; the lab requires only that it is at least 0.001.
+3. Edit the private repository's `lab.yaml`, then commit.
+   ```bash
+   cd ~/projects/autoresearch/private/<lab>
+   # edit lab.yaml: acceptance.delta: <value>
+   git commit -am "set delta"
+   ```
+4. Tell the running lab to read it. No restart is needed.
+   ```bash
+   uv run autoresearch reload ~/projects/autoresearch/private/<lab>
+   ```
+:::
+
+### 6. Read what needs you {#daily}
+
+Every day, open the console and read what waits for you. The lab holds back anything large or anything that changes
+how results are judged until you decide.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Open the dashboard (`/`). Its top line counts what needs you.
+2. Open `/needs`. It lists, each with its own form:
+   - Approval requests (large spending, or a change to how results are judged): approve, reject or send back, with a
+     reason.
+   - The postdoc's questions: answer or close.
+   - Alerts: clear them, or raise one yourself.
+   - Reports waiting for your mark: approve, reject or send back.
+3. Read the daily digest on `/digest` (written at `digest.time`, by default 07:00 America/Los_Angeles) and mark it
+   read.
+4. If you set up pings, they arrive in batches (by default every 15 minutes). Urgent ones concern usage, the
+   allocation and security.
+5. If the agents' Claude usage reaches `usage.pause_at` (95 percent), the lab pauses every agent and resumes them on
+   its own when the usage falls. You can also run `resume` yourself.
+
+::: {.callout-warning}
+Never repeat a number from a `/hidden/<candidate>` page to the postdoc, even in other words. It would teach the agents
+something about the hidden cases. The console refuses a pasted number, but it cannot catch a paraphrase. See
+[the console](console.qmd#hidden).
+:::
+:::
+
+### 7. Pause, resume or replace agents {#pause}
+
+You control the agents without stopping the lab manager. The same buttons are on the console's Agents page.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Pause every agent, or one. A pause ends the containers at once but keeps the conversations. Trials already in
+   Slurm keep running. `--hold-queue` also stops new submissions (for the whole lab only).
+   ```bash
+   uv run autoresearch pause ~/projects/autoresearch/private/<lab> [<agent>] [--hold-queue]
+   ```
+2. Start paused or stopped agents again.
+   ```bash
+   uv run autoresearch resume ~/projects/autoresearch/private/<lab> [<agent>]
+   ```
+3. Replace a student for good. A fresh student takes over its work.
+   ```bash
+   uv run autoresearch replace ~/projects/autoresearch/private/<lab> <student>
+   ```
+:::
+
+### 8. Stop the lab {#stop}
+
+`stop` winds the agents down. The lab manager keeps running until you end it.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Wind down every agent, or one. Each is asked to finish its step and write a note, gets up to
+   `lab_manager.stop_grace_minutes` (10) to do so, and is then ended. The agents' state becomes `stopped`.
+   ```bash
+   uv run autoresearch stop ~/projects/autoresearch/private/<lab> [<agent>] [--hold-queue]
+   ```
+2. To end the lab manager as well, which you need before a restore or a change of most settings, send it a
+   termination signal and wait until `state/serve.lock` is gone. No `autoresearch` command does this. Run it on the
+   lab's node.
+   ```bash
+   kill -TERM "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' ~/projects/autoresearch/private/<lab>/state/serve.lock)"
+   ls ~/projects/autoresearch/private/<lab>/state/serve.lock
+   ```
+   Repeat the `ls` until it reports that the file does not exist. This can take a little while, because a backup
+   that is under way finishes first.
+3. Ending the lab manager leaves the agents' tmux sessions running. The next `start` ends and resumes them.
+4. Trials already submitted to Slurm keep running; the next `start` finds them again.
+:::
+
+### 9. Restart the lab {#restart}
+
+After a login-node reboot, a crash, or an update of the code, you start the lab again on the same node.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. After a crash or a reboot of the node, run `start` again (step 1). The agents that were running come back with
+   their own conversations.
+2. To move a lab onto new code:
+   ```bash
+   uv run autoresearch stop ~/projects/autoresearch/private/<lab>
+   ```
+   Then end the lab manager (step 8, sub-step 2). Update the code (`git pull`, then `uv sync` in
+   `~/projects/autoresearch/autoresearch`). Then:
+   ```bash
+   uv run autoresearch start ~/projects/autoresearch/private/<lab>
+   uv run autoresearch resume ~/projects/autoresearch/private/<lab>
+   ```
+   After a `stop`, the agents' records say `stopped`, so `start` alone does not bring them back; `resume` does.
+3. If the old node is down and the lab must run on another, run `start` there with `--force-takeover`. Use it only
+   after you have made sure the old node's lab manager is gone.
+:::
+
+### 10. Run the self-check {#self-check}
+
+The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, and the attack tests
+that prove the walls around the agents hold.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Wait until the lab has written its first nightly backup (after `backup.time`, by default 03:00). The check
+   requires a complete backup at most 36 hours old, so it cannot pass before.
+2. Run it on the lab's login node.
+   ```bash
+   uv run autoresearch self-check ~/projects/autoresearch/private/<lab>
+   ```
+   It prints one line per check (`PASS`, `FAIL` or `MISSING`) and exits with 0 only if every check passed.
+
+How it works: [backup and the self-check](../design/backup.qmd).
+:::
+
+### 11. Restore from a backup {#restore}
+
+The lab copies its state to your backup folder every night and keeps the newest 14. You can put one back, for
+example after a damaged file.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. List the backups. Each is a folder named `YYYY-MM-DD`.
+   ```bash
+   ls <your backup folder>
+   ```
+2. Stop everything: `stop`, then end the lab manager (step 8). `restore` refuses while a lab manager may be running.
+3. Restore. Without `--only` everything is restored; `--only` (repeatable) restores one root, folder or file.
+   ```bash
+   uv run autoresearch restore ~/projects/autoresearch/private/<lab> <YYYY-MM-DD> [--only visible/messages.json]
+   ```
+   It moves what it replaces to `<backup folder>/lost/<time>/` and prints that folder. Read `record.json` there to
+   see what was lost.
+4. Cancel by hand (`scancel`) any Slurm job that was submitted after the backup.
+5. Start the lab again (step 9).
+
+How it works: [backup and restore](../design/backup.qmd).
+:::
+
+### 12. Change a setting {#change}
+
+Edit `lab.yaml` in the private repository, commit, and then either reload or restart. The lab refuses to read a
+configuration repository with uncommitted changes.
+
+::: {.callout-note collapse="true" title="Exact steps"}
+1. Commit the change: `git commit -am "<what you changed>"` in the private repository.
+2. If the change is only in `agents`, `lab_manager`, `usage`, or one of the five test settings
+   (`acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`, `evaluation.overfit_gap`, `ranking.keys`), reload:
+   ```bash
+   uv run autoresearch reload ~/projects/autoresearch/private/<lab>
+   ```
+   Running agents keep their model until they restart. The test settings are refused while a candidate has no
+   verdict yet: try again after it has one.
+3. Any other change, or a change of the site file, needs a stop and a start (step 9).
+:::
+
+## Things to expect
+
+- **Hidden evaluations take hours.** They run on whole GPU nodes in the regular QOS, so a candidate's verdict
+  can take one to a few hours while the jobs wait in the Slurm queue. Visible trials use the shared or debug QOS and
+  start sooner.
+- **The lab is tied to its login node.** A maintenance reboot of the node ends the lab manager. Start the lab
+  again ([step 9](#restart)).
+- **The agents wait while the node is short of memory.** `status` shows free memory and who waits.
+
+::: {.callout-note collapse="true" title="Messages and what to do" #messages}
+| You see | Cause and fix |
+| --- | --- |
+| `has uncommitted changes; commit them before the lab starts` | Commit in the private repository, or in the site file's repository. |
+| `must be a git repository whose .gitignore lists ...` | Add the four lines of [setup step 8](setup.qmd#private-repo). |
+| `tracks ...; git rm --cached it` | A secret or state file was committed before the ignore rule. Run the `git rm --cached` command it names, then commit. |
+| `... does not exist: make the parent folder of paths.backup_dir` | [Setup step 6](setup.qmd#backup-folder), sub-step 2. |
+| `must be a folder of yours with mode 700` | `chmod 700` the backup folder. |
+| `a lab manager runs on this host` or `may run on <node>` | The lab is already running. If the other node is down, use `--force-takeover`. |
+| `lab.instance ... must be the folder name` | Make `lab.instance` equal the private repository's folder name. |
+| `models not in supported_models` | Use a model id from the list in [setup step 11](setup.qmd#lab-yaml). |
+| `lab.yaml has no templates` in the lab manager's log | Add `templates`; without them there are no trials and no console. |
+| No agents appear | `students` is missing from `lab.yaml`, or the node's free memory is short (`status`). |
+| `acceptance.delta is not measured yet` | [Step 5](#delta). |
+| `case set ... is not complete` | [Setup step 9](setup.qmd#hidden): `cases.yaml`, `inputs/` and `refs/` must all exist. |
+| A secret file is refused | It must be a regular file of yours with mode 600, not a link. |
+| The console says the host is refused | Use `localhost:8765`. |
+| The console is locked | Five wrong passwords: wait 10 minutes. |
+| `restore` refuses | End the lab manager first (step 8). |
+:::
