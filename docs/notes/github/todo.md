@@ -13,10 +13,10 @@ updated 2026-12-18.
 
 ## Pull requests
 
-#1 to #35 were merged by 18 Dec 2026. Open:
+#1 to #36 were merged by 18 Dec 2026. Open:
 
-1. **#36**: the postdoc's notes record the professor's own words when it says an idea came from
-   the professor, and those words are shown in the console and the digest (D-086). Ready to merge once CI is green.
+1. **#37**: the "Using the lab" pages rebuilt as step-by-step instructions for colleagues, with a collapsed box of
+   exact commands in each step, and example `lab.yaml` and site files (D-087). Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
