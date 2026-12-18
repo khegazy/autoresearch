@@ -538,6 +538,9 @@ class TrialTools:
             ):
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
                 given.add(c.id)
+                # News for the student of the approach, which may have stopped to wait for it (D-085); at the release time, as the entry
+                student = sub.find(Approach, c.approach)[0].student
+                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}", data={"agent": student})  # fmt: skip
             if (
                 c.id in given
             ):  # also after a crash between the two writes: a second release does nothing

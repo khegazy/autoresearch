@@ -83,6 +83,7 @@ ADDRESSED = frozenset(
         "request.opened",
         "request.replied",
         "budget.allocated",
+        "verdict.released",
     }
 )  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
 
@@ -332,6 +333,8 @@ class LabView:
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
             or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
+            # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
+            or any(c["status"] == "under_evaluation" and sub.find(Approach, c["approach"])[0].student == me for p in self.problems_of(me) for c in self.trials.ranked(p.id))
         )  # fmt: skip
         counter = self.blocks_file(me)
         try:

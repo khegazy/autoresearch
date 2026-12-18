@@ -1820,3 +1820,15 @@ decisions, and what would reverse each.
   next ideas in the note and stop. A-004 of the test lab stays an agreed approach with no trials; its successor gets
   its own share from the postdoc.
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-085. A student waiting for its candidate's verdict may stop, and the release wakes it (18 Dec 2026).**
+- **What the live lab showed.** student1 nominated C-P-001-01, the test lab's first candidate, and then had nothing to
+  do until the hidden evaluation ended. The Stop gate knew no such wait, so it blocked the student eight times in a
+  row, each block a turn, until `agent.stop_gate_exhausted` let it go. And nothing would have woken it: a verdict's
+  release only appended the `acceptance` decision, and the lab wakes an idle agent only for news.
+- **Fixed.** The Stop gate lets a student stop while a candidate of its approach is `under_evaluation`. At the release
+  time `TrialTools.step` emits `verdict.released`, addressed to the approach's student (`lab_view.ADDRESSED`), which
+  wakes it, and pings the professor. It names the candidate and its verdict, no score. It is the one event naming a
+  candidate that is not `hidden`: it is written with the released entry and says nothing the entry does not, so it
+  tells an agent nothing about the hidden evaluation's timing. It is not called `candidate.*`, which stays hidden only.
+- **No step for the owner.** Nothing needs doing by hand.
