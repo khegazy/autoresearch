@@ -64,6 +64,22 @@ anew at every start.
 **Network.** The same outbound internet access as the other agents. It has no address for any lab
 service except the sockets above.
 
+**What it sees on the console.** The stand-in has the same pages as the professor's console, with these
+limits, because it types into the postdoc and must not carry the lab's hidden material to it:
+
+- It sees no hidden run, no hidden score and no ranking key, on any page. (The professor's experiment, trial and
+  timeline pages also leave out the lab's hidden runs; the only place the professor sees hidden numbers is the page of
+  a candidate whose verdict was released. The stand-in's candidate scores are the released, rounded ones.)
+- Training curves and score-over-time charts are shown to it as tables of numbers, not as charts.
+- It does not see what holds a trial in the queue; the "blocked by" line shows only a problem's or a student's budget.
+- Its timeline holds only the events on a fixed list, and for trial states only the changes.
+- It never sees a batch's position in the journal; a summary that is due says "a batch".
+- It has no form to set the lab's direction.
+- It sees no Weights & Biases link, and neither the entity nor the project: the W&B project is the owner's, and agents
+  are not told its name.
+- It has a test-settings page (`/settings`) that the professor's console does not have.
+- Its text boxes are not checked for hidden numbers, because it never gets a page that shows them.
+
 **Not applied to it.** Because the stand-in has no managed settings, the Claude Code rules that the
 lab sets for the other agents (`allowManagedHooksOnly`, the permission rules, the denied
 `SendMessage` tool, and the site's guard hook) do not apply to it. Its walls are the container's

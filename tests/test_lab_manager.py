@@ -9,6 +9,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -18,7 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import types
+import typing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import autoresearch.lab_manager as lab_manager
@@ -28,9 +32,12 @@ import yaml
 from autoresearch.agent import lab_name
 from autoresearch.backup import BackupError, interrupted_restore
 from autoresearch.control import Control
-from autoresearch.durable import read_jsonl
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.lab_manager import (
+    LabYaml,
     LockHeld,
+    SiteYaml,
+    check_config_repos,
     choose_sockets,
     claim_lock,
     load_config,
@@ -40,9 +47,11 @@ from autoresearch.lab_manager import (
     start,
     start_server,
 )
+from autoresearch.pings import Pinger
 from autoresearch.records import recover_notebook
 from autoresearch.sessions import ResumeRecord, Sessions
-from pydantic import ValidationError
+from autoresearch.submission import Settings, SiteSettings
+from pydantic import BaseModel, ValidationError
 
 from helpers import (
     ADMIN,
@@ -330,6 +339,93 @@ def test_the_configuration_loads(lab):
     assert config.paths.role_dir == lab.root / "roles"
     assert site.containers.podman_scratch == lab.podman
     assert site.slurm_rate == "10/300"
+
+
+EXAMPLES = Path(__file__).parents[1] / "examples"
+
+
+def _read_paths(annotation, value, path=""):
+    """Return the dotted paths of mapping ``value`` that the pydantic ``annotation`` reads (these models ignore unknown keys)."""
+    if (
+        isinstance(annotation, type)
+        and issubclass(annotation, BaseModel)
+        and isinstance(value, dict)
+    ):
+        fields = annotation.model_fields
+        children = {
+            k: (fields[k].annotation, v) for k, v in value.items() if k in fields
+        }
+    elif typing.get_origin(annotation) is dict and isinstance(value, dict):
+        children = {k: (typing.get_args(annotation)[1], v) for k, v in value.items()}
+    elif typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        return set().union(
+            *(_read_paths(a, value, path) for a in typing.get_args(annotation))
+        )
+    else:
+        return set()
+    return {
+        p
+        for k, (a, v) in children.items()
+        for p in {f"{path}{k}", *_read_paths(a, v, f"{path}{k}.")}
+    }
+
+
+def _paths(value, path=""):
+    """Return the dotted paths of every key of a nested mapping."""
+    return {
+        p
+        for k, v in value.items()
+        for p in {
+            f"{path}{k}",
+            *(_paths(v, f"{path}{k}.") if isinstance(v, dict) else ()),
+        }
+    }
+
+
+def test_the_example_files_load_through_the_real_models(tmp_path):
+    """``examples/lab.yaml`` and ``examples/site.yaml`` (the setup page tells a reader to copy them) fill, load, validate and commit as a lab does, and every key in them is read."""
+    pa, sa = tmp_path / "pa", tmp_path / "sa"
+    private, sites = pa / "private" / "my-lab", pa / "private" / "sites"
+    fill = {
+        "pa": pa, "sa": sa, "lab": "my-lab", "gpu-allocation": "acct", "job-python": sa / "python" / "bin" / "python3.12",
+        "your address": "me@example.org", "backup-folder": tmp_path / "backups" / "my-lab", "project-repo": tmp_path / "project",
+        "evaluator-path": "pkg/score.py", "evaluator-commit": "a" * 40, "case-set": "cases-1", "template-name": "main",
+        "package": "pkg", "trial-digest": "b" * 64, "hydra-key": "train.lr", "seconds-per-step": 0.05,
+        "agent-digest": "c" * 64, "project-node-hours": 50, "measure-name": "error",
+    }  # fmt: skip
+    text = {n: re.sub(r"<([a-z][^>]*)>", lambda m: str(fill[m[1]]), (EXAMPLES / f"{n}.yaml").read_text()) for n in ("lab", "site")}  # fmt: skip
+    private.mkdir(parents=True)
+    sites.mkdir()
+    (private / "lab.yaml").write_text(text["lab"])
+    (sites / "perlmutter.yaml").write_text(text["site"])
+    raw, site_raw = yaml.safe_load(text["lab"]), yaml.safe_load(text["site"])
+
+    lab, site = load_config(private)
+    settings, site_settings = (
+        Settings.model_validate(raw),
+        SiteSettings.model_validate(site_raw),
+    )
+    assert (
+        lab.lab["site"] == site_settings.site
+        and site_settings.site in settings.budget.project
+    )
+    for agent in ("postdoc", "student1-g1"):
+        assert lab.agents.model_for(agent).model == "claude-sonnet-5-5"
+    assert lab.students.count == 2 and settings.acceptance.delta is None
+    # The pings section and the mail section make a working pinger (the check serve makes before any agent starts).
+    Pinger(lab.pings, "my-lab", JsonlLog(tmp_path / "events.jsonl"), sendmail=str(site.mail.sendmail), mail_owner=site.mail.owner)  # fmt: skip
+    # Every key of both files is read: a renamed or removed key must change the example. Only
+    # `project.repo` has no model; `make_lab_folders` reads it from the raw file.
+    for data, models in (
+        (raw, (LabYaml, Settings)),
+        (site_raw, (SiteYaml, SiteSettings)),
+    ):
+        assert _paths(data) - set().union(*(_read_paths(m, data) for m in models)) <= {
+            "project.repo"
+        }
+    # The layout the setup page describes: the lab's .gitignore and both repositories committed.
+    commit_config(SimpleNamespace(private=private))
+    check_config_repos(private, lab.paths.site_file)
 
 
 def test_the_hooks_and_role_folders_default_to_the_public_repository(lab):
