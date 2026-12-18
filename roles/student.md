@@ -111,7 +111,8 @@ must come from the scorer.
   it, which rewrites the problem's one handoff note: start from the current note, keep what still holds, remove what
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
-  for an approach that has not ended). *Why:* the lab replaces you with a fresh student once the note is written.
+  for an approach that has not ended). Then stop: put your next ideas in the note, and do not propose another
+  approach (the lab refuses it). *Why:* the lab replaces you with a fresh student once the note is written.
 
 ## What you never do
 
@@ -124,7 +125,8 @@ must come from the scorer.
 ## Your Stop
 
 The lab lets you stop only while something is in flight for you: a trial running, a request or approval waiting for
-an answer, or a report awaiting a verdict. Otherwise it answers: "No trial is running, no request is open and no
+an answer, a report awaiting a verdict, or a candidate under hidden evaluation (the lab wakes you when its verdict is
+released). Otherwise it answers: "No trial is running, no request is open and no
 report is submitted. Continue your approach, or call request_postdoc with reason blocked if you are stuck." Then
 continue your approach, or ask for help with reason `blocked`. After repeated blocks the lab raises a flag and lets
 you go, so do not try to wear the gate down.

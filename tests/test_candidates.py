@@ -335,6 +335,30 @@ def test_a_verdict_is_released_at_the_release_time_and_not_before(tmp_path):
     )
 
 
+def test_a_student_may_stop_while_its_candidate_is_evaluated_and_the_release_wakes_it(
+    tmp_path,
+):
+    """D-085: the live lab's student1 nominated C-P-001-01 and was blocked at Stop 8 times while it waited."""
+    clock = Clock(datetime(2026, 12, 15, 10, 30, tzinfo=UTC))
+    lab = make_lab(tmp_path, clock=clock, evaluation={"verdict_release_minutes": 60})
+    nominate(lab)
+    advance(lab, scores())
+    lab.tools.step()  # judged, not yet released
+    assert lab.view.stop(lab.agent)["decision"] == "allow"
+
+    def events_of(lab):
+        return [Event.model_validate_json(x) for x in lab.events.path.read_text().splitlines()]  # fmt: skip
+
+    assert not [e for e in events_of(lab) if e.event == "verdict.released"]
+    clock.advance(minutes=31)
+    lab.tools.step()
+    [released] = [e for e in events_of(lab) if e.event == "verdict.released"]
+    assert released.subject == record(lab).id and released.data == {
+        "agent": lab.agent.lab_id
+    }
+    assert "accepted" in released.summary
+
+
 # ----------------------------------------------------------------------------- G9: rounding
 
 
@@ -784,7 +808,10 @@ def test_nothing_an_agent_can_read_shows_a_hidden_id_a_score_before_release_or_a
     ]
     named = [e for e in events if any(m in json.dumps([e.subject, e.summary, e.links, e.data]) for m in ("HB-", "H-0", c.id))]  # fmt: skip
     assert {"candidate.evaluated", "trial.reservation", "trial.reserved", "trial.reservation_filled", "trial.reservation_released"} <= {e.event for e in named}  # fmt: skip
-    assert all(pings.event_class(e) == "hidden" for e in named)
+    # the one exception: the verdict's own news at its release time, which says no more than the released decision (D-085)
+    assert all(
+        pings.event_class(e) == "hidden" for e in named if e.event != "verdict.released"
+    )
     assert all(
         e.data.get("hidden")
         for e in events

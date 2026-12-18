@@ -744,6 +744,9 @@ class FlowTools:
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
         """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters."""
         sub = self.sub
+        # the marker of write_handoff: the successor proposes the next approach (D-084)
+        if (sub.state_dir / "agents" / agent.lab_id / "handoff").exists():
+            raise Refusal("invalid", "you wrote your handoff note: the lab replaces you with a fresh student, who proposes the next approach; stop now")  # fmt: skip
         problem, _ = sub.find(Problem, a.problem)
         template = sub.lab.templates.get(a.template)
         if template is None or a.trial_steps > template.max_steps:

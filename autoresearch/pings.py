@@ -65,6 +65,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close"
     "alert.raised": ("professor", True, "research"),
     "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement (``FlowTools.write_problem_statement``); no agent's news: a student sees a problem once it has a share
+    "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
     "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it
     "alert.cleared": ("professor", False, "research"),
     "lab.paused": ("owner", True, "usage"),
