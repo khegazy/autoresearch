@@ -17,6 +17,9 @@ updated 2026-12-18.
 
 1. **#37**: the "Using the lab" pages rebuilt as step-by-step instructions for colleagues, with a collapsed box of
    exact commands in each step, and example `lab.yaml` and site files (D-087). Ready to merge once CI is green.
+2. **#38** (stacked on #37): two faults of the live test lab. A job's walltime follows the commit's own run time, so a
+   slower challenger's hidden job no longer times out (D-088); an idle agent is woken by its transcript's newest entry,
+   not the file's time (D-089). Merge after #37.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
