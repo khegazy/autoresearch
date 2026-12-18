@@ -163,3 +163,16 @@ def test_tail_jsonl_reads_only_the_end_and_skips_what_is_not_an_object(tmp_path)
     assert tail_jsonl(path, 15) == [{"c": 3}]  # the line the cut falls in is dropped
     with pytest.raises(OSError):
         tail_jsonl(tmp_path / "missing", 10)
+
+
+@pytest.mark.parametrize("kind", ["fifo", "link"])
+def test_tail_jsonl_refuses_a_fifo_or_a_link_and_never_blocks(tmp_path, kind):
+    """A postdoc can replace its transcript: a FIFO would block the lab's lock holder, a link would read elsewhere."""
+    path = tmp_path / "t.jsonl"
+    if kind == "fifo":
+        os.mkfifo(path)
+    else:
+        (tmp_path / "real.jsonl").write_text('{"a": 1}\n')
+        path.symlink_to(tmp_path / "real.jsonl")
+    with pytest.raises(OSError):
+        tail_jsonl(path, 1024)

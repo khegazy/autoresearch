@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Any
@@ -142,7 +143,7 @@ def tail_jsonl(path: Path, max_bytes: int) -> list[dict[str, Any]]:
     Parameters
     ----------
     path : pathlib.Path
-        The file; ``OSError`` if it cannot be opened.
+        The file; ``OSError`` if it cannot be opened, or is a link or not a regular file (a FIFO would block).
     max_bytes : int
         How much of the end of the file is read.
 
@@ -151,7 +152,12 @@ def tail_jsonl(path: Path, max_bytes: int) -> list[dict[str, Any]]:
     list of dict
         One object per good line, in file order.
     """
-    with path.open("rb") as handle:
+    # Not a link, a FIFO or a device the writer put there: opening a FIFO would block the caller, which may hold the lab's lock
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
         size = handle.seek(0, os.SEEK_END)
         start = max(0, size - max_bytes)
         # one byte before the cut: a line that starts exactly there is kept whole

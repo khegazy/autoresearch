@@ -1862,7 +1862,12 @@ decisions, and what would reverse each.
   the 8 MiB bound.
 - **A known limit.** The postdoc can write its own transcript, so a postdoc that forged a human line could pass
   check 2 while the owner really had a tmux client active (check 1 is read outside the container). The "not mine"
-  action stays the professor's remedy, and the item shows the sentence it claims.
+  action stays the professor's remedy, and the item shows the sentence it claims. The automated security review
+  flagged it too and proposed recording the owner's keys on the lab's side; tmux offers no capture of a client's input
+  that I found (`pipe-pane` captures output), so the limit stays, recorded here and in `docs/design/sessions.qmd`.
+- **The security review's second finding, fixed.** The postdoc could replace its transcript with a FIFO, and the read,
+  made by a lab tool that holds the lab's lock, would have blocked the whole lab. `durable.tail_jsonl` now opens without
+  following a link and without blocking, and refuses anything that is not a regular file.
 - **Pasted text counts as typed.** Claude Code wraps a long paste in `<pasted_content>`, and the stand-in's relay
   messages arrive that way too, so a paste counts as the professor's input. A sentence of a student's that the professor
   pastes to ask about it could therefore become his; the item shows the sentence, and "not mine" undoes it. **The owner
