@@ -1662,7 +1662,7 @@ class Console:
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
-            if found := [m[0] for m in re.finditer(rf"\b[HL]-[0-9]{{{WIDTH['H']},}}", text)] + sorted(o for o in cases if o in text):  # fmt: skip
+            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if o in text):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip

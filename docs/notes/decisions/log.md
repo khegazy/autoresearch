@@ -1768,4 +1768,12 @@ decisions, and what would reverse each.
   the report back for its "review, audit and checks" fields, which read `placeholder` because phase 1 runs none
   (spec Sec. 4.3); a real professor reading the plan would wait for them too. Fixed: `/needs` fills the claim and
   summary as the experiment pages do, and in phase 1 says beside each report that no review, audit or checks run.
+- **The review (Opus, fresh context) of `mark_reasons`** found no path for the lab's own hidden material (only the
+  postdoc and the consoles write marks, and only on reports), and three gaps in typed text, all fixed: the owner's
+  console checked typed ids with its own narrower pattern (`\b[HL]-…`, which missed `HB-` ids and ids after a letter)
+  instead of the lab's one pattern `pings._HIDDEN_ID`; `mark_reasons` passed reasons on unmasked, where the consoles
+  mask hidden ids; and a reason had no length bound. Now the console uses `_HIDDEN_ID`, and `mark_reasons` masks hidden
+  ids and cuts each reason to `communication.message_max_chars`. Its tests are kept in `tests/test_mark_reasons_review.py`.
+- **CI:** the settings tests that commit in the private repository by hand had no git identity on the CI runner;
+  they now commit through one helper with the same identity as `settings_rig` (`test_console.owner_commit`).
 - **No step for the owner.** Nothing needs doing by hand.

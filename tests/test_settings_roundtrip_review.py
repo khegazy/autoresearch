@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import subprocess
-
 import pytest
 import yaml
 
-from test_console import lab_yaml, settings_rig
+from test_console import lab_yaml, owner_commit, settings_rig
 
 
 def _rewrite(rig, text: str) -> None:
     """Replace lab.yaml with ``text`` and commit it, as the owner would by hand."""
     (rig.lab.private / "lab.yaml").write_text(text)
-    subprocess.run(["git", "-C", rig.lab.private, "commit", "-qam", "owner edit"], check=True)  # fmt: skip
+    owner_commit(rig, "owner edit")
 
 
 @pytest.mark.parametrize(

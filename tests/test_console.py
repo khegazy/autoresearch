@@ -698,18 +698,25 @@ def test_a_standin_decision_is_by_stand_in(tmp_path):
 # ---------------------------------------------------------------------- test settings
 
 
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
+
+
+def owner_commit(rig, message: str) -> None:
+    """Commit the private repository's changes as the owner would by hand (CI has no git identity of its own)."""
+    subprocess.run(["git", "-C", rig.lab.private, "commit", "-qam", message], check=True, env={**os.environ, **GIT_ENV})  # fmt: skip
+
+
 def settings_rig(tmp_path):
     rig = standin_rig(tmp_path)
     private = rig.lab.private
     (private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}  # fmt: skip
     for args in (
         ["init", "-q", "-b", "main"],
         ["add", "lab.yaml"],
         ["commit", "-q", "-m", "base"],
     ):
         subprocess.run(
-            ["git", "-C", private, *args], check=True, env={**os.environ, **env}
+            ["git", "-C", private, *args], check=True, env={**os.environ, **GIT_ENV}
         )
     return rig
 
@@ -755,7 +762,7 @@ def test_the_settings_form_keeps_the_owners_comments_and_changes_only_its_lines(
     at = next(i for i, line in enumerate(lines) if line.startswith("  delta:"))
     lines[at] = lines[at].rstrip("\n") + "   # set from the baseline's spread\n"
     file.write_text("".join(lines))
-    subprocess.run(["git", "-C", rig.lab.private, "commit", "-qam", "comments"], check=True)  # fmt: skip
+    owner_commit(rig, "comments")
     assert rig.act("/settings", **{"acceptance.delta": "0.25"}).status_code == 200
     after = file.read_text().splitlines(keepends=True)
     changed = [(x, y) for x, y in zip(lines, after, strict=True) if x != y]
