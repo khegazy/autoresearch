@@ -97,7 +97,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.no_progress": ("professor", False, "research"),
     "digest.ready": ("professor", False, "research"),
     "agent.permission_prompt_restart": ("professor", False, "research"),
-    "agent.stop_gate_exhausted": ("professor", False, "research"),
+    "agent.stop_gate_exhausted": ("journal", False, "research"),  # news for the agent let go, which wakes it; the professor hears of a stuck agent from ``agent.no_progress`` (D-095)
     "pr.opened": ("professor", False, "research"),
     "pr.conflict": ("professor", False, "research"),
     # Journal only, never a ping (audience "journal"; Pinger.route returns None). The console writes them

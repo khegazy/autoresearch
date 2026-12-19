@@ -2040,3 +2040,13 @@ decisions, and what would reverse each.
   limits themselves stay: they keep one agent from filling the login node's shared disk or memory (WP3b-1 review).
 - **What would reverse it.** An agent image that carries the trial image's Python packages, if local checks turn out to
   save trials.
+
+**D-095. `agent.stop_gate_exhausted` is journal only, not a professor ping (19 Dec 2026).**
+- **What failed on the live test lab.** Of the stand-in's 52 pings, 15 were `agent.stop_gate_exhausted` and 16
+  `lab_manager.restarted`. The stand-in filtered such pings out of its inbox reads, and with them `agent.no_progress`, the
+  one that said a student was stuck. With D-091 each of these pings also wakes the stand-in for a turn that does nothing.
+- **The fix.** `pings.EVENTS` routes `agent.stop_gate_exhausted` to the journal (it is still news for the agent let go,
+  which wakes it). The professor hears of a stuck agent from `agent.no_progress`, raised after
+  `NUDGES_WITHOUT_PROGRESS` wake-ups with no progress, or by the watchdog. Interface spec Section 8 updated; this departs
+  from its first table (C-19).
+- **What would reverse it.** A professor who wants to see each Stop-gate release; then batch them in the digest instead.

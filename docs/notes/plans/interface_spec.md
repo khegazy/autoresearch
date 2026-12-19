@@ -1815,7 +1815,8 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `verdict.released` | professor; addressed to the student of the candidate's approach (`data.agent`), which wakes it | no | research | `TrialTools.step`, at the verdict's release time, with the `acceptance` entry: the summary names the candidate and its verdict only, no score (D-085). The one event naming a candidate that is not `hidden`: it says nothing the released entry does not |
 | `request.replied` | journal only, never a ping; addressed to the other side of the thread (`data.agent`): the student who asked, or the postdoc | no | none | `FlowTools.reply_request` and `FlowTools.agree_approach` (subject the approach): the summary names only who replied, the request or approach id and its new status; `data.by` is who acted (the postdoc's are its progress, `control.progress_times`); wakes the idle student, or the idle postdoc for a student's follow-up (D-078) |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
-| `agent.permission_prompt_restart`, `agent.stop_gate_exhausted`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
+| `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
+| `agent.stop_gate_exhausted` | journal only, never a ping; news for the agent the Stop gate let go (`data.agent`), which wakes it. The professor hears of a stuck agent from `agent.no_progress` (D-095) | no | research | C-19 |
 
 **Limits** (reviews W3, R3-7; **Proposed**).
 
