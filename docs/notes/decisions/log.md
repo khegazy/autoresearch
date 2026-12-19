@@ -2005,8 +2005,9 @@ decisions, and what would reverse each.
   pings in /lab/inbox, then continue."); `roles/standin.md` says its step 1 is done once.
 - **The bound.** `NUDGES_WITHOUT_PROGRESS` does not apply to the stand-in: each nudge needs a new ping, and it has no
   `progress_times` entry, so the bound would silence it for good after three nudges. Its count in `nudges` stays 0.
-- **Not verified.** That Claude Code runs a user-settings Stop hook of the stand-in (the settings file is the stand-in's own, so it
-  could also remove it; that only costs it its wakes). The test uses the fake `claude`, which runs no hooks.
+- **Verified on the live test lab (19 Dec 2026).** Claude Code runs the stand-in's user-settings Stop hook: `~/.lab/stopped`
+  appeared at the end of its first turn after the deploy. The settings file is the stand-in's own, so it could remove the
+  hook; that only costs it its wakes.
 - **What would reverse it.** Giving the stand-in a lab socket and the managed Stop hook like the other agents.
 
 **D-092. No usage alert for the time every agent is idle (18 Dec 2026).**
@@ -2018,3 +2019,14 @@ decisions, and what would reverse each.
   worked in 25-minute turns with one idle cycle between them hid hours without a reading; review). `idle_since` is in memory:
   after a restart of `serve` the old rule applies until each agent's next Stop hook.
 - **What would reverse it.** A reading source that does not depend on agents (the lab's own probe reading) at all times.
+
+**D-093. The postdoc may reply in a closed request (19 Dec 2026).**
+- **What failed on the live test lab.** After the D-090 deploy, student1 opened a `blocked` request; the postdoc answered
+  "keep holding" and closed it. Twelve seconds later the stand-in told the postdoc that a `not_judged` commit may be retried,
+  and the postdoc lifted the hold, but with a `the-lab` message, since `reply_request` refused the closed request. The idle
+  student is not woken by such a message and does not see it in `lab_state`; it read the request's summary ("keep holding")
+  and held on.
+- **The fix.** `FlowTools.reply_request` lets the postdoc post in a closed request (a student still may not). The reply
+  reopens it as `answered`, replaces the `summary` when given, and emits `request.replied` for the student, which wakes it.
+  `roles/postdoc.md` says to tell a student a later change this way and never with a `the-lab` message.
+- **What would reverse it.** Making `the-lab` messages to an idle agent news that wakes it and that `lab_state` shows.

@@ -38,6 +38,10 @@ talk to students and the professor). The project's files take precedence on codi
   Give a `summary` when you close a request and when you answer a `blocked` or `more_budget` request: one paragraph (no
   line breaks) of at most 600 characters on what was settled, with no digit outside a placeholder or a lab id, and not starting with `[lab]`,
   `[professor]` or `[stand-in]`. *Why:* the professor reads the summary on the console and not the whole thread.
+  To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
+  when it is closed: that reopens it, the lab wakes the student, and the new `summary` replaces the old one. Never use a
+  message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
+  following your earlier answer.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
   and `leaderboard`. A report you accept goes to the professor next.

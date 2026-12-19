@@ -941,13 +941,16 @@ class FlowTools:
         return {"request": record.id, "status": record.status, "allowance_left": None}
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
-        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it, close it and give its ``summary``.
+        """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it and give its ``summary``.
 
         The postdoc's ``summary`` is required to close a request and to answer a ``blocked`` or ``more_budget`` one; it is
         stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
         """
         request = self.mine(agent, Request, a.request)
-        if request.status == "closed":
+        # The postdoc may post in a closed request too, which reopens it as ``answered``: it is the one way the postdoc reaches a
+        # student that the lab wakes for and the student reads. On the live run of 19 Dec 2026 the postdoc closed a request, then
+        # learnt something that changed its answer and sent it as a the_lab message, which the idle student never saw (D-093).
+        if request.status == "closed" and agent.role != "postdoc":
             raise Refusal("invalid", f"{request.id} is closed")
         if agent.role != "postdoc" and (
             a.mark or a.close or a.extend_reason or a.summary

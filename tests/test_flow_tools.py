@@ -713,6 +713,10 @@ def test_the_postdoc_answers_marks_and_closes_and_the_student_reopens(tmp_path):
     refused(
         lab, lab.agent, "reply_request", "invalid", request="R-0001", text="again"
     )  # closed
+    # D-093: the postdoc may still post in it; that reopens it as answered and is news for the student
+    assert lab.call(POSTDOC, "reply_request", request="R-0001", text="changed my mind", summary="Use SGD after all.")["status"] == "answered"  # fmt: skip
+    assert (request(lab).status, request(lab).closing_summary) == ("answered", "Use SGD after all.")  # fmt: skip
+    assert [e["data"] for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"][-1] == {"agent": lab.agent.lab_id, "by": "postdoc"}  # fmt: skip
 
 
 def test_a_peers_request_and_an_unknown_one_are_not_found_with_one_sentence(tmp_path):
