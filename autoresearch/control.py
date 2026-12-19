@@ -1355,8 +1355,6 @@ class Control:
         if read_pause(self.state) is not None:
             return
         now, config = self.clock(), self.sessions.config
-        if self.in_flight():
-            self._busy_at = now
         active = {
             agent: max(
                 self.sessions.last_turn(agent, record.session_id) or 0.0,
@@ -1368,15 +1366,20 @@ class Control:
         for agent, at in active.items():
             if (
                 now - at >= config.student_idle_hours * 3600
-                and self._idle_reported.get(agent) != at
+                and at > self._idle_reported.get(agent, -1.0)
             ):
                 self._idle_reported[agent] = at
                 emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent})  # fmt: skip
+        if (
+            self.in_flight()
+        ):  # after the students: a failure here must not silence ``agent.idle``
+            self._busy_at = now
+        # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
         if (
             active
             and now - since >= config.lab_idle_minutes * 60
-            and self._lab_idle_reported != since
+            and since > self._lab_idle_reported
         ):
             self._lab_idle_reported = since
             emit(self.events, "lab.idle", "lab", f"the lab has been idle for {config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn", data={})  # fmt: skip

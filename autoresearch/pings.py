@@ -584,7 +584,8 @@ class Pinger:
                 1,
                 [event.seq],
             )
-            also = [f"owner/{c}" for c in self._config.audiences["owner"].urgent] if self._standin and event.event in ALSO_TO_OWNER else []  # fmt: skip
+            # not for a grouped event (a ``pings.routes`` override to the owner): a group sends on one audience's channels
+            also = [f"owner/{c}" for c in self._config.audiences["owner"].urgent] if self._standin and event.event in ALSO_TO_OWNER and not routing.owner_event else []  # fmt: skip
             keys = [k for k in dict.fromkeys([*(f"{routing.audience}/{c}" for c in routing.channels), *also]) if (event.seq or 0) > self._cursor.get(k, 0)]  # fmt: skip
             if not keys:
                 continue  # already delivered before the last stop

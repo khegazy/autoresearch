@@ -291,7 +291,8 @@ class LabView:
         answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
         """
         sub = self.sub
-        return any(r.student and sub.state(t) in CANCELLABLE for t, r in sub.runs.items()) or any(c["status"] == "under_evaluation" for p in list_records(sub.notebook, Problem) for c in self.trials.ranked(p.id))  # fmt: skip
+        # a candidate is ``under_evaluation`` until its verdict is released (``TrialTools.ranked``); released ones are a subset
+        return any(r.student and sub.state(t) in CANCELLABLE for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
 
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).

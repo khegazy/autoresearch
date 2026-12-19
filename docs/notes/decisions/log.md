@@ -2165,6 +2165,14 @@ decisions, and what would reverse each.
   - The student role waits on a trial with `the-lab wait <label> --timeout 1200` in the background, or `sleep 1200`
     while the trial is still queued (it has no label yet), then checks it with `get_trial`. The stand-in's role says
     what an idle ping asks of it.
+- **Review.** No hidden-evaluation leak: hidden runs carry no student, and a candidate counts as in flight until its
+  verdict's release, which agents already see. Fixed after it:
+  - A spell is new only when it starts later than the last one reported. Before, a student leaving `running` moved the
+    lab's spell back in time and sent `lab.idle` twice.
+  - The owner's copy is not added to a grouped event (a `pings.routes` override to the owner). Before, it was queued under
+    the professor and stopped the pinger.
+  - The students are checked before `in_flight`, so a failure there cannot silence `agent.idle`.
+  - `in_flight` compares released candidates with all of them, instead of building the ranking every 30 seconds.
 - **Known, not fixed.** The spells are kept in memory. A restart of `serve` resumes every agent with a turn, so a spell
   starts again rather than being reported twice. The 20 minutes in the student role and the 2 hours of
   `student_idle_hours` are set separately; lowering the setting below 20 minutes would report waiting students.
