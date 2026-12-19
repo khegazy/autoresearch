@@ -964,8 +964,8 @@ def test_a_second_report_of_the_same_stage_waits_and_revises_needs_a_returned_on
     lab.call(lab.agent, "submit_report", **args)
     reason = refused(lab, lab.agent, "submit_report", "duplicate_open", **args)
     assert (
-        reason.startswith("RP-001, a ") and "one report per stage" in reason
-    )  # D-097: names the report and the rule
+        reason.startswith("RP-001, a ") and "is waiting for its verdict" in reason
+    )  # D-097: names the report and what to do
     assert lab.call(lab.agent, "submit_report", **{**args, "stage": "full"})[
         "ok"
     ]  # another stage

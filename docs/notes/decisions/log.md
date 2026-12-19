@@ -2085,7 +2085,11 @@ decisions, and what would reverse each.
   tell which report held the stage (its earlier `full` report, approved with verdict `refine`) and asked the postdoc.
 - **The fix.** The refusal names the report and the rule: one report per stage (`screen`, `full`, `ablation`, `close`),
   so send the next stage. `roles/student.md` says what each stage is for and that an accepted `full` report is followed
-  by `ablation` or `close`. The rule itself is unchanged.
+  by `close` (an ablation is run by another agent, not by the developer, D-052). The rule itself is unchanged.
+- **Review.** The refusal text follows the held report's mark: waiting for a ruling (no mark, or `accepted_by_postdoc`) says to wait
+  for the verdict; approved by the professor says to send a later stage; rejected by the professor says the approach has
+  ended. A revision keeps the stage of the report it revises (`invalid` otherwise), which closes a bypass of one report per
+  stage.
 - **Unsure.** Which report a refined approach sends after its tuned version's full evaluation is part of refinement, a
   phase 3 feature (`docs/design/research_flow.qmd` notes that the stages beside `close` were not re-read for its redraw).
 - **What would reverse it.** Phase 3's refinement, if it gives a refined approach a report stage of its own.
@@ -2098,5 +2102,11 @@ decisions, and what would reverse each.
   waited 20 and 47 minutes with the postdoc idle.
 - **The fix.** Only conversation entries count: `type` `user` or `assistant`, not `isCompactSummary` and not `isMeta`.
   A message of either side after the stop still marks a turn (a background task's notification is a user entry).
+  `sessions.CLAUDE_OWN_ENTRY` lists these keys once (with `isVisibleInTranscriptOnly`) for `nudge` and `professor_typed`.
+- **Review.** When the tail holds timestamps but no conversation entry (a large compaction fills it), the file's time, which
+  is the compaction's, no longer stands in: the file adds nothing, since its last conversation entry is older than the whole
+  tail. The file's time stands in only when the tail holds no timestamp at all.
+- **Known, not fixed.** A nudge ends the container, so a background task still running after the agent stopped (for
+  example a background `the-lab wait`) ends too; the resumed agent starts its wait again.
 - **What would reverse it.** A Claude Code release whose turns begin with another kind of entry; the D-089 test and this
   one (`tests/test_sessions2_adversarial.py`) would then need the new kind.

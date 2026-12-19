@@ -1102,6 +1102,9 @@ class FlowTools:
                     "invalid",
                     f"revises must name a report of {approach.id} that was returned or sent back",
                 )
+            # A revision keeps the stage of the report it revises: a changed stage would stand beside the report that holds it (D-097).
+            if (revised := next(r for r in own if r.id == a.revises)).stage != a.stage:
+                raise Refusal("invalid", f"a revision keeps the stage of {revised.id}: {revised.stage}")  # fmt: skip
         # The refusal names the report and the rule: on the live run of 19 Dec 2026 a student whose full report was approved
         # (verdict refine) sent a second full report after its refined candidate was accepted, and could not tell why it was refused (D-097).
         if held := [
@@ -1112,9 +1115,15 @@ class FlowTools:
                 (m := current_mark(decisions, r.id)) is None or m.value not in returned
             )
         ]:
+            # What the held report's mark says is what the student can do next; ``None`` and ``accepted_by_postdoc`` still wait for a ruling.
+            mark = current_mark(decisions, held[0])
+            outcome = {
+                "approved_by_professor": "was approved; an approach has one report per stage (screen, full, ablation, close), so send a later stage",
+                "rejected_by_professor": f"was rejected, so {approach.id} has ended",
+            }.get(mark.value if mark else None, "is waiting for its verdict; wait for it before you send another report of that stage")  # fmt: skip
             raise Refusal(
                 "duplicate_open",
-                f"{held[0]}, a {a.stage} report of {approach.id}, is waiting or was accepted; an approach has one report per stage (screen, full, ablation, close), so send the next stage"
+                f"{held[0]}, a {a.stage} report of {approach.id}, {outcome}"
                 if not a.revises
                 else f"{a.revises} already has a revision that is waiting or was accepted ({held[0]})",
             )
