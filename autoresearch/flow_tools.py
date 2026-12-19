@@ -1102,18 +1102,21 @@ class FlowTools:
                     "invalid",
                     f"revises must name a report of {approach.id} that was returned or sent back",
                 )
-        if any(
-            (r.revises == a.revises if a.revises else r.stage == a.stage)
+        # The refusal names the report and the rule: on the live run of 19 Dec 2026 a student whose full report was approved
+        # (verdict refine) sent a second full report after its refined candidate was accepted, and could not tell why it was refused (D-097).
+        if held := [
+            r.id
+            for r in own
+            if (r.revises == a.revises if a.revises else r.stage == a.stage)
             and (
                 (m := current_mark(decisions, r.id)) is None or m.value not in returned
             )
-            for r in own
-        ):
+        ]:
             raise Refusal(
                 "duplicate_open",
-                f"a {a.stage} report of {approach.id} is already waiting or was accepted"
+                f"{held[0]}, a {a.stage} report of {approach.id}, is waiting or was accepted; an approach has one report per stage (screen, full, ablation, close), so send the next stage"
                 if not a.revises
-                else f"{a.revises} already has a revision that is waiting or was accepted",
+                else f"{a.revises} already has a revision that is waiting or was accepted ({held[0]})",
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}

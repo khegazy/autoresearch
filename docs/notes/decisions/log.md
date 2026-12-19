@@ -2078,3 +2078,14 @@ decisions, and what would reverse each.
 - **Known, not fixed.** A `pings.routes` override of an event can undo its routing (D-095); the ordinal of an item shifts when
   a new kind of news is added.
 - **What would reverse it.** A supervisor other than the postdoc for students, from phase 2.
+
+**D-097. A refused second report names the report that holds its stage (19 Dec 2026).**
+- **What failed on the live test lab.** student1's refined candidate was accepted; it sent a second `full` report on its
+  approach and was refused as `duplicate_open` ("a full report of A-002 is already waiting or was accepted"). It could not
+  tell which report held the stage (its earlier `full` report, approved with verdict `refine`) and asked the postdoc.
+- **The fix.** The refusal names the report and the rule: one report per stage (`screen`, `full`, `ablation`, `close`),
+  so send the next stage. `roles/student.md` says what each stage is for and that an accepted `full` report is followed
+  by `ablation` or `close`. The rule itself is unchanged.
+- **Unsure.** Which report a refined approach sends after its tuned version's full evaluation is part of refinement, a
+  phase 3 feature (`docs/design/research_flow.qmd` notes that the stages beside `close` were not re-read for its redraw).
+- **What would reverse it.** Phase 3's refinement, if it gives a refined approach a report stage of its own.

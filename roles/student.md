@@ -67,7 +67,10 @@ whom you may ask). The project's files take precedence on coding conventions.
    problem's full evaluations.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
-   `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
+   `trial_ids` and `candidates` that support it, `summary`, and `body`. The `stage` says where the approach is: `screen`
+   (its first decisive test), `full` (a result ready for judgment, with the candidates that support it), `ablation` (which
+   of its parts matter, after refinement) and `close` (it ends). An approach has one report per stage, so after an accepted
+   `full` report the next is `ablation` or `close`. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.
