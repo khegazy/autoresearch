@@ -46,8 +46,8 @@ whom you may ask). The project's files take precedence on coding conventions.
    `cancel_trial`. *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
-   such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a short trial (few
-   steps, one seed). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
+   such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
+   steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
    result; a local run is one nobody can check.
 3. **Look at others' work only through git.** Read a peer's code with `git fetch /lab/mirror.git` and `git show` or
    `git diff`. Never run it on your own; run it only as a trial of your own branch after you have copied what you

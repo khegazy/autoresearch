@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shlex
 import shutil
 import socket
@@ -453,6 +454,15 @@ def probe_session_reading(
         return None
 
 
+# One line of an agent's news, as ``LabView.items`` writes it: ``[<at>] <event> <subject>: <summary>`` (the owner of the format).
+NEWS_LINE = re.compile(r"\[(\S+)\] (\S+) ")
+
+
+def epoch(at: str) -> float:
+    """Return seconds since the epoch of a journal time such as ``2026-12-13T05:00:00Z`` (:func:`~autoresearch.trial.utc_now`)."""
+    return datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+
+
 def progress_times(notebook: Path, state: Path) -> dict[str, float]:
     """Return each agent's newest trial, checkpoint, finding, report or request, in seconds since the epoch (Plan L1088).
 
@@ -596,7 +606,10 @@ class Control:
         self._next_own = 0.0
         self._next_watchdog = 0.0
         self._deaths: dict[str, deque[float]] = {}
-        self._no_progress: set[str] = set()
+        # The watchdog's and the nudge bound's ``agent.no_progress`` are remembered across a restart of ``serve``: an agent with one
+        # newer than its last progress is still stuck, and raising it again would wake the postdoc again (D-096).
+        stuck, last = read_jsonl(self.events.path), self.progress()
+        self._no_progress: set[str] = {e["subject"] for e in stuck if e["event"] == "agent.no_progress" and epoch(e["at"]) > last.get(e["subject"], 0.0)}  # fmt: skip
         self._memory_low = False
         self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
         self._folders: rread.Child | None = (
@@ -1205,7 +1218,8 @@ class Control:
         watchdog's own definition) would be nudged for ever, each time reading its whole context again, and
         "Stop gate exhausted, nudge" would repeat every ``nudge_min_minutes``. After
         :data:`NUDGES_WITHOUT_PROGRESS` nudges in a row with no progress in between the agent is nudged no more
-        and ``agent.no_progress`` is raised (unless the watchdog has raised it already); progress starts the
+        and ``agent.no_progress`` is raised (unless the watchdog has raised it already); progress, or news that came after its last nudge
+        (other than its own ``agent.stop_gate_exhausted``: the postdoc's answer to a stuck student, D-096), starts the
         count again. The count and the time of the last nudge are
         ``state/agents/<id>/nudges``, so a restart of ``serve`` keeps them.
 
@@ -1230,7 +1244,10 @@ class Control:
                 news = agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq)  # fmt: skip
             if not news:
                 continue
-            if count and not standin and self.progress().get(agent, 0.0) > at:
+            # The bound starts again on the agent's own progress, or on news newer than the last nudge that is not its own Stop gate
+            # release: the postdoc's answer in its request is the postdoc's progress, so only the news can free a student held at the
+            # bound (D-096). Time, not the delivery, decides: an agent that ends its turn without a tool call never acknowledges its news.
+            if count and not standin and (self.progress().get(agent, 0.0) > at or any((m := NEWS_LINE.match(line)) and m[2] != "agent.stop_gate_exhausted" and epoch(m[1]) > at for line in news)):  # fmt: skip
                 count = 0
             if count >= NUDGES_WITHOUT_PROGRESS:
                 if (

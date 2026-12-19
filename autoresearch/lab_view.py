@@ -85,7 +85,7 @@ ADDRESSED = frozenset(
         "budget.allocated",
         "verdict.released",
     }
-)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
+)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
 
 def has_work(share: dict[str, Any]) -> bool:
@@ -203,7 +203,8 @@ class LabView:
             )
             # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
-            stuck = event.event == "agent.no_progress" and role_of(agent_id) == "postdoc" and role_of(event.data.get("agent") or agent_id) == "student"  # fmt: skip
+            # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
+            stuck = event.event == "agent.no_progress" and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
             if event_class(event) == "hidden" or not (
                 news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
             ):  # fmt: skip

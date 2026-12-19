@@ -2027,8 +2027,12 @@ decisions, and what would reverse each.
   student is not woken by such a message and does not see it in `lab_state`; it read the request's summary ("keep holding")
   and held on.
 - **The fix.** `FlowTools.reply_request` lets the postdoc post in a closed request (a student still may not). The reply
-  reopens it as `answered`, replaces the `summary` when given, and emits `request.replied` for the student, which wakes it.
+  reopens it as `answered`, replaces the `summary`, and emits `request.replied` for the student, which wakes it.
   `roles/postdoc.md` says to tell a student a later change this way and never with a `the-lab` message.
+- **Review.** (1) Reopening needs a new `summary` (it replaces the closing summary the student and the console read), so a
+  reopened request never keeps the old settled answer. (2) A request closed because its student was replaced
+  (`close_replaced`) is not reopened: `invalid`, with a message to answer the successor in its own requests, since a reply
+  there wakes nobody.
 - **What would reverse it.** Making `the-lab` messages to an idle agent news that wakes it and that `lab_state` shows.
 
 **D-094. Students are told not to install or train in their own container (19 Dec 2026).**
@@ -2037,7 +2041,9 @@ decisions, and what would reverse each.
   only been syntax-checked. An earlier student's local results were flagged by the postdoc as a run the lab never checked.
 - **The fix.** `roles/student.md` (working cycle, step 2) says the container is for editing code; it has 4 GB of memory and
   1 GB of `/tmp` (`agent.CONTAINER_LIMITS`), so large packages do not fit; new code is checked with a short trial. The
-  limits themselves stay: they keep one agent from filling the login node's shared disk or memory (WP3b-1 review).
+  limits themselves stay: they keep one agent from filling the login node's shared disk or memory (WP3b-1 review). The
+  file first said "submit a short trial (few steps, one seed)"; a trial always runs the approach's `trial_steps` (the steps
+  key is reserved), so it now says "a trial with one seed" (review).
 - **What would reverse it.** An agent image that carries the trial image's Python packages, if local checks turn out to
   save trials.
 
@@ -2059,4 +2065,16 @@ decisions, and what would reverse each.
 - **The fix.** `LabView.items` makes a student's `agent.no_progress` (from the nudge bound or the watchdog) news for the
   postdoc, which wakes it; the student itself is not told (it is nudged no more). `roles/postdoc.md` says to find what the
   student waits for and answer in its newest request. The professor still gets the ping.
+- **Review.** (1) A student held at the nudge bound was never woken by the postdoc's answer: `Control.wake` restarted the
+  count only on the student's own progress, and the postdoc's reply is the postdoc's progress. It now also restarts the count
+  when the news the student has holds an item, other than its own `agent.stop_gate_exhausted`, that is newer than its last
+  nudge (the line's time is parsed in one place; `LabView.items` owns the format). Time, not delivery, decides, because an agent
+  that ends its turn without a tool call never acknowledges its news. (2) The watchdog's and the bound's `agent.no_progress`
+  are remembered over a restart of `serve` (seeded from the journal: an event newer than the agent's last progress), so a restart
+  no longer raises it, and wakes the postdoc, again for every student still stuck. (3) The filter tests `data.agent` with a
+  prefix, not `role_of`, so a malformed id in one entry cannot break the postdoc's news. (4) `roles/postdoc.md` says a student
+  replaced since needs nothing, and that "the lab's nudges have not moved it" (true for both sources of the event). The postdoc
+  is still told of a replaced student's `agent.no_progress` (no filter change).
+- **Known, not fixed.** A `pings.routes` override of an event can undo its routing (D-095); the ordinal of an item shifts when
+  a new kind of news is added.
 - **What would reverse it.** A supervisor other than the postdoc for students, from phase 2.

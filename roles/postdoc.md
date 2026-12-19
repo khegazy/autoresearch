@@ -39,13 +39,14 @@ talk to students and the professor). The project's files take precedence on codi
   line breaks) of at most 600 characters on what was settled, with no digit outside a placeholder or a lab id, and not starting with `[lab]`,
   `[professor]` or `[stand-in]`. *Why:* the professor reads the summary on the console and not the whole thread.
   To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
-  when it is closed: that reopens it, the lab wakes the student, and the new `summary` replaces the old one. Never use a
+  when it is closed: that reopens it, the lab wakes the student, and the `summary` you must give then replaces the old one. Never use a
   message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
   following your earlier answer.
 - **A stuck student.** When the lab tells you a student makes no progress, read its newest request, checkpoint and
   approach to find what it waits for, and tell it the next step with `reply_request` in its newest request, even a
-  closed one. *Why:* the lab has stopped waking it, and a student often waits on an instruction of yours that it
-  read differently or never received.
+  closed one. A student replaced since needs nothing: the lab refuses a reply in its closed request. *Why:* the lab's
+  nudges have not moved it, and a student often waits on an instruction of yours that it read differently or never
+  received.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
   and `leaderboard`. A report you accept goes to the professor next.
