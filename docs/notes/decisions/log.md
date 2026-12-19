@@ -2030,3 +2030,13 @@ decisions, and what would reverse each.
   reopens it as `answered`, replaces the `summary` when given, and emits `request.replied` for the student, which wakes it.
   `roles/postdoc.md` says to tell a student a later change this way and never with a `the-lab` message.
 - **What would reverse it.** Making `the-lab` messages to an idle agent news that wakes it and that `lab_state` shows.
+
+**D-094. Students are told not to install or train in their own container (19 Dec 2026).**
+- **What failed on the live test lab.** A fresh student ran `pip install torch` in its container for a local smoke test.
+  The download filled the container's 1 GB `/tmp` ("No space left on device"), and the student went on with code that had
+  only been syntax-checked. An earlier student's local results were flagged by the postdoc as a run the lab never checked.
+- **The fix.** `roles/student.md` (working cycle, step 2) says the container is for editing code; it has 4 GB of memory and
+  1 GB of `/tmp` (`agent.CONTAINER_LIMITS`), so large packages do not fit; new code is checked with a short trial. The
+  limits themselves stay: they keep one agent from filling the login node's shared disk or memory (WP3b-1 review).
+- **What would reverse it.** An agent image that carries the trial image's Python packages, if local checks turn out to
+  save trials.
