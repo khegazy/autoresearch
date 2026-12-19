@@ -1279,6 +1279,13 @@ class FlowTools:
             "node_hours_milli": node_milli,
             "trials": a.trials,
         }
+        # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
+        # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
+        old = sub.allocations(problem.id).get(
+            a.student, {"node_hours_milli": 0, "trials": 0}
+        )
+        if sub.agent_state(a.student) == "replaced" and (node_milli > old["node_hours_milli"] or a.trials > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{a.student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         self.check_shares(problem, a.student, change)
         if node_milli <= sub.lab.budget.approval.per_student:
             append_decision(

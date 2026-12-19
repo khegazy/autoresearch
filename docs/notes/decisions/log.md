@@ -2110,3 +2110,13 @@ decisions, and what would reverse each.
   example a background `the-lab wait`) ends too; the resumed agent starts its wait again.
 - **What would reverse it.** A Claude Code release whose turns begin with another kind of entry; the D-089 test and this
   one (`tests/test_sessions2_adversarial.py`) would then need the new kind.
+
+**D-099. A replaced student's share may only be lowered (19 Dec 2026).**
+- **What failed on the live test lab.** The postdoc gave a budget share (0.5 node-hours, 100 trials) to a student replaced
+  twelve minutes before, then the same share to its successor. Nobody could use the first share, and it counted against
+  the pool. `allocate_budget` did not look at the student's state, and the postdoc's students table did not say which
+  students were replaced.
+- **The fix.** `allocate_budget` refuses (`invalid`) to raise a replaced student's node-hours or trials, and names the
+  successor as the place for the share. Lowering stays allowed, because trials of the replaced student may still be
+  running (`replace` keeps them). The postdoc's students table carries `replaced`.
+- **What would reverse it.** A replacement that moves the share to the successor by itself.

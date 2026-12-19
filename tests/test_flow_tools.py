@@ -1350,6 +1350,23 @@ def test_an_allocation_within_per_student_is_a_decision_and_the_students_gate_fo
     assert state == {"node_hours": 3.5, "trials": 7}
 
 
+def test_a_replaced_students_share_may_be_lowered_but_not_raised(tmp_path):
+    """D-099: on the live run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before."""
+    lab = lab_with(tmp_path)  # student1 holds 5 node-hours and 50 trials
+    lab.agent_states[lab.agent.lab_id] = "replaced"
+    share = {"problem": "P-001", "student": lab.agent.lab_id}
+    reason = refused(lab, POSTDOC, "allocate_budget", "invalid", **share, node_hours=6, trials=50)  # fmt: skip
+    assert "successor" in reason
+    refused(
+        lab, POSTDOC, "allocate_budget", "invalid", **share, node_hours=5, trials=51
+    )
+    assert lab.call(POSTDOC, "allocate_budget", **share, node_hours=1, trials=10)[
+        "ok"
+    ]  # taken back
+    student = [s for s in lab.call(POSTDOC, "lab_state")["students"] if s["student"] == lab.agent.lab_id]  # fmt: skip
+    assert student and student[0]["replaced"] is True
+
+
 def test_the_shares_may_not_exceed_the_pool_but_may_fill_it_exactly(tmp_path):
     lab = lab_with(tmp_path)  # pool 10 node-hours, 2000 trials; student1 holds 5 and 50
     assert lab.call(

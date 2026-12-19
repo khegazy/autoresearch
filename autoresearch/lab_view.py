@@ -423,6 +423,7 @@ class LabView:
                     "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in CANCELLABLE),
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                     "paused": sub.agent_state(s) == "paused",
+                    "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
                     "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
                 } for s in students],
             }  # fmt: skip
