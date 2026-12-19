@@ -61,7 +61,8 @@ talk to students and the professor). The project's files take precedence on codi
   site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
   student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems` list
   is empty is waiting for you, unless it is `replaced`: a replaced student's share may only be lowered, so give
-  the share to its successor. The professor's own items are locked to you.
+  the share to its successor. Once a replaced student has nothing in flight, lower its share to what it `spent`:
+  the rest is budget that only you can free for the other students. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
   `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on

@@ -92,6 +92,28 @@ def test_the_gate_that_would_block_the_next_trial_is_named(tmp_path):
     assert problem["pool_left"]["trials"] == 0
 
 
+def test_what_the_postdoc_sees_spent_is_the_share_less_what_the_student_sees_left(
+    tmp_path,
+):
+    """D-100: the postdoc lowers a replaced student's share to what it spent, which must match the student's own counter."""
+    lab = make_phase1(tmp_path)  # student1-g1 holds 5 node-hours and 50 trials
+    submit(lab)
+    [left] = [
+        p["allocation_left"] for p in lab.call(lab.agent, "lab_state")["problems"]
+    ]
+    [row] = [
+        r
+        for r in lab.call(POSTDOC, "lab_state")["students"]
+        if r["student"] == "student1-g1"
+    ]
+    spent = row["spent"]["P-001"]
+    assert spent["trials"] == 1 and spent["node_hours"] > 0, spent
+    assert (
+        spent["node_hours"] + left["node_hours"],
+        spent["trials"] + left["trials"],
+    ) == pytest.approx((5.0, 50))
+
+
 def test_the_pool_a_student_sees_charges_a_hidden_run_at_its_reserved_size_not_its_measured_one(
     tmp_path,
 ):
@@ -174,8 +196,10 @@ def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_studen
         and row["trials_in_flight"] == 0
         and row["approaches"] == {"A-001": "proposed"}
         and row["problems"] == ["P-001"]
+        and row["spent"]
+        == {"P-001": {"node_hours": 0.0, "trials": 0}}  # nothing spent yet (D-100)
     )
-    assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, [])  # a session, no share yet: it waits for one (D-081)  # fmt: skip
+    assert (waiting["student"], waiting["approaches"], waiting["problems"], waiting["spent"]) == ("student2-g1", {}, [], {})  # a session, no share yet: it waits for one (D-081)  # fmt: skip
     assert (
         got["requests"] == []
         and got["questions"] == []

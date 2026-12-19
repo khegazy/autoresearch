@@ -425,6 +425,9 @@ class LabView:
                     "paused": sub.agent_state(s) == "paused",
                     "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
                     "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
+                    # what a replaced student spent is all of its share it will use: on the live run of 19 Dec 2026 replaced
+                    # students held the whole pool while their successors had none (D-100)
+                    "spent": {p.id: {"node_hours": m / 1000, "trials": n} for p in self.problems_of(s) for m, n in [sub.spent(student=s, problem=p.id)]},
                 } for s in students],
             }  # fmt: skip
         else:
