@@ -2119,4 +2119,8 @@ decisions, and what would reverse each.
 - **The fix.** `allocate_budget` refuses (`invalid`) to raise a replaced student's node-hours or trials, and names the
   successor as the place for the share. Lowering stays allowed, because trials of the replaced student may still be
   running (`replace` keeps them). The postdoc's students table carries `replaced`.
+- **Review.** The check lives in `check_shares`, which runs when a share is filed and again when an approved one is
+  applied, so a large share filed before the replacement and approved after it is closed as stale instead of applied.
+  The postdoc's role file says a replaced student with no problems is not waiting. A student id with no resume record
+  (every student has one from the lab's start) is refused (`invalid`) instead of failing the tool call.
 - **What would reverse it.** A replacement that moves the share to the successor by itself.

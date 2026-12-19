@@ -1258,11 +1258,23 @@ class FlowTools:
     def check_shares(
         self, problem: Problem, student: str, change: dict[str, Any]
     ) -> None:
-        """Refuse (``budget_problem``) a share that, with the other students' shares, is more than the problem's pool; run when an allocation is filed and again when an approved one is applied."""
-        pool, others = (
-            self.sub.pool(problem),
-            {s: v for s, v in self.sub.allocations(problem.id).items() if s != student},
-        )
+        """Refuse a share beyond the pool (``budget_problem``) or raising a replaced student's share (``invalid``).
+
+        Run when an allocation is filed and again when an approved one is applied.
+        """
+        pool, shares = self.sub.pool(problem), self.sub.allocations(problem.id)
+        others = {s: v for s, v in shares.items() if s != student}
+        try:  # every student of the lab has a resume record from the lab's start (``lab_manager.start``)
+            state = self.sub.agent_state(student)
+        except RuntimeError:  # sessions.ResumeRecordError
+            raise Refusal(
+                "invalid", f"{student} is not a student of this lab"
+            ) from None
+        # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
+        # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
+        old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
+        if state == "replaced" and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -1279,13 +1291,6 @@ class FlowTools:
             "node_hours_milli": node_milli,
             "trials": a.trials,
         }
-        # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
-        # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
-        old = sub.allocations(problem.id).get(
-            a.student, {"node_hours_milli": 0, "trials": 0}
-        )
-        if sub.agent_state(a.student) == "replaced" and (node_milli > old["node_hours_milli"] or a.trials > old["trials"]):  # fmt: skip
-            raise Refusal("invalid", f"{a.student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         self.check_shares(problem, a.student, change)
         if node_milli <= sub.lab.budget.approval.per_student:
             append_decision(
