@@ -20,6 +20,7 @@ import autoresearch.digest as digest_module
 import autoresearch.lab_manager as lab_manager
 import pytest
 import yaml
+from autoresearch.agent import STANDIN_STOP_HOOK
 from autoresearch.digest import DigestConfig, run_digests
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_manager import (
@@ -587,7 +588,8 @@ def test_the_stand_ins_launch_has_its_mounts_and_no_proxy_socket_clone_or_mcp(
         (lab.scratch / "standin" / "home" / ".claude" / "settings.json").read_text()
     )
     assert user == {
-        "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}
+        "permissions": {"additionalDirectories": ["/lab", "/home/agent"]},
+        "hooks": {"Stop": [{"hooks": [STANDIN_STOP_HOOK]}]},  # its stop time (D-091)
     }  # its materials, the inbox, the notebook
 
 
@@ -622,7 +624,7 @@ def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
     (home / ".claude" / "settings.json").unlink()
     (home / ".claude" / "settings.json").write_text('{"theme": "auto"}')
     sessions.start("standin")
-    assert json.loads((home / ".claude" / "settings.json").read_text()) == {"theme": "auto", "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}}  # fmt: skip
+    assert json.loads((home / ".claude" / "settings.json").read_text()) == {"theme": "auto", "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}, "hooks": {"Stop": [{"hooks": [STANDIN_STOP_HOOK]}]}}  # fmt: skip
 
 
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):

@@ -422,7 +422,7 @@ def test_a_commit_may_be_nominated_once_more_and_no_further_after_two_not_judged
         "once more" in summaries[0] and "once more" not in summaries[1]
     )  # the second verdict does not invite a third try
     third = nominate(lab)
-    assert third["code"] == "invalid" and "twice already" in third["reason"]
+    assert third["code"] == "invalid" and "nominated twice" in third["reason"]
     assert len(lab.tools.candidates("P-001")) == 2
 
 
