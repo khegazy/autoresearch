@@ -2050,3 +2050,13 @@ decisions, and what would reverse each.
   `NUDGES_WITHOUT_PROGRESS` wake-ups with no progress, or by the watchdog. Interface spec Section 8 updated; this departs
   from its first table (C-19).
 - **What would reverse it.** A professor who wants to see each Stop-gate release; then batch them in the digest instead.
+
+**D-096. A student's `agent.no_progress` is news for the postdoc (19 Dec 2026).**
+- **What failed on the live test lab.** After D-093, student1 still held its candidate, on the postdoc's closed answer
+  "keep holding", which the postdoc believed it had lifted by a `the-lab` message. `agent.no_progress` went only to the
+  professor (the stand-in, which by then filtered such pings: D-095), and the postdoc's `lab_state` shows no sign of a
+  stuck student, so nobody who could free it was told.
+- **The fix.** `LabView.items` makes a student's `agent.no_progress` (from the nudge bound or the watchdog) news for the
+  postdoc, which wakes it; the student itself is not told (it is nudged no more). `roles/postdoc.md` says to find what the
+  student waits for and answer in its newest request. The professor still gets the ping.
+- **What would reverse it.** A supervisor other than the postdoc for students, from phase 2.

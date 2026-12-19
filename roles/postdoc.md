@@ -42,6 +42,10 @@ talk to students and the professor). The project's files take precedence on codi
   when it is closed: that reopens it, the lab wakes the student, and the new `summary` replaces the old one. Never use a
   message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
   following your earlier answer.
+- **A stuck student.** When the lab tells you a student makes no progress, read its newest request, checkpoint and
+  approach to find what it waits for, and tell it the next step with `reply_request` in its newest request, even a
+  closed one. *Why:* the lab has stopped waking it, and a student often waits on an instruction of yours that it
+  read differently or never received.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
   and `leaderboard`. A report you accept goes to the professor next.

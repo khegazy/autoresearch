@@ -201,8 +201,11 @@ class LabView:
                 and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )
+            # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
+            # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
+            stuck = event.event == "agent.no_progress" and role_of(agent_id) == "postdoc" and role_of(event.data.get("agent") or agent_id) == "student"  # fmt: skip
             if event_class(event) == "hidden" or not (
-                news or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
+                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
             ):  # fmt: skip
                 continue
             if event.seq <= after:

@@ -292,6 +292,17 @@ def test_events_addressed_to_an_agent_reach_it_alone(tmp_path):
     )
 
 
+def test_a_students_no_progress_is_news_for_the_postdoc_and_not_for_the_student(
+    tmp_path,
+):
+    """D-096: the postdoc, the students' first supervisor, hears that a student is stuck; the stuck student is not told."""
+    lab = make_phase1(tmp_path)
+    emit(lab.sub.events, "agent.no_progress", "student1-g1", "student1-g1 was nudged 3 times with no progress in between and is nudged no more", data={"agent": "student1-g1"})  # fmt: skip
+    emit(lab.sub.events, "agent.no_progress", "postdoc", "postdoc has made no progress for 6 hours", data={"agent": "postdoc"})  # fmt: skip
+    assert news(lab, POSTDOC)["text"].count("agent.no_progress") == 1 and "agent.no_progress student1-g1" in news(lab, POSTDOC)["text"]  # fmt: skip
+    assert "agent.no_progress" not in news(lab)["text"]
+
+
 def test_the_text_is_at_most_8_kib_oldest_first_with_the_number_that_remain(tmp_path):
     lab = make_phase1(tmp_path)
     for n in range(1, 81):
