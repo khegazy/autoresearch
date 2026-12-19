@@ -92,6 +92,28 @@ def test_the_gate_that_would_block_the_next_trial_is_named(tmp_path):
     assert problem["pool_left"]["trials"] == 0
 
 
+def test_what_the_postdoc_sees_spent_is_the_share_less_what_the_student_sees_left(
+    tmp_path,
+):
+    """D-100: the postdoc lowers a replaced student's share to what it spent, which must match the student's own counter."""
+    lab = make_phase1(tmp_path)  # student1-g1 holds 5 node-hours and 50 trials
+    submit(lab)
+    [left] = [
+        p["allocation_left"] for p in lab.call(lab.agent, "lab_state")["problems"]
+    ]
+    [row] = [
+        r
+        for r in lab.call(POSTDOC, "lab_state")["students"]
+        if r["student"] == "student1-g1"
+    ]
+    spent = row["problems"]["P-001"]["spent"]
+    assert spent["trials"] == 1 and spent["node_hours"] > 0, spent
+    assert (
+        spent["node_hours"] + left["node_hours"],
+        spent["trials"] + left["trials"],
+    ) == pytest.approx((5.0, 50))
+
+
 def test_the_pool_a_student_sees_charges_a_hidden_run_at_its_reserved_size_not_its_measured_one(
     tmp_path,
 ):
@@ -173,9 +195,15 @@ def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_studen
         row["student"] == "student1-g1"
         and row["trials_in_flight"] == 0
         and row["approaches"] == {"A-001": "proposed"}
-        and row["problems"] == ["P-001"]
+        and row["problems"]
+        == {
+            "P-001": {
+                "share": {"node_hours": 5.0, "trials": 50},
+                "spent": {"node_hours": 0.0, "trials": 0},
+            }
+        }  # D-100
     )
-    assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, [])  # a session, no share yet: it waits for one (D-081)  # fmt: skip
+    assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, {})  # a session, no share yet: it waits for one (D-081)  # fmt: skip
     assert (
         got["requests"] == []
         and got["questions"] == []
@@ -290,6 +318,44 @@ def test_events_addressed_to_an_agent_reach_it_alone(tmp_path):
         "question.answered Q-001" in news(lab, POSTDOC)["text"]
         and "report.marked" not in news(lab, POSTDOC)["text"]
     )
+
+
+def test_a_students_no_progress_is_news_for_the_postdoc_and_not_for_the_student(
+    tmp_path,
+):
+    """D-096: the postdoc, the students' first supervisor, hears that a student is stuck; the stuck student is not told."""
+    lab = make_phase1(tmp_path)
+    emit(lab.sub.events, "agent.no_progress", "student1-g1", "student1-g1 was nudged 3 times with no progress in between and is nudged no more", data={"agent": "student1-g1"})  # fmt: skip
+    emit(lab.sub.events, "agent.no_progress", "postdoc", "postdoc has made no progress for 6 hours", data={"agent": "postdoc"})  # fmt: skip
+    assert news(lab, POSTDOC)["text"].count("agent.no_progress") == 1 and "agent.no_progress student1-g1" in news(lab, POSTDOC)["text"]  # fmt: skip
+    assert "agent.no_progress" not in news(lab)["text"]
+
+
+def test_an_idle_student_is_news_for_the_postdoc_and_not_for_the_student(tmp_path):
+    """Q-FLOW-3: the lab asks the postdoc to check on a student with no turn for two hours; the news wakes the postdoc."""
+    lab = make_phase1(tmp_path)
+    emit(lab.sub.events, "agent.idle", "student1-g1", "student1-g1 has had no turn for 2 hours", data={"agent": "student1-g1"})  # fmt: skip
+    assert "agent.idle student1-g1" in news(lab, POSTDOC)["text"]
+    assert "agent.idle" not in news(lab)["text"]
+
+
+def test_in_flight_counts_a_students_trial_and_a_candidate_under_evaluation_and_no_hidden_run(
+    tmp_path,
+):
+    """``lab.idle`` reaches the stand-in, so what keeps the lab busy is only what the agents see (D-101)."""
+    from helpers import write_case_set
+
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
+    write_case_set(lab)
+    assert lab.view.in_flight() is False
+    lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main", problem="P-001", src=lab.cases)  # fmt: skip
+    assert lab.view.in_flight() is False  # a hidden run carries no student
+    [trial] = submit(lab)
+    assert lab.view.in_flight() is True
+    lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
+    assert lab.view.in_flight() is False
+    assert lab.call(lab.agent, "nominate_candidate", approach="A-001", commit="e" * 40)["status"] == "under_evaluation"  # fmt: skip
+    assert lab.view.in_flight() is True
 
 
 def test_the_text_is_at_most_8_kib_oldest_first_with_the_number_that_remain(tmp_path):

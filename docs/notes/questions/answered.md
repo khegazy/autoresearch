@@ -1994,3 +1994,42 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   checked against W&B's id rules.
 - **Meanwhile:** (a): the user page `docs/user/console.qmd` says so; the code is unchanged.
 - **Decided by the lead agent, 16 Dec 2026**, on the owner's instruction of 16 Dec 2026 ("Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me."). Answer: (b), built (D-072, "Built after the review"). The W&B run id is `<lab instance>--<trial id>` (the run name stays the trial id), so two labs in one project can never write into each other's runs. An instance name is lower-case letters, digits and single hyphens (`agent.LAB_NAME`), so it holds none of the characters W&B refuses in an id and `--` cannot occur inside it. The one case left, a lab rebuilt under the same instance name in the same project, is documented on "Your setup steps" (use a new project for a rebuilt lab), not coded; the page also asks for one W&B project per lab instance.
+
+## Q-FLOW-3. Who is told when the whole lab is idle?
+
+- **Asked by:** the lead agent, 19 Dec 2026, from the live test lab.
+- **Why it is asked:** on the test lab, from 09:49 UTC on 19 Dec, no trial ran and no agent had work:
+  - The problem had an accepted candidate.
+  - The professor had answered "no pool enlargement; reallocate from closed approaches if student2-g7 should run an
+    ablation of the x(1-x) factor".
+  - The postdoc read that as "only if the professor asks", and left the two new students without a share.
+  - The professor was never told that the lab had stopped. The lab has no signal for "nothing is running and every
+    student is waiting".
+  - The budget was not the cause: D-100 now shows the postdoc the idle budget, and it said it could free some.
+- **Options:**
+  - (a) After a set time (say one hour) with no trial in flight and every running student without a problem, the lab
+    sends the professor an urgent ping, once per idle spell. The professor then gives a direction, asks for the
+    ablation, or ends the problem.
+  - (b) The postdoc's role says that while budget can be freed and students wait, it gives them the next useful
+    work (an ablation, a refinement) without asking.
+  - (c) Leave it. An idle lab is for the professor to notice in the digest and on the website.
+- **Trade-offs:**
+  - (a) keeps research direction with the professor, at the cost of one more ping.
+  - (b) keeps the lab busy, but spends budget on work the professor did not ask for.
+  - (c) costs nothing and can lose a night, as S9 did.
+- **Recommendation:** (a).
+- **Meanwhile:** (c). The test lab stays idle until the professor acts.
+
+- **Your answer (19 Dec 2026, in chat, verbatim):** "Send an urgent ping with the lab has been idle with no trials have
+  run and every student is waiting for 30 minutes. If one student has been idle for 2 hours you should also send an
+  urgent ping about that student and ping the postdoc to check on the student. If students are waiting on a slurm job,
+  they should check the job status every 20 minutes so that they don't look like they are inactive."
+- **Your follow-up (19 Dec 2026, in chat):** the pings go to the professor and to you, the owner, even in a stand-in lab.
+- **Built as D-101:**
+  - `lab.idle` is raised after `lab_idle_minutes` (30) with no student's trial in flight, no candidate under evaluation,
+    and no running student's turn.
+  - `agent.idle` is raised after `student_idle_hours` (2) without a turn of that student. It wakes the postdoc, whose role
+    says to check on the student.
+  - Both are urgent, once per idle spell.
+  - The student role waits on a trial with `the-lab wait <label> --timeout 1200`, or a background `sleep 1200` while the
+    trial is still queued, and checks it with `get_trial` each time.

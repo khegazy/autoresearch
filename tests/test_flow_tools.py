@@ -713,6 +713,10 @@ def test_the_postdoc_answers_marks_and_closes_and_the_student_reopens(tmp_path):
     refused(
         lab, lab.agent, "reply_request", "invalid", request="R-0001", text="again"
     )  # closed
+    # D-093: the postdoc may still post in it; that reopens it as answered and is news for the student
+    assert lab.call(POSTDOC, "reply_request", request="R-0001", text="changed my mind", summary="Use SGD after all.")["status"] == "answered"  # fmt: skip
+    assert (request(lab).status, request(lab).closing_summary) == ("answered", "Use SGD after all.")  # fmt: skip
+    assert [e["data"] for e in read_jsonl(lab.sub.events.path) if e["event"] == "request.replied"][-1] == {"agent": lab.agent.lab_id, "by": "postdoc"}  # fmt: skip
 
 
 def test_a_peers_request_and_an_unknown_one_are_not_found_with_one_sentence(tmp_path):
@@ -958,7 +962,10 @@ def test_a_second_report_of_the_same_stage_waits_and_revises_needs_a_returned_on
     lab = lab_with(tmp_path)
     args = report_args(lab)
     lab.call(lab.agent, "submit_report", **args)
-    refused(lab, lab.agent, "submit_report", "duplicate_open", **args)
+    reason = refused(lab, lab.agent, "submit_report", "duplicate_open", **args)
+    assert (
+        reason.startswith("RP-001, a ") and "is waiting for its verdict" in reason
+    )  # D-097: names the report and what to do
     assert lab.call(lab.agent, "submit_report", **{**args, "stage": "full"})[
         "ok"
     ]  # another stage
@@ -1341,6 +1348,23 @@ def test_an_allocation_within_per_student_is_a_decision_and_the_students_gate_fo
     }
     state = lab.call(PEER, "lab_state")["problems"][0]["allocation_left"]
     assert state == {"node_hours": 3.5, "trials": 7}
+
+
+def test_a_replaced_students_share_may_be_lowered_but_not_raised(tmp_path):
+    """D-099: on the live run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before."""
+    lab = lab_with(tmp_path)  # student1 holds 5 node-hours and 50 trials
+    lab.agent_states[lab.agent.lab_id] = "replaced"
+    share = {"problem": "P-001", "student": lab.agent.lab_id}
+    reason = refused(lab, POSTDOC, "allocate_budget", "invalid", **share, node_hours=6, trials=50)  # fmt: skip
+    assert "successor" in reason
+    refused(
+        lab, POSTDOC, "allocate_budget", "invalid", **share, node_hours=5, trials=51
+    )
+    assert lab.call(POSTDOC, "allocate_budget", **share, node_hours=1, trials=10)[
+        "ok"
+    ]  # taken back
+    student = [s for s in lab.call(POSTDOC, "lab_state")["students"] if s["student"] == lab.agent.lab_id]  # fmt: skip
+    assert student and student[0]["replaced"] is True
 
 
 def test_the_shares_may_not_exceed_the_pool_but_may_fill_it_exactly(tmp_path):

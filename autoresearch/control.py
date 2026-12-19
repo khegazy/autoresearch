@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shlex
 import shutil
 import socket
@@ -55,6 +56,7 @@ from autoresearch import rread
 from autoresearch.agent import (
     FIRST_PROMPT,
     HANDOFF_PROMPT,
+    STANDIN_PROMPT,
     lab_name,
     read_claude_token,
     write_first_run_state,
@@ -452,6 +454,15 @@ def probe_session_reading(
         return None
 
 
+# One line of an agent's news, as ``LabView.items`` writes it: ``[<at>] <event> <subject>: <summary>`` (the owner of the format).
+NEWS_LINE = re.compile(r"\[(\S+)\] (\S+) ")
+
+
+def epoch(at: str) -> float:
+    """Return seconds since the epoch of a journal time such as ``2026-12-13T05:00:00Z`` (:func:`~autoresearch.trial.utc_now`)."""
+    return datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+
+
 def progress_times(notebook: Path, state: Path) -> dict[str, float]:
     """Return each agent's newest trial, checkpoint, finding, report or request, in seconds since the epoch (Plan L1088).
 
@@ -558,6 +569,7 @@ class Control:
         clock: Callable[[], float] = time.time,
         finished: Callable[[], Mapping[str, str]] = dict,
         abandon: Callable[[str, str], str] = lambda old, new: "",
+        in_flight: Callable[[], bool] = bool,
     ) -> None:
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -573,8 +585,12 @@ class Control:
             sockets,
             clock,
         )
-        self.state = sessions.state
+        self.state, self.in_flight = sessions.state, in_flight
         self.queue: list[tuple[float, str]] = []
+        # The idle checks (:meth:`idle`): when something was last in flight, and the start of the last idle spell reported, of the
+        # lab and of each student. Kept in memory: a restart of ``serve`` resumes every agent with a turn, which starts a new spell.
+        self._busy_at, self._lab_idle_reported = self.clock(), -1.0
+        self._idle_reported: dict[str, float] = {}
         self._lock = threading.RLock()  # pause.json and the queue
         self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._retire_pool = ThreadPoolExecutor(
@@ -586,13 +602,19 @@ class Control:
         self._ignore_before = 0.0  # readings dated before the last unpause are old news
         # When a fresh reading was last seen (None: none since the start or the last unpause).
         self._last_fresh: float | None = None
+        self._last_cycle: float | None = (
+            None  # the time of the previous ``usage_cycle``, to measure the time all agents were idle
+        )
         self._missing = (
             False  # usage.reading_missing was raised and no reading has come since
         )
         self._next_own = 0.0
         self._next_watchdog = 0.0
         self._deaths: dict[str, deque[float]] = {}
-        self._no_progress: set[str] = set()
+        # The watchdog's and the nudge bound's ``agent.no_progress`` are remembered across a restart of ``serve``: an agent with one
+        # newer than its last progress is still stuck, and raising it again would wake the postdoc again (D-096).
+        stuck, last = read_jsonl(self.events.path), self.progress()
+        self._no_progress: set[str] = {e["subject"] for e in stuck if e["event"] == "agent.no_progress" and epoch(e["at"]) > last.get(e["subject"], 0.0)}  # fmt: skip
         self._memory_low = False
         self._stalled = False  # lab.io_stalled was raised and the usage files have not been read since
         self._folders: rread.Child | None = (
@@ -1032,7 +1054,8 @@ class Control:
            window at or above ``pause_at`` pauses every agent (not while the lab is already
            paused as a whole: the owner's or an earlier pause stands).
         2. **Missing.** After the first reading since the start, no fresh reading for
-           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once.
+           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once. Time between two cycles in which every
+           running agent (the stand-in apart) was idle is taken off that age: none of them can write a reading (D-092).
         3. **Unpause.** While paused for usage, the lab takes its own reading every
            15 minutes. Both windows below ``pause_at`` end the pause and queue the paused agents
            one every ``resume_stagger_minutes``. A failed reading raises ``usage.reading_missing``
@@ -1045,6 +1068,7 @@ class Control:
         end of the pause and the last start) are queued again.
         """
         now, config = self.clock(), self.usage
+        previous, self._last_cycle = self._last_cycle, now
         records, _ = self.sessions.load()
         pause = read_pause(self.state)
         paused_for_usage = [
@@ -1086,6 +1110,11 @@ class Control:
             }  # fmt: skip
             if fresh:
                 self._last_fresh, self._missing = now, False
+            elif self._last_fresh is not None and all(a in self.sessions.idle_since for a in running):  # fmt: skip
+                # Every agent is idle, so none can write a reading: the night of 17-18 Dec 2026 raised this alert twice for that
+                # alone (D-092). Only the idle time is taken off the gap (not a reset), so working time before an idle moment still counts.
+                # ``idle_since`` is in memory: after a restart of ``serve`` the old rule applies until each agent's next Stop hook.
+                self._last_fresh += now - (previous or now)
             elif (
                 self._last_fresh is not None
                 and not self._missing
@@ -1194,20 +1223,36 @@ class Control:
         watchdog's own definition) would be nudged for ever, each time reading its whole context again, and
         "Stop gate exhausted, nudge" would repeat every ``nudge_min_minutes``. After
         :data:`NUDGES_WITHOUT_PROGRESS` nudges in a row with no progress in between the agent is nudged no more
-        and ``agent.no_progress`` is raised (unless the watchdog has raised it already); progress starts the
+        and ``agent.no_progress`` is raised (unless the watchdog has raised it already); progress, or news that came after its last nudge
+        (other than its own ``agent.stop_gate_exhausted``: the postdoc's answer to a stuck student, D-096), starts the
         count again. The count and the time of the last nudge are
         ``state/agents/<id>/nudges``, so a restart of ``serve`` keeps them.
+
+        **The stand-in** has no lab socket, so it has neither ``idle_since`` nor journal events. Its news is a ping file in
+        its inbox newer than the time of its last nudge (in ``nudges``, so a restart of ``serve`` keeps it, and a ping the stand-in
+        missed before the restart wakes it once); this cheap test comes before :meth:`Sessions.nudge`, which takes the lock, and
+        which decides whether it is idle by the file its own Stop hook touches (D-091). The nudge text is ``STANDIN_PROMPT``. The
+        bound above does not apply to it: each of its nudges needs a new ping, so there are no repeated nudges without news, and
+        a bound would silence it for good; its count stays 0.
         """
         now = self.clock()
         for agent, record in self.sessions.load()[0].items():
-            if agent not in self.sessions.idle_since or not self.sessions.catch_up_events(agent, record.last_event_seq):  # fmt: skip
-                continue
+            standin = role_of(agent) == "standin"
             file = self.state / "agents" / agent / "nudges"
             try:
                 count, at = json.loads(file.read_text())
             except (OSError, ValueError):  # none yet, or a damaged one: start again
                 count, at = 0, 0.0
-            if count and self.progress().get(agent, 0.0) > at:
+            if standin:
+                news = any(p.stat().st_mtime > at for p in (self.sessions.work_dir(agent) / "inbox").glob("*.json"))  # fmt: skip
+            else:
+                news = agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq)  # fmt: skip
+            if not news:
+                continue
+            # The bound starts again on the agent's own progress, or on news newer than the last nudge that is not its own Stop gate
+            # release: the postdoc's answer in its request is the postdoc's progress, so only the news can free a student held at the
+            # bound (D-096). Time, not the delivery, decides: an agent that ends its turn without a tool call never acknowledges its news.
+            if count and not standin and (self.progress().get(agent, 0.0) > at or any((m := NEWS_LINE.match(line)) and m[2] != "agent.stop_gate_exhausted" and epoch(m[1]) > at for line in news)):  # fmt: skip
                 count = 0
             if count >= NUDGES_WITHOUT_PROGRESS:
                 if (
@@ -1219,8 +1264,8 @@ class Control:
                         emit(self.events, "agent.no_progress", agent, f"{agent} was nudged {count} times with no progress in between and is nudged no more", data={"agent": agent})  # fmt: skip
                 continue
             try:
-                if self.sessions.nudge(agent, FIRST_PROMPT):
-                    write_durable(file, json.dumps([count + 1, now]))
+                if self.sessions.nudge(agent, STANDIN_PROMPT if standin else FIRST_PROMPT):  # fmt: skip
+                    write_durable(file, json.dumps([0 if standin else count + 1, now]))
             except Exception:
                 logger.exception("%s: the nudge failed", agent)
 
@@ -1291,6 +1336,53 @@ class Control:
                 (now + i * self.usage.resume_stagger_minutes * 60, a)
                 for i, a in enumerate(admission_order(agents))
             ]
+
+    def idle(self) -> None:
+        """Report an idle student and an idle lab, each once per idle spell (the owner's rule, Q-FLOW-3, 19 Dec 2026; D-101).
+
+        A running student's activity is its newest turn (:meth:`Sessions.last_turn`) or its last start, whichever is later.
+
+        1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
+           postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student.
+        2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued or running, or a candidate under
+           evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
+           running student active for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
+
+        Both go to the professor, and in a stand-in lab to the owner as well (``pings.ALSO_TO_OWNER``). Nothing is checked
+        while the lab is paused, which is already reported (``lab.paused``). A student waiting on a long trial is kept active
+        by its role: it checks the trial every 20 minutes.
+        """
+        if read_pause(self.state) is not None:
+            return
+        now, config = self.clock(), self.sessions.config
+        active = {
+            agent: max(
+                self.sessions.last_turn(agent, record.session_id) or 0.0,
+                epoch(record.started_at) if record.started_at else 0.0,
+            )
+            for agent, record in self.sessions.load()[0].items()
+            if role_of(agent) == "student" and record.state == "running"
+        }
+        for agent, at in active.items():
+            if (
+                now - at >= config.student_idle_hours * 3600
+                and at > self._idle_reported.get(agent, -1.0)
+            ):
+                self._idle_reported[agent] = at
+                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent})  # fmt: skip
+        if (
+            self.in_flight()
+        ):  # after the students: a failure here must not silence ``agent.idle``
+            self._busy_at = now
+        # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
+        since = max([self._busy_at, *active.values()])
+        if (
+            active
+            and now - since >= config.lab_idle_minutes * 60
+            and since > self._lab_idle_reported
+        ):
+            self._lab_idle_reported = since
+            emit(self.events, "lab.idle", "lab", f"the lab has been idle for {config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn", data={})  # fmt: skip
 
     def watchdog_cycle(self) -> None:
         """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
@@ -1485,6 +1577,7 @@ class Control:
             self.drain,
             self.wake,
             self.retire,
+            self.idle,
         )
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             try:

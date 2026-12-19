@@ -56,6 +56,8 @@ from autoresearch.agent import (
     LAB_NAME,
     READ_DIRS,
     STANDIN_DESK,
+    STANDIN_STOP_HOOK,
+    STANDIN_STOPPED,
     WORK_DIR,
     agent_run_command,
     check_private,
@@ -111,6 +113,9 @@ PROFESSOR_TAIL_BYTES = 8 * 1024 * 1024
 TRANSCRIPT_TAIL_BYTES = (
     1024 * 1024
 )  # how much of the end of a transcript ``Sessions.nudge`` reads for its newest entry
+# Keys that mark an entry Claude Code wrote itself (a prompt it added, a compaction's summary, a note for the transcript's reader), not a
+# message of the user or the model: such an entry is not a turn (``Sessions.nudge``, D-098) and not the professor's typing (``professor_typed``).
+CLAUDE_OWN_ENTRY = ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
@@ -149,6 +154,12 @@ class LabManagerConfig(BaseModel):
         Minutes between the watchdog's checks inside ``serve`` (:mod:`autoresearch.control`).
     no_progress_hours : int
         Hours without progress before a ping (:mod:`autoresearch.control`).
+    student_idle_hours : float
+        Hours a running student may go without a turn before ``agent.idle`` (urgent) asks the postdoc to check on it
+        (``Control.idle``). The owner's rule (Q-FLOW-3, 19 Dec 2026): 2 hours.
+    lab_idle_minutes : float
+        Minutes with no trial in flight and no running student's turn before ``lab.idle`` (urgent) (``Control.idle``).
+        The owner's rule (Q-FLOW-3, 19 Dec 2026): 30 minutes.
     stop_grace_minutes : float
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
@@ -176,6 +187,8 @@ class LabManagerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     watchdog_minutes: int = 30
     no_progress_hours: int = 6
+    student_idle_hours: float = Field(2, gt=0)
+    lab_idle_minutes: float = Field(30, gt=0)
     stop_grace_minutes: float = Field(10, gt=0)
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)
@@ -755,7 +768,7 @@ class Sessions:
             typed = [
                 m["content"] for e in (tail_jsonl(transcript, PROFESSOR_TAIL_BYTES) if transcript else [])
                 if e.get("type") == "user" and e.get("origin") == {"kind": "human"} and recent(e.get("timestamp"))
-                and not any(e.get(k) for k in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"))
+                and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)
                 and isinstance(m := e.get("message"), dict) and isinstance(m.get("content"), str)
             ]  # fmt: skip
             return [
@@ -900,10 +913,14 @@ class Sessions:
                         dirs = user.setdefault("permissions", {}).setdefault(
                             "additionalDirectories", []
                         )
-                        if missing := [
-                            d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs
-                        ]:
+                        stops = user.setdefault("hooks", {}).setdefault("Stop", [])
+                        hook = {
+                            "hooks": [STANDIN_STOP_HOOK]
+                        }  # the stand-in's stop time (D-091)
+                        missing = [d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs]
+                        if missing or hook not in stops:
                             dirs += missing
+                            stops += [hook] if hook not in stops else []
                             temporary = f".settings.json.{secrets.token_hex(4)}"
                             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd), "w") as handle:  # fmt: skip
                                 json.dump(user, handle, indent=2)
@@ -1049,20 +1066,52 @@ class Sessions:
                 else "the tmux session was missing"
             )
 
+    def last_turn(self, agent_id: str, session_id: str | None) -> float | None:
+        """Return the time of the agent's newest conversation entry (a message of the user or the model), or ``None`` without one.
+
+        A transcript's last write is the time of its newest conversation entry, not the file's time: on the live run of
+        18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089); and Claude Code's
+        compaction while idle writes a boundary, a summary, attachments and a note, all stamped an hour after the turn, which on
+        the run of 19 Dec 2026 kept the postdoc from every nudge (D-098). A tail with entries but no conversation entry among
+        them adds nothing for the file (its last one is older than the whole tail); the file's time stands in only when the tail
+        holds no timestamp at all, or a malformed one. Used by :meth:`nudge` and by the idle checks (``Control.idle``, D-101).
+        """
+        written = []
+        for p in (self.work_dir(agent_id) / "home").glob(
+            f".claude/projects/*/{session_id}.jsonl"
+        ):
+            try:
+                stamped = [
+                    e
+                    for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+                    if isinstance(e.get("timestamp"), str)
+                ]
+                turns = [e["timestamp"] for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)]  # fmt: skip
+                if turns or not stamped:
+                    written.append(datetime.fromisoformat(max(turns)).timestamp() if turns else p.lstat().st_mtime)  # fmt: skip
+            except (OSError, ValueError):  # a malformed timestamp or an unreadable file
+                written.append(p.lstat().st_mtime)
+        return max(written, default=None)
+
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
 
         Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
         the session is alive (not paused, stopped or replaced); no wind-down of the agent is under way (a
         ``stop`` holds its lock); the agent is *idle*, which is all the lab can observe of a turn that has
-        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no transcript entry has followed, and both
-        that stop and the transcript's newest entry are at least :data:`IDLE_SECONDS` old (a turn in progress
-        writes a timestamped entry as each message ends; the file's own time is used only when its last
-        :data:`TRANSCRIPT_TAIL_BYTES` hold no timestamp); and the last nudge is at least
+        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no conversation entry (a message of
+        the user or the model; not the entries Claude Code writes itself, :data:`CLAUDE_OWN_ENTRY`, such as a compaction's)
+        has followed, and both that stop and the newest conversation entry are at least :data:`IDLE_SECONDS` old (a turn in
+        progress writes a timestamped entry as each message ends; the file's own time is used only when the last
+        :data:`TRANSCRIPT_TAIL_BYTES` hold no timestamp at all); and the last nudge is at least
         ``nudge_min_minutes`` old. Ending an idle session loses no work: Claude saves the conversation as it
         goes, and ``start`` resumes it with ``--resume``. The record stays ``running`` throughout, so a crash
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
         that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
+
+        **The stand-in** has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file its own
+        Stop hook touches (``agent.STANDIN_STOPPED`` in its home), and it is never nudged before that file exists. The rest
+        is unchanged. Whether it has news (a ping newer than its last nudge) is :meth:`~autoresearch.control.Control.wake`'s test (D-091).
 
         **With ``wind_down``** (the one nudge of :meth:`~autoresearch.control.Control.wind_down`, called by the thread
         of :meth:`stop`, which holds the lock): the agent must be the one that ``stop`` is winding down, which is what
@@ -1089,19 +1138,20 @@ class Sessions:
             if not self.is_running(agent_id):
                 return False
             now, home = time.time(), self.work_dir(agent_id) / "home"
-            # A transcript's last write is its newest timestamped entry, not the file's time: on the live run of
-            # 18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089), and
-            # that agent was never woken again. The file time stands in when the tail holds no timestamp.
-            written = []
-            for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl"):
-                try:
-                    written.append(datetime.fromisoformat(max(e["timestamp"] for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES) if isinstance(e.get("timestamp"), str))).timestamp())  # fmt: skip
-                except (
-                    OSError,
-                    ValueError,
-                ):  # no timestamp in the tail, a malformed one, or an unreadable file
-                    written.append(p.lstat().st_mtime)
+            written = [
+                w
+                for w in [self.last_turn(agent_id, record.session_id)]
+                if w is not None
+            ]
+            # The stand-in has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file that its own Stop
+            # hook touches (``agent.STANDIN_STOP_HOOK``); no file, no nudge. Only here does the stand-in differ from the other agents;
+            # its news (a ping newer than the last nudge) is judged by ``Control.wake`` before this runs (D-091).
             stopped = self.idle_since.get(agent_id)
+            if role_of(agent_id) == "standin":
+                try:
+                    stopped = (home / STANDIN_STOPPED).lstat().st_mtime
+                except OSError:
+                    stopped = None
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
             if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or (not wind_down and now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60):  # fmt: skip

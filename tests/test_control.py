@@ -889,7 +889,10 @@ def test_nothing_is_read_while_the_lab_is_paused_by_the_owner_and_a_usage_readin
     )
 
 
-def test_a_reading_cannot_unpause(lab, two):
+def test_a_reading_cannot_unpause(lab, two, monkeypatch):
+    # The lab's own reading fails; unpatched, the real probe waits PROBE_TIMEOUT_S per cycle on a fake claude
+    # and leaves its fake tmux pane running.
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: None)
     two.write_usage(S1, 99)
     two.control.usage_cycle()
     assert states(two)[S1][0] == "paused"
@@ -1193,6 +1196,26 @@ def test_no_alert_before_the_first_reading_then_one_alert_per_gap(two):
     two.clock.advance(HOUR)
     two.control.usage_cycle()
     assert len(two.events("usage.reading_missing")) == 2
+
+
+def test_no_alert_while_every_agent_is_idle_but_one_once_an_agent_works(two):
+    """D-092: the night of 17-18 Dec 2026 raised ``usage.reading_missing`` twice only because every agent was idle."""
+    two.write_usage(S1, 10)
+    two.control.usage_cycle()
+    now = time.time()
+    two.sessions.idle_since.update({POSTDOC: now, S1: now})
+    for _ in range(
+        10
+    ):  # 5 hours of 30-minute steps, well past max_reading_age_minutes (30)
+        two.clock.advance(31 * 60)
+        two.control.usage_cycle()
+    assert not two.events("usage.reading_missing")
+    del two.sessions.idle_since[S1]  # student1 works again and writes nothing
+    two.control.usage_cycle()  # the idle time ended at this cycle: it does not count
+    assert not two.events("usage.reading_missing")
+    two.clock.advance(31 * 60)
+    two.control.usage_cycle()
+    assert len(two.events("usage.reading_missing")) == 1
 
 
 def test_a_stalled_reader_is_reported_once(two, monkeypatch):
@@ -1603,6 +1626,80 @@ def test_an_agent_resumed_just_now_has_not_been_idle_since_it_was_paused(lab, tw
     two.clock.now = time.time()  # ... and the clock of a real lab agrees with it: the agent has been back for no time
     two.control.watchdog_cycle()
     assert not two.events("agent.no_progress")
+
+
+def turn(rig, agent):
+    """Write a conversation entry in ``agent``'s transcript, stamped at the rig's clock: a turn (``Sessions.last_turn``)."""
+    record = rig.sessions.read_record(agent)
+    path = (
+        rig.sessions.work_dir(agent)
+        / "home"
+        / ".claude"
+        / "projects"
+        / "-work"
+        / f"{record.session_id}.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(rig.clock.now))
+    with path.open("a") as handle:
+        handle.write(json.dumps({"type": "assistant", "timestamp": stamp}) + "\n")
+
+
+def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(two):
+    """Q-FLOW-3 (the owner, 19 Dec 2026): a student idle for 2 hours raises an urgent ping; the postdoc is not watched."""
+    two.clock.advance(2 * HOUR - 60)
+    two.control.idle()
+    assert not two.events("agent.idle")
+    two.clock.advance(120)
+    two.control.idle()
+    two.control.idle()
+    (event,) = two.events("agent.idle")
+    assert (
+        event["subject"] == S1
+        and event["data"] == {"agent": S1}
+        and "2 hours" in event["summary"]
+    )
+    turn(two, S1)  # its role's check every 20 minutes, say
+    two.clock.advance(HOUR)
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 1
+    two.clock.advance(HOUR + 60)
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 2
+
+
+def test_the_lab_is_reported_idle_once_nothing_is_in_flight_and_no_student_had_a_turn_for_30_minutes(
+    two,
+):
+    """Q-FLOW-3: a trial or a candidate in flight keeps the lab busy; a student's turn starts the idle spell again."""
+    busy = [True]
+    two.control.in_flight = lambda: busy[0]
+    two.clock.advance(HOUR)
+    two.control.idle()
+    assert not two.events("lab.idle")  # a trial is in flight
+    busy[0] = False
+    two.clock.advance(29 * 60)
+    turn(two, S1)
+    two.control.idle()
+    two.clock.advance(29 * 60)
+    two.control.idle()
+    assert not two.events("lab.idle")  # the student's turn was 29 minutes ago
+    two.clock.advance(120)
+    two.control.idle()
+    two.control.idle()
+    (event,) = two.events("lab.idle")
+    assert "30 minutes" in event["summary"]
+    turn(two, S1)
+    two.clock.advance(31 * 60)
+    two.control.idle()
+    assert len(two.events("lab.idle")) == 2
+
+
+def test_nothing_is_reported_idle_while_the_lab_is_paused(two):
+    two.control.pause()
+    two.clock.advance(3 * HOUR)
+    two.control.idle()
+    assert not two.events("lab.idle") and not two.events("agent.idle")
 
 
 def test_low_memory_is_reported_once_until_it_recovers(two, monkeypatch):

@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 import pytest
+from autoresearch.lab_view import CANDIDATE_STATUS
 
 from helpers import make_phase1
 
@@ -56,7 +57,9 @@ def test_role_file(role, tools):
     )
     own = {t.name for t in tools if role in t.roles}
     every_tool = {t.name for t in tools}
-    words = set().union(*(schema_words(t.model) for t in tools))
+    words = set().union(*(schema_words(t.model) for t in tools)) | set(
+        CANDIDATE_STATUS
+    )  # the statuses a candidate shows, such as `not_judged`
     named = set(SNAKE.findall(text))
     assert not (named & every_tool) - own, (
         f"roles/{role}.md names tools its role lacks: {sorted((named & every_tool) - own)}"

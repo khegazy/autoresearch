@@ -85,7 +85,7 @@ ADDRESSED = frozenset(
         "budget.allocated",
         "verdict.released",
     }
-)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
+)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
 
 def has_work(share: dict[str, Any]) -> bool:
@@ -201,8 +201,12 @@ class LabView:
                 and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )
+            # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
+            # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
+            # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
+            stuck = event.event in ("agent.no_progress", "agent.idle") and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
             if event_class(event) == "hidden" or not (
-                news or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
+                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
             ):  # fmt: skip
                 continue
             if event.seq <= after:
@@ -279,6 +283,16 @@ class LabView:
             for e in read_jsonl(self.sub.events.path)
             if e["event"] == "postdoc.turn" and e["seq"] > since_seq
         )
+
+    def in_flight(self) -> bool:
+        """Return whether a student's trial is queued or running, or a candidate is under evaluation, as the agents see them.
+
+        Hidden runs carry no student, and a candidate shows ``under_evaluation`` until its verdict's release time, so the
+        answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
+        """
+        sub = self.sub
+        # a candidate is ``under_evaluation`` until its verdict is released (``TrialTools.ranked``); released ones are a subset
+        return any(r.student and sub.state(t) in CANCELLABLE for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
 
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
@@ -397,6 +411,21 @@ class LabView:
                 }
             )
             reports = list_records(sub.notebook, Report)
+
+            def budget(student: str, problem: str) -> dict[str, Any]:
+                """Return ``student``'s share of ``problem`` and what it spent, in node-hours and trials.
+
+                Share less spent is budget it holds unused: on the live run of 19 Dec 2026 replaced students held the
+                whole pool while their successors had none (D-100).
+                """
+                share = sub.allocations(problem).get(
+                    student, {"node_hours_milli": 0, "trials": 0}
+                )
+                used, count = sub.spent(
+                    student=student, problem=problem
+                )  # the counter of the student's own allocation_left
+                return {"share": {"node_hours": share["node_hours_milli"] / 1000, "trials": share["trials"]}, "spent": {"node_hours": used / 1000, "trials": count}}  # fmt: skip
+
             direction = max(
                 list_records(sub.notebook, Direction),
                 key=lambda d: int(d.id.split("-")[1]),
@@ -419,7 +448,8 @@ class LabView:
                     "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in CANCELLABLE),
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                     "paused": sub.agent_state(s) == "paused",
-                    "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
+                    "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
+                    "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
                 } for s in students],
             }  # fmt: skip
         else:

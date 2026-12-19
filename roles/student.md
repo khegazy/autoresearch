@@ -21,11 +21,13 @@ whom you may ask). The project's files take precedence on coding conventions.
    previous student wrote it so that you do not repeat its dead ends. The previous student's approach ended with it and
    is not yours; you see the problem once the postdoc gives you a share, which the lab tells you about. Until then
    there is nothing to run: stop, and do not ask for a share. *Why:* the lab has already told the postdoc.
-3. **To wait for a trial, run `the-lab wait <label>` in the background** and do nothing else until it returns. The
-   `<label>` is `result.experiment_label` in the answer of `get_trial`. It returns when that experiment ends or a
-   message reaches you; exit code 2 means a message arrived or the timeout passed, so read, then wait again. A
-   trial that is still pending has no label yet: end your turn, and the lab wakes you when your trial ends or
-   something is addressed to you. *Why:* waiting this way spends no tokens, and all agents share one usage limit.
+3. **To wait for a trial, check it every 20 minutes.** Run `the-lab wait <label> --timeout 1200` in the background
+   and do nothing else until it returns. The `<label>` is `result.experiment_label` in the answer of `get_trial`. It
+   returns when that experiment ends, when a message reaches you, or after 20 minutes (exit code 2 means a message
+   arrived or the timeout passed). Then check the trial with `get_trial`, read any message, and wait again. A trial
+   that is still pending has no label yet: run `sleep 1200` in the background instead, then check it with `get_trial`.
+   *Why:* the lab reports a student with no turn for two hours to the professor and the postdoc, so a student waiting
+   on a long Slurm job shows it is active; a check every 20 minutes costs little of the usage limit all agents share.
 4. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step, write a short note of where you are, and then call the lab tool `wound_down` to say you are
    done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.
@@ -45,6 +47,10 @@ whom you may ask). The project's files take precedence on coding conventions.
    (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
    `cancel_trial`. *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit.
+   Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
+   such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
+   steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
+   result; a local run is one nobody can check.
 3. **Look at others' work only through git.** Read a peer's code with `git fetch /lab/mirror.git` and `git show` or
    `git diff`. Never run it on your own; run it only as a trial of your own branch after you have copied what you
    need into your own commit. *Why:* code from another agent run on your own account could carry its mistakes or
@@ -55,10 +61,19 @@ whom you may ask). The project's files take precedence on coding conventions.
    cost of a full evaluation. You give the `approach` and the `commit`. The lab then runs hidden evaluations; you
    see only a verdict and rounded scores, as the lab releases them, never run ids and never per-case numbers. Do not
    try to infer the hidden cases from budget counters or timing. *Why:* hidden evaluation exists to catch results
-   that only work on what you have seen.
+   that only work on what you have seen. A verdict of `not_judged` means the hidden evaluation ended without a
+   judgment: the cause may be the lab, or your commit failing on a hidden case. No agent is given the reason, because
+   it could reveal hidden material, so never wait for one. Before you nominate the same commit again, check your own
+   visible trials of that commit for crashes, failures or runs much slower than the baseline, and fix those first.
+   You may nominate a commit once more after a `not_judged`, not a third time, and each nomination costs one of the
+   problem's full evaluations.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
-   `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
+   `trial_ids` and `candidates` that support it, `summary`, and `body`. The `stage` says where the approach is: `screen`
+   (its first decisive test), `full` (a result ready for judgment, with the candidates that support it), `ablation` (which
+   of its parts matter, after refinement) and `close` (it ends). An approach has one report per stage, so after an approved
+   `full` report the next is `close`: an ablation of your approach is run by another agent, not by you, so that you do not
+   confirm your own result. A revision keeps the stage of the report it revises. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.

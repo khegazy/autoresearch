@@ -38,6 +38,17 @@ talk to students and the professor). The project's files take precedence on codi
   Give a `summary` when you close a request and when you answer a `blocked` or `more_budget` request: one paragraph (no
   line breaks) of at most 600 characters on what was settled, with no digit outside a placeholder or a lab id, and not starting with `[lab]`,
   `[professor]` or `[stand-in]`. *Why:* the professor reads the summary on the console and not the whole thread.
+  To tell a student something later, such as a changed answer, reply again in its request with `reply_request`, even
+  when it is closed: that reopens it, the lab wakes the student, and the `summary` you must give then replaces the old one. Never use a
+  message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
+  following your earlier answer.
+- **A stuck or idle student.** When the lab tells you a student makes no progress, or has had no turn for two hours,
+  check on it: read its newest request, checkpoint and approach to find what it waits for, and tell it the next step
+  with `reply_request` in its newest request, even a closed one. A student with no share has nothing to do: give it
+  one, or ask the professor what it should work on. A student replaced since needs nothing: the lab refuses a reply
+  in its closed request. *Why:* the lab's
+  nudges have not moved it, and a student often waits on an instruction of yours that it read differently or never
+  received.
 - **Reports.** Rule on each report with `record_verdict`: `accept` true or false, a `verdict` of `good`, `bad`,
   `engineer` or `refine`, and a `reason`. Check the claim against the trials the report cites, using `get_trial`
   and `leaderboard`. A report you accept goes to the professor next.
@@ -50,10 +61,17 @@ talk to students and the professor). The project's files take precedence on codi
   the lab applies them once the professor approves. You never raise a limit yourself.
 - **Problems.** `write_problem_statement` writes a problem: the question, the success test, the baseline, the
   site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
-  student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems` list
-  is empty is waiting for you. The professor's own items are locked to you.
+  student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems`
+  are empty is waiting for you, unless it is `replaced`: a replaced student's share may only be lowered, so give
+  the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
+  has nothing in flight, lower a share above what it spent to that: the rest is budget only you can free. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
-  see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`.
+  see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
+  `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on
+  a hidden case. No agent is given the reason, because it could reveal hidden material, so never tell a student to wait
+  for one. The student should first check its own visible trials of that commit for crashes, failures or runs much slower
+  than the baseline and fix those, and may then nominate the commit once more; each nomination costs one of the
+  problem's full evaluations.
 
 ## What you do for the professor
 

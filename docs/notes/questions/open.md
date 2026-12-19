@@ -13,4 +13,4 @@ recommendation or works on something else. Answer inline under **Your answer**; 
 questions move to `answered.md`. Ids are `Q-<area>-<n>`, so questions from different agents
 never collide.
 
-None open (16 Dec 2026).
+None open (19 Dec 2026).

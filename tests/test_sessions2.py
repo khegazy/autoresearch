@@ -22,6 +22,8 @@ from autoresearch.agent import (
     FIRST_PROMPT,
     REHEARSAL_TOKEN,
     STANDIN_PROMPT,
+    STANDIN_STOP_HOOK,
+    STANDIN_STOPPED,
     agent_run_command,
 )
 from autoresearch.control import Reading, read_pause
@@ -194,6 +196,81 @@ def test_an_agent_without_news_or_not_idle_is_not_woken(lab, one, quick):
     one.sessions.idle_since.pop(S1)
     one.control.wake()  # news, but the agent is working
     assert run_calls(lab) == 1
+
+
+@pytest.fixture
+def standin(lab, tmp_path):
+    """The stand-in started with its fake Claude: ``(rig, home, inbox)``."""
+    password = tmp_path / "standin_password"
+    password.write_text("x")
+    password.chmod(0o600)
+    (lab.root / "roles" / "standin.md").write_text("role")
+    agents = sessions_module.AgentsConfig(image=lab.image, profiles={"testing": {"stand_in": sessions_module.ModelEffort(model="claude-haiku-5-5", effort="low")}})  # fmt: skip
+    rig = make_control(lab, "standin", standin_password=password, agents=agents)
+    home = lab.scratch / "standin" / "home"
+    wait_for(lambda: (home / "claude_run.json").exists(), "the fake claude")
+    return rig, home, lab.scratch / "standin" / "inbox"
+
+
+def wake_standin(lab, standin, transcript=1000.0, stopped=1000.0, **pings):
+    """Set the ages (seconds) of the transcript, of the stand-in's stop file (``None``: none) and of each named ping, wake once, and return the nudges made."""
+    rig, home, inbox = standin
+    for path in home.glob(".claude/projects/*/*.jsonl"):
+        os.utime(path, (time.time() - transcript,) * 2)
+    stop = home / STANDIN_STOPPED
+    stop.parent.mkdir(exist_ok=True)
+    stop.unlink(missing_ok=True)
+    if stopped is not None:
+        stop.touch()
+        os.utime(stop, (time.time() - stopped,) * 2)
+    for name, age in pings.items():
+        (inbox / f"{name}.json").write_text("{}")
+        os.utime(inbox / f"{name}.json", (time.time() - age,) * 2)
+    rig.clock.now = time.time()
+    before = run_calls(lab)
+    rig.control.wake()
+    time.sleep(0.5)
+    return run_calls(lab) - before
+
+
+def test_an_idle_standin_is_woken_once_by_each_new_ping(lab, standin):
+    """D-091: the stand-in has no lab socket, so its stop time is the file its own Stop hook touches and its news is a ping newer than its last nudge (the live run of 18 Dec 2026)."""
+    rig = standin[0]
+    nudges = rig.control.state / "agents" / "standin" / "nudges"
+    assert wake_standin(lab, standin) == 0  # no ping at all
+    assert (
+        wake_standin(lab, standin, stopped=None, **{"0000000001-a": 500.0}) == 0
+    )  # no stop file: never stopped
+    assert wake_standin(lab, standin, transcript=400.0, **{"0000000001-a": 500.0}) == 0  # a turn began after the stop (a transcript entry later than the stop)  # fmt: skip
+    assert wake_standin(lab, standin, transcript=200.0, stopped=200.0, **{"0000000001-a": 500.0}) == 0  # stopped under IDLE_SECONDS (300 s) ago  # fmt: skip
+    assert wake_standin(lab, standin, transcript=400.0, stopped=400.0, **{"0000000001-a": 500.0}) == 1  # a ping that came during the turn, which has ended: one nudge  # fmt: skip
+    wait_for(lambda: lab.containers() == ["test-lab--standin"], "the container")
+    assert claude_args(lab, "standin")[-1] == STANDIN_PROMPT
+    count, at = json.loads(nudges.read_text())
+    assert (
+        count == 0 and abs(at - time.time()) < 60
+    )  # the bound of nudges without progress never counts it
+    assert (
+        wake_standin(lab, standin, transcript=400.0, stopped=400.0) == 0
+    )  # the same ping again: it is older than the last nudge
+    rig.sessions.nudged["standin"] = time.time() - 300.0  # nudged 5 minutes ago
+    assert wake_standin(lab, standin, transcript=400.0, stopped=400.0, **{"0000000002-b": 0.0}) == 0  # a ping later than the last nudge, but nudge_min_minutes (15) have not passed  # fmt: skip
+    rig.sessions.nudged["standin"] = time.time() - 16 * 60.0
+    assert (
+        wake_standin(lab, standin, transcript=400.0, stopped=400.0) == 1
+    )  # the interval has passed: the later ping wakes it
+    nudges.unlink()  # a restart that lost the time of the last nudge: the pings still in the inbox wake it once
+    rig.sessions.nudged["standin"] = time.time() - 16 * 60.0
+    assert wake_standin(lab, standin, transcript=400.0, stopped=400.0) == 1
+
+
+def test_the_standin_starts_with_a_stop_hook_that_touches_its_stop_file(lab, standin):
+    """D-091: the lab adds the hook to the stand-in's user settings, once, beside the folders it already adds."""
+    _, home, _ = standin
+    settings = json.loads((home / ".claude" / "settings.json").read_text())
+    assert settings["hooks"]["Stop"] == [{"hooks": [STANDIN_STOP_HOOK]}]
+    assert STANDIN_STOPPED in STANDIN_STOP_HOOK["command"] and STANDIN_STOP_HOOK["command"].endswith("; true")  # fmt: skip
+    assert settings["permissions"]["additionalDirectories"]
 
 
 def test_the_stop_hook_marks_the_end_of_a_turn_and_a_tool_call_the_start_of_the_next(

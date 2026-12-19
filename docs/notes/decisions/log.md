@@ -1964,3 +1964,216 @@ decisions, and what would reverse each.
   the stop` still holds.
 - **Unknown.** What moved the file's time is not known (my guess: Claude Code rewrites its session metadata). The fix
   does not depend on it.
+
+**D-090. A `not_judged` commit may be nominated once more, and agents are told what the verdict means (18 Dec 2026).**
+- **What failed on the live test lab.** student1's candidate C-P-001-01 came back `not_judged` at 09:18 (its hidden job hit its
+  walltime; that cause is fixed in D-088). No role file said what `not_judged` means, the postdoc told student1 to hold until "the
+  lab explains", and `nominate_candidate` refused the same commit, so student1 held for 13 hours.
+- **The fix.** `nominate_candidate` accepts a commit that is already a candidate of the approach when its earlier candidate was
+  released as `not_judged`; it is a new candidate (next number, its own reservation, hidden runs and level; the earlier one still
+  counts in `full_evals`). It still refuses while one is under evaluation, accepted or rejected. The test uses the *released*
+  verdict, not the record's: before the release the student sees `under_evaluation`, and an acceptance or a refusal would show
+  the verdict, and when the hidden runs ended, early.
+- **One retry only (review).** `not_judged` also follows a challenger's own failure (invalid, nonzero exit, walltime after it
+  started, scores the rule refuses), so a commit that crashes by its own code would use up `budget.problem.full_evals`, which every
+  student of the problem shares. A commit that already has two candidates of the approach is refused with a plain message.
+- **One true text for every `not_judged` (review).** The `verdict.released` summary says the evaluation ended without a judgment,
+  from the lab or the commit, and that no agent is given the reason (it could reveal hidden timing); it adds that the same commit
+  may be nominated once more only while a retry is left. An event summary holds 200 characters, so the longer wording first
+  proposed (naming "a hidden case") was cut off by `emit`; the role files carry the detail. It is written
+  neutrally because it also reaches the professor's inbox and the owner. The role files of the student, the postdoc and the
+  stand-in say the same, tell the student to check its own visible trials of that commit (crashes, failures, runs much slower than
+  the baseline) and fix those before a retry, and that a retry costs another full evaluation. Nobody is told to wait for an
+  explanation: no agent is given the reason (the owner can see it).
+- **What would reverse it.** A lab that never ends a hidden evaluation without a judgment (then `not_judged` needs no retry), or a
+  reason that may safely be shown.
+
+**D-091. The stand-in professor is woken by a new ping in its inbox (18 Dec 2026).**
+- **What failed on the live test lab.** The stand-in stopped watching at 08:46. A ping for it (a report the postdoc accepted,
+  needing the professor's mark) landed in its inbox at 09:08 and nothing woke it: `Control.wake` nudges only agents in
+  `Sessions.idle_since`, which the Stop hook sets, and the stand-in has no lab socket, so its hooks never reach the lab.
+- **The fix.** Two parts. (1) The stand-in's stop time: it has no managed settings and no hook script, so the lab adds a Stop hook
+  to the stand-in's *user* settings (`agent.STANDIN_STOP_HOOK`, merged with the folders the lab already adds at each start), which
+  touches `~/.lab/stopped` (`agent.STANDIN_STOPPED`). `Sessions.nudge` uses that file's time as the stop time of the stand-in (no
+  file, no nudge); everything else of the idle test is unchanged (a transcript entry later than the stop means a turn began since,
+  which also protects a stand-in in a long tool call; `IDLE_SECONDS`; `nudge_min_minutes`). (2) Its news: `Control.wake` nudges
+  it, with `STANDIN_PROMPT`, when a ping file in `standin/inbox` is newer than the time of its last nudge, kept in the agent's
+  `nudges` file (so a restart of `serve` keeps it, and a ping the stand-in missed before the restart wakes it once). That cheap
+  test comes before `Sessions.nudge` takes the lock. A ping that came during a turn is therefore not lost: it is newer than the
+  last nudge, and the stand-in is nudged once its turn has ended. The first version compared the ping with the transcript and
+  missed such a ping for good (review). `STANDIN_PROMPT` serves the first start and a nudge ("Read your role file and any new
+  pings in /lab/inbox, then continue."); `roles/standin.md` says its step 1 is done once.
+- **The bound.** `NUDGES_WITHOUT_PROGRESS` does not apply to the stand-in: each nudge needs a new ping, and it has no
+  `progress_times` entry, so the bound would silence it for good after three nudges. Its count in `nudges` stays 0.
+- **Verified on the live test lab (19 Dec 2026).** Claude Code runs the stand-in's user-settings Stop hook: `~/.lab/stopped`
+  appeared at the end of its first turn after the deploy. The settings file is the stand-in's own, so it could remove the
+  hook; that only costs it its wakes.
+- **What would reverse it.** Giving the stand-in a lab socket and the managed Stop hook like the other agents.
+
+**D-092. No usage alert for the time every agent is idle (18 Dec 2026).**
+- **What failed on the live test lab.** `usage.reading_missing` (urgent, to the owner) was raised twice during the night,
+  only because every agent was idle, so none wrote a usage reading.
+- **The fix.** In `Control.usage_cycle` rule 2, each cycle in which every running agent other than the stand-in is in
+  `idle_since` adds the time since the previous cycle to the time of the last fresh reading, so only the idle time is taken off the
+  age of the reading and work before an idle moment still counts (the first version reset the clock instead, so an agent that
+  worked in 25-minute turns with one idle cycle between them hid hours without a reading; review). `idle_since` is in memory:
+  after a restart of `serve` the old rule applies until each agent's next Stop hook.
+- **What would reverse it.** A reading source that does not depend on agents (the lab's own probe reading) at all times.
+
+**D-093. The postdoc may reply in a closed request (19 Dec 2026).**
+- **What failed on the live test lab.** After the D-090 deploy, student1 opened a `blocked` request; the postdoc answered
+  "keep holding" and closed it. Twelve seconds later the stand-in told the postdoc that a `not_judged` commit may be retried,
+  and the postdoc lifted the hold, but with a `the-lab` message, since `reply_request` refused the closed request. The idle
+  student is not woken by such a message and does not see it in `lab_state`; it read the request's summary ("keep holding")
+  and held on.
+- **The fix.** `FlowTools.reply_request` lets the postdoc post in a closed request (a student still may not). The reply
+  reopens it as `answered`, replaces the `summary`, and emits `request.replied` for the student, which wakes it.
+  `roles/postdoc.md` says to tell a student a later change this way and never with a `the-lab` message.
+- **Review.** (1) Reopening needs a new `summary` (it replaces the closing summary the student and the console read), so a
+  reopened request never keeps the old settled answer. (2) A request closed because its student was replaced
+  (`close_replaced`) is not reopened: `invalid`, with a message to answer the successor in its own requests, since a reply
+  there wakes nobody.
+- **What would reverse it.** Making `the-lab` messages to an idle agent news that wakes it and that `lab_state` shows.
+
+**D-094. Students are told not to install or train in their own container (19 Dec 2026).**
+- **What failed on the live test lab.** A fresh student ran `pip install torch` in its container for a local smoke test.
+  The download filled the container's 1 GB `/tmp` ("No space left on device"), and the student went on with code that had
+  only been syntax-checked. An earlier student's local results were flagged by the postdoc as a run the lab never checked.
+- **The fix.** `roles/student.md` (working cycle, step 2) says the container is for editing code; it has 4 GB of memory and
+  1 GB of `/tmp` (`agent.CONTAINER_LIMITS`), so large packages do not fit; new code is checked with a short trial. The
+  limits themselves stay: they keep one agent from filling the login node's shared disk or memory (WP3b-1 review). The
+  file first said "submit a short trial (few steps, one seed)"; a trial always runs the approach's `trial_steps` (the steps
+  key is reserved), so it now says "a trial with one seed" (review).
+- **What would reverse it.** An agent image that carries the trial image's Python packages, if local checks turn out to
+  save trials.
+
+**D-095. `agent.stop_gate_exhausted` is journal only, not a professor ping (19 Dec 2026).**
+- **What failed on the live test lab.** Of the stand-in's 52 pings, 15 were `agent.stop_gate_exhausted` and 16
+  `lab_manager.restarted`. The stand-in filtered such pings out of its inbox reads, and with them `agent.no_progress`, the
+  one that said a student was stuck. With D-091 each of these pings also wakes the stand-in for a turn that does nothing.
+- **The fix.** `pings.EVENTS` routes `agent.stop_gate_exhausted` to the journal (it is still news for the agent let go,
+  which wakes it). The professor hears of a stuck agent from `agent.no_progress`, raised after
+  `NUDGES_WITHOUT_PROGRESS` wake-ups with no progress, or by the watchdog. Interface spec Section 8 updated; this departs
+  from its first table (C-19).
+- **What would reverse it.** A professor who wants to see each Stop-gate release; then batch them in the digest instead.
+
+**D-096. A student's `agent.no_progress` is news for the postdoc (19 Dec 2026).**
+- **What failed on the live test lab.** After D-093, student1 still held its candidate, on the postdoc's closed answer
+  "keep holding", which the postdoc believed it had lifted by a `the-lab` message. `agent.no_progress` went only to the
+  professor (the stand-in, which by then filtered such pings: D-095), and the postdoc's `lab_state` shows no sign of a
+  stuck student, so nobody who could free it was told.
+- **The fix.** `LabView.items` makes a student's `agent.no_progress` (from the nudge bound or the watchdog) news for the
+  postdoc, which wakes it; the student itself is not told (it is nudged no more). `roles/postdoc.md` says to find what the
+  student waits for and answer in its newest request. The professor still gets the ping.
+- **Review.** (1) A student held at the nudge bound was never woken by the postdoc's answer: `Control.wake` restarted the
+  count only on the student's own progress, and the postdoc's reply is the postdoc's progress. It now also restarts the count
+  when the news the student has holds an item, other than its own `agent.stop_gate_exhausted`, that is newer than its last
+  nudge (the line's time is parsed in one place; `LabView.items` owns the format). Time, not delivery, decides, because an agent
+  that ends its turn without a tool call never acknowledges its news. (2) The watchdog's and the bound's `agent.no_progress`
+  are remembered over a restart of `serve` (seeded from the journal: an event newer than the agent's last progress), so a restart
+  no longer raises it, and wakes the postdoc, again for every student still stuck. (3) The filter tests `data.agent` with a
+  prefix, not `role_of`, so a malformed id in one entry cannot break the postdoc's news. (4) `roles/postdoc.md` says a student
+  replaced since needs nothing, and that "the lab's nudges have not moved it" (true for both sources of the event). The postdoc
+  is still told of a replaced student's `agent.no_progress` (no filter change).
+- **Known, not fixed.** A `pings.routes` override of an event can undo its routing (D-095); the ordinal of an item shifts when
+  a new kind of news is added.
+- **What would reverse it.** A supervisor other than the postdoc for students, from phase 2.
+
+**D-097. A refused second report names the report that holds its stage (19 Dec 2026).**
+- **What failed on the live test lab.** student1's refined candidate was accepted; it sent a second `full` report on its
+  approach and was refused as `duplicate_open` ("a full report of A-002 is already waiting or was accepted"). It could not
+  tell which report held the stage (its earlier `full` report, approved with verdict `refine`) and asked the postdoc.
+- **The fix.** The refusal names the report and the rule: one report per stage (`screen`, `full`, `ablation`, `close`),
+  so send the next stage. `roles/student.md` says what each stage is for and that an accepted `full` report is followed
+  by `close` (an ablation is run by another agent, not by the developer, D-052). The rule itself is unchanged.
+- **Review.** The refusal text follows the held report's mark: waiting for a ruling (no mark, or `accepted_by_postdoc`) says to wait
+  for the verdict; approved by the professor says to send a later stage; rejected by the professor says the approach has
+  ended. A revision keeps the stage of the report it revises (`invalid` otherwise), which closes a bypass of one report per
+  stage.
+- **Unsure.** Which report a refined approach sends after its tuned version's full evaluation is part of refinement, a
+  phase 3 feature (`docs/design/research_flow.qmd` notes that the stages beside `close` were not re-read for its redraw).
+- **What would reverse it.** Phase 3's refinement, if it gives a refined approach a report stage of its own.
+
+**D-098. A compaction while idle is not a turn (19 Dec 2026).**
+- **What failed on the live test lab.** Claude Code compacted the idle postdoc's context about an hour after its turn
+  ended ("Compacted while idle, before the prompt cache expired"). That writes a `compact_boundary` entry, a user entry
+  marked `isCompactSummary`, attachments and an informational note, all timestamped then. `Sessions.nudge` read any
+  entry after the Stop hook as a turn that had begun (D-089), so it never nudged the postdoc again: two student requests
+  waited 20 and 47 minutes with the postdoc idle.
+- **The fix.** Only conversation entries count: `type` `user` or `assistant`, not `isCompactSummary` and not `isMeta`.
+  A message of either side after the stop still marks a turn (a background task's notification is a user entry).
+  `sessions.CLAUDE_OWN_ENTRY` lists these keys once (with `isVisibleInTranscriptOnly`) for `nudge` and `professor_typed`.
+- **Review.** When the tail holds timestamps but no conversation entry (a large compaction fills it), the file's time, which
+  is the compaction's, no longer stands in: the file adds nothing, since its last conversation entry is older than the whole
+  tail. The file's time stands in only when the tail holds no timestamp at all.
+- **Known, not fixed.** A nudge ends the container, so a background task still running after the agent stopped (for
+  example a background `the-lab wait`) ends too; the resumed agent starts its wait again.
+- **What would reverse it.** A Claude Code release whose turns begin with another kind of entry; the D-089 test and this
+  one (`tests/test_sessions2_adversarial.py`) would then need the new kind.
+
+**D-099. A replaced student's share may only be lowered (19 Dec 2026).**
+- **What failed on the live test lab.** The postdoc gave a budget share (0.5 node-hours, 100 trials) to a student replaced
+  twelve minutes before, then the same share to its successor. Nobody could use the first share, and it counted against
+  the pool. `allocate_budget` did not look at the student's state, and the postdoc's students table did not say which
+  students were replaced.
+- **The fix.** `allocate_budget` refuses (`invalid`) to raise a replaced student's node-hours or trials, and names the
+  successor as the place for the share. Lowering stays allowed, because trials of the replaced student may still be
+  running (`replace` keeps them). The postdoc's students table carries `replaced`.
+- **Review.** The check lives in `check_shares`, which runs when a share is filed and again when an approved one is
+  applied, so a large share filed before the replacement and approved after it is closed as stale instead of applied.
+  The postdoc's role file says a replaced student with no problems is not waiting. A student id with no resume record
+  (every student has one from the lab's start) is refused (`invalid`) instead of failing the tool call.
+- **What would reverse it.** A replacement that moves the share to the successor by itself.
+
+**D-100. The postdoc sees each student's share and what it spent (19 Dec 2026).**
+- **What failed on the live test lab.** When student2-g7 was retired, the pool of P-001 (10 node-hours, 2000 trials) was
+  wholly shared out, almost all of it to replaced students with nothing in flight. student2-g7 alone had spent 0.02 of
+  its 0.5 node-hours. The two new students had no share, and the postdoc left them idle twice. Its reason was that
+  "the professor ruled out growing the pool". Its students table showed who held a share but not how much of it was
+  used, so the idle budget was invisible.
+- **The fix.** In the postdoc's students table, `problems` maps each problem a student sees to its `share` and what it
+  `spent` (node-hours and trials; `spent` is the counter of the student's own `allocation_left`). An empty map still means
+  the student waits for a share. The postdoc's role says to lower a replaced student's share that is above what it spent
+  to that, once it has nothing in flight.
+- **Review.** No hidden run counts in `spent`: every hidden run is made with no student. A share lowered while a trial
+  ran can end below what was spent; the table shows that, and setting it to what was spent would be a raise (D-099).
+- **Known, not fixed.** Shares are checked against the whole pool (`check_shares`), but trials against what is left of
+  it (`check_budgets`), which also counts hidden runs and lab faults. A freed share can therefore still meet the pool's
+  gate. The table costs a `spent` call per student and problem, each a pass over all runs; students accumulate over
+  generations, so a lab of thousands of runs may need one pass grouped by student.
+- **Not done.** The lab could move a replaced student's unused share to its successor by itself. That would take the
+  decision from the postdoc, who shares the budget by design (a student sees a problem only once the postdoc gives it a
+  share, D-081).
+- **What would reverse it.** An automatic transfer as above, or shares checked against what is left of the pool.
+
+**D-101. The lab reports an idle lab and an idle student (owner, 19 Dec 2026, Q-FLOW-3).**
+- **Why.** From 09:49 UTC on 19 Dec the test lab ran nothing: the postdoc waited for the professor, and the professor was
+  never told. The owner's rule (Q-FLOW-3, verbatim in `answered.md`): an urgent ping after 30 minutes with no trials
+  and every student waiting; an urgent ping about a student idle for 2 hours, and the postdoc pinged to check on it;
+  students waiting on a Slurm job check it every 20 minutes so they do not look inactive.
+- **What is built.**
+  - `Control.idle` runs every cycle (30 s). A student's activity is its newest turn in its transcript
+    (`Sessions.last_turn`, the reading `Sessions.nudge` already made, now one method), or its first start if later.
+  - A running student with no activity for `lab_manager.student_idle_hours` (2) raises `agent.idle`. It is news for
+    the postdoc (as `agent.no_progress` is, D-096), which wakes it; its role says to check on the student, and that a
+    student with no share needs one or a question to the professor.
+  - With nothing in flight and no running student's activity for `lab_manager.lab_idle_minutes` (30), the lab raises
+    `lab.idle`. In flight means a student's trial queued or running, or a candidate under evaluation
+    (`LabView.in_flight`). Hidden runs carry no student and are not counted, so the ping says nothing about them.
+  - Both events are urgent and come once per idle spell. They go to the professor, and in a stand-in lab to the owner
+    as well (`pings.ALSO_TO_OWNER`, the owner's choice). Nothing is checked while the lab is paused.
+  - The student role waits on a trial with `the-lab wait <label> --timeout 1200` in the background, or `sleep 1200`
+    while the trial is still queued (it has no label yet), then checks it with `get_trial`. The stand-in's role says
+    what an idle ping asks of it.
+- **Review.** No hidden-evaluation leak: hidden runs carry no student, and a candidate counts as in flight until its
+  verdict's release, which agents already see. Fixed after it:
+  - A spell is new only when it starts later than the last one reported. Before, a student leaving `running` moved the
+    lab's spell back in time and sent `lab.idle` twice.
+  - The owner's copy is not added to a grouped event (a `pings.routes` override to the owner). Before, it was queued under
+    the professor and stopped the pinger.
+  - The students are checked before `in_flight`, so a failure there cannot silence `agent.idle`.
+  - `in_flight` compares released candidates with all of them, instead of building the ranking every 30 seconds.
+- **Known, not fixed.** The spells are kept in memory. A restart of `serve` resumes every agent with a turn, so a spell
+  starts again rather than being reported twice. The 20 minutes in the student role and the 2 hours of
+  `student_idle_hours` are set separately; lowering the setting below 20 minutes would report waiting students.
+- **What would reverse it.** A lab that reaches its people by another channel, such as a live dashboard the owner watches.

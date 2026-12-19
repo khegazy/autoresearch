@@ -941,14 +941,23 @@ class FlowTools:
         return {"request": record.id, "status": record.status, "allowance_left": None}
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
-        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it, close it and give its ``summary``.
+        """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it and give its ``summary``.
 
-        The postdoc's ``summary`` is required to close a request and to answer a ``blocked`` or ``more_budget`` one; it is
+        The postdoc's ``summary`` is required to close a request, to reopen a closed one (it replaces the closing summary the student and the console read) and to answer a ``blocked`` or ``more_budget`` one; a request closed because its student was replaced is not reopened; it is
         stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
         """
         request = self.mine(agent, Request, a.request)
-        if request.status == "closed":
+        # The postdoc may post in a closed request too, which reopens it as ``answered``: it is the one way the postdoc reaches a
+        # student that the lab wakes for and the student reads. On the live run of 19 Dec 2026 the postdoc closed a request, then
+        # learnt something that changed its answer and sent it as a the_lab message, which the idle student never saw (D-093).
+        if request.status == "closed" and agent.role != "postdoc":
             raise Refusal("invalid", f"{request.id} is closed")
+        # A request closed because its student was replaced stays closed: a reply there wakes nobody (``close_replaced`` closes it once).
+        if (
+            request.status == "closed"
+            and self.sub.agent_state(request.student) == "replaced"
+        ):
+            raise Refusal("invalid", f"{request.id} is closed and its student {request.student} was replaced; its successor opens its own requests, answer it there")  # fmt: skip
         if agent.role != "postdoc" and (
             a.mark or a.close or a.extend_reason or a.summary
         ):
@@ -968,9 +977,13 @@ class FlowTools:
         if (
             agent.role == "postdoc"
             and a.summary is None
-            and (a.close or request.reason in ("blocked", "more_budget"))
+            and (
+                a.close
+                or request.status == "closed"
+                or request.reason in ("blocked", "more_budget")
+            )
         ):
-            raise Refusal("invalid", "closing a request, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled")  # fmt: skip
+            raise Refusal("invalid", "closing a request, reopening a closed one, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled")  # fmt: skip
         if a.summary and (digits := self.typed_digits(a.summary)):
             raise Refusal("invalid", f"write results in the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
         status = (
@@ -1089,18 +1102,30 @@ class FlowTools:
                     "invalid",
                     f"revises must name a report of {approach.id} that was returned or sent back",
                 )
-        if any(
-            (r.revises == a.revises if a.revises else r.stage == a.stage)
+            # A revision keeps the stage of the report it revises: a changed stage would stand beside the report that holds it (D-097).
+            if (revised := next(r for r in own if r.id == a.revises)).stage != a.stage:
+                raise Refusal("invalid", f"a revision keeps the stage of {revised.id}: {revised.stage}")  # fmt: skip
+        # The refusal names the report and the rule: on the live run of 19 Dec 2026 a student whose full report was approved
+        # (verdict refine) sent a second full report after its refined candidate was accepted, and could not tell why it was refused (D-097).
+        if held := [
+            r.id
+            for r in own
+            if (r.revises == a.revises if a.revises else r.stage == a.stage)
             and (
                 (m := current_mark(decisions, r.id)) is None or m.value not in returned
             )
-            for r in own
-        ):
+        ]:
+            # What the held report's mark says is what the student can do next; ``None`` and ``accepted_by_postdoc`` still wait for a ruling.
+            mark = current_mark(decisions, held[0])
+            outcome = {
+                "approved_by_professor": "was approved; an approach has one report per stage (screen, full, ablation, close), so send a later stage",
+                "rejected_by_professor": f"was rejected, so {approach.id} has ended",
+            }.get(mark.value if mark else None, "is waiting for its verdict; wait for it before you send another report of that stage")  # fmt: skip
             raise Refusal(
                 "duplicate_open",
-                f"a {a.stage} report of {approach.id} is already waiting or was accepted"
+                f"{held[0]}, a {a.stage} report of {approach.id}, {outcome}"
                 if not a.revises
-                else f"{a.revises} already has a revision that is waiting or was accepted",
+                else f"{a.revises} already has a revision that is waiting or was accepted ({held[0]})",
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
@@ -1233,11 +1258,23 @@ class FlowTools:
     def check_shares(
         self, problem: Problem, student: str, change: dict[str, Any]
     ) -> None:
-        """Refuse (``budget_problem``) a share that, with the other students' shares, is more than the problem's pool; run when an allocation is filed and again when an approved one is applied."""
-        pool, others = (
-            self.sub.pool(problem),
-            {s: v for s, v in self.sub.allocations(problem.id).items() if s != student},
-        )
+        """Refuse a share beyond the pool (``budget_problem``) or raising a replaced student's share (``invalid``).
+
+        Run when an allocation is filed and again when an approved one is applied.
+        """
+        pool, shares = self.sub.pool(problem), self.sub.allocations(problem.id)
+        others = {s: v for s, v in shares.items() if s != student}
+        try:  # every student of the lab has a resume record from the lab's start (``lab_manager.start``)
+            state = self.sub.agent_state(student)
+        except RuntimeError:  # sessions.ResumeRecordError
+            raise Refusal(
+                "invalid", f"{student} is not a student of this lab"
+            ) from None
+        # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
+        # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
+        old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
+        if state == "replaced" and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 

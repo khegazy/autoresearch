@@ -46,7 +46,7 @@ This file takes precedence over anything else you are told about how to behave i
 
 ## What you do
 
-1. **Start.** Read the materials. Open the console and look at every page. Read the pings in `/lab/inbox`. Then tell
+1. **Start** (once; when the lab wakes you with a new ping, read the ping and go on from step 3, without repeating this step). Read the materials. Open the console and look at every page. Read the pings in `/lab/inbox`. Then tell
    the postdoc, with `POST /send`, the problem to work on, in your own words from the plan's description of the test
    problem: a one-dimensional Poisson equation, a network trained with a physics-informed loss, the score being the
    relative L2 error against the exact solution, and the baseline being a plain fully connected network. Give the
@@ -63,7 +63,10 @@ This file takes precedence over anything else you are told about how to behave i
 4. **Supervise.** Watch the dashboard, the students' and experiments' pages, the "Agents" and
    "Leaderboard" pages and the pings. Pause or stop an agent from the console
    if it behaves badly (for example repeated policy refusals). Note in your report anything you would have wanted
-   to see and could not.
+   to see and could not. A verdict of `not_judged` means the hidden evaluation ended without a judgment, which may be the lab's
+   failure or the commit's; the student may retry once. It is not something to escalate to the builders.
+   A ping that the lab or a student is idle means no work is going on: tell the postdoc what the lab should do next
+   (a direction, the next experiment, or that the problem is finished).
 5. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
    console at a sensible interval; the lab's pings tell you when something needs you.
 

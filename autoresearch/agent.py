@@ -33,6 +33,14 @@ AGENT_HOME = "/home/agent"
 # session only ("This is your home folder, so Yes lasts for this session only", 2.1.336, the first live run of
 # 17 Dec 2026), so a stand-in started in its home stops at the trust dialog at every start.
 STANDIN_DESK = f"{AGENT_HOME}/desk"
+# The stand-in has no lab socket and no managed hooks, so the lab cannot learn from a Stop hook that its turn ended (the live run of
+# 18 Dec 2026, D-091). The lab adds this Stop hook to its user settings: it touches ``STANDIN_STOPPED`` (relative to its home), whose
+# time is the stand-in's stop time. A failure of the command must never block the stop, so it ends in ``true``.
+STANDIN_STOPPED = ".lab/stopped"
+STANDIN_STOP_HOOK = {
+    "type": "command",
+    "command": f"mkdir -p ~/.lab && touch ~/{STANDIN_STOPPED}; true",
+}
 # Folders an agent reads outside its working folder: working folders too, so Claude Code 2.1.336 never asks "Allow this
 # read outside the working directories?", which nobody answers (first live run, 17 Dec 2026). Set in managed or user
 # settings, not with ``--add-dir``, which asks its own trust dialog at every start: "Directories you add with
@@ -94,11 +102,12 @@ FORWARD_THEN_EXEC = (
     'pid=$!; sleep 0.2; kill -0 "$pid" || exit 1; exec "$@"'
 )
 # The first message of every start and resume (G24; Q-WAKE-1 (a): no ``/loop``, every start carries a prompt). The
-# stand-in has no ``lab_state`` tool, so it is told to follow its role file instead. Claude Code names the tool of an
+# stand-in has no ``lab_state`` tool, so it is told to follow its role file and read its inbox instead; the one text serves
+# its first start and a nudge for a new ping (D-091). Claude Code names the tool of an
 # MCP server ``mcp__<server>__<tool>`` (<https://code.claude.com/docs/en/mcp>, "Tool name format"), and defers its
 # schema until the model searches for it by name, so the prompt gives the full name.
 FIRST_PROMPT = "Call mcp__lab__lab_state and continue."
-STANDIN_PROMPT = "Read your role file and continue."
+STANDIN_PROMPT = "Read your role file and any new pings in /lab/inbox, then continue."
 REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token file of a rehearsal without a Claude token (G40); no real claude may be started with it
 HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call mcp__lab__lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli

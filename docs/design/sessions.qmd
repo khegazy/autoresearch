@@ -146,7 +146,7 @@ agent that is idle and has news. **News** is exactly what the agent's next `Post
 (`Sessions.catch_up_events`, the filter of `LabView.items`): the end of its own trial, a mark, an answer,
 an approval, an alert, its own `agent.stop_gate_exhausted` (spec 5.4: "resumes the session with a
 message"), and for the postdoc `request.opened`, which `FlowTools.open_request` emits for each request, report and approach note a
-student sends, and `request.replied`, which a reply in a request's thread emits for the other side: the student that asked, or the postdoc (D-078), and for a student `budget.allocated`, its share of a problem (D-081). Messages through the_lab.api are not journal events and do not wake anyone; only a student's
+student sends, and `request.replied`, which a reply in a request's thread emits for the other side: the student that asked, or the postdoc (D-078), and for a student `budget.allocated`, its share of a problem (D-081), and for the postdoc a student's `agent.no_progress` (D-096). Messages through the_lab.api are not journal events and do not wake anyone; only a student's
 `the-lab wait <label>` returns on one.
 
 What `nudge` requires, all of it, else it returns `False` and changes nothing:
@@ -163,6 +163,14 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
 4. The last nudge is at least `lab_manager.nudge_min_minutes` old: **15 minutes** (provisional). A burst
    of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
    hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
+
+**The stand-in** has no lab socket, so its Stop hook never reaches the lab: it is never in `idle_since`, and it has no journal events (its
+pings are files, `<10-digit seq>-<event>.json`, in `standin/inbox`). Its stop time is therefore the time of `~/.lab/stopped`
+(`agent.STANDIN_STOPPED`), which a Stop hook that the lab adds to the stand-in's own user settings (`agent.STANDIN_STOP_HOOK`)
+touches; with no such file it is never nudged, and rule 3 and the rest are unchanged. Its news is a ping file newer than its last
+nudge (the time is in `state/agents/standin/nudges`), tested by `Control.wake` before `nudge` takes the lock; the nudge text is
+`STANDIN_PROMPT` (D-091; the live run of 18 Dec 2026 left a report waiting for the professor's mark for 13 hours). A ping that
+arrives during a turn is newer than the last nudge, so the stand-in is woken once that turn has ended. Not verified with a real session.
 
 **`nudge(..., wind_down=True)`** is the one nudge `Control.wind_down` makes for an idle agent that a `stop` or `replace` is
 winding down (`control.qmd` Section 3), which would otherwise wait the whole grace for a message it cannot see. Rules 1 and 4 change:
