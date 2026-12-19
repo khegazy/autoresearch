@@ -889,7 +889,10 @@ def test_nothing_is_read_while_the_lab_is_paused_by_the_owner_and_a_usage_readin
     )
 
 
-def test_a_reading_cannot_unpause(lab, two):
+def test_a_reading_cannot_unpause(lab, two, monkeypatch):
+    # The lab's own reading fails; unpatched, the real probe waits PROBE_TIMEOUT_S per cycle on a fake claude
+    # and leaves its fake tmux pane running.
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: None)
     two.write_usage(S1, 99)
     two.control.usage_cycle()
     assert states(two)[S1][0] == "paused"
