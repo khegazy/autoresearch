@@ -95,6 +95,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
+    "agent.idle": ("professor", True, "research"),  # a running student had no turn for ``student_idle_hours``: news for the postdoc, which checks on it (``Control.idle``; Q-FLOW-3)
+    "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3)
     "digest.ready": ("professor", False, "research"),
     "agent.permission_prompt_restart": ("professor", False, "research"),
     "agent.stop_gate_exhausted": ("journal", False, "research"),  # news for the agent let go, which wakes it; the professor hears of a stuck agent from ``agent.no_progress`` (D-095)
@@ -111,6 +113,9 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "relay.sent": ("journal", False, "research"),
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
+# Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
+# lab or student (Q-FLOW-3, 19 Dec 2026). In a lab without a stand-in the owner is the professor.
+ALSO_TO_OWNER = frozenset({"agent.idle", "lab.idle"})
 OWNER_CLASSES = {
     "usage",
     "allocation",
@@ -579,11 +584,8 @@ class Pinger:
                 1,
                 [event.seq],
             )
-            keys = [
-                f"{routing.audience}/{c}"
-                for c in routing.channels
-                if (event.seq or 0) > self._cursor.get(f"{routing.audience}/{c}", 0)
-            ]
+            also = [f"owner/{c}" for c in self._config.audiences["owner"].urgent] if self._standin and event.event in ALSO_TO_OWNER else []  # fmt: skip
+            keys = [k for k in dict.fromkeys([*(f"{routing.audience}/{c}" for c in routing.channels), *also]) if (event.seq or 0) > self._cursor.get(k, 0)]  # fmt: skip
             if not keys:
                 continue  # already delivered before the last stop
             for key in keys:

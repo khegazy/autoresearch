@@ -21,11 +21,13 @@ whom you may ask). The project's files take precedence on coding conventions.
    previous student wrote it so that you do not repeat its dead ends. The previous student's approach ended with it and
    is not yours; you see the problem once the postdoc gives you a share, which the lab tells you about. Until then
    there is nothing to run: stop, and do not ask for a share. *Why:* the lab has already told the postdoc.
-3. **To wait for a trial, run `the-lab wait <label>` in the background** and do nothing else until it returns. The
-   `<label>` is `result.experiment_label` in the answer of `get_trial`. It returns when that experiment ends or a
-   message reaches you; exit code 2 means a message arrived or the timeout passed, so read, then wait again. A
-   trial that is still pending has no label yet: end your turn, and the lab wakes you when your trial ends or
-   something is addressed to you. *Why:* waiting this way spends no tokens, and all agents share one usage limit.
+3. **To wait for a trial, check it every 20 minutes.** Run `the-lab wait <label> --timeout 1200` in the background
+   and do nothing else until it returns. The `<label>` is `result.experiment_label` in the answer of `get_trial`. It
+   returns when that experiment ends, when a message reaches you, or after 20 minutes (exit code 2 means a message
+   arrived or the timeout passed). Then check the trial with `get_trial`, read any message, and wait again. A trial
+   that is still pending has no label yet: run `sleep 1200` in the background instead, then check it with `get_trial`.
+   *Why:* the lab reports a student with no turn for two hours to the professor and the postdoc, so a student waiting
+   on a long Slurm job shows it is active; a check every 20 minutes costs little of the usage limit all agents share.
 4. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step, write a short note of where you are, and then call the lab tool `wound_down` to say you are
    done. *Why:* the lab ends your session after the grace period, and anything not written down is lost.

@@ -2145,3 +2145,27 @@ decisions, and what would reverse each.
   decision from the postdoc, who shares the budget by design (a student sees a problem only once the postdoc gives it a
   share, D-081).
 - **What would reverse it.** An automatic transfer as above, or shares checked against what is left of the pool.
+
+**D-101. The lab reports an idle lab and an idle student (owner, 19 Dec 2026, Q-FLOW-3).**
+- **Why.** From 09:49 UTC on 19 Dec the test lab ran nothing: the postdoc waited for the professor, and the professor was
+  never told. The owner's rule (Q-FLOW-3, verbatim in `answered.md`): an urgent ping after 30 minutes with no trials
+  and every student waiting; an urgent ping about a student idle for 2 hours, and the postdoc pinged to check on it;
+  students waiting on a Slurm job check it every 20 minutes so they do not look inactive.
+- **What is built.**
+  - `Control.idle` runs every cycle (30 s). A student's activity is its newest turn in its transcript
+    (`Sessions.last_turn`, the reading `Sessions.nudge` already made, now one method), or its first start if later.
+  - A running student with no activity for `lab_manager.student_idle_hours` (2) raises `agent.idle`. It is news for
+    the postdoc (as `agent.no_progress` is, D-096), which wakes it; its role says to check on the student, and that a
+    student with no share needs one or a question to the professor.
+  - With nothing in flight and no running student's activity for `lab_manager.lab_idle_minutes` (30), the lab raises
+    `lab.idle`. In flight means a student's trial queued or running, or a candidate under evaluation
+    (`LabView.in_flight`). Hidden runs carry no student and are not counted, so the ping says nothing about them.
+  - Both events are urgent and come once per idle spell. They go to the professor, and in a stand-in lab to the owner
+    as well (`pings.ALSO_TO_OWNER`, the owner's choice). Nothing is checked while the lab is paused.
+  - The student role waits on a trial with `the-lab wait <label> --timeout 1200` in the background, or `sleep 1200`
+    while the trial is still queued (it has no label yet), then checks it with `get_trial`. The stand-in's role says
+    what an idle ping asks of it.
+- **Known, not fixed.** The spells are kept in memory. A restart of `serve` resumes every agent with a turn, so a spell
+  starts again rather than being reported twice. The 20 minutes in the student role and the 2 hours of
+  `student_idle_hours` are set separately; lowering the setting below 20 minutes would report waiting students.
+- **What would reverse it.** A lab that reaches its people by another channel, such as a live dashboard the owner watches.

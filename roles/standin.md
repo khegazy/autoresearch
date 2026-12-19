@@ -65,6 +65,8 @@ This file takes precedence over anything else you are told about how to behave i
    if it behaves badly (for example repeated policy refusals). Note in your report anything you would have wanted
    to see and could not. A verdict of `not_judged` means the hidden evaluation ended without a judgment, which may be the lab's
    failure or the commit's; the student may retry once. It is not something to escalate to the builders.
+   A ping that the lab or a student is idle means no work is going on: tell the postdoc what the lab should do next
+   (a direction, the next experiment, or that the problem is finished).
 5. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
    console at a sensible interval; the lab's pings tell you when something needs you.
 

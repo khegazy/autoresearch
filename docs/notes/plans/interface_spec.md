@@ -530,6 +530,8 @@ usage files, so a reading from them may pause the lab but never unpause it.
 | --- | --- | --- | --- |
 | `lab_manager.watchdog_minutes` | 30 | Interval of the scheduled check where the site allows one (Plan L717) | |
 | `lab_manager.no_progress_hours` | 6 | No trial, checkpoint, finding or report for this long → ping (Plan L1088) | |
+| `lab_manager.student_idle_hours` | 2 | A running student with no turn for this long → `agent.idle` (urgent), and the postdoc checks on it | Q-FLOW-3 |
+| `lab_manager.lab_idle_minutes` | 30 | Nothing in flight and no student's turn for this long → `lab.idle` (urgent) | Q-FLOW-3 |
 | `lab_manager.stop_grace_minutes` | 10 | Wind-down time before a session is ended (Plan L751). A float, so tests can use fractions of a minute (`docs/design/sessions.qmd` Section 9) | |
 | `lab_manager.admission_min_free_gib` | 4 | Free memory below this delays session starts, postdoc first (Plan L787; GiB per C-70). A float. **Free memory** is the smaller of `/proc/meminfo` `MemAvailable` and the tightest cgroup limit up the user's tree, found from `/proc/self/cgroup` (each level's `memory.max` minus `memory.current` plus `inactive_file`, Linux `Documentation/admin-guide/cgroup-v2.rst`). Measured on a login node: `MemAvailable` about 375 GiB, the user slice's `memory.max` 30 GiB, so `MemAvailable` alone would admit agents until the owner's processes were killed (ruling of the lead agent, 13 Dec 2026; D-029). Package 9a reads the fixed folder `/sys/fs/cgroup/user.slice/user-<uid>.slice`; package 9c walks the tree | |
 | `digest.time`, `digest.timezone` | `07:00`, `America/Los_Angeles` | Plan L1095. The daily digest is Phase 1 (Plan L1274), minimal (Section 8) | |
@@ -1805,6 +1807,8 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `method.disagreement` | professor | no | research | Plan L1086 |
 | `budget.80_percent` | professor | no | research | Plan L1087 |
 | `agent.no_progress` | professor | no | research | Plan L1088 |
+| `agent.idle` (a running student had no turn for `student_idle_hours`; news for the postdoc, which checks on it) | professor, and the owner in a stand-in lab | yes | research | Q-FLOW-3, D-101 |
+| `lab.idle` (nothing in flight and no student's turn for `lab_idle_minutes`) | professor, and the owner in a stand-in lab | yes | research | Q-FLOW-3, D-101 |
 | `digest.ready` | professor | no | research | Plan L1089 |
 | `backup.failed` | owner | yes | operations | D-058; built with Phase 1's `serve` wiring (R5-43) |
 | `question.answered`, `approval.decided`, `relay.sent` | journal only, never a ping | no | none | Section 7; the hooks read the first two (R5-43) |

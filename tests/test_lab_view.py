@@ -331,6 +331,33 @@ def test_a_students_no_progress_is_news_for_the_postdoc_and_not_for_the_student(
     assert "agent.no_progress" not in news(lab)["text"]
 
 
+def test_an_idle_student_is_news_for_the_postdoc_and_not_for_the_student(tmp_path):
+    """Q-FLOW-3: the lab asks the postdoc to check on a student with no turn for two hours; the news wakes the postdoc."""
+    lab = make_phase1(tmp_path)
+    emit(lab.sub.events, "agent.idle", "student1-g1", "student1-g1 has had no turn for 2 hours", data={"agent": "student1-g1"})  # fmt: skip
+    assert "agent.idle student1-g1" in news(lab, POSTDOC)["text"]
+    assert "agent.idle" not in news(lab)["text"]
+
+
+def test_in_flight_counts_a_students_trial_and_a_candidate_under_evaluation_and_no_hidden_run(
+    tmp_path,
+):
+    """``lab.idle`` reaches the stand-in, so what keeps the lab busy is only what the agents see (D-101)."""
+    from helpers import write_case_set
+
+    lab = make_phase1(tmp_path, problem={"baseline_commit": "f" * 40})
+    write_case_set(lab)
+    assert lab.view.in_flight() is False
+    lab.sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main", problem="P-001", src=lab.cases)  # fmt: skip
+    assert lab.view.in_flight() is False  # a hidden run carries no student
+    [trial] = submit(lab)
+    assert lab.view.in_flight() is True
+    lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
+    assert lab.view.in_flight() is False
+    assert lab.call(lab.agent, "nominate_candidate", approach="A-001", commit="e" * 40)["status"] == "under_evaluation"  # fmt: skip
+    assert lab.view.in_flight() is True
+
+
 def test_the_text_is_at_most_8_kib_oldest_first_with_the_number_that_remain(tmp_path):
     lab = make_phase1(tmp_path)
     for n in range(1, 81):

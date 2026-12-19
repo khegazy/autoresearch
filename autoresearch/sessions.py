@@ -154,6 +154,12 @@ class LabManagerConfig(BaseModel):
         Minutes between the watchdog's checks inside ``serve`` (:mod:`autoresearch.control`).
     no_progress_hours : int
         Hours without progress before a ping (:mod:`autoresearch.control`).
+    student_idle_hours : float
+        Hours a running student may go without a turn before ``agent.idle`` (urgent) asks the postdoc to check on it
+        (``Control.idle``). The owner's rule (Q-FLOW-3, 19 Dec 2026): 2 hours.
+    lab_idle_minutes : float
+        Minutes with no trial in flight and no running student's turn before ``lab.idle`` (urgent) (``Control.idle``).
+        The owner's rule (Q-FLOW-3, 19 Dec 2026): 30 minutes.
     stop_grace_minutes : float
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
@@ -181,6 +187,8 @@ class LabManagerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     watchdog_minutes: int = 30
     no_progress_hours: int = 6
+    student_idle_hours: float = Field(2, gt=0)
+    lab_idle_minutes: float = Field(30, gt=0)
     stop_grace_minutes: float = Field(10, gt=0)
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)
@@ -1058,6 +1066,33 @@ class Sessions:
                 else "the tmux session was missing"
             )
 
+    def last_turn(self, agent_id: str, session_id: str | None) -> float | None:
+        """Return the time of the agent's newest conversation entry (a message of the user or the model), or ``None`` without one.
+
+        A transcript's last write is the time of its newest conversation entry, not the file's time: on the live run of
+        18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089); and Claude Code's
+        compaction while idle writes a boundary, a summary, attachments and a note, all stamped an hour after the turn, which on
+        the run of 19 Dec 2026 kept the postdoc from every nudge (D-098). A tail with entries but no conversation entry among
+        them adds nothing for the file (its last one is older than the whole tail); the file's time stands in only when the tail
+        holds no timestamp at all, or a malformed one. Used by :meth:`nudge` and by the idle checks (``Control.idle``, D-101).
+        """
+        written = []
+        for p in (self.work_dir(agent_id) / "home").glob(
+            f".claude/projects/*/{session_id}.jsonl"
+        ):
+            try:
+                stamped = [
+                    e
+                    for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+                    if isinstance(e.get("timestamp"), str)
+                ]
+                turns = [e["timestamp"] for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)]  # fmt: skip
+                if turns or not stamped:
+                    written.append(datetime.fromisoformat(max(turns)).timestamp() if turns else p.lstat().st_mtime)  # fmt: skip
+            except (OSError, ValueError):  # a malformed timestamp or an unreadable file
+                written.append(p.lstat().st_mtime)
+        return max(written, default=None)
+
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
 
@@ -1103,28 +1138,11 @@ class Sessions:
             if not self.is_running(agent_id):
                 return False
             now, home = time.time(), self.work_dir(agent_id) / "home"
-            # A transcript's last write is the time of its newest conversation entry (a message of the user or the model), not the
-            # file's time: on the live run of 18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry
-            # added (D-089); and Claude Code's compaction while idle writes a boundary, a summary, attachments and a note, all stamped an
-            # hour after the turn, which on the run of 19 Dec 2026 kept the postdoc from every nudge (D-098). A tail with entries but no
-            # conversation entry among them adds nothing for the file (its last one is older than the whole tail); the file's time stands
-            # in only when the tail holds no timestamp at all.
-            written = []
-            for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl"):
-                try:
-                    stamped = [
-                        e
-                        for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
-                        if isinstance(e.get("timestamp"), str)
-                    ]
-                    turns = [e["timestamp"] for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)]  # fmt: skip
-                    if turns or not stamped:
-                        written.append(datetime.fromisoformat(max(turns)).timestamp() if turns else p.lstat().st_mtime)  # fmt: skip
-                except (
-                    OSError,
-                    ValueError,
-                ):  # a malformed timestamp or an unreadable file
-                    written.append(p.lstat().st_mtime)
+            written = [
+                w
+                for w in [self.last_turn(agent_id, record.session_id)]
+                if w is not None
+            ]
             # The stand-in has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file that its own Stop
             # hook touches (``agent.STANDIN_STOP_HOOK``); no file, no nudge. Only here does the stand-in differ from the other agents;
             # its news (a ping newer than the last nudge) is judged by ``Control.wake`` before this runs (D-091).

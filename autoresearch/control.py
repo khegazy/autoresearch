@@ -569,6 +569,7 @@ class Control:
         clock: Callable[[], float] = time.time,
         finished: Callable[[], Mapping[str, str]] = dict,
         abandon: Callable[[str, str], str] = lambda old, new: "",
+        in_flight: Callable[[], bool] = bool,
     ) -> None:
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -584,8 +585,12 @@ class Control:
             sockets,
             clock,
         )
-        self.state = sessions.state
+        self.state, self.in_flight = sessions.state, in_flight
         self.queue: list[tuple[float, str]] = []
+        # The idle checks (:meth:`idle`): when something was last in flight, and the start of the last idle spell reported, of the
+        # lab and of each student. Kept in memory: a restart of ``serve`` resumes every agent with a turn, which starts a new spell.
+        self._busy_at, self._lab_idle_reported = self.clock(), -1.0
+        self._idle_reported: dict[str, float] = {}
         self._lock = threading.RLock()  # pause.json and the queue
         self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._retire_pool = ThreadPoolExecutor(
@@ -1332,6 +1337,50 @@ class Control:
                 for i, a in enumerate(admission_order(agents))
             ]
 
+    def idle(self) -> None:
+        """Report an idle student and an idle lab, each once per idle spell (the owner's rule, Q-FLOW-3, 19 Dec 2026; D-101).
+
+        A running student's activity is its newest turn (:meth:`Sessions.last_turn`) or its last start, whichever is later.
+
+        1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
+           postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student.
+        2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued or running, or a candidate under
+           evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
+           running student active for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
+
+        Both go to the professor, and in a stand-in lab to the owner as well (``pings.ALSO_TO_OWNER``). Nothing is checked
+        while the lab is paused, which is already reported (``lab.paused``). A student waiting on a long trial is kept active
+        by its role: it checks the trial every 20 minutes.
+        """
+        if read_pause(self.state) is not None:
+            return
+        now, config = self.clock(), self.sessions.config
+        if self.in_flight():
+            self._busy_at = now
+        active = {
+            agent: max(
+                self.sessions.last_turn(agent, record.session_id) or 0.0,
+                epoch(record.started_at) if record.started_at else 0.0,
+            )
+            for agent, record in self.sessions.load()[0].items()
+            if role_of(agent) == "student" and record.state == "running"
+        }
+        for agent, at in active.items():
+            if (
+                now - at >= config.student_idle_hours * 3600
+                and self._idle_reported.get(agent) != at
+            ):
+                self._idle_reported[agent] = at
+                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent})  # fmt: skip
+        since = max([self._busy_at, *active.values()])
+        if (
+            active
+            and now - since >= config.lab_idle_minutes * 60
+            and self._lab_idle_reported != since
+        ):
+            self._lab_idle_reported = since
+            emit(self.events, "lab.idle", "lab", f"the lab has been idle for {config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn", data={})  # fmt: skip
+
     def watchdog_cycle(self) -> None:
         """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
 
@@ -1525,6 +1574,7 @@ class Control:
             self.drain,
             self.wake,
             self.retire,
+            self.idle,
         )
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             try:

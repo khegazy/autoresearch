@@ -204,7 +204,7 @@ class LabView:
             # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
             # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
             # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
-            stuck = event.event == "agent.no_progress" and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
+            stuck = event.event in ("agent.no_progress", "agent.idle") and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
             if event_class(event) == "hidden" or not (
                 news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
             ):  # fmt: skip
@@ -283,6 +283,15 @@ class LabView:
             for e in read_jsonl(self.sub.events.path)
             if e["event"] == "postdoc.turn" and e["seq"] > since_seq
         )
+
+    def in_flight(self) -> bool:
+        """Return whether a student's trial is queued or running, or a candidate is under evaluation, as the agents see them.
+
+        Hidden runs carry no student, and a candidate shows ``under_evaluation`` until its verdict's release time, so the
+        answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
+        """
+        sub = self.sub
+        return any(r.student and sub.state(t) in CANCELLABLE for t, r in sub.runs.items()) or any(c["status"] == "under_evaluation" for p in list_records(sub.notebook, Problem) for c in self.trials.ranked(p.id))  # fmt: skip
 
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
