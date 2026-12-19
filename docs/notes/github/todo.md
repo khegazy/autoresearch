@@ -15,10 +15,11 @@ updated 2026-12-19.
 
 #1 to #38 were merged by 19 Dec 2026. Open:
 
-1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-099): a
+1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-100): a
    `not_judged` commit may be nominated once more, the stand-in is woken by its pings, the postdoc may answer in a closed
    request and hears of a stuck student, less noise reaches the professor, a compaction while idle no longer stops the
-   lab from waking an agent, and a replaced student's share can no longer be raised. Ready to merge once CI is green.
+   lab from waking an agent, a replaced student's share can no longer be raised, and the postdoc sees each share beside what was spent. It also
+   asks Q-FLOW-3. Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
