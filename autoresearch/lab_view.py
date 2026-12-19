@@ -401,6 +401,21 @@ class LabView:
                 }
             )
             reports = list_records(sub.notebook, Report)
+
+            def budget(student: str, problem: str) -> dict[str, Any]:
+                """Return ``student``'s share of ``problem`` and what it spent, in node-hours and trials.
+
+                Share less spent is budget it holds unused: on the live run of 19 Dec 2026 replaced students held the
+                whole pool while their successors had none (D-100).
+                """
+                share = sub.allocations(problem).get(
+                    student, {"node_hours_milli": 0, "trials": 0}
+                )
+                used, count = sub.spent(
+                    student=student, problem=problem
+                )  # the counter of the student's own allocation_left
+                return {"share": {"node_hours": share["node_hours_milli"] / 1000, "trials": share["trials"]}, "spent": {"node_hours": used / 1000, "trials": count}}  # fmt: skip
+
             direction = max(
                 list_records(sub.notebook, Direction),
                 key=lambda d: int(d.id.split("-")[1]),
@@ -424,10 +439,7 @@ class LabView:
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                     "paused": sub.agent_state(s) == "paused",
                     "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
-                    "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
-                    # what a replaced student spent is all of its share it will use: on the live run of 19 Dec 2026 replaced
-                    # students held the whole pool while their successors had none (D-100)
-                    "spent": {p.id: {"node_hours": m / 1000, "trials": n} for p in self.problems_of(s) for m, n in [sub.spent(student=s, problem=p.id)]},
+                    "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
                 } for s in students],
             }  # fmt: skip
         else:

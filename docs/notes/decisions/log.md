@@ -2125,16 +2125,22 @@ decisions, and what would reverse each.
   (every student has one from the lab's start) is refused (`invalid`) instead of failing the tool call.
 - **What would reverse it.** A replacement that moves the share to the successor by itself.
 
-**D-100. The postdoc sees what each student spent (19 Dec 2026).**
+**D-100. The postdoc sees each student's share and what it spent (19 Dec 2026).**
 - **What failed on the live test lab.** When student2-g7 was retired, the pool of P-001 (10 node-hours, 2000 trials) was
   wholly shared out, almost all of it to replaced students with nothing in flight. student2-g7 alone had spent 0.02 of
   its 0.5 node-hours. The two new students had no share, and the postdoc left them idle twice. Its reason was that
   "the professor ruled out growing the pool". Its students table showed who held a share but not how much of it was
   used, so the idle budget was invisible.
-- **The fix.** The postdoc's students table shows, for each problem of a student, what it `spent` (node-hours and
-  trials, the counter its own `allocation_left` uses). The postdoc's role says to lower a replaced student's share to
-  what it spent once it has nothing in flight. Shares are checked against the whole pool (`check_shares`), so this
-  frees exactly the unused part.
+- **The fix.** In the postdoc's students table, `problems` maps each problem a student sees to its `share` and what it
+  `spent` (node-hours and trials; `spent` is the counter of the student's own `allocation_left`). An empty map still means
+  the student waits for a share. The postdoc's role says to lower a replaced student's share that is above what it spent
+  to that, once it has nothing in flight.
+- **Review.** No hidden run counts in `spent`: every hidden run is made with no student. A share lowered while a trial
+  ran can end below what was spent; the table shows that, and setting it to what was spent would be a raise (D-099).
+- **Known, not fixed.** Shares are checked against the whole pool (`check_shares`), but trials against what is left of
+  it (`check_budgets`), which also counts hidden runs and lab faults. A freed share can therefore still meet the pool's
+  gate. The table costs a `spent` call per student and problem, each a pass over all runs; students accumulate over
+  generations, so a lab of thousands of runs may need one pass grouped by student.
 - **Not done.** The lab could move a replaced student's unused share to its successor by itself. That would take the
   decision from the postdoc, who shares the budget by design (a student sees a problem only once the postdoc gives it a
   share, D-081).

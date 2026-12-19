@@ -106,7 +106,7 @@ def test_what_the_postdoc_sees_spent_is_the_share_less_what_the_student_sees_lef
         for r in lab.call(POSTDOC, "lab_state")["students"]
         if r["student"] == "student1-g1"
     ]
-    spent = row["spent"]["P-001"]
+    spent = row["problems"]["P-001"]["spent"]
     assert spent["trials"] == 1 and spent["node_hours"] > 0, spent
     assert (
         spent["node_hours"] + left["node_hours"],
@@ -195,11 +195,15 @@ def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_studen
         row["student"] == "student1-g1"
         and row["trials_in_flight"] == 0
         and row["approaches"] == {"A-001": "proposed"}
-        and row["problems"] == ["P-001"]
-        and row["spent"]
-        == {"P-001": {"node_hours": 0.0, "trials": 0}}  # nothing spent yet (D-100)
+        and row["problems"]
+        == {
+            "P-001": {
+                "share": {"node_hours": 5.0, "trials": 50},
+                "spent": {"node_hours": 0.0, "trials": 0},
+            }
+        }  # D-100
     )
-    assert (waiting["student"], waiting["approaches"], waiting["problems"], waiting["spent"]) == ("student2-g1", {}, [], {})  # a session, no share yet: it waits for one (D-081)  # fmt: skip
+    assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, {})  # a session, no share yet: it waits for one (D-081)  # fmt: skip
     assert (
         got["requests"] == []
         and got["questions"] == []
