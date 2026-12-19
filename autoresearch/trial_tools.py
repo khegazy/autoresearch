@@ -400,7 +400,7 @@ class TrialTools:
             if c.commit == arguments.commit and c.approach == approach.id
         ]
         if len(same) >= 2:
-            raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} was nominated twice already; a commit may be nominated once more, not a third time")  # fmt: skip
+            raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} has been nominated twice, the most a commit may be")  # fmt: skip
         if any(not (c.id in released and c.verdict == "not_judged") for c in same):
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} is already a candidate")  # fmt: skip
         if (
