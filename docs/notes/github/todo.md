@@ -13,14 +13,12 @@ updated 2026-12-18.
 
 ## Pull requests
 
-#1 to #37 were merged by 19 Dec 2026. Open:
+#1 to #38 were merged by 19 Dec 2026. Open:
 
-1. **#38**: two faults of the live test lab. A job's walltime follows the commit's own run time, so a
-   slower challenger's hidden job no longer times out (D-088); an idle agent is woken by its transcript's newest entry,
-   not the file's time (D-089). Ready to merge once CI is green.
-2. **#39** (stacked on #38): the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to
-   D-096): a `not_judged` commit may be nominated once more, the stand-in is woken by its pings, the postdoc may answer in
-   a closed request and hears of a stuck student, and less noise reaches the professor. Merge after #38.
+1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-098): a
+   `not_judged` commit may be nominated once more, the stand-in is woken by its pings, the postdoc may answer in a closed
+   request and hears of a stuck student, less noise reaches the professor, a compaction while idle no longer stops the
+   lab from waking an agent. Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
