@@ -9,14 +9,14 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-17.
+updated 2026-12-18.
 
 ## Pull requests
 
-#1 to #35 were merged by 18 Dec 2026. Open:
+#1 to #36 were merged by 18 Dec 2026. Open:
 
-1. **#36**: the postdoc's notes record the professor's own words when it says an idea came from
-   the professor, and those words are shown in the console and the digest (D-086). Ready to merge once CI is green.
+1. **#37**: the "Using the lab" pages rebuilt as step-by-step instructions for colleagues, with a collapsed box of
+   exact commands in each step, and example `lab.yaml` and site files (D-087). Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
 them in the order listed, check that each says "wants to merge ... into `main`" before you
@@ -28,20 +28,32 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
 
 ## Outside the repository
 
-- **Home is 95% full.** `myquota` showed 38.1 of 40.0 GiB (95.2%) on 14 Dec 2026. Backups no
-  longer go to home (`paths.backup_dir`, D-058), but each lab's private repository and Claude
-  Code's own files do, so a few GiB of headroom would help.
+- **Home space.** `myquota` showed 79% used on 16 Dec 2026, after you freed 7 GiB (it was 95% on 14 Dec).
+  Each lab's private repository and Claude Code's own files live on home, so keep a few GiB of headroom.
 
-- **Backup folder (Q-ENV-7).** Each lab's `lab.yaml` must name its backup folder, for example
-  `paths.backup_dir: <CFS project folder>/khegazy/<project>/backups`. `autoresearch start`
-  creates it with mode 700 if it is missing (its parent folders must exist; once,
-  `mkdir -p <CFS project folder>/khegazy`), and refuses a folder anyone else can open.
+- **Move the test lab's backups to CFS (Q-ENV-7).** Backups now go to scratch (`<sa>/backups/test-lab`, mode 700),
+  which is purged. Someone with rights on the group's CFS project folder must make `<CFS project folder>/<your user name>`
+  once; then set `paths.backup_dir` in `lab.yaml` to `<CFS project folder>/<your user name>/<lab>-backups` and restart
+  the lab. `autoresearch start` creates the last folder with mode 700 and refuses a folder that others can open.
 
-- **Weights & Biases upload (Q-UI-4, D-072); optional, off until you set it.** The steps are on the page "Your setup steps"
-  (`docs/user/setup.qmd`, Section 3). An optional check against a throwaway project: `AUTORESEARCH_WANDB_KEY_FILE=<key file>
+- **Set the hidden cases yourself before the graduation run (Q-TEST-1).** The build set the test lab's hidden cases
+  by a rule for Phase 1, so that the lab is not judged by a test its builder chose. Replace them with your own
+  (about 10 minutes): the format is in `docs/user/setup.qmd`, step 9.
+
+- **Slack webhook for the test lab (Q-PLAN-5, item 3).** Make a Slack incoming webhook and save its address in
+  `<pa>/private/test-lab/secrets/slack_webhook` (mode 600, folder mode 700). Then set `pings.slack: true` and the
+  owner's audience to `{normal: [slack], urgent: [slack, email]}` in `lab.yaml`, and commit. Until then `slack` is
+  `false`: urgent pings go by email and normal ones are not sent. `mail.owner` in the site file already holds your
+  address.
+
+- **Weights & Biases upload (Q-UI-4, D-072); optional, off until you set it.** The steps are in `docs/user/setup.qmd`,
+  step 14. An optional check against a throwaway project: `AUTORESEARCH_WANDB_KEY_FILE=<key file>
   AUTORESEARCH_WANDB_ENTITY=<E> AUTORESEARCH_WANDB_PROJECT=<throwaway> uv run pytest -m site tests/site/test_wandb_site.py -s`
   (not yet run by anyone).
 
-- **Pings (Q-PLAN-5, item 3).** Phase 1 sends pings to Slack and email. Put the Slack
-  webhook in `projects/autoresearch/private/<lab>/secrets/slack_webhook` (mode 600), and
-  your email address in the site file's `mail.owner`, before the test lab starts.
+- **Renew the agents' Claude token each year.** `claude setup-token` makes one that lasts a year, and nothing in the
+  lab warns you (no code reads a `claude_token` key, and the `claude_token.expiring` ping is never sent). The test
+  lab's token was made on 17 Dec 2026, so renew it before 17 Dec 2027 (`docs/user/setup.qmd`, step 4).
+
+- **Answer the open questions** in `docs/notes/questions/open.md` that need you. The build decides the others and
+  records each answer in `answered.md`.

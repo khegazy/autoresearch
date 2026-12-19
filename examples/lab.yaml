@@ -1,0 +1,103 @@
+# Settings of one lab. Copy it to <pa>/private/<lab>/lab.yaml, replace each <...>, and
+# commit it in the lab's private repository. Write every path in full: `~` and `$SCRATCH`
+# are not expanded. A misspelt key in most sections is ignored without a message, so
+# compare your file with this one.
+
+lab:
+  # Required. Must equal the folder name <lab>: lower-case letters and digits, words joined by single hyphens.
+  instance: <lab>
+  # Required. Must equal `site` in the site file.
+  site: perlmutter
+
+paths:
+  # Required. The site file of the previous step.
+  site_file: <pa>/private/sites/perlmutter.yaml
+  # Required. The lab's working files (clones, trials); made on the first start.
+  scratch: <sa>/labs/<lab>
+  # Required. The lab notebook, a git repository the lab makes on the first start.
+  notebook: <pa>/notebooks/<lab>
+  # Required. Shared references, a git repository the lab makes on the first start.
+  library: <pa>/library
+  # Required. The Python of the pinned the_lab.api, made by scripts/install_the_lab_api.sh.
+  the_lab_python: <sa>/venvs/the_lab/bin/python
+  # Required, no default. Folder for the nightly backups. Its parent folder must exist.
+  backup_dir: <backup-folder>
+
+project:
+  # Required. Your project's git repository: an absolute path or a URL.
+  repo: <project-repo>
+  # Required. The working evaluator, which the agents see: its file in the repository and the commit that holds it.
+  working_evaluator:
+    path: <evaluator-path>
+    commit: <evaluator-commit>
+  # Optional. Files that agents may not change in their commits. List the working evaluator.
+  protected_files: [<evaluator-path>]
+  # Required. Name of the folder <pa>/private/<lab>/hidden/<case-set> that holds the hidden cases.
+  case_set: <case-set>
+
+# Required for trials and for the console. One entry per kind of training run; the name is yours.
+templates:
+  <template-name>:
+    # The command that starts training, run in the root of your project's checkout. It must be a Hydra program.
+    entry: ["/usr/local/bin/python", "-m", "<package>.train"]
+    # The trial image, by digest.
+    image: localhost/autoresearch-trial@sha256:<trial-digest>
+    # The Hydra settings that agents may change.
+    overridable: [<hydra-key>]
+    # The Hydra settings through which the lab passes the seed and the number of steps.
+    seed_key: seed
+    steps_key: train.steps
+    # The most steps one trial may run.
+    max_steps: 20000
+    # Seconds one step takes, measured by you. Must be above 0; null is refused.
+    seconds_per_step: <seconds-per-step>
+    # The files a trial writes to /out, their format and their largest total size in bytes.
+    outputs: {format: npy, files: ["prediction.npy"], max_bytes: 2147483648}
+
+# Needed for any agent to exist: how many students. Without it no agents are made.
+students: {count: 2}
+# Optional. The most Slurm jobs of this lab queued or running at once; the default is 4.
+jobs: {total_max: 4}
+
+agents:
+  # Required. The agent image, by digest.
+  image: localhost/autoresearch-agent@sha256:<agent-digest>
+  # Required. The profile in use; its roles name the model and effort each agent gets.
+  profile: main
+  # Required. A profile needs the roles `postdoc` and `student`. `effort` is low, medium, high, xhigh or max.
+  profiles:
+    main:
+      postdoc: {model: claude-sonnet-5-5, effort: medium}
+      student: {model: claude-sonnet-5-5, effort: medium}
+
+# Required. Spending limits in node-hours (one node for one hour).
+budget:
+  # Above these sizes the lab asks you first: one trial, one batch of trials, and a student's share of a problem's pool.
+  approval: {per_trial: 0.5, per_batch: 2, per_student: 8}
+  problem:
+    # What a new problem gets, and the most the postdoc can give without asking you.
+    default: {node_hours: 10, trials: 2000, days: 7}
+    ceiling: {node_hours: 20, trials: 4000, days: 14}
+  # Your ceiling for the whole project, by site name.
+  project: {perlmutter: <project-node-hours>}
+  # Node-hours for the lab's own checks and for reviews.
+  lab_checks: 2
+  review: 2
+
+# Required. How a candidate is judged.
+acceptance:
+  # The name of the measure the evaluator scores. It must be positive, and lower is better.
+  primary_score: {name: <measure-name>}
+  # The smallest improvement that counts, in log units (at least 0.001). null until you have measured the baseline's spread.
+  delta: null
+  # Hidden seeds per case and per side of a comparison; at least 2 (default 10).
+  seeds: 4
+
+# Optional. Without it nothing is sent to you; the console still shows what needs you.
+pings:
+  # true sends Slack messages; it needs secrets/slack_webhook.
+  slack: false
+  # What reaches you, by channel (slack, email). Both audiences are required; in a real lab both are you.
+  audiences:
+    professor: {normal: [email], urgent: [email]}
+    owner: {normal: [email], urgent: [email]}

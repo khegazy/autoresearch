@@ -1882,3 +1882,29 @@ decisions, and what would reverse each.
   path of the lab types into the postdoc except the excluded prompts and the stand-in's relay, and that the console's
   `/message` reaches the postdoc through the_lab.api, never as typed text.
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-087. "Using the lab" rebuilt for colleagues, with example configuration files (18 Dec 2026).**
+- **The gap.** The owner said the page "is meant to be for my colleagues and give them easy step by step instructions"
+  but it was "a list of things I did or what you want me to do". `docs/user/setup.qmd` held status columns for the test
+  lab, dates, decision and question ids, and owner chores. It also gave no command for several steps (the images, the
+  private repository, `lab.yaml`) and put `self-check` before `start`, although the self-check cannot pass before the
+  first nightly backup exists.
+- **Changed.** The section is now three pages. `docs/user/setup.qmd` ("Set up a lab") has the steps done once for an
+  account and once for each lab. `docs/user/run.qmd` ("Run a lab") has starting, the console tunnel, giving the lab its
+  problem, setting `acceptance.delta`, the daily reading, pause and stop, restart, self-check, restore and a table of
+  messages. `docs/user/console.qmd` lost its history and its stand-in section, which moved to `docs/roles/standin.qmd`.
+  Every step has a heading, one plain sentence, and a closed "Exact steps" box with the commands. Each command, key,
+  flag and default was checked against the code.
+- **One source for the settings.** `examples/lab.yaml` and `examples/site.yaml` hold only keys the code reads, each with
+  a comment. `test_the_example_files_load_through_the_real_models` in `tests/test_lab_manager.py` fills their
+  placeholders and loads them through `load_config`, `Settings`, `SiteSettings` and `Pinger`, and fails if a key in
+  them is read by no model, so they cannot drift from the code.
+- **The owner's open items** (Slack webhook, the hidden cases before the graduation run, backups from scratch to CFS,
+  the yearly token renewal) moved to `docs/notes/github/todo.md`.
+- **Where the code differs from the earlier page.** No code reads `claude_token.created`, and no code sends the
+  `claude_token.expiring` ping, so the pages tell the reader to note the renewal date. `start` reports success as soon as
+  the lab manager has claimed its lock, which is before it checks the repositories and settings, so a refusal of those
+  appears in the lab manager's log, not in the output of `start`. The console's test-settings page exists only for the
+  stand-in, so a real professor sets `acceptance.delta` in `lab.yaml` and runs `reload`. A template's `workdir` key,
+  shown in the interface specification's example, is read by no code: trials always run in the root of the checkout.
+- **No step for the owner.** Nothing needs doing by hand.
