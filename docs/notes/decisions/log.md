@@ -1965,38 +1965,56 @@ decisions, and what would reverse each.
 - **Unknown.** What moved the file's time is not known (my guess: Claude Code rewrites its session metadata). The fix
   does not depend on it.
 
-**D-090. A `not_judged` commit may be nominated again, and agents are told what the verdict means (18 Dec 2026).**
+**D-090. A `not_judged` commit may be nominated once more, and agents are told what the verdict means (18 Dec 2026).**
 - **What failed on the live test lab.** student1's candidate C-P-001-01 came back `not_judged` at 09:18 (its hidden job hit its
   walltime; that cause is fixed in D-088). No role file said what `not_judged` means, the postdoc told student1 to hold until "the
   lab explains", and `nominate_candidate` refused the same commit, so student1 held for 13 hours.
-- **The fix.** `nominate_candidate` accepts a commit that is already a candidate of the approach when every earlier candidate of
-  it was released as `not_judged`; it is a new candidate (next number, its own reservation, hidden runs and level, and the
-  earlier one still counts in `full_evals`). It still refuses while one is under evaluation, accepted or rejected. The test uses
-  the *released* verdict, not the record's: before the release the student sees `under_evaluation`, and an acceptance or a refusal
-  would show the verdict, and when the hidden runs ended, early. The `verdict.released` summary of a `not_judged` verdict says the
-  lab could not finish the hidden evaluation, that it says nothing about the commit, and that the same commit may be nominated
-  again; no reason is given (it could reveal hidden timing). `roles/student.md`, `roles/postdoc.md` and `roles/standin.md` say
-  the same and that nobody will explain it further, so no agent should wait for an explanation.
-- **What would reverse it.** A `not_judged` that the student can cause (the challenger's own code failing is also `not_judged`,
-  so a student could burn `full_evals` by retrying): if that is seen, count a student-caused `not_judged` against the commit.
+- **The fix.** `nominate_candidate` accepts a commit that is already a candidate of the approach when its earlier candidate was
+  released as `not_judged`; it is a new candidate (next number, its own reservation, hidden runs and level; the earlier one still
+  counts in `full_evals`). It still refuses while one is under evaluation, accepted or rejected. The test uses the *released*
+  verdict, not the record's: before the release the student sees `under_evaluation`, and an acceptance or a refusal would show
+  the verdict, and when the hidden runs ended, early.
+- **One retry only (review).** `not_judged` also follows a challenger's own failure (invalid, nonzero exit, walltime after it
+  started, scores the rule refuses), so a commit that crashes by its own code would use up `budget.problem.full_evals`, which every
+  student of the problem shares. A commit that already has two candidates of the approach is refused with a plain message.
+- **One true text for every `not_judged` (review).** The `verdict.released` summary says the evaluation ended without a judgment,
+  from the lab or the commit, and that no agent is given the reason (it could reveal hidden timing); it adds that the same commit
+  may be nominated once more only while a retry is left. An event summary holds 200 characters, so the longer wording first
+  proposed (naming "a hidden case") was cut off by `emit`; the role files carry the detail. It is written
+  neutrally because it also reaches the professor's inbox and the owner. The role files of the student, the postdoc and the
+  stand-in say the same, tell the student to check its own visible trials of that commit (crashes, failures, runs much slower than
+  the baseline) and fix those before a retry, and that a retry costs another full evaluation. Nobody is told to wait for an
+  explanation: no agent is given the reason (the owner can see it).
+- **What would reverse it.** A lab that never ends a hidden evaluation without a judgment (then `not_judged` needs no retry), or a
+  reason that may safely be shown.
 
 **D-091. The stand-in professor is woken by a new ping in its inbox (18 Dec 2026).**
 - **What failed on the live test lab.** The stand-in stopped watching at 08:46. A ping for it (a report the postdoc accepted,
   needing the professor's mark) landed in its inbox at 09:08 and nothing woke it: `Control.wake` nudges only agents in
   `Sessions.idle_since`, which the Stop hook sets, and the stand-in has no lab socket, so its hooks never reach the lab.
-- **The fix.** `Control.wake` offers the stand-in to `Sessions.nudge` every cycle with `STANDIN_PROMPT`. For the stand-in,
-  `nudge` takes the transcript's newest entry as the time of the stop and nudges only when a ping file in
-  `standin/inbox` is newer than that entry and than the last nudge, and the usual rules hold (idle for `IDLE_SECONDS`,
-  `nudge_min_minutes` apart). `NUDGES_WITHOUT_PROGRESS` does not apply to it: each nudge needs a new ping, and the stand-in has
-  no `progress_times` entry, so the bound would silence it for good after three nudges.
-- **Limit.** A ping that arrives during a turn and is not read before the turn ends is older than the transcript and wakes
-  nothing; the next ping does. The nudge time is in memory, so a restart of `serve` forgets it (the transcript still guards).
-- **What would reverse it.** Giving the stand-in a lab socket and Stop hook like the other agents.
+- **The fix.** Two parts. (1) The stand-in's stop time: it has no managed settings and no hook script, so the lab adds a Stop hook
+  to the stand-in's *user* settings (`agent.STANDIN_STOP_HOOK`, merged with the folders the lab already adds at each start), which
+  touches `~/.lab/stopped` (`agent.STANDIN_STOPPED`). `Sessions.nudge` uses that file's time as the stop time of the stand-in (no
+  file, no nudge); everything else of the idle test is unchanged (a transcript entry later than the stop means a turn began since,
+  which also protects a stand-in in a long tool call; `IDLE_SECONDS`; `nudge_min_minutes`). (2) Its news: `Control.wake` nudges
+  it, with `STANDIN_PROMPT`, when a ping file in `standin/inbox` is newer than the time of its last nudge, kept in the agent's
+  `nudges` file (so a restart of `serve` keeps it, and a ping the stand-in missed before the restart wakes it once). That cheap
+  test comes before `Sessions.nudge` takes the lock. A ping that came during a turn is therefore not lost: it is newer than the
+  last nudge, and the stand-in is nudged once its turn has ended. The first version compared the ping with the transcript and
+  missed such a ping for good (review). `STANDIN_PROMPT` serves the first start and a nudge ("Read your role file and any new
+  pings in /lab/inbox, then continue."); `roles/standin.md` says its step 1 is done once.
+- **The bound.** `NUDGES_WITHOUT_PROGRESS` does not apply to the stand-in: each nudge needs a new ping, and it has no
+  `progress_times` entry, so the bound would silence it for good after three nudges. Its count in `nudges` stays 0.
+- **Not verified.** That Claude Code runs a user-settings Stop hook of the stand-in (the settings file is the stand-in's own, so it
+  could also remove it; that only costs it its wakes). The test uses the fake `claude`, which runs no hooks.
+- **What would reverse it.** Giving the stand-in a lab socket and the managed Stop hook like the other agents.
 
-**D-092. No usage alert while every agent is idle (18 Dec 2026).**
+**D-092. No usage alert for the time every agent is idle (18 Dec 2026).**
 - **What failed on the live test lab.** `usage.reading_missing` (urgent, to the owner) was raised twice during the night,
   only because every agent was idle, so none wrote a usage reading.
-- **The fix.** In `Control.usage_cycle` rule 2, while every running agent other than the stand-in is in `idle_since`, the time
-  of the last fresh reading moves forward to now, so idle time does not count toward `max_reading_age_minutes`. `idle_since` is in
-  memory: after a restart of `serve` the old rule applies until each agent's next Stop hook.
+- **The fix.** In `Control.usage_cycle` rule 2, each cycle in which every running agent other than the stand-in is in
+  `idle_since` adds the time since the previous cycle to the time of the last fresh reading, so only the idle time is taken off the
+  age of the reading and work before an idle moment still counts (the first version reset the clock instead, so an agent that
+  worked in 25-minute turns with one idle cycle between them hid hours without a reading; review). `idle_since` is in memory:
+  after a restart of `serve` the old rule applies until each agent's next Stop hook.
 - **What would reverse it.** A reading source that does not depend on agents (the lab's own probe reading) at all times.

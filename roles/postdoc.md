@@ -54,9 +54,11 @@ talk to students and the professor). The project's files take precedence on codi
   is empty is waiting for you. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
-  `not_judged` means the lab could not finish the hidden evaluation; it says nothing about the commit. The lab gives
-  no reason, because it could reveal hidden material, and neither you nor the professor can explain it, so never tell a
-  student to wait for an explanation: the student may nominate the same commit again.
+  `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on
+  a hidden case. No agent is given the reason, because it could reveal hidden material, so never tell a student to wait
+  for one. The student should first check its own visible trials of that commit for crashes, failures or runs much slower
+  than the baseline and fix those, and may then nominate the commit once more; each nomination costs one of the
+  problem's full evaluations.
 
 ## What you do for the professor
 

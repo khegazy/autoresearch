@@ -56,6 +56,8 @@ from autoresearch.agent import (
     LAB_NAME,
     READ_DIRS,
     STANDIN_DESK,
+    STANDIN_STOP_HOOK,
+    STANDIN_STOPPED,
     WORK_DIR,
     agent_run_command,
     check_private,
@@ -900,10 +902,14 @@ class Sessions:
                         dirs = user.setdefault("permissions", {}).setdefault(
                             "additionalDirectories", []
                         )
-                        if missing := [
-                            d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs
-                        ]:
+                        stops = user.setdefault("hooks", {}).setdefault("Stop", [])
+                        hook = {
+                            "hooks": [STANDIN_STOP_HOOK]
+                        }  # the stand-in's stop time (D-091)
+                        missing = [d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs]
+                        if missing or hook not in stops:
                             dirs += missing
+                            stops += [hook] if hook not in stops else []
                             temporary = f".settings.json.{secrets.token_hex(4)}"
                             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd), "w") as handle:  # fmt: skip
                                 json.dump(user, handle, indent=2)
@@ -1064,8 +1070,9 @@ class Sessions:
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
         that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
 
-        **The stand-in** has no lab socket, so no Stop hook: the transcript's newest entry takes the place of the stop,
-        and it is nudged only when a ping file in its ``inbox`` is newer than that entry and than the last nudge (D-091).
+        **The stand-in** has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file its own
+        Stop hook touches (``agent.STANDIN_STOPPED`` in its home), and it is never nudged before that file exists. The rest
+        is unchanged. Whether it has news (a ping newer than its last nudge) is :meth:`~autoresearch.control.Control.wake`'s test (D-091).
 
         **With ``wind_down``** (the one nudge of :meth:`~autoresearch.control.Control.wind_down`, called by the thread
         of :meth:`stop`, which holds the lock): the agent must be the one that ``stop`` is winding down, which is what
@@ -1104,14 +1111,15 @@ class Sessions:
                     ValueError,
                 ):  # no timestamp in the tail, a malformed one, or an unreadable file
                     written.append(p.lstat().st_mtime)
-            standin = role_of(agent_id) == "standin"
-            # The stand-in has no lab socket, so no Stop hook: its newest transcript entry stands in for the stop, and only a ping in
-            # its inbox newer than that entry and than the last nudge wakes it (the live run of 18 Dec 2026, D-091).
-            stopped = (
-                max(written, default=None) if standin else self.idle_since.get(agent_id)
-            )
-            if standin and not any(p.stat().st_mtime > max(stopped or 0.0, self.nudged.get(agent_id, 0.0)) for p in (self.work_dir(agent_id) / "inbox").glob("*.json")):  # fmt: skip
-                return False
+            # The stand-in has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file that its own Stop
+            # hook touches (``agent.STANDIN_STOP_HOOK``); no file, no nudge. Only here does the stand-in differ from the other agents;
+            # its news (a ping newer than the last nudge) is judged by ``Control.wake`` before this runs (D-091).
+            stopped = self.idle_since.get(agent_id)
+            if role_of(agent_id) == "standin":
+                try:
+                    stopped = (home / STANDIN_STOPPED).lstat().st_mtime
+                except OSError:
+                    stopped = None
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
             if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or (not wind_down and now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60):  # fmt: skip

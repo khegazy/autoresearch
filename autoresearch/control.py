@@ -587,6 +587,9 @@ class Control:
         self._ignore_before = 0.0  # readings dated before the last unpause are old news
         # When a fresh reading was last seen (None: none since the start or the last unpause).
         self._last_fresh: float | None = None
+        self._last_cycle: float | None = (
+            None  # the time of the previous ``usage_cycle``, to measure the time all agents were idle
+        )
         self._missing = (
             False  # usage.reading_missing was raised and no reading has come since
         )
@@ -1033,8 +1036,8 @@ class Control:
            window at or above ``pause_at`` pauses every agent (not while the lab is already
            paused as a whole: the owner's or an earlier pause stands).
         2. **Missing.** After the first reading since the start, no fresh reading for
-           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once. Time in which every running agent
-           (the stand-in apart) is idle does not count: none of them can write a reading (D-092).
+           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once. Time between two cycles in which every
+           running agent (the stand-in apart) was idle is taken off that age: none of them can write a reading (D-092).
         3. **Unpause.** While paused for usage, the lab takes its own reading every
            15 minutes. Both windows below ``pause_at`` end the pause and queue the paused agents
            one every ``resume_stagger_minutes``. A failed reading raises ``usage.reading_missing``
@@ -1047,6 +1050,7 @@ class Control:
         end of the pause and the last start) are queued again.
         """
         now, config = self.clock(), self.usage
+        previous, self._last_cycle = self._last_cycle, now
         records, _ = self.sessions.load()
         pause = read_pause(self.state)
         paused_for_usage = [
@@ -1090,8 +1094,9 @@ class Control:
                 self._last_fresh, self._missing = now, False
             elif self._last_fresh is not None and all(a in self.sessions.idle_since for a in running):  # fmt: skip
                 # Every agent is idle, so none can write a reading: the night of 17-18 Dec 2026 raised this alert twice for that
-                # alone (D-092). ``idle_since`` is in memory: after a restart of ``serve`` the old rule applies until each agent's next Stop hook.
-                self._last_fresh = now
+                # alone (D-092). Only the idle time is taken off the gap (not a reset), so working time before an idle moment still counts.
+                # ``idle_since`` is in memory: after a restart of ``serve`` the old rule applies until each agent's next Stop hook.
+                self._last_fresh += now - (previous or now)
             elif (
                 self._last_fresh is not None
                 and not self._missing
@@ -1204,22 +1209,28 @@ class Control:
         count again. The count and the time of the last nudge are
         ``state/agents/<id>/nudges``, so a restart of ``serve`` keeps them.
 
-        **The stand-in** has no lab socket, so its hooks never reach the lab and it has neither ``idle_since`` nor
-        events: it is offered to :meth:`Sessions.nudge` every cycle with ``STANDIN_PROMPT``, which nudges it only for a ping in its
-        inbox that is newer than its transcript and its last nudge (D-091). The bound above does not apply to it: each of its
-        nudges needs a new ping, so repeated nudges cannot happen without new news, and a bound would silence it for good.
+        **The stand-in** has no lab socket, so it has neither ``idle_since`` nor journal events. Its news is a ping file in
+        its inbox newer than the time of its last nudge (in ``nudges``, so a restart of ``serve`` keeps it, and a ping the stand-in
+        missed before the restart wakes it once); this cheap test comes before :meth:`Sessions.nudge`, which takes the lock, and
+        which decides whether it is idle by the file its own Stop hook touches (D-091). The nudge text is ``STANDIN_PROMPT``. The
+        bound above does not apply to it: each of its nudges needs a new ping, so there are no repeated nudges without news, and
+        a bound would silence it for good; its count stays 0.
         """
         now = self.clock()
         for agent, record in self.sessions.load()[0].items():
             standin = role_of(agent) == "standin"
-            if not standin and (agent not in self.sessions.idle_since or not self.sessions.catch_up_events(agent, record.last_event_seq)):  # fmt: skip
-                continue
             file = self.state / "agents" / agent / "nudges"
             try:
                 count, at = json.loads(file.read_text())
             except (OSError, ValueError):  # none yet, or a damaged one: start again
                 count, at = 0, 0.0
-            if count and self.progress().get(agent, 0.0) > at:
+            if standin:
+                news = any(p.stat().st_mtime > at for p in (self.sessions.work_dir(agent) / "inbox").glob("*.json"))  # fmt: skip
+            else:
+                news = agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq)  # fmt: skip
+            if not news:
+                continue
+            if count and not standin and self.progress().get(agent, 0.0) > at:
                 count = 0
             if count >= NUDGES_WITHOUT_PROGRESS:
                 if (
@@ -1231,8 +1242,8 @@ class Control:
                         emit(self.events, "agent.no_progress", agent, f"{agent} was nudged {count} times with no progress in between and is nudged no more", data={"agent": agent})  # fmt: skip
                 continue
             try:
-                if self.sessions.nudge(agent, STANDIN_PROMPT if standin else FIRST_PROMPT) and not standin:  # fmt: skip
-                    write_durable(file, json.dumps([count + 1, now]))
+                if self.sessions.nudge(agent, STANDIN_PROMPT if standin else FIRST_PROMPT):  # fmt: skip
+                    write_durable(file, json.dumps([0 if standin else count + 1, now]))
             except Exception:
                 logger.exception("%s: the nudge failed", agent)
 

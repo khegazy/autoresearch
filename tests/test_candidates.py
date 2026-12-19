@@ -370,8 +370,7 @@ def test_a_not_judged_commit_may_be_nominated_again_and_its_evaluation_runs_on_i
     advance(lab, nan_challenger)
     assert verdict_of(lab) == "not_judged"
     [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
-    assert released.summary.startswith(f"the verdict of {first} is released: not_judged. The lab could not finish")  # fmt: skip
-    assert "may nominate the same commit again" in released.summary and "reason" not in released.summary  # fmt: skip
+    assert released.summary == f"the verdict of {first} is released: not_judged. It ended without a judgment, from the lab or the commit; no agent is given the reason. The same commit may be nominated once more."  # fmt: skip
     old_runs = set(hidden_runs(lab))
     for (
         batch,
@@ -399,6 +398,32 @@ def test_a_not_judged_commit_may_be_nominated_again_and_its_evaluation_runs_on_i
     assert (
         nominate(lab)["code"] == "invalid"
     )  # now an accepted candidate holds the commit
+
+
+def test_a_commit_may_be_nominated_once_more_and_no_further_after_two_not_judged(
+    tmp_path,
+):
+    """D-090: one commit that fails by its own code must not use up the problem's full evaluations, which every student shares."""
+    lab = make_lab(tmp_path)
+    crash = lambda lab, trial: 1 if lab.sub.runs[trial].commit == CHALLENGER else 0  # noqa: E731
+    for number in (1, 2):
+        for (
+            batch,
+            e,
+        ) in lab.sub.experiment.items():  # Slurm ends the earlier jobs (the harness's ``advance`` leaves them running)
+            if batch.startswith("HB-") and not e["ended"]:
+                lab.hidden_api.set(e["label"], "completed", slurm_job_id="9", slurm_state="COMPLETED", slurm_elapsed_s=60, slurm_nodes=1)  # fmt: skip
+        lab.sub.step()
+        assert nominate(lab)["number"] == number
+        advance(lab, scores(), code=crash)
+        assert verdict_of(lab) == "not_judged"
+    summaries = [e.summary for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
+    assert (
+        "once more" in summaries[0] and "once more" not in summaries[1]
+    )  # the second verdict does not invite a third try
+    third = nominate(lab)
+    assert third["code"] == "invalid" and "twice already" in third["reason"]
+    assert len(lab.tools.candidates("P-001")) == 2
 
 
 @pytest.mark.parametrize("challenger", [0.5, 1.0])

@@ -55,10 +55,12 @@ whom you may ask). The project's files take precedence on coding conventions.
    cost of a full evaluation. You give the `approach` and the `commit`. The lab then runs hidden evaluations; you
    see only a verdict and rounded scores, as the lab releases them, never run ids and never per-case numbers. Do not
    try to infer the hidden cases from budget counters or timing. *Why:* hidden evaluation exists to catch results
-   that only work on what you have seen. A verdict of `not_judged` means the lab could not finish the hidden
-   evaluation; it says nothing about your commit. The lab gives no reason, because a reason could reveal hidden
-   material, and nobody (the lab, the postdoc or the professor) will explain it further, so never hold your work
-   waiting for an explanation: you may nominate the same commit again at once.
+   that only work on what you have seen. A verdict of `not_judged` means the hidden evaluation ended without a
+   judgment: the cause may be the lab, or your commit failing on a hidden case. No agent is given the reason, because
+   it could reveal hidden material, so never wait for one. Before you nominate the same commit again, check your own
+   visible trials of that commit for crashes, failures or runs much slower than the baseline, and fix those first.
+   You may nominate a commit once more after a `not_judged`, not a third time, and each nomination costs one of the
+   problem's full evaluations.
 6. **Report** with `submit_report` when an approach ends (a decision to close it, a negative result, or a result
    ready for judgment): `stage`, `proposed_verdict` (`good`, `bad`, `engineer` or `refine`), a `claim`, the
    `trial_ids` and `candidates` that support it, `summary`, and `body`. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
