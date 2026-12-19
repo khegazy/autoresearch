@@ -1103,9 +1103,13 @@ class Sessions:
             # 18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089), and
             # that agent was never woken again. The file time stands in when the tail holds no timestamp.
             written = []
+            # Only a conversation entry (a message of the user or the model) marks a turn. Claude Code's compaction while idle
+            # ("Compacted while idle, before the prompt cache expired") writes a boundary, a summary marked ``isCompactSummary``,
+            # attachments and a note an hour after the turn ended; counted as a turn, it kept the postdoc from every nudge on the
+            # live run of 19 Dec 2026 (D-098).
             for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl"):
                 try:
-                    written.append(datetime.fromisoformat(max(e["timestamp"] for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES) if isinstance(e.get("timestamp"), str))).timestamp())  # fmt: skip
+                    written.append(datetime.fromisoformat(max(e["timestamp"] for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES) if isinstance(e.get("timestamp"), str) and e.get("type") in ("user", "assistant") and not e.get("isCompactSummary") and not e.get("isMeta"))).timestamp())  # fmt: skip
                 except (
                     OSError,
                     ValueError,

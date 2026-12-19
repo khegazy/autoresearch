@@ -2089,3 +2089,14 @@ decisions, and what would reverse each.
 - **Unsure.** Which report a refined approach sends after its tuned version's full evaluation is part of refinement, a
   phase 3 feature (`docs/design/research_flow.qmd` notes that the stages beside `close` were not re-read for its redraw).
 - **What would reverse it.** Phase 3's refinement, if it gives a refined approach a report stage of its own.
+
+**D-098. A compaction while idle is not a turn (19 Dec 2026).**
+- **What failed on the live test lab.** Claude Code compacted the idle postdoc's context about an hour after its turn
+  ended ("Compacted while idle, before the prompt cache expired"). That writes a `compact_boundary` entry, a user entry
+  marked `isCompactSummary`, attachments and an informational note, all timestamped then. `Sessions.nudge` read any
+  entry after the Stop hook as a turn that had begun (D-089), so it never nudged the postdoc again: two student requests
+  waited 20 and 47 minutes with the postdoc idle.
+- **The fix.** Only conversation entries count: `type` `user` or `assistant`, not `isCompactSummary` and not `isMeta`.
+  A message of either side after the stop still marks a turn (a background task's notification is a user entry).
+- **What would reverse it.** A Claude Code release whose turns begin with another kind of entry; the D-089 test and this
+  one (`tests/test_sessions2_adversarial.py`) would then need the new kind.
