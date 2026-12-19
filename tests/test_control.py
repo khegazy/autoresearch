@@ -1195,6 +1195,26 @@ def test_no_alert_before_the_first_reading_then_one_alert_per_gap(two):
     assert len(two.events("usage.reading_missing")) == 2
 
 
+def test_no_alert_while_every_agent_is_idle_but_one_once_an_agent_works(two):
+    """D-092: the night of 17-18 Dec 2026 raised ``usage.reading_missing`` twice only because every agent was idle."""
+    two.write_usage(S1, 10)
+    two.control.usage_cycle()
+    now = time.time()
+    two.sessions.idle_since.update({POSTDOC: now, S1: now})
+    for _ in range(
+        10
+    ):  # 5 hours of 30-minute steps, well past max_reading_age_minutes (30)
+        two.clock.advance(31 * 60)
+        two.control.usage_cycle()
+    assert not two.events("usage.reading_missing")
+    del two.sessions.idle_since[S1]  # student1 works again and writes nothing
+    two.control.usage_cycle()  # the idle time ended at this cycle: it does not count
+    assert not two.events("usage.reading_missing")
+    two.clock.advance(31 * 60)
+    two.control.usage_cycle()
+    assert len(two.events("usage.reading_missing")) == 1
+
+
 def test_a_stalled_reader_is_reported_once(two, monkeypatch):
     def stalled(homes):
         raise TimeoutError("reading the usage files took too long")

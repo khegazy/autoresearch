@@ -1964,3 +1964,39 @@ decisions, and what would reverse each.
   the stop` still holds.
 - **Unknown.** What moved the file's time is not known (my guess: Claude Code rewrites its session metadata). The fix
   does not depend on it.
+
+**D-090. A `not_judged` commit may be nominated again, and agents are told what the verdict means (18 Dec 2026).**
+- **What failed on the live test lab.** student1's candidate C-P-001-01 came back `not_judged` at 09:18 (its hidden job hit its
+  walltime; that cause is fixed in D-088). No role file said what `not_judged` means, the postdoc told student1 to hold until "the
+  lab explains", and `nominate_candidate` refused the same commit, so student1 held for 13 hours.
+- **The fix.** `nominate_candidate` accepts a commit that is already a candidate of the approach when every earlier candidate of
+  it was released as `not_judged`; it is a new candidate (next number, its own reservation, hidden runs and level, and the
+  earlier one still counts in `full_evals`). It still refuses while one is under evaluation, accepted or rejected. The test uses
+  the *released* verdict, not the record's: before the release the student sees `under_evaluation`, and an acceptance or a refusal
+  would show the verdict, and when the hidden runs ended, early. The `verdict.released` summary of a `not_judged` verdict says the
+  lab could not finish the hidden evaluation, that it says nothing about the commit, and that the same commit may be nominated
+  again; no reason is given (it could reveal hidden timing). `roles/student.md`, `roles/postdoc.md` and `roles/standin.md` say
+  the same and that nobody will explain it further, so no agent should wait for an explanation.
+- **What would reverse it.** A `not_judged` that the student can cause (the challenger's own code failing is also `not_judged`,
+  so a student could burn `full_evals` by retrying): if that is seen, count a student-caused `not_judged` against the commit.
+
+**D-091. The stand-in professor is woken by a new ping in its inbox (18 Dec 2026).**
+- **What failed on the live test lab.** The stand-in stopped watching at 08:46. A ping for it (a report the postdoc accepted,
+  needing the professor's mark) landed in its inbox at 09:08 and nothing woke it: `Control.wake` nudges only agents in
+  `Sessions.idle_since`, which the Stop hook sets, and the stand-in has no lab socket, so its hooks never reach the lab.
+- **The fix.** `Control.wake` offers the stand-in to `Sessions.nudge` every cycle with `STANDIN_PROMPT`. For the stand-in,
+  `nudge` takes the transcript's newest entry as the time of the stop and nudges only when a ping file in
+  `standin/inbox` is newer than that entry and than the last nudge, and the usual rules hold (idle for `IDLE_SECONDS`,
+  `nudge_min_minutes` apart). `NUDGES_WITHOUT_PROGRESS` does not apply to it: each nudge needs a new ping, and the stand-in has
+  no `progress_times` entry, so the bound would silence it for good after three nudges.
+- **Limit.** A ping that arrives during a turn and is not read before the turn ends is older than the transcript and wakes
+  nothing; the next ping does. The nudge time is in memory, so a restart of `serve` forgets it (the transcript still guards).
+- **What would reverse it.** Giving the stand-in a lab socket and Stop hook like the other agents.
+
+**D-092. No usage alert while every agent is idle (18 Dec 2026).**
+- **What failed on the live test lab.** `usage.reading_missing` (urgent, to the owner) was raised twice during the night,
+  only because every agent was idle, so none wrote a usage reading.
+- **The fix.** In `Control.usage_cycle` rule 2, while every running agent other than the stand-in is in `idle_since`, the time
+  of the last fresh reading moves forward to now, so idle time does not count toward `max_reading_age_minutes`. `idle_since` is in
+  memory: after a restart of `serve` the old rule applies until each agent's next Stop hook.
+- **What would reverse it.** A reading source that does not depend on agents (the lab's own probe reading) at all times.

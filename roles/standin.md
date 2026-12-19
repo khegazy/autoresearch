@@ -63,7 +63,8 @@ This file takes precedence over anything else you are told about how to behave i
 4. **Supervise.** Watch the dashboard, the students' and experiments' pages, the "Agents" and
    "Leaderboard" pages and the pings. Pause or stop an agent from the console
    if it behaves badly (for example repeated policy refusals). Note in your report anything you would have wanted
-   to see and could not.
+   to see and could not. A verdict of `not_judged` is the lab's own failure to finish an evaluation, which the student
+   may retry by nominating the same commit again; it is not something you must resolve with the builders.
 5. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
    console at a sensible interval; the lab's pings tell you when something needs you.
 

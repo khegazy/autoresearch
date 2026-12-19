@@ -196,6 +196,52 @@ def test_an_agent_without_news_or_not_idle_is_not_woken(lab, one, quick):
     assert run_calls(lab) == 1
 
 
+def test_an_idle_standin_is_woken_once_by_each_new_ping(lab, tmp_path, monkeypatch):
+    """D-091: the stand-in has no Stop hook, so only a ping in its inbox that is newer than its transcript and its last nudge wakes it (the live run of 18 Dec 2026)."""
+    password = tmp_path / "standin_password"
+    password.write_text("x")
+    password.chmod(0o600)
+    (lab.root / "roles" / "standin.md").write_text("role")
+    agents = sessions_module.AgentsConfig(image=lab.image, profiles={"testing": {"stand_in": sessions_module.ModelEffort(model="claude-haiku-5-5", effort="low")}})  # fmt: skip
+    rig = make_control(lab, "standin", standin_password=password, agents=agents)
+    home = lab.scratch / "standin" / "home"
+    wait_for(lambda: (home / "claude_run.json").exists(), "the fake claude")
+    inbox = lab.scratch / "standin" / "inbox"
+
+    def wake_runs(transcript=1000.0, **pings):
+        """Set the transcript's age and the age of each ping (name -> seconds), wake once and count the nudges (seconds are ages)."""
+        for path in home.glob(".claude/projects/*/*.jsonl"):
+            os.utime(path, (time.time() - transcript,) * 2)
+        for name, age in pings.items():
+            (inbox / f"{name}.json").write_text("{}")
+            os.utime(inbox / f"{name}.json", (time.time() - age,) * 2)
+        before = run_calls(lab)
+        rig.control.wake()
+        time.sleep(0.5)
+        return run_calls(lab) - before
+
+    assert wake_runs() == 0  # no ping at all
+    assert (
+        wake_runs(**{"0000000001-a": 2000.0}) == 0
+    )  # a ping older than the transcript
+    assert wake_runs(transcript=200.0, **{"0000000002-b": 100.0}) == 0  # newer, but the transcript is under IDLE_SECONDS (300 s) old  # fmt: skip
+    assert (
+        wake_runs(**{"0000000002-b": 500.0}) == 1
+    )  # newer than the transcript and idle: one nudge
+    wait_for(lambda: lab.containers() == ["test-lab--standin"], "the container")
+    assert claude_args(lab, "standin")[-1] == STANDIN_PROMPT
+    assert wake_runs() == 0  # the same ping again: it is older than the last nudge
+    rig.sessions.nudged["standin"] = time.time() - 300.0  # nudged 5 minutes ago
+    assert (
+        wake_runs(**{"0000000003-c": 100.0}) == 0
+    )  # a later ping, but nudge_min_minutes (15) have not passed
+    rig.sessions.nudged["standin"] = time.time() - 16 * 60.0
+    assert wake_runs() == 1  # the interval has passed: the later ping wakes it
+    assert rig.sessions.read_record("standin").stop_reason == "nudge"
+    # Its nudges are never counted as nudges without progress, so it is never silenced.
+    assert not (rig.control.state / "agents" / "standin" / "nudges").exists()
+
+
 def test_the_stop_hook_marks_the_end_of_a_turn_and_a_tool_call_the_start_of_the_next(
     tmp_path,
 ):

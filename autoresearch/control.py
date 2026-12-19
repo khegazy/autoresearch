@@ -55,6 +55,7 @@ from autoresearch import rread
 from autoresearch.agent import (
     FIRST_PROMPT,
     HANDOFF_PROMPT,
+    STANDIN_PROMPT,
     lab_name,
     read_claude_token,
     write_first_run_state,
@@ -1032,7 +1033,8 @@ class Control:
            window at or above ``pause_at`` pauses every agent (not while the lab is already
            paused as a whole: the owner's or an earlier pause stands).
         2. **Missing.** After the first reading since the start, no fresh reading for
-           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once.
+           ``max_reading_age_minutes`` raises ``usage.reading_missing`` once. Time in which every running agent
+           (the stand-in apart) is idle does not count: none of them can write a reading (D-092).
         3. **Unpause.** While paused for usage, the lab takes its own reading every
            15 minutes. Both windows below ``pause_at`` end the pause and queue the paused agents
            one every ``resume_stagger_minutes``. A failed reading raises ``usage.reading_missing``
@@ -1086,6 +1088,10 @@ class Control:
             }  # fmt: skip
             if fresh:
                 self._last_fresh, self._missing = now, False
+            elif self._last_fresh is not None and all(a in self.sessions.idle_since for a in running):  # fmt: skip
+                # Every agent is idle, so none can write a reading: the night of 17-18 Dec 2026 raised this alert twice for that
+                # alone (D-092). ``idle_since`` is in memory: after a restart of ``serve`` the old rule applies until each agent's next Stop hook.
+                self._last_fresh = now
             elif (
                 self._last_fresh is not None
                 and not self._missing
@@ -1197,10 +1203,16 @@ class Control:
         and ``agent.no_progress`` is raised (unless the watchdog has raised it already); progress starts the
         count again. The count and the time of the last nudge are
         ``state/agents/<id>/nudges``, so a restart of ``serve`` keeps them.
+
+        **The stand-in** has no lab socket, so its hooks never reach the lab and it has neither ``idle_since`` nor
+        events: it is offered to :meth:`Sessions.nudge` every cycle with ``STANDIN_PROMPT``, which nudges it only for a ping in its
+        inbox that is newer than its transcript and its last nudge (D-091). The bound above does not apply to it: each of its
+        nudges needs a new ping, so repeated nudges cannot happen without new news, and a bound would silence it for good.
         """
         now = self.clock()
         for agent, record in self.sessions.load()[0].items():
-            if agent not in self.sessions.idle_since or not self.sessions.catch_up_events(agent, record.last_event_seq):  # fmt: skip
+            standin = role_of(agent) == "standin"
+            if not standin and (agent not in self.sessions.idle_since or not self.sessions.catch_up_events(agent, record.last_event_seq)):  # fmt: skip
                 continue
             file = self.state / "agents" / agent / "nudges"
             try:
@@ -1219,7 +1231,7 @@ class Control:
                         emit(self.events, "agent.no_progress", agent, f"{agent} was nudged {count} times with no progress in between and is nudged no more", data={"agent": agent})  # fmt: skip
                 continue
             try:
-                if self.sessions.nudge(agent, FIRST_PROMPT):
+                if self.sessions.nudge(agent, STANDIN_PROMPT if standin else FIRST_PROMPT) and not standin:  # fmt: skip
                     write_durable(file, json.dumps([count + 1, now]))
             except Exception:
                 logger.exception("%s: the nudge failed", agent)

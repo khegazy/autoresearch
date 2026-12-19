@@ -341,7 +341,7 @@ class TrialTools:
 
         Checks, in this order: the approach is the caller's and agreed (a peer's looks unknown);
         the caller is not paused; a trial of the approach ran this commit, so the lab holds it;
-        the commit is not already a candidate; Phase 1's placeholder review (a later phase needs a
+        the commit is not already a candidate (unless every earlier candidate of it was released as ``not_judged``, D-090); Phase 1's placeholder review (a later phase needs a
         passed review range, not built yet); ``acceptance.delta`` is set; ``budget.problem.full_evals``
         is not used up; the case set is complete; the problem pool and the site's budget cover the
         ``2 x cases x k`` hidden runs, charged at their reserved size (a job of that many runs takes
@@ -388,9 +388,14 @@ class TrialTools:
             raise Refusal("invalid", f"no trial of {approach.id} ran commit {arguments.commit[:12]}; submit one at that commit first")  # fmt: skip
         problem, _ = sub.find(Problem, approach.problem)
         existing = self.candidates(problem.id)
+        # A commit may be nominated again only after every earlier candidate of it was released as ``not_judged``: that verdict is the
+        # lab's own failure to finish, so the commit was never judged (the live run of 18 Dec 2026, D-090). Not before the release: the
+        # student sees ``under_evaluation`` until then, and a refusal or an acceptance would show the verdict, and when the runs ended, early.
+        released = {c.id for c in self.released_candidates()}
         if any(
-            c.commit == arguments.commit and c.approach == approach.id for c in existing
-        ):
+            c.commit == arguments.commit and c.approach == approach.id and not (c.id in released and c.verdict == "not_judged")
+            for c in existing
+        ):  # fmt: skip
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} is already a candidate")  # fmt: skip
         if (
             lab.lab.phase >= 2
@@ -544,7 +549,7 @@ class TrialTools:
                 given.add(c.id)
                 # News for the student of the approach, which may have stopped to wait for it (D-085); at the release time, as the entry
                 student = sub.find(Approach, c.approach)[0].student
-                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}", data={"agent": student})  # fmt: skip
+                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}" + (". The lab could not finish the hidden evaluation; this says nothing about the commit. You may nominate the same commit again." if c.verdict == "not_judged" else ""), data={"agent": student})  # fmt: skip
             if (
                 c.id in given
             ):  # also after a crash between the two writes: a second release does nothing

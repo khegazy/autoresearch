@@ -164,6 +164,12 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
    hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
 
+**The stand-in** has no lab socket, so its Stop hook never reaches the lab: it is never in `idle_since`, and it has no journal events (its
+pings are files, `<10-digit seq>-<event>.json`, in `standin/inbox`). Rule 3 therefore uses the transcript's newest entry in place of the stop,
+and the stand-in is nudged (with `STANDIN_PROMPT`) only when a ping file is newer than that entry and than its last nudge (D-091; the
+live run of 18 Dec 2026 left a report waiting for the professor's mark for 13 hours). A ping that arrives during a turn, and is not read
+before that turn ends, is older than the transcript and does not wake it; a later ping does.
+
 **`nudge(..., wind_down=True)`** is the one nudge `Control.wind_down` makes for an idle agent that a `stop` or `replace` is
 winding down (`control.qmd` Section 3), which would otherwise wait the whole grace for a message it cannot see. Rules 1 and 4 change:
 instead of a `running` record it requires the record of the stop (`stopped` or `replaced`) together with the `wind_down` file, so a

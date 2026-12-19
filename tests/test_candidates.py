@@ -200,12 +200,6 @@ def test_a_challenger_score_that_is_not_a_number_makes_it_not_judged_without_a_r
     lab = make_lab(tmp_path)
     nominate(lab)
 
-    def nan_challenger(lab, trial):
-        out = scores()(lab, trial)
-        if lab.sub.runs[trial].commit == CHALLENGER:
-            out["cases"][case_of(lab, trial)]["rel_l2"] = float("nan")
-        return out
-
     advance(lab, nan_challenger)
     assert verdict_of(lab) == "not_judged"
     assert (
@@ -357,6 +351,81 @@ def test_a_student_may_stop_while_its_candidate_is_evaluated_and_the_release_wak
         "agent": lab.agent.lab_id
     }
     assert "accepted" in released.summary
+
+
+def nan_challenger(lab, trial):
+    """A ``grade`` whose challenger scores are not numbers, so the lab cannot judge the candidate (``not_judged``)."""
+    out = scores()(lab, trial)
+    if lab.sub.runs[trial].commit == CHALLENGER:
+        out["cases"][case_of(lab, trial)]["rel_l2"] = float("nan")
+    return out
+
+
+def test_a_not_judged_commit_may_be_nominated_again_and_its_evaluation_runs_on_its_own(
+    tmp_path,
+):
+    """D-090: the live run of 18 Dec 2026 held student1 for 13 hours after C-P-001-01 came back ``not_judged``."""
+    lab = make_lab(tmp_path)
+    first = nominate(lab)["candidate"]
+    advance(lab, nan_challenger)
+    assert verdict_of(lab) == "not_judged"
+    [released] = [e for x in lab.events.path.read_text().splitlines() if (e := Event.model_validate_json(x)).event == "verdict.released"]  # fmt: skip
+    assert released.summary.startswith(f"the verdict of {first} is released: not_judged. The lab could not finish")  # fmt: skip
+    assert "may nominate the same commit again" in released.summary and "reason" not in released.summary  # fmt: skip
+    old_runs = set(hidden_runs(lab))
+    for (
+        batch,
+        e,
+    ) in lab.sub.experiment.items():  # Slurm ends the first candidate's jobs, so their slots are free (the harness's ``advance`` leaves them running)
+        if batch.startswith("HB-"):
+            lab.hidden_api.set(e["label"], "completed", slurm_job_id="9", slurm_state="COMPLETED", slurm_elapsed_s=60, slurm_nodes=1)  # fmt: skip
+    lab.sub.step()
+    again = nominate(lab)
+    assert again["ok"] is True and again["candidate"] != first and again["number"] == 2 and again["candidate"] == "C-P-001-02"  # fmt: skip
+    new_runs = set(hidden_runs(lab)) - old_runs
+    assert len(new_runs) == 2 * len(CASES) * K
+    advance(lab, scores())
+    lab.tools.step()
+    by_id = {c.id: c for c in lab.tools.candidates("P-001")}
+    assert [by_id[i].verdict for i in sorted(by_id)] == ["not_judged", "accepted"]
+    assert (
+        set(by_id["C-P-001-02"].challenger_runs + by_id["C-P-001-02"].best_runs)
+        == new_runs
+    )
+    assert not set(by_id[first].challenger_runs) & new_runs and by_id["C-P-001-02"].level < by_id[first].level  # fmt: skip
+    rows = lab.call(lab.agent, "leaderboard", problem="P-001")["candidates"]
+    assert {r["candidate"]: r["status"] for r in rows} == {first: "not_judged", "C-P-001-02": "accepted"}  # fmt: skip
+    assert rows[0]["candidate"] == "C-P-001-02" and rows[1]["full_rounded"] is None
+    assert (
+        nominate(lab)["code"] == "invalid"
+    )  # now an accepted candidate holds the commit
+
+
+@pytest.mark.parametrize("challenger", [0.5, 1.0])
+def test_a_commit_with_an_accepted_or_rejected_candidate_cannot_be_nominated_again(
+    tmp_path, challenger
+):
+    lab = make_lab(tmp_path)
+    nominate(lab)
+    advance(lab, scores(challenger=challenger))
+    assert verdict_of(lab) in ("accepted", "rejected")
+    again = nominate(lab)
+    assert again["code"] == "invalid" and "already a candidate" in again["reason"]
+
+
+def test_a_not_judged_verdict_that_is_not_released_yet_does_not_free_the_commit(
+    tmp_path,
+):
+    """A different answer before the release would show the verdict, and when the hidden runs ended, early (D-090)."""
+    clock = Clock(datetime(2026, 12, 15, 10, 30, tzinfo=UTC))
+    lab = make_lab(tmp_path, clock=clock, evaluation={"verdict_release_minutes": 60})
+    nominate(lab)
+    advance(lab, nan_challenger)
+    assert verdict_of(lab) == "not_judged" and not acceptance_decisions(lab)
+    assert nominate(lab)["code"] == "invalid"
+    clock.advance(minutes=31)
+    lab.tools.step()
+    assert nominate(lab)["ok"] is True
 
 
 # ----------------------------------------------------------------------------- G9: rounding

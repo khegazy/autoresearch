@@ -53,7 +53,10 @@ talk to students and the professor). The project's files take precedence on codi
   student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems` list
   is empty is waiting for you. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
-  see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`.
+  see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
+  `not_judged` means the lab could not finish the hidden evaluation; it says nothing about the commit. The lab gives
+  no reason, because it could reveal hidden material, and neither you nor the professor can explain it, so never tell a
+  student to wait for an explanation: the student may nominate the same commit again.
 
 ## What you do for the professor
 

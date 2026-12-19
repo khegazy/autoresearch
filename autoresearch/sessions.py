@@ -1064,6 +1064,9 @@ class Sessions:
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
         that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
 
+        **The stand-in** has no lab socket, so no Stop hook: the transcript's newest entry takes the place of the stop,
+        and it is nudged only when a ping file in its ``inbox`` is newer than that entry and than the last nudge (D-091).
+
         **With ``wind_down``** (the one nudge of :meth:`~autoresearch.control.Control.wind_down`, called by the thread
         of :meth:`stop`, which holds the lock): the agent must be the one that ``stop`` is winding down, which is what
         its ``wind_down`` file says (the record is ``stopped`` or ``replaced``, never ``paused`` or ``running``), and must not have been
@@ -1101,7 +1104,14 @@ class Sessions:
                     ValueError,
                 ):  # no timestamp in the tail, a malformed one, or an unreadable file
                     written.append(p.lstat().st_mtime)
-            stopped = self.idle_since.get(agent_id)
+            standin = role_of(agent_id) == "standin"
+            # The stand-in has no lab socket, so no Stop hook: its newest transcript entry stands in for the stop, and only a ping in
+            # its inbox newer than that entry and than the last nudge wakes it (the live run of 18 Dec 2026, D-091).
+            stopped = (
+                max(written, default=None) if standin else self.idle_since.get(agent_id)
+            )
+            if standin and not any(p.stat().st_mtime > max(stopped or 0.0, self.nudged.get(agent_id, 0.0)) for p in (self.work_dir(agent_id) / "inbox").glob("*.json")):  # fmt: skip
+                return False
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
             if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or (not wind_down and now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60):  # fmt: skip
