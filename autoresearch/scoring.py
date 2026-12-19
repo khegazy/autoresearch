@@ -352,7 +352,7 @@ def create_run(
         The other fields of the run record: ``batch``, ``lab``, ``site``, ``problem``,
         ``approach``, ``student``, ``commit``, ``branch``, ``pending_capabilities``,
         ``evaluator``, ``config_commits``, ``data_sha256``, ``reserved_node_hours``,
-        ``review_required`` and ``retry_of``. ``template``, ``overrides`` (as ``key=value``
+        ``observed_s``, ``review_required`` and ``retry_of``. ``template``, ``overrides`` (as ``key=value``
         strings), ``seed``, ``steps`` and ``submitted_at`` come from ``inputs`` and the clock.
     src : pathlib.Path or None
         Folder copied to ``cases/`` or ``methods/``; only for a hidden kind, and links

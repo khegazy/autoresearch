@@ -108,6 +108,9 @@ IDLE_SECONDS = 300.0
 # postdoc's transcript or of the event journal is read to find it (a bound: older text is not looked at).
 PROFESSOR_WINDOW_S = 30 * 60
 PROFESSOR_TAIL_BYTES = 8 * 1024 * 1024
+TRANSCRIPT_TAIL_BYTES = (
+    1024 * 1024
+)  # how much of the end of a transcript ``Sessions.nudge`` reads for its newest entry
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
@@ -1052,9 +1055,10 @@ class Sessions:
         Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
         the session is alive (not paused, stopped or replaced); no wind-down of the agent is under way (a
         ``stop`` holds its lock); the agent is *idle*, which is all the lab can observe of a turn that has
-        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no transcript write has followed, and both
-        that stop and the transcript's last write are at least :data:`IDLE_SECONDS` old (a turn in progress
-        writes the transcript as each message ends); and the last nudge is at least
+        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no transcript entry has followed, and both
+        that stop and the transcript's newest entry are at least :data:`IDLE_SECONDS` old (a turn in progress
+        writes a timestamped entry as each message ends; the file's own time is used only when its last
+        :data:`TRANSCRIPT_TAIL_BYTES` hold no timestamp); and the last nudge is at least
         ``nudge_min_minutes`` old. Ending an idle session loses no work: Claude saves the conversation as it
         goes, and ``start`` resumes it with ``--resume``. The record stays ``running`` throughout, so a crash
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
@@ -1085,10 +1089,18 @@ class Sessions:
             if not self.is_running(agent_id):
                 return False
             now, home = time.time(), self.work_dir(agent_id) / "home"
-            written = [
-                p.lstat().st_mtime
-                for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl")
-            ]
+            # A transcript's last write is its newest timestamped entry, not the file's time: on the live run of
+            # 18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089), and
+            # that agent was never woken again. The file time stands in when the tail holds no timestamp.
+            written = []
+            for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl"):
+                try:
+                    written.append(datetime.fromisoformat(max(e["timestamp"] for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES) if isinstance(e.get("timestamp"), str))).timestamp())  # fmt: skip
+                except (
+                    OSError,
+                    ValueError,
+                ):  # no timestamp in the tail, a malformed one, or an unreadable file
+                    written.append(p.lstat().st_mtime)
             stopped = self.idle_since.get(agent_id)
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).

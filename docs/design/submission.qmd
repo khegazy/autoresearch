@@ -125,8 +125,12 @@ All money is an integer number of **milli-node-hours**, in memory and in every h
 `lab.yaml` node-hours (`0.5`) are converted exactly with `Decimal` (`milli`), and a value that
 is not a whole number of milli-node-hours (`0.0004`) is refused at load.
 
-- **Requested walltime** is `ceil(steps x seconds_per_step x (1 + walltime_margin)) + 300`
-  seconds, computed with `Decimal`. (`50 x 1.1` is `55.00000000000001` as a float and would
+- **Requested walltime** is `ceil(run x (1 + walltime_margin) x turns) + 300`
+  seconds, computed with `Decimal`, where `run = max(steps x seconds_per_step, observed_s)`: the template's
+  estimate (measured on the baseline) or, if the commit is slower, the shortest clean run time the lab has
+  seen of that commit, template and steps (`Submission.observed_s`, D-088; none seen: the estimate alone).
+  The run record keeps the `observed_s` it was made with, so the walltime read at the approval hash, the QOS
+  choice, the charge and the launch is always the same number. (`50 x 1.1` is `55.00000000000001` as a float and would
   round up to 56; the test checks 55.)
 - **A trial's reserved size** is `ceil(walltime_s x 1000 x f / (3600 x n))`, where `n` is the number
   of trials in its batch and `f` the node fraction of Section 9 (1 for whole nodes): the job's
@@ -607,7 +611,7 @@ every hidden case. Two ways to run an arm were compared:
 
 **Chosen: (b).** "Each arm is one job" (the owner's rule) holds, because `reserve(candidate, 2, ...)` holds two slots and
 `add_batch(..., reservation=...)` puts every run of an arm in one batch (`lanes(..., one_job=True)`). A job's walltime is
-`ceil(steps x seconds_per_step x (1 + margin) x turns) + 300` with `turns = ceil(trials / gpus_per_node)` (`walltime_s`,
+`ceil(max(steps x seconds_per_step, observed_s) x (1 + margin) x turns) + 300` with `turns = ceil(trials / gpus_per_node)` (`walltime_s`,
 `job_walltime`), and the quote, the budget check, the reservation (`reserved_node_hours`) and the charge are all derived from
 it, so they scale with cases x steps. The memory of the node is split among the trials that run at once
 (`min(trials, gpus_per_node)`).

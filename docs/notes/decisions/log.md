@@ -1908,3 +1908,59 @@ decisions, and what would reverse each.
   stand-in, so a real professor sets `acceptance.delta` in `lab.yaml` and runs `reload`. A template's `workdir` key,
   shown in the interface specification's example, is read by no code: trials always run in the root of the checkout.
 - **No step for the owner.** Nothing needs doing by hand.
+
+**D-088. A job's walltime follows the commit's own run time, not only the template's estimate (18 Dec 2026).**
+- **What failed on the live test lab.** A student's commit (the challenger) ran about 245 s per run on one GPU, its own
+  visible trials showed it; the template's `seconds_per_step` (0.0035 over 40000 steps, margin 0.5) was measured on the
+  baseline and gives about 140 s a run. The candidate's hidden job held 40 runs on a 4-GPU node, which is 10 turns, so the
+  lab asked for 10 x 140 x 1.5 + 300 = 2400 s. The job needed about 2450 s and Slurm ended it with `TIMEOUT`. Rule 1 of
+  `TrialTools.judge` counts a challenger run that ended `walltime` after it started as a failure through its own code, so the
+  candidate was `not_judged`. A single-turn visible job of the same commit finished within 9 s of its 510 s limit.
+- **Cause.** Every walltime came from the template alone (`walltime_s(template, steps, turns)`), so a commit slower than the
+  baseline was sized as if it were the baseline, and the lab ignored run times it had already measured.
+- **The fix.** `walltime_s` and `Submission.job_walltime` take `observed_s`; the seconds of one run are
+  `max(steps x seconds_per_step, observed_s)`, then the margin, the turns and the 300 s apply as before.
+  `Submission.observed_s(commit, template, steps)` is the one place that finds it: the shortest `finished_at - started_at`
+  among the lab's runs of that commit, template and steps that ended with exit code 0, of any kind and server; none seen
+  means the template's estimate alone. A nomination sizes both arms with the slower arm's value, so the reservation, each
+  job's request, the QOS and the reserved node-hours charged are one number, and the reservation can never be below a job's
+  request (`add_batch(..., observed_s=)` takes the value the nomination used; the seed rerun takes the failed run's).
+- **Why the shortest duration.** In a job whose trials run in turns every trial's `started_at` is the job's start, so a
+  second-turn trial's `finished_at - started_at` covers two turns (seen in one job: 156 s and 405 s). The shortest finished
+  duration of a commit is therefore its clean one-run time; the mean or the maximum is inflated. A failed or cut-off run is
+  left out, because its time is not that of a whole run.
+- **My addition to the lead's design: the value is stored in the run record.** The walltime is read again at the approval
+  hash (`Submission.subject`), the slot count of `promote`, the charge and the launch, each time later than the call that
+  made the run. Computed from the lab's history every time, it would change as runs finish, and a changed walltime in the
+  hash of an approval request would break the match with the request. `RunRecord.observed_s` (`None` in older records,
+  which then read as the template estimate) holds the value the run was made with, and `Submission.walltime` reads that.
+- **Limits, not fixed.** The key is commit, template and steps, not the overrides, so the hidden cases of one candidate,
+  which differ in their overrides, share one value; a case slower than the commit's visible trials is not covered. A commit
+  with no finished run has no better number than the estimate. A resubmitted batch whose commit has since shown a longer
+  run asks for more walltime, so its approval hash changes and it needs a new approval.
+- **Security review and adversarial review, four changes.** (1) `observed_s` counts runs of `scoring.VISIBLE_KINDS`
+  only, for every size: a student's quote and charge, and also a nomination's, whose reserved node-hours the pool a
+  student sees counts (`spent(agent_view=True)`), and whose walltime sets when its slots are free. With hidden runs in
+  the history, a hidden run's duration would have moved numbers an agent reads. The cost: a slowness seen only in hidden
+  runs is not covered; the live case was seen in the challenger's own visible trials. (2) Under a reservation,
+  `add_batch` never looks the history up: `observed_s=None` there means "none was known when the reservation was made",
+  so a job never asks more than its reservation holds (before, `observed_s or self.observed_s(...)` could). (3) A trial
+  that joins a waiting batch is quoted the growth of the job from its present walltime (the slowest `observed_s` of its
+  trials) to its walltime with the new trial; before, both ends were priced with the new trial's value and the quote
+  could miss the growth. (4) A lab-fault retry checks its budget with the walltime it is made with, from the history
+  now, and passes that value to `add_batch`.
+
+**D-089. An agent is idle by its transcript's newest entry, not by the file's time (18 Dec 2026).**
+- **What failed on the live test lab.** student1's turn ended at 04:11, and its Stop hook allowed the stop. At 05:11 the
+  transcript's file time moved, with no entry added (the newest entry was still the 04:11 turn's end; the untimed entries,
+  `mode`, `permission-mode` and `atis-latch`, are Claude Code's own). `Sessions.nudge` read a write after the stop as a
+  new turn that had made no tool call yet, so it never nudged student1 again, not even for its candidate's
+  `verdict.released` at 05:49. Nothing else would wake it: only a new Stop hook resets the test, and an idle agent makes
+  none.
+- **The fix.** The time of a transcript's last write is the newest `timestamp` among the JSON entries of its last
+  `TRANSCRIPT_TAIL_BYTES` (1 MiB, read with `durable.tail_jsonl`); the file's time stands in only when that tail holds no
+  timestamp (a very large last entry) or cannot be read. A turn in progress writes a timestamped entry as each message
+  ends, and what the owner types is one, so the rule of the adversarial test `a nudge never ends a turn that began after
+  the stop` still holds.
+- **Unknown.** What moved the file's time is not known (my guess: Claude Code rewrites its session metadata). The fix
+  does not depend on it.

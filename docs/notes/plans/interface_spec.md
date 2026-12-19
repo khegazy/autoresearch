@@ -421,7 +421,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `templates.<name>.steps_key` | str | Hydra key the lab sets from the approach note's `trial_steps` |
 | `templates.<name>.max_steps` | int | Plan's `budget.trial.steps`, kept per template because step counts differ between templates. A longer trial needs a new approach note (Plan L901) |
 | `templates.<name>.seconds_per_step` | float or null | Measured on the baseline (C-25); start refused while null |
-| `templates.<name>.walltime_margin` | float | 0.5: requested walltime = steps × seconds_per_step × (1 + margin) + 5 minutes |
+| `templates.<name>.walltime_margin` | float | 0.5: requested walltime = turns × run × (1 + margin) + 5 minutes, where `run = max(steps × seconds_per_step, observed)`, `turns = ceil(trials / gpus_per_node)` of the job, and `observed` is the shortest clean run time (exit code 0, `finished_at - started_at`) the lab has seen of the same commit, template and steps (none seen: the estimate alone; D-088). A run records the `observed_s` it was made with, so every later read of its walltime gives one number |
 | `templates.<name>.outputs` | {format: `npy`\|`safetensors`\|`hdf5`, files: list[glob], max_bytes: int = 2 GiB} | What the scorer accepts (Plan L620; Section 4.1). Phase 1 accepts `npy` only; the scorer refuses any other format before it runs (D-028) |
 | `templates.<name>.data` | list[path] | Public data mounted at `/data` |
 
@@ -856,7 +856,7 @@ lab-launched kinds (Plan L546):
  "evaluator": {"working_commit": "<sha>", "private_commit": "<sha>", "case_set": "sel-v1"},
  "config_commits": {"lab_yaml": "<sha>", "site_file": "<sha>"},
  "template_sha256": "<sha256>",
- "data_sha256": {}, "reserved_node_hours": 0.0625, "review_required": true,
+ "data_sha256": {}, "reserved_node_hours": 0.0625, "observed_s": null, "review_required": true,
  "submitted_at": "2026-12-14T10:00:00Z", "retry_of": null}
 ```
 
@@ -869,7 +869,9 @@ anything, and no agent sees either. A `planted` run uses the problem's `baseline
 never a commit fetched from an agent clone, so it is the only kind that gets the private
 methods (Section 1.3). A lab-launched run has `student: null`, and may have `problem` and
 `approach` null (`records.RunRecord`; D-030). `reserved_node_hours` may stay a float,
-because the run record is never hashed.
+because the run record is never hashed. `observed_s` (float or null; D-088) is the shortest clean run time
+the lab had seen of the run's commit, template and steps when it was made; the job's requested
+walltime is derived from it (Section 2.3, `walltime_margin`).
 
 `template_sha256` is the SHA-256 of the trial template's settings that can change a score, as the lab read them (`entry`, `image`, `seed_key`, `steps_key`, `outputs` and `data` of `templates.<name>` in `lab.yaml`; `submission.SCORED_TEMPLATE_KEYS`) and the working evaluator's path, filled where the run record is made; the console groups trials on it, with the working evaluator's commit and case set and the site file's commit, instead of on the private repository's commit (Q-UI-16, D-073). It is `null` in records written before D-073, which the console groups by `config_commits.lab_yaml`.
 

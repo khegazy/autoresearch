@@ -101,6 +101,105 @@ def test_walltime_is_steps_times_seconds_times_margin_rounded_up_plus_five_minut
 
 
 @pytest.mark.parametrize(
+    ("observed", "turns", "seconds"),
+    [
+        (None, 1, 435),  # no history: the template's 100 x 0.9 s = 90 s a run
+        (60.0, 1, 435),  # a commit faster than the estimate does not shrink it
+        (90.0, 1, 435),
+        (245.0, 1, 668),  # 245 x 1.5 = 367.5 s, rounded up, and 300 s
+        (
+            245.0,
+            10,
+            3975,
+        ),  # the live case: 40 runs on 4 GPUs are 10 turns of 245 s, above the 2450 s that timed out
+        (0.1, 3, 705),
+    ],
+)
+def test_walltime_uses_the_slower_of_the_estimate_and_the_observed_run_time(
+    observed, turns, seconds
+):
+    assert walltime_s(TEMPLATE, 100, turns, observed) == seconds
+
+
+def test_the_live_case_needed_more_than_the_walltime_it_got():
+    live = TEMPLATE.model_copy(
+        update={"seconds_per_step": 0.0035, "walltime_margin": 0.5}
+    )
+    assert (
+        walltime_s(live, 40000, 10) == 2400
+    )  # what the lab asked: 10 x 140 x 1.5 + 300
+    assert (
+        walltime_s(live, 40000, 10, 245.0) == 3975 > 2450
+    )  # what it needed was about 2450
+
+
+def test_observed_time_is_the_shortest_clean_run_of_the_same_commit_template_and_steps(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    sub = lab.sub
+    first = [t["id"] for t in submit(lab, seeds=[0, 1, 2])["trials"]]
+    commit = sub.runs[first[0]].commit
+    assert sub.observed_s(commit, "poisson", 100) is None  # nothing has run
+    times = [  # (start, finish, exit code): a first-turn run, a second-turn run that covers both turns, a crash
+        ("2026-12-14T10:00:00Z", "2026-12-14T10:04:05Z", 0),
+        ("2026-12-14T10:00:00Z", "2026-12-14T10:08:10Z", 0),
+        ("2026-12-14T10:00:00Z", "2026-12-14T10:00:20Z", 1),
+    ]
+    for trial, (start, end, code) in zip(first, times, strict=True):
+        sub.dump_result(trial, started_at=start, finished_at=end, exit_code=code)
+    assert (
+        sub.observed_s(commit, "poisson", 100) == 245.0
+    )  # not 490 and not the crash's 20 s
+    assert sub.observed_s("0" * 40, "poisson", 100) is None  # another commit
+    assert sub.observed_s(commit, "poisson", 99) is None  # other steps
+    assert sub.observed_s(commit, "other", 100) is None  # another template
+
+
+def test_a_hidden_runs_time_never_sizes_what_an_agent_sees_and_a_reservation_never_looks_it_up(
+    tmp_path,
+):
+    """Security review of D-088. (1) An agent's quote and charge come from visible runs only: a hidden run's duration
+    moving them would tell the agent when hidden runs of its commit ran and how long they took. (2) A batch made under
+    a reservation asks exactly what the reservation was sized with: ``observed_s=None`` there means "none known", and
+    looking the history up again could ask a longer walltime than the reservation holds."""
+    lab = make_submission(tmp_path)
+    sub = lab.sub
+    [hidden] = sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[0], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+    sub.dump_result(hidden, started_at="2026-12-14T10:00:00Z", finished_at="2026-12-14T10:04:05Z", exit_code=0)  # fmt: skip
+    assert (
+        sub.observed_s("e" * 40, "poisson", 100) is None
+    )  # a hidden run is never counted
+    [visible] = sub.add_batch("baseline", template="poisson", overrides={}, seeds=[1], steps=100, commit="e" * 40, branch="main")  # fmt: skip
+    assert sub.runs[visible].observed_s is None and sub.walltime([visible]) == 435
+    sub.reserve("C-P-001-01", 1, 435)
+    [held] = sub.add_batch("full_eval", template="poisson", overrides={}, seeds=[2], steps=100, commit="e" * 40, branch="main", reservation="C-P-001-01")  # fmt: skip
+    assert sub.runs[held].observed_s is None and sub.walltime([held]) == 435
+
+
+def test_a_slow_commit_gets_a_longer_walltime_and_it_stays_what_the_run_was_made_with(
+    tmp_path,
+):
+    lab = make_submission(tmp_path)
+    sub = lab.sub
+    first = submit(lab)["trials"][0]["id"]
+    assert sub.walltime([first]) == 435 and sub.runs[first].observed_s is None
+    sub.dump_result(
+        first,
+        started_at="2026-12-14T10:00:00Z",
+        finished_at="2026-12-14T10:04:05Z",
+        exit_code=0,
+    )
+    second = submit(lab, seeds=[1])["trials"][0]["id"]
+    assert sub.runs[second].observed_s == 245.0
+    assert sub.walltime([second]) == 668 and sub.runs[second].reserved_node_hours == reserved_milli(668, 1) / 1000  # the charge uses the same seconds  # fmt: skip
+    assert sub.qos_of(sub.walltime([second]), 1) == sub.qos_of(668, 1)
+    sub.dump_result(first, started_at="2026-12-14T10:00:00Z", finished_at="2026-12-14T10:01:00Z", exit_code=0)  # history now says 60 s  # fmt: skip
+    assert sub.observed_s(sub.runs[first].commit, "poisson", 100) == 60.0
+    assert sub.walltime([second]) == 668 and sub.walltime([first]) == 435  # a run keeps the number it was made with  # fmt: skip
+
+
+@pytest.mark.parametrize(
     ("seconds", "trials", "expected"),
     [
         (3600, 1, 1000),

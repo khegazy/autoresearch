@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -640,6 +640,84 @@ def test_a_jobs_walltime_grows_with_the_trials_it_runs_in_turn(tmp_path):
     assert (
         sixteen == 4 * 135 + 300 and small.sub.qos_of(sixteen, 16) == "debug"
     )  # a hidden job of 16 trials fits 30 min
+
+
+def finish(lab, trial, seconds, commit=None, code=0):
+    """Give a visible trial a clean run of ``seconds`` (from the start of its job) on ``commit``."""
+    if commit:
+        lab.sub.runs[trial] = lab.sub.runs[trial].model_copy(update={"commit": commit})
+    end = datetime(2026, 12, 14, 10, 0, 0, tzinfo=UTC) + timedelta(seconds=seconds)
+    lab.sub.dump_result(trial, started_at="2026-12-14T10:00:00Z", finished_at=end.strftime("%Y-%m-%dT%H:%M:%SZ"), exit_code=code)  # fmt: skip
+
+
+def forty_runs(tmp_path):
+    """A lab whose nomination makes 40 hidden runs per arm (10 cases x 4 seeds): 10 turns on 4 GPUs."""
+    return make_lab(tmp_path, k=4, cases={f"c{i}": {"problem.case": f"c{i}"} for i in range(1, 11)})  # fmt: skip
+
+
+def test_a_candidate_with_no_history_is_sized_by_the_templates_estimate(tmp_path):
+    lab = forty_runs(tmp_path)
+    nominate(lab)
+    # poisson: 100 steps x 0.9 s x 1.5 = 135 s a turn, 10 turns and 300 s
+    assert lab.sub.reservations[record(lab).id]["walltime_s"] == 10 * 135 + 300
+    assert {lab.sub.runs[t].observed_s for t in hidden_runs(lab)} == {None}
+
+
+def test_a_slow_challenger_gets_the_walltime_its_own_run_time_needs(tmp_path):
+    lab = forty_runs(tmp_path)
+    (visible,) = [t for t in lab.sub.runs if t.startswith("T-")]
+    finish(
+        lab, visible, 245
+    )  # the live case: 245 s a run against an estimate of 90 s here
+    nominate(lab)
+    candidate = record(lab)
+    # 10 turns x 245 s x 1.5 + 300 s, for both arms: the baseline arm is sized by the slower commit
+    assert lab.sub.reservations[candidate.id]["walltime_s"] == 3975
+    for runs in (candidate.challenger_runs, candidate.best_runs):
+        assert lab.sub.walltime(runs) == 3975 and {lab.sub.runs[t].observed_s for t in runs} == {245.0}  # fmt: skip
+        assert {lab.sub.runs[t].reserved_node_hours for t in runs} == {0.028}  # ceil(3975 x 1000 / (3600 x 40)) milli-node-hours  # fmt: skip
+    lab.sub.step()
+    assert {e["qos"] for b, e in lab.sub.experiment.items() if b.startswith("HB-")} == {
+        "regular"
+    }  # 3975 s does not fit the 30 minutes of debug
+
+
+def test_a_second_turn_duration_does_not_raise_the_walltime(tmp_path):
+    lab = forty_runs(tmp_path)
+    first = next(t for t in lab.sub.runs if t.startswith("T-"))
+    second = submit(lab, seeds=[1])["trials"][0]["id"]
+    (
+        finish(lab, first, 245),
+        finish(lab, second, 490),
+    )  # started with the job, so it covers two turns
+    nominate(lab)
+    assert lab.sub.reservations[record(lab).id]["walltime_s"] == 3975
+
+
+def test_the_nomination_reserves_with_the_slower_arm_and_every_number_agrees(tmp_path):
+    lab = forty_runs(tmp_path)
+    first = next(t for t in lab.sub.runs if t.startswith("T-"))
+    other = submit(lab, seeds=[1])["trials"][0]["id"]
+    (
+        finish(lab, first, 245),
+        finish(lab, other, 300, commit=BEST),
+    )  # the baseline commit is the slower one
+    nominate(lab)
+    candidate = record(lab)
+    wall = 10 * 300 * 1.5 + 300  # 4800 s
+    assert lab.sub.reservations[candidate.id]["walltime_s"] == wall
+    charged = {lab.sub.runs[t].reserved_node_hours for t in candidate.challenger_runs + candidate.best_runs}  # fmt: skip
+    assert charged == {0.034}  # ceil(4800 x 1000 / (3600 x 40)) milli-node-hours, the same for all 80 runs  # fmt: skip
+    assert (
+        lab.sub.walltime(candidate.challenger_runs)
+        == lab.sub.walltime(candidate.best_runs)
+        == wall
+    )
+    assert lab.sub.qos_of(wall, 4) == "regular" and lab.sub.holding(candidate.id)
+    lab.sub.step()  # the jobs go to Slurm with the QOS of that walltime
+    assert {e["qos"] for b, e in lab.sub.experiment.items() if b.startswith("HB-")} == {
+        "regular"
+    }
 
 
 def test_a_batch_of_more_trials_than_gpus_is_one_job_and_one_experiment_per_arm(
