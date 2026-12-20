@@ -47,6 +47,7 @@ from autoresearch.records import (
     read_decisions,
     write_record,
 )
+from autoresearch.sessions import pane_dead
 from autoresearch.show import CONSOLE_CSP
 from autoresearch.submission import DigestConfig, Settings, Submission
 
@@ -234,6 +235,10 @@ def test_serve_starts_the_professors_console_and_a_kill_and_restart_leaves_no_st
     pid = serve_pid(lab)
     os.kill(pid, signal.SIGKILL)  # no clean-up: the socket file stays
     wait_for(lambda: gone(pid), "serve to die")
+    # tmux marks the pane dead a moment after the process ends; a start before that sees a live serve's session (CI, Python 3.13)
+    wait_for(
+        lambda: pane_dead(lab.sockets, "test-lab--serve"), "tmux to see serve dead"
+    )
     assert (lab.sockets / "console.sock").exists()
     assert (
         start(lab.private, base=lab.holder) == lab.sockets
