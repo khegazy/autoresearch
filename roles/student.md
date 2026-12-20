@@ -26,7 +26,8 @@ whom you may ask). The project's files take precedence on coding conventions.
    returns when that experiment ends, when a message reaches you, or after 20 minutes (exit code 2 means a message
    arrived or the timeout passed). Then check the trial with `get_trial`, read any message, and wait again. A trial
    that is still pending has no label yet: run `sleep 1200` in the background instead, then check it with `get_trial`.
-   *Why:* the lab reports a student with no turn for two hours to the professor and the postdoc, so a student waiting
+   When the lab wakes you with news, your session was restarted and the wait is gone: after the news, check your
+   trials and start the wait again. *Why:* the lab reports a student with no turn for two hours to the professor and the postdoc, so a student waiting
    on a long Slurm job shows it is active; a check every 20 minutes costs little of the usage limit all agents share.
 4. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step, write a short note of where you are, and then call the lab tool `wound_down` to say you are

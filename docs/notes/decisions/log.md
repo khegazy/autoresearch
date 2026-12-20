@@ -2165,6 +2165,8 @@ decisions, and what would reverse each.
   - The student role waits on a trial with `the-lab wait <label> --timeout 1200` in the background, or `sleep 1200`
     while the trial is still queued (it has no label yet), then checks it with `get_trial`. The stand-in's role says
     what an idle ping asks of it.
+  - A nudge restarts the student's session (`Sessions.nudge`), which ends a background wait. The role says to check
+    the trials after the news and wait again (added 20 Dec, after the site tests).
 - **Review.** No hidden-evaluation leak: hidden runs carry no student, and a candidate counts as in flight until its
   verdict's release, which agents already see. Fixed after it:
   - A spell is new only when it starts later than the last one reported. Before, a student leaving `running` moved the
