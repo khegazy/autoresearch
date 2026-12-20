@@ -180,12 +180,9 @@ def test_a_whole_node_batch_gets_the_flags_the_lab_expects_and_is_charged_what_s
     assert sources == {"sacct"} and job_milli <= sum(shown) <= job_milli + len(
         ids
     )  # the lab's charge is sacct's elapsed x nodes, rounded up
-    assert {lab.sub.state(t) for t in ids} <= {
-        "finished",
-        "scored",
-        "reviewed",
-        "counted",
-    }
+    # Each trial's own run ended with exit 0. Not its state: that also holds this test lab's scoring, which fails on
+    # its made-up evaluator commit (as in the S5 test below).
+    assert all(lab.sub.results[t].exit_code == 0 for t in ids)
     assert lab.sub.experiment["B-000001"]["qos"] == "debug"
 
 

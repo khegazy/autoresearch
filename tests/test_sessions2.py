@@ -27,7 +27,6 @@ from autoresearch.agent import (
     agent_run_command,
 )
 from autoresearch.control import Reading, read_pause
-from autoresearch.sessions import LabManagerConfig
 
 from helpers import (
     PROXY_AGENTS,
@@ -773,8 +772,7 @@ def no_real_claude(lab) -> None:
 
 
 def test_with_the_placeholder_token_and_a_scripted_command_no_real_claude_runs(lab):
-    lab.token_file.write_text(REHEARSAL)
-    sessions = lab.sessions(config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, agent_command=SCRIPTED))  # fmt: skip
+    sessions = lab.sessions(agent_command=SCRIPTED)  # writes the placeholder token
     sessions.create(S1)
     sessions.start(S1)
     wait_for(lambda: (lab.scratch / "agents" / S1 / "home" / "scripted.txt").exists(), "the scripted command")  # fmt: skip

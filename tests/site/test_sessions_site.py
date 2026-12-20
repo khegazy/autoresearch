@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from autoresearch.agent import podman_env
 from autoresearch.lab_manager import lock_status, start
 from autoresearch.sessions import SessionStartError, run_tmux
@@ -105,7 +106,7 @@ def cmdlines() -> str:
 
 
 def test_a_session_starts_runs_and_stops(site):
-    sessions = site.sessions(command=["sleep", "600"])
+    sessions = site.sessions(agent_command=["sleep", "600"])
     sessions.create(STUDENT)
     record = sessions.start(STUDENT)
     name = sessions.session_name(STUDENT)
@@ -133,7 +134,7 @@ def test_a_session_starts_runs_and_stops(site):
 
 def test_tmux_targets_match_exactly(site):
     """``student1-g1`` must never reach ``student1-g10`` (tmux matches name prefixes unless the target starts with ``=``)."""
-    sessions = site.sessions(command=["sleep", "600"])
+    sessions = site.sessions(agent_command=["sleep", "600"])
     for agent in (STUDENT, "student1-g10"):
         sessions.create(agent)
         sessions.start(agent)
@@ -152,7 +153,7 @@ def test_tmux_targets_match_exactly(site):
 
 
 def test_a_restart_replaces_a_leftover_container(site):
-    sessions = site.sessions(command=["sleep", "600"])
+    sessions = site.sessions(agent_command=["sleep", "600"])
     sessions.create(STUDENT)
     record = sessions.start(STUDENT)
     name = sessions.session_name(STUDENT)
@@ -167,7 +168,7 @@ def test_a_restart_replaces_a_leftover_container(site):
 
 
 def test_a_finished_session_leaves_a_dead_pane_with_its_exit_status(site):
-    sessions = site.sessions(command=["sh", "-c", "sleep 3; exit 7"])
+    sessions = site.sessions(agent_command=["sh", "-c", "sleep 3; exit 7"])
     sessions.create(STUDENT)
     sessions.start(STUDENT)
     name = sessions.session_name(STUDENT)
@@ -182,7 +183,7 @@ def test_a_finished_session_leaves_a_dead_pane_with_its_exit_status(site):
 
 
 def test_a_container_that_cannot_start_is_reported_and_leaves_nothing(site):
-    sessions = site.sessions(command=["sleep", "600"])
+    sessions = site.sessions(agent_command=["sleep", "600"])
     sessions.agents = sessions.agents.model_copy(
         update={"image": "localhost/autoresearch-agent:no-such-tag"}
     )
@@ -259,8 +260,15 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     again (``restarts`` stays 0); the resume path with a transcript is tested with the fakes
     (``tests/test_lab_manager.py``).
     """
-    cold.sessions(command=["sleep", "600"]).create("postdoc")
-    first = run_serve(cold, 12, "sleep", "600")
+    command, config = ["sleep", "600"], cold.private / "lab.yaml"
+    cold.sessions(agent_command=command).create(
+        "postdoc"
+    )  # also writes the placeholder token serve needs
+    data = yaml.safe_load(config.read_text())
+    data["lab_manager"]["agent_command"] = command  # serve reads it from lab.yaml
+    config.write_text(yaml.safe_dump(data))
+    commit_config(cold)
+    first = run_serve(cold, 12)
     assert first.wait(180) == -signal.SIGKILL, (cold.root / "driver.err").read_text()
     name = "test-lab--postdoc"
     old = podman("inspect", "--format", "{{.Id}}", name).stdout.strip()
@@ -269,7 +277,7 @@ def test_a_crash_of_the_real_lab_manager_is_recovered_with_real_containers(cold)
     assert records(cold)["postdoc"]["state"] == "running"
     assert lock_status(cold.state)[0] == "stale"
     wait_for(lambda: not servers(cold), "the servers to die with serve", 15)
-    second = run_serve(cold, 0, "sleep", "600")
+    second = run_serve(cold, 0)
     wait_for(lambda: (cold.sockets / "step").read_text() == "13" and lock_status(cold.state)[0] == "alive", "the second cold start", 180)  # fmt: skip
     new = podman("inspect", "--format", "{{.Id}}", name).stdout.strip()
     assert new and new != old and records(cold)["postdoc"]["restarts"] == 0

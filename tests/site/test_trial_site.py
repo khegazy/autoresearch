@@ -9,8 +9,11 @@ of the allocation in ``AUTORESEARCH_GPU_ALLOCATION`` (never written into the rep
 Run, from the repository root::
 
     source scripts/dev_env.sh
-    AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> \\
-      $AUTORESEARCH_SCRATCH/venvs/the_lab/bin/python -m pytest -m site tests/site/test_trial_site.py -s
+    PYTHONPATH=$PWD:$AUTORESEARCH_SCRATCH/vendor/the_lab.api-pinned:$AUTORESEARCH_SCRATCH/venvs/the_lab/lib/python3.12/site-packages \\
+    AUTORESEARCH_GPU_ALLOCATION=<gpu-allocation> AUTORESEARCH_TRIAL_IMAGE=<trial image> \\
+      uv run --no-sync python -m pytest -m site tests/site/test_trial_site.py -s
+
+(the lab's environment first, for ``tests/conftest.py``; the pinned the_lab.api and its packages after it).
 
 ``test_s14`` submits one debug job of 4 trials (two probes, the test problem's baseline,
 and a trial that is cancelled while it runs) and checks, one test per claim, what a trial

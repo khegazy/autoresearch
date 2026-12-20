@@ -26,7 +26,7 @@ import httpx
 import pytest
 import yaml
 from autoresearch import rread
-from autoresearch.agent import write_managed_settings
+from autoresearch.agent import REHEARSAL_TOKEN, write_managed_settings
 from autoresearch.lab_manager import lock_status, process_start, start_server
 from autoresearch.lab_tools import Refusal
 from autoresearch.sessions import (
@@ -234,8 +234,17 @@ class Lab:
         """Write a control file of the fake podman-hpc (``fail_next``, ``fail_always``)."""
         (self.podman / "fake_podman" / name).write_text(text)
 
-    def sessions(self, **overrides: object) -> Sessions:
-        """A ``Sessions`` for this lab; the_lab.api is the in-process fake (``registry``, ``requests``)."""
+    def sessions(
+        self, agent_command: list[str] | None = None, **overrides: object
+    ) -> Sessions:
+        """A ``Sessions`` for this lab; the_lab.api is the in-process fake (``registry``, ``requests``).
+
+        ``agent_command`` replaces ``claude`` (``lab_manager.agent_command``); the token file then holds the
+        placeholder, the only token a scripted command may receive (``agent.read_claude_token``).
+        """
+        if agent_command is not None:
+            assert "config" not in overrides, "give agent_command or config, not both"
+            self.token_file.write_text(REHEARSAL_TOKEN + "\n")
         server = _load_fake_server()
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -254,7 +263,7 @@ class Lab:
                 image=self.image,
                 profiles={"testing": {role: ModelEffort(model="claude-haiku-5-5", effort="low") for role in ROLES}},
             ),
-            config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0),
+            config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, agent_command=agent_command),
             agent_flags=[NETWORK], claude_token=self.token_file, role_dir=self.root / "roles", mounts=mounts,
             api=httpx.Client(transport=httpx.MockTransport(handler), base_url="http://thelab"),
         )  # fmt: skip
