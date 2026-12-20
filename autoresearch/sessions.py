@@ -173,9 +173,10 @@ class LabManagerConfig(BaseModel):
         default; git alone keeps up to about 6 700 loose objects before it packs them).
     nudge_min_minutes : float
         Least minutes between two nudges of one agent (:meth:`Sessions.nudge`), so that events cannot make
-        a restart storm. PROVISIONAL, 15: an agent that ignores a nudge costs at most 4 container restarts
-        an hour, and one that answers it has the news delivered at its first tool call, so no second nudge
-        follows (my reasoning; Q-WAKE-1 (a)).
+        a restart storm. PROVISIONAL, 5, as long as the idle time a nudge already needs (:data:`IDLE_SECONDS`): an agent
+        that ignores its nudges is stopped by ``Control.wake``'s bound (``NUDGES_WITHOUT_PROGRESS``), not by this. It was
+        15 until the live run of 20 Dec 2026, where every student request that came after the postdoc's turn waited
+        14 minutes for it, though the postdoc answered each nudge at once (D-104).
     agent_command : list of str or None
         Replaces ``claude`` (the command and its arguments) in every agent container, for a rehearsal without a
         token (G40) and the site tests; ``None`` runs the real ``claude``. PRIVATE REPOSITORY ONLY: a command
@@ -194,7 +195,7 @@ class LabManagerConfig(BaseModel):
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)
     agent_folder_max_files: int = Field(200_000, ge=1)
-    nudge_min_minutes: float = Field(15, gt=0)
+    nudge_min_minutes: float = Field(5, gt=0)
     agent_command: list[str] | None = None
 
 

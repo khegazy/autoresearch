@@ -2212,3 +2212,19 @@ decisions, and what would reverse each.
   unaffected. The hunt also noted, unproved: `Control.wake` ends its pass at the first agent whose check raises, and the
   folder measurement may never reach agents listed after a slow, large folder. The stand-in's stop file time is not
   limited: the stand-in plays the professor and has no reason to delay its own nudges.
+
+**D-104. The least time between two nudges of one agent is 5 minutes, not 15 (builder, 20 Dec 2026, live run of P-002).**
+- **Why.** In the live run of 20 Dec, two report requests of student1-g2 (13:44 and 13:59 UTC) each waited 14 minutes
+  for the postdoc, and the professor's approvals then took 9 minutes each. The postdoc was nudged at 13:42:38, 13:57:48 and
+  14:13:19 and answered each nudge at once: what held it was `nudge_min_minutes` (15) since its previous nudge. The
+  reason given for 15 ("an agent that answers a nudge has the news delivered at its first tool call, so no second nudge
+  follows") misses news that arrives after that turn has ended.
+- **What is changed.** The default is 5 minutes, as long as the idle time a nudge already needs (`IDLE_SECONDS`). A
+  burst of events still gives one nudge, and an agent that ignores its nudges is stopped after three by
+  `NUDGES_WITHOUT_PROGRESS` in `Control.wake`. The value was the builder's provisional choice (Q-WAKE-1 (a)), not the owner's.
+- **Cost.** A busy postdoc may be resumed up to 12 times an hour instead of 4, each time only when news for it is
+  waiting; a lab that wants fewer sets `lab_manager.nudge_min_minutes` higher.
+- **Review.** At most about 11 nudges an hour per agent (5 minutes idle, the turn, up to 30 s to the next pass). Known,
+  as before: two agents that keep answering each other (a request thread) reset each other's bound, so only the models
+  end such an exchange; each nudge there is a real reply, not a lab mechanism repeating itself.
+- **What would reverse it.** Usage readings that show the extra resumes costing more than the waiting.

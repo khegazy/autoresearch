@@ -255,7 +255,7 @@ existing site test notes at `test_sessions_site.py:257-259`).
 **Waits and nudges (Revision 1).** As first written, every wait began with an allowed `Stop`, which marks the
 agent idle. `Control.wake` runs every 30 s (`control.py:1086-1098`, `:1306-1326`) and nudges an idle agent that has
 news (an event `catch_up_events` would deliver) once it has made no tool call for `IDLE_SECONDS` = 300 s, at most
-once per `nudge_min_minutes` = 15 (`sessions.py:95`, `:163`, `:904-913`). A nudge ends the container and starts a
+once per `nudge_min_minutes` = 15 when this was written, 5 since D-104 (`sessions.py:95`, `:163`, `:904-913`). A nudge ends the container and starts a
 new one (`Sessions.start(..., restart_reason="nudge")`). The waits of this scenario are 5 to 25 minutes long and
 news arrives during them (trial states, marks, approvals), so the scripted agents would be restarted at
 times set by the queue, not by the scenario: harmless only if every step is idempotent, and different from run to

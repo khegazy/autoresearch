@@ -160,9 +160,10 @@ What `nudge` requires, all of it, else it returns `False` and changes nothing:
    (`home/.claude/projects/*/<session id>.jsonl`, `lstat`) is younger than `IDLE_SECONDS` (300 s). A turn
    in progress writes the transcript as each message ends, so a long reply without a tool call looks
    quiet for its length; 300 s is longer than I expect one reply to be (my reasoning, to be measured in S2).
-4. The last nudge is at least `lab_manager.nudge_min_minutes` old: **15 minutes** (provisional). A burst
-   of events therefore gives one nudge; an agent that ignores it costs at most four container restarts an
-   hour; an agent that answers it has the news delivered at its first tool call, so no second nudge follows.
+4. The last nudge is at least `lab_manager.nudge_min_minutes` old: **5 minutes** (provisional), as long as the
+   idle time of step 3. A burst of events therefore gives one nudge. An agent that ignores its nudges is stopped by
+   the bound below, after three. It was 15 minutes until the live run of 20 Dec 2026, where each student request
+   that came after the postdoc's turn waited 14 minutes for it (D-104).
 
 **The stand-in** has no lab socket, so its Stop hook never reaches the lab: it is never in `idle_since`, and it has no journal events (its
 pings are files, `<10-digit seq>-<event>.json`, in `standin/inbox`). Its stop time is therefore the time of `~/.lab/stopped`

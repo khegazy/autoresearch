@@ -170,9 +170,7 @@ def test_a_nudge_does_not_wait_behind_a_wind_down_and_keeps_its_minimum_interval
     assert one.sessions.nudge(S1, "x") is True
     wait_for(lambda: lab.containers() == [f"test-lab--{S1}"], "the container")
     idle(one, S1)
-    assert (
-        one.sessions.nudge(S1, "x") is False
-    )  # nudge_min_minutes (15) have not passed
+    assert one.sessions.nudge(S1, "x") is False  # nudge_min_minutes (5) have not passed
 
 
 def test_events_in_a_burst_give_one_nudge(lab, one, quick):
@@ -252,8 +250,8 @@ def test_an_idle_standin_is_woken_once_by_each_new_ping(lab, standin):
     assert (
         wake_standin(lab, standin, transcript=400.0, stopped=400.0) == 0
     )  # the same ping again: it is older than the last nudge
-    rig.sessions.nudged["standin"] = time.time() - 300.0  # nudged 5 minutes ago
-    assert wake_standin(lab, standin, transcript=400.0, stopped=400.0, **{"0000000002-b": 0.0}) == 0  # a ping later than the last nudge, but nudge_min_minutes (15) have not passed  # fmt: skip
+    rig.sessions.nudged["standin"] = time.time() - 240.0  # nudged 4 minutes ago
+    assert wake_standin(lab, standin, transcript=400.0, stopped=400.0, **{"0000000002-b": 0.0}) == 0  # a ping later than the last nudge, but nudge_min_minutes (5) have not passed  # fmt: skip
     rig.sessions.nudged["standin"] = time.time() - 16 * 60.0
     assert (
         wake_standin(lab, standin, transcript=400.0, stopped=400.0) == 1
