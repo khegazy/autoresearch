@@ -2192,3 +2192,23 @@ decisions, and what would reverse each.
   that in phase 2 a scored trial waits for a review that is not built, so it would have held a student and silenced
   `lab.idle` for good; `scored` is therefore not in flight. No hidden-evaluation leak: hidden runs carry no student.
 - **What would reverse it.** A scorer fast enough that a finished trial is never seen waiting.
+
+**D-103. Agent-written times are checked: real dates, nothing far in the future (builder, 20 Dec 2026, adversarial hunt).**
+- **Why.** An adversarial hunt for halts, hangs and cheats proved two holes, both from files an agent writes in its own home:
+  - A usage reading whose `at` matched the time pattern but was no real date (month 13) made `Reading.epoch` raise in
+    every `usage_cycle`, before any other agent's reading was looked at. A 99 % reading then never paused the lab, and
+    `usage.reading_missing` was never raised.
+  - A far-future entry in a file named like the student's transcript (in any project folder of its home), or a file
+    time set ahead (`touch -d`), made `Sessions.last_turn` see the student as active for good: no `agent.idle`, no
+    `lab.idle`, and no nudge.
+- **What is built.** `records.Time` checks that the date exists (one place, so every record's time is checked). `last_turn`
+  takes the caller's clock and ignores any time later than it by more than `sessions.FUTURE_SKEW_S` (5 minutes, the
+  allowance the usage rule already used; the constant moved from `control.py`). Tests: `tests/test_hunt_review.py`.
+- **Review.** Each future entry is dropped on its own, so one such entry no longer hides the transcript's real turns
+  (which would let a working agent be nudged). `Submission.time_of`, the second check of a time a job wrote, now uses
+  `Time` too, so a date that cannot exist falls back to the present time instead of failing the result's record.
+- **Known, not fixed.** A process an agent leaves running in its container can keep writing present-time entries, so an
+  agent can still look active while idle. That only hides it from the idle checks; its trials, budget and reports are
+  unaffected. The hunt also noted, unproved: `Control.wake` ends its pass at the first agent whose check raises, and the
+  folder measurement may never reach agents listed after a slow, large folder. The stand-in's stop file time is not
+  limited: the stand-in plays the professor and has no reason to delay its own nudges.

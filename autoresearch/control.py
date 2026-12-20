@@ -66,6 +66,7 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
 from autoresearch.records import RunRecord, Time, read_record
 from autoresearch.sessions import (
+    FUTURE_SKEW_S,
     AdmissionDelayed,
     Sessions,
     admission_order,
@@ -81,7 +82,6 @@ logger = logging.getLogger(__name__)
 POLL_S = 30.0  # how often the usage files are read and the resume queue is looked at
 OWN_READING_S = 900.0  # while paused, the lab takes its own reading this often (spec Section 2.3, rule 2)
 DISPUTE_POINTS = 10.0  # spec Section 2.3, rule 4: the lab's reading this far below the pausing one is a dispute
-FUTURE_SKEW_S = 300.0  # a reading dated further ahead than this is not believed
 WIND_DOWN_POLL_S = 2.0  # how often a wind-down waiting for an answer checks whether the lab manager is shutting down
 SDK_TIMEOUT_S = 120.0  # the lab's own usage reading (one short `claude -p`)
 PROBE_TIMEOUT_S = 120.0  # the probe session: to draw something at its start, and to answer a request (PROVISIONAL, S13)
@@ -1357,7 +1357,7 @@ class Control:
         now, config = self.clock(), self.sessions.config
         active = {
             agent: max(
-                self.sessions.last_turn(agent, record.session_id) or 0.0,
+                self.sessions.last_turn(agent, record.session_id, now) or 0.0,
                 epoch(record.started_at) if record.started_at else 0.0,
             )
             for agent, record in self.sessions.load()[0].items()

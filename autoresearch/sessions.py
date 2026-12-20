@@ -106,6 +106,7 @@ TRANSITIONS: dict[str | None, set[str]] = {
 # stop nor the transcript's last write is younger than this: longer than one long model reply, which writes
 # nothing to the transcript until it ends (my reasoning, to be measured in S2; PROVISIONAL).
 IDLE_SECONDS = 300.0
+FUTURE_SKEW_S = 300.0  # an agent-written time (usage reading, transcript entry) further ahead than this is not believed
 # Spec Sec. 3.2 (``professor_present``, C-12 (d), R5-35): how recent the professor's typing must be, and how much of the end of the
 # postdoc's transcript or of the event journal is read to find it (a bound: older text is not looked at).
 PROFESSOR_WINDOW_S = 30 * 60
@@ -1066,7 +1067,9 @@ class Sessions:
                 else "the tmux session was missing"
             )
 
-    def last_turn(self, agent_id: str, session_id: str | None) -> float | None:
+    def last_turn(
+        self, agent_id: str, session_id: str | None, now: float
+    ) -> float | None:
         """Return the time of the agent's newest conversation entry (a message of the user or the model), or ``None`` without one.
 
         A transcript's last write is the time of its newest conversation entry, not the file's time: on the live run of
@@ -1075,8 +1078,11 @@ class Sessions:
         the run of 19 Dec 2026 kept the postdoc from every nudge (D-098). A tail with entries but no conversation entry among
         them adds nothing for the file (its last one is older than the whole tail); the file's time stands in only when the tail
         holds no timestamp at all, or a malformed one. Used by :meth:`nudge` and by the idle checks (``Control.idle``, D-101).
+        A time later than ``now`` (the caller's clock, seconds) and :data:`FUTURE_SKEW_S` is not believed: the home is the agent's to write, and a far-future
+        entry (or file time, ``touch -d``) would make it look active for good and silence ``agent.idle`` and ``lab.idle``
+        (adversarial review, 20 Dec 2026).
         """
-        written = []
+        written, limit = [], now + FUTURE_SKEW_S
         for p in (self.work_dir(agent_id) / "home").glob(
             f".claude/projects/*/{session_id}.jsonl"
         ):
@@ -1086,12 +1092,12 @@ class Sessions:
                     for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
                     if isinstance(e.get("timestamp"), str)
                 ]
-                turns = [e["timestamp"] for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)]  # fmt: skip
+                turns = [t for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY) for t in [datetime.fromisoformat(e["timestamp"]).timestamp()] if t <= limit]  # fmt: skip
                 if turns or not stamped:
-                    written.append(datetime.fromisoformat(max(turns)).timestamp() if turns else p.lstat().st_mtime)  # fmt: skip
+                    written.append(max(turns) if turns else p.lstat().st_mtime)
             except (OSError, ValueError):  # a malformed timestamp or an unreadable file
                 written.append(p.lstat().st_mtime)
-        return max(written, default=None)
+        return max((w for w in written if w <= limit), default=None)
 
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
@@ -1140,7 +1146,7 @@ class Sessions:
             now, home = time.time(), self.work_dir(agent_id) / "home"
             written = [
                 w
-                for w in [self.last_turn(agent_id, record.session_id)]
+                for w in [self.last_turn(agent_id, record.session_id, now)]
                 if w is not None
             ]
             # The stand-in has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file that its own Stop

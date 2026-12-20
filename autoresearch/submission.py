@@ -67,6 +67,8 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
     field_validator,
 )
 
@@ -80,7 +82,6 @@ from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
-    TIME_RE,
     Alert,
     Approach,
     ApprovalRequest,
@@ -92,6 +93,7 @@ from autoresearch.records import (
     RunResult,
     Strict,
     Subject,
+    Time,
     append_decision,
     approach_ended,
     batch_change,
@@ -2316,9 +2318,11 @@ class Submission:
 
     @staticmethod
     def time_of(written: dict[str, Any]) -> str:
-        """Return the ``at`` time a job script wrote, or the present time if it wrote none that is a time (spec Sec. 0)."""
-        at = written.get("at")
-        return at if isinstance(at, str) and re.fullmatch(TIME_RE, at) else utc_now()
+        """Return the ``at`` time a job script wrote, or the present time if it wrote none that is a time (spec Sec. 0, ``records.Time``)."""
+        try:
+            return TypeAdapter(Time).validate_python(written.get("at"))
+        except ValidationError:
+            return utc_now()
 
     def settle_experiment(
         self, batch: str, trials: list[str], status: str, meta: dict[str, Any]
