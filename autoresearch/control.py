@@ -1358,12 +1358,13 @@ class Control:
         if read_pause(self.state) is not None:
             return
         now, config = self.clock(), self.sessions.config
+        records = self.sessions.load()[0]
         active = {
             agent: max(
                 self.sessions.last_turn(agent, record.session_id, now) or 0.0,
                 epoch(record.started_at) if record.started_at else 0.0,
             )
-            for agent, record in self.sessions.load()[0].items()
+            for agent, record in records.items()
             if role_of(agent) == "student" and record.state == "running"
         }
         for agent, at in active.items():
@@ -1371,8 +1372,11 @@ class Control:
                 now - at >= config.student_idle_hours * 3600
                 and at > self._idle_reported.get(agent, -1.0)
             ):
+                # The student's last message, as with ``agent.no_progress``: the postdoc took a student idle on a refused
+                # tool call for one whose work had ended (live run, 20 Dec 2026; D-107).
+                said = self.sessions.last_words(agent, records[agent].session_id)
                 self._idle_reported[agent] = at
-                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent})  # fmt: skip
+                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent, "text": said})  # fmt: skip
         if (
             self.in_flight()
         ):  # after the students: a failure here must not silence ``agent.idle``

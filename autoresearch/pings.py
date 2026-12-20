@@ -142,6 +142,7 @@ REPLY_CHARS = 1500  # the most of an event's agent text one news line carries (D
 AGENT_TEXT = {
     "request.replied": "The reply",
     "agent.no_progress": "Its last message",
+    "agent.idle": "Its last message",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 

@@ -1656,7 +1656,7 @@ def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(tw
     (event,) = two.events("agent.idle")
     assert (
         event["subject"] == S1
-        and event["data"] == {"agent": S1}
+        and event["data"] == {"agent": S1, "text": ""}
         and "2 hours" in event["summary"]
     )
     turn(two, S1)  # its role's check every 20 minutes, say

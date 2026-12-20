@@ -2279,3 +2279,5 @@ decisions, and what would reverse each.
   so the news line still shows "..."; Claude Code's own messages (model `<synthetic>`, "No response requested.") are
   skipped; the text is read before the bound's count moves on, so an error there cannot lose the event; a cut reply keeps
   its pointer to the request's thread (D-105).
+- **Addendum (same day).** `agent.idle` carries the same text (`Control.idle`): at 21:07 the postdoc, woken by
+  student2-g10's two-hour idle ping, again called it expected, with nothing to tell it the student was asking a question.

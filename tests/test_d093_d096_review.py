@@ -180,16 +180,16 @@ def test_the_postdocs_news_of_a_stuck_student_says_its_last_message(tmp_path):
     """D-107: the text ``agent.no_progress`` carries follows its summary in the postdoc's news, cut to ``REPLY_CHARS``."""
     lab = make_phase1(tmp_path)
     emit(lab.sub.events, "agent.no_progress", "student1-g1", "stuck", data={"agent": "student1-g1", "text": "Yes or no? " + "x" * 3000})  # fmt: skip
-    line = next(
-        t
-        for t in news(lab, POSTDOC)["text"].splitlines()
-        if "agent.no_progress student1-g1" in t
-    )
+    emit(lab.sub.events, "agent.idle", "student1-g1", "idle", data={"agent": "student1-g1", "text": "I'm holding."})  # fmt: skip
+    lines = news(lab, POSTDOC)["text"].splitlines()
+    line = next(t for t in lines if "agent.no_progress student1-g1" in t)
     assert (
         ": stuck. Its last message: Yes or no? x" in line
         and line.endswith("...")
         and len(line) < REPLY_CHARS + 200
     )
+    # agent.idle carries the same text (D-107)
+    assert any(t.endswith("agent.idle student1-g1: idle. Its last message: I'm holding.") for t in lines)  # fmt: skip
 
 
 def test_the_students_role_file_does_not_promise_a_trial_of_few_steps():
