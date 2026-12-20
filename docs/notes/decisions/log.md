@@ -2245,4 +2245,7 @@ decisions, and what would reverse each.
   event hidden, which dropped the news; the text is now masked as `mark_reasons` is. A long reply could fill the 8 KiB of
   one delivery or catch-up, so a news line carries at most `REPLY_CHARS` (1500) characters of it and says where the rest
   is. Known: the owner console lists answered requests under "Waiting", with their status beside them.
+- **Addendum (same day).** Deployed, the role text alone did not move student2-g10: resumed into its own conversation, it
+  went on asking its terminal. The Stop gate's answer, which a student sees at the moment it stops, now also says that no
+  person reads the terminal and that the next step is the student's (`STUDENT_BLOCK`; spec Sec. 5.4 table).
 - **What would reverse it.** A lab tool that shows a request's thread, if agents use it.

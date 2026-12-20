@@ -1563,7 +1563,7 @@ holds, otherwise `block` with the reason shown.
 
 | Role | Phase | Allow when | Reason given on `block` |
 | --- | --- | --- | --- |
-| Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; a candidate of its approach is under hidden evaluation (D-085; `verdict.released` wakes it); it sees no problem; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. Continue your approach, or call `request_postdoc` with reason `blocked` if you are stuck." |
+| Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; a candidate of its approach is under hidden evaluation (D-085; `verdict.released` wakes it); it sees no problem; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. No person reads this terminal, so nothing asked here is answered: take your approach's next step yourself, or call `request_postdoc` with reason `blocked` if you are stuck." (D-105) |
 | Student | 2 on | As Phase 1, or its checkpoint is in date; but never while a question on its own key finding is unanswered (Plan L401) | As Phase 1, or "Answer the open question on your finding F-…" |
 | Postdoc | all | Always | — |
 | Skeptic, reviewer, investigator | 2 on | Its assigned audit, review or investigation is submitted | "Your assignment <id> is not submitted yet." |

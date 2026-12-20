@@ -116,9 +116,10 @@ CANDIDATE_STATUS = {
     "rejected": "candidate rejected", "not_judged": "candidate not judged",
 }  # fmt: skip
 STUDENT_BLOCK = (
-    "No trial is running, no request is open and no report is submitted. Continue your approach, "
-    "or call request_postdoc with reason blocked if you are stuck."
-)
+    "No trial is running, no request is open and no report is submitted. No person reads this terminal, so nothing "
+    "asked here is answered: take your approach's next step yourself, or call request_postdoc with reason blocked if "
+    "you are stuck."
+)  # the terminal sentence: a student of the live run of 20 Dec 2026 asked its terminal for a go-ahead through 8 blocks a turn (D-105)
 
 
 class LabView:
