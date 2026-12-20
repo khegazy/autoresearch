@@ -2228,3 +2228,21 @@ decisions, and what would reverse each.
   as before: two agents that keep answering each other (a request thread) reset each other's bound, so only the models
   end such an exchange; each nudge there is a real reply, not a lab mechanism repeating itself.
 - **What would reverse it.** Usage readings that show the extra resumes costing more than the waiting.
+
+**D-105. A reply in a request reaches the other side in its news, and a student is told no one reads its terminal (builder, 20 Dec 2026, live run of P-002).**
+- **Why.** In the live run of 20 Dec, the postdoc's reply to student2-g10's screen report (R-0054, 14:57 UTC) allowed one
+  nomination after a ten-seed comparison. The reply went only into the request's message thread, and students do not
+  read threads (one call in fourteen student sessions). The student ran the comparison, then asked its own terminal
+  for a go-ahead and waited there from 16:16 to 16:39, held by the Stop gate eight times a turn and stopped by the nudge
+  bound. The postdoc's two new replies (16:34, 16:35) reached it only as "postdoc replied in R-0054, now answered", and
+  its `lab_state` did not list an answered request, so it took them for the old, closed one.
+- **What is changed.** `reply_request` puts the reply's text in the `request.replied` event (`data.text`), and the news
+  line of that event ends with "The reply: <text>" on one line (`LabView.items`), for both sides. A student's `lab_state`
+  lists its `answered` requests as well as `open` and `held` ones. `roles/student.md` says that no person reads the
+  terminal, that the steps the role gives are the student's to take, and that the postdoc's replies are read and acted on.
+- **Cost.** A reply's text (at most `message_max_chars`) is written to the journal as well as to the thread.
+- **Review.** Two defects were fixed before commit. Typed text that looks like a hidden id ("pH-100000") made the whole
+  event hidden, which dropped the news; the text is now masked as `mark_reasons` is. A long reply could fill the 8 KiB of
+  one delivery or catch-up, so a news line carries at most `REPLY_CHARS` (1500) characters of it and says where the rest
+  is. Known: the owner console lists answered requests under "Waiting", with their status beside them.
+- **What would reverse it.** A lab tool that shows a request's thread, if agents use it.

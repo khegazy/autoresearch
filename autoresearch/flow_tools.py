@@ -39,7 +39,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.lab_view import LabView, has_work
-from autoresearch.pings import emit
+from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import (
@@ -997,7 +997,10 @@ class FlowTools:
         self.rewrite(updated)
         # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
         to = request.student if agent.role == "postdoc" else "postdoc"
-        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id})  # fmt: skip
+        # The reply's text rides in the event, so the news line carries it (``LabView.items``): on the live run of 20 Dec 2026 a
+        # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
+        # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id, "text": _HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports
