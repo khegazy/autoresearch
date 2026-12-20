@@ -54,7 +54,7 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import Sessions, role_of
 from autoresearch.show import show
-from autoresearch.submission import CANCELLABLE, POOLED, Submission
+from autoresearch.submission import IN_FLIGHT, POOLED, Submission
 from autoresearch.trial import write_durable
 from autoresearch.trial_tools import ALL_ROLES, TrialTools
 
@@ -285,22 +285,22 @@ class LabView:
         )
 
     def in_flight(self) -> bool:
-        """Return whether a student's trial is queued or running, or a candidate is under evaluation, as the agents see them.
+        """Return whether a student's trial is in flight (:data:`~autoresearch.submission.IN_FLIGHT`: queued, running or waiting for the scorer), or a candidate is under evaluation, as the agents see them.
 
         Hidden runs carry no student, and a candidate shows ``under_evaluation`` until its verdict's release time, so the
         answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
         """
         sub = self.sub
         # a candidate is ``under_evaluation`` until its verdict is released (``TrialTools.ranked``); released ones are a subset
-        return any(r.student and sub.state(t) in CANCELLABLE for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
+        return any(r.student and sub.state(t) in IN_FLIGHT for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
 
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
 
-        A student with a trial still ``pending`` to ``running`` (:data:`~autoresearch.submission.CANCELLABLE`), of any approach (a report the professor
+        A student with a trial still ``pending`` to ``finished`` (:data:`~autoresearch.submission.IN_FLIGHT`), of any approach (a report the professor
         rejected while trials still run), is left out until they end: the automatic replacement waits (Q-FLOW-2, D-073).
         """
-        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in CANCELLABLE}  # fmt: skip
+        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
 
     def blocks_file(self, agent_id: str) -> Path:
@@ -311,8 +311,9 @@ class LabView:
         """Answer the ``Stop`` hook (spec Sec. 5.4, rule table): ``{decision: allow|block, reason}``.
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
-        ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial is
-        in flight, a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
+        ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial of its own is in
+        flight (:data:`~autoresearch.submission.IN_FLIGHT`, also while it waits for the scorer: the live run of 20 Dec 2026
+        blocked a student whose trial had finished, and it polled until the score came), a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
         with an extension requested ... usage pause, an approval pending, queue held"), it sees no problem (:meth:`problems_of`; the first
@@ -341,7 +342,7 @@ class LabView:
             )
 
         holds = (
-            any(sub.state(t) in CANCELLABLE for t, r in sub.runs.items() if r.student == me)
+            any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
             or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
@@ -445,7 +446,7 @@ class LabView:
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
                 "digest_due": latest if latest and not (sub.notebook / "digests" / f"{latest}.commentary.md").exists() else None,
                 "students": [{
-                    "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in CANCELLABLE),
+                    "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
                     "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
                     "paused": sub.agent_state(s) == "paused",
                     "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
@@ -555,7 +556,7 @@ class LabView:
         flying = [
             t
             for t in sub.approach_trials(approach.id, frozenset({"agent"}))
-            if sub.state(t) in CANCELLABLE
+            if sub.state(t) in IN_FLIGHT
         ]
         waiting = next(
             (r for r in reversed(mine) if value(r) in (None, "accepted_by_postdoc")),
@@ -652,7 +653,7 @@ class LabView:
             owed, line = sub.summary_due(a.id), (a.claim.splitlines() or [""])[0]
             entries.append({
                 "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
-                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in CANCELLABLE],
+                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
                 "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
                 "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
             })  # fmt: skip

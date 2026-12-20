@@ -487,7 +487,11 @@ IN_JOB = (
 CANCELLABLE = (
     "pending",
     *IN_JOB,
-)  # also the trials "in flight" (lab_view, flow_tools, console)
+)
+IN_FLIGHT = (
+    *CANCELLABLE,
+    "finished",
+)  # the trials "in flight" (lab_view, flow_tools, console): not yet ended, or ended and waiting for the scorer (live run, 20 Dec 2026)
 LAB_FAULTS = frozenset(
     {"node_fault", "submit_lost", "scorer_error", "lab_io", "job_lost"}
 )  # not charged to the student

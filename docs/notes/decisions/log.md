@@ -2179,3 +2179,16 @@ decisions, and what would reverse each.
   starts again rather than being reported twice. The 20 minutes in the student role and the 2 hours of
   `student_idle_hours` are set separately; lowering the setting below 20 minutes would report waiting students.
 - **What would reverse it.** A lab that reaches its people by another channel, such as a live dashboard the owner watches.
+
+**D-102. A trial waiting for the scorer is in flight (builder, 20 Dec 2026, live run of P-002).**
+- **Why.** In the live run of 20 Dec, student1-g2's trial had finished and waited for the scorer. The student's Stop hook
+  counted only `pending` to `running` as in flight, so it blocked the student's stop three times with "No trial is
+  running…", and the student polled `get_trial` every few seconds until the score came.
+- **What is built.** One set, `submission.IN_FLIGHT` (`CANCELLABLE` and `finished`), is what "in flight" means everywhere:
+  the Stop hook, `LabView.in_flight` (`lab.idle`), the replacement of a finished student, the closing report's check,
+  the postdoc's and the student's counts of trials in flight, and the console's count. `CANCELLABLE` stays what may be
+  cancelled, and the console's queue table.
+- **Review.** Counting every unsettled trial (everything short of `counted`) was the first version. The review found
+  that in phase 2 a scored trial waits for a review that is not built, so it would have held a student and silenced
+  `lab.idle` for good; `scored` is therefore not in flight. No hidden-evaluation leak: hidden runs carry no student.
+- **What would reverse it.** A scorer fast enough that a finished trial is never seen waiting.

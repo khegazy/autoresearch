@@ -140,7 +140,7 @@ must come from the scorer.
 
 ## Your Stop
 
-The lab lets you stop only while something is in flight for you: a trial running, a request or approval waiting for
+The lab lets you stop only while something is in flight for you: a trial not yet scored, a request or approval waiting for
 an answer, a report awaiting a verdict, or a candidate under hidden evaluation (the lab wakes you when its verdict is
 released). Otherwise it answers: "No trial is running, no request is open and no
 report is submitted. Continue your approach, or call request_postdoc with reason blocked if you are stuck." Then

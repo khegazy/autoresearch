@@ -115,7 +115,7 @@ from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.sessions import role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
-from autoresearch.submission import CANCELLABLE, Settings, Wandb
+from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
 
 logger = logging.getLogger(__name__)
@@ -1201,7 +1201,7 @@ class Console:
         figures = {
             "experiments finished": len(ended), "experiments running": sum(a.status in ("agreed", "student_choice_stands") and a.id not in ended for a in approaches),
             "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
-            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in CANCELLABLE), "open ideas": len(view.ideas()),
+            "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
         }  # fmt: skip
         out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
         out.append("<h2>Direction</h2>")

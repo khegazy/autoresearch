@@ -1344,7 +1344,7 @@ class Control:
 
         1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
            postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student.
-        2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued or running, or a candidate under
+        2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued, running or waiting for the scorer, or a candidate under
            evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
            running student active for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
 

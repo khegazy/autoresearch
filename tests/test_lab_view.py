@@ -354,6 +354,14 @@ def test_in_flight_counts_a_students_trial_and_a_candidate_under_evaluation_and_
     assert lab.view.in_flight() is True
     lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
     assert lab.view.in_flight() is False
+    [trial] = submit(lab)
+    for step in ("queued", "running", "finished"):
+        lab.sub.move([trial], step)
+    assert lab.view.in_flight() is True  # waiting for the scorer is lab work
+    lab.sub.move([trial], "scored")
+    assert (
+        lab.view.in_flight() is False
+    )  # scored: phase 2's review (not built) must not silence lab.idle for good
     assert lab.call(lab.agent, "nominate_candidate", approach="A-001", commit="e" * 40)["status"] == "under_evaluation"  # fmt: skip
     assert lab.view.in_flight() is True
 
@@ -490,21 +498,33 @@ def test_a_student_with_nothing_in_flight_is_blocked_with_the_spec_reason(tmp_pa
 
 
 @pytest.mark.parametrize(
-    "state", ["pending", "approved", "queued", "running", "submit_unknown"]
+    "state", ["pending", "approved", "queued", "running", "submit_unknown", "finished"]
 )
 def test_a_trial_in_flight_lets_the_student_stop(tmp_path, state):
+    """Until its trial is counted, the student waits for the lab: a finished trial waits for the scorer (live run, 20 Dec 2026)."""
     lab = make_phase1(tmp_path)
     [trial] = submit(lab)  # approved: nothing holds it
-    for step in {"pending": ["pending"], "approved": [], "queued": ["queued"], "running": ["queued", "running"], "submit_unknown": ["submit_unknown"]}[state]:  # fmt: skip
+    ran = ["queued", "running", "finished"]
+    for step in {"pending": ["pending"], "approved": [], "queued": ["queued"], "running": ["queued", "running"], "submit_unknown": ["submit_unknown"], "finished": ran}[state]:  # fmt: skip
         lab.sub.move([trial], step)
     assert lab.sub.state(trial) == state
     assert stop(lab)["decision"] == "allow"
 
 
-def test_a_finished_or_cancelled_trial_does_not_let_the_student_stop(tmp_path):
+def test_a_counted_or_cancelled_trial_does_not_let_the_student_stop(tmp_path):
     lab = make_phase1(tmp_path)
     [trial] = submit(lab)
     lab.sub.cancel_trial(lab.agent, CancelTrial(trial=trial))
+    assert stop(lab)["decision"] == "block"
+    [trial] = submit(lab)
+    lab.sub.move([trial], "queued")
+    for step in ("running", "finished", "scored"):
+        lab.sub.move([trial], step)
+    assert (
+        stop(lab)["decision"] == "block"
+    )  # scored: phase 2's review (not built) must not hold the student for good
+    for step in ("reviewed", "counted"):
+        lab.sub.move([trial], step)
     assert stop(lab)["decision"] == "block"
 
 
