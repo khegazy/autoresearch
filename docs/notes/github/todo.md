@@ -15,12 +15,14 @@ updated 2026-12-19.
 
 #1 to #38 were merged by 19 Dec 2026. Open:
 
-1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-103): a
+1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-105): a
    `not_judged` commit may be nominated once more, the stand-in is woken by its pings, the postdoc may answer in a closed
    request and hears of a stuck student, less noise reaches the professor, a compaction while idle no longer stops the
    lab from waking an agent, a replaced student's share can no longer be raised, the postdoc sees each share beside what was spent, and an idle lab or student is reported (Q-FLOW-3,
    your rule). Also: a trial waiting for the scorer counts as in flight (D-102), agent-written times are checked so an
-   agent cannot switch off the usage pause or the idle pings (D-103, found by an adversarial hunt), and the site tests
+   agent cannot switch off the usage pause or the idle pings (D-103, found by an adversarial hunt), an agent is nudged at
+   most every 5 minutes rather than 15 (D-104), a reply in a request reaches the other side with its text and a student is
+   told no person reads its terminal (D-105), and the site tests
    are up to date with the code and pass on Perlmutter. Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge
