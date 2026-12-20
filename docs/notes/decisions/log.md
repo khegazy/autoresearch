@@ -2249,3 +2249,15 @@ decisions, and what would reverse each.
   went on asking its terminal. The Stop gate's answer, which a student sees at the moment it stops, now also says that no
   person reads the terminal and that the next step is the student's (`STUDENT_BLOCK`; spec Sec. 5.4 table).
 - **What would reverse it.** A lab tool that shows a request's thread, if agents use it.
+
+**D-106. A lab tool call refused by Claude Code's permission check goes to the postdoc (builder, 20 Dec 2026, live run of P-002).**
+- **Why.** At 18:18 UTC on 20 Dec, Claude Code's auto-mode classifier refused student2-g10's close report as "Deception
+  or Mistreatment of Humans". The student judged that asking the postdoc would route around the refusal, so it waited at
+  its terminal for a person, and the Stop gate let it go eight times a turn. Its approach could not end, so it could not
+  be replaced.
+- **What is changed.** `roles/student.md` says that such a refusal goes to the postdoc as a `blocked` request naming the
+  tool and quoting the refusal; that this is how the lab handles it, not a way around it; and that the call is tried
+  again only when the postdoc says so, never reworded to pass the check.
+- **Open.** Whether lab tools should skip the classifier altogether (a managed allow rule `mcp__lab__*`) is the owner's
+  decision, Q-PERM-1.
+- **What would reverse it.** The owner choosing Q-PERM-1 (a).
