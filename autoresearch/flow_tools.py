@@ -1301,7 +1301,7 @@ class FlowTools:
                 value=change,
             )
             if has_work(change):
-                emit(sub.events, "budget.allocated", problem.id, f"the postdoc gave {a.student} a share of {problem.id}", data={"agent": a.student})  # fmt: skip
+                emit(sub.events, "budget.allocated", problem.id, f"the postdoc set {a.student}'s share of {problem.id} to {a.node_hours:g} node-hours and {a.trials} trials", data={"agent": a.student})  # fmt: skip
             return {"allocation": {**change, "node_hours": a.node_hours}}
         return self.ask_approval(
             agent,
