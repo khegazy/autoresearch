@@ -118,6 +118,8 @@ TRANSCRIPT_TAIL_BYTES = (
 # Keys that mark an entry Claude Code wrote itself (a prompt it added, a compaction's summary, a note for the transcript's reader), not a
 # message of the user or the model: such an entry is not a turn (``Sessions.nudge``, D-098) and not the professor's typing (``professor_typed``).
 CLAUDE_OWN_ENTRY = ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
+# Claude Code's refusal of a tool call in auto mode, as its transcript holds it (2.1.336; ``Sessions.refusals``, Q-PERM-1)
+REFUSED = "denied by the Claude Code auto mode classifier"
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
@@ -506,6 +508,9 @@ class Sessions:
     # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
+    lab_tools: frozenset[str] = (
+        frozenset()
+    )  # wired by ``lab_manager.serve``: the lab tools' names (``refusals``)
     podman: str = field(init=False)
     _locks: dict[str, threading.RLock] = field(default_factory=dict, repr=False)
 
@@ -1124,6 +1129,46 @@ class Sessions:
                         "<hidden>", " ".join(" ".join(texts).split())
                     )[: REPLY_CHARS + 1]
         return ""
+
+    def refusals(
+        self, agent_id: str, session_id: str | None, now: float
+    ) -> list[tuple[float, str]]:
+        """Return ``(time, tool)`` for each lab tool call that Claude Code's auto-mode check refused, oldest first.
+
+        Read from the end of the agent's transcript (:data:`TRANSCRIPT_TAIL_BYTES`): a ``tool_result`` holding
+        :data:`REFUSED`, for a ``tool_use`` of ``mcp__lab__<name>`` with ``<name>`` in :attr:`lab_tools`. The refused call
+        never reaches the lab, so this is the only place it shows (Q-PERM-1, owner, 20 Dec 2026: the professor is pinged).
+        The transcript is the agent's to write, so only a known tool name is returned (no text of the entry, and the
+        refusal's reason reaches the postdoc in the student's own request), and a time later than ``now`` is ``now``:
+        a forged future entry cannot hide the refusals after it. A call whose ``tool_use`` lies before the tail is missed.
+        """
+        found: list[tuple[float, str]] = []
+        for p in (self.work_dir(agent_id) / "home").glob(f".claude/projects/*/{session_id}.jsonl"):  # fmt: skip
+            try:
+                entries = tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+            except OSError:
+                continue
+            tools: dict[str, str] = {}
+            for e in entries:
+                message = e.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for b in content if isinstance(content, list) else []:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "tool_use" and isinstance(b.get("id"), str) and isinstance(b.get("name"), str):  # fmt: skip
+                        tools[b["id"]] = b["name"]
+                    elif b.get("type") == "tool_result" and (tool := tools.get(str(b.get("tool_use_id")), "")).startswith("mcp__lab__") and tool[10:] in self.lab_tools:  # fmt: skip
+                        text = b.get("content")
+                        text = text if isinstance(text, str) else " ".join(str(x.get("text", "")) for x in text if isinstance(x, dict)) if isinstance(text, list) else ""  # fmt: skip
+                        try:
+                            at = datetime.fromisoformat(
+                                str(e.get("timestamp"))
+                            ).timestamp()
+                        except ValueError:
+                            continue
+                        if REFUSED in text:
+                            found.append((min(at, now), tool[10:]))
+        return sorted(found)
 
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).

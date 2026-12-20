@@ -1248,6 +1248,7 @@ def _lab_tools(
             trials.candidates,
         )
         sessions.catch_up_events = view.catch_up
+        sessions.lab_tools = frozenset(t.name for t in tools)
 
     def step() -> None:
         for one in steps:

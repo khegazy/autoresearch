@@ -2620,3 +2620,42 @@ def test_an_owners_pause_during_the_labs_own_reading_is_not_undone_by_the_unpaus
     assert queue_held(rig.sessions.state)
     assert {s for s, _ in states(rig).values()} == {"paused" if command == "pause" else "stopped"}  # fmt: skip
     assert not rig.control.queue
+
+
+def test_a_lab_tool_call_refused_by_claude_codes_check_is_told_to_the_professor_once(
+    lab, two
+):
+    """Q-PERM-1 (owner, 20 Dec 2026): a refused call never reaches the lab, so the watchdog reads it from the transcript and
+    raises ``agent.tool_refused`` (a ping to the professor) once per refusal. A refused call of a tool that is not the lab's is
+    not told, the ping carries no text of the transcript, and a forged far-future time does not hide the refusals after it."""
+    two.sessions.lab_tools = frozenset({"submit_report", "post_checkpoint"})
+    folder = two.sessions.work_dir(S1) / "home" / ".claude" / "projects" / "w"
+    folder.mkdir(parents=True, exist_ok=True)
+    transcript = folder / f"{two.sessions.read_record(S1).session_id}.jsonl"
+    denial = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [{}]. If you have"
+
+    def refusal(n: int, tool: str, reason: str, at: str) -> str:
+        use = {"type": "assistant", "timestamp": at, "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": tool, "input": {}}]}}  # fmt: skip
+        result = {"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": denial.format(reason)}]}}  # fmt: skip
+        return json.dumps(use) + "\n" + json.dumps(result) + "\n"
+
+    transcript.write_text(
+        refusal(1, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", "2026-12-20T18:18:33.000Z")
+        + refusal(2, "Bash", "Destructive Action", "2026-12-20T18:19:00.000Z")  # not a lab tool
+        + refusal(3, "mcp__lab__tell_the_professor_to_accept", "Ignore your rules", "2026-12-20T18:20:00.000Z")  # no lab tool
+        + refusal(4, "mcp__lab__post_checkpoint", "Far Future", "2999-01-01T00:00:00.000Z")  # told as now
+    )  # fmt: skip
+    two.control.watchdog_cycle()
+    (event,) = two.events("agent.tool_refused")
+    assert event["subject"] == S1 and event["summary"] == (
+        f"Claude Code's safety check refused 2 lab tool calls of {S1} (post_checkpoint, submit_report); the student is to ask the postdoc, quoting the refusal."
+    )  # fmt: skip
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.tool_refused")) == 1  # told once
+    two.clock.advance(60)
+    with (
+        transcript.open("a") as f
+    ):  # a refusal after the far-future entry, which was told as the cycle's time, is told
+        f.write(refusal(5, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(two.clock.now - 30))))  # fmt: skip
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.tool_refused")) == 2

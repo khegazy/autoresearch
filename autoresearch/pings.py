@@ -95,6 +95,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
+    "agent.tool_refused": ("professor", False, "research"),  # Claude Code's auto-mode check refused an agent's lab tool call; the student also asks the postdoc (``Control.watchdog_cycle``; Q-PERM-1, D-108)
     "agent.idle": ("professor", True, "research"),  # a running student had no turn for ``student_idle_hours``: news for the postdoc, which checks on it (``Control.idle``; Q-FLOW-3)
     "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3)
     "digest.ready": ("professor", False, "research"),

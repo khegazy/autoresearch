@@ -1421,6 +1421,8 @@ class Control:
            the cycle.
         4. **Memory.** Free memory below ``admission_min_free_gib`` raises ``lab.memory_pressure``
            once until it recovers. Nothing is stopped: that is the owner's call (Q-CTRL-2).
+        5. **Refused calls.** A lab tool call of a running agent that Claude Code's auto-mode check refused
+           (``Sessions.refusals``) raises ``agent.tool_refused`` for the professor once (Q-PERM-1, D-108); it runs in step 1's loop.
         """
         now, config = self.clock(), self.sessions.config
         records, _ = self.sessions.load()
@@ -1453,6 +1455,26 @@ class Control:
                     del self._deaths[agent]
                     self.sessions.stop(agent, reason="crash_loop", state="stopped")
                 emit(self.events, "agent.died", agent, f"{agent} died and was " + ("stopped after repeated deaths" if loop else "started again") + f": {text[-120:]}", data={"agent": agent})  # fmt: skip
+            # A lab tool call refused by Claude Code's own check never reaches the lab: the professor is told, once per refusal
+            # (Q-PERM-1, owner, 20 Dec 2026). The newest time told is kept beside the nudge count, so a restart tells nothing twice.
+            told = self.state / "agents" / agent / "refused"
+            try:
+                last = float(told.read_text()) if told.exists() else 0.0
+                if new := [
+                    r
+                    for r in self.sessions.refusals(agent, record.session_id, now)
+                    if r[0] > last
+                ]:
+                    tools = ", ".join(sorted({tool for _, tool in new}))
+                    emit(self.events, "agent.tool_refused", agent, f"Claude Code's safety check refused {len(new)} lab tool call{'s' * (len(new) > 1)} of {agent} ({tools}); the student is to ask the postdoc, quoting the refusal.", data={"agent": agent})  # fmt: skip
+                    write_durable(told, repr(new[-1][0]))
+            except (
+                OSError,
+                ValueError,
+            ):  # the rest of the cycle still runs; the next one tries again
+                logger.exception(
+                    "%s: the check for refused lab tool calls failed", agent
+                )
             if role_of(agent) != "student":
                 continue
             since = max(times.get(agent, 0.0), *(datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() for t in (record.started_at, None if record.stop_reason == "nudge" else record.stopped_at) if t))  # fmt: skip

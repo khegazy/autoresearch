@@ -2281,3 +2281,21 @@ decisions, and what would reverse each.
   its pointer to the request's thread (D-105).
 - **Addendum (same day).** `agent.idle` carries the same text (`Control.idle`): at 21:07 the postdoc, woken by
   student2-g10's two-hour idle ping, again called it expected, with nothing to tell it the student was asking a question.
+
+**D-108. A lab tool call refused by Claude Code's permission check pings the professor (owner, 20 Dec 2026, Q-PERM-1).**
+- **Why.** The owner chose to keep Claude Code's auto-mode check on lab tools (Q-PERM-1 (b)) and asked that each such
+  refusal be raised to the professor with a ping. A refused call never reaches the lab, so nothing in the lab saw it.
+- **What is changed.** The watchdog (`Control.watchdog_cycle`, every `watchdog_minutes`) reads each running agent's
+  transcript for refused lab tool calls (`Sessions.refusals`) and raises `agent.tool_refused` (to the professor, not
+  urgent) once per new refusal, at most one event per agent per pass. The newest time told is kept in
+  `state/agents/<id>/refused`, so a restart tells nothing twice. The ping names only the refused tools, each checked
+  against the lab's own tool names (`Sessions.lab_tools`), and no text of the transcript: the transcript is the agent's to
+  write, so a forged entry could otherwise carry a message to the professor. The refusal's reason reaches the postdoc in
+  the student's own request (D-106). An entry dated in the future is taken as the pass's time, so it cannot hide later
+  refusals.
+- **Review (adversarial, Opus, medium).** It found the event missing from the table test (fixed), free text passing the
+  first reason and tool patterns (fixed as above), an `OSError` in the new step that would skip the rest of the watchdog
+  pass (now logged, the pass goes on), the near-future hiding (fixed) and the docstring (step 5 added). Not fixed: a
+  refused call whose `tool_use` lies before the last 1 MiB of the transcript is missed.
+- **Cost.** A ping can come up to `watchdog_minutes` (30) after the refusal; one read of the end of each running agent's
+  transcript per watchdog pass.
