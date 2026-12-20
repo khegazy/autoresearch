@@ -69,6 +69,7 @@ from autoresearch.agent import (
 )
 from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
+from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE
 from autoresearch.trial import _IMAGE, utc_now, write_durable
@@ -1099,6 +1100,30 @@ class Sessions:
             except (OSError, ValueError):  # a malformed timestamp or an unreadable file
                 written.append(p.lstat().st_mtime)
         return max((w for w in written if w <= limit), default=None)
+
+    def last_words(self, agent_id: str, session_id: str | None) -> str:
+        """Return the text of the agent's newest model message in its transcript, whitespace collapsed, or ``""`` without one.
+
+        Said to the postdoc with ``agent.no_progress`` (D-107): on the live run of 20 Dec 2026 a student held at the nudge bound
+        was asking its terminal, which no person reads, for a decision, and the postdoc, told only that it made no progress,
+        took the silence for a finished approach. Messages Claude Code writes itself (model ``<synthetic>``, such as "No response
+        requested." after an interrupt) are skipped. Hidden-looking ids are masked, as in a reply (D-105); the text is cut one
+        character past ``REPLY_CHARS``, so ``LabView.items`` still shows that it was cut.
+        """
+        for p in (self.work_dir(agent_id) / "home").glob(f".claude/projects/*/{session_id}.jsonl"):  # fmt: skip
+            try:
+                entries = tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+            except OSError:
+                continue
+            for e in reversed(entries):
+                message = e.get("message")
+                content = message.get("content") if e.get("type") == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>" else None  # fmt: skip
+                texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)] if isinstance(content, list) else []  # fmt: skip
+                if texts:
+                    return _HIDDEN_ID.sub(
+                        "<hidden>", " ".join(" ".join(texts).split())
+                    )[: REPLY_CHARS + 1]
+        return ""
 
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).

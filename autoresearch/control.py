@@ -1258,10 +1258,13 @@ class Control:
                 if (
                     count == NUDGES_WITHOUT_PROGRESS
                 ):  # the owner is told once, until the agent makes progress
+                    said = self.sessions.last_words(
+                        agent, record.session_id
+                    )  # before the count moves on, so the event is not lost
                     write_durable(file, json.dumps([count + 1, at]))
                     if agent not in self._no_progress:
                         self._no_progress.add(agent)
-                        emit(self.events, "agent.no_progress", agent, f"{agent} was nudged {count} times with no progress in between and is nudged no more", data={"agent": agent})  # fmt: skip
+                        emit(self.events, "agent.no_progress", agent, f"{agent} was nudged {count} times with no progress in between and is nudged no more", data={"agent": agent, "text": said})  # fmt: skip
                 continue
             try:
                 if self.sessions.nudge(agent, STANDIN_PROMPT if standin else FIRST_PROMPT):  # fmt: skip
@@ -1451,8 +1454,9 @@ class Control:
             since = max(times.get(agent, 0.0), *(datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() for t in (record.started_at, None if record.stop_reason == "nudge" else record.stopped_at) if t))  # fmt: skip
             if now - since > config.no_progress_hours * 3600:
                 if agent not in self._no_progress:
+                    said = self.sessions.last_words(agent, record.session_id)
                     self._no_progress.add(agent)
-                    emit(self.events, "agent.no_progress", agent, f"{agent} has made no progress for {config.no_progress_hours} hours", data={"agent": agent})  # fmt: skip
+                    emit(self.events, "agent.no_progress", agent, f"{agent} has made no progress for {config.no_progress_hours} hours", data={"agent": agent, "text": said})  # fmt: skip
             else:
                 self._no_progress.discard(agent)
         self._check_folders()

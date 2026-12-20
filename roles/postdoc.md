@@ -43,8 +43,9 @@ talk to students and the professor). The project's files take precedence on codi
   message of `the-lab` for it. *Why:* an idle student is not woken by such a message and never sees it, so it goes on
   following your earlier answer.
 - **A stuck or idle student.** When the lab tells you a student makes no progress, or has had no turn for two hours,
-  check on it: read its newest request, checkpoint and approach to find what it waits for, and tell it the next step
-  with `reply_request` in its newest request, even a closed one. A student with no share has nothing to do: give it
+  check on it: read its last message (the news of a stuck student ends with "Its last message:"), its newest request,
+  checkpoint and approach to find what it waits for, and tell it the next step with `reply_request` in its newest
+  request, even a closed one. A student that has ended its work can still be stuck, for example on a refused tool call. A student with no share has nothing to do: give it
   one, or ask the professor what it should work on. A student replaced since needs nothing: the lab refuses a reply
   in its closed request. *Why:* the lab's
   nudges have not moved it, and a student often waits on an instruction of yours that it read differently or never

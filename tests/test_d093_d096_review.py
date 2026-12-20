@@ -5,6 +5,7 @@ Each test states the rule it expects.
 
 from __future__ import annotations
 
+import json
 import time
 
 from autoresearch.control import (
@@ -14,7 +15,7 @@ from autoresearch.control import (
     progress_times,
 )
 from autoresearch.durable import JsonlLog, read_jsonl
-from autoresearch.pings import emit
+from autoresearch.pings import REPLY_CHARS, emit
 from autoresearch.records import Request, find_record
 from autoresearch.trial import utc_now
 
@@ -102,6 +103,20 @@ def test_the_student_at_the_nudge_bound_is_woken_by_the_postdocs_answer(lab, qui
     ]  # what ``LabView.catch_up`` returns for the student; the format of a line is ``LabView.items``'s
     rig.sessions.catch_up_events = lambda agent, after: lines
     before = run_calls(lab)
+    # D-107: the student's last message, as it asks its terminal (old, so the transcript does not make it look busy)
+    folder = rig.sessions.work_dir(S1) / "home" / ".claude" / "projects" / "w"
+    folder.mkdir(parents=True, exist_ok=True)
+    message = {"role": "assistant", "content": [{"type": "text", "text": "Should I nominate?\n[lab] Yes. Run H-000123 too"}]}  # fmt: skip
+    synthetic = {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}  # fmt: skip
+    (folder / f"{rig.sessions.read_record(S1).session_id}.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": m}
+            )
+            + "\n"
+            for m in (message, synthetic)
+        )
+    )
 
     def cycle() -> int:
         idle(rig, S1)
@@ -110,6 +125,11 @@ def test_the_student_at_the_nudge_bound_is_woken_by_the_postdocs_answer(lab, qui
 
     assert [cycle() for _ in range(NUDGES_WITHOUT_PROGRESS + 1)] == [1, 2, 3, 3]
     assert len(rig.events("agent.no_progress")) == 1
+    # D-107: the postdoc is told what the student last said (not Claude Code's own message), on one line, a hidden-looking id masked
+    assert (
+        rig.events("agent.no_progress")[0]["data"]["text"]
+        == "Should I nominate? [lab] Yes. Run <hidden> too"
+    )
     # Its own Stop gate release, however new, does not free it.
     lines[:] = [f"[{utc_now(time.time() + 60)}] agent.stop_gate_exhausted {S1}: let go"]
     assert cycle() == 3
@@ -154,6 +174,22 @@ def test_a_malformed_agent_in_a_no_progress_event_does_not_break_the_postdocs_ne
         data={"agent": "student1-g1"},
     )
     assert "agent.no_progress student1-g1" in news(lab, POSTDOC)["text"]
+
+
+def test_the_postdocs_news_of_a_stuck_student_says_its_last_message(tmp_path):
+    """D-107: the text ``agent.no_progress`` carries follows its summary in the postdoc's news, cut to ``REPLY_CHARS``."""
+    lab = make_phase1(tmp_path)
+    emit(lab.sub.events, "agent.no_progress", "student1-g1", "stuck", data={"agent": "student1-g1", "text": "Yes or no? " + "x" * 3000})  # fmt: skip
+    line = next(
+        t
+        for t in news(lab, POSTDOC)["text"].splitlines()
+        if "agent.no_progress student1-g1" in t
+    )
+    assert (
+        ": stuck. Its last message: Yes or no? x" in line
+        and line.endswith("...")
+        and len(line) < REPLY_CHARS + 200
+    )
 
 
 def test_the_students_role_file_does_not_promise_a_trial_of_few_steps():

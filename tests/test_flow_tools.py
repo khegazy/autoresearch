@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from autoresearch.control import progress_times
 from autoresearch.durable import read_jsonl
-from autoresearch.lab_view import REPLY_CHARS
+from autoresearch.pings import REPLY_CHARS
 from autoresearch.records import (
     Alert,
     Approach,

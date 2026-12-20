@@ -2261,3 +2261,21 @@ decisions, and what would reverse each.
 - **Open.** Whether lab tools should skip the classifier altogether (a managed allow rule `mcp__lab__*`) is the owner's
   decision, Q-PERM-1.
 - **What would reverse it.** The owner choosing Q-PERM-1 (a).
+
+**D-107. The postdoc is told what a stuck student last said (builder, 20 Dec 2026, live run of P-002).**
+- **Why.** After D-106 was deployed, student2-g10 still waited at its terminal for a decision on its refused close
+  report. The lab told the postdoc that the student made no progress (`agent.no_progress`), and the postdoc, seeing an
+  accepted candidate and an approved full report, called that expected. Nothing told it that the student was asking a
+  question.
+- **What is changed.** Both `agent.no_progress` events (the nudge bound in `Control.wake` and the watchdog) carry the
+  student's newest model message (`Sessions.last_words`), masked for hidden-looking ids and cut to `REPLY_CHARS`. The
+  postdoc's news line ends with "Its last message: <text>", on one line (`AGENT_TEXT` in `pings.py`, beside
+  `request.replied`'s "The reply"). `roles/postdoc.md` says to read it, and that a student whose work has ended can still be
+  stuck.
+- **Cost.** One read of the end (1 MiB at most) of a student's transcript per `agent.no_progress`, which is raised once
+  until the student makes progress.
+- **Review.** No blocker: a FIFO, a link, a looping folder or an unreadable transcript gives `""` without raising.
+  Fixed before commit: the masking and cut live in `last_words` alone (one place), cut one character past `REPLY_CHARS`
+  so the news line still shows "..."; Claude Code's own messages (model `<synthetic>`, "No response requested.") are
+  skipped; the text is read before the bound's count moves on, so an error there cannot lose the event; a cut reply keeps
+  its pointer to the request's thread (D-105).

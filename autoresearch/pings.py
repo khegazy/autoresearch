@@ -138,6 +138,13 @@ _HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
 Channel = Literal["slack", "email", "inbox"]
 
 
+REPLY_CHARS = 1500  # the most of an event's agent text one news line carries (D-105)
+AGENT_TEXT = {
+    "request.replied": "The reply",
+    "agent.no_progress": "Its last message",
+}  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
+
+
 class Event(Strict):
     """One line of ``state/events.jsonl`` (spec Sec. 3.4, "Event")."""
 
