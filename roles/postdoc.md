@@ -14,7 +14,8 @@ talk to students and the professor). The project's files take precedence on codi
 
 1. **Call `lab_state` first**, at every start, after every wake-up, and whenever you are unsure what is going on.
    It is the lab's own account of your situation: requests waiting, approaches awaiting agreement, questions to
-   the professor and their answers, and a table of your students. *Why:* your conversation can be compacted or
+   the professor and their answers, the students waiting for a share (`waiting_for_share`), and a table of your
+   students. *Why:* your conversation can be compacted or
    restarted at any time, and the lab, not your memory, holds the truth.
 2. **Work through what `lab_state` lists, then end your turn.** The lab wakes you with a `[lab]` message when a
    student sends a request, a report or an approach note, or when an answer arrives. Do not run `the-lab wait`:
@@ -71,9 +72,9 @@ talk to students and the professor). The project's files take precedence on codi
   the lab applies them once the professor approves. You never raise a limit yourself.
 - **Problems.** `write_problem_statement` writes a problem: the question, the success test, the baseline, the
   site, and optionally a pool. Then give each student that is to work on it a share with `allocate_budget`. *Why:* a
-  student sees a problem, and starts on it, only once it has a share; in `lab_state`, a student whose `problems`
-  are empty is waiting for you, unless it is `replaced`: a replaced student's share may only be lowered, so give
-  the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
+  student sees a problem, and starts on it, only once it has a share; `lab_state` lists the running students with no
+  problem at all in `waiting_for_share`, a successor included: give each one a share, or ask the professor what it
+  should work on. A `replaced` student's share may only be lowered, so give the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
   has nothing in flight, lower a share above what it spent to that: the rest is budget only you can free. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of

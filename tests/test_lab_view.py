@@ -204,6 +204,31 @@ def test_the_postdoc_sees_approaches_waiting_agreement_and_a_table_of_its_studen
         }  # D-100
     )
     assert (waiting["student"], waiting["approaches"], waiting["problems"]) == ("student2-g1", {}, {})  # a session, no share yet: it waits for one (D-081)  # fmt: skip
+    assert got["waiting_for_share"] == [
+        "student2-g1"
+    ]  # listed apart from the table (D-110)
+    states = {"student2-g1": "replaced"}
+    lab.sub.agent_state = lambda agent: states.get(agent, "running")
+    assert (
+        lab.call(POSTDOC, "lab_state")["waiting_for_share"] == []
+    )  # a replaced student waits for nothing
+    for state in ("stopped", "paused"):
+        states["student2-g1"] = state
+        assert (
+            lab.call(POSTDOC, "lab_state")["waiting_for_share"] == []
+        )  # nor does a stopped or paused one
+    states["student2-g1"] = "running"
+    assert lab.call(
+        POSTDOC,
+        "allocate_budget",
+        problem="P-001",
+        student="student1-g1",
+        node_hours=0,
+        trials=0,
+    )["ok"]
+    assert lab.call(POSTDOC, "lab_state")["waiting_for_share"] == [
+        "student2-g1"
+    ]  # a share taken back from a student with an approach
     assert (
         got["requests"] == []
         and got["questions"] == []

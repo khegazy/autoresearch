@@ -452,6 +452,13 @@ class LabView:
                 )  # the counter of the student's own allocation_left
                 return {"share": {"node_hours": share["node_hours_milli"] / 1000, "trials": share["trials"]}, "spent": {"node_hours": used / 1000, "trials": count}}  # fmt: skip
 
+            rows = [{
+                "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
+                "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
+                "state": (state := sub.agent_state(s)), "paused": state == "paused",
+                "replaced": state == "replaced",  # its share may only be lowered (D-099)
+                "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
+            } for s in students]  # fmt: skip
             direction = max(
                 list_records(sub.notebook, Direction),
                 key=lambda d: int(d.id.split("-")[1]),
@@ -459,6 +466,11 @@ class LabView:
             )  # by number: DIR-100 sorts before DIR-99 as text
             out |= {
                 "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held")],
+                # a successor with no share rests until it gets one: listed apart, since the table below grows with every replaced
+                # student and on the live run of 21 Dec 2026 the postdoc missed one there (D-110)
+                # running only, with no problem at all (``problems_of``: no share and no approach of its own); one whose share was
+                # taken back while it owns an approach still lists that problem, and is not waiting
+                "waiting_for_share": [r["student"] for r in rows if r["state"] == "running" and not r["problems"]],
                 "approaches_to_agree": [{"approach": a.id, "student": a.student, "objections": len(a.objections)} for a in list_records(sub.notebook, Approach) if a.status == "proposed"],
                 "questions": [{"question": q.id, "status": q.status} for q in list_records(sub.notebook, Question) if q.status == "open"],
                 "waiting_for_professor": {
@@ -470,13 +482,7 @@ class LabView:
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
                 "digest_due": latest if latest and not (sub.notebook / "digests" / f"{latest}.commentary.md").exists() else None,
-                "students": [{
-                    "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
-                    "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
-                    "paused": sub.agent_state(s) == "paused",
-                    "replaced": sub.agent_state(s) == "replaced",  # its share may only be lowered (D-099)
-                    "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
-                } for s in students],
+                "students": [{k: v for k, v in r.items() if k != "state"} for r in rows],
             }  # fmt: skip
         else:
             out["assignment"] = (

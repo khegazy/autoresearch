@@ -15,7 +15,7 @@ updated 2026-12-19.
 
 #1 to #38 were merged by 19 Dec 2026. Open:
 
-1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-109): a
+1. **#39**: the faults of the one-day run in auto mode (S9) and of the live trials after it (D-090 to D-110): a
    `not_judged` commit may be nominated once more, the stand-in is woken by its pings, the postdoc may answer in a closed
    request and hears of a stuck student, less noise reaches the professor, a compaction while idle no longer stops the
    lab from waking an agent, a replaced student's share can no longer be raised, the postdoc sees each share beside what was spent, and an idle lab or student is reported (Q-FLOW-3,
@@ -25,7 +25,7 @@ updated 2026-12-19.
    told no person reads its terminal (D-105), a lab tool refused by Claude Code's safety check goes to the
    postdoc (D-106) and, as you answered Q-PERM-1, is also told to the professor (D-108), the postdoc is told what a stuck
    student last said (D-107), the postdoc can hold a student, and a hold not released in two hours goes to the
-   professor (D-109), and the site tests
+   professor (D-109), the postdoc sees the students waiting for a share (D-110), and the site tests
    are up to date with the code and pass on Perlmutter. Ready to merge once CI is green.
 
 When there are several, they are stacked: each branch starts from the previous one, so merge

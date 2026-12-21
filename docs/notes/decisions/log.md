@@ -2323,3 +2323,17 @@ decisions, and what would reverse each.
   now says not to hold a student whose approach has ended, and to give the work to its successor.
 - **Cost.** One flag, one view method (`LabView.held`) and one more callable for `Control`. The professor hears of a
   stalled hold only after `student_idle_hours`.
+
+**D-110. The postdoc's `lab_state` lists the students waiting for a share (live run, 21 Dec 2026).**
+- **Why.** At 04:51 student1-g7 was replaced by student1-g8. The postdoc lowered the old student's share and ended its
+  turn with "Nothing needs a decision from me right now", leaving the successor with no share. Its students table had
+  grown to 20 rows, nearly all replaced students, and the successor's empty row was one of them; the only other sign was
+  one news line. A student with no share rests, so nothing would have raised it before `agent.idle`, two hours later.
+- **What is changed.** `lab_state` gives the postdoc `waiting_for_share`: each running student with no problem at all
+  (`problems_of`: no share and no approach of its own). A student whose share was taken back while it owns an approach
+  is not listed, since the postdoc did that on purpose; a paused one is not listed either. The rows of the table are built once and the list is read from them, so
+  `problems_of` still runs once per student (D-100's review). The postdoc's role says to give each a share or ask the
+  professor what it should work on.
+- **Review (adversarial, Opus, medium).** No blocker. Fixed: the notes said "no share" where the code tests "no
+  problem"; paused students were listed; the role's summary of `lab_state` did not name the key.
+- **Cost.** One key in the postdoc's view. The table itself still grows with every replaced student.
