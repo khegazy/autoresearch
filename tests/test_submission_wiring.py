@@ -31,6 +31,9 @@ STUDENT = make_agent("student1-g1")
 
 
 class Sessions:
+    def __init__(self):
+        self.tools_listed = set()  # filled by the tools list (D-112)
+
     def catch_up_text(self, agent_id):
         return f"hello {agent_id}"
 
