@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from autoresearch.lab_view import CANDIDATE_STATUS
 
-from helpers import make_phase1
+from helpers import PROXY_AGENTS, make_phase1
 
 ROLES = Path(__file__).parents[1] / "roles"
 # One word, lower case, joined by underscores, in backticks: how a prompt names a tool, an argument or a value.
@@ -42,14 +42,18 @@ def schema_words(model: type) -> set[str]:
 
 
 @pytest.fixture(scope="module")
-def tools(tmp_path_factory):
+def lab(tmp_path_factory):
+    return make_phase1(tmp_path_factory.mktemp("roles"))
+
+
+@pytest.fixture(scope="module")
+def tools(lab):
     """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``)."""
-    lab = make_phase1(tmp_path_factory.mktemp("roles"))
     return [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
 
 
 @pytest.mark.parametrize("role", ["postdoc", "student", "standin"])
-def test_role_file(role, tools):
+def test_role_file(role, tools, lab):
     text = (ROLES / f"{role}.md").read_text()
     assert text.strip(), f"roles/{role}.md is empty"
     assert not PRIVATE.search(text), (
@@ -60,6 +64,9 @@ def test_role_file(role, tools):
     words = set().union(*(schema_words(t.model) for t in tools)) | set(
         CANDIDATE_STATUS
     )  # the statuses a candidate shows, such as `not_judged`
+    # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)
+    agent = {"postdoc": PROXY_AGENTS["postdoc"], "student": lab.agent}.get(role)
+    words |= set(lab.call(agent, "lab_state")) if agent else set()
     named = set(SNAKE.findall(text))
     assert not (named & every_tool) - own, (
         f"roles/{role}.md names tools its role lacks: {sorted((named & every_tool) - own)}"
