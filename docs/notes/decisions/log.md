@@ -2316,5 +2316,10 @@ decisions, and what would reverse each.
   request closed at replacement kept the hold text as its closing summary. Open: Phase 3's `held` (a judged request at
   zero allowance, Plan L429) is a second meaning of the status; when it is built it needs its own field or status, so
   that `LabView.held` does not call it the postdoc's hold.
+- **Seen live (21 Dec 2026, P-004).** The postdoc held two early-success requests (R-0085, R-0089) while it asked the
+  professor, and released each within about a minute of the answer. It also held student1-g6 (R-0091) for a follow-up
+  candidate right after accepting its closing report; the student, its approach ended, wrote its handoff and was
+  replaced 17 minutes later, which closed the held request. Nothing hung, but the hold was wasted: the postdoc's role
+  now says not to hold a student whose approach has ended, and to give the work to its successor.
 - **Cost.** One flag, one view method (`LabView.held`) and one more callable for `Control`. The professor hears of a
   stalled hold only after `student_idle_hours`.

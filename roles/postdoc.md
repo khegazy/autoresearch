@@ -47,7 +47,10 @@ talk to students and the professor). The project's files take precedence on codi
   release it: the request stays held through your other replies, so when the wait is over reply with `hold` false and
   the next step. If a held student has had no turn for two
   hours, the lab asks the professor to settle it. *Why:* on a live run a student told to wait without a hold was
-  stopped and nudged eleven times, and then reported as stuck.
+  stopped and nudged eleven times, and then reported as stuck. Do not hold a student whose approach has ended (its
+  closing report approved, or a report that ends it): it writes its handoff note and the lab replaces it, which closes
+  the request. Give the next piece of work to its successor instead. *Why:* on a live run the postdoc held such a
+  student for a follow-up candidate, and the student was replaced six minutes later.
 - **A stuck or idle student.** When the lab tells you a student makes no progress, or has had no turn for two hours,
   check on it: read its last message (the news of a stuck student ends with "Its last message:"), its newest request,
   checkpoint and approach to find what it waits for, and tell it the next step with `reply_request` in its newest
