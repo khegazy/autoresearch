@@ -46,9 +46,11 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from autoresearch.agent import (
     AGENT_UID,
     CONTAINER_LIMITS,
+    IMAGE_INDEX,
     LAB_NAME,
     check_private,
     lab_name,
+    node_images,
     podman_env,
     read_claude_token,
     write_managed_settings,
@@ -127,6 +129,9 @@ START_TMUX_TRIES = (
 # serve waits this long for `serve.lock.claim`: long enough for a racing claim, not a restore
 CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
+COPY_IMAGES_TIMEOUT_S = (
+    3600  # copy_images' rsync; the store is about 11 GB (21 Dec 2026)
+)
 RELOAD_WAIT_S = 120.0  # a reload waits this long for the lab's lock
 
 
@@ -520,6 +525,47 @@ def choose_sockets(
             continue
 
 
+def copy_images(scratch: Path) -> None:
+    """Copy the image store ``<scratch>/storage`` to this login node's own disk, its index last (Q-ENV-8 (b)).
+
+    Run by ``serve`` in a thread at each start; until it ends, and whenever it fails, the containers this node runs
+    (agents, scorer, fetch) read their images from scratch, which is how :func:`autoresearch.agent.podman_env` decides.
+    Scratch's index (:data:`~autoresearch.agent.IMAGE_INDEX`) is read first; ``rsync -a --delete`` then copies all but
+    the index (only what changed since the last copy on this node), and the index read before is written last. So the
+    copy's index names only layers that existed before the copy began, which it holds: a copy cut short keeps its old
+    index, and an image migrated during the copy leaves scratch's index different from the copy's, so neither is used.
+    A lock file keeps two labs' copies of one store apart. A failure is logged, not raised: scratch still works.
+    """
+    source, local = scratch / "storage", node_images(scratch)
+    if not source.is_dir():  # no image store (a test, or a lab without containers)
+        return
+    try:
+        local.mkdir(mode=0o700, exist_ok=True)
+        check_private(local, folder=True)
+        with (local / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            index = {name: (source / name).read_bytes() for name in IMAGE_INDEX}
+            subprocess.run(  # noqa: S603
+                ["rsync", "-a", "--delete", *(f"--exclude=/{name}" for name in IMAGE_INDEX), f"{source}/", f"{local / 'storage'}/"],  # noqa: S607
+                env={"PATH": "/usr/bin:/bin"}, capture_output=True, check=True, timeout=COPY_IMAGES_TIMEOUT_S,
+            )  # fmt: skip
+            for name, data in index.items():
+                (local / "storage" / f"{name}.new").write_bytes(data)
+                (local / "storage" / f"{name}.new").replace(local / "storage" / name)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        detail = (
+            error.stderr.decode(errors="replace")[-500:]
+            if isinstance(error, subprocess.CalledProcessError)
+            else ""
+        )
+        logger.error("the images were not copied to %s: %s %s; this node's containers read them from scratch", local, error, detail)  # fmt: skip
+        return
+    logger.info(
+        "the images are copied to %s; this node's containers read them from there",
+        local,
+    )
+
+
 # --------------------------------------------------------------------------- the_lab.api
 
 
@@ -870,6 +916,8 @@ async def serve(
         after_step(11)
         # Rewritten at every start (spec Section 1.4).
         write_managed_settings(root / "claude-code", site.site_hook)
+        # Q-ENV-8 (b): this node's containers read their images from its own disk once the copy ends, from scratch until then
+        threading.Thread(target=copy_images, args=(site.containers.podman_scratch,), name="copy-images", daemon=True).start()  # fmt: skip
         problems |= await asyncio.to_thread(sessions.resume_all, records)  # step 12
         wind_downs = asyncio.create_task(
             asyncio.to_thread(control.finish_wind_downs)

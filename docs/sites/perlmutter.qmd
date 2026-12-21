@@ -41,6 +41,9 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   every podman-hpc call** to the lab's own folder, e.g.
   `env SCRATCH=$AUTORESEARCH_SCRATCH/podman podman-hpc pull <image>`, so nothing is written
   elsewhere.
+- *Read* (podman-hpc 1.2.2, `siteconfig.py`): `SQUASH_DIR`, when set, is read in place of `$SCRATCH/storage`. The
+  store holds one squashfs file per image layer. Slow scratch on a login node made each container slow (Q-ENV-8), so
+  the lab copies the store to the node's own disk at each start and its login-node containers read the copy (D-116).
 
 ## 3. The agent container
 

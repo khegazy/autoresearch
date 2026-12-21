@@ -1596,3 +1596,85 @@ def test_start_makes_only_the_last_backup_folder_and_names_a_missing_parent(lab)
     with pytest.raises(SystemExit) as error:
         lab_manager.main(["start", str(lab.private)])
     assert "make the parent folder" in str(error.value.code)
+
+
+def test_the_images_are_copied_to_the_node_and_used_only_while_current(
+    tmp_path, monkeypatch
+):
+    """Q-ENV-8 (b): this node's containers read the images from its own disk once copied, and from scratch while the
+    copy is missing, stale (an image migrated since) or not a private folder; ``migrate`` always writes to scratch."""
+    import autoresearch.agent as agent
+
+    (tmp_path / "node").mkdir()
+    monkeypatch.setattr(agent, "NODE_IMAGES", tmp_path / "node")
+    scratch = tmp_path / "podman"
+    store = scratch / "storage"
+    for name, text in {"overlay/l/A.squash": "a", "overlay/l/B.squash": "b", **dict.fromkeys(agent.IMAGE_INDEX, "[1]")}.items():  # fmt: skip
+        (store / name).parent.mkdir(parents=True, exist_ok=True)
+        (store / name).write_text(text)
+    assert "SQUASH_DIR" not in agent.podman_env(scratch)  # no copy yet
+    lab_manager.copy_images(scratch)
+    local = agent.node_images(scratch) / "storage"
+    assert (local / "overlay/l/A.squash").read_text() == "a"
+    assert agent.podman_env(scratch)["SQUASH_DIR"] == str(local)
+    assert "SQUASH_DIR" not in agent.podman_env(scratch, node_copy=False)
+    (store / "overlay/l/A.squash").unlink()
+    (store / "overlay/l/C.squash").write_text("c")
+    (store / agent.IMAGE_INDEX[0]).write_text("[2]")  # an image migrated since the copy
+    assert "SQUASH_DIR" not in agent.podman_env(scratch)
+    lab_manager.copy_images(scratch)
+    assert sorted(p.name for p in (local / "overlay/l").iterdir()) == [
+        "B.squash",
+        "C.squash",
+    ]
+    assert agent.podman_env(scratch)["SQUASH_DIR"] == str(local)
+    local.parent.chmod(0o750)  # not private: neither used nor written
+    (store / "overlay/l/D.squash").write_text("d")
+    assert "SQUASH_DIR" not in agent.podman_env(scratch)
+    lab_manager.copy_images(scratch)  # logged, not raised
+    assert not (local / "overlay/l/D.squash").exists()
+
+
+def test_a_copy_cut_short_or_overtaken_by_a_migrate_is_not_used(tmp_path, monkeypatch):
+    """Q-ENV-8 (b), and its review: the copy's index is the one read before its layers were copied, so neither a copy
+    cut short nor an image migrated while the layers were copied (a new layer the copy lacks) is taken for current."""
+    import autoresearch.agent as agent
+
+    (tmp_path / "node").mkdir()
+    monkeypatch.setattr(agent, "NODE_IMAGES", tmp_path / "node")
+    scratch = tmp_path / "podman"
+    store = scratch / "storage"
+    for name in ("overlay/l/A.squash", *agent.IMAGE_INDEX):
+        (store / name).parent.mkdir(parents=True, exist_ok=True)
+        (store / name).write_text("[1]")
+    local = agent.node_images(scratch) / "storage"
+    real = subprocess.run
+
+    def cut_short(argv, **kwargs):
+        real(argv, **kwargs)
+        raise subprocess.CalledProcessError(23, argv, b"", b"cut short")
+
+    monkeypatch.setattr(lab_manager.subprocess, "run", cut_short)
+    lab_manager.copy_images(scratch)
+    assert (local / "overlay/l/A.squash").exists() and not (
+        local / agent.IMAGE_INDEX[0]
+    ).exists()
+    assert "SQUASH_DIR" not in agent.podman_env(scratch)
+
+    def migrate_meanwhile(argv, **kwargs):
+        done = real(argv, **kwargs)
+        (store / "overlay/l/X.squash").write_text(
+            "x"
+        )  # a layer the copy lacks, and its index
+        (store / agent.IMAGE_INDEX[0]).write_text("[2]")
+        return done
+
+    monkeypatch.setattr(lab_manager.subprocess, "run", migrate_meanwhile)
+    lab_manager.copy_images(scratch)
+    assert (local / agent.IMAGE_INDEX[0]).read_text() == "[1]"
+    assert "SQUASH_DIR" not in agent.podman_env(scratch)
+    monkeypatch.setattr(lab_manager.subprocess, "run", real)
+    lab_manager.copy_images(scratch)  # the next start's copy
+    assert (local / "overlay/l/X.squash").exists() and agent.podman_env(scratch)[
+        "SQUASH_DIR"
+    ] == str(local)

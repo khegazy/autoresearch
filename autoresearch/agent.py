@@ -9,6 +9,7 @@ and 1.4 (revision 2). Nothing here starts a container: :func:`agent_run_command`
 the argument list, and the lab manager runs it with :func:`podman_env` as its environment.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -145,7 +146,25 @@ def lab_name(lab: str, suffix: str) -> str:
     return f"{lab}--{suffix}"
 
 
-def podman_env(scratch: Path) -> dict[str, str]:
+# the login node's own disk, for the copy of the image store (Q-ENV-8 (b)); the copy is a private folder, checked at each use
+NODE_IMAGES = Path("/tmp")  # noqa: S108
+# podman's index of the store: the copy is used only while these match scratch's, and they are written last
+IMAGE_INDEX = ("overlay-images/images.json", "overlay-layers/layers.json")
+
+
+def node_images(scratch: Path) -> Path:
+    """Return the folder on this node's own disk for the copy of ``<scratch>/storage`` (Q-ENV-8 (b)).
+
+    One per user and podman folder, so two labs on a node that share a podman folder share the copy. It is made by
+    :func:`autoresearch.lab_manager.copy_images` and used by :func:`podman_env`.
+    """
+    return (
+        NODE_IMAGES
+        / f"ar-images-{os.getuid()}-{hashlib.sha256(os.fsencode(scratch)).hexdigest()[:16]}"
+    )
+
+
+def podman_env(scratch: Path, *, node_copy: bool = True) -> dict[str, str]:
     """Return the cleaned environment every podman-hpc call must run with.
 
     podman-hpc turns on host mounts from environment variables (``MOUNT_HOME``,
@@ -157,13 +176,29 @@ def podman_env(scratch: Path) -> dict[str, str]:
     ----------
     scratch : Path
         The lab's podman folder (``<scratch>/podman``). Used for ``HOME`` and ``SCRATCH``.
+    node_copy : bool
+        Read the images from this node's copy of the store (:func:`node_images`) when it is a private folder of yours
+        whose index (:data:`IMAGE_INDEX`) matches scratch's: ``SQUASH_DIR``, which podman-hpc reads in place of
+        ``$SCRATCH/storage``. A missing, partial or stale copy (an image migrated since) gives scratch's store. False for a
+        call that writes the store (``migrate``, :func:`build_image`), which must reach scratch. Slow scratch on a login
+        node made a score take up to 9 minutes (Q-ENV-8); trials on compute nodes do not use this environment.
 
     Returns
     -------
     dict[str, str]
-        ``PATH``, ``HOME`` and ``SCRATCH`` only.
+        ``PATH``, ``HOME`` and ``SCRATCH``, and ``SQUASH_DIR`` when the node's copy is used.
     """
-    return {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
+    local = node_images(scratch) / "storage"
+    try:
+        if node_copy and check_private(local.parent, folder=True) and all((local / name).read_bytes() == (scratch / "storage" / name).read_bytes() for name in IMAGE_INDEX):  # fmt: skip
+            env["SQUASH_DIR"] = str(local)
+    except (
+        OSError,
+        ValueError,
+    ):  # no copy, or not a private folder of yours: scratch's store
+        pass
+    return env
 
 
 def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
@@ -201,7 +236,7 @@ def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
             raise FileNotFoundError(f"{folder} does not exist")
     if not _NAME.fullmatch(tag):
         raise ValueError(f"bad image tag {tag!r}")
-    image, env = f"{IMAGE_NAME}:{tag}", podman_env(scratch)
+    image, env = f"{IMAGE_NAME}:{tag}", podman_env(scratch, node_copy=False)
     with tempfile.TemporaryDirectory(dir=scratch) as context:
         archive = subprocess.run(  # noqa: S603
             ["git", "-C", str(the_lab_pin), "archive", "--format=tar", "HEAD",  # noqa: S607

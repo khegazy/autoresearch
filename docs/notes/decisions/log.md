@@ -2429,3 +2429,24 @@ decisions, and what would reverse each.
   once (the watchdog's `agent.no_progress` is unchanged). `Sessions.nudged` is kept in memory only, so a `serve` restart in
   the seconds after a nudge can still raise the false report; the nudge's time is also in `state/agents/<id>/nudges`,
   and reading it there would give the same time two homes.
+
+**D-116. The login node's containers read their images from its own disk (Q-ENV-8, 21 Dec 2026).**
+- **Why.** In P-005 scratch was slow on the lab's login node for hours: a score took up to 9 minutes against 45 s, and
+  `import torch` in the trial image took 354 s, so a candidate's 80 hidden runs took over 8 hours and the scorer came
+  within a minute of its limit. The images are read from the podman store on scratch, one squashfs file per layer. The
+  owner answered Q-ENV-8 with the idea of keeping the often-read files on the node; the layers are the often-read files.
+- **What is changed.** At each `serve` start a thread runs `copy_images`, which copies `<podman>/storage` to
+  `/tmp/ar-images-<uid>-<hash>` (a private folder, checked with `check_private`) with `rsync -a --delete`, so a later
+  start copies only what changed. Scratch's index (`IMAGE_INDEX`) is read before the layers are copied and written
+  after them. `podman_env` sets `SQUASH_DIR`, which podman-hpc reads in place of `$SCRATCH/storage`, only while the copy's
+  index equals scratch's, so a missing, partial or stale copy (an image migrated since) gives scratch's store, as before.
+  `build_image` writes the store (`migrate`) and passes `node_copy=False`. Trials on compute nodes are unchanged. The
+  whole store is copied (11 GB, against 2.9 TB free), not only the images in use, so no internal podman file is parsed.
+- **Review (adversarial, Opus, medium).** No security hole: `/tmp` is sticky and the folder must be yours with mode 700,
+  so another user can only make the copy unused. Fixed: the index was copied by a second rsync after the layers, so an
+  image migrated during the copy gave a matching index without its new layer (now the index read before the copy is
+  written); the copy's `rsync` ran with a `preexec_fn` from a thread, which can deadlock (dropped: an rsync left by a
+  killed `serve` copies the same source and is harmless).
+- **Cost.** `podman_env` now reads two 20 KB index files from scratch in the lab manager's own process at each
+  container start, with no time limit; a hung scratch would hang that thread, as the lab's other reads of scratch
+  already do. A copy made stale by a migrate is not used until the next `serve` start.
