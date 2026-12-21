@@ -2097,3 +2097,67 @@ def test_a_student_may_stop_while_it_sees_no_problem_and_its_first_share_wakes_i
     assert (
         lab.route(PEER, "GET", "/lab/v1/hooks/stop")[1]["decision"] == "block"
     )  # it has work now
+
+
+def test_the_postdoc_holds_a_student_until_its_next_reply_and_the_held_student_may_rest(tmp_path):  # fmt: skip
+    """D-109 (the owner, 20 Dec 2026): the postdoc's ``hold`` sets the request ``held``, with a summary of what the student
+    waits for; the Stop gate lets the held student rest; every reply keeps it held, the postdoc's answer to a question too,
+    until the postdoc gives ``hold`` false. Only the postdoc holds or releases, never holds with ``close`` and never
+    without a summary. A held request closed at the student's replacement does not keep the hold text as what was settled."""
+    lab = lab_with(tmp_path)
+    asked(lab)
+    lab.call(POSTDOC, "reply_request", request="R-0001", text="go on", summary="Go on.")
+    assert (
+        lab.view.stop(lab.agent)["decision"] == "block"
+    )  # answered: the student has work to do
+    assert "only the postdoc" in refused(lab, lab.agent, "reply_request", "role", request="R-0001", text="wait", hold=True)  # fmt: skip
+    assert "summary" in refused(lab, POSTDOC, "reply_request", "invalid", request="R-0001", text="wait", hold=True)  # fmt: skip
+    refused(lab, POSTDOC, "reply_request", "invalid", request="R-0001", text="wait", hold=True, close=True, summary="Wait.")  # fmt: skip
+    got = lab.call(POSTDOC, "reply_request", request="R-0001", text="wait for the sigma six nomination", hold=True, summary="Waits for the sigma six nomination.")  # fmt: skip
+    assert got["status"] == "held" and request(lab).status == "held"
+    assert lab.view.held(lab.agent.lab_id) == "R-0001"
+    assert lab.view.student_view(lab.agent.lab_id)["requests"] == [{"request": "R-0001", "reason": "blocked", "status": "held"}]  # fmt: skip
+    assert lab.view.stop(lab.agent)["decision"] == "allow"
+    lab.call(lab.agent, "reply_request", request="R-0001", text="how long?")
+    assert request(lab).status == "held"  # the student's reply does not release it
+    refused(
+        lab,
+        lab.agent,
+        "reply_request",
+        "role",
+        request="R-0001",
+        text="done waiting",
+        hold=False,
+    )
+    lab.call(
+        POSTDOC,
+        "reply_request",
+        request="R-0001",
+        text="a few hours",
+        summary="Waits for the nomination.",
+    )
+    assert (
+        request(lab).status == "held"
+    )  # nor does the postdoc's answer that only answers
+    lab.call(
+        POSTDOC,
+        "reply_request",
+        request="R-0001",
+        text="now compare them",
+        hold=False,
+        summary="Compare the two.",
+    )
+    assert request(lab).status == "answered" and lab.view.held(lab.agent.lab_id) == ""
+    lab.call(
+        POSTDOC,
+        "reply_request",
+        request="R-0001",
+        text="wait again",
+        hold=True,
+        summary="Waits again.",
+    )
+    lab.flow.close_request(lab.agent.lab_id, summary="agent replaced")
+    assert (
+        request(lab).closing_summary == "agent replaced"
+        and lab.view.held(lab.agent.lab_id) == ""
+    )

@@ -119,16 +119,19 @@ class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
 
 
 class ReplyRequest(Strict):
-    """A reply in a request's thread; ``mark``, ``close``, ``extend_reason`` and ``summary`` are the postdoc's.
+    """A reply in a request's thread; ``mark``, ``close``, ``hold``, ``extend_reason`` and ``summary`` are the postdoc's.
 
     ``summary`` (one paragraph, at most 600 characters) is what the discussion settled: required to close a request and
-    to answer a ``blocked`` or ``more_budget`` one, so that the console's meetings page has more than a header.
+    to answer a ``blocked`` or ``more_budget`` one, so that the console's meetings page has more than a header. ``hold``
+    true sets the request ``held``: the student waits on the postdoc, the lab lets it stop and the summary says what it
+    waits for (also required). A held request stays held through every reply until the postdoc gives ``hold`` false (D-109).
     """
 
     request: ident("R")
     text: str
     mark: Literal["warranted", "unwarranted"] | None = None
     close: bool = False
+    hold: bool | None = Field(None, description="Postdoc only: true makes the student wait on you (give in summary what it waits for); it stays held through your replies until one gives false.")  # fmt: skip
     extend_reason: str | None = None
     summary: str | None = None
 
@@ -705,7 +708,8 @@ class FlowTools:
                 and (key is None or request.fields.get(key) == value)
                 and request.status != "closed"
             ):
-                self.rewrite(request.model_copy(update={"status": status, "closing_summary": request.closing_summary or summary}))  # fmt: skip
+                # a held request's summary says what the student waited for, not what was settled (D-109)
+                self.rewrite(request.model_copy(update={"status": status, "closing_summary": (request.status != "held" and request.closing_summary) or summary}))  # fmt: skip
                 closed.append(request.id)
         return closed
 
@@ -941,7 +945,7 @@ class FlowTools:
         return {"request": record.id, "status": record.status, "allowance_left": None}
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
-        """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it and give its ``summary``.
+        """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it, hold or release it and give its ``summary``.
 
         The postdoc's ``summary`` is required to close a request, to reopen a closed one (it replaces the closing summary the student and the console read) and to answer a ``blocked`` or ``more_budget`` one; a request closed because its student was replaced is not reopened; it is
         stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
@@ -959,12 +963,14 @@ class FlowTools:
         ):
             raise Refusal("invalid", f"{request.id} is closed and its student {request.student} was replaced; its successor opens its own requests, answer it there")  # fmt: skip
         if agent.role != "postdoc" and (
-            a.mark or a.close or a.extend_reason or a.summary
+            a.mark or a.close or a.hold is not None or a.extend_reason or a.summary
         ):
             raise Refusal(
                 "role",
-                "only the postdoc marks, extends, closes or summarizes a request",
+                "only the postdoc marks, extends, closes, holds or summarizes a request",
             )
+        if a.hold and a.close:
+            raise Refusal("invalid", "a request is either held or closed: a held one waits on you, a closed one is settled")  # fmt: skip
         if a.extend_reason:
             raise Refusal(
                 "not_offered",
@@ -979,16 +985,21 @@ class FlowTools:
             and a.summary is None
             and (
                 a.close
+                or a.hold
                 or request.status == "closed"
                 or request.reason in ("blocked", "more_budget")
             )
         ):
-            raise Refusal("invalid", "closing a request, reopening a closed one, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled")  # fmt: skip
+            raise Refusal("invalid", "closing a request, holding it, reopening a closed one, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled, or for a hold on what the student waits for")  # fmt: skip
         if a.summary and (digits := self.typed_digits(a.summary)):
             raise Refusal("invalid", f"write results in the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
-        status = (
-            "closed" if a.close else ("answered" if agent.role == "postdoc" else "open")
-        )
+        # A student's reply in a held request leaves it held: only the postdoc releases it (D-109).
+        if a.close:
+            status = "closed"
+        elif a.hold or (a.hold is None and request.status == "held"):
+            status = "held"  # only the postdoc's ``hold`` false releases it: a reply that only answers the student keeps it (D-109)
+        else:
+            status = "answered" if agent.role == "postdoc" else "open"
         update = {"status": status, "mark": a.mark or request.mark, "closing_summary": request.closing_summary if a.summary is None else a.summary}  # fmt: skip
         updated = self.make(
             Request, **{**request.model_dump(), **update}

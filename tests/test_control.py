@@ -1668,6 +1668,18 @@ def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(tw
     assert len(two.events("agent.idle")) == 2
 
 
+def test_a_held_student_idle_for_two_hours_is_named_with_its_request_for_the_professor(
+    two,
+):
+    """D-109 (the owner, 20 Dec 2026): a student the postdoc holds and has not released in ``student_idle_hours`` is named
+    with its request, and the professor is asked to settle it."""
+    two.control.held = lambda student: "R-0007" if student == S1 else ""
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    (event,) = [e for e in two.events("agent.idle") if e["subject"] == S1]
+    assert event["summary"] == f"{S1} has had no turn for 2 hours; the postdoc has not released its hold in R-0007; the professor is asked to settle it"  # fmt: skip
+
+
 def test_the_lab_is_reported_idle_once_nothing_is_in_flight_and_no_student_had_a_turn_for_30_minutes(
     two,
 ):

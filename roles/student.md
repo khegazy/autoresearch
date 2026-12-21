@@ -115,6 +115,9 @@ news, `request.replied`, with the reply's text after "The reply:", even in a req
 postdoc closes a request, `lab_state` lists it as `answered` once the postdoc has replied. Read each new reply and act
 on it before anything else, and answer it with `reply_request` when it asks you something; a reply you have already
 acted on needs nothing more.
+When the postdoc holds your request (`lab_state` lists it as `held`), it has told you to wait for something: end your
+turn and wait. The lab wakes you with each reply of the postdoc; act on your work again only when `lab_state` no longer
+lists the request as `held`.
 If Claude Code's permission check refuses a call to a lab tool (a message such as "denied by the Claude Code auto
 mode classifier"), do not wait for a person: call `request_postdoc` with reason `blocked`, name the tool, quote the
 refusal, and do not reword the call to get it past the check; try it again only when the postdoc's reply says so.

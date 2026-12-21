@@ -2299,3 +2299,22 @@ decisions, and what would reverse each.
   refused call whose `tool_use` lies before the last 1 MiB of the transcript is missed.
 - **Cost.** A ping can come up to `watchdog_minutes` (30) after the refusal; one read of the end of each running agent's
   transcript per watchdog pass.
+
+**D-109. The postdoc can hold a student; a hold not released in two hours goes to the professor (owner, 20 Dec 2026).**
+- **Why.** On the live run of 20 Dec 2026 the postdoc told student2-g10 to wait for another student's nomination. The lab
+  had no way to know the wait was on purpose: the Stop gate refused the student's stop 8 times, the lab nudged it 3
+  times, and it was reported as stuck. The owner asked for a way to mark a student held, and for the professor to be
+  pinged if the postdoc cannot resolve it.
+- **What is changed.** `reply_request` gains the postdoc's `hold`, with a required `summary` of what the student waits
+  for; it sets the request `held`, a status the spec already had (for Phase 3's spent allowance, not yet built). The
+  Stop gate already lets a student with a held request rest. Every reply keeps the hold until the postdoc gives `hold`
+  false, which releases it and wakes the student. A held student with no turn for `student_idle_hours` (2) is named by
+  its request id in `agent.idle`, which pings the professor, and the professor is asked to settle it.
+- **Review (adversarial, Opus, medium).** Fixed: the ping held the postdoc's summary before the lab's ask, so the
+  200-character cut of `emit` dropped the ask, and the postdoc's text read as the lab's (now only the request id); any
+  postdoc reply released the hold, which would bring back the stops and nudges (now only `hold` false); a held
+  request closed at replacement kept the hold text as its closing summary. Open: Phase 3's `held` (a judged request at
+  zero allowance, Plan L429) is a second meaning of the status; when it is built it needs its own field or status, so
+  that `LabView.held` does not call it the postdoc's hold.
+- **Cost.** One flag, one view method (`LabView.held`) and one more callable for `Control`. The professor hears of a
+  stalled hold only after `student_idle_hours`.

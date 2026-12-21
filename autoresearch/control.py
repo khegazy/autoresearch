@@ -549,6 +549,10 @@ class Control:
     abandon : Callable[[str, str], str]
         Called with the old and the new student id when a student is replaced: closes the requests the old one left open and tells the
         postdoc (:meth:`~autoresearch.flow_tools.FlowTools.close_replaced`, under the lab's lock). Returns the notice, or ``""``.
+    in_flight : Callable[[], bool]
+        Whether a student's trial or a candidate is in flight (:meth:`~autoresearch.lab_view.LabView.in_flight`), :meth:`idle`.
+    held : Callable[[str], str]
+        The id of a request in which the postdoc holds a student, or ``""`` (:meth:`~autoresearch.lab_view.LabView.held`), :meth:`idle`.
 
     Attributes
     ----------
@@ -570,6 +574,7 @@ class Control:
         finished: Callable[[], Mapping[str, str]] = dict,
         abandon: Callable[[str, str], str] = lambda old, new: "",
         in_flight: Callable[[], bool] = bool,
+        held: Callable[[str], str] = lambda student: "",
     ) -> None:
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
@@ -585,7 +590,7 @@ class Control:
             sockets,
             clock,
         )
-        self.state, self.in_flight = sessions.state, in_flight
+        self.state, self.in_flight, self.held = sessions.state, in_flight, held
         self.queue: list[tuple[float, str]] = []
         # The idle checks (:meth:`idle`): when something was last in flight, and the start of the last idle spell reported, of the
         # lab and of each student. Kept in memory: a restart of ``serve`` resumes every agent with a turn, which starts a new spell.
@@ -1346,7 +1351,9 @@ class Control:
         A running student's activity is its newest turn (:meth:`Sessions.last_turn`) or its last start, whichever is later.
 
         1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
-           postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student.
+           postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student. A student the
+           postdoc holds (``reply_request`` with ``hold``) is named with its request: the postdoc has not released it in that
+           time, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109).
         2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued, running or waiting for the scorer, or a candidate under
            evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
            running student active for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
@@ -1376,7 +1383,9 @@ class Control:
                 # tool call for one whose work had ended (live run, 20 Dec 2026; D-107).
                 said = self.sessions.last_words(agent, records[agent].session_id)
                 self._idle_reported[agent] = at
-                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; the postdoc is asked to check on it", data={"agent": agent, "text": said})  # fmt: skip
+                held = self.held(agent)
+                ask = f"the postdoc has not released its hold in {held}; the professor is asked to settle it" if held else "the postdoc is asked to check on it"  # fmt: skip
+                emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; {ask}", data={"agent": agent, "text": said})  # fmt: skip
         if (
             self.in_flight()
         ):  # after the students: a failure here must not silence ``agent.idle``

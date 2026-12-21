@@ -319,6 +319,15 @@ class LabView:
         busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
 
+    def held(self, student: str) -> str:
+        """Return the id of the first request in which the postdoc holds ``student`` (``reply_request`` with ``hold``), or ``""``.
+
+        ``Control.idle`` names it when the held student has been idle for ``student_idle_hours``: the postdoc has not
+        released it, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109). Only the id: the
+        postdoc's summary is on the console's meetings page, labelled as the postdoc's, not inside the lab's sentence.
+        """
+        return next((r.id for r in list_records(self.sub.notebook, Request) if r.student == student and r.status == "held"), "")  # fmt: skip
+
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
         return self.sub.state_dir / "agents" / agent_id / "stop_blocks"
