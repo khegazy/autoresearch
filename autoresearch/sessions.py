@@ -504,6 +504,9 @@ class Sessions:
     folder_over: dict[str, str] = field(default_factory=dict)
     idle_since: dict[str, float] = field(default_factory=dict)
     nudged: dict[str, float] = field(default_factory=dict)
+    # agents whose lab tool server listed its tools since their last start (``lab_tools.make_handler``'s ``on_list``): one
+    # that is idle and not here ran its turn without lab tools, and ``Control.wake`` starts it again (D-112)
+    tools_listed: set[str] = field(default_factory=set)
     winding_down: dict[str, threading.Event] = field(default_factory=dict)
     # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
@@ -982,6 +985,7 @@ class Sessions:
                 # End a session or container left by a crashed lab manager, then launch. On
                 # failure the record must not claim a session that is not there.
                 self.idle_since.pop(agent_id, None)
+                self.tools_listed.discard(agent_id)
                 try:
                     self.end(agent_id)
                     self._launch(name, argv)

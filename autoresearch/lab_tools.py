@@ -154,6 +154,7 @@ def make_handler(
     phase: int,
     lock: asyncio.Lock,
     on_refusal: Callable[[str, str, str], None] | None = None,
+    on_list: Callable[[str], None] = lambda agent_id: None,
     hooks: Mapping[str, Callable[[Agent], Awaitable[Json]]] | None = None,
     posts: Mapping[str, Callable[[Agent, Json], Awaitable[Json]]] | None = None,
 ) -> LabTools:
@@ -169,6 +170,8 @@ def make_handler(
         Held for the whole call; ``serve``'s other writers take the same lock.
     on_refusal : callable, optional
         ``on_refusal(agent id, rule, reason)``, called once per refusal.
+    on_list : callable, optional
+        ``on_list(agent id)``, called when the agent's tool server lists its tools: it started (D-112).
     hooks : mapping, optional
         ``GET`` routes by path (for example ``/lab/v1/hooks/session_start``); each returns
         the JSON answer.
@@ -196,6 +199,7 @@ def make_handler(
                 return 405, {"detail": f"lab_tools: {'GET' if path in hooks else 'POST'} only"}  # fmt: skip
             return 200, await (hooks[path](agent) if path in hooks else posts[path](agent, body))  # fmt: skip
         if path == TOOLS_PATH and method == "GET":
+            on_list(agent.lab_id)
             return 200, {"ok": True, "tools": [
                 {"name": t.name, "input_schema": t.model.model_json_schema(), "description": (t.run.__doc__ or "").strip().split("\n")[0]}
                 for t in tools if agent.role in t.roles and t.phase <= phase

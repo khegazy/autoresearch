@@ -9,12 +9,14 @@ from pathlib import Path
 
 import pytest
 from autoresearch.agent import (
+    MCP_TIMEOUT_MS,
     agent_run_command,
     podman_env,
     write_env_file,
     write_first_run_state,
     write_managed_settings,
 )
+from autoresearch.sessions import IDLE_SECONDS
 
 TOKEN = "sk-ant-oat01-DUMMY-token-for-tests"  # noqa: S105
 NETWORK = "--network=pasta:--map-guest-addr,none"
@@ -66,7 +68,7 @@ def test_exact_argument_list(lab):
         "--memory=4g", "--pids-limit=512",
         "--env-file", str(lab / "env"),
         "-e", "HOME=/home/agent", "-e", "THE_LAB_API_URL=http://127.0.0.1:8000",
-        "-e", "THE_LAB_USER=student1-g1", "-e", "DISABLE_AUTOUPDATER=1",
+        "-e", "THE_LAB_USER=student1-g1", "-e", f"MCP_TIMEOUT={MCP_TIMEOUT_MS}", "-e", "DISABLE_AUTOUPDATER=1",
         "-v", f"{lab}/clone:/work:rw", "-v", f"{lab}/home:/home/agent:rw",
         "-v", f"{lab}/sock:/run/lab/sock:ro", "-v", f"{lab}/managed:/etc/claude-code:ro",
         "-v", f"{lab}/role.md:/opt/lab/role.md:ro",
@@ -140,6 +142,7 @@ def test_no_secret_in_the_argument_list(lab):
     assert sorted(names) == [
         "DISABLE_AUTOUPDATER",
         "HOME",
+        "MCP_TIMEOUT",
         "THE_LAB_API_URL",
         "THE_LAB_USER",
     ]
@@ -378,3 +381,9 @@ def test_podman_env_is_minimal(tmp_path):
     assert podman_env(tmp_path) == {
         "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path),
     }  # fmt: skip
+
+
+def test_the_tool_servers_start_limit_is_shorter_than_the_idle_wait():
+    """A slow but healthy tool server lists its tools before its agent counts as idle, so ``Control.wake`` never restarts
+    a session whose tools are still starting (D-112): Claude Code's limit must stay below ``IDLE_SECONDS``."""
+    assert MCP_TIMEOUT_MS / 1000 < IDLE_SECONDS

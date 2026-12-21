@@ -1256,7 +1256,13 @@ def _lab_tools(
             one()
 
     handler = make_handler(
-        tools, phase=phase, lock=lock, on_refusal=on_refusal, hooks=hooks, posts=posts
+        tools,
+        phase=phase,
+        lock=lock,
+        on_refusal=on_refusal,
+        on_list=sessions.tools_listed.add,
+        hooks=hooks,
+        posts=posts,
     )
     return LabParts(handler, threads, step, candidates, flow)
 

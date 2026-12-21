@@ -58,6 +58,11 @@ HOOKS_DIR = "/opt/lab/hooks"  # the lab's hook scripts and, as ``lab_mcp``, its 
 # ``/api/v1`` suffix (``lab_api_mcp.py`` strips it); the CLI adds it.
 FORWARDER_PORT = 8000
 API_URL = f"http://127.0.0.1:{FORWARDER_PORT}"
+# Claude Code waits this long (``MCP_TIMEOUT``, ms; its default is 30 s) for the lab's tool servers to start. In P-005 two
+# resumed sessions started while the login node was slow, missed 30 s and ran a whole turn without lab tools (D-112).
+MCP_TIMEOUT_MS = (
+    180_000  # below ``sessions.IDLE_SECONDS`` (300 s): see ``Sessions.tools_listed``
+)
 # The agent's user in the image (uid 1000, see the Containerfile). ``keep-id`` maps it to
 # the host user, whose 0600 socket and 0700 folders it must open (measured, see the docs).
 AGENT_UID = 1000
@@ -606,7 +611,7 @@ def agent_run_command(
         "--cap-drop=all", "--security-opt=no-new-privileges", *CONTAINER_LIMITS,
         "--env-file", str(env_file),
         "-e", f"HOME={AGENT_HOME}",
-        *([] if standin else ["-e", f"THE_LAB_API_URL={API_URL}", "-e", f"THE_LAB_USER={agent_id}"]),
+        *([] if standin else ["-e", f"THE_LAB_API_URL={API_URL}", "-e", f"THE_LAB_USER={agent_id}", "-e", f"MCP_TIMEOUT={MCP_TIMEOUT_MS}"]),
         "-e", "DISABLE_AUTOUPDATER=1",
         *volume_flags, "-w", STANDIN_DESK if standin else WORK_DIR, image,
         *((command or claude) if standin else ("sh", "-c", FORWARD_THEN_EXEC, "agent", *(command or claude))),

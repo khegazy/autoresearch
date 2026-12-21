@@ -1214,7 +1214,7 @@ class Control:
                 end_probe(self.sessions)
 
     def wake(self) -> None:
-        """Nudge each idle agent that has news (G24, Q-WAKE-1 (a)): wake an agent whose turn ended when something addressed to it happened.
+        """Nudge each idle agent that has news (G24, Q-WAKE-1 (a)): wake an agent whose turn ended when something addressed to it happened, or whose lab tools did not start (D-112).
 
         "Something addressed to it" is what the agent's ``PostToolUse`` hook would say at its next tool call
         (``Sessions.catch_up_events``, the one filter of ``LabView.items``: the end of its own trial, a mark, an
@@ -1251,7 +1251,9 @@ class Control:
             if standin:
                 news = any(p.stat().st_mtime > at for p in (self.sessions.work_dir(agent) / "inbox").glob("*.json"))  # fmt: skip
             else:
-                news = agent in self.sessions.idle_since and self.sessions.catch_up_events(agent, record.last_event_seq)  # fmt: skip
+                # an idle agent whose lab tool server never listed its tools since its start (Claude Code gave up on it) has no lab
+                # tools for the rest of its session; its news may have come by its hook. A nudge starts the session again (D-112).
+                news = agent in self.sessions.idle_since and (self.sessions.catch_up_events(agent, record.last_event_seq) or ([] if agent in self.sessions.tools_listed else ["its lab tools did not start"]))  # fmt: skip
             if not news:
                 continue
             # The bound starts again on the agent's own progress, or on news newer than the last nudge that is not its own Stop gate

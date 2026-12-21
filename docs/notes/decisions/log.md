@@ -2355,3 +2355,28 @@ decisions, and what would reverse each.
   objected notes; the event is now emitted before the old notes are closed, so a failed write cannot leave the new note
   without its window.
 - **Cost.** A student can no longer have two notes waiting on one problem at once; no case for that has come up.
+
+**D-112. An agent whose lab tools did not start is started again, and they get longer to start (live run, 21 Dec 2026).**
+- **Why.** In P-005 the lab replaced student1-g11 at 11:13 UTC and nudged the postdoc. Each nudge ends the idle session
+  and resumes it in a new container. That container took 4 minutes to reach Claude Code (the login node or scratch was
+  slow; a test container 15 minutes later started in 1 s, so the cause is a conjecture), and both of the postdoc's tool
+  servers, `lab` and `the_lab`, missed Claude Code's 30 s start limit (`MCP server "lab" connection timed out after
+  30000ms`). The postdoc's news ("student1-g12 sees no problem until you give it a share") still reached it through its
+  hook, so it ended its turn saying it could not act, and with no news left nothing woke it again: the successor would
+  have waited 2 hours for `agent.idle`. student2-g16 lost its tools the same way 3 minutes later and was saved only by
+  the next score of its own trial.
+- **What is changed.** Lab agents start with `MCP_TIMEOUT=180000` (`agent.MCP_TIMEOUT_MS`; Claude Code 2.1.336 reads it
+  as the tool servers' start limit, checked in the image). The tools route (`GET /lab/v1/tools`, which `hooks/lab_mcp`
+  calls when Claude Code starts it) adds the agent to `Sessions.tools_listed`, and `Sessions.start` removes it. An idle
+  agent that is not in the set counts as having news in `Control.wake`, so it is nudged, which starts its session again.
+  The minimum interval between nudges and `NUDGES_WITHOUT_PROGRESS` still hold, so a tool server that never starts
+  raises `agent.no_progress` rather than a storm. The stand-in has no lab tools and is not affected.
+  `MCP_TIMEOUT_MS` must stay below `IDLE_SECONDS` (300 s), so a slow but healthy tool server lists its tools before its
+  agent counts as idle; a test holds this.
+- **Review (adversarial, Opus, medium).** No blocker. Fixed: the test's check that a start clears the listing passed
+  without the clearing (now the clearing comes from a real nudge); the timing margin above was unstated. Known, not
+  fixed: only the `lab` server is checked, so an agent whose `the_lab` bridge alone failed (no messaging tools) is not
+  woken; the agent is recorded when the list is asked for, before the reply reaches Claude Code; and a tool server that
+  dies mid-session is not seen (as before).
+- **Cost.** After a restart of `serve` alone (agents left running), the set is empty until each agent is started again;
+  `serve`'s cold start resumes every running agent, so this does not arise today.

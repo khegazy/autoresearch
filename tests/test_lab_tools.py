@@ -56,6 +56,16 @@ def test_the_list_holds_the_callers_roles_tools_of_the_labs_phase_with_their_sch
     )
 
 
+def test_the_list_tells_on_list_who_listed_and_a_call_does_not():
+    """The lab's tool server lists the tools when Claude Code starts it: the sign that the agent has its lab tools (D-112)."""
+    listed = []
+    handler = make(on_list=listed.append)
+    call(handler, STUDENT, "POST", "/lab/v1/tools/say", {"text": "hi"})
+    assert listed == []
+    call(handler, STUDENT, "GET", "/lab/v1/tools")
+    assert listed == ["student1-g1"]
+
+
 def test_a_call_returns_ok_and_the_tools_fields():
     assert call(make(), STUDENT, "POST", "/lab/v1/tools/say", {"text": "hi"}) == (
         200,

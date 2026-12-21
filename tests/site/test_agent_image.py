@@ -201,7 +201,7 @@ def test_environment_holds_only_the_expected_variables(lab):
     launched = names(run(lab, ["env"]).stdout.replace("\r", ""))
     assert launched - names(plain.stdout) - {"PWD"} == {  # PWD is set by the shell
         "CLAUDE_CODE_OAUTH_TOKEN", "THE_LAB_PASSWORD", "THE_LAB_API_URL", "THE_LAB_USER",
-        "DISABLE_AUTOUPDATER", "TERM",
+        "DISABLE_AUTOUPDATER", "MCP_TIMEOUT", "TERM",
     }  # fmt: skip
     assert not [n for n in launched if n.startswith(("MOUNT_", "ENABLE_", "SLURM"))]
 

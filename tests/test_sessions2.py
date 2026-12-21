@@ -186,6 +186,7 @@ def test_events_in_a_burst_give_one_nudge(lab, one, quick):
 
 def test_an_agent_without_news_or_not_idle_is_not_woken(lab, one, quick):
     one.control.wake()  # idle, no news: nothing
+    one.sessions.tools_listed.add(S1)  # its lab tool server started (D-112)
     idle(one, S1)
     one.sessions.catch_up_events = lambda agent, after: []
     one.control.wake()
@@ -193,6 +194,28 @@ def test_an_agent_without_news_or_not_idle_is_not_woken(lab, one, quick):
     one.sessions.idle_since.pop(S1)
     one.control.wake()  # news, but the agent is working
     assert run_calls(lab) == 1
+
+
+def test_an_idle_agent_whose_lab_tools_did_not_start_is_started_again(lab, one, quick):
+    """In P-005 (21 Dec 2026) a nudged postdoc's tool servers missed Claude Code's 30 s start limit; its news came by its
+    hook, so it had none left, and it rested with a successor waiting for a share (D-112). A start clears the listing."""
+    one.sessions.catch_up_events = lambda agent, after: []
+    one.sessions.tools_listed.add(S1)
+    idle(one, S1)
+    one.control.wake()  # its tools started: no news, no nudge
+    assert run_calls(lab) == 1
+    one.sessions.catch_up_events = lambda agent, after: ["news"]
+    one.control.wake()  # news: a nudge, whose start clears the listing (the fake Claude's tool server lists nothing)
+    wait_for(lambda: run_calls(lab) == 2, "the nudge for the news")
+    assert S1 not in one.sessions.tools_listed
+    one.sessions.catch_up_events = lambda agent, after: []
+    idle(one, S1)
+    one.control.wake()  # nudge_min_minutes (5) have not passed: no storm
+    time.sleep(0.3)
+    assert run_calls(lab) == 2
+    one.sessions.nudged[S1] = 0.0  # they have passed
+    one.control.wake()  # no news, but its lab tools did not start: started again
+    wait_for(lambda: run_calls(lab) == 3, "the nudge for the missing tools")
 
 
 @pytest.fixture
@@ -832,6 +855,7 @@ def test_an_idle_postdoc_is_woken_by_a_students_request_report_or_approach_note(
     rig, flow = make_control(lab, POSTDOC), lab_with(tmp_path / "flow")
     rig.sessions.catch_up_events = flow.view.catch_up
     wait_for(lambda: (lab.scratch / "agents" / POSTDOC / "home" / "claude_run.json").exists(), "the fake claude")  # fmt: skip
+    rig.sessions.tools_listed.add(POSTDOC)  # its lab tool server started (D-112)
     idle(rig, POSTDOC)
     before = run_calls(lab)
     rig.control.wake()
