@@ -2398,3 +2398,18 @@ decisions, and what would reverse each.
 - **Cost.** A student that rests during a very long evaluation is not checked on until the verdict is out, and an
   evaluation that never ends (hidden jobs stuck without a `scorer.failed`) keeps it unreported; `lab.idle` already treats
   a candidate under evaluation as work in flight, so neither ping fires for such a stall.
+
+**D-114. `start` tries again when tmux's server exits under it (deploy, 21 Dec 2026).**
+- **Why.** The deploy of D-113 stopped every agent and then killed `serve`. `start` found serve's dead pane (kept by
+  `remain-on-exit`) and killed its session, which was the tmux server's last, so the server began to exit; the
+  `new-session` sent at once reached it and failed with "server exited unexpectedly". `start` took that for another
+  start using the folder and gave up, and the lab stayed down until the builder ran `start` again by hand, which worked.
+  An owner who stops the lab and starts it again meets the same race. (The cause is my reading of tmux's message and of
+  the order of the calls; I did not reproduce it.)
+- **What is changed.** `start` makes the serve session up to `START_TMUX_TRIES` (3) times, a second apart, when tmux
+  says "server exited unexpectedly" (tmux 3.3a's message, the login nodes' version; older versions said "lost server").
+  Any other failure, such as a duplicate session from a second `start`, is refused at once as before.
+- **Review (adversarial, Opus, medium).** Nothing serious: tmux exits only with no session and no client, so the failed
+  try made no session, and the serve lock allows one serve whatever happens. Considered, not done: restarting the dead
+  pane in place (`respawn-pane`) so the server never goes empty, which removes the cause; it is about as much code and
+  untested, while the retry is tested.
