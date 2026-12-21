@@ -34,3 +34,30 @@ never collide.
 - **Meanwhile:** nothing changes; the postdoc keeps lowering shares by hand.
 
 - **Your answer:**
+
+## Q-ENV-8. Should the lab run its containers from images on the login node's local disk?
+
+- **Asked by:** the lead agent, 21 Dec 2026, from P-005 of the live test lab.
+- **Why it is asked:** since about 13:00 UTC every score has taken 2.5 to 7.5 minutes, against 30 to 45 seconds
+  earlier that day, and a candidate's 80 hidden runs need hours. Measured on the lab's login node at 17:20 UTC:
+  `import torch` inside the trial image took 354 s and the whole container 561 s; a small import from a scratch venv
+  took 14 s on that node, against 0.34 s that morning and 2.2 s on another login node. The images live in the
+  podman store under the scratch folder (`containers.podman_scratch`, as an `additionalimagestore`), as plain overlay
+  folders, so each container reads thousands of small files from scratch. When scratch is slow on that node, the
+  scorer nears its limit (`evaluation.scorer_timeout_minutes`, 10 minutes per try, two tries); none has failed yet.
+  Agent containers start slowly too (10 s for an empty container, against 1 s), which is how D-112's tool servers
+  missed their start limit.
+- **Options:**
+  - (a) Keep the store on scratch, and raise `scorer_timeout_minutes` (for example to 30).
+  - (b) At `start`, copy the agent and trial images into the login node's own podman store (node-local disk), and run
+    the scorer and the agents from there. Trials on compute nodes are unchanged.
+  - (c) Both.
+- **Trade-offs:**
+  - (a) is a one-line change in `lab.yaml`; scoring stays slow on a bad day, and a hung scorer is noticed later.
+  - (b) removes the dependence on scratch for every container the login node runs; it costs a copy of two images
+    (several GB) at each start on a new node, and some code in `start`. I have not checked whether podman-hpc's
+    squashed image format would already avoid the many small reads; this is unverified.
+- **Recommendation:** (a) now for the test lab, and (b) if it happens again.
+- **Meanwhile:** nothing changes; I watch the scorer for time-outs.
+
+- **Your answer:**
