@@ -157,6 +157,7 @@ def test_an_approach_note_writes_the_approach_asks_the_postdoc_and_opens_one_thr
         "approach": "A-002",
         "request": "R-0001",
         "status": "proposed",
+        "replaces": [],  # no note of the student's was still proposed (D-111)
     }
     approach, body = find_record(lab.notebook, Approach, "A-002")
     assert (approach.student, approach.originator, approach.branch, approach.status) == ("student1-g1", "student1-g1", "idea/2", "proposed")  # fmt: skip
@@ -340,6 +341,47 @@ def test_the_objection_window_ends_after_objection_turns_postdoc_turns(tmp_path)
     ] == [a]
     lab.flow.step()
     assert len(decisions(lab, "method_disagreement")) == 1  # once
+
+
+def test_a_revised_note_replaces_the_objected_one_and_carries_its_objection(tmp_path):
+    """D-111: on the live runs of 21 Dec 2026 a student answered an objection with a revised note, and when the objected
+    note's window ended the professor was told the student proceeded with it. A new note now replaces every note of the
+    student's still proposed on the problem: those are ``abandoned``, their requests closed, and no window of theirs runs.
+    The objection carries over, so a reworded note does not erase it: the postdoc sees it and its request names it."""
+    lab = lab_with(tmp_path)
+    old = propose(lab)
+    lab.call(POSTDOC, "agree_approach", approach=old, decision="object", reason="no")
+    got = lab.call(lab.agent, "write_approach_note", **APPROACH)
+    new = got["approach"]
+    assert (
+        got["replaces"] == [old]
+        and find_record(lab.notebook, Approach, old)[0].status == "abandoned"
+    )
+    assert (
+        request(lab).status == "closed"
+        and request(lab).closing_summary == f"Replaced by {new}."
+    )
+    assert refused(
+        lab, POSTDOC, "agree_approach", "invalid", approach=old, decision="agreed"
+    ).endswith("is abandoned")
+    assert [
+        o.reason for o in find_record(lab.notebook, Approach, new)[0].objections
+    ] == ["no"]
+    assert lab.call(POSTDOC, "lab_state")["approaches_to_agree"] == [
+        {"approach": new, "student": lab.agent.lab_id, "objections": 1}
+    ]
+    assert f"(replaces {old}; you objected to {old})" in lab.posts[-1][2]["text"]
+    for _ in range(2):
+        lab.route(POSTDOC, "GET", "/lab/v1/hooks/stop")
+    lab.flow.step()  # the window lapses with the objection standing: the disagreement is the new note's, told once
+    assert [d.target for d in decisions(lab, "method_disagreement")] == [new]
+    third = lab.call(lab.agent, "write_approach_note", **APPROACH)
+    assert third["replaces"] == []  # a note past its window stays
+    fourth = lab.call(lab.agent, "write_approach_note", **APPROACH)
+    assert fourth["replaces"] == [
+        third["approach"]
+    ]  # a note never objected to is replaced too
+    assert find_record(lab.notebook, Approach, fourth["approach"])[0].objections == []
 
 
 def test_a_window_that_ends_without_an_objection_records_no_disagreement(tmp_path):

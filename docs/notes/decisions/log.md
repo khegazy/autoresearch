@@ -2337,3 +2337,21 @@ decisions, and what would reverse each.
 - **Review (adversarial, Opus, medium).** No blocker. Fixed: the notes said "no share" where the code tests "no
   problem"; paused students were listed; the role's summary of `lab_state` did not name the key.
 - **Cost.** One key in the postdoc's view. The table itself still grows with every replaced student.
+
+**D-111. A revised approach note replaces the student's objected one (live run, 21 Dec 2026).**
+- **Why.** In P-004 and again in P-005 the postdoc objected to a student's approach note, and the student answered with
+  a revised note (student1-g10 called A-030 "a revised approach note"). The objected note stayed `proposed`. When its
+  objection window ended, the lab set it `student_choice_stands` and told the professor that the student "proceeds with
+  A-029 against the postdoc's objection", which was false. Nothing in the lab ever set an approach `abandoned`.
+- **What is changed.** `write_approach_note` marks `abandoned` every approach of the caller on the same problem that is
+  still `proposed`, closes its request with the summary "Replaced by A-n.", names it in `approach.proposed`, and returns
+  it as `replaces`. The replaced notes' objections carry over to the new note, and its request text names them ("replaces
+  A-029; you objected to A-029"), so the postdoc sees the objection in `approaches_to_agree`: an objection stands until
+  the postdoc agrees, and a window that lapses still records the disagreement, now against the new note. An approach past
+  its window (agreed or `student_choice_stands`) is not touched. The console's key figures leave abandoned notes out:
+  they never ran. The student role says all this.
+- **Review (adversarial, Opus, medium).** No blocker. Fixed: a reworded note erased an objection, which the postdoc never
+  saw again (now carried over); the console counted replaced notes as finished experiments; the role described only
+  objected notes; the event is now emitted before the old notes are closed, so a failed write cannot leave the new note
+  without its window.
+- **Cost.** A student can no longer have two notes waiting on one problem at once; no case for that has come up.

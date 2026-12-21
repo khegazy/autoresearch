@@ -1195,7 +1195,9 @@ class Console:
         needs = {k: len(v) for k, v in self.needs(rec, decisions).items()}
         out = [f'<p class="{"err" if any(needs.values()) else "ok"}"><a href="/needs">Needs you</a>: {needs["approvals"]} approvals, {needs["questions"]} questions, {needs["alerts"]} alerts, {needs["reports"]} reports.</p>']  # fmt: skip
         # Key figures (R10): experiments are approaches; "since the current best" counts those begun after the latest accepted verdict was released.
-        ended = {a.id for a in approaches if a.status == "abandoned" or entries.get(a.id, {}).get("flow_status", "").startswith("ended")}  # fmt: skip
+        # an abandoned approach is a note replaced before it ran (D-111): no experiment, neither finished nor begun
+        approaches = [a for a in approaches if a.status != "abandoned"]
+        ended = {a.id for a in approaches if entries.get(a.id, {}).get("flow_status", "").startswith("ended")}  # fmt: skip
         best_at = max((d.at for d in decisions if d.kind == "acceptance" and d.value["verdict"] == "accepted"), default=None)  # fmt: skip
         states = Counter(sub.state(x) for x in visible)
         figures = {

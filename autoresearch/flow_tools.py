@@ -746,7 +746,13 @@ class FlowTools:
     # ------------------------------------------------------------------------ approaches
 
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
-        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters."""
+        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters.
+
+        The note replaces every approach of the caller's on the same problem that is still ``proposed``: each becomes
+        ``abandoned`` and its request is closed, so its objection window never ends as a ``method_disagreement`` the
+        student did not choose (live runs of 21 Dec 2026, D-111). Their objections carry over to the new note, and its
+        request names them: an objection stands until the postdoc agrees, and is not erased by a reworded note.
+        """
         sub = self.sub
         # the marker of write_handoff: the successor proposes the next approach (D-084)
         if (sub.state_dir / "agents" / agent.lab_id / "handoff").exists():
@@ -765,27 +771,47 @@ class FlowTools:
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
         }
+        replaced = [old for old in list_records(sub.notebook, Approach) if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
+        ids = [old.id for old in replaced]
         record = self.make(
             Approach, id=number, originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id,
-            branch=f"idea/{int(number.split('-')[1])}", **fields,
+            branch=f"idea/{int(number.split('-')[1])}", objections=[o for old in replaced for o in old.objections], **fields,
         )  # fmt: skip
+        objected = [old.id for old in replaced if old.objections]
         request = self.open_request(
             agent,
             "approach_note",
             problem.id,
             {"approach": number},
             [],
-            f"New approach on {problem.id}: {a.claim}",
-        )
+            f"New approach on {problem.id}"
+            + (f" (replaces {', '.join(ids)}" + (f"; you objected to {', '.join(objected)}" if objected else "") + ")" if ids else "")
+            + f": {a.claim}",
+        )  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Plan"))
         emit(
             sub.events,
             "approach.proposed",
             number,
-            f"{agent.lab_id} proposed {number}",
+            f"{agent.lab_id} proposed {number}"
+            + (f", replacing {', '.join(ids)}" if ids else ""),
             data={"agent": agent.lab_id},
-        )
-        return {"approach": number, "request": request.id, "status": record.status}
+        )  # before the replaced notes are closed: the new note's objection window starts from this event
+        for old in replaced:
+            self.rewrite(old.model_copy(update={"status": "abandoned"}))
+            self.close_request(
+                agent.lab_id,
+                "approach_note",
+                "approach",
+                old.id,
+                summary=f"Replaced by {number}.",
+            )
+        return {
+            "approach": number,
+            "request": request.id,
+            "status": record.status,
+            "replaces": ids,
+        }
 
     def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
         """Rewrite the problem's one running handoff note at the end of the caller's approach (G30, spec Sec. 3.3 ``handoff``; R5-31, D-050).
