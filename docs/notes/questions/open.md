@@ -58,6 +58,8 @@ never collide.
     (several GB) at each start on a new node, and some code in `start`. I have not checked whether podman-hpc's
     squashed image format would already avoid the many small reads; this is unverified.
 - **Recommendation:** (a) now for the test lab, and (b) if it happens again.
-- **Meanwhile:** nothing changes; I watch the scorer for time-outs.
+- **Meanwhile:** at 17:32 UTC the gap between scores reached 547 s, close to the 600 s limit, so I applied (a) to the
+  test lab only (`scorer_timeout_minutes: 30`, a local commit of its private `lab.yaml`, taken up by a restart). Nothing
+  else changes until you answer.
 
 - **Your answer:**
