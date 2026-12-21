@@ -2413,3 +2413,19 @@ decisions, and what would reverse each.
   try made no session, and the serve lock allows one serve whatever happens. Considered, not done: restarting the dead
   pane in place (`respawn-pane`) so the server never goes empty, which removes the cause; it is about as much code and
   untested, while the retry is tested.
+
+**D-115. A student just woken is not reported idle (live run, 21 Dec 2026).**
+- **Why.** In P-005 C-P-005-01's verdict was released at 21:58:40. The release woke student2-g16, which had rested through
+  the 2-hour evaluation (D-113), with a nudge at 21:58:46; at 21:58:58, before the resumed session wrote its first entry,
+  `Control.idle` reported it idle for 2 hours, an urgent ping to the professor and the owner. The student opened its
+  report 2 minutes later. A nudge keeps the record's `started_at`, which is its first start, so the nudge counted as no
+  activity. Every verdict after an evaluation longer than `student_idle_hours` would raise the same false ping.
+- **What is changed.** A student's activity in `Control.idle` is also its last nudge (`Sessions.nudged`). A student nudged
+  again and again with no turn is still reported, by `agent.no_progress` after `NUDGES_WITHOUT_PROGRESS` nudges (`Control.wake`).
+- **Review (adversarial, Opus, medium).** Nothing serious. A nudge cannot be repeated without a turn (`start` clears
+  `idle_since`, and `wake` nudges only an agent in it), so nudges cannot hide a student. Fixed: `lab.idle`'s spell also
+  restarts at a nudge, now said in the docstring; the test now checks the 2-hour boundary from the nudge.
+- **Cost.** A resumed session that hangs before it writes anything is reported 2 hours after its nudge rather than at
+  once (the watchdog's `agent.no_progress` is unchanged). `Sessions.nudged` is kept in memory only, so a `serve` restart in
+  the seconds after a nudge can still raise the false report; the nudge's time is also in `state/agents/<id>/nudges`,
+  and reading it there would give the same time two homes.

@@ -1684,7 +1684,8 @@ def test_a_student_whose_candidate_is_under_evaluation_is_not_reported_idle_unti
     two,
 ):
     """D-113 (live run, 21 Dec 2026): a student rests while its candidate is under hidden evaluation (the Stop gate, D-085),
-    and an evaluation of 2 hours raised a false urgent ``agent.idle``. Once the verdict is out it is reported as before."""
+    and an evaluation of 2 hours raised a false urgent ``agent.idle``. Once the verdict is out it is reported as before, but
+    not in the seconds between the release's nudge and its first turn (D-115, live run, 21 Dec 2026)."""
     evaluating = [True]
     two.control.evaluating = lambda student: evaluating[0] and student == S1
     two.clock.advance(2 * HOUR + 60)
@@ -1698,7 +1699,18 @@ def test_a_student_whose_candidate_is_under_evaluation_is_not_reported_idle_unti
     assert (
         len(two.events("agent.idle")) == 1
     )  # resting while its candidate is evaluated: not reported
-    evaluating[0] = False  # released; its verdict did not wake it
+    evaluating[0] = (
+        False  # released: the release nudged it, and its first turn is not written yet (D-115)
+    )
+    two.sessions.nudged[S1] = two.clock.now
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 1
+    two.clock.advance(2 * HOUR - 60)
+    two.control.idle()
+    assert (
+        len(two.events("agent.idle")) == 1
+    )  # 2 hours from the nudge, not from its last turn
+    two.clock.advance(120)  # the nudge brought no turn
     two.control.idle()
     assert len(two.events("agent.idle")) == 2
 

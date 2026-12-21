@@ -1356,7 +1356,10 @@ class Control:
     def idle(self) -> None:
         """Report an idle student and an idle lab, each once per idle spell (the owner's rule, Q-FLOW-3, 19 Dec 2026; D-101).
 
-        A running student's activity is its newest turn (:meth:`Sessions.last_turn`) or its last start, whichever is later.
+        A running student's activity is its newest turn (:meth:`Sessions.last_turn`), its last start or its last nudge
+        (``Sessions.nudged``), whichever is later: a nudged student's first turn is written some seconds after the nudge, and a
+        verdict's release that woke a student resting for 2 hours raised a false ``agent.idle`` in between (D-115). A student
+        nudged again and again with no turn is ``agent.no_progress`` (:meth:`wake`).
 
         1. **A student** with no activity for ``student_idle_hours`` raises ``agent.idle`` (urgent). It is news for the
            postdoc, which the lab wakes to check on the student (``LabView.items``), and not for the student. A student the
@@ -1366,7 +1369,7 @@ class Control:
            release wakes it (D-113).
         2. **The lab**, with nothing in flight (``in_flight``: a student's trial queued, running or waiting for the scorer, or a candidate under
            evaluation, as the agents see them; hidden runs carry no student, so the ping tells nothing of them) and no
-           running student active for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
+           running student active (a turn, a start or a nudge, as above) for ``lab_idle_minutes``, raises ``lab.idle`` (urgent).
 
         Both go to the professor, and in a stand-in lab to the owner as well (``pings.ALSO_TO_OWNER``). Nothing is checked
         while the lab is paused, which is already reported (``lab.paused``). A student waiting on a long trial is kept active
@@ -1380,6 +1383,7 @@ class Control:
             agent: max(
                 self.sessions.last_turn(agent, record.session_id, now) or 0.0,
                 epoch(record.started_at) if record.started_at else 0.0,
+                self.sessions.nudged.get(agent, 0.0),
             )
             for agent, record in records.items()
             if role_of(agent) == "student" and record.state == "running"
