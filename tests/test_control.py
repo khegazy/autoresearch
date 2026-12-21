@@ -1680,6 +1680,44 @@ def test_a_held_student_idle_for_two_hours_is_named_with_its_request_for_the_pro
     assert event["summary"] == f"{S1} has had no turn for 2 hours; the postdoc has not released its hold in R-0007; the professor is asked to settle it"  # fmt: skip
 
 
+def test_a_student_whose_candidate_is_under_evaluation_is_not_reported_idle_until_the_verdict(
+    two,
+):
+    """D-113 (live run, 21 Dec 2026): a student rests while its candidate is under hidden evaluation (the Stop gate, D-085),
+    and an evaluation of 2 hours raised a false urgent ``agent.idle``. Once the verdict is out it is reported as before."""
+    evaluating = [True]
+    two.control.evaluating = lambda student: evaluating[0] and student == S1
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert [e["subject"] for e in two.events("agent.idle")] == [
+        S1
+    ]  # not resting: its turn may hang, so it is reported
+    two.control._idle_reported.clear()
+    two.sessions.idle_since[S1] = two.clock.now  # its Stop hook let it stop
+    two.control.idle()
+    assert (
+        len(two.events("agent.idle")) == 1
+    )  # resting while its candidate is evaluated: not reported
+    evaluating[0] = False  # released; its verdict did not wake it
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 2
+
+
+def test_a_failed_check_of_the_candidates_reports_the_student_and_the_lab(two):
+    """D-113's review: an error in ``evaluating`` must not silence ``agent.idle`` nor ``lab.idle`` on every cycle."""
+
+    def broken(student):
+        raise OSError("a damaged record")
+
+    two.control.evaluating, two.control.in_flight = broken, lambda: False
+    two.sessions.idle_since[S1] = two.clock.now
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert [e["subject"] for e in two.events("agent.idle")] == [S1] and two.events(
+        "lab.idle"
+    )
+
+
 def test_the_lab_is_reported_idle_once_nothing_is_in_flight_and_no_student_had_a_turn_for_30_minutes(
     two,
 ):

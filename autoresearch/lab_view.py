@@ -328,6 +328,14 @@ class LabView:
         """
         return next((r.id for r in list_records(self.sub.notebook, Request) if r.student == student and r.status == "held"), "")  # fmt: skip
 
+    def evaluating(self, student: str) -> bool:
+        """Say whether a candidate of ``student`` is under hidden evaluation, as the agents see it (until its verdict's release time).
+
+        The student may rest meanwhile (the Stop gate, D-085), and no person need act, so ``Control.idle`` does not report it
+        idle: in P-005 an evaluation of 2 hours raised a false urgent ``agent.idle`` (live run, 21 Dec 2026; D-113).
+        """
+        return any(c["status"] == "under_evaluation" and self.sub.find(Approach, c["approach"])[0].student == student for p in self.problems_of(student) for c in self.trials.ranked(p.id))  # fmt: skip
+
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
         return self.sub.state_dir / "agents" / agent_id / "stop_blocks"
@@ -373,8 +381,7 @@ class LabView:
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
             or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
-            # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
-            or any(c["status"] == "under_evaluation" and sub.find(Approach, c["approach"])[0].student == me for p in self.problems_of(me) for c in self.trials.ranked(p.id))
+            or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
         )  # fmt: skip
         counter = self.blocks_file(me)
         try:

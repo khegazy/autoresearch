@@ -1807,7 +1807,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `method.disagreement` | professor | no | research | Plan L1086 |
 | `budget.80_percent` | professor | no | research | Plan L1087 |
 | `agent.no_progress` | professor | no | research | Plan L1088 |
-| `agent.idle` (a running student had no turn for `student_idle_hours`; news for the postdoc, which checks on it) | professor, and the owner in a stand-in lab | yes | research | Q-FLOW-3, D-101 |
+| `agent.idle` (a running student had no turn for `student_idle_hours`; news for the postdoc, which checks on it; not while a candidate of the student is under hidden evaluation, `LabView.evaluating`) | professor, and the owner in a stand-in lab | yes | research | Q-FLOW-3, D-101, D-113 |
 | `lab.idle` (nothing in flight and no student's turn for `lab_idle_minutes`) | professor, and the owner in a stand-in lab | yes | research | Q-FLOW-3, D-101 |
 | `digest.ready` | professor | no | research | Plan L1089 |
 | `backup.failed` | owner | yes | operations | D-058; built with Phase 1's `serve` wiring (R5-43) |

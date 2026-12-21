@@ -338,6 +338,9 @@ def test_a_student_may_stop_while_its_candidate_is_evaluated_and_the_release_wak
     nominate(lab)
     advance(lab, scores())
     lab.tools.step()  # judged, not yet released
+    assert lab.view.evaluating(lab.agent.lab_id) and not lab.view.evaluating(
+        "student2-g1"
+    )  # also keeps agent.idle quiet (D-113)
     assert lab.view.stop(lab.agent)["decision"] == "allow"
 
     def events_of(lab):
@@ -351,6 +354,7 @@ def test_a_student_may_stop_while_its_candidate_is_evaluated_and_the_release_wak
         "agent": lab.agent.lab_id
     }
     assert "accepted" in released.summary
+    assert not lab.view.evaluating(lab.agent.lab_id)
 
 
 def nan_challenger(lab, trial):

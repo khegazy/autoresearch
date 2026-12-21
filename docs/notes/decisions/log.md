@@ -2380,3 +2380,21 @@ decisions, and what would reverse each.
   dies mid-session is not seen (as before).
 - **Cost.** After a restart of `serve` alone (agents left running), the set is empty until each agent is started again;
   `serve`'s cold start resumes every running agent, so this does not arise today.
+
+**D-113. A student whose candidate is under evaluation is not reported idle (live run, 21 Dec 2026).**
+- **Why.** In P-005 student2-g16 nominated C-P-005-01 at 13:34, and the postdoc told it to wait for the verdict. The Stop
+  gate lets a student rest while its candidate is under hidden evaluation, and the verdict's release wakes it (D-085). The
+  scorer works one run at a time (about 50 s each), so the 80 hidden runs took over 2 hours, and at 15:42 the lab raised
+  an urgent `agent.idle` for the waiting student, to the professor and to the owner: no person had anything to do.
+- **What is changed.** `LabView.evaluating(student)` says whether a candidate of the student is `under_evaluation` as the
+  agents see it (until its verdict's release time). The Stop gate uses it in place of its own copy of the test, and
+  `Control.idle` skips such a student while it rests (its Stop hook let it stop; one whose turn hangs is still
+  reported). A failed check is logged and the student reported. Once the verdict is released the student is reported as before if it then has no
+  turn. Nothing about the hidden runs is used: the status is the one the student itself sees.
+- **Review (adversarial, Opus, medium).** No blocker and no hidden-evaluation leak (the status flips at the release
+  time, as the student's own `leaderboard` shows it). Fixed: a student whose turn hangs was not reported during the
+  evaluation (now only a resting one is skipped); an error in the check skipped the rest of `idle`, `lab.idle` too (now
+  logged, and the student reported); the check now runs only for a student past `student_idle_hours`.
+- **Cost.** A student that rests during a very long evaluation is not checked on until the verdict is out, and an
+  evaluation that never ends (hidden jobs stuck without a `scorer.failed`) keeps it unreported; `lab.idle` already treats
+  a candidate under evaluation as work in flight, so neither ping fires for such a stall.
