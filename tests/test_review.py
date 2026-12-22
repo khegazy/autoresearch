@@ -881,6 +881,48 @@ def test_failed_content_in_a_range_is_found_by_its_tree_too(rv):  # S3
     assert rv.pending() == []
 
 
+def test_a_chain_of_passes_whose_first_base_fails_later_is_computed_without_an_error(
+    rv,
+):  # S4
+    c1 = rv.head
+    c2, c3 = rv.commit("two"), rv.commit("three")
+    rv.nominate(c1)  # RV-001, A-001: base..c1
+    assert (
+        second_approach(rv, c1)()["code"] == "unreviewed"
+    )  # RV-002, A-002: the same c1
+    rv.review("pass", "reviewer-RV-001")
+    for n, commit in ((3, c2), (4, c3)):
+        rv.nominate(commit)
+        rv.review("pass", f"reviewer-RV-00{n}")  # c1..c2, then c2..c3
+    rv.review(
+        "fail", "reviewer-RV-002"
+    )  # the second review of c1 fails: the first pass loses c1
+    cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
+    assert not {c1, c2, c3} & set(cov.covered), cov.covered
+
+
+def test_failed_content_below_a_commit_but_outside_its_range_is_found_too(rv):  # S5
+    x = rv.head
+    c1 = rv.commit("one")
+    y = side_branch(rv, x)
+    second_approach(rv, y)()  # RV-001, A-002: base..y, which holds x
+    rv.nominate(c1)  # RV-002, A-001: base..c1, which holds x
+    rv.review("fail", "reviewer-RV-001")
+    rv.review("fail", "reviewer-RV-002")
+    git(rv.project, "checkout", "-q", "--detach", c1)
+    c2 = rv.commit("two")
+    assert (
+        rv.nominate(c2)["code"] == "review_failed"
+    )  # RV-001's failed x lies below c2, its failed head y does not
+    assert rv.pending() == []
+    rv.checkers.assign(  # a recheck of RV-002 alone, as a damaged or forged assignment could name
+        "reviewer", target=f"{c1}..{c2}", kind="request", inputs=[], problem="P-001",
+        detail={"author": rv.student.lab_id, "approach": "A-001", "purpose": "p", "requested_by": "lab_manager", "recheck_of": ["RV-002"]},
+    )  # fmt: skip
+    rv.review("pass")
+    assert c2 not in rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0]).covered
+
+
 def test_ancestry_fails_closed_on_a_git_error_and_a_missing_commit_is_checked_explicitly(
     rv,
 ):

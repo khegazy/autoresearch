@@ -2786,6 +2786,10 @@ package L's (`own("L")`), so a merge with package L must take the list. (S2) A p
 and the passes or failed head it builds on) has not rechecked, in the same repetition. (S3) The range guard of `review_of` and the drop rule of `coverage` also
 refuse content by tree: a commit of the range whose tree is a failed tree (with the C3 exception) counts like a failed commit, unless the review rechecks that
 failure. Mutations: a recheck naming only the last failure fails the S1 test, dropping the descent rule fails the S1/S2 test, and dropping either tree test
-fails the S3 test. *Costs:* a commit above a failed commit that is not the
+fails the S3 test.
+(S4, S5) `coverage` is total (a pass whose base is none of the three settles nothing and is not covered; a damaged record cannot raise), and S5 compares a failure's
+failed commits and trees with all ancestors of the commit above the baseline commit (`rev_range`, not the span only); `review_of` applies the same test, resolved
+by the new review's recheck list and the chain of its base (`Coverage.chain`). *The coverage rule, as one paragraph:* A commit c is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is sound if its base is the baseline commit, a covered head, or the failed head of a failure that it rechecks and that is itself sound (the fixed point over bases and rechecks, found again from "every commit covered" until nothing changes). `coverage` implements this sentence in one
+place. *Costs:* a commit above a failed commit that is not the
 failed head of its review (a race between two approaches) can no longer be covered; a trial at a commit covered by another approach's pass counts.
 *Reverse if:* that dead end is seen in practice (then a recheck would need a base other than the failed head).

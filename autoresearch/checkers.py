@@ -152,6 +152,9 @@ class Coverage(NamedTuple):
     unresolved: dict[
         str, tuple[str, str, bool]
     ]  # failed review of the problem that this approach has not rechecked successfully -> (its approach, its failed head, whether nothing can cover a commit above that head)
+    chain: dict[
+        str, set[str]
+    ]  # review of the problem -> the failed reviews that it (if it passed) and the passes and rechecks it builds on have rechecked
 
 
 @lru_cache(maxsize=256)
@@ -396,7 +399,7 @@ class Checkers:
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
         tree is the tree of a commit covered at the request: reverting to approved content is harmless), fails under every approach of the
-        problem (D-135). A pass whose range holds a failed commit is dropped, whatever the order of the two reviews: the failure wins (C2). A
+        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is sound if its base is the baseline commit, a covered head, or the failed head of a failure that it rechecks and that is itself sound (the fixed point over bases and rechecks, found again from "every commit covered" until nothing changes). The failure wins when two reviews disagree on a change (C2). A
         review the lab wrote at a checker's limit (originator ``lab_manager``, one finding "not finished") has no failed range and uses no
         recheck. ``covered`` (passed and in no failed range; the problem's baseline commit is covered as the owner's own code), ``failed``,
         ``failed_trees``, ``heads`` and ``overlap`` are the problem's, so a review never judges again what any approach has covered (C1);
@@ -424,34 +427,30 @@ class Checkers:
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
         span = {rid: rev_range(repo, r.commit_range) for rid, r in by.items()}
         head = {rid: r.commit_range.split("..")[1] for rid, r in by.items()}
-        cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid][head[rid]]} for rid in by}  # fmt: skip
-        passes = [
-            rid for rid, r in by.items() if r.verdict == "pass" and rid in order
-        ]  # a pass with no position covers nothing
+        cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} for rid in by}  # fmt: skip
+        passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
         fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
-        bases = {rid: (by[rid].commit_range.split("..")[0], by[rid].recheck_of) for rid in (*passes, *fails)}  # fmt: skip
+        bases = {rid: (by[rid].commit_range.split("..")[0], [f for f in by[rid].recheck_of if f in fails and order.get(f, -1) < order.get(rid, -1)]) for rid in (*passes, *fails)}  # fmt: skip  # a review rechecks only failures written before it
 
-        # A pass is only as good as its base: the baseline commit, a head that is still covered, or the failed head of a review it rechecks.
+        # The rule (D-135, seventh addendum). A commit c is covered iff some sound pass p has c in ``cover[p]`` (its head, or a commit of its
+        # range with the head's tree) and no failed commit or failed tree is c, or an ancestor of c above the baseline commit, unless that
+        # failure is settled in p's chain. "Sound": the base of p is the baseline commit, a covered head, or the failed head of a failure
+        # that p rechecks (itself sound). "Settled in p's chain": p rechecks it, or a pass or recheck that p builds on does. The failed
+        # reviews and the covered commits depend on each other, so both are found again, starting from every commit covered, until nothing changes.
         def sound(base: str, rechecked: list[str]) -> bool:
-            if base == baseline or base in covered:
-                return True
-            return any(f in fails and base == head[f] and sound(*bases[f]) for f in rechecked)  # a recheck is as sound as the review it rechecks  # fmt: skip
+            return base == baseline or base in covered or any(base == head[f] and sound(*bases[f]) for f in rechecked)  # fmt: skip
 
-        # The failed reviews that a review builds on have been rechecked: by the passes below it (its base is a covered head, or the failed
-        # head of a review it rechecks) and, for a pass, by itself (S1, S2).
-        def settled(r: str) -> set[str]:
+        def settled(r: str, seen: tuple[str, ...] = ()) -> set[str]:
             base, rechecked = bases[r]
-            if base == baseline:
-                below: set[str] = set()
-            else:
-                below = settled(covered[base] if base in covered else next(f for f in rechecked if f in fails and base == head[f]))  # fmt: skip
-            return {*below, *(f for f in rechecked if r in passes)}
+            below = covered.get(base) or next((f for f in rechecked if base == head[f] and sound(*bases[f])), None)  # the review that r builds on  # fmt: skip
+            return {*(settled(below, (*seen, r)) if below and base != baseline and r not in seen else ()), *(rechecked if r in passes else ())}  # fmt: skip
 
-        # A pass is dropped if its base is unsound, if its range holds failed content (a commit, or a tree, of a failed range) of a failure it
-        # does not recheck, or if its head descends from a failed head that no pass of its own chain has rechecked; then the failed ranges and
-        # the covered commits are found again, until nothing changes: a merge of a failed change, and a chain of passes built on it, fall
-        # together in any order.
-        valid = set(passes)
+        covered: dict[str, str] = {}
+        for p in (
+            passes
+        ):  # in the order written: the first pass that covers a commit names it
+            for c in cover[p]:
+                covered.setdefault(c, p)
         while True:
             fcommits: dict[
                 str, dict[str, str]
@@ -459,8 +458,8 @@ class Checkers:
             ftrees: dict[str, set[str]] = {}  # failed review -> its failed trees
             for f in fails:
                 done = [
-                    p for p in valid if order[p] <= asked[f]
-                ]  # passes written before the request
+                    p for p in passes if order[p] <= asked[f] and head[p] in covered
+                ]  # covered when f was requested
                 judged = set().union(*(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
                 approved = {
                     span[p][head[p]] for p in done
@@ -471,25 +470,20 @@ class Checkers:
                 c: f for f in reversed(fails) for c in fcommits[f]
             }  # the first failure names a commit
             failed_trees = {t: f for f in reversed(fails) for t in ftrees[f]}
-            covered: dict[str, str] = {}
-            for p in (
-                passes
-            ):  # in the order written: the first pass that covers a commit names it
-                for c in cover[p] if p in valid else ():
-                    if c not in failed and span[p][c] not in failed_trees:
-                        covered.setdefault(c, p)
-            dropped = set()
-            for p in valid:
-                trees, mine = set(span[p].values()), set(by[p].recheck_of)
-                if not sound(*bases[p]) or any(
-                    (g not in mine and not (fcommits[g].keys().isdisjoint(span[p]) and ftrees[g].isdisjoint(trees)))
-                    or (head[g] in rev_range(repo, head[p]) and g not in settled(p))
-                    for g in fails
-                ):  # fmt: skip
-                    dropped.add(p)
-            if not dropped:
+            found: dict[str, str] = {}
+            for p in passes:
+                for c in cover[p] if sound(*bases[p]) else ():
+                    below = rev_range(
+                        repo, f"{baseline}..{c}" if baseline else c
+                    )  # c and its ancestors above the baseline commit
+                    if c in covered and all(g in settled(p) or (fcommits[g].keys().isdisjoint(below) and ftrees[g].isdisjoint(below.values())) for g in fails):  # fmt: skip
+                        found.setdefault(c, p)
+            if found == covered:
                 break
-            valid -= dropped
+            covered = found
+        chain = {
+            r: settled(r) for r in (*passes, *fails)
+        }  # the failures each review has behind it
 
         heads = {head[p]: covered[head[p]] for p in passes if head[p] in covered}
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
@@ -516,6 +510,7 @@ class Checkers:
             overlap,
             rechecks,
             unresolved,
+            chain,
         )
 
     def review_of(
@@ -579,6 +574,7 @@ class Checkers:
             raise Refusal("invalid", f"{base[:12]} is not a proper ancestor of {head[:12]}: there is nothing to review between them")  # fmt: skip
         # A fault found in a failed head is rechecked once (Plan L948), and nothing else is reviewed until it is: a new review is the recheck of
         # every unresolved failure of the approach and of every failure of another approach whose head lies below the commit (S1).
+        owner = cov.heads.get(base)  # the review whose chain the new review builds on
         owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if x == approach.id or self.ancestor(fh, head)}  # fmt: skip
         want = start.get("recheck_of")
         if owed:
@@ -606,16 +602,21 @@ class Checkers:
                 raise Refusal("invalid", f"{rid} has had its one recheck, {again}, which has not been submitted yet")  # fmt: skip
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
-            base = owed[want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))][0]  # fmt: skip
+            owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip
+            base = owed[owner][0]
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
-        if bad := next((f for c, tree in rev_range(repo, f"{base}..{head}").items() if (f := cov.failed.get(c) or cov.failed_trees.get(tree)) and f not in rechecked), None):  # fmt: skip
+        resolved = {
+            *rechecked,
+            *cov.chain.get(owner, ()),
+        }  # S2, S5: the failures the new review has rechecked, or builds on a pass that did
+        if bad := next((f for c, tree in rev_range(repo, f"{baseline}..{head}" if baseline else head).items() if (f := cov.failed.get(c) or cov.failed_trees.get(tree)) and f not in resolved), None):  # fmt: skip
             return (
                 head,
                 bad,
                 "failed",
-            )  # a pass of this range would be dropped: it holds failed content that this review does not recheck
+            )  # a pass of this commit would not count: failed content lies below it that nothing rechecks
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
             detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked},
