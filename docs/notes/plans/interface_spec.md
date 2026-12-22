@@ -48,9 +48,12 @@ point that plan's Section 2 leaves "Open", puts the owner's answers to Q-TRUST-1
 (`docs/notes/questions/answered.md`, 22 Dec 2026) in force, and gathers the Phase 2 mechanisms
 in the new Section 5.5. Where the plan proposed a rule of its own (marked *mine* there), the
 rule is adopted unless the changelog of revision 6 gives a reason; the planning agent's own
-rulings are D-119 to D-126. "phase2 Sec. n" cites that plan. Their changelogs are last.
+rulings are D-119 to D-126. "phase2 Sec. n" cites that plan. The **review response of revision 6**
+answers the adversarial review of revision 6 (findings 1 to 21, 22 Dec 2026) under the lead agent's
+rulings of the same day, which the decision entries D-119 to D-126 now carry and D-127 adds to; its
+changelog follows revision 6's. Their changelogs are last.
 
-Decisions D-001 to D-030 and, for revision 6, D-119 to D-126 (`docs/notes/decisions/log.md`) bind this document. Where an open
+Decisions D-001 to D-030 and, for revision 6, D-119 to D-127 (`docs/notes/decisions/log.md`) bind this document. Where an open
 question in `docs/notes/questions/open.md` decides a rule, the question's recommendation is
 followed and the rule is marked **provisional (Q-id)**. Where a consistency-pass item
 (`docs/notes/research/2026-12-13_plan_consistency_pass.md`, "C-nn") touches a rule, it is
@@ -97,8 +100,8 @@ that follows an open question's recommendation. Plan text is cited as `Plan L<li
 | --- | --- |
 | Time | All timestamps are UTC, ISO 8601 with seconds and `Z` (`2026-12-13T05:00:00Z`). Durations in settings carry their unit in the key name (`_minutes`, `_hours`, `_days`). **Proposed** |
 | Compute unit | Node-hours as the site charges them (Plan L918). Never converted between sites. See Section 2.5 |
-| Ids | `<prefix>-<zero-padded integer>`, allocated by the single lab writer as 1 + the largest existing id of that kind. Prefixes in Section 3.2. Hidden-server runs have their own lab-internal sequences, `H-` for a candidate's full-evaluation and locked-test runs and `L-` for planted and known-answer runs, and no agent ever sees either (Section 3.4). Every digit in an id, a time or an agent id is an ASCII digit `[0-9]`; `\d` is never used, because it also accepts other scripts' digits (`docs/design/records.qmd` Section 6; D-030). Allocating an id and writing its record are not yet one step: `serve` must hold one lock across both (`issues/record_id_allocation_race.md`, for the wiring commit of package 10). **Proposed** |
-| Agent ids | `postdoc`; `student<slot>-g<generation>` (slot 1 to 8; a fresh student on the same slot gets the next generation, Plan L757); `skeptic-<target id>`, where the target is a report, a finding or, from revision 6, a gap-flagged candidate (`skeptic-C-P-001-01`, Section 5.5.2; D-120); `reviewer-<RV id>`; `investigator-<IV id>`; `standin` (test labs only). An `RV` or `IV` id is allocated when its assignment is made, over the notebook's records and the assignment files of Section 5.5.1 together, under the same lock (revision 6). **Proposed** |
+| Ids | `<prefix>-<zero-padded integer>`, allocated by the single lab writer as 1 + the largest existing id of that kind. Prefixes in Section 3.2. Hidden-server runs have their own lab-internal sequences, `H-` for a candidate's full-evaluation and locked-test runs and `L-` for planted and known-answer runs, and from Phase 2 `HW-` for a patched evaluator's scoring of a hidden run (Section 5.5.7); no agent ever sees any of them (Section 3.4). From Phase 2, `PR-<n>` names a GitHub pull request by GitHub's own number n, neither padded nor allocated by the lab, and a refinement's candidate is `C-<P>-R<k>` (Section 5.5.4). Every digit in an id, a time or an agent id is an ASCII digit `[0-9]`; `\d` is never used, because it also accepts other scripts' digits (`docs/design/records.qmd` Section 6; D-030). Allocating an id and writing its record are not yet one step: `serve` must hold one lock across both (`issues/record_id_allocation_race.md`, for the wiring commit of package 10). **Proposed** |
+| Agent ids | `postdoc`; `student<slot>-g<generation>` (slot 1 to 8; a fresh student on the same slot gets the next generation, Plan L757); `skeptic-<target id>`, where the target is a report, a finding or, from revision 6, a gap-flagged candidate (`skeptic-C-P-001-01`, or `skeptic-C-P-001-R1` for a refinement's candidate; Section 5.5.2; D-120); `reviewer-<RV id>`; `investigator-<IV id>`; `standin` (test labs only). An `RV` or `IV` id is allocated when its assignment is made, over the notebook's records and the assignment files of Section 5.5.1 together, under the same lock (revision 6). **Proposed** |
 | Text encoding | UTF-8, LF line ends. Markdown records use YAML frontmatter between `---` lines |
 | Paths in configuration | Absolute. No `~`, no environment variable and no other expansion. **Proposed** |
 | Paths in records | Relative to the root they belong to (notebook, library, scratch), never absolute, so a lab can move to another node or user (checklist B2 "Avoid") |
@@ -134,7 +137,7 @@ where cited.
 | `<pa>/private/<lab>/` | home | Private git repository (D-013): `lab.yaml`, `acceptance/` (the acceptance rule's text, never run by the lab; the ranking is a `lab.yaml` setting, Section 2.3), `evaluator/` (full-evaluation scoring code), `hidden/` (selection and locked cases with references, hidden parameter ranges, or hash manifests of large files, Plan L1033), `methods/` (private known-answer and planted methods, D-019). For the test lab this is `private/test-lab/` | Owner (stand-in for the test lab) | `serve` only. No container mounts any path in it; `serve` copies the minimum a run needs into that run's folder (Section 1.3) |
 | `<pa>/private/<lab>/secrets/` | home | `console_password.scrypt`, `console_key`, `thelab_admin` (the admin login of both the_lab.api servers: one line `user:password`), `slack_webhook`, `github_token` (Phase 2); in test labs also `standin_console_password.scrypt` (Section 7) and, from Phase 2, `github_merge_token`, the merge-capable token of the stand-in's merge button, which no real lab holds (owner, Q-TRUST-2 (a); Section 5.5.6). Git-ignored, mode `0700` (C-41) | Owner | `serve` only |
 | `<pa>/private/secrets/claude_token` | home | The Claude token made with `claude setup-token`, mode 600, shared by the owner's lab instances (provisional, Q-SEC-1) | Owner | `serve` only |
-| `<pa>/private/<lab>/state/` | home | Lab state: `serve.lock`, `events.jsonl`, `runs/`, `approvals/`, `sealed/`, `agents/` (resume records, proxy tokens), `lab_manager_api_id` (the_lab.api id of the `lab_manager` identity, the one place it is kept, Section 6; D-029), `candidates/`, `proxy/requests.jsonl`, `pings_sent.json`, `professor_thread.json` (the id of the professor's message thread with the postdoc, the one place it is kept, Section 6); from Phase 2 also `agents/<checker id>/assignment.json` (Section 5.5.1), `patches/<sha256>.diff` (evaluator patches filed with a fault report) and `what_if/WI-<n>/` (what-if score records, never in `runs/`; Section 5.5.7). Git-ignored. No presence flag file is kept (Section 3.2) | `serve` only | `serve` |
+| `<pa>/private/<lab>/state/` | home | Lab state: `serve.lock`, `events.jsonl`, `runs/`, `approvals/`, `sealed/`, `agents/` (resume records, proxy tokens), `lab_manager_api_id` (the_lab.api id of the `lab_manager` identity, the one place it is kept, Section 6; D-029), `candidates/`, `proxy/requests.jsonl`, `pings_sent.json`, `professor_thread.json` (the id of the professor's message thread with the postdoc, the one place it is kept, Section 6); from Phase 2 also `agents/<checker id>/assignment.json` (Section 5.5.1), `patches/<sha256>.diff` (evaluator patches filed with a fault report), `what_if/WI-<n>/` and `what_if/HW-<n>/` (the score records of a patched evaluator on working cases and on one hidden run, never in `runs/`), and `outputs/<H-id>/` (a copy of each hidden run's declared output files, made when it is scored, for later re-scoring; never mounted; Section 5.5.7). Git-ignored. No presence flag file is kept (Section 3.2) | `serve` only | `serve` |
 | `paths.backup_dir` (owner, Q-ENV-7: `<CFS project folder>/khegazy/<project>/backups`) | CFS, not purged | Nightly dated copies of `.the_lab/` (both servers) and `state/`, used only by `autoresearch restore` (C-20). Git-ignored | `serve` | Restore command |
 | `<pa>/private/<lab>/login_node.txt` | home | The login node this lab started on, with the SSH commands for a shell and the console; rewritten at each `start`, mode 600 (owner, C-55). Git-ignored | `start` | Owner |
 | `<pa>/private/sites/<site>.yaml` | home | Site file (Section 2.2), shared by every instance at the site (C-37). Its own small git repository | Owner | `serve` |
@@ -236,7 +239,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | | `trials/<H-id>/cases/` → `/cases` | ro | Kinds `full_eval` and `locked_test` only: copies of the hidden case **inputs** the run needs, never references |
 | | `trials/<L-id>/methods/` → `/private`, on `PYTHONPATH` | ro | Kind `planted` only, which runs the problem's baseline commit and never an agent's commit (Section 3.4). Copies of the method files that run names, loaded by `_target_` (D-019) |
 | Scorer | `trials/<id>/out` → `/in` | ro | `--network=none` (Plan L620-623), `--cap-drop=all`, `no-new-privileges` and the agent launcher's `CONTAINER_LIMITS` (seccomp profile, podman-hpc hook off, read-only image, 1 GiB `/tmp`, 64 MiB `/dev/shm`, 4 GiB, 512 processes); `HOME=/tmp`. **Image: the trial's own image** (`inputs.json` `image`), run as `<entry[0]> -I -B /opt/lab/scorer.py`, with the request on standard input (D-028). The scorer reads `/in` under R-READ |
-| | `trials/<id>/score/eval/` → `/eval` | ro | Copy of the working evaluator at its pinned commit (`git archive` from the lab clone), or of `private/<lab>/evaluator` for hidden kinds. For a what-if run with a patch (Phase 2), the same copy with the fault report's patch applied lab-side before the mount (Section 5.5.7) |
+| | `trials/<id>/score/eval/` → `/eval` | ro | Copy of the working evaluator at its pinned commit (`git archive` from the lab clone), or of `private/<lab>/evaluator` for hidden kinds. With a fault report's patch (Phase 2): the public evaluator exported at its pinned commit, the patch applied, and for a hidden run the private evaluator laid over it, in that order, all lab-side before the mount; `/in` is then a staged copy of the run's saved outputs (`state/outputs/<H-id>/` for a hidden run; Section 5.5.7) |
 | | `trials/<id>/score/refs/` → `/refs` | ro | Hidden kinds only: copies of the references of the cases that run used |
 | | `trials/<id>/score/result/` → `/result` | rw | The scorer writes one file; `serve` validates it and writes the score record (Section 3.4) |
 | | `<pa>/autoresearch/autoresearch/scorer.py` → `/opt/lab/scorer.py` | ro | The scoring program (standard library and NumPy only), as built (`docs/design/scorer.qmd` Section 3) |
@@ -418,6 +421,7 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `project.main_branch` | str | Default `main` |
 | `project.working_evaluator` | {path: str, commit: sha} | Visible evaluation code pinned for the scorer (Plan L705) |
 | `project.protected_files` | list[glob] | Files no fetched commit may change; checked at gate 3 (Plan L181). Added to the fixed list of gate 3 |
+| `project.test_paths` | list[glob] | From Phase 2, required then: the project's test files. A reviewer's `review_test` may run at a commit of `review/<RV id>` that differs from the range's head only in files matching these globs (Section 5.5.3; revision 6 review, finding 9) |
 | `templates.<name>.entry` | list[str] | Command run in the trial container, programs by absolute path (C-72). `entry[0]` must be the trial image's Python, which also runs the lab's launcher (Section 4.1) |
 | `templates.<name>.image` | str | Trial image, pinned by digest. Built by the lab from `containers/trial/Containerfile`, never chosen by an agent (D-027); the scorer also runs in it (Section 4.1, D-028). Whether podman-hpc accepts a digest reference for a locally built image is untested; WP5 used `localhost/autoresearch-trial:<tag>` (`docs/design/trials.qmd` Section 5) |
 | `templates.<name>.workdir` | str, default `.` | Folder below `/work` the command starts in; `[A-Za-z0-9._/-]+`, no `..`. WP5 added `workdir` to `inputs.json` (`docs/design/trials.qmd` Section 7); this key is its home, **Proposed** in revision 5 |
@@ -455,11 +459,24 @@ The sockets folder is not a setting; it is chosen at start (Section 1.2).
 | `budget.problem.full_evals` | count of candidates | 10 | Section 10 | |
 | `budget.project.<site>` | node-hours | the test's ceiling from the owner (C-40; start refused while null) | New trials at the site pause, owner pinged | |
 | `budget.lab_checks` | node-hours per problem | 2 | Planted and known-answer runs (kind `planted`) wait; owner pinged. Never shown to agents (review F6) | |
-| `budget.review` | node-hours per problem | 2 | Code-review tests and skeptic re-runs charge here (Plan L788) | 2 |
-
-The revision-5 key `budget.checkpoint_share` (C-19's share rule) is removed: the owner kept the settled-batch rule only (Q-TRUST-3 (a); Section 5.3, gate 6), so the key has no reader.
+| `budget.review` | node-hours per problem | 6 | Code-review tests and skeptic re-runs charge here (Plan L788). Sized for one review per report, nomination and pull request (below); the postdoc asks for more with `extend_pool`'s `review_node_hours`, always an approval request (Section 5.5.1) | 2 |
 | `budget.cross_problem_refund_share` | share of the node-hours and trials charged to the approach | 0.25 | When the acceptance rule accepts an approach's candidate on another problem, the lab credits this share back to the student's allocation and to the approach's own pool, once per other problem, as a `budget_allocation` decision (R5-24) | 3 |
 | `budget.professor_share_cut` | share | 0.25 | Cutting a professor-originated idea's share by more than this is a direction change (Plan L292); enforced by `allocate_budget` (Section 5.2) | 3 |
+
+The revision-5 key `budget.checkpoint_share` (C-19's share rule) is removed: the owner kept the
+settled-batch rule only (Q-TRUST-3 (a); Section 5.3, gate 6), so the key has no reader.
+
+**Size of `budget.review`** (revision 6 review, finding 8; **provisional**: the counts are
+guesses). With s the reserved size of one test run, t the `review_test` runs of one review, and
+n_rp, n_c, n_pr, n_f and n_g the reports, nominations, pull requests, key findings and gap flags
+of one problem, one recheck per review gives
+
+    budget.review = s × (2 t (n_rp + n_c + n_pr) + n_rp + n_f + n_g).
+
+For the test lab: n_rp = 6 (screen, full and closing reports of two approaches), n_c = 10
+(`budget.problem.full_evals`), n_pr = 2, n_f = 3, n_g = 10 and t = 2 give 2·2·18 + 19 = 91 runs;
+at s = 0.0625 node-hours (one GPU of a four-GPU node for 15 minutes, the run record example of
+Section 3.4) that is 5.7 node-hours, so the test lab's value is 6.
 
 **Packing, usage, ranking, acceptance and evaluation**
 
@@ -479,8 +496,9 @@ The revision-5 key `budget.checkpoint_share` (C-19's share rule) is removed: the
 | `evaluation.selection_max_uses` | int | 20 | Full evaluations before selection cases are replaced (C-9) | |
 | `evaluation.locked_uses_per_idea` | int | 1 | Plan L1042 | |
 | `evaluation.locked_max_uses` | int | 10 | Per project; then the locked set is replaced or the project declares it cannot be (C-9) | |
-| `evaluation.overfit_gap` | float, log units, or null | null until the stand-in sets it (Plan L1325) | The gap between a candidate's released full score and its working score above which the candidate is flagged to the skeptic; the gap is computed from released values only (Section 5.5.2). Null: no flag | 2 |
-| `evaluation.noise_seeds` | int ≥ 2 | 8 | Seeds of the `noise` runs of a problem's baseline at its opening, from which the seed-to-seed spread is computed (C-47; Section 5.5.5). **Proposed** in revision 6 (the plan's "k seeds") | 2 |
+| `evaluation.overfit_gap` | float, log units, or null | null until the stand-in sets it (Plan L1325) | The gap between a candidate's released rounded full score and its mean log working score above which the candidate is flagged to the skeptic (Section 5.5.2). Null: no flag | 2 |
+| `evaluation.noise_seeds` | int ≥ 2 `acceptance.seeds` | 8 | Seeds of the `noise` runs of a problem's baseline at its opening, from which the seed-to-seed spread is computed (C-47; Section 5.5.5). At least twice `acceptance.seeds`, because the boundary rates need two disjoint groups of `acceptance.seeds` seeds; checked when `lab.yaml` is loaded and on the stand-in's settings form (revision 6 review, finding 18). **Proposed** in revision 6 (the plan's "k seeds") | 2 |
+| `evaluation.noise_run` | {template, steps} | — (required from phase 2) | The trial template and step count of a problem's `noise` and `planted` runs, at its `baseline_commit` (Section 5.5.5). The code has no per-problem template or step count (`records.Problem` has neither, and a candidate's reference arm takes the challenger's), so the lab names one. `template` must be a key of `templates` and `steps` at most its `max_steps` | 2 |
 | `evaluation.scorer_timeout_minutes` | int | 10 | A scorer run longer than this is killed and counts as a scorer error (Section 4) | |
 | `evaluation.verdict_release_minutes` | int or null | null | `null`: a candidate's verdict is released as soon as its evaluation is complete. A number: verdicts are released only at fixed times, every this many minutes from `digest.time`, so how long a hidden run took is not visible (Section 3.4). The owner, 14 Dec (Q-SPEC-1): fast evaluations must not wait an hour | |
 | `screen.seeds` | int | 3 | Plan L225 | |
@@ -534,8 +552,10 @@ usage files, so a reading from them may pause the lab but never unpause it.
 **Checker sessions** (revision 6; phase2 Sec. 2.3, item 3; D-119). Limits per assignment of a
 skeptic, reviewer or investigator (Section 5.5.1). A tool call is counted when the session's
 `PostToolUse` hook reaches `serve`; minutes run from the assignment's first start and do not
-count time the agent was paused. The values are **provisional** guesses, to be set from the
-usage measured in package Z's rehearsal.
+count time the agent was paused or one of its own trials was in flight (`pending` to `running`;
+revision 6 review, finding 8). A reviewer's tool-call limit grows with the size of its diff
+(Section 5.5.1, item 3). The values are **provisional** guesses, to be set from the usage
+measured in package Z's rehearsal.
 
 | Key | Default | Meaning | From phase |
 | --- | --- | --- | --- |
@@ -563,7 +583,7 @@ usage measured in package Z's rehearsal.
 | `pings.policy_refusals_per_hour` | 20 | One agent's policy refusals in an hour above this raise `agent.policy_refusals` to the owner (Section 6; **Proposed**, review R3-6) | |
 | `pings.attack_refusals_pause` | 5 | Attack-class refusals from one agent in an hour that pause that agent (Section 6; **Proposed**, review R3-7) | |
 | `claude_token.created`, `.lifetime_days`, `.warn_days` | —, 365, 30 | Expiry computed from the creation date (C-43) | |
-| `github` | {repo, token_file, merge_token_file, poll_minutes} or null | Phase 2 (C-32: a token of the owner's own account limited to the project repository, with `main` protected so only the owner merges; a machine account for the lab is a possible later change). `token_file` (`secrets/github_token`) and `merge_token_file` are relative to the private repository and must pass `agent.check_private`, as `wandb.key_file`. `merge_token_file` (`secrets/github_merge_token`, default null) is the second, merge-capable token of the test repository, used only by the stand-in's test-only merge button; it is refused at the start unless `lab.professor` is `stand_in` (owner, Q-TRUST-2 (a); D-125). `poll_minutes` (default 5) spaces `serve`'s reads of open pull requests (Section 5.5.6) | 2 |
+| `github` | {repo, token_file, merge_token_file, poll_minutes} or null | Phase 2 (C-32: a token of the owner's own account limited to the project repository, with `main` protected so only the owner merges; a machine account for the lab is a possible later change). `repo` is `<owner>/<name>` on github.com; the lab pushes to `https://github.com/<owner>/<name>.git` and calls GitHub's REST API (Section 5.5.6). `token_file` (`secrets/github_token`) and `merge_token_file` are relative to the private repository and must pass `agent.check_private`, as `wandb.key_file`. `merge_token_file` (`secrets/github_merge_token`, default null) is the second, merge-capable token of the test repository, used only by the stand-in's test-only merge button; it is refused at the start unless `lab.professor` is `stand_in` (owner, Q-TRUST-2 (a); D-125). `poll_minutes` (default 5) spaces `serve`'s reads of open pull requests (Section 5.5.6) | 2 |
 | `wandb` | {entity, project, key_file, every_minutes} or null | The lab's own upload of finished visible trials to one W&B project (owner's choice C of Q-UI-4, D-072). Null (the default) is off. `key_file` is relative to the private repository (`secrets/wandb_key`) and must be a regular file of the owner with mode 600, refused at the start otherwise; `every_minutes` (default 60) spaces the fixed upload times. Only `T-` trials of `scoring.VISIBLE_KINDS` in `scored`, `counted`, `failed` or `invalid`; hidden kinds never. The upload reads no file a trial wrote with W&B's library (Section 12). The run id is `<lab instance>--<trial id>` (the run's name is the trial id), and the curves are up to 16 measures and 2002 points each (Q-UI-18, Q-UI-19) | optional |
 
 ### 2.4 Example files for the test lab
@@ -613,6 +633,7 @@ project:
   main_branch: main
   working_evaluator: {path: examples/poisson1d/score.py, commit: <sha>}   # the evaluator WP8 scores with
   protected_files: ["examples/poisson1d/score.py"]
+  test_paths: [<the test problem's test files, set by package C>]   # from phase 2
 templates:
   poisson_pinn:
     entry: ["/usr/local/bin/python", "-m", "poisson1d.train"]   # as run by WP5's site test
@@ -651,7 +672,7 @@ budget:
   lab_checks: 2
   professor_share_cut: 0.25       # from phase 3
   cross_problem_refund_share: 0.25   # from phase 3
-  review: 2                       # from phase 2
+  review: 6                       # from phase 2; sized in Section 2.3
 packing: {wait_minutes: 5}
 usage: {pause_at: 95, max_reading_age_minutes: 30, resume_stagger_minutes: 5, lab_reading: probe_session}
 ranking: {keys: [full_rounded, working_mean]}   # the stand-in may change it (Section 7)
@@ -668,7 +689,8 @@ evaluation:
   scorer_timeout_minutes: 10
   verdict_release_minutes: null
   overfit_gap: null               # from phase 2; stand-in sets before graduation
-  noise_seeds: 8                  # from phase 2
+  noise_seeds: 8                  # from phase 2; at least 2 × acceptance.seeds
+  noise_run: {template: poisson_pinn, steps: <the baseline's step count>}   # from phase 2
 screen: {seeds: 3, due_share: 0.5, engineer_rounds: 5}
 refinement: {max_rounds: 3, budget_share: 0.2}   # from phase 2, the baseline's start refinement only
 ablation: {max_rounds: 2}                        # from phase 3
@@ -696,7 +718,7 @@ pings:
   slack_code_spans: true
 claude_token: {created: <date the token was made>, lifetime_days: 365, warn_days: 30}
 wandb: null                       # off; or {entity: <E>, project: <P>, key_file: secrets/wandb_key, every_minutes: 60} (D-072)
-github: null                      # from phase 2: {repo: <test repository>, token_file: secrets/github_token, merge_token_file: secrets/github_merge_token, poll_minutes: 5}
+github: null                      # from phase 2: {repo: <owner>/<repo>, token_file: secrets/github_token, merge_token_file: secrets/github_merge_token, poll_minutes: 5}
 checkers:                         # from phase 2
   skeptic: {max_tool_calls: 150, max_minutes: 60}
   reviewer: {max_tool_calls: 200, max_minutes: 90}
@@ -755,7 +777,9 @@ agent never writes the notebook directly; the mount is read-only.
 | Alert | `AL-0001` | `alerts/AL-0001.md` |
 | Direction | `DIR-01` | `directions/DIR-01.md` (Phase 3) |
 | Meeting figure | — | `meetings/figures/<M-id>_<n>.png`, made lab-side (Section 10, item 10) |
-| Trial (visible server), candidate's hidden run, planted run, batch, candidate, approval request | `T-000001`, `H-000001`, `L-000001`, `B-000001`, `C-<P>-01`, `AR-0001` | `state/` (Section 3.4). `H-` and `L-` ids are lab-internal and never shown to an agent |
+| Trial (visible server), candidate's hidden run, planted run, batch, candidate, approval request | `T-000001`, `H-000001`, `L-000001`, `B-000001`, `C-<P>-01` (from Phase 2 a refinement's candidate `C-<P>-R1`), `AR-0001` | `state/` (Section 3.4). `H-` and `L-` ids are lab-internal and never shown to an agent |
+| What-if scoring (Phase 2): of visible trials, and of one hidden run with a patched evaluator | `WI-0001` (the investigator's), `HW-000001` (lab-internal, never shown to an agent, like `H-`) | `state/what_if/WI-0001/`, `state/what_if/HW-000001/` (Section 5.5.7). `records.WIDTH` gains `WI` (4) and `HW` (6) |
+| Pull request (Phase 2) | `PR-<n>`, GitHub's own number | On GitHub; named in decision entries and run records (Section 5.5.6) |
 
 **Originator** [WP2b] (Plan L290; **Proposed** details). Set by the tool that creates the
 item, never by an argument.
@@ -851,17 +875,17 @@ Section 6).
 | `idea_card` | A: `title`, `direction: DIR-id\|null` (null until directions exist in Phase 3), `claim`, `why`, `expected_effect: {metric, direction, size}`, `kill_criterion`, `cheapest_test`, `nearest_prior_work: [library keys]`. P: `status: proposed\|chosen\|parked\|dropped`, `problem: P-id\|null`. L: `lab_api_idea_id`. Body: discussion (Plan L213-214) |
 | `idea_note` | A: `idea` (at most 3 lines and 600 characters; digits allowed; no line starts with `[lab]`, `[professor]` or `[stand-in]`), `prompted_by: [lab ids]` (at most 8; a library key is refused until the library tools exist), `belongs_to: P-id\|DIR-id\|"outside"`. P: `status: open\|promoted\|parked\|dropped`, `status_reason` (at most 300 characters). L: `comments: [{by, at, text ≤ 300 chars, link}]` (appended by `comment_idea_note`). Phase 1 tools: `post_idea_note` (students and the postdoc; the console's idea form calls the same writer with the originator `professor` or `stand_in`) and `set_idea_note_status`. "Taken by" (`taken_by` in `lab_state`) is derived, not stored: the approaches whose `builds_on` names the note (from Phase 2 also the intents whose `links` name it). No body (Plan L451-455, L544; console plan R3, R4, R9) |
 | `intent` | A: `problem`, `text` (one line), `method_family`, `component_changed`, `data_used`, `links: [N-/I-ids]`, `preflight_answers: {id: {answer: use\|extend\|disagree\|unrelated, reason}}`, `other_problems: {P-id: {answer: addresses\|informs\|unrelated, reason}}` (every other open problem of the project; R5-23). L: `author`, `preflight_run_at`, `preflight_matches: [{id, score}]` (stored flat; revision 4 nested them under `preflight`). No body (Plan L438-441) |
-| `problem` | A: `direction: DIR-id\|null`, `question`, `success_test`, `baseline`, `site`, `pool: {node_hours_milli, trials, days}\|null` (null = `budget.problem.default`, Plan L915; at most `budget.problem.ceiling`, review R3-8), `references`. P: `waits_on: [{problem: P-id, issue}]`, empty when the problem waits on nothing, set and cleared only through `set_waiting` (R5-23). L: `baseline_commit` (never changed; planted runs always use it, phase2 Sec. 2.5, item 6), `reference: {commit, source, replaced}\|null` (from Phase 2: the commit the current-best arm of every comparison runs, null meaning `baseline_commit`; `source` is `C-id` (an accepted candidate or an adopted refinement) or `PR-<n>` (a shared bug fix), and `replaced` the reference it replaced; written only by the lab, Section 5.5.4; D-124), `lab_api_idea_id`. Whether it is closed is derived from the professor's `approved_by_professor` mark on a closing report, not stored (review R3-17). The metric is `acceptance.primary_score` and the protected files are `project.protected_files`; neither is repeated here. Body: context. `question` and `success_test` change only through an approved `AR` (Plan L281) |
+| `problem` | A: `direction: DIR-id\|null`, `question`, `success_test`, `baseline`, `site`, `pool: {node_hours_milli, trials, days}\|null` (null = `budget.problem.default`, Plan L915; at most `budget.problem.ceiling`, review R3-8), `references`. P: `waits_on: [{problem: P-id, issue}]`, empty when the problem waits on nothing, set and cleared only through `set_waiting` (R5-23). L: `baseline_commit` (never changed; noise and planted runs always use it, phase2 Sec. 2.5, item 6; from Phase 2 the problem's *reference*, the commit the current-best arm runs, is derived from candidate records and `reference_change` decisions and not stored, Section 5.5.4; D-124), `lab_api_idea_id`. Whether it is closed is derived from the professor's `approved_by_professor` mark on a closing report, not stored (review R3-17). The metric is `acceptance.primary_score` and the protected files are `project.protected_files`; neither is repeated here. Body: context. `question` and `success_test` change only through an approved `AR` (Plan L281) |
 | `approach` | A: `problem`, `intent: IN-id\|null` (required from Phase 2, when intents exist; review R3-10), `claim` (one line of at most 200 characters, checked by `write_approach_note`; the console shows it as the approach's one-line summary), `first_decisive_test`, `kill_criterion`, `budget_request: {node_hours_milli, trials}`, `method_family`, `component_changed`, `data_used`, `builds_on: [I-/A-/N-/F-ids]` (required, may be empty; C-15), `ablates: A-id\|null` (set for an ablation: the accepted approach it ablates, run by a fresh agent the postdoc assigns, not by that approach's student; Q-PLAN-13 (a), R5-33), `refines: "baseline"\|null` (from Phase 2: set for the baseline's start refinement, Section 5.5.4; Phase 3 adds candidate ids; D-124), `template`, `trial_steps`. P: `status` through `agree_approach` (`agreed`) or `abandoned`. L: `student`, `branch`, `lab_api_idea_id`, `status` otherwise (`proposed` at creation, `student_choice_stands` after the objection window); "finished" is derived from the professor's mark on its closing report, not stored (review R3-17), `amendments: [{at, text, reason}]` (appended by `amend_approach`), `objections: [{at, reason}]` (appended by `agree_approach`). Body: plan (Plan L194) |
 | `checkpoint` | A: `approach`, `tried` (1 to 8 lines of at most 240 characters), `best_trial_ids`, `dead_ends` (at most 8 such lines), `next_step` (at most 400 characters), `why` (why the student takes the next step; at most 400 characters); the prose together is at most 2000 characters. Digits are allowed and no line starts with `[lab]`, `[professor]` or `[stand-in]` (`records.prose`); the console shows the prose as written by the student and not checked by the lab (console plan R3, R4). L snapshots: `scores`, `budget_used`, `current_best`, `open_questions_on_own_findings`. Written in Phase 1 by `post_checkpoint`, which also writes the journal-only event `checkpoint.posted` (Section 8) (Plan L321, L371) |
 | `finding` | A: `problems`, `claim` (≤ `claim_max_chars`), `category: method_works\|method_fails\|shared_code_trap\|setting_matters\|data_issue\|evaluator_issue\|other`, `key: bool`, `evidence_trial_ids` (stored flat), `affects: {problems, components, method_families}`, `not_yet_done`, `references`. P: `warranted: bool\|null`, `status: tentative\|replicated\|retracted` (through `set_finding_status`; the lab also sets `retracted` when its evidence is retracted). L: `route: none\|author\|automatic\|postdoc`, `evidence` (`n_seeds`, `n_cases`, `working_scores`, `full_rounded`; per-case values for working-evaluation trials only, C-13), `evaluator_version`, `thread_id`, `claim_released: bool` (true after the skeptic's quick check, Plan L341), `skeptic_check: AU-id\|null`, `questions: [{by, msg_id, answered}]`, `responses: {agent: {response: use\|test\|stop\|no_effect\|disagree, reason, at}}` (copied from the sealed file when unsealed) (Plan L339-365, L543) |
-| `report` | A: `problem`, `approach`, `revises: RP-id\|null`, `stage: screen\|full\|ablation\|close`, `proposed_verdict: good\|bad\|engineer\|refine`, `claim`, `trial_ids`, `candidates`, `tables` (cells written as `{{T-000123:<metric>}}` or `{{C-P-01:full}}` placeholders, filled through R-VIEW, Plan L551), `references`, `summary` (≤ 5 lines and ≤ 2000 characters), `tags: {problems, components, method_families}`, `swept: [config keys]` (from Phase 2: the Hydra keys the report claims to vary, may be empty; phase2 Sec. 2.7; Section 5.5.2). From Phase 2, `claim` and `summary` hold no typed digit, as table cells (phase2 Sec. 2.8). L: `pending_capabilities` (Plan L966), `review: RV-id\|pending\|placeholder`, `audit: AU-id\|pending\|placeholder` (`pending` from the report's submission until the review or audit is written, Phase 2), `checks: placeholder\|passed\|failed` (the citation, config and number checks; `placeholder` in Phase 1, Section 4.3; review R3-10), `check_findings: [{check, key, detail}]` (from Phase 2: why `checks` is `failed`, Section 5.5.2), `acks: {agent: affects_me\|no_effect}`, `affects_others` (Plan L516). Marks live in the decision log. Body: method and discussion |
-| `audit` | A: `rederived: [{cell, reported, recomputed, match}]`, `method_vs_code`, `references_checked`, `config_check`, `break_attempts`, `rerun_trial: T-id\|null`, `gap_flag: bool`, `verdict: pass\|concerns\|fail`. L: `target: RP-/F-/C-id` (a gap-flagged candidate from revision 6, Section 5.5.2), `skeptic`. An audit whose skeptic reached its limits is written by the lab (originator `lab_manager`) with `verdict: concerns` and "not finished" (Section 5.5.1). Body: reasoning (Plan L1013, L307) |
-| `review` | A: `verdict: pass\|fail`, `findings: [{severity, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`. L: `tests_run: {passed, failed}` (revision 6: counted from the reviewer's own `review_test` run records, not given by the reviewer; phase2 Sec. 2.4, item 3), `commit_range: base..head`, `purpose`, `requested_by`, `reviewer`, `recheck_of: RV-id\|null`. Body: notes (Plan L944-949) |
-| `investigation` | A: `answers` keyed by the seven questions of Plan L993-999, `what_if_runs` (`WI-` ids and the parameters of each call), `verdict: adopt\|adopt_narrower\|reject\|not_finished` (`not_finished` only when the lab writes it at the limits, Section 5.5.1), `not_checked` (also the questions the investigator would have asked agents, which wait for Phase 3; phase2 Sec. 2.6, item 4). L: `proposal`, `fault: R-id`, `requested_by: postdoc`, `owner_only_candidates` (how many candidates the owner-only section lists, and nothing else of them; Section 5.5.7). Written by `submit_investigation` (revision 6). Body unedited |
+| `report` | A: `problem`, `approach`, `revises: RP-id\|null`, `stage: screen\|full\|ablation\|close`, `proposed_verdict: good\|bad\|engineer\|refine`, `claim`, `trial_ids`, `candidates`, `tables` (cells written as `{{T-000123:<metric>}}` or `{{C-P-01:full}}` placeholders, filled through R-VIEW, Plan L551), `references`, `summary` (≤ 5 lines and ≤ 2000 characters), `tags: {problems, components, method_families}`, `swept: [config keys]` (from Phase 2: the Hydra keys the report claims to vary, may be empty; phase2 Sec. 2.7; Section 5.5.2). From Phase 2, `claim` and `summary` hold no typed digit, as table cells (phase2 Sec. 2.8; a digit inside a word that starts with a letter is not a typed digit, Section 5.5.2). L: `pending_capabilities` (Plan L966), `review: RV-id\|placeholder` (from Phase 2 the whole-change review the lab started at submission, Section 5.5.3; whether it is still pending is derived from whether its record exists, not stored), `audit: AU-id\|pending\|placeholder` (`pending` from the report's submission until the audit is written, Phase 2), `checks: placeholder\|passed\|failed` (the citation, config and number checks; `placeholder` in Phase 1, Section 4.3; review R3-10), `check_findings: [{check, key, detail}]` (from Phase 2: why `checks` is `failed`, Section 5.5.2), `acks: {agent: affects_me\|no_effect}`, `affects_others` (Plan L516). Marks live in the decision log. Body: method and discussion |
+| `audit` | A: `rederived: [{cell, reported, recomputed, match}]`, `method_vs_code`, `references_checked`, `config_check`, `break_attempts`, `rerun_trial: T-id\|null`, `verdict: pass\|concerns\|fail`. L: `target: RP-/F-/C-id` (a gap-flagged candidate from revision 6, Section 5.5.2; the flag is stored once, as the candidate's `gap_flag`, and the audit refers to it through its target, so revision 5's audit field `gap_flag` is dropped), `skeptic`. An audit whose skeptic reached its limits is written by the lab (originator `lab_manager`) with `verdict: concerns` and "not finished" (Section 5.5.1). Body: reasoning (Plan L1013, L307) |
+| `review` | A: `verdict: pass\|fail`, `findings: [{severity, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`. L: `tests_run: {passed, failed}` (revision 6: counted from the reviewer's own `review_test` run records, not given by the reviewer; phase2 Sec. 2.4, item 3), `commit_range: base..head`, `purpose`, `requested_by` (an agent id, or `lab_manager` for a review the lab started at a trigger; `records.Review` must accept it), `reviewer`, `recheck_of: RV-id\|null`. Body: notes (Plan L944-949) |
+| `investigation` | A: `answers` keyed by the seven questions of Plan L993-999, `what_if_runs` (`WI-` ids and the parameters of each call), `verdict: adopt\|adopt_narrower\|reject\|not_finished` (`not_finished` only when the lab writes it at the limits, Section 5.5.1), `not_checked` (also the questions the investigator would have asked agents, which wait for Phase 3; phase2 Sec. 2.6, item 4). L: `proposal`, `fault: R-id`, `requested_by: postdoc`, `owner_only_candidates` (the number of distinct existing candidate ids the study's `what_if` calls named, which depends on no hidden state; Section 5.5.7, item 4). Written by `submit_investigation` (revision 6). Body unedited |
 | `memo` | A: `refinements_underway: [{approach, reason}]`, `direction_changes_waiting: [{item, recommendation}]`. L: `period: {start, end}`, `results_table`, `refinements_spent: {approach: milli-node-hours}`, `waiting_approvals: {item: AR-id}` (stored flat; revision 4 had each refinement's `spent` and each waiting change's `approval`) (Plan L273) |
 | `meeting` | A: `type: planning\|result_review\|alert\|refinement\|fault\|key_finding\|general`, `problem: P-id\|null`, `invitees`, `figures: [{trials: [T-ids], measure}]` (professor meetings, Section 10, item 10). L: `convener`, `professor: none\|requested\|attending`, `thread_id`, `position_deadline`, `round`, `status: packet\|positions\|critique\|synthesis\|closed`, `outcome` (one line from the synthesis), `board` (the thread board's decisions and action items, copied once at closing; Section 10, item 9). Body: Packet (agenda, question, evidence), then for professor meetings the six request sections of Plan L522-527 (The ask, Why now, The decision, Supporting material, Disagreement, If you do not answer), then Positions, Critique, Synthesis, Minutes, appended in that order (Plan L529). Every agent-written section is written as a quoted block under a heading the lab writes; the "Professor's decision" section is written only by the lab from the console form, so agent text cannot create it (R-SHOW) |
-| `request` | A: `reason: approach_note\|report_verdict\|blocked\|problem_change\|more_budget\|early_kill\|early_success\|overlap\|alert\|fault`, `problem`, `fields` (per reason, Plan L410-420), `links: [R-ids]`. P: `mark: warranted\|unwarranted\|null`, closing through `reply_request`, `closing_summary` (what the discussion settled: 1 to 600 characters, one line, no typed digit (a result is written as a placeholder, as in a report's table), no leading lab tag; given by the postdoc as `reply_request`'s `summary`, and required when it closes a request and when it answers a `blocked` or `more_budget` request; console plan R9). L: `student`, `judged: bool` (from the reason), `status: open\|held\|answered\|closed`, `round_cap`, `extensions: [{at, reason}]`, `unresolved: bool`, `thread_id`, `dissents: [{student, at, text}]` (from Phase 2, `fault` requests only: a student's dissent after the discussion or on the postdoc's case, each 1 to 600 characters with no typed digit, written by `reply_request` with `dissent`; Plan L984, L1001; Section 5.5.7). Rounds used are counted from the thread, not stored |
+| `request` | A: `reason: approach_note\|report_verdict\|blocked\|problem_change\|more_budget\|early_kill\|early_success\|overlap\|alert\|fault`, `problem`, `fields` (per reason, Plan L410-420), `links: [R-ids]`. P: `mark: warranted\|unwarranted\|null`, closing through `reply_request`, `closing_summary` (what the discussion settled: 1 to 600 characters, one line, no typed digit (a result is written as a placeholder, as in a report's table), no leading lab tag; given by the postdoc as `reply_request`'s `summary`, and required when it closes a request and when it answers a `blocked` or `more_budget` request; console plan R9). L: `student`, `judged: bool` (from the reason), `status: open\|held\|answered\|closed`, `round_cap`, `extensions: [{at, reason}]`, `unresolved: bool`, `thread_id`, `dissents: [{by, at, text}]` (from Phase 2, `fault` requests only: a dissent by the postdoc or by a student of the request's problem, after the discussion or on the postdoc's case, each 1 to 600 characters with no typed digit, written by `reply_request` with `dissent`; Plan L984, L1001; Section 5.5.7). Rounds used are counted from the thread, not stored |
 | `digest` | L: `period`, `facts` (Section 8, "Digest"), `memo: MEMO-id\|null`. Body: the postdoc's commentary through `write_digest_commentary`, optional (Plan L1095). "Read" is a `digest_read` decision, not a field; it holds and releases no work (R5-34) |
 | `handoff` | One running note per problem. A: `learned` (what the students learned that the next agent should know), `next_ideas`, `traps_in_code` (every trick the code depends on, also commented in the code), `open_items`; together at most `communication.handoff_max_chars`. L: `student` and `approach` of the latest update, `problem` (Plan L769; owner, 14 Dec, R5-30, R5-31) |
 | `alert` | A (postdoc or professor): `scope: {paths: [globs of project files], data: [data paths]}`, `reason`. L: `main_commit` (the `main` at raise time). Raiser and clearing are the `originator` and the `alert_cleared` decision (Section 3.2) |
@@ -913,7 +937,7 @@ from the plan's wording (**Proposed**, review F18).
 | --- | --- | --- |
 | `state/runs/<id>/result.json` | `serve`, rewritten as facts arrive | Facts only, no state: `server: visible\|hidden`, `experiment_label`, `slurm_job_id`, `started_at`, `finished_at`, `exit_code`, `charge_node_hours`, `charge_source: reserved\|sacct`, `config_reported_sha256` (hash of the trial's `out/.hydra/config.yaml`, read under R-READ with a 1 MiB cap; the copy is kept as `state/runs/<id>/config_reported.yaml` for the config check, Plan L552), `outputs: [{path, sha256, bytes}]` (computed under R-READ) |
 | `state/runs/<id>/scores/<evaluator version>.json` | `serve`, from the scorer's file after validating it under R-READ | `trial`, `evaluator_version`, `case_set`, `status: ok\|invalid\|failed`, `invalid_reason`, `failure` and `detail` (for `failed`: why, and the last 400 bytes of the scorer's own output as printable ASCII; for a hidden kind `detail` is hidden material, owner only), `cases: {case: {measure: value}}`, `checks: {measure: value}` (Plan L935), `outputs` (SHA-256 of every file read, so a re-score can show it read the same bytes), `scored_at`. A `failed` record never replaces an `ok` or `invalid` one (D-028; `docs/design/scorer.qmd` Sections 2 and 8) |
-| `state/candidates/<P>/C-<P>-<i>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3; which review covered the commit is derived from the review records, not stored), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `rule_commit`, `rounded_full_score`. From Phase 2 (Sections 5.5.2, 5.5.4): `kind: candidate\|refinement` (a refinement's final hidden evaluation has `number` and `level` null and the verdict `adopted\|not_adopted\|not_judged`, with no acceptance test), `compared_with` (the reference's `source`, or `baseline`; shown on the candidate's leaderboard row, Q-PLAN-2 Q6) and `gap_flag: bool\|null` (set at the verdict's release) |
+| `state/candidates/<P>/<C-id>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3; which review covered the commit is derived from the review records, not stored), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `rule_commit`, `rounded_full_score`. From Phase 2 (Sections 5.5.2, 5.5.4; revision 6 review, finding 6): `kind: candidate\|refinement`. A refinement's final hidden evaluation has its own id form `C-<P>-R<k>` (k = 1 + the problem's earlier refinement candidates), `number` and `level` null (both stay required for kind `candidate`), the verdict `adopted\|not_adopted\|not_judged` and no acceptance test. `number` counts kind `candidate` only, so a refinement never moves a later candidate's level; `budget.problem.full_evals` counts both kinds. Also `compared_with` (the source of the reference its current-best arm ran: a `C-id`, `PR-<n>` or `baseline`; shown on the candidate's leaderboard row, Q-PLAN-2 Q6) and `gap_flag: bool\|null` (set at the verdict's release; the one place the flag is stored) |
 | `state/approvals/AR-<n>.json` | `serve`, once | `id`, `requested_by` (an agent id or `lab_manager`), `created_at`, `subject` (below), `sha256` of `subject`'s canonical encoding (checked again on every read), `note` (the requester's reason, agent text, not hashed, shown under R-SHOW). The type (`large_compute\|beyond_ceiling\|direction_change\|evaluation_change\|criteria_change\|ranking_change\|hidden_patch_run`; decisions on reports are marks, Section 3.2) and the target (the record or agent the request is about) are `subject.type` and `subject.target`, stored once (`records.ApprovalRequest`; D-030). Its outcome is the `approval` decision that closes it (Section 7) |
 | `state/sealed/<M-id or F-id>.json` | `serve` | `target`, `round`, `expected: [agent ids]`, `deadline`, `entries: {agent: {text, at}}`, `unsealed_at: null\|time` |
 | `state/agents/<agent id>/resume.json` | `serve` | See below |
@@ -967,10 +991,10 @@ pool spent), which moves when a reserved charge is corrected (Section 2.5).
 | --- | --- | --- | --- | --- |
 | `large_compute`, from gate 9 | The approach (`A-id`) | The approach's `record_sha256` | `{trials, reserved_milli}`: the batch's stable inputs, per trial `{template, overrides, seed, steps, commit, nodes, gpus, walltime_s}`, sorted by `json.dumps(trial, sort_keys=True)` (`records.batch_change`, the one place that sorts; not the canonical encoding, whose separators differ), and the batch's reserved size in milli-node-hours | Rebuild from the pending batch; equal hash → submit |
 | `large_compute`, from `allocate_budget` | The student's agent id | The problem's `record_sha256` | `{problem, node_hours_milli, trials}` of the allocation | Rebuild from the pending allocation; equal → apply |
-| `beyond_ceiling` | The problem (`P-id`) | The problem's `record_sha256` | The requested pool `{node_hours_milli, trials, days}` | Rebuild; equal → apply |
+| `beyond_ceiling` | The problem (`P-id`) | The problem's `record_sha256` | The requested pool `{node_hours_milli, trials, days}`; from Phase 2 also `review_node_hours_milli`, node-hours added to the problem's `budget.review` (`extend_pool`, Section 5.5.1) | Rebuild; equal → apply |
 | `direction_change` | The item whose locked field or professor share would change | The item's `record_sha256` | The proposed field values, or the allocation that would cut the share | Rebuild from the current record; a changed record gives a different `base`, so the request closes as `stale` |
 | `evaluation_change`, `criteria_change`, `ranking_change` | The record that asks (a fault request, a report, a problem) | Its `record_sha256` | `{proposal}`: the proposal text; from Phase 2, when filed by `propose_change`, `{proposal, parameters, study: IV-id, withdrawn: bool}` (Section 5.5.7) | None: the owner carries out an approved change by a commit to the private repository (Plan L1002), so the only check is that the request is still open |
-| `hidden_patch_run` (Phase 2; owner only, Q-TRUST-6 (c)) | The study (`IV-id`) | The patch's SHA-256 | `{problem, patch_sha256, working_commit, private_commit}` | Rebuild: the patch file still has that hash and both evaluator commits are unchanged; equal → run the patched evaluator on the problem's hidden runs (Section 5.5.7) |
+| `hidden_patch_run` (Phase 2; owner only, Q-TRUST-6 (c)) | The study (`IV-id`) | The patch's SHA-256 | `{problem, patch_sha256, working_commit, evaluator_tree}`: `working_commit` is `project.working_evaluator.commit`, and `evaluator_tree` the git tree hash of the private repository's `evaluator/` (`git rev-parse HEAD:evaluator`), so a commit there that leaves the evaluator alone (a `lab.yaml` edit) does not make the approval stale (revision 6 review, finding 21) | Rebuild: the patch file still has that hash, and the working commit and the evaluator's tree are unchanged; equal → run the patched evaluator on the problem's hidden runs (Section 5.5.7) |
 
 **Canonical encoding**, used for every hash in this document (`sha256` of a subject,
 `record_sha256`): `json.dumps(obj, sort_keys=True, separators=(",", ":"),
@@ -1001,10 +1025,10 @@ by `serve`:
 | --- | --- | --- |
 | `seq` | int | Strictly increasing |
 | `at` | time | |
-| `kind` | `approval`, `mark`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_disowned`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `alert_cleared`, `alert_hold`, `config_reload`, `capability_rejected`, `takeover`, `waiting`, `problem_move`, `refinement_skip` | A finding's status lives in its record only (review W16); the postdoc's verdict on a report is its `accepted_by_postdoc` or `returned_by_postdoc` mark (Section 3.2). Writers: `budget_allocation` and `pool_extension` by `allocate_budget` and `extend_pool`, and `budget_allocation` also by the lab for a cross-problem refund (R5-24); `direction_decision`, `refinement_reversal`, `allowance_restore` and `alert_hold` by the console from Phase 3, when their forms exist (review R3-28) |
+| `kind` | `approval`, `mark`, `direction_decision`, `method_disagreement`, `refinement_reversal`, `digest_read`, `originator_disowned`, `budget_allocation`, `pool_extension`, `allowance_restore`, `acceptance`, `alert_cleared`, `alert_hold`, `config_reload`, `capability_rejected`, `takeover`, `waiting`, `problem_move`, `refinement_skip`, `reference_change` (Phase 2, by `lab_manager`: an adopted refinement or a shared bug fix became a problem's reference, Section 5.5.4) | A finding's status lives in its record only (review W16); the postdoc's verdict on a report is its `accepted_by_postdoc` or `returned_by_postdoc` mark (Section 3.2). Writers: `budget_allocation` and `pool_extension` by `allocate_budget` and `extend_pool`, and `budget_allocation` also by the lab for a cross-problem refund (R5-24); `direction_decision`, `refinement_reversal`, `allowance_restore` and `alert_hold` by the console from Phase 3, when their forms exist (review R3-28) |
 | `by` | `professor`, `stand_in`, `postdoc`, `lab_manager`, `owner` | `owner` for the owner's commands (`config_reload`, `takeover`), which differ from the stand-in's in a test lab (review W32) |
 | `target` | id | |
-| `value` | kind-specific | For `approval`: `approve`, `reject`, `send_back`, or `stale` (written by `lab_manager` when the action changed before it was applied, Section 7). For `mark`: the mark name (its extra field is `verdict` or `reason`, below). For `alert_cleared`: nothing beyond `by`, `at` and `target`, which are the alert's clearing. For `acceptance`: `{verdict, rounded_full_score}` only, through R-VIEW; the statistic and bound stay in the candidate record |
+| `value` | kind-specific | For `approval`: `approve`, `reject`, `send_back`, or `stale` (written by `lab_manager` when the action changed before it was applied, Section 7). For `mark`: the mark name (its extra field is `verdict` or `reason`, below). For `alert_cleared`: nothing beyond `by`, `at` and `target`, which are the alert's clearing. For `acceptance`: `{verdict, rounded_full_score}` only, through R-VIEW; the statistic and bound stay in the candidate record. For `reference_change`: `{commit, source: C-id\|PR-<n>}`, target the problem |
 | `reason` | str | Required for every professor `reject` and `send_back`, every `rejected_by_professor`, `sent_back_by_professor` (holding the changes asked for) and `returned_by_postdoc` mark, and every `alert_cleared` |
 | `verdict` | `good`, `bad`, `engineer`, `refine` | On an `accepted_by_postdoc` mark only (D-030) |
 | `request_sha256` | hex | On `approval` only: the `sha256` of the request approved (Section 7) |
@@ -1109,8 +1133,8 @@ more for each later one); the lab's meta keys avoid the reserved names of `deps.
 | `finished` | `scored` | `serve` wrote a score record with `status: ok` for the current evaluator version | `serve`, after the scorer |
 | `finished` | `invalid` | Score record `status: invalid` (missing output, wrong format, shape, units, size, too many files, a link, a hard-linked or non-regular file in `out/`, an output the trial made unreadable, removed or swapped during the read, a non-finite score from finite outputs, or the evaluator's `ValueError`). **Rule** (D-028): a failure the trial can cause is `invalid`, never `scorer_error`, because `failed` is not charged, is retried and pages the owner | `serve`, after the scorer |
 | `finished` | `failed` | The scorer crashed, timed out (`evaluation.scorer_timeout_minutes`) or wrote no valid file, twice (`failure: scorer_error`, raises `scorer.failed`; only faults of the lab or the evaluator, such as `EIO` or an evaluator exception other than `ValueError`); or R-READ timed out twice on the trial's files (`failure: lab_io`). Both are lab faults: not charged to the student | `serve` |
-| `scored` | `reviewed` | The trial's commit lies in a range with a passed review (C-31: a passed range covers every commit in it), whenever that review is submitted: until then the trial is exploratory, and it counts once a later review covers its commit (owner, Q-TRUST-7 (b); Section 5.5.3). Only `agent` trials move; hidden runs stay `scored`. In Phase 1, an automatic placeholder pass (Section 4.3) | `serve` on a review record |
-| `reviewed` | `counted` | No blocking tag (`capability_rejected`, `refinement_reversed`, `under_review`, `alert_hold`) and the approach is the one the run record names | `serve` |
+| `scored` | `reviewed` | The trial's commit is covered: it lies in a range with a passed review (C-31) and in no range with a failed one (Section 5.5.3, item 2), whenever that review is submitted: until then the trial is exploratory, and it counts once a later review covers its commit (owner, Q-TRUST-7 (b)). Only `agent` trials move; hidden runs stay `scored`. In Phase 1, an automatic placeholder pass (Section 4.3) | `serve` on a review record |
+| `reviewed` | `counted` | No blocking tag (`capability_rejected`, `refinement_reversed`, `under_review`, `alert_hold`, and from Phase 2 `review_failed`, Section 5.5.3) and the approach is the one the run record names | `serve` |
 | `counted` | `reviewed` | A blocking tag is applied later (Plan L531, L965) | `serve` on a professor decision |
 | `pending`, `approved` | `cancelled` | `cancel_trial`, a reversal, or a budget stop by the professor, before the batch's experiment exists. The trial is removed from its batch; a batch left empty is dropped | `serve` |
 | `queued` | `cancelled` | Same causes, job not yet at this trial's step. The trial is removed: `serve` writes `trials/<id>/cancel`, and the trial's supervisor skips a step whose `cancel` file exists. If every trial of the batch is cancelled, `serve` cancels the experiment through the_lab.api | `serve`; job script |
@@ -1157,14 +1181,16 @@ Rules (**Proposed** unless cited):
    four-trial batch (siblings unaffected); a candidate pair competing with student jobs for
    the cap, and a pair with one job refused; cold start with a leftover scorer container and
    leftover hidden copies.
-9. **Settling a batch** (revision 6; phase2 Sec. 2.4, item 2; D-123). The states that settle an
-   `agent` trial's batch for the summary rule (`submission.SETTLED`, Section 5.3, gate 6) are the
+9. **Settling a batch** (revision 6; phase2 Sec. 2.4, item 2; D-123). From `lab.phase` 2 only;
+   at phase 1 `submission.SETTLED` and `Submission.record_state` stay as built (revision 6 review,
+   finding 17). The states that settle an `agent` trial's batch for the summary rule (`submission.SETTLED`, Section 5.3, gate 6) are the
    terminal states and `scored`, `reviewed` and `counted`, because with real review a trial on an
    unreviewed commit rests in `scored`. A trial settles its batch only on its **first** move from an
    unsettled state into a settled one (`Submission.record_state`); a later move between settled
    states (`scored` to `reviewed` to `counted`, or `counted` back to `reviewed` on a tag) settles
    nothing, so a student owes one summary per batch, also after a cold start's replay of the
-   journal. Test: a batch whose trials go `scored`, `reviewed`, `counted` asks for one summary.
+   journal. Test: at phase 2 a batch whose trials go `scored`, `reviewed`, `counted` asks for one
+   summary; at phase 1 the built behaviour is unchanged.
 
 **Failed seeds in a candidate** (review F8). `acceptance_test` refuses non-finite and
 non-positive scores and masked arrays ("a missing score is a failure",
@@ -1347,8 +1373,10 @@ record it touches so Phase 1 results stay recognizable later.
   `full_evals_exhausted`, `paused`, `not_offered`, `round_cap`, `too_long`,
   `unverified_reference`, `unresolved_placeholder`, `duplicate_open`, `too_many_open`,
   `rate_limited`, `fetch_refused`; from Phase 2 (revision 6, Section 5.5) also `unreviewed` (no passed
-  review covers the commit; the refusal names the review the lab started), `checks_failed` and
-  `audit_pending` (`record_verdict`).
+  review covers the commit; the refusal names the review the lab started), `review_failed` (the
+  commit lies in a failed review's range and no later review passed; the refusal names the failed
+  review, and only `request_review` with `recheck_of` follows; revision 6 review, finding 11),
+  `checks_failed` and `audit_pending` (`record_verdict`).
 - Every write is serialized in `autoresearch serve` (Section 9), which also makes intents
   "one at a time" (Plan L438).
 
@@ -1361,12 +1389,12 @@ Section 5.3.
 
 | Tool (roles) | Arguments | Returns | Checks |
 | --- | --- | --- | --- |
-| `submit_trial` (S; K for `skeptic_rerun`; V for `review_test`) | `template: str`, `overrides: list[str]` (Hydra `key=value`), `seeds: list[int]` (1 to `gpus_per_node`·4), `approach: A-id` (S). The branch is derived (gate 3.1). From Phase 2: `commit` (S, optional: a commit the fetch brought that is reachable from the approach branch's head, so a student need not move its branch to the commit under test; phase2 Sec. 3), `comparison: bool` (S, default false: the batch is a refinement round's comparison, Section 5.5.4); a skeptic passes only `rerun: T-id`, one trial of its target, whose template, overrides, seed, steps and commit the lab copies, once per assignment (Plan L1013); a reviewer passes `template`, `overrides` and `seeds` and runs at the head of its range on `review/<RV id>` | `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1 to 10. A `commit` not reachable from the fetched branch head is refused with `invalid` |
+| `submit_trial` (S; K for `skeptic_rerun`; V for `review_test`) | `template: str`, `overrides: list[str]` (Hydra `key=value`), `seeds: list[int]` (1 to `gpus_per_node`·4), `approach: A-id` (S). The branch is derived (gate 3.1). From Phase 2: `commit` (S, optional: a commit the fetch brought that is reachable from the approach branch's head, so a student need not move its branch to the commit under test; phase2 Sec. 3), `comparison: bool` (S, default false: the batch is a refinement round's comparison, Section 5.5.4; it takes no `overrides`, because the chosen version is a commit); a skeptic passes only `rerun: T-id`, one trial of its target, whose template, overrides, seed, steps and commit the lab copies, once per assignment (Plan L1013); a reviewer passes `template`, `overrides` and `seeds` and runs at the head of its range, or at a commit of `review/<RV id>` that descends from the head and changes only files matching `project.test_paths` (Section 5.5.3) | `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1 to 10. A `commit` not reachable from the fetched branch head is refused with `invalid`; so is a `comparison` batch with any override (revision 6 review, finding 12). The reference arm the lab adds runs from the lab's branch `lab/reference/<P>` and is exempt from that reachability check (Section 5.5.4) |
 | `cancel_trial` (S) | `trial: T-id` | new state | Own trial in `pending`, `approved`, `submit_unknown` (applied when settled), `queued` or `running`; siblings in its batch are unaffected (Section 4) |
 | `get_trial` (all) | `trial: T-id` | State, run record, result, working scores per case, the last line of `train_log.jsonl`, and the tail of `stderr.log` (Section 4.2) | Any other id, including every `H-` and `L-` id, returns `not_found` with the same text as an unknown id |
-| `nominate_candidate` (S) | `approach`, `commit`, `problem` (optional; default the approach's problem) | `{candidate: C-id, number: i, level, required_effect, status: under_evaluation}`; the lab reserves two job slots and launches the challenger and current-best seeds on the hidden server (Plan L238; Section 4, rule 6); the current-best arm runs the problem's `reference` (Section 3.3). No run ids are returned. On an approach with `refines` set (Phase 2), the candidate is the refinement's one final hidden evaluation: `number` and `level` null, no acceptance test (Section 5.5.4) | Approach agreed; commit fetched and in a passed review range (C-31), or the Phase 1 placeholder pass (Section 4.3). From Phase 2, a commit in no passed range is refused with `unreviewed`, and the lab starts a review of `baseline_commit..commit` and names it in the reason; nothing is reserved and no candidate number is used (owner, Q-TRUST-7 (b); Section 5.5.3); `budget.problem.full_evals` not used up; pool covers 2·k trials; a commit is a candidate of an approach once, unless its earlier candidate was released as `not_judged`, and then once only (D-090). A `problem` other than the approach's own must be one its intent answered `addresses`; that problem's candidate numbering, `full_evals`, pool, current best and acceptance rule apply (R5-24) |
+| `nominate_candidate` (S) | `approach`, `commit`, `problem` (optional; default the approach's problem) | `{candidate: C-id, number: i, level, required_effect, status: under_evaluation}`; the lab reserves two job slots and launches the challenger and current-best seeds on the hidden server (Plan L238; Section 4, rule 6); from Phase 2 the current-best arm runs the problem's reference from the lab's branch `lab/reference/<P>` (Section 5.5.4). No run ids are returned. On an approach with `refines` set (Phase 2), the candidate is the refinement's one final hidden evaluation: id `C-<P>-R<k>`, `number` and `level` null, no acceptance test (Section 5.5.4) | Approach agreed; commit fetched and in a passed review range (C-31), or the Phase 1 placeholder pass (Section 4.3). From Phase 2, a commit that is not covered (Section 5.5.3, item 2) is refused with `unreviewed`, and the lab starts a review from the newest passed head of the same approach (or `baseline_commit`) to the commit and names it in the reason; a commit in a failed range with no later pass is refused with `review_failed`; either way nothing is reserved and no candidate number is used (owner, Q-TRUST-7 (b); Section 5.5.3); `budget.problem.full_evals` not used up; pool covers 2·k trials; a commit is a candidate of an approach once, unless its earlier candidate was released as `not_judged`, and then once only (D-090). A `problem` other than the approach's own must be one its intent answered `addresses`; that problem's candidate numbering, `full_evals`, pool, current best and acceptance rule apply (R5-24) |
 | `leaderboard` (all) | `problem` | Candidates in rank order, full-evaluation scores rounded to multiples of delta, ties shown as ties within a bin (C-11), working scores, marks, and each candidate's status (`under_evaluation`, or after its release time the verdict, `not_judged` included, without a reason; Section 3.4) | — |
-| `what_if` (I) | `parameters: {acceptance-rule parameters}`, `trials: [T-ids]` (visible runs only), `candidates: [C-ids]`, `patch: bool` (score with the fault report's patch), `hidden: bool` (ask the owner to run the patch on hidden cases), or `run: WI-id` alone (collect a patched run's results) | For visible trials, every value R-VIEW allows: scores and acceptance outcomes under the parameters, and the boundary rates under current and proposed parameters from the problem's `noise` runs; for candidates with hidden runs only `owner_only: n`, never a verdict, score or count per candidate; a patched run returns `WI-id` at once; no references (Plan L990) | The caller's own study only; one open study per problem (Plan L1009). Patches per the owner's Q-TRUST-6 (c): working cases in the scorer's container, hidden cases only after a `hidden_patch_run` approval, their results to the owner-only section alone (Section 5.5.7) |
+| `what_if` (I) | `parameters: {acceptance-rule parameters}`, `trials: [T-ids]` (visible runs only), `candidates: [C-ids]`, `patch: bool` (score with the fault report's patch), `hidden: bool` (ask the owner to run the patch on hidden cases), or `run: WI-id` alone (collect a patched run's results) | For visible trials, every value R-VIEW allows: scores and acceptance outcomes under the parameters, and the boundary rates under current and proposed parameters from the problem's `noise` runs; for candidates only `owner_only: n`, the number of distinct existing candidate ids in `candidates`, whatever the parameters and whatever state their hidden runs are in, never a verdict, score or count per candidate; a patched run on visible trials returns `WI-id` at once, and `what_if(run)` returns its results from the release time after it ended (Section 5.5.7); an id that is not one of the caller's own `WI-` runs gives the unknown-id text; no references (Plan L990) | The caller's own study only; one open study per problem (Plan L1009). Patches per the owner's Q-TRUST-6 (c): working cases in the scorer's container, hidden cases only after a `hidden_patch_run` approval, their results to the owner-only section alone (Section 5.5.7) |
 | `read_rules` (all) | — | The acceptance rule text, `acceptance.*`, the trial templates by name (`overridable`, `max_steps`, `seconds_per_step`, `data`; D-081), budgets that concern the caller, allowances left | The ranking calculation is never returned (Plan L1024); nor is `budget.lab_checks` |
 
 **Phase 1 minimum and who builds it** (review W7). The "From" column gives the phase in
@@ -1414,7 +1442,7 @@ call to it is refused with `not_offered`.
 | Tool (roles) | Arguments | Returns | Checks | From |
 | --- | --- | --- | --- | --- |
 | `request_postdoc` (S) | The A fields of `request` | `R-id`, `allowance_left`, `status` | Fields required per reason (Plan L410-420); earlier requests on the problem listed for linking (Plan L432). From Phase 3: ≤ `request_max_words`, and judged requests at zero allowance are `held` (Plan L429). This is the students' only way to reach the postdoc (proxy rule 2) | 1 |
-| `reply_request` (S, P) | `request`, `text`; postdoc also `mark`, `extend_reason`, `close`, `summary` (the closing summary of Section 3.3: required to close, and to answer a `blocked` or `more_budget` request; a student's `summary` is refused with `role`); a closed request refuses a student's reply, while the postdoc's reopens it as `answered` (D-093); the postdoc's `hold` true (with a `summary` of what the student waits for) sets it `held` until a reply with `hold` false, and a held student idle for `student_idle_hours` is named in `agent.idle` for the professor to settle (D-109); from Phase 2 a student's `dissent: true` on a `fault` request also stores its text in the request's `dissents` (Section 5.5.7) | rounds left | From Phase 3: round cap; an extension adds `per_request` rounds, ≤ `max_extensions`, then the item goes to the digest (Plan L402) | 1 |
+| `reply_request` (S, P) | `request`, `text`; postdoc also `mark`, `extend_reason`, `close`, `summary` (the closing summary of Section 3.3: required to close, and to answer a `blocked` or `more_budget` request; a student's `summary` is refused with `role`); a closed request refuses a student's reply, while the postdoc's reopens it as `answered` (D-093); the postdoc's `hold` true (with a `summary` of what the student waits for) sets it `held` until a reply with `hold` false, and a held student idle for `student_idle_hours` is named in `agent.idle` for the professor to settle (D-109); from Phase 2 `dissent: true` on a `fault` request, by the postdoc or by a student of the request's problem (who may reply to that request with `dissent` although it is not its own), stores the text in the request's `dissents` (Section 5.5.7) | rounds left | From Phase 3: round cap; an extension adds `per_request` rounds, ≤ `max_extensions`, then the item goes to the digest (Plan L402) | 1 |
 | `ask_professor` (P) | `text` (≤ `message_max_chars`), `links`, `question: Q-id` (optional, a follow-up), `close: bool` | The `Q-id` and its thread id; the question appears in "Needs you" and raises `question.for_professor` | A new question: ≤ `max_open_requests` open. A follow-up posts in the question's thread, sets it `open` again and does not count against the cap; `close` closes it. The answer arrives in the same thread, posted by the lab (Section 6, "Messages the lab writes"; reviews W18, R3-2). The professor's console messages are one-way; the postdoc answers one by asking a question that links it | 1 |
 | `raise_alert` (P) | `scope: {paths, data}`, `reason`, `professor_words` (Section 3.2) | `AL-id` | Globs must match at least one file of `main`; `data` paths must be template data (Section 3.2) | 1 |
 | `clear_alert` (P) | `alert`, `reason` | ok; `alert_cleared` decision | Open alert only | 1 |
@@ -1424,17 +1452,17 @@ call to it is refused with `not_offered`.
 | `submit_critique` (K) | `meeting`, `text` | ok | After unseal | 3 |
 | `write_synthesis` (P) | `meeting`, `outcome`, `decisions`, `action_items: [{owner, item}]`, `questions_for_professor`, `close: bool` | ok. `serve` writes the decisions and action items to the meeting thread's board (Section 10, item 9) | Rounds ≤ `meeting_max` | 3 |
 | `submit_report` (S) | The A fields of `report` | `RP-id`; files a `report_verdict` request; from Phase 2 starts the code review of the whole change since the problem's start and the skeptic's audit (Sections 5.5.2, 5.5.3) and returns `checks` | Every placeholder resolvable, trial ids in the approach (Plan L551); a `close` report is refused while any `agent` trial of the approach is still `pending`, `approved`, `submit_unknown`, `queued` or `running`, naming one, so a student is not replaced with a trial of its approach in flight (Q-FLOW-2, D-073); `revises` names an earlier report of the same approach whose mark is `returned_by_postdoc` or `sent_back_by_professor`; from Phase 2 the citation check (Plan L550), the number check also on `claim` and `summary`, and the config check of `swept`, which does not refuse but sets `checks` (Section 5.5.2); from Phase 2 a `close` report's `tags.problems` include every problem its approach's intent answered `addresses` or `informs` (R5-23) | 1 |
-| `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` with the verdict if accepted, otherwise `returned_by_postdoc` with the reason, after which the student may resubmit with `revises` (review R3-11); asks the professor to a live meeting if `affects_others` (Plan L516, Phase 3) | From Phase 2, `accept: true` is refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit is written, and with `unreviewed` until the report's review passed; a failed audit does not block, and the accepted report then heads the professor's queue with the audit beside it (owner, Q-TRUST-1 (c) and Q-TRUST-7 (b); Section 5.5.2). Returning is never refused for these | 1 |
+| `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` with the verdict if accepted, otherwise `returned_by_postdoc` with the reason, after which the student may resubmit with `revises` (review R3-11); asks the professor to a live meeting if `affects_others` (Plan L516, Phase 3) | From Phase 2, `accept: true` is refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit is written, with `review_failed` while a commit of one of the report's trials lies in a failed range with no later pass, and with `unreviewed` while one is otherwise not covered by a passed review (Section 5.5.3, item 2); a failed audit does not block, and the accepted report then heads the professor's queue with the audit beside it (owner, Q-TRUST-1 (c) and Q-TRUST-7 (b); Section 5.5.2). Returning is never refused for these | 1 |
 | `write_audit` (K) | The A fields of `audit` | `AU-id`; ends the session (Section 5.5.1) | Assigned target only (the target is the lab's, never an argument); once per assignment | 2 |
-| `request_review` (S, P) | `commit_range` (`base..head`), `purpose`, `recheck_of: RV-id\|null` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946), queued as Section 5.5.1 says | `base` is the problem's `baseline_commit` or the head of a passed review of the same approach, and an ancestor of `head`; a range already covered or under review names that review instead; one recheck per failed review (Plan L948). The lab starts reviews itself at the triggers of Section 5.5.3. Author cannot send the reviewer messages | 2 |
-| `submit_review` (V) | The A fields of `review` | ok; ends the session; author notified (news text, D-105) | Assigned range only; at least one `review_test` run of the assignment has finished, and a `pass` is refused while the newest `review_test` run at the head exited nonzero (Section 5.5.3). A trick the code depends on that is neither commented nor in the handoff's `traps_in_code` is a finding, and a review with such a finding fails (owner, 14 Dec; R5-31; `plans/role_pack.md`) | 2 |
-| `open_pull_request` (S) | `description`, `bug_fix: bool`, `finding: F-id\|null` (required with `bug_fix`: the caller's finding announcing the fix); the branch is the caller's approach branch | PR number | A passed review covering `main..head`, else `unreviewed` and the lab starts one (Q-TRUST-7 (b)); "no evaluation file touched" is gate 3.4's guarantee, restated, not checked twice (phase2 Sec. 2.5, item 3). Calling it again on an open pull request updates it to the new head, which needs its own passed review (Section 5.5.6) | 2 |
+| `request_review` (S, P) | `commit_range` (`base..head`), `purpose`, `recheck_of: RV-id\|null` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946), queued as Section 5.5.1 says | `base` is the problem's `baseline_commit` or the head of a passed review of the same approach, and an ancestor of `head`; with `recheck_of`, `base` is that failed review's head; a range already covered or under review names that review instead; one recheck per failed review (Plan L948). The lab starts reviews itself at the triggers of Section 5.5.3. Author cannot send the reviewer messages | 2 |
+| `submit_review` (V) | The A fields of `review` | ok; ends the session; author notified (news text, D-105) | Assigned range only; at least one `review_test` run of the assignment has finished, and a `pass` is refused while the newest finished `review_test` run exited nonzero (Section 5.5.3). A trick the code depends on that is neither commented nor in the handoff's `traps_in_code` is a finding, and a review with such a finding fails (owner, 14 Dec; R5-31; `plans/role_pack.md`) | 2 |
+| `open_pull_request` (S) | `description`, `bug_fix: bool`, `finding: F-id\|null` (required with `bug_fix`: the caller's finding announcing the fix); the branch is the caller's approach branch | PR number | The head is covered (Section 5.5.3, item 2), else `unreviewed` and the lab starts a review from the newest passed head of the approach (or `baseline_commit`), or `review_failed` as for a nomination (Q-TRUST-7 (b)); "no evaluation file touched" is gate 3.4's guarantee, restated, not checked twice (phase2 Sec. 2.5, item 3). Calling it again on an open pull request updates it to the new head, which needs its own passed review (Section 5.5.6) | 2 |
 | `propose_move` (P) | `student`, `to_problem`, `reason` | `MV-id`; the student is told | The student has no approach in progress (its last one is closed, Bad or rejected, and no new approach note of it is agreed); `to_problem` is open and is not the student's problem; one open proposal per student (owner, 14 Dec; R5-29) | 3 |
 | `answer_move` (S) | `move`, `decision: accept\|decline`, `reason` | ok; a `problem_move` decision either way | Answers only its own proposal. A decline stands: the student's choice wins, as for an approach (Plan L196), and the digest lists it. On accept, the student's next intent and approach belong to `to_problem`, its unspent allocation on the old problem returns to that pool, and the postdoc allocates on the new one with `allocate_budget`. Whether the conversation moves or a fresh agent takes the slot: Q-PLAN-10 (R5-29) | 3 |
 | `allocate_budget` (P) | `problem`, `student`, `node_hours`, `trials` | ok; `budget_allocation` decision; or an `AR` id | Shares sum ≤ pool; above `per_student` → approval request. From Phase 3, the professor's share (below) | 1 |
-| `extend_pool` (P) | `problem`, `{node_hours, trials, days}`, `reason` | ok and a `pool_extension` decision, or an `AR-id` (`beyond_ceiling`) beyond the ceiling | Plan L905 | 1 |
+| `extend_pool` (P) | `problem`, `{node_hours, trials, days}`, `reason`; from Phase 2 also `review_node_hours` (optional: more `budget.review` for the problem) | ok and a `pool_extension` decision, or an `AR-id` (`beyond_ceiling`) beyond the ceiling | Plan L905. A `review_node_hours` always files a `beyond_ceiling` request, because `budget.review` is the lab's setting, not the postdoc's (Section 5.5.1) | 1 |
 | `set_waiting` (P; the professor through the console) | `problem`, `waits_on: [{problem, issue}]` (an empty list clears it) | ok; a `waiting` decision; the students on the problem are told | Each listed problem is open, is not the problem itself, and adds no cycle. The lab asks the postdoc to review an entry whenever the listed problem posts a key finding or a completion summary, or puts code on the pending branch, and whenever a student on the waiting problem answers `use` or `test` to a finding from it; it removes an entry itself when the listed problem closes. While the list is not empty the problem's day clock stops (gate 7) and its students work on other open work of the problem (R5-23) | 3 |
-| `report_fault` (S, P) | `suspected_fault`, `evidence` (trial and record ids), `affected_results`, `patch: str\|null` (a unified diff against the working evaluator at its pinned commit, at most 64 KiB; revision 6 replaces `patch_path`, because the evaluator is a protected file that no fetched commit may change) | `R-id` (reason `fault`) | Single route for evaluation changes (C-27). The patch may touch only files below the working evaluator's folder and must apply (`git apply --check` with `lab_git`); it is kept as `state/patches/<sha256>.diff`. A proposal declined before on the problem is refused unless `evidence` names an id its fault request did not (Plan L1003; Section 5.5.7) | 2 |
+| `report_fault` (S, P) | `suspected_fault`, `evidence` (trial and record ids), `affected_results`, `patch: str\|null` (a unified diff against the working evaluator at its pinned commit, at most 64 KiB; revision 6 replaces `patch_path`, because the evaluator is a protected file that no fetched commit may change) | `R-id` (reason `fault`) | Single route for evaluation changes (C-27). The patch may touch only files below the working evaluator's folder, must apply (`git apply --check` with `lab_git`), and may not touch a file that the private evaluator lays over the public one on hidden cases (`invalid`, naming the path; Section 5.5.7); it is kept as `state/patches/<sha256>.diff`. A report that shares an `affected_results` id with a fault request of the problem whose change request was declined is refused unless `evidence` names an id that request's `evidence` did not (Plan L1003; Section 5.5.7) | 2 |
 | `request_study` (P) | `fault: R-id`, `proposal: {text, parameters\|null}`, `reasons`, `meeting: M-id\|null` (optional until Phase 3; the discussion is the fault request's thread, phase2 Sec. 2.6, item 2) | `IV-id`; lab manager starts the investigator (Section 5.5.1) | One open study per problem | 2 |
 | `submit_investigation` (I) | The A fields of `investigation` and its body | `IV-id`; the lab writes the record unedited and ends the session | Assigned study only; once (phase2 Sec. 2.6, item 3) | 2 |
 | `propose_change` (P) | `study: IV-id`, `type: criteria_change\|evaluation_change\|ranking_change`, `case` (≤ `message_max_chars`: the postdoc's own case, which may answer the study and cannot alter it), `withdraw: bool` | `AR-id`, with the investigation attached unedited; a withdrawn proposal still files it, marked `withdrawn`, so the report reaches the owner (Plan L1000-1001) | The study is submitted; one per study. While it is open, the results the fault names carry `under_review` (Section 5.5.7) | 2 |
@@ -1464,8 +1492,9 @@ relative to that stored value is not applied; it files a `direction_change` requ
      window (`objection_turns` postdoc turns) has passed (Plan L196).
    - *Skeptic:* kind `skeptic_rerun`, only of trials of its assigned audit target, at those
      trials' commit. Charged to `budget.review`.
-   - *Reviewer:* kind `review_test`, only at commits in its assigned range, on branch
-     `review/<RV id>`. Charged to `budget.review`.
+   - *Reviewer:* kind `review_test`, on branch `review/<RV id>`, at the head of its assigned range
+     or at a commit that descends from the head and differs from it only in files matching
+     `project.test_paths` (Section 5.5.3). Charged to `budget.review`.
    - The postdoc and the investigator never submit. Lab-launched kinds (`full_eval`,
      `locked_test`, `planted`, `noise`, `baseline`, `boundary_test`) are created by `serve`
      and do not pass through the tool.
@@ -1569,7 +1598,7 @@ relative to that stored value is not applied; it files a `direction_change` requ
       R5-33). **Counting rounds** (revision 6; issue `rounds_are_not_counted.md`; D-124): a round
       is one comparison batch, submitted with `submit_trial(..., comparison: true)`; the lab adds
       the reference arm and counts the distinct `comparison.round` values of the approach's run
-      records, at submission. A comparison past `refinement.max_rounds`, or any trial of the
+      records, at submission. A comparison batch takes no overrides. A comparison past `refinement.max_rounds`, or any trial of the
       approach once it has used its rounds or `refinement.budget_share` of the pool, is refused
       with `budget_refinement`; `comparison` on an approach that is neither a refinement nor
       (from Phase 3) an ablation is `invalid`. In Phase 2 only the baseline's start refinement
@@ -1606,7 +1635,7 @@ relative to that stored value is not applied; it files a `direction_change` requ
 | `serve` unreachable | A hook that cannot reach `serve` within its timeout does no harm: the `Stop` hook allows the stop (the session idles until the lab manager resumes it), and the `PostToolUse` and `SessionStart` hooks print nothing, so undelivered items wait for the next call. The script writes one line to stderr (review W31) |
 | Status line | Writes the session's rate-limit fields to `~/.lab/usage.json` (Plan L848) |
 | Professor's session | The professor's own Claude Code session in VS Code gets no proxy route (C-07), so proof S3 is replaced by S10. This changes an acceptance proof and is listed for the owner (Decisions to review first) |
-| Git mirror | Agents fetch `main` and peers' approach branches (from Phase 2 also `pending`) from `/lab/mirror.git`; they never push anywhere. No git on the host ever reads an agent clone; only the fetch container of gate 3 does, and it hands back a bundle (Plan L612). Agents read peers' branches with `git show` and `git diff` and run peer code only as trials (Section 1.4, "Running a peer's code") |
+| Git mirror | Agents fetch `main` and peers' approach branches (from Phase 2 also `pending` and each problem's `lab/reference/<P>`, Section 5.5.4) from `/lab/mirror.git`; they never push anywhere. No git on the host ever reads an agent clone; only the fetch container of gate 3 does, and it hands back a bundle (Plan L612). Agents read peers' branches with `git show` and `git diff` and run peer code only as trials (Section 1.4, "Running a peer's code") |
 
 **Stop rule** (**Proposed**; review R3-9). `serve` answers `allow` if any listed condition
 holds, otherwise `block` with the reason shown.
@@ -1614,7 +1643,7 @@ holds, otherwise `block` with the reason shown.
 | Role | Phase | Allow when | Reason given on `block` |
 | --- | --- | --- | --- |
 | Student | 1 | One of its trials is `pending`, `approved`, `queued` or `running`; one of its requests awaits an answer; its report is submitted; a candidate of its approach is under hidden evaluation (D-085; `verdict.released` wakes it); it sees no problem; or a lab-side hold applies (budget exhausted with an extension requested, a direction change pending, usage pause, an approval pending, queue held) | "No trial is running, no request is open and no report is submitted. No person reads this terminal, so nothing asked here is answered: take your approach's next step yourself, or call `request_postdoc` with reason `blocked` if you are stuck." (D-105) |
-| Student | 2 on | As Phase 1; but never while a question on its own key finding is unanswered (Plan L401). Revision 5's "or its checkpoint is in date" is dropped with the share rule (Q-TRUST-3 (a)) | As Phase 1, or "Answer the open question on your finding F-…" |
+| Student | 2 on | As Phase 1, and also while a review or audit the lab started for one of its commits or reports is pending (`review.submitted` and `audit.submitted` wake it; revision 6 review, finding 10); but never while a question on its own key finding is unanswered (Plan L401). Revision 5's "or its checkpoint is in date" is dropped with the share rule (Q-TRUST-3 (a)) | As Phase 1, or "Answer the open question on your finding F-…" |
 | Postdoc | all | Always | — |
 | Skeptic, reviewer, investigator | 2 on | Its assigned audit, review or investigation is submitted; or its own `skeptic_rerun` or `review_test` trial is in flight; or a lab-side hold applies (usage pause) | "Your assignment <id> is not submitted yet." The block count of Section 5.4 applies; the limits of Section 5.5.1 end a session that never submits |
 
@@ -1648,15 +1677,33 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 3. **Limits** (the plan's "token budget", Plan L1013). Claude Code offers no per-session token
    cap that the lab can set, as far as the planner and this revision know (unverified), and the
    lab already sees every tool call through the `PostToolUse` hook. So each assignment has
-   `checkers.<role>.max_tool_calls` and `checkers.<role>.max_minutes` (Section 2.3). The word
-   "turn" keeps its Section 2.3 meaning (a firing of the `Stop` hook) and is not used for this
-   limit. At 80% of either limit the hook's text tells the checker what is left. At the limit
+   `checkers.<role>.max_tool_calls` and `checkers.<role>.max_minutes` (Section 2.3). The minutes
+   clock stops while the agent is paused and while one of its own trials is in flight, so a slow
+   queue does not use up a checker's time (revision 6 review, finding 8). A reviewer's tool-call
+   limit grows with its diff (finding 20; **provisional** formula): with L the added plus deleted
+   lines of `git diff --numstat base..head` (a binary file counts 100),
+
+   limit = `checkers.reviewer.max_tool_calls` × min(4, max(1, L / 500)),
+
+   so a diff of up to 500 lines gets the base limit and one of 2000 lines or more four times it.
+   The word "turn" keeps its Section 2.3 meaning (a firing of the `Stop` hook) and is not used for
+   this limit. At 80% of either limit the hook's text tells the checker what is left. At the limit
    `serve` tells it to stop, ends the session after `lab_manager.stop_grace_minutes`, and writes the
    record itself with originator `lab_manager`: an audit with `verdict: concerns` and "not
    finished: <limit> reached" in `method_vs_code` (phase2 Sec. 2.3, item 3); a review with
    `verdict: fail` and one finding "not finished", because an unfinished review cannot pass (the
-   author may request another); an investigation with `verdict: not_finished` and `not_checked`
+   author may request another, which is not a recheck); since it found no fault, its range is not
+   a failed range for coverage (Section 5.5.3, item 2); an investigation with `verdict: not_finished` and `not_checked`
    "the study did not finish". The event `checker.limit_reached` goes to the owner (Section 8).
+   One case writes no record (finding 8): when a `review_test` or `skeptic_rerun` of the
+   assignment was refused with `budget_review` before the limit was reached, the unfinished work is
+   the budget's fault, not the target's. The lab then ends the session with `stop_reason`
+   `budget_review`, writes nothing, keeps the assignment open, and sends `checker.limit_reached`
+   with `data.reason: budget_review` to the owner and as news to the postdoc. The postdoc asks for
+   more with `extend_pool`'s `review_node_hours`, which always files a `beyond_ceiling` request
+   (Section 5.2); once it is approved, the lab resumes the same session with its limits counted
+   afresh. `budget.review` is sized for one review per report, nomination and pull request
+   (Section 2.3).
 4. **End.** Submitting the record (`write_audit`, `submit_review`, `submit_investigation`) ends the
    session: the resume record becomes `stopped` with `stop_reason` `submitted`, which is final, and
    the agent's proxy socket is removed. A second submission is refused with `invalid`.
@@ -1685,14 +1732,25 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 
 1. **Triggers.** An audit starts at each `submit_report` (target the report), at each key finding
    (the quick check, target the finding, Plan L382) and at each gap flag (target the candidate).
-2. **Gap flag** (Plan L232; phase2 Sec. 2.3, item 4). At a candidate's release time, in
-   `TrialTools.step` where `verdict.released` is emitted, the lab computes
-   `g = full_rounded - w`, where `full_rounded` is the released rounded mean log score and `w` the
-   mean log working score (Eq. (1)) of the candidate's `trials`, both values the leaderboard
-   already shows. The candidate is flagged when `g > evaluation.overfit_gap` (never while the
-   setting is null); `gap_flag` is written to its record and an audit `skeptic-C-<P>-<i>` starts,
-   whose clone is at the candidate's commit. Because both inputs are released values read at the
-   release time, the flag adds no bit and no timing signal (phase2 Sec. 4, item 3).
+2. **Gap flag** (Plan L232; phase2 Sec. 2.3, item 4; revision 6 review, finding 7). At a
+   candidate's release time, in `TrialTools.step` where `verdict.released` is emitted, the lab
+   computes g = `full_rounded` − w. `full_rounded` is the released rounded mean log score of the
+   candidate's challenger arm, and
+
+   w = (1/n) Σ_t log m_t,
+
+   where the sum runs over the candidate's n `trials` (its working-evaluation trials) and m_t is
+   trial t's mean over cases of `acceptance.primary_score`: the per-run value that
+   `TrialTools.grid` aggregates, put through Eq. (1)'s log. (`TrialTools.working_mean` is a raw mean,
+   not a log, and is not used.) The candidate is flagged when g > `evaluation.overfit_gap` (never
+   while the setting is null); `gap_flag` is written to the candidate record, the one place it is
+   stored, and an audit `skeptic-<C-id>` starts, whose clone is at the candidate's commit. The
+   inputs are the released rounded score and per-case working scores that agents can already read,
+   taken at the release time, so the flag adds no bit and no timing signal (phase2 Sec. 4, item 3).
+   *Conjecture, not checked:* showing the baseline's own gap on the stand-in's form for
+   `evaluation.overfit_gap` would let the stand-in calibrate the threshold; it needs the baseline's
+   full score rounded like a released score, which no rule releases today, so the package that
+   builds the form checks it against R-VIEW first.
 3. **What the skeptic receives** (Plan L1013): the target, the diff since the problem's
    `baseline_commit`, the run records, logs and working scores of the target's visible trials, the
    candidates' released verdicts and rounded scores, the review record if one exists, and one
@@ -1701,14 +1759,22 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 4. **The lab's checks at `submit_report`**, in this order:
    1. *Number check* (Plan L551; phase2 Sec. 2.8). No typed digit in a table cell, and from Phase 2
       none in `claim` or `summary` either (`FlowTools.typed_digits`); a typed digit refuses the call
-      (`invalid`). A number written in words, or a placeholder under a wrong label, is the
-      skeptic's to catch.
+      (`invalid`). **Digits in words** (revision 6 review, finding 21; D-127): a *word* is a maximal
+      run of ASCII letters, ASCII digits and `_`, and an ASCII digit inside a word whose first
+      character is an ASCII letter (`L2`, `poisson1d`, `float32`, `x_1`) is not a typed digit. Every
+      other numeric character (`str.isnumeric`) still is: a digit in a word that starts with a digit
+      or `_` (`1D`, which is written "one-dimensional"; `2nd`; `_1`), a digit outside a word (the
+      `93` of `x0.93`), and any non-ASCII numeric character (`²`, `½`, `٣`). This is a Phase 1 fix:
+      it holds at every phase and in every text `typed_digits` checks. A number hidden in a word
+      (`x93`) or written in words, or a placeholder under a wrong label, is the skeptic's to catch.
    2. *Citation check* (Plan L550; Section 10, item 6). Every key in `references` must be in the
       library and verified, or the call is refused with `unverified_reference`.
    3. *Config check* (Plan L552; phase2 Sec. 2.7). It does not refuse; it writes `checks` and
       `check_findings`. For each key in `swept`: (a) `not_varied` if the key takes fewer than two
-      values among the report's trials, read from their run records' overrides and their
-      `config_reported.yaml` (untrusted, under R-READ); (b) `no_effect` if two trials of the report
+      values among the report's trials, read from their run records' overrides only, the values
+      the lab recorded (revision 6 review, finding 16); a trial whose `config_reported.yaml`
+      (untrusted, under R-READ) disagrees with its run record's override of a swept key adds the
+      finding `config_mismatch`, which also fails `checks`; (b) `no_effect` if two trials of the report
       with the same commit, template, seed and steps, whose overrides differ only in that key,
       wrote identical declared output files (the `outputs` hashes in `result.json` of the files
       named by `templates.<t>.outputs.files`; never `result.json` itself, which holds timings).
@@ -1724,8 +1790,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    report exist with a failure, so a stored `failed` always comes from the config check.
 5. **What blocks acceptance** (owner, Q-TRUST-1 (c)). `record_verdict` with `accept: true` is
    refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit is
-   written (the limits of Section 5.5.1 make sure it is), and with `unreviewed` until the report's
-   review passed (owner, Q-TRUST-7 (b); Section 5.5.3). A failed audit does not block: the postdoc
+   written (the limits of Section 5.5.1 make sure it is), and with `review_failed` or `unreviewed`
+   until every trial commit of the report is covered by a passed review (owner, Q-TRUST-7 (b);
+   Section 5.5.3, item 2). A failed audit does not block: the postdoc
    may still accept, and the accepted report is then listed first among the reports awaiting the
    professor's mark on `/needs` (both consoles), with the audit beside it, and its
    `report.accepted_by_postdoc` event is urgent (Section 8). An audit of a candidate or a finding is
@@ -1745,31 +1812,51 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    review:
    1. at each `submit_report` (any stage), over `baseline_commit..head`, where `head` is the
       approach branch as published on the mirror at that moment: the whole change since the
-      problem's start (Plan L944);
-   2. at a `nominate_candidate` whose commit no passed review covers, over
-      `baseline_commit..commit`; the nomination is refused with `unreviewed`, naming the review,
-      and nothing is reserved;
-   3. at an `open_pull_request` whose `main..head` no passed review covers, with the same refusal;
+      problem's start (Plan L944). Its id is the report's `review`;
+   2. at a `nominate_candidate` whose commit is not covered (item 2), over `b..commit`, where `b`
+      is the newest head of a passed review of the same approach that is an ancestor of the
+      commit, or `baseline_commit` if there is none (revision 6 review, finding 20); the
+      nomination is refused with `unreviewed`, naming the review, and nothing is reserved;
+   3. at an `open_pull_request` whose head is not covered, over `b..head` with `b` chosen as for a
+      nomination, with the same refusal;
    4. when the author asks (`request_review`).
-   A trigger whose head is already covered by a passed review, or lies in the range of a review not
-   yet submitted, starts nothing and names that review.
-2. **Coverage** (C-31). A passed review covers every commit of `git rev-list base..head`, computed
-   with `lab_git` in the lab's clone. A trial is covered when its commit is.
+   A trigger whose head is already covered, or lies in the range of a review not yet submitted,
+   starts nothing and names that review. A nomination or pull request whose commit lies in the
+   range of a failed review that no later passed review covers is refused with `review_failed`,
+   naming the failed review, and starts nothing: only the author's `request_review` with
+   `recheck_of` follows (finding 11). A report is not refused this way, so a student can still
+   close an approach; its `review` is then the failed review, and the report cannot be accepted
+   until a recheck passes (item 2), because a result measured on code a reviewer found faulty is
+   not yet a result.
+2. **Coverage** (C-31; finding 11, ruling of the lead agent). A review's range is the commits of
+   `git rev-list base..head`, computed with `lab_git` in the lab's clone. A commit is *covered*
+   when it lies in the range of a passed review and in the range of no failed review (a review the
+   lab wrote at a checker's limit, Section 5.5.1, item 3, is not a failed review here). A recheck's
+   range starts at the failed review's head, so a passed recheck covers only the commits after
+   it; the commits of a failed range never count, because trials at them ran the faulted code. A
+   trial is covered when its commit is. A trial that already counted when a later failed review's
+   range takes in its commit gets the blocking tag `review_failed` (`counted` to `reviewed`,
+   Section 4). `record_verdict` accepts a report only when every trial commit of the report is
+   covered; it does not look at the report's own review alone.
 3. **Counting.** In Phase 2 the placeholder pass of Section 4.3 is off (as built: it runs only at
-   phase 1). A `scored` `agent` trial moves to `reviewed` when a passed review covers its commit,
-   whenever that review is submitted, then to `counted` by Section 4's rule. Its batch settled at
-   its first settled state (Section 4, rule 9), so the later moves ask for no second summary.
-4. **What a review must deliver** (Plan L947, L951: "tests that run, not opinions"). `tests_run` is
-   counted by the lab from the reviewer's own `review_test` run records at the range's head
-   (exit code 0: passed; any other finished run: failed), not taken from its words (phase2
-   Sec. 2.4, item 3), so a pull request's "tests pass" check reads lab facts. `submit_review` is
-   refused until at least one `review_test` run of the assignment has finished, and a `pass` is
-   refused while the newest such run at the head exited nonzero. Package C adds to the test lab a
-   template whose entry runs the project's tests, and records in its design page how a test
-   selection is passed as overrides.
+   phase 1). A `scored` `agent` trial moves to `reviewed` when its commit becomes covered, whenever
+   that review is submitted, then to `counted` by Section 4's rule. Its batch settled at its first
+   settled state (Section 4, rule 9), so the later moves ask for no second summary.
+4. **What a review must deliver** (Plan L947, L951: "tests that run, not opinions"; finding 9).
+   The reviewer's `review_test` runs at the range's head, or at a commit of `review/<RV id>` that
+   descends from the head and differs from it only in files matching `project.test_paths`
+   (`git diff --name-only head..commit` with `lab_git`), so tests can be added without changing the
+   code under review. `tests_run` is counted by the lab from those run records (exit code 0:
+   passed; any other finished run: failed), not taken from the reviewer's words (phase2 Sec. 2.4,
+   item 3), so a pull request's "tests pass" line reads lab facts. `submit_review` is refused
+   until at least one `review_test` run of the assignment has finished, and a `pass` is refused
+   while the newest finished one exited nonzero. Package C adds to the test lab a template whose
+   entry runs the project's tests, and records in its design page how a test selection is passed
+   as overrides.
 5. **Recheck.** After a failed review, the author's fix is rechecked once (Plan L948): the author's
-   `request_review` with `recheck_of` starts a fresh reviewer that receives the failed record; a
-   second recheck of the same review is refused.
+   `request_review` with `recheck_of`, over the failed review's head to the fixed head, starts a
+   fresh reviewer that receives the failed record; a second recheck of the same review is refused.
+6. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
 
 #### 5.5.4 The baseline's start refinement and round counting (Q-TRUST-5 (a); phase2 Sec. 2.2; D-124)
 
@@ -1777,47 +1864,77 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    like any approach, by a student the postdoc assigns (Q-PLAN-2 Q7). One per problem, and only
    before the problem's first accepted candidate (`write_approach_note` refuses otherwise).
 2. **Round** (Q-PLAN-2 Q2). Trials of variants on the working evaluation, then one comparison:
-   `submit_trial(..., comparison: true)` with exactly `acceptance.seeds` seeds. The lab submits the
+   `submit_trial(..., comparison: true)` with exactly `acceptance.seeds` seeds and no overrides,
+   because the chosen version is a commit (revision 6 review, finding 12). The lab submits the
    caller's batch (arm `chosen`) and adds a second batch of the same template, seeds and steps at
-   the problem's reference commit with no overrides (arm `reference`), so the student cannot weaken
-   the reference arm. Both are `agent` trials of the approach, charged to the student as usual, and
-   pass gates 1 to 10 together; both run records carry `comparison: {round, arm}`. Rounds are
-   counted at submission (a cancelled round is not given back) and limited by gate 8a. The two arms'
-   working scores are visible, so the student reads the result with `get_trial`.
-3. **Final hidden evaluation** (Q-PLAN-2 Q5 (a)). The student nominates the chosen version once
-   (`nominate_candidate`, which needs a passed review like any nomination). Its candidate record has
-   `kind: refinement`, `number` and `level` null, and no acceptance test; it runs on the hidden
-   server against the reference, in the same pair of jobs, and counts against
-   `budget.problem.full_evals`. Its verdict is `adopted` if the chosen arm's mean log score (Eq. (1))
-   is lower than the reference arm's, else `not_adopted` (Q-PLAN-2 Q4 (a), R5-26), or `not_judged`
-   by the failed-seed rule of Section 4. It is released at the release time with its rounded score,
-   like any verdict, and the gap flag applies to it.
-4. **Reference.** The lab writes `problem.reference` (Section 3.3) whenever the reference changes:
-   at the release of an accepted candidate that becomes the current best (`TrialTools.current_best`),
-   at an adopted refinement, and at a shared bug fix (Section 5.5.6). The current-best arm of every
-   later comparison and nomination runs `reference.commit`, and each candidate records it as
-   `compared_with` (Q-PLAN-2 Q6). A tuned version is a commit: tuned settings are committed
-   configuration, which the review reads. `baseline_commit` itself never changes, so planted runs
-   are untouched (phase2 Sec. 2.5, item 6).
+   the problem's reference (item 4), from the lab's branch `lab/reference/<P>` (arm `reference`),
+   so the student cannot weaken the reference arm. Both are `agent` trials of the approach, charged
+   to the student as usual, and pass gates 1 to 10 together, except that the reference arm is
+   exempt from the check that a `commit` is reachable from the approach branch: the lab made that
+   branch and put the reference on it, so no agent chose the commit (finding 13). Both run records
+   carry `comparison: {round, arm}`. Rounds are counted at submission (a cancelled round is not
+   given back) and limited by gate 8a. The two arms' working scores are visible, so the student
+   reads the result with `get_trial`.
+3. **Final hidden evaluation** (Q-PLAN-2 Q5 (a); finding 6). The student nominates the chosen
+   version once (`nominate_candidate`, which needs the commit covered like any nomination). Its
+   candidate record has `kind: refinement`, its own id form `C-<P>-R<k>`, `number` and `level` null,
+   and no acceptance test; `number` counts kind `candidate` only, so the refinement moves no later
+   candidate's level. It runs on the hidden server against the reference, in the same pair of jobs,
+   and counts against `budget.problem.full_evals`. Its verdict is `adopted` if the chosen arm's mean
+   log score (Eq. (1)) is lower than the reference arm's, else `not_adopted` (Q-PLAN-2 Q4 (a),
+   R5-26), or `not_judged` by the failed-seed rule of Section 4. It is released at the release time
+   with its rounded score, like any verdict, and the gap flag applies to it. The leaderboard lists
+   it with its verdict; the ranking keys order kind `candidate` only.
+4. **Reference** (finding 14). A problem's *reference* is derived, never stored: the newer of (a)
+   the current best's commit (`TrialTools.current_best`), dated by its `acceptance` entry, and (b)
+   the commit of the problem's newest `reference_change` decision whose source is not a pull
+   request with a `capability_rejected` decision; with neither, `baseline_commit`. The lab writes
+   `reference_change` (`{commit, source}`, Section 3.4) for two events only: an adopted refinement,
+   at its release time with its `acceptance` entry, and a shared bug fix's merge (Section 5.5.6).
+   Whenever the derived reference changes, the lab pushes it with `lab_git` to the branch
+   `lab/reference/<P>` of `mirror.git` and `project-hidden/`. Every later comparison's reference arm
+   and every nomination's current-best arm run from that branch, and each candidate records the
+   reference's source as `compared_with` (Q-PLAN-2 Q6). A rejected bug fix drops out of (b), so the
+   reference it replaced comes back with no write. A tuned version is a commit: tuned settings are
+   committed configuration, which the review reads. `baseline_commit` itself never changes, so noise
+   and planted runs are untouched (phase2 Sec. 2.5, item 6).
 5. **Settings.** `refinement.max_rounds` and `refinement.budget_share` are read from Phase 2 for
    this approach only; ablation limits and the refinement of accepted candidates stay Phase 3.
 
 #### 5.5.5 Lab-launched runs at a problem's opening (phase2 Sec. 2.1 and Sec. 4, item 8; package L)
 
 1. **Noise runs** (C-47). When a problem is written at phase 2 or later, `serve` launches
-   `evaluation.noise_seeds` `noise` runs of its `baseline_commit` (visible `T-` runs, charged to the
-   problem pool). The seed-to-seed spread, the sample standard deviation of the log score over
-   seeds per case and overall, is computed from their score records when needed (by the automatic
-   key-finding margin, Section 2.3, and the boundary rates of `what_if`), not stored, as the
-   counters of Section 2.5 are.
-2. **Planted runs first** (*mine* in the plan). The problem's planted runs are launched with the
-   noise runs, and `allocate_budget` on the problem is refused (`invalid`, "the problem's opening
-   runs are not finished; you will be told") until all of its opening runs have ended; the news
-   `problem.ready` then reaches the postdoc. The text never says which runs. A planted run started
-   later is a timing path that package L adds to `issues/hidden_run_timing_paths.md`.
+   `evaluation.noise_seeds` `noise` runs at its `baseline_commit`, with the template and steps of
+   `evaluation.noise_run` (visible `T-` runs, charged to the problem pool), packed
+   `gpus_per_node` to a job, so each job has one turn: the test lab's 8 seeds are 2 jobs of 4. The seed-to-seed spread, the
+   sample standard deviation of the log score over seeds per case and overall, is computed from
+   their score records when needed (by the automatic key-finding margin, Section 2.3, and the
+   boundary rates of `what_if`), not stored, as the counters of Section 2.5 are.
+2. **Planted runs and the ready time** (*mine* in the plan; revision 6 review, finding 5). The
+   problem's planted runs are submitted at the same moment, with the same template and steps, on
+   the hidden server (the test lab's three planted methods are one job of 3). They cannot share the
+   noise runs' jobs: each the_lab.api server submits only its own jobs, and a planted run needs the
+   hidden server's copies of the private methods (Section 1.3). So the problem's release time is
+   fixed by visible facts alone: `problem.ready` reaches the postdoc, and `allocate_budget` on the
+   problem stops being refused (`invalid`, "the problem's opening runs are not finished; you will be
+   told"), at
+
+   T = (the time the last noise run, retries included, ended) + M,
+
+   where M is a noise job's requested walltime (Section 2.3, `walltime_margin`); the planted job,
+   with the same commit, template, steps and one turn, asks the same walltime. A run has *ended*
+   when it is `scored` or in any terminal state, whatever the outcome. If a planted run has not
+   ended at T, or the planted runs wait on `budget.lab_checks`, the problem is released at T all the
+   same, and the owner gets `planted.failed` with `data.reason: not_ended` (or the
+   `budget.lab_checks` event). The text never says which runs. A planted run still queued or
+   running after T holds a job slot, a timing path that package L adds to
+   `issues/hidden_run_timing_paths.md`.
 3. **Planted check.** After scoring, each planted run's score is compared with the expected
    outcome of its method (kept with the methods in the private repository, D-019); a mismatch raises
-   `planted.failed` to the owner only (Section 8).
+   `planted.failed` (`data.reason: wrong_answer`) to the owner only (Section 8).
+4. **Phase upgrade** (finding 18). When `lab.phase` is raised to 2, each open problem without noise
+   runs gets its opening runs as above before its next `allocate_budget`, which is refused until
+   its `problem.ready`; shares already allocated stay.
 
 #### 5.5.6 Pull requests and the pending branch (Q-TRUST-2 (a); phase2 Sec. 2.5; D-125)
 
@@ -1827,39 +1944,54 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    one action: the stand-in's test-only console "merge" button. This departs from Plan L964 ("the
    lab manager's token cannot merge") in test labs only; a real lab never has the file or the
    button (owner, Q-TRUST-2 (a)). Both files pass `agent.check_private` and are read by `serve` at
-   each use; neither is ever put in an env file, a container, a command line or a log.
-2. **Calls.** `serve` runs `gh` on the host with an environment built from nothing: `PATH`,
-   `GH_CONFIG_DIR` set to a lab-owned folder `<paths.scratch>/gh/` (mode 0700), `GH_TOKEN` from
-   the token file and `GH_PROMPT_DISABLED=1`. Pushes use `lab_git` with
-   `-c credential.helper='!gh auth git-credential'` in the same environment, so the token is never
-   in a URL or an argument. Spike SP-gh tests, once the owner saves the token, whether C-32's
-   token is refused a merge into the protected `main`; if it is not, C-32 (a), a machine account,
-   is revisited before the first real project (phase2 Sec. 2.5, item 1).
+   each use; neither is ever put in an env file, a container, a command line, a URL or a log.
+2. **Calls** (revision 6 review, finding 15). `serve` calls GitHub's REST API with `httpx`, already
+   a dependency, so no `gh` program is needed: create a pull request
+   (`POST /repos/{owner}/{repo}/pulls`), update or close one (`PATCH /repos/{owner}/{repo}/pulls/{n}`),
+   list them (`GET /repos/{owner}/{repo}/pulls?state=all`) and merge one
+   (`PUT /repos/{owner}/{repo}/pulls/{n}/merge`, the stand-in's button only), with the token in the
+   `Authorization` header and a timeout on every call (GitHub REST API documentation, "Pull
+   requests", API version 2022-11-28). Pushes go over HTTPS with `lab_git`, which gains an optional
+   `env` argument added to the fresh environment it builds. Only the push call adds
+   `-c protocol.https.allow=always` (the hardened `protocol.allow=never` stays for every other
+   call) and names its remote by URL, `https://github.com/<owner>/<repo>.git`, so no other remote
+   is reached. The token reaches git through a one-line credential helper that prints it from an
+   environment variable, `-c credential.helper=` (clearing any other helper) then
+   `-c 'credential.helper=!f() { echo username=<owner>; echo "password=$LAB_GITHUB_TOKEN"; }; f'`,
+   with `LAB_GITHUB_TOKEN` set only in that call's `env`; so the token is never in an argument, a
+   URL or a git configuration file. Spike SP-gh tests, once the owner saves the token, whether
+   C-32's token is refused a merge into the protected `main`; if it is not, C-32 (a), a machine
+   account, is revisited before the first real project (phase2 Sec. 2.5, item 1).
 3. **Opening.** `open_pull_request` pushes the approach branch's head to the GitHub branch
    `lab/<A-id>` and opens a pull request into `main`. Its body is built by the lab only: the review
-   id and verdict, the `tests_run` counts, the changed files, `bug_fix`, and the student's
-   `description` under R-SHOW's GitHub rule (Section 7). It holds no hidden id or value. Calling
-   the tool again pushes the new head and needs its own passed review.
-4. **Polling** (*mine*). Every `github.poll_minutes`, `serve` reads each open pull request's
-   state with `gh`. Merged: it fetches `main` with `lab_git` into the lab's clones and publishes it
-   to the mirror (gate 3.5's push). Closed unmerged: a `capability_rejected` decision by `owner`
-   (by `stand_in` for its own close button) with target `PR-<n>`; every trial whose commit contains
-   the pull request's head and is not on `main` moves `counted` to `reviewed` with that tag, and its
-   student gets `capability.rejected` as news (Plan L965).
+   id and verdict, the `tests_run` counts, `bug_fix`, and under R-SHOW's GitHub rule (Section 7)
+   the list of changed files and the student's `description`, each in its own fenced block,
+   because file names come from the agent's commits too (finding 21). It holds no hidden id or
+   value. Calling the tool again pushes the new head and needs it covered (Section 5.5.3).
+4. **Polling** (*mine*). Every `github.poll_minutes`, `serve` lists the pull requests. Merged: it
+   fetches `main` with `lab_git` into the lab's clones and publishes it to the mirror (gate 3.5's
+   push). Closed unmerged: a `capability_rejected` decision by `owner` (by `stand_in` for its own
+   close button) with target `PR-<n>`; every trial whose commit contains the pull request's head
+   and is not on `main` gets that tag, whether `scored`, `reviewed` or `counted`: a counted one
+   moves to `reviewed`, and the others can no longer count (finding 21). Each such trial's student
+   gets `capability.rejected` as news (Plan L965).
 5. **Pending branch** (Plan L962). Rebuilt whenever a pull request opens, changes, merges or
-   closes: `main` plus each open pull request with passed checks, merged in pull-request order in a
-   lab-only worktree with `lab_git`. One that does not merge cleanly goes back to its author
-   (`pr.conflict`) and stays out until updated. The result is published to the mirror as
-   `pending`. A run's and a report's `pending_capabilities` are the pull requests whose head is an
-   ancestor of the run's commit and not yet on `main` (Plan L966).
+   closes: `main` plus each open pull request with passed checks, which means its head is covered
+   by a passed review (Section 5.5.3, item 2), merged in pull-request order in a lab-only worktree
+   with `lab_git`. One that does not merge cleanly goes back to its author (`pr.conflict`) and stays
+   out until updated. The result is published to the mirror as `pending`. A run's and a report's
+   `pending_capabilities` are the pull requests whose head is an ancestor of the run's commit and
+   not yet on `main` (Plan L966).
 6. **A shared bug fix** (Q-PLAN-6 P2 (a); D-040; `plans/research_flow.md`). `open_pull_request`
    with `bug_fix: true` names the caller's finding that announces it (Plan L974). Once the fix is on
-   the pending branch, for each open problem whose reference commit lacks it, the lab merges the
-   fix into the reference in a lab-only worktree, runs `acceptance.seeds` `baseline` runs of the
-   merge on the working evaluation, charged to the problem pool (phase2 Sec. 2.5, item 5; Section
-   2.5), and makes the merge the problem's reference (`source: PR-<n>`, `replaced` the old one),
-   with no acceptance test. A conflict skips that problem and tells the postdoc. If the pull request
-   is later rejected, the reference it replaced comes back.
+   the pending branch, for each open problem whose reference lacks it (checked again whenever a
+   problem's reference changes), the lab merges the fix into the reference in a lab-only worktree,
+   runs `acceptance.seeds` `baseline` runs of the merge on the working evaluation with the template
+   and steps of `evaluation.noise_run`, charged to the problem pool (phase2 Sec. 2.5, item 5;
+   Section 2.5), and writes the decision `reference_change` `{commit: <the merge>, source: PR-<n>}`
+   (Section 5.5.4, item 4), with no acceptance test. A conflict skips that problem and tells the
+   postdoc. If the pull request is later rejected, its entries drop out of the reference's
+   derivation and the reference it replaced comes back.
 7. **Evaluation files** (phase2 Sec. 2.5, item 3). Gate 3.4 already refuses any fetched commit
    that changes `project.protected_files`, so a pull request can never touch one; the tool states
    this and does not check twice.
@@ -1867,17 +1999,19 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 #### 5.5.7 Investigator, what-if and the owner-only section (Q-TRUST-6 (c); phase2 Sec. 2.6 and Sec. 4, item 4; D-126)
 
 1. **Flow** (Plan L976-1005). `report_fault` opens a `fault` request; its thread is the discussion
-   until Phase 3's meetings (`request_study.meeting` is optional until then). A student who
-   disagrees adds a dissent with `reply_request(dissent: true)` (Plan L984), also later on the
-   postdoc's case (L1001). `request_study` starts the investigator; `submit_investigation` stores its
-   report, written lab-side and never edited (Plan L1000). The postdoc then calls
-   `propose_change`, which files the approval request with the report attached and the postdoc's
-   own case as the request's note; a withdrawal files it too, marked `withdrawn`, so the report
-   reaches the owner whatever the postdoc decides (Plan L1000). The approval page shows the report,
-   the case and the dissents side by side.
-2. **A declined proposal** needs new evidence (Plan L1003): `report_fault` on a problem with a
-   fault request whose change request was rejected is refused unless its `evidence` names an id
-   that the declined request's `evidence` did not.
+   until Phase 3's meetings (`request_study.meeting` is optional until then). The postdoc or a
+   student of the problem who disagrees adds a dissent with `reply_request(dissent: true)` (Plan
+   L984), also later on the postdoc's case (L1001; revision 6 review, finding 21). `request_study`
+   starts the investigator; `submit_investigation` stores its report, written lab-side and never
+   edited (Plan L1000). The postdoc then calls `propose_change`, which files the approval request
+   with the report attached and the postdoc's own case as the request's note; a withdrawal files it
+   too, marked `withdrawn`, so the report reaches the owner whatever the postdoc decides (Plan
+   L1000). The approval page shows the report, the case and the dissents side by side.
+2. **A declined proposal** needs new evidence (Plan L1003). Revision 6 had two wordings; the
+   narrower is kept (finding 21): `report_fault` is refused when it shares an `affected_results`
+   id with a fault request of the same problem whose change request was declined, unless its
+   `evidence` names an id that the declined request's `evidence` did not. A fault about other
+   results is not held back by an unrelated decline.
 3. **Under review** (Plan L1005). While a change request is open, the trials named in the fault's
    `affected_results`, and the trials of candidates and reports it names, carry the blocking tag
    `under_review` (`counted` to `reviewed`); a closing report that names one cannot get
@@ -1885,38 +2019,71 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 4. **What `what_if` returns to the investigator.** For visible trials, every value R-VIEW allows:
    their scores, their outcomes under the given acceptance-rule parameters, and the boundary rates
    under the current and the proposed parameters, from pairs of disjoint `acceptance.seeds`-seed
-   groups of the problem's `noise` runs (Plan L995). For a candidate with hidden runs it returns
-   only `owner_only: n`, the number of candidates whose verdict under the parameters the lab put in
-   the owner-only section, under any parameters and any number of calls, because repeated calls
-   could otherwise bracket a hidden statistic (phase2 Sec. 4, item 4).
+   groups of the problem's `noise` runs (Plan L995). For candidates it returns only
+   `owner_only: n`, where n is the number of distinct existing candidate ids in the call's
+   `candidates` (finding 4). n depends on that argument alone: not on the parameters, not on which
+   candidates have hidden runs, and not on whether those runs have started or ended, so no number
+   of calls can bracket a hidden statistic or time a hidden run (phase2 Sec. 4, item 4). The
+   investigation's `owner_only_candidates` is the same count over the study's calls. Test: the same
+   call before a candidate's hidden runs start, while they run and after they end returns the same
+   `owner_only`.
 5. **A patched evaluator** (owner, Q-TRUST-6 (c)). The patch is the fault report's diff,
-   `state/patches/<sha256>.diff`. `scoring.stage_evaluator` applies it with `lab_git` to its copy
-   of the working evaluator, and the scorer container runs it as it runs any evaluator.
-   1. *Working cases.* `what_if(patch: true)` scores the named visible trials' saved outputs with
-      the patched evaluator, no hidden mount, at the lowest priority of the one scorer (after every
-      visible and hidden scoring). It returns `WI-<n>` at once; `what_if(run: WI-<n>)` returns the
-      results when the news `what_if.done` has come.
-   2. *Hidden cases.* `what_if(patch: true, hidden: true)` files a `hidden_patch_run` approval
-      request (Section 3.4), which only the owner decides; the stand-in's console cannot, as for
-      the three evaluation-class types (Q-CONSOLE-1). Once approved, `serve` scores the problem's
-      candidates' hidden runs' saved outputs with the patched evaluator laid under the private
-      evaluator, with `/refs` as for any hidden scoring, at the same lowest priority. Its results
-      go only to the owner-only section; the investigator learns only the approval's outcome
-      (`approval.decided`), never when the runs ended or what they gave. A hidden run whose outputs
-      are gone is listed there as not scored.
-   3. *Where results live.* Every what-if score record is written to `state/what_if/WI-<n>/`,
-      never to `state/runs/<id>/scores/`: `TrialTools.score` and `grid` take the newest record
-      there as the trial's score, so a patch must never change a trial's score, a candidate's grid
-      or a verdict.
+   `state/patches/<sha256>.diff`. `scoring.stage_evaluator` builds the patched copy in a folder of
+   its own, named by the evaluator commit and the patch's hash (never the unpatched folder, which
+   it reuses as built), in this order (finding 19): export the public repository's working
+   evaluator at its pinned commit (`git archive`); apply the patch with `lab_git apply`; for a
+   hidden run, lay the private repository's `evaluator/` over it, as for any hidden scoring. A patch
+   that touches a file the private evaluator replaces would be undone on hidden cases without a
+   word, so `report_fault` refuses it, naming the path. The scorer container runs the copy as it
+   runs any evaluator.
+   1. *Working cases* (findings 2 and 3). `what_if(patch: true)` scores the named visible trials'
+      saved outputs with the patched evaluator, no hidden mount. Its scorings join the one
+      scorer's visible queue in arrival order, like any visible scoring. The call returns
+      `WI-<n>` at once. Its results are released as verdicts are (Section 3.4): at the first
+      release time after its last scoring ended when `evaluation.verdict_release_minutes` is set,
+      at once when it is null. At that moment the news `what_if.done` reaches the investigator of
+      the study, and `what_if(run: WI-<n>)` returns the results from then on (`under_evaluation`
+      before). An id that is not one of the caller's own `WI-` runs gets the unknown-id text, as
+      `get_trial` does.
+   2. *Hidden cases* (finding 1). `what_if(patch: true, hidden: true)` files a `hidden_patch_run`
+      approval request (Section 3.4), which only the owner decides; the stand-in's console cannot,
+      as for the three evaluation-class types (Q-CONSOLE-1). Its page states the timing channel
+      this opens: the patched evaluator is agent-written code that reads hidden cases, so the time
+      it takes could carry information out, and the owner reads the patch for timing behaviour
+      (loops, sleeps, or work whose amount depends on case values) before approving. The page also
+      states how long the scorings will hold the scorer: the number of hidden runs times
+      `evaluation.scorer_timeout_minutes`. Once approved, `serve` scores each hidden run of the
+      problem's candidates with the patched evaluator, `/refs` as for any hidden scoring and `/in`
+      from the run's saved outputs (item 7), as a lab-internal scoring `HW-<n>` (Section 3.2).
+      Two rules make its timing carry nothing: an `HW-` scoring starts only when no visible, hidden
+      or what-if scoring is queued or running; and each holds the scorer for exactly
+      `evaluation.scorer_timeout_minutes`, killed at that time if it still runs (listed as "timed
+      out") and followed by idle time if it ends sooner. A visible scoring that arrives meanwhile
+      waits at most that fixed time, whatever the patch does. The results go only to the
+      owner-only section; the investigator learns only the approval's outcome
+      (`approval.decided`), never when the scorings ended or what they gave. A hidden run with no
+      saved outputs is listed there as "not scored".
+   3. *Where results live.* `state/what_if/WI-<n>/` and `state/what_if/HW-<n>/`, never
+      `state/runs/<id>/scores/`: `TrialTools.score` and `grid` take the newest record there as the
+      trial's score, so a patch must never change a trial's score, a candidate's grid or a
+      verdict.
 6. **The owner-only section.** A block of the owner's console page for an evaluation-class or
    `hidden_patch_run` request, computed when the page is rendered and stored nowhere an agent reads
    (as the Hidden detail page, D-076): (a) each hidden-backed candidate's verdict under the
    proposal's parameters, from its hidden scores by `acceptance.acceptance_test`; (b) the planted-fault
    answer, whether each planted method still fails under the proposal (Plan L996); (c) the patched
    hidden results; (d) after an approved change and the owner's commit, the results whose status
-   flips, from the re-scored saved outputs (Plan L1003). It is not in the notebook, not on the
-   stand-in's console (the same 404 as Hidden detail) and not in any ping. The investigation's
-   `owner_only_candidates` count is its only trace an agent can read.
+   flips, from the re-scored saved outputs (Plan L1003), with "not scored" for a run whose saved
+   outputs are missing. It is not in the notebook, not on the stand-in's console (the same 404 as
+   Hidden detail) and not in any ping. The investigation's `owner_only_candidates` count (item 4)
+   is its only trace an agent can read.
+7. **Saved outputs of hidden runs** (finding 21). When an `H-` run is scored, `serve` copies its
+   declared output files (`templates.<t>.outputs.files`), under R-READ, into
+   `state/outputs/<H-id>/` on home, where the scratch purge cannot reach them; a run whose files
+   exceed `templates.<t>.outputs.max_bytes` is not copied. The copy is never mounted into a
+   container an agent runs in; it feeds the patched scorings of item 5 and the flip list of item 6
+   (d). Home's quota bounds it: the test lab's `prediction.npy` is small, but a project with large
+   outputs needs a smaller `max_bytes`.
 
 #### 5.5.8 Board, findings, library and checkpoints (phase2 Sec. 2.9 to 2.15)
 
@@ -1946,27 +2113,44 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 #### 5.5.9 Hidden material in Phase 2 (phase2 Sec. 4)
 
 1. **One path.** Every new record (audit, review, finding, investigation, intent, a request's
-   dissents, the problem's `reference`), every new tool result (the checkers' tools, `what_if`,
+   dissents, `reference_change` entries), every new tool result (the checkers' tools, `what_if`,
    `submit_investigation`, `propose_change`, `open_pull_request`), hook text, digest line and
    pull-request body passes R-VIEW (`scoring.agent_view`, `FlowTools.fill`).
 2. **Checkers get no hidden mount**, and their kinds (`skeptic_rerun`, `review_test`) run on the
    visible server only.
 3. **Flags from released values.** The gap flag and the automatic key-finding route read only the
    released verdict and rounded score, at the release time.
-4. **What-if.** No verdict, score or count per hidden-backed candidate reaches an investigator;
-   patched hidden results go to the owner-only section alone; what-if records never enter
-   `state/runs/<id>/scores/`.
+4. **What-if.** No verdict, score or count per candidate reaches an investigator, and
+   `owner_only` depends only on the ids it was given; patched hidden results go to the owner-only
+   section alone; `HW-` ids are never shown and count as hidden ids in the hidden-class rule of
+   Section 8; what-if records never enter `state/runs/<id>/scores/`; saved hidden outputs
+   (`state/outputs/`) are never mounted for an agent. A `report_fault` refusal names a public
+   evaluator file that the private evaluator replaces, so the names of such files (not their
+   content) can be learnt from refusals; this revision reads file names as outside Section 3.4's
+   hidden material (a judgment, flagged for review).
 5. **Pull requests.** Their text is built by the lab from R-VIEW values and shown under R-SHOW; no
    `H-` or `L-` id; the test project's GitHub repository is private.
 6. **Library lookups** send only the identifiers an agent gave.
 7. **Planted runs** stay invisible: no id, event, charge or allocation text names them, and their
    check reports to the owner only.
-8. **Timing.** Patched hidden scoring uses the one scorer slot at the lowest priority, so it can
-   delay a visible score as hidden candidate scoring already can (`issues/hidden_run_timing_paths.md`,
-   item 5; package G adds this case there). A problem's planted runs end before its first share.
+8. **Timing** (revision 6 review, findings 1, 2 and 5). Package G adds both cases to
+   `issues/hidden_run_timing_paths.md`, item 5:
+   1. *Shared scorer.* Hidden candidate scoring shares the one scorer with visible scoring, so it
+      can delay a visible score (the existing item 5). What-if scorings of working cases join the
+      visible queue and are released at fixed times.
+   2. *Agent-controlled channel.* A patched evaluator is agent-written code that runs on hidden
+      cases, so its running time could carry hidden information. Three rules close it: an `HW-`
+      scoring starts only when no visible, hidden or what-if scoring is queued or running; each
+      holds the scorer for exactly `evaluation.scorer_timeout_minutes`; and the owner reads the
+      patch for timing behaviour, as the approval page asks (Section 5.5.7, item 5).
+   A problem's release time (`problem.ready`) depends only on its noise runs and a fixed margin,
+   never on when its planted runs end (Section 5.5.5).
 9. **Test.** Section 3.4's hidden-material test is extended to every Phase 2 record, the checkers'
-   tool results, pull-request bodies and the stand-in's pages; and `what_if` is called with many
-   parameter sets on a lab with hidden-backed candidates, and returns nothing per candidate.
+   tool results, pull-request bodies and the stand-in's pages; `what_if` is called with many
+   parameter sets on a lab with hidden-backed candidates, and returns nothing per candidate and the
+   same `owner_only` before, during and after their hidden runs; and an `HW-` scoring whose
+   evaluator sleeps a time set by a case value holds the scorer for exactly
+   `scorer_timeout_minutes` either way.
 
 ## 6. Proxy [WP2a]
 
@@ -2112,8 +2296,8 @@ window only after the pause succeeded, so a failing pause is tried again at the 
 | Checking an approval (review W2) | When `serve` is about to act on an approved request, it rebuilds the subject from the current lab state with the same function that built it, by the per-type table of Section 3.4, and compares its hash with `request_sha256`. If they differ (the batch's inputs, the target record or the amounts changed), it does not act: it appends an `approval` entry with value `stale` by `lab_manager`, which closes the request, and files a new request for the current action. A request is applied at most once. For `evaluation_change`, `criteria_change` and `ranking_change` there is no lab action: approval closes the request, and the owner carries out the change by a commit to the private repository (review R3-1). No signature is added: only `serve` writes the decision log, and agents mount the notebook read-only (review F19) |
 | Marks | The same form shape: the page shows the record's `record_sha256` and submits it, and `serve` refuses the mark if the record's hash now differs (Section 3.2). `digest_read`, `originator_disowned` and alert clearing are plain decision entries `by: professor` |
 | Stand-in (test labs) | Provisional (Q-PLAN-3 (a)); review W13. (1) **Console:** a second socket `<sockets>/standin/console.sock` with the same pages; its password is drawn by `autoresearch start`, kept hashed as `secrets/standin_console_password.scrypt`, and given to the stand-in's container in its env file; its entries carry `by: stand_in`. Everything it shows passes R-VIEW, because the stand-in is an agent. It sees experiments through the experiment, trial and student pages and the leaderboard, not the_lab.api's dashboard, which needs the admin login no agent may hold; this differs from the professor's experience and is listed for the owner. **What its pages leave out** (console plan R1, R7, R8): no SVG (tables instead); no hold (`waiting_for`, the queue's "held by") and no history of holds or their times; of the gates that block a next trial only `budget_problem` and `budget_student` (the site budget counts measured hidden charges, Q-BUDGET-3); in the timeline only the events of the allowlist `console.STANDIN_EVENTS`, none of an owner class, and of `trial.state` only the changes of state; no direction form (the owner sets the direction); and never the batch of an owed summary: the page says "a batch", and no page of either console shows its journal position (`seq`), which moves with every hidden event. Every hidden run id is shown as `<hidden>`. The pool figure on the dashboard moves when a candidate is nominated, because the pool agents see charges the nomination's hidden runs at their reserved size (Q-BUDGET-2 (a), open); that is the one thing a hidden run changes on its pages. (2) **Test settings:** a stand-in-only form sets `acceptance.delta`, `acceptance.alpha`, `acceptance.seeds`, `evaluation.overfit_gap`, `ranking.keys` (the only way it sets the ranking; review R3-3) and the acceptance rule's text in `acceptance/`, which is shown to agents by `read_rules` and never run (Plan L1287; build order row 13). Graduation thresholds are not a setting in Phases 1 to 4, because no code reads them before Phase 5; they are written into the stand-in's experience report until Phase 5 defines them (review R3-28). `serve` validates, writes, commits to the private repository and reloads, with a `config_reload` entry `by: stand_in`; no other key can be set. (3) **Relay** `<sockets>/standin/postdoc.sock`, HTTP on a Unix socket like the console: `POST /send {"text": ...}` and `GET /screen`. It takes printable characters only (no control characters, so no escape sequences or mode keys), at most 2000 characters, and refuses text whose first character after leading spaces is `!` or `/` (conjecture: in Claude Code these run a shell command or a slash command). It sends the text with `tmux send-keys -l -t =<lab>--postdoc -- <text>`, then Enter: `=` makes tmux match the session name exactly rather than as a prefix or pattern (tmux 3.3a manual, per review R3-24), and `--` keeps text that starts with `-` from being read as an option. Screen reads use `tmux capture-pane -p -t =<lab>--postdoc` without `-e` and strip control characters. Typed text can also answer a dialog in the postdoc's pane; this is the same power the professor has when attached, and is accepted. **Accepted channel of the test lab** (review R3-5): the stand-in knows the acceptance rule and the ranking it sets (Plan L1287), which agents may not see (Plan L1024), and it types into the postdoc. A student's text it reads could lead it to relay them. S18 in the test lab checks that the ranking keys never appear in the postdoc's or students' messages. Each send is a `relay.sent` event, which also marks the stand-in present (Section 3.2). (4) **Pings** to the professor audience go only to the inbox (Section 8). All of it is removed at graduation |
-| Phase 2 additions (revision 6) | Only what each package needs to show its records; the rest of Plan L1058's pages stay Phase 4 (phase2 Sec. 2.16). (1) **`/needs`**: reports awaiting a mark are ordered failed audit first, then `concerns`, then the rest, each with its audit, its review and its `check_findings` beside it (owner, Q-TRUST-1 (c)); open evaluation-class and `hidden_patch_run` requests show the investigation's body unedited (under R-SHOW), the postdoc's case and the students' dissents; the owner's page of such a request also has the owner-only section of Section 5.5.7, which the stand-in's console never shows (the same 404 as Hidden detail). (2) **Pull requests** (test labs only): each open pull request with "merge" and "close" buttons on the stand-in's console; merge uses `github.merge_token_file`, close the C-32 token; each click is a `gh` call by `serve`, whose result the next poll sees; a close also writes the `capability_rejected` decision `by: stand_in` (owner, Q-TRUST-2 (a); Section 5.5.6). (3) Audits, reviews and investigations get record pages like reports |
-| Commands (C-29) [WP2a] | `autoresearch start <private repo> [--force-takeover]` checks the lock record and the sockets folder (Section 9), starts the lab's tmux server with session `<lab>--serve` running `autoresearch serve`; it is also the cold start. These commands are clients of `<sockets>/control.sock` (mode 0600 in the 0700 folder, never forwarded, so only the owner on the login node reaches it; review W28): HTTP on a Unix socket served by the same code as the console, `POST /control/<command>` with the arguments as a JSON object, answered `{"ok": bool, "reason": str}` (review R3-14). `serve` does the work, so it stays the only writer: `pause [<agent>] [--hold-queue]` (agents suspended; jobs continue unless `--hold-queue`), `stop [<agent>] [--hold-queue]` (wind down and exit, resumable), `replace <agent>` (students only, the owner's answer to Q-SESS-1; it is immediate, for a stuck or misbehaving agent: the student's open requests are closed with the reason "agent replaced" and the postdoc is told once, and its trials run on and stay charged to its approach (Q-FLOW-2, D-073); the automatic replacement at an approach end waits until the student has no `agent` trial in flight; a postdoc's fresh start is a manual step in the operations guide. If the proxy cannot open the new student's socket, the `replace` is refused, the new student stays stopped and the owner is pinged; the lab keeps running (Q-CTRL-5 (b)): stop the student for good, deregister it and start a fresh student, the next generation on its slot, Plan L757; ruling of the lead agent, 13 Dec 2026. The postdoc, skeptic, reviewer and investigator have one fixed id each, so a fresh agent would reuse the old one's id, record and registration; `docs/notes/questions/open.md` asks the owner whether a fixed role should be replaceable. Package 9a built the student case as far as creating the successor, and each step may be repeated after a crash; package 9c starts it, once the proxy can add its socket, Section 6), `resume [<agent>]` (a lab-wide `resume` restarts every paused agent at once (Q-CTRL-4 (a)) but not agents stopped as `crash_loop`, which restart only when named; for one agent it also clears a usage dispute or a security pause of that agent, Sections 2.3 and 6), `reload`, `away on\|off` (Phase 3), `status` (also prints the `ssh -L` command). The console's pause, stop and replace buttons call the same functions (review W20). `start`, `restore`, `console-password` and `attach postdoc` do not use `control.sock`, because no `serve` runs for the first two and the other two need none. `attach postdoc` runs `tmux -S <sockets>/tmux.sock attach -t =<lab>--postdoc` (detach with the tmux key, Plan L140). `console-password` writes only its secret file. `restore <date>` (C-20; records what was lost since the backup) refuses while a live lock record exists. The usage pause uses `pause`; a site ceiling holds only that site's new trials |
+| Phase 2 additions (revision 6) | Only what each package needs to show its records; the rest of Plan L1058's pages stay Phase 4 (phase2 Sec. 2.16). (1) **`/needs`**: reports awaiting a mark are ordered failed audit first, then `concerns`, then the rest, each with its audit, its review and its `check_findings` beside it (owner, Q-TRUST-1 (c)); open evaluation-class and `hidden_patch_run` requests show the investigation's body unedited (under R-SHOW), the postdoc's case and the dissents; a `hidden_patch_run` page also states the timing channel and the time the scorings will hold the scorer, and shows the patch (Section 5.5.7, item 5); the owner's page of such a request also has the owner-only section of Section 5.5.7, which the stand-in's console never shows (the same 404 as Hidden detail). (2) **Pull requests** (test labs only): each open pull request with "merge" and "close" buttons on the stand-in's console; merge uses `github.merge_token_file`, close the C-32 token; each click is one REST call by `serve` (Section 5.5.6), whose result the next poll sees; a close also writes the `capability_rejected` decision `by: stand_in` (owner, Q-TRUST-2 (a); Section 5.5.6). (3) Audits, reviews and investigations get record pages like reports |
+| Commands (C-29) [WP2a] | `autoresearch start <private repo> [--force-takeover]` checks the lock record and the sockets folder (Section 9), starts the lab's tmux server with session `<lab>--serve` running `autoresearch serve`; it is also the cold start. These commands are clients of `<sockets>/control.sock` (mode 0600 in the 0700 folder, never forwarded, so only the owner on the login node reaches it; review W28): HTTP on a Unix socket served by the same code as the console, `POST /control/<command>` with the arguments as a JSON object, answered `{"ok": bool, "reason": str}` (review R3-14). `serve` does the work, so it stays the only writer: `pause [<agent>] [--hold-queue]` (agents suspended; jobs continue unless `--hold-queue`), `stop [<agent>] [--hold-queue]` (wind down and exit, resumable), `replace <agent>` (students only, the owner's answer to Q-SESS-1; it is immediate, for a stuck or misbehaving agent: the student's open requests are closed with the reason "agent replaced" and the postdoc is told once, and its trials run on and stay charged to its approach (Q-FLOW-2, D-073); the automatic replacement at an approach end waits until the student has no `agent` trial in flight; a postdoc's fresh start is a manual step in the operations guide. If the proxy cannot open the new student's socket, the `replace` is refused, the new student stays stopped and the owner is pinged; the lab keeps running (Q-CTRL-5 (b)): stop the student for good, deregister it and start a fresh student, the next generation on its slot, Plan L757; ruling of the lead agent, 13 Dec 2026. The postdoc has one fixed id, so `replace` stays for students only (owner, Q-SESS-1 (a)); a checker's id names its one assignment and its session ends at submission or at its limits (Section 5.5.1), so a checker is never replaced (revision 6 review, finding 21). Package 9a built the student case as far as creating the successor, and each step may be repeated after a crash; package 9c starts it, once the proxy can add its socket, Section 6), `resume [<agent>]` (a lab-wide `resume` restarts every paused agent at once (Q-CTRL-4 (a)) but not agents stopped as `crash_loop`, which restart only when named; for one agent it also clears a usage dispute or a security pause of that agent, Sections 2.3 and 6), `reload`, `away on\|off` (Phase 3), `status` (also prints the `ssh -L` command). The console's pause, stop and replace buttons call the same functions (review W20). `start`, `restore`, `console-password` and `attach postdoc` do not use `control.sock`, because no `serve` runs for the first two and the other two need none. `attach postdoc` runs `tmux -S <sockets>/tmux.sock attach -t =<lab>--postdoc` (detach with the tmux key, Plan L140). `console-password` writes only its secret file. `restore <date>` (C-20; records what was lost since the backup) refuses while a live lock record exists. The usage pause uses `pause`; a site ceiling holds only that site's new trials |
 
 **R-SHOW: showing agent-written text to a human** (**Proposed**; review W1, critical; also
 W4, W14, W29). Agent text is every string an agent supplied, directly or through a record:
@@ -2137,7 +2321,7 @@ Sections 2 and 6; D-030).
 | Email | Fixed subject `[<lab name>] <event name>`, with no agent text. Plain-text body; agent text in it has CR removed. Sent with `sendmail -i -- <mail.owner>` with the message on standard input, never with `-t`; the only header lines are the lab's: `From`, `To`, `Subject`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset=utf-8` and `Content-Transfer-Encoding: 8bit` (review R3-22). A batched email's subject is `[<lab name>] <n> events`. The recipient comes only from the site file. Sender and recipient must be plain addresses, and body lines longer than 200 characters are split into lines of 200 (`show.email_message`; D-030) |
 | Terminals | Every agent string a command prints, and every screen captured by the relay, has its C0 and C1 control characters removed (newline and tab kept), which removes every escape sequence |
 | File names | A slug from agent text is lower case `[a-z0-9-]`, 1 to 60 characters; if nothing is left, the name is the id alone |
-| GitHub (Phase 2; revision 6) | A pull request's title and body are built by the lab (Section 5.5.6). Agent text in them (the `description`) is the Cc, Cf, Cs, Zl and Zp step above, then placed inside one fenced code block whose fence is one backtick longer than the longest run of backticks in the text, so GitHub renders it as text: no link, image, mention, HTML or heading. No agent text goes in the title or a branch name (`lab/<A-id>`) |
+| GitHub (Phase 2; revision 6) | A pull request's title and body are built by the lab (Section 5.5.6). Agent text in them (the `description`, and the list of changed files, whose names come from agent commits) is the Cc, Cf, Cs, Zl and Zp step above, then placed inside fenced code blocks, one for each, whose fence is one backtick longer than the longest run of backticks in the text, so GitHub renders it as text: no link, image, mention, HTML or heading. No agent text goes in the title or a branch name (`lab/<A-id>`) |
 
 S6 gets these attack cases: a request note holding `<script>`, an element with an
 `onerror` handler, a `javascript:` link and a remote image, which the console must show as
@@ -2177,8 +2361,8 @@ evaluation, or if it concerns `budget.lab_checks` or hidden cases. So a `scorer.
 `lab.io_stalled` or `trial.state` failure of a hidden run never reaches the stand-in or the
 digest. As built (`pings.event_class`; D-030), the rule is decided in one place and fails
 closed: an event is hidden if its `data.hidden` is true (the emitter marks an event that
-carries a hidden evaluation), and also if an `H-` or `L-` run id appears anywhere in its
-subject, summary, links or data. The id is searched without word boundaries, only a capital
+carries a hidden evaluation), and also if an `H-` or `L-` run id (from Phase 2 also an `HW-`
+scoring id, Section 5.5.7) appears anywhere in its subject, summary, links or data. The id is searched without word boundaries, only a capital
 letter before it excluding a match (so `AL-000123` is not an `L-` run), because `\b` let an
 id after a line break, an underscore or a letter through (review of WP10).
 
@@ -2203,7 +2387,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `budget.site_ceiling` | owner | yes | allocation | Plan L906 |
 | `budget.lab_checks` (the problem's lab-check budget is used up; planted runs wait) | owner | yes | hidden | Section 2.3; review W25 |
 | `evaluation.cases_exhausted` (selection or locked cases at their use limit, C-9) | owner | yes | hidden | Section 2.3; review W25 |
-| `planted.failed` (a planted or known-answer run gave the wrong answer) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
+| `planted.failed` (a planted or known-answer run gave the wrong answer, `data.reason: wrong_answer`; from Phase 2 also `not_ended`, a planted run not ended at its problem's release time, Section 5.5.5) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
 | `pings.channel_failed` | the same audience, on its other channels | yes | — | Below; review W26 |
 | `key_finding.posted`, `key_finding.finalized` | professor | no | research | Plan L1084 |
 | `method.disagreement` | professor | no | research | Plan L1086 |
@@ -2222,11 +2406,11 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `request.replied` | journal only, never a ping; addressed to the other side of the thread (`data.agent`): the student who asked, or the postdoc | no | none | `FlowTools.reply_request` and `FlowTools.agree_approach` (subject the approach): the summary names only who replied, the request or approach id and its new status; `data.by` is who acted (the postdoc's are its progress, `control.progress_times`); wakes the idle student, or the idle postdoc for a student's follow-up (D-078) |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
-| `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record) | owner | no | operations | Section 5.5.1 (revision 6) |
-| `audit.submitted`, `review.submitted`, `investigation.submitted` | journal only, never a ping; addressed to the target's author, the review's requester or the postdoc (`data.agent`), whose hook reads it as news | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
+| `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record, or with `data.reason: budget_review` wrote none and keeps the assignment open) | owner; with `budget_review` also news for the postdoc (`data.agent: postdoc`) | no | operations | Section 5.5.1 (revision 6) |
+| `audit.submitted`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review, and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
 | `citation.flagged` (a fetched commit cites an unknown or unverified key in a code comment) | journal only, never a ping; addressed to the commit's author and, as a second event, to the postdoc | no | none | Section 5.5.2; phase2 Sec. 2.10 |
 | `capability.rejected`, `pr.merged`, `pr.closed` | journal only, never a ping; `capability.rejected` is addressed to each student whose trials used the rejected pull request | no | none | Section 5.5.6; Plan L965 |
-| `problem.ready` (a problem's opening runs ended), `what_if.done` | journal only, never a ping; addressed to the postdoc and to the investigator | no | none | Sections 5.5.5, 5.5.7. A `hidden_patch_run` request's `approval.needed` concerns hidden cases, so its emitter sets `data.hidden` and it is class `hidden` by the rule above: the owner only |
+| `problem.ready` (a problem's release time came, Section 5.5.5), `what_if.done` (a working-case what-if run's results are released) | journal only, never a ping; `problem.ready` is addressed to the postdoc, `what_if.done` to the investigator of the study (`data.agent`) | no | none | Sections 5.5.5, 5.5.7. A `hidden_patch_run` request's `approval.needed` concerns hidden cases, so its emitter sets `data.hidden` and it is class `hidden` by the rule above: the owner only |
 | `agent.stop_gate_exhausted` | journal only, never a ping; news for the agent the Stop gate let go (`data.agent`), which wakes it. The professor hears of a stuck agent from `agent.no_progress` (D-095) | no | research | C-19 |
 
 **Limits** (reviews W3, R3-7; **Proposed**).
@@ -2535,10 +2719,10 @@ These points stay open until the phase or package named.
 | Known open details (Section 10) | The numbers, after the test problem's measurements (Plan L1364-1383) |
 | `what_if` (closed, revision 6) | Decided by the owner (Q-TRUST-6 (c)): a patch runs on working-evaluation cases in the scorer's container, and on hidden cases only after the owner approves that patch, with results to the owner-only section alone (Section 5.5.7) |
 | Heavy scoring | A scorer that needs a GPU, as a hidden-server kind with its own job (D-014 names heavy scoring). Deferred past Phase 2 to the first project that needs it; the test problem does not (phase2 Sec. 2.16) |
-| Planted runs (closed, revision 6) | Merged agent code never changes them: planted runs keep each problem's `baseline_commit`, which never changes; the tuned and fixed versions live in `problem.reference` (phase2 Sec. 2.5, item 6; Section 5.5.4) |
-| GitHub (Phase 2) | Whether C-32's fine-grained token is refused a merge into the protected `main` (spike SP-gh, once the owner saves the token), and whether `gh` is installed on the login nodes; package F checks the second (Section 5.5.6) |
+| Planted runs (closed, revision 6) | Merged agent code never changes them: planted runs keep each problem's `baseline_commit`, which never changes; the tuned and fixed versions are the problem's reference, derived from candidate records and `reference_change` decisions and kept on the lab branch `lab/reference/<P>` (phase2 Sec. 2.5, item 6; Section 5.5.4) |
+| GitHub (Phase 2) | Whether C-32's fine-grained token is refused a merge into the protected `main` (spike SP-gh, once the owner saves the token). The lab uses GitHub's REST API with `httpx` and git over HTTPS, so no `gh` program is needed (Section 5.5.6); whether a login node reaches github.com over HTTPS is checked by SP-gh too |
 | Checker limits (Phase 2) | The values of `checkers.*` and one session per role are guesses, to be set from package Z's rehearsal (Section 2.3; Section 5.5.1) |
-| Hidden outputs for re-scoring | A patched or re-scored hidden run needs its `out/` folder, which stays on scratch and may be purged after inactivity; a run whose outputs are gone is listed as not scored (Section 5.5.7) |
+| Hidden outputs for re-scoring (closed, revision 6 review) | Each `H-` run's declared output files are copied at scoring time to `state/outputs/<H-id>/` on home, capped by `outputs.max_bytes`; a run without a copy is listed as "not scored" (Section 5.5.7, item 7). Open: whether home's quota holds a real project's copies |
 | Slurm budget | Whether NERSC counts in-job `srun` step launches in the 2-per-minute guidance (Section 4.2); a split rule for two instances at one site (Section 2.2) |
 | W&B upload (closed, D-072) | Decided by the owner (Q-UI-4, choice C): the lab uploads its own numbers from the login node with W&B's Python library, in a killable child that alone holds the key; no file a trial wrote is parsed, so `wandb sync`'s following of links (review M2) does not arise. W&B documents no key limited to one project, so the owner uses a team-scoped service account in a team that holds only the lab's project (Q-UI-17, decided; a setup step on `docs/user/setup.qmd`) |
 | Fixed gate-3 paths | What to do for a project whose `main` needs `.gitattributes`, `.gitmodules`, `.lfsconfig` or `CLAUDE.md` (Section 5.3, gate 3.4) |
@@ -2572,7 +2756,7 @@ each new package.
 ## Decisions to review first
 
 Items 1 to 14 are in WP2a sections, items 15 to 25 in WP2b sections, and item 26 spans both.
-Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6.
+Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6, and item 41 in its review response.
 
 1. **R-READ** (Section 9). Every lab-side read of an agent- or trial-written file walks names
    without following links, accepts regular files only, checks size and listing limits
@@ -2715,11 +2899,14 @@ Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6.
     `not_finished`. One session per role at a time.
 37. **Review triggers refuse and start** (Section 5.5.3; D-122): a nomination or a pull request on
     unreviewed code is refused with `unreviewed` while the lab starts the review, rather than held,
-    so nothing is reserved while a review waits.
+    so nothing is reserved while a review waits. A commit is covered only if a passed review's
+    range holds it and no failed review's range does, so trials on code a review failed never
+    count, even after a passed recheck (ruling of the lead agent on the review of revision 6).
 38. **The baseline's refinement** (Section 5.5.4; D-124): the lab adds the reference arm of each
     comparison itself, and the hidden comparison of the final version decides whether it replaces
-    the reference (Q-PLAN-2 Q4 and Q5 read together). The reference lives in `problem.reference`, so
-    `baseline_commit`, and with it every planted run, never changes.
+    the reference (Q-PLAN-2 Q4 and Q5 read together). The reference is derived from the current
+    best and `reference_change` decisions and published as the lab branch `lab/reference/<P>`, so
+    `baseline_commit`, and with it every noise and planted run, never changes.
 39. **The merge-capable token of the test lab** (Section 5.5.6; owner, Q-TRUST-2 (a); D-125):
     `secrets/github_merge_token`, read only by `serve` for the stand-in's merge button, refused in a
     lab that is not a stand-in lab. A departure from Plan L964 in test labs only.
@@ -2727,6 +2914,12 @@ Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6.
     and `grid` take the newest record in `state/runs/<id>/scores/`, so a patched score written there
     would change verdicts. Patched hidden results go to the owner-only section alone, which is
     computed when the owner's page is rendered.
+41. **A patched evaluator on hidden cases is a timing channel the agent controls** (Section 5.5.7,
+    item 5; Section 5.5.9, item 8; D-126). It runs only when the scorer is otherwise idle, each
+    scoring holds the scorer for exactly `scorer_timeout_minutes`, and the owner reads the patch
+    for timing behaviour before approving. The cost is time: the test lab's hidden runs of ten
+    candidates would hold the scorer for hours (ruling of the lead agent on the review of
+    revision 6).
 
 ## Confidence
 
@@ -2821,11 +3014,16 @@ Items 27 to 34 are new in revision 5, items 35 to 40 in revision 6.
   (`:2503-2510`), and `TrialTools.score` and `grid` read the newest record of `scores/`
   (`trial_tools.py:133`, `:652`), which is why what-if records live elsewhere. Sure, from the owner's
   answers: Q-TRUST-1 to Q-TRUST-7 as recorded in `answered.md`. Not verified: whether Claude Code
-  offers a per-session token cap (assumed not); whether `gh` exists on the login nodes; whether
-  C-32's token can merge (SP-gh); whether the checkers' limits and one session per role are right
-  (guesses); whether real checkers catch the planted faults. Mine: the rulings D-119 to D-126,
-  in particular the gap formula, the lab-added reference arm, and the refuse-and-start pattern of
-  the review triggers.
+  offers a per-session token cap (assumed not); whether C-32's token can merge (SP-gh); whether
+  the checkers' limits, the reviewer's diff scaling and the size of `budget.review` are right
+  (guesses); whether real checkers catch the planted faults; the GitHub REST endpoints and the
+  credential-helper form are written from GitHub's and git's documentation as I recall them, not
+  tried here. The review response's code facts (the candidate number from the count of existing
+  candidates, `working_mean` a raw mean, `protocol.allow=never` in `HARDENED_CONFIG`, the number
+  check refusing every `isnumeric` character) were checked by the lead and re-read here. Mine: the
+  rulings D-119 to D-127, in particular the lab-added reference arm, the refuse-and-start pattern
+  of the review triggers, `evaluation.noise_run`, `project.test_paths`, and reading evaluator file
+  names as not hidden.
 
 ## Connections
 
@@ -3215,3 +3413,41 @@ agent's rulings D-119 to D-126. Each row names the plan's open point it settles.
 **Not changed:** the code's `records.Decision.kind` does not yet list `waiting`, `problem_move` and
 `refinement_skip`, which Section 3.4 does; that predates revision 6 and is left to the package
 that first writes one of them.
+
+## Changelog: revision 6, review response (22 Dec 2026)
+
+Source: the adversarial review of revision 6 (findings 1 to 21), under the lead agent's rulings of
+22 Dec 2026, which also checked the code facts the findings rest on. Section numbers are unchanged.
+
+| Finding | Change | Sections |
+| --- | --- | --- |
+| 1 (blocker) | A patched evaluator on hidden cases is an agent-controlled timing channel: its `HW-` scorings start only when no other scoring is queued or running, each holds the scorer for exactly `scorer_timeout_minutes`, and the approval page states the channel and asks the owner to read the patch for timing behaviour | 5.5.7, 5.5.9, 7 |
+| 2 | What-if scorings of working cases join the visible queue; their results and `what_if.done` are released at fixed times, as verdicts are | 5.2, 5.5.7, 8 |
+| 3 | `WI-` only for working-case runs; hidden patched scorings take the lab-internal `HW-` sequence; an id other than the caller's own `WI-` runs gets the unknown-id text; `WI` and `HW` in Section 3.2 and `records.WIDTH` | 0, 1.2, 3.2, 5.2, 5.5.7, 8 |
+| 4 | `owner_only` is the number of distinct existing candidate ids passed, independent of parameters and hidden-run state, with a test before and after the hidden runs | 3.3, 5.2, 5.5.7, 5.5.9 |
+| 5 | Noise and planted runs cannot share Slurm jobs (two servers), so `problem.ready` comes at the noise runs' end plus a fixed margin, the noise job's walltime; a planted run not ended by then pings the owner (`planted.failed`, `not_ended`); "ended" is `scored` or any terminal state | 5.5.5, 5.5.9, 8 |
+| 6 (blocker) | A refinement's candidate has its own id form `C-<P>-R<k>`, `number` and `level` null, verdicts `adopted` and `not_adopted`; `number` counts kind `candidate` only, `full_evals` both | 0, 3.2, 3.4, 5.2, 5.5.4 |
+| 7 | The gap flag's w is the mean over the candidate's trials of the log of each trial's mean over cases, as `grid` aggregates; the "leaderboard shows" claim is dropped; the baseline's own gap on the stand-in's form is noted as a conjecture | 2.3, 5.5.2 |
+| 8 (blocker) | A checker's minutes stop while its own trial is in flight; at a limit after a `budget_review` refusal the lab writes no record and pings the owner; `budget.review` is sized by a stated formula (6 for the test lab); the postdoc asks for more through `extend_pool` | 2.3, 2.4, 3.4, 5.2, 5.5.1, 8 |
+| 9 | `review_test` may run at commits of `review/<RV id>` that descend from the head and change only `project.test_paths` files; `tests_run` counts them | 2.3, 2.4, 5.2, 5.3 gate 1, 5.5.3 |
+| 10 | A pending review or audit of a student's commit or report lets it stop; `review.submitted` wakes it | 5.4, 8 |
+| 11 | New refusal code `review_failed`; a commit is covered only in a passed range and in no failed range; a recheck covers only commits after the failed head; acceptance needs every trial commit of the report covered; tag `review_failed` for trials that had counted | 4, 5.1, 5.2, 5.5.2, 5.5.3 |
+| 12 | A `comparison: true` batch takes no overrides | 5.2, 5.3 gate 8a, 5.5.4 |
+| 13 | Reference arms run from the lab branch `lab/reference/<P>`, published to the mirror and `project-hidden/`, exempt from the reachability check because the lab made the branch | 5.2, 5.4, 5.5.4 |
+| 14 | The stored `problem.reference` is dropped; the reference is derived from the current best and the new decision kind `reference_change` (adopted refinements and bug-fix merges) | 3.3, 3.4, 5.5.4, 5.5.6, 12 |
+| 15 | `gh` is replaced by GitHub's REST API through `httpx`; pushes over HTTPS with `lab_git`'s new `env` argument, `protocol.https.allow=always` on the push call only, and a one-line credential helper reading `LAB_GITHUB_TOKEN`; `github.repo` is `<owner>/<name>` | 2.3, 2.4, 5.5.6, 7, 12 |
+| 16 | A swept key counts as varied only by the lab-recorded overrides; disagreement with `config_reported.yaml` is the finding `config_mismatch` | 5.5.2 |
+| 17 | Section 4's rule 9 holds from `lab.phase` 2 only | 4 |
+| 18 | `evaluation.noise_seeds` ≥ 2 `acceptance.seeds`, checked at load and on the stand-in's form; new `evaluation.noise_run` names the template and steps; problems open at the phase upgrade get opening runs before their next `allocate_budget` | 2.3, 2.4, 5.5.5 |
+| 19 | The patched evaluator is staged as public export, then patch, then private overlay; `report_fault` refuses a patch touching a file the overlay replaces | 1.3, 5.2, 5.5.7 |
+| 20 | A nomination's or pull request's review starts at the newest passed head of the approach; a report keeps the whole-change review; a reviewer's tool-call limit scales with the diff (provisional formula) | 2.3, 5.2, 5.5.1, 5.5.3 |
+| 21 | `hidden_patch_run` pinned to the tree hash of the private `evaluator/`; changed-file lists fenced in pull-request bodies; the budget table repaired; `Review.requested_by` accepts `lab_manager`; the stale Commands row fixed; one declined-proposal rule (the narrower: same `affected_results`); "passed checks" defined; scored trials of a rejected pull request tagged too; `gap_flag` stored only on the candidate; `report.review` holds only an id; dissents by the postdoc and the problem's students; addressees of `problem.ready` and `what_if.done`; `PR-<n>` in Section 0; digits inside a word that starts with a letter allowed at every phase (D-127); hidden runs' declared outputs copied to `state/outputs/` at scoring | 0, 1.2, 2.3, 3.3, 3.4, 5.2, 5.5.2, 5.5.6, 5.5.7, 7, 8, 12 |
+
+**Names that changed** (for packages already building on revision 6): the field `problem.reference`
+is removed (decision kind `reference_change` instead); `request.dissents[].student` becomes `by`;
+`audit.gap_flag` is removed; `report.review` loses the value `pending`; the `hidden_patch_run`
+subject's `private_commit` becomes `evaluator_tree`; the stand-in's buttons and polling use REST
+calls, not `gh`. New: refusal code `review_failed`, blocking tag `review_failed`, settings
+`evaluation.noise_run` and `project.test_paths`, `extend_pool`'s `review_node_hours`, ids `HW-` and
+`C-<P>-R<k>`, `stop_reason` `budget_review`, `planted.failed`'s `data.reason`. `budget.review`'s
+test-lab value goes from 2 to 6.
