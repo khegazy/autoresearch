@@ -257,6 +257,44 @@ repeat): 9 x 0.108 = 0.975, about **1.0 node-hour**, never more than 2 at once. 
 figures are node-hours, not allocation units: the allocation's charge factor is not in the repository.
 (Plan `dress_rehearsal.md`, Section 6.3 and Revision 1, item 15.)
 
+## 10. Review tests (Phase 2, package C)
+
+A reviewer proves its findings with tests that run (interface specification Section 5.5.3, item 4). The reviewer calls
+`submit_checker_trial`, and the lab runs the template it names as a `review_test` trial, charged to `budget.review`. The test lab's
+template runs the problem's unit tests instead of training:
+
+```yaml
+project:
+  test_paths: ["examples/poisson1d/tests/test_*.py"]   # where reviewers put their tests; lab_state lists them
+templates:
+  poisson_tests:
+    entry: ["/usr/local/bin/python", "-m", "poisson1d.run_tests"]
+    image: <trial image>@sha256:<digest>          # the training template's image: it has no test framework
+    workdir: examples
+    overridable: ["tests.path", "tests.pattern", "tests.name"]
+    seed_key: seed
+    steps_key: tests.rounds
+    max_steps: 1                                  # a review test runs the template's max_steps: one round
+    seconds_per_step: 300                         # the whole test run may take 5 minutes (walltime = this x max_steps, plus the margin)
+    outputs: {format: npy, files: ["prediction.npy"], max_bytes: 1048576}
+```
+
+- **Entry.** `examples/poisson1d/run_tests.py` is a Hydra program (the lab appends `key=value` overrides to every entry). It loads
+  `unittest` tests below `tests.path`, runs them `tests.rounds` times with numpy's and torch's seed set to `seed`, and exits 0 only if at
+  least one test ran in every round and none failed. The trial image holds no `pytest` (it installs the `examples` extra and no
+  development group), so the tests are plain `unittest` tests; a `unittest.TestCase` also runs under `pytest` in a development
+  environment. The lab judges the run by its exit code (`Checkers.own_test_runs`), so `tests_run` counts a finished run with exit 0 as passed and any
+  other exit as failed.
+- **Selection by overrides.** `tests.name=forcing` runs only tests whose id contains `forcing`; `tests.path=poisson1d/tests` and
+  `tests.pattern="test_*.py"` choose the folder and file names; `seed=<n>` is the seed. The reviewer's own tests are
+  committed on `review/<RV id>` under `test_paths` and run with `branch_tip: true` (the lab fetches the branch and runs its tip, if
+  the tip descends from the head and changes only files matching `test_paths`).
+- **The trial ends `invalid`.** The run writes no `prediction.npy`, so the scorer, which every visible kind goes through, ends it
+  `invalid` ("missing output"); a failing run ends `failed`. The exit code, not the state, is what counts.
+- **Checked.** `tests/test_poisson1d_run_tests.py` runs the entry (exit codes, selection, rounds, bad arguments) and
+  `tests/site/test_review_test_site.py` runs it in the real trial image (marked `site`; see its docstring; it uses podman-hpc on the login node
+  and no Slurm job). The one-job check through `submit_checker_trial` is part of package Z's rehearsal.
+
 ## Confidence
 
 Sure of: the layout of the case set and the evaluator (read from `trial_tools.py` and `submission.py`, and tested);

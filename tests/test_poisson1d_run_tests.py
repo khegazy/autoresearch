@@ -1,0 +1,61 @@
+"""The test lab's review-test entry (``examples/poisson1d/run_tests.py``, interface spec Sec. 5.5.3, item 4): exit 0 only if tests ran and passed."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("hydra")
+
+EXAMPLES = Path(__file__).parent.parent / "examples"
+
+
+def run(tmp_path, *overrides, cwd=EXAMPLES):
+    """Run ``python -m poisson1d.run_tests`` in ``cwd`` as a trial would (Hydra's folder under ``tmp_path``); return the finished process."""
+    env = {**os.environ, "PYTHONPATH": str(EXAMPLES)}
+    return subprocess.run(
+        [sys.executable, "-m", "poisson1d.run_tests", f"hydra.run.dir={tmp_path / 'out'}", *overrides],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=300, check=False,
+    )  # fmt: skip
+
+
+def test_the_projects_tests_pass_and_the_exit_code_is_zero(tmp_path):
+    done = run(tmp_path, "seed=3")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (
+        "test_forcing_is_the_second_derivative_of_the_solution" in done.stdout
+        and "OK" in done.stdout
+    )
+
+
+def test_a_selection_by_name_runs_only_the_matching_tests_for_each_round(tmp_path):
+    done = run(tmp_path, "tests.name=boundary", "tests.rounds=2")
+    ran = [line for line in done.stdout.splitlines() if line.startswith("test_")]
+    assert (
+        done.returncode == 0
+        and len(ran) == 2
+        and all("vanishes_on_the_boundary" in line for line in ran)
+    )
+    assert "test_forcing" not in done.stdout
+
+
+def test_a_selection_that_finds_no_test_fails(tmp_path):
+    assert run(tmp_path, "tests.name=no_such_test").returncode == 1
+
+
+def test_a_failing_test_in_another_folder_makes_the_exit_code_one(tmp_path):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "test_bad.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(1, 2)\n"
+    )
+    done = run(tmp_path, "tests.path=mine", cwd=tmp_path)
+    assert done.returncode == 1 and "FAILED" in done.stdout
+
+
+@pytest.mark.parametrize("override", ["seed=-1", "tests.rounds=0", "tests.rounds=1000"])
+def test_a_bad_seed_or_round_count_is_refused(tmp_path, override):
+    done = run(tmp_path, override)
+    assert done.returncode != 0 and "ValueError" in done.stderr

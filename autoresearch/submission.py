@@ -121,7 +121,10 @@ from autoresearch.trial import (
     write_durable,
 )
 
-if TYPE_CHECKING:  # ``library`` imports ``trial_tools``, which imports this module
+if (
+    TYPE_CHECKING
+):  # ``library`` and ``checkers`` import ``trial_tools``, which imports this module
+    from autoresearch.checkers import Checkers
     from autoresearch.library import Library
 
 logger = logging.getLogger(__name__)
@@ -510,9 +513,12 @@ TRANSITIONS: frozenset[tuple[str | None, str]] = frozenset({
     ("scored", "reviewed"), ("reviewed", "counted"), ("counted", "reviewed"),
 })  # fmt: skip
 TERMINAL = frozenset({"rejected", "cancelled", "failed", "invalid"})
-SETTLED = TERMINAL | {
-    "counted"
-}  # the ends of an agent trial that settle its batch (:meth:`Submission.summary_due`)
+SETTLED = (
+    TERMINAL | {"counted"}
+)  # the ends of an agent trial that settle its batch (:meth:`Submission.summary_due`); from phase 2 also :data:`SETTLED_FROM_2`
+SETTLED_FROM_2 = (
+    SETTLED | {"scored", "reviewed"}
+)  # phase 2 (spec Sec. 4, rule 9): a trial on an unreviewed commit rests in ``scored``, so a batch must settle there
 IN_JOB = (
     "approved",
     "submit_unknown",
@@ -633,6 +639,7 @@ class SubmitCheckerTrial(Strict):
     template: str | None = Field(None, description="Reviewer only: the trial template to run at the head of your range.")  # fmt: skip
     overrides: list[str] = Field(default_factory=list, description="Reviewer only: Hydra key=value overrides.")  # fmt: skip
     seeds: list[int] | None = Field(None, description="Reviewer only: distinct seeds, one run each.")  # fmt: skip
+    branch_tip: bool = Field(False, description="Reviewer only: run at the tip of your review branch instead of the head of your range. The lab fetches the branch; the tip must descend from the head and differ from it only in test files.")  # fmt: skip
 
 
 class CancelTrial(Strict):
@@ -705,6 +712,9 @@ class Submission:
             clock,
             folder_over,
             library,
+        )
+        self.checkers: Checkers | None = (
+            None  # set by ``Checkers.__init__``: the tools that start a review at a trigger (phase 2, spec Sec. 5.5.3) reach it here
         )
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
@@ -864,7 +874,8 @@ class Submission:
 
         Called by :meth:`move` and by :meth:`load`'s replay of the journal, so a restart finds what a run found.
         An approach's batch is settled when every ``agent`` trial of it and every retry of one is counted,
-        invalid, failed, cancelled or rejected, no failed trial of a lab fault still waits for its retry, and one
+        invalid, failed, cancelled or rejected (from phase 2 also ``scored`` or ``reviewed``, :data:`SETTLED_FROM_2`; a trial settles its
+        batch only on its first move from an unsettled state into a settled one, spec Sec. 4, rule 9), no failed trial of a lab fault still waits for its retry, and one
         trial started (``started_at``): a batch that never ran, or whose lab-fault retry is coming, asks nothing
         of the student (console plan R2). Hidden runs carry approach ids but are not ``agent`` trials, so they never settle one (R1).
         A failed trial relabelled at its job's end (``nonzero_exit`` to ``node_fault``) is a failed-to-failed move and
@@ -876,15 +887,18 @@ class Submission:
         """
         before, run = self.last.get(trial, {}).get("state"), self.runs.get(trial)
         self.last[trial] = data
-        if before == data["state"] or data["state"] not in SETTLED or run is None or run.kind != "agent" or run.approach is None:  # fmt: skip
+        settled_in = SETTLED_FROM_2 if self.lab.lab.phase >= 2 else SETTLED
+        if before == data["state"] or data["state"] not in settled_in or run is None or run.kind != "agent" or run.approach is None:  # fmt: skip
             return
+        if self.lab.lab.phase >= 2 and before in settled_in:
+            return  # the first-settle rule (spec Sec. 4, rule 9): a later move between settled states (``scored`` to ``reviewed`` to ``counted``, or back on a tag) settles nothing
         root = self.runs[run.retry_of] if run.retry_of else run
         retried = {
             r.retry_of for t, r in self.runs.items() if r.retry_of and t in self.last
         }
         group = [t for t in self.approach_trials(run.approach, frozenset({"agent"})) if t in self.last and self.runs[self.runs[t].retry_of or t].batch == root.batch]  # the batch's announced trials and their retries  # fmt: skip
         settled = all(
-            self.last[t]["state"] in SETTLED
+            self.last[t]["state"] in settled_in
             and not (self.last[t]["state"] == "failed" and self.last[t].get("failure") in LAB_FAULTS and self.runs[t].retry_of is None and t not in retried)
             for t in group
         )  # a failed trial of a lab fault whose retry is still to be made (retry_lab_faults) holds the batch open  # fmt: skip
@@ -906,7 +920,7 @@ class Submission:
             The new state.
         **data
             ``waiting_for`` (list of what holds the trial), ``failure``, ``approval`` (AR id),
-            ``retry_after`` (time), ``review`` (``placeholder``, Sec. 4.3).
+            ``retry_after`` (time), ``review`` (``placeholder`` at phase 1, Sec. 4.3; from phase 2 the id of the passed review that covers the commit, ``None`` at the problem's baseline).
         """
         for trial in trials:
             old = self.last.get(trial)
@@ -1272,7 +1286,11 @@ class Submission:
         }  # fmt: skip
 
     def submit_checker_trial(
-        self, agent: Agent, arguments: SubmitCheckerTrial, assignment: Assignment
+        self,
+        agent: Agent,
+        arguments: SubmitCheckerTrial,
+        assignment: Assignment,
+        bundle: Path | None = None,
     ) -> dict[str, Any]:
         """Run a checker's ``submit_checker_trial`` (spec Sec. 5.3, gate 1; Sec. 5.5.1, item 5): gates 1, 2, 4, 7 and 10, with no fetch and no approval.
 
@@ -1280,8 +1298,9 @@ class Submission:
           and commit, as kind ``skeptic_rerun``, once per assignment (a call refused for its budget does not use it, and a run that a lab
           fault ended and the lab retried does not count).
         * **Reviewer:** ``template``, ``seeds`` and ``overrides`` as a student's, run at the head of its range as kind ``review_test``
-          on branch ``review/<RV id>``, with the template's ``max_steps``. Running at a commit of that branch that changes only test
-          files is package C's.
+          on branch ``review/<RV id>``, with the template's ``max_steps``. With ``branch_tip`` it runs at the tip of that branch instead: the lab
+          fetches the branch (gate 3, ``bundle`` is what :meth:`autoresearch.checkers.Checkers.prepare_trial` made) and refuses a tip that does
+          not descend from the head or that differs from it in a file outside ``project.test_paths`` (spec Sec. 5.5.3, item 4).
 
         Both are charged to ``budget.review`` of the assignment's problem (gate 7). A call refused with ``budget_review`` leaves
         ``state/agents/<id>/budget_needed``, which :class:`~autoresearch.checkers.Checkers` reads at the checker's limit (item 3). Gate 9
@@ -1301,7 +1320,7 @@ class Submission:
         problem, _ = self.find(Problem, assignment.problem)
         own = [(t, r) for t, r in self.runs.items() if r.student == agent.lab_id]
         if agent.role == "skeptic":
-            if arguments.rerun is None or arguments.template or arguments.seeds or arguments.overrides:  # fmt: skip
+            if arguments.rerun is None or arguments.template or arguments.seeds or arguments.overrides or arguments.branch_tip:  # fmt: skip
                 raise Refusal("invalid", "a skeptic's submit_checker_trial gives only rerun: one trial of your audit's target")  # fmt: skip
             source = self.runs.get(arguments.rerun)
             if source is None or source.kind != "agent" or arguments.rerun not in assignment.inputs or source.template not in self.lab.templates:  # fmt: skip
@@ -1320,10 +1339,43 @@ class Submission:
                 template, arguments.seeds, arguments.overrides
             )
             kind, name, seeds, steps, approach = "review_test", arguments.template, arguments.seeds, template.max_steps, None  # fmt: skip
-            commit, branch = (
+            head, branch = (
                 assignment.target.split("..")[1],
                 "review/" + agent.lab_id.removeprefix("reviewer-"),
             )
+            commit = head
+            if arguments.branch_tip:
+                try:
+                    commit = self.gate3(
+                        self.fetch,
+                        agent,
+                        Approach.model_construct(branch=branch),
+                        bundle,
+                    )  # the lab names the branch, as in gate 3 of a student's call
+                finally:
+                    if bundle is not None:
+                        bundle.unlink(missing_ok=True)
+                try:
+                    lab_git(
+                        self.root / "project",
+                        "merge-base",
+                        "--is-ancestor",
+                        head,
+                        commit,
+                    )
+                except RuntimeError:
+                    raise Refusal("invalid", f"the tip of {branch} does not descend from the head of your range, {head[:12]}: commit on top of it") from None  # fmt: skip
+                names = lab_git(
+                    self.root / "project", "diff", "--name-only", head, commit
+                ).splitlines()
+                if other := [
+                    n
+                    for n in names
+                    if not any(
+                        fnmatch.fnmatch(n, g) for g in self.lab.project.test_paths
+                    )
+                ]:
+                    raise Refusal("invalid", f"the tip of {branch} changes {other[0]}, which is not a test file (project.test_paths); the code under review may not change")  # fmt: skip
         template = self.lab.templates[name]
         _, total = self.quote(
             template, steps, seeds, observed_s=self.observed_s(commit, name, steps)
@@ -2604,7 +2656,8 @@ class Submission:
            without a record (a stalled file system, a hung ``podman-hpc rm``), is tried again once and then
            the trial is ``failed`` with ``lab_io``: both failures are lab faults, retried by :meth:`retry_lab_faults`.
         2. **Phase 1 placeholders** (spec Sec. 4.3): a ``scored`` trial becomes ``reviewed`` and ``counted`` at
-           once, recorded as ``review: placeholder``. EXTENSION (Phase 2): the real review, and the blocking tags.
+           once, recorded as ``review: placeholder``. From phase 2 this pass is off: :meth:`autoresearch.checkers.Checkers.count` moves a trial
+           when a passed review covers its commit (spec Sec. 5.5.3, item 3).
         3. **Start:** the oldest ``finished`` visible trial, else the oldest hidden one, gets a child that runs
            :func:`autoresearch.scoring.score_trial` on the login node, one at a time. A visible trial is
            scored by the working evaluator at its pinned commit. A ``full_eval`` or ``locked_test`` run

@@ -85,6 +85,13 @@ def make_rig(lab):
         head = git(project, "rev-parse", "HEAD")
         mirror = p.root / "mirror.git"
         git(p.root, "clone", "-q", "--bare", project, mirror)
+        git(
+            project, "push", "-q", mirror, f"{head}:refs/heads/idea/1"
+        )  # the branch of A-001, as a trial publishes it
+        problem, body = p.sub.find(Problem, "P-001")
+        write_record(
+            p.notebook, problem.model_copy(update={"baseline_commit": base}), body
+        )  # the start of the problem, for the review ranges
         shutil.copytree(
             lab.scratch / "claude-code", p.root / "claude-code"
         )  # the managed settings ``build_lab`` wrote
@@ -102,7 +109,13 @@ def make_rig(lab):
         now = [1000.0]
         checkers = Checkers(p.sub, p.tools, sessions, clock=lambda: now[0])
         view = LabView(p.sub, p.tools, sessions, checkers)
-        tools = [*p.sub.tools(), *p.tools.tools(), *view.tools(), *checkers.tools()]
+        tools = [
+            *p.sub.tools(),
+            *p.tools.tools(),
+            *p.flow.tools(),
+            *view.tools(),
+            *checkers.tools(),
+        ]
         lock = asyncio.Lock()
         hooks, posts = view.routes(lock)
         handler = make_handler(tools, phase=phase, lock=lock, hooks=hooks, posts=posts)
@@ -1097,7 +1110,9 @@ def test_a_reviewers_lab_state_has_the_range_tests_citations_and_the_earlier_rev
         state["range"] == f"{rig.base}..{rig.head}"
         and state["purpose"] == "add <U+202E> feature"
     )
-    assert state["existing_tests"] == ["tests/test_a.py"]
+    assert state["existing_tests"] == ["tests/test_a.py"] and state["test_paths"] == [
+        "tests/*.py"
+    ]
     assert state["citations_flagged"] == [{"commit": rig.head, "keys": ["smith2020"]}]
     assert (
         state["recheck_of"]["review"] == "RV-007"

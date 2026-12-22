@@ -1588,15 +1588,29 @@ class FlowTools:
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
+        review = (  # phase 2: the whole change since the problem's start is reviewed, or named if its head is covered, failed or under review (spec Sec. 5.5.3, item 1.1)
+            {"review": sub.checkers.report_review(approach, number)}
+            if sub.checkers is not None and sub.lab.lab.phase >= 2
+            else {}
+        )
         record = self.make(
-            Report, id=number, originator=agent.lab_id, created_at=utc_now(), **fields
+            Report,
+            id=number,
+            originator=agent.lab_id,
+            created_at=utc_now(),
+            **fields,
+            **review,
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
         return {"report": number, "request": request.id}
 
     def record_verdict(self, agent: Agent, a: RecordVerdict) -> dict[str, Any]:
-        """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor."""
+        """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
+
+        From phase 2 an acceptance is refused with ``review_failed`` or ``unreviewed`` until every trial commit of the report is covered by a
+        passed review (:meth:`~autoresearch.checkers.Checkers.require`); returning is never refused for it.
+        """
         sub = self.sub
         report, body = sub.find(Report, a.report)
         if a.accept and a.verdict is None:
@@ -1610,6 +1624,13 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"{report.id} already has the mark {current.value}"
             )
+        if (
+            a.accept
+            and sub.checkers is not None
+            and sub.lab.lab.phase >= 2
+            and (commits := [sub.runs[t].commit for t in report.trial_ids])
+        ):  # every trial commit of the report is covered by a passed review, not the report's own review alone (spec Sec. 5.5.3, item 2)
+            sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip

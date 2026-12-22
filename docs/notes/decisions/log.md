@@ -2675,3 +2675,30 @@ reviewer's view reads `citation.flagged` `data.commit` from package B's unmerged
 `ProjectKeys` with an empty default; (9) the Stop text names the checker's own id, because an assignment has no id; (10) the minutes
 clock also stops while a trial is `finished` and waits for the scorer, because `IN_FLIGHT` includes it; (11) the budget wait reads
 the decision log from the marker's `after`; (12) a lab fault is `LAB_FAULTS` or a missing exit code, since the code has no "exit -1".
+
+**D-134. Code review: triggers, coverage and counting (package C of the Phase 2 build, 22 Dec 2026).**
+Spec Section 5.5.3 is built in `autoresearch/checkers.py` (`Checkers`: `coverage`, `review_of`, `require`, `report_review`,
+`request_review`, `count`, `awaited_by`), reached from the tools through the new attribute `Submission.checkers`, which `Checkers.__init__`
+sets, the way `Submission.library` is the Library's. A commit is *covered* when it lies in a passed review's `git rev-list base..head` and
+in no failed range; a failed review's range is only what no earlier passed review (in the order submitted) covered, so a failure takes
+nothing away, and a failed range never counts, not even after a later pass over it; a recheck, which starts at the failed head, covers what
+follows. A review the lab wrote at a limit has no failed range. A nomination (and package F's pull request, through `require`) in a failed
+range is refused with `review_failed`, one in a pending range with `unreviewed` naming that review and starting nothing (a retry makes no
+second review), one that is uncovered with `unreviewed` after starting a review at the approach's newest passed head (else the baseline
+commit); `submit_report` starts the whole-change review and is never refused for review; `record_verdict(accept)` needs every trial commit
+of the report covered. `Checkers.count` (each step, and when a review record is written) moves a covered `scored` agent trial to `reviewed`
+and `counted`; `Submission.score`'s placeholder pass stays at phase 1 only. `SETTLED_FROM_2` adds `scored` and `reviewed`, and
+`record_state` settles a batch only on a trial's first move into a settled state (rule 9). The student's Stop hook allows a stop while a
+review or audit of its work is pending (`awaited_by`, from the checkers' `detail["author"]`); `review.submitted` already wakes it (K's
+`ADDRESSED`). A failed review that overlaps an earlier passed one sends the postdoc `review.submitted` with `data.earlier_reviews`.
+`submit_checker_trial` gained `branch_tip`: the lab bundles and fetches `review/<RV id>` (gate 3; `Checkers.prepare_trial` is the
+container step) and refuses a tip that does not descend from the head or that changes a file outside `project.test_paths`. The test
+template is `examples/poisson1d/run_tests.py` (a Hydra entry over `unittest`; exit 0 only if tests ran and all passed), because the trial
+image has no pytest. *Gaps filled where the spec was silent or the task text differed:* (1) a review's approach is
+`assignment.detail["approach"]`; (2) the baseline commit counts as covered; (3) the task brief says a report is refused with `unreviewed`,
+the spec (item 1.1, and the `submit_report` row) says the report is written and names its review, so the spec is followed; (4)
+`request_review` returns `{review, status}` and resolves the approach from the head; (5) the `counted` move has no tag test until
+F and G add theirs; (6) the end-to-end test of a refinement nomination at phase 2 could not be written here: package L's refinement
+candidates are not on this branch, and `require` is called before any refinement logic, so a refinement nomination meets the same
+rule. *Reverse if:* the owner wants a report refused while its code is unreviewed (then `report_review` would refuse), or the failed range
+should be curable by a later pass (then `coverage` would drop the `failed` subtraction).

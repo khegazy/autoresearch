@@ -11,8 +11,8 @@ ends them (`autoresearch/checkers.py` and the small parts of `sessions.py`, `con
 decision is D-130 in the build log. Everything here is offered only at `lab.phase` 2 or later; at phase 1 no tool, view or rule
 changes.
 
-What this page does not cover: the triggers that make an assignment (a report, a nomination, a pull request, a study request; packages
-C, D and G call `Checkers.assign`), and the `what_if` tool.
+What this page does not cover: the skeptic's and the investigator's triggers (a key finding, a gap flag, a study request; packages D and G
+call `Checkers.assign`), and the `what_if` tool. The reviewer's triggers, coverage and counting (package C) are Section 8.
 
 ## 1. The pieces
 
@@ -135,6 +135,57 @@ ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results alre
 12. A run ended by a lab fault is recognised by `LAB_FAULTS` or by having no exit code. The code has no "exit -1" convention, so the
     lead's list ("node_fault, exit -1, lab_io, job_lost, submit_lost") is read as that set.
 
+## 8. Code review: triggers, coverage and counting (package C)
+
+The rules are Section 5.5.3 of the interface specification; the decision is D-134 in the build log. All of it is in `Checkers`
+(`checkers.py`), with one-line calls from `TrialTools.nominate_candidate`, `FlowTools.submit_report` and `FlowTools.record_verdict`, which
+reach it through `Submission.checkers` (set when `Checkers` is made). Nothing below runs at `lab.phase` 1.
+
+| Piece | What it does |
+| --- | --- |
+| `Checkers.coverage(approach)` | Reads the approach's reviews (those whose assignment names it, in the order submitted) and `git rev-list base..head` for each, and returns `covered`, `failed`, `pending`, the heads of passed reviews and, for each failed review, the earlier passed reviews that cover part of its range. |
+| `Checkers.review_of(approach, commits, start)` | The first commit that is not covered, with its status (`failed`, `pending`, `uncovered`), or the last one with `covered`. With `start` an uncovered commit starts a reviewer through `assign` and the status is `started`. |
+| `Checkers.require(approach, commits, start)` | `review_of`, then a refusal: `review_failed` (names the failed review) or `unreviewed` (names the review that is pending or was just started). Used by `nominate_candidate`, by `record_verdict` (no `start`: it starts nothing) and by package F's `open_pull_request`. |
+| `Checkers.report_review(approach, report)` | At `submit_report`: the whole change since the baseline commit, over the approach's branch as published on the mirror. A report is never refused for review; its `review` is the covering, pending, failed or new review (or `placeholder` if no trial has published the branch). |
+| `Checkers.request_review` | The tool. A recheck starts at the failed review's head and is allowed once per failed review; otherwise `base` is the baseline commit or the head of a passed review of the approach. It names the review that covers or holds the head instead of starting a second. |
+| `Checkers.count()` | Every step and at every review record: a `scored` agent trial whose commit is covered moves to `reviewed` and `counted` (the event data `review` names the covering review). |
+| `Checkers.awaited_by(agent)` | Whether a review or audit the lab started for the agent's work is not yet submitted: the student's Stop hook allows a stop (`review.submitted` and `audit.submitted` wake it). |
+
+**Coverage.** Reviews are taken in the order they were submitted. A passed review covers the commits of its range. A failed review's
+*failed range* is only the commits of its range that no earlier passed review covers, so a failure never takes coverage away. A commit is
+covered when it is in a passed range and in no failed range, so a later pass over a failed range does not cure it, and a recheck, whose
+range starts at the failed head, covers only what follows. A review the lab wrote at a checker's limit (originator `lab_manager`, one
+finding "not finished") has no failed range, so the next trigger starts another review. When a failed review's range also holds commits an
+earlier passed review covered, the lab emits `review.submitted` to the postdoc with `data.earlier_reviews`, and uncounts nothing.
+
+**Starting.** A nomination or pull request starts at the newest head of a passed review of the same approach that is an ancestor of the
+commit (found as the passed head with the longest history among the ancestors), else at the baseline commit. A commit in a pending
+review's range starts nothing and is refused with the pending review named, so a retried nomination makes one review, not one per retry.
+
+**`review_test` at test-only commits.** `submit_checker_trial(branch_tip=true)` has the lab bundle and fetch the reviewer's branch
+`review/<RV id>` (gate 3, as for a student: `Checkers.prepare_trial` is the container step before the lock) and then checks that the tip
+descends from the head of the range and that `git diff --name-only head tip` lists only files matching `project.test_paths`. The test
+template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 10.
+
+**Settling.** `SETTLED_FROM_2` adds `scored` and `reviewed` to `SETTLED` at phase 2, and `Submission.record_state` settles a batch only on
+a trial's first move into a settled state, so a batch asks for one summary, also after a replay of the journal.
+
+**Departures and gaps (the build's, for the owner's review).**
+
+1. A review belongs to an approach through `assignment.json`'s `detail["approach"]`, which the triggers write; the `review` record has no
+   such field in the specification. Reviews without it (a test's) are ignored by coverage.
+2. The problem's baseline commit counts as covered. Without this a trial run at the unchanged baseline code (a common refinement trial)
+   would never count, because no range contains the base of a range.
+3. `submit_report` is not refused when its head is not covered, as the specification says (item 1.1); it starts the review and the
+   report names it. Only a nomination, a pull request and an acceptance are refused.
+4. `request_review` returns `{review, status}`, not just the id. The approach is the failed review's (a recheck) or the newest of the
+   caller's approaches whose published branch holds the head.
+5. The `counted` move has no blocking-tag test yet: the tags (`capability_rejected`, `under_review`, ...) belong to packages F and G, who
+   add the test where `Checkers.count` moves a trial to `counted`.
+6. `submit_checker_trial` gained the `branch_tip` argument, because the specification says a reviewer may run at a commit of its branch
+   and gives no way to name it; the lab names the branch, the reviewer never names a ref.
+7. The test template runs `unittest`, not `pytest`: the trial image has no test framework and the lock file is not changed here.
+
 ## Confidence
 
 - **Sure** (tests, run here): the queue rules, the limit arithmetic, the minutes clock, the record at a limit and none after a budget
@@ -142,6 +193,12 @@ ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results alre
   podman-hpc and the_lab.api.
 - **Unsure:** the default limits (guesses until the rehearsal measures real sessions); that a real Claude session ends its turn
   and calls `wound_down` when asked at a limit; and the three gaps above that depend on other packages (items 4, 5 and 7).
+- **Sure for package C** (tests in `tests/test_review.py`, run here): coverage by `rev-list`, failed ranges that a later pass does not
+  cure, the recheck range, the three triggers and their refusals, the `scored` to `reviewed` to `counted` move, the first-settle rule,
+  the student's Stop rule while a review is pending, and `review_test` at a test-only branch tip.
+- **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs
+  package L (the refusal comes before any refinement logic, but no test here reaches it); and the template in the real trial image
+  (the site test is written and has not been run).
 
 ## Connections
 

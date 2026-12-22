@@ -382,7 +382,7 @@ class LabView:
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
         with an extension requested ... usage pause, an approval pending, queue held"), it sees no problem (:meth:`problems_of`; the first
         live run, 17 Dec 2026: students started before the postdoc's first problem were blocked until the gate let them go,
-        at every nudge; ``budget.allocated`` wakes them), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
+        at every nudge; ``budget.allocated`` wakes them), or, from phase 2, a review or audit the lab started for its work is not yet submitted (:meth:`~autoresearch.checkers.Checkers.awaited_by`; ``review.submitted`` and ``audit.submitted`` wake it), or a report is in (waiting for a verdict, or its approach ended: spec Sec. 5.4 "its report is submitted"; a report returned by the postdoc or sent back by the professor, or approved and not closing, leaves the student its work); else it is blocked,
         and after :data:`STOP_LIMIT` blocks in a row it is allowed and ``agent.stop_gate_exhausted`` is raised.
         The count of blocks is a file (:meth:`blocks_file`).
         """
@@ -421,6 +421,7 @@ class LabView:
             or queue_held(sub.state_dir)
             or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
+            or (self.checkers is not None and sub.lab.lab.phase >= 2 and self.checkers.awaited_by(me))  # a review or audit of its work is pending; ``review.submitted`` and ``audit.submitted`` wake it (spec Sec. 5.4, finding 10)
         )  # fmt: skip
         return self.gate(me, holds, STUDENT_BLOCK)
 
