@@ -496,8 +496,37 @@ def test_a_commit_on_top_of_a_failed_head_is_that_reviews_one_recheck(rv):
     )  # the range starts at the failed head
     rv.review("fail")
     again = rv.nominate(rv.commit("fix again"))
-    assert again["code"] == "invalid" and "one recheck" in again["reason"], again
+    assert again["code"] == "invalid", (
+        again
+    )  # RV-001 and its failed recheck RV-002 are both in the range
+    assert "RV-001" in again["reason"] and "RV-002" in again["reason"], again
     assert rv.pending() == []  # no third reviewer
+
+
+def test_a_range_holding_a_failed_head_whose_recheck_is_pending_is_refused_and_a_recheck_is_never_redirected(
+    rv,
+):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    first = rv.commit("fix")
+    assert (
+        rv.nominate(first)["code"] == "unreviewed"
+    )  # RV-002 started as the recheck, pending
+    second = rv.commit("more")
+    got = rv.nominate(second)
+    assert got["code"] == "invalid" and "one recheck" in got["reason"], got
+    assert rv.pending() == ["reviewer-RV-002"]
+    rv.review("fail")  # RV-002 fails
+    third = rv.commit("again")
+    explicit = rv.call(
+        rv.student,
+        "request_review",
+        commit_range=f"{rv.head}..{third}",
+        purpose="p",
+        recheck_of="RV-001",
+    )  # the range also holds RV-002's failed head: the caller's recheck_of is neither kept alone nor replaced
+    assert explicit["code"] == "invalid" and "RV-002" in explicit["reason"], explicit
+    assert rv.pending() == []
 
 
 def test_the_tree_of_a_failed_head_is_not_a_fix(rv):

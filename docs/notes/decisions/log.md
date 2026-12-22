@@ -2714,6 +2714,9 @@ is that review's recheck (`recheck_of` set, base at the failed head) unless a re
 (`folder_over`, `paused`, template, seeds, overrides: the code `submit_checker_trial` now also uses) before it bundles. (5) The test-only
 check uses `git diff --no-renames --name-only -z`. (6) `run_tests.py` runs the tests in a child that writes a record with the parent's nonce;
 the parent passes only on a genuine record, and a round needs a test that neither skipped nor is an expected failure (the nonce stops
-accidental and naive forgery, not code that reads the child's memory). (7) From phase 2 `record_verdict(accept)` is refused `not_offered`
-without checkers and `unreviewed` for a report with no trials. *Reverse if:* coverage of a whole range by one pass is wanted after all
+an early exit, not in-process forgery: the verdict is computed in the process that runs the code under test, so a test module that patches
+`unittest` can forge a pass; this is accepted, and the reviewer's role file calls such code a finding). (7) From phase 2 `record_verdict(accept)` is refused `not_offered`
+without checkers and `unreviewed` for a report with no trials. *Residual risk:* in-process forgery of the test verdict. *Reverse if* agents are seen patching the runner: then the verdict must come from a
+process that does not run the code under test. Later ruling: a range that holds more than one unresolved failed review is refused with `invalid`
+naming them (a report names the newest), and a `recheck_of` the caller gave is never replaced. *Reverse if also:* coverage of a whole range by one pass is wanted after all
 (then `coverage` would cover `commits` again, and rule (2) would need another way to see a failed head).

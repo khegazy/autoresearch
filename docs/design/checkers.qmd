@@ -204,7 +204,7 @@ a trial's first move into a settled state, so a batch asks for one summary, also
   cure, the recheck range, the three triggers and their refusals, the `scored` to `reviewed` to `counted` move, the first-settle rule,
   the student's Stop rule while a review is pending, and `review_test` at a test-only branch tip.
 - **Sure for the review of package C** (D-135): the six holes of the security scan and the seventh (`record_verdict`) each have a test that fails
-  without the fix, except the nonce, which stops accidental and naive forgery only.
+  without the fix, except the nonce, which stops an early exit but not a test module that patches `unittest` (the reviewer reads for that; D-135).
 - **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs
   package L (the refusal comes before any refinement logic, but no test here reaches it); and the template in the real trial image
   (the site test is written and has not been run).

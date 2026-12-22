@@ -38,6 +38,7 @@ opinions. Every finding that can be shown by a test names that test.
    `template`, the `seeds` and any `overrides`, and `branch_tip: true` to run the tip of your branch (the lab fetches it; it must
    descend from the head of your range and may differ from it only in test files). Without `branch_tip` the lab runs the head of your range,
    which runs the tests that already exist. Both run on the review budget, and the lab counts your finished test runs itself.
+   Test code that alters the test runner, exits early, or skips tests is a finding.
 3. **Configuration keys that name a class or function are code.** Hydra can construct any class from a configuration
    value, so a key whose value is a class path or a function name is reviewed like code: what can it be set to, and
    what would run?

@@ -284,7 +284,7 @@ templates:
   least one test ran in every round (a skipped test or an expected failure is not a test that ran) and none failed. The tests run in a
   child process that writes a completion record with a nonce the parent made (given on standard input); the parent exits 0 only if the
   record exists, carries the nonce and says success, so an import-time `sys.exit(0)` or `os._exit(0)` in the code under review does not pass.
-  This stops accidental and naive forgery, not code that searches the child's memory for the nonce: the reviewer reads the code. The trial image holds no `pytest` (it installs the `examples` extra and no
+  This does not stop in-process forgery: a test module that patches `unittest` can forge a pass, so the reviewer reads the tests for that. The trial image holds no `pytest` (it installs the `examples` extra and no
   development group), so the tests are plain `unittest` tests; a `unittest.TestCase` also runs under `pytest` in a development
   environment. The lab judges the run by its exit code (`Checkers.own_test_runs`), so `tests_run` counts a finished run with exit 0 as passed and any
   other exit as failed.

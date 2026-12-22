@@ -408,7 +408,7 @@ class Checkers:
         failed range holds it), ``pending`` (a review not yet submitted holds it) or, if ``start`` is not given, ``uncovered``. With ``start``
         a commit that is none of these gets a new reviewer and the status ``started``; a trigger whose commit is in a pending range starts
         nothing, so a retried nomination does not start a second review. A range that holds the head of a failed review is that review's
-        recheck (``recheck_of`` set, base at the failed head); the failed head's tree, or a second recheck, is refused with ``invalid`` (a
+        recheck (``recheck_of`` set, base at the failed head); the failed head's tree, a second recheck, or a range that holds several failed heads is refused with ``invalid`` (a
         report gets the failed review as its answer instead), and so is a base that is not a proper ancestor of the commit (D-135).
 
         Parameters
@@ -447,19 +447,30 @@ class Checkers:
                 raise Refusal("invalid", f"{base[:12]} is not a proper ancestor of {head[:12]}: there is nothing to review between them")  # fmt: skip
             # A fault found in a failed head is rechecked once (Plan L948), whatever is committed on top of it: a range that holds the head
             # of a failed review (or whose head has that head's tree) is that review's recheck, unless a recheck of it already passed.
+            hits = []
             for rid in cov.overlap:
                 fh = self.sub.find(Review, rid)[0].commit_range.split("..")[1]
                 same, resolved = self.rev_list(fh)[fh] == span[head], cov.rechecks.get(rid, (None, None))[1] == "pass"  # fmt: skip
                 if rid == start.get("recheck_of") or ((fh in span or same) and not resolved):  # fmt: skip
-                    if same or rid in cov.rechecks:
-                        if start["kind"] == "report":
-                            return (
-                                head,
-                                rid,
-                                "failed",
-                            )  # a report is never refused for review: it names the failed review
-                        raise Refusal("invalid", f"the tree of {head[:12]} is that of the failed head of {rid}: fix the fault first" if same else f"{rid} has had its one recheck")  # fmt: skip
-                    base, start = fh, {**start, "recheck_of": rid}
+                    hits.append((rid, fh, same))
+            if hits:
+                rid, fh, same = hits[-1]
+                reason = None
+                if len(hits) > 1:
+                    reason = f"the range holds several failed reviews ({', '.join(h[0] for h in hits)}), and each is rechecked on its own: review the range that starts at the head of one of them"  # fmt: skip
+                elif same:
+                    reason = f"the tree of {head[:12]} is that of the failed head of {rid}: fix the fault first"  # fmt: skip
+                elif rid in cov.rechecks:
+                    reason = f"{rid} has had its one recheck"
+                if reason and start["kind"] == "report":
+                    return (
+                        head,
+                        rid,
+                        "failed",
+                    )  # a report is never refused for review: it names the failed review
+                if reason:
+                    raise Refusal("invalid", reason)
+                base, start = fh, {**start, "recheck_of": rid}
             agent_id = self.assign(
                 "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
                 detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": start.get("recheck_of")},

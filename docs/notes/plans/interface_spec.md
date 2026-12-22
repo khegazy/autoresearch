@@ -1887,7 +1887,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    nomination or pull request above it, or a `request_review` from the baseline) is made that
    review's recheck, starting at the failed head, unless a recheck of it already passed; if the
    head's tree equals the failed head's tree the call is refused with `invalid` (no fix), and so is
-   a second recheck (a report names the failed review instead, as in item 1). A range whose
+   a second recheck, or a range that holds more than one unresolved failed review, which is refused naming them, because each is rechecked on its own (a report names the failed review instead, as in item 1). A range whose
    head is not in `rev-list base..head` (the base is not a proper ancestor) is refused with `invalid`,
    and a pending review is matched by its head as well as by its range (D-135).
 6. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.

@@ -54,8 +54,9 @@ def run_tests(cfg: DictConfig) -> bool:
     The tests run in a child so that code under review cannot end this program with a pass: an import-time ``sys.exit(0)`` or
     ``os._exit(0)`` ends the child before it writes its completion record. The parent generates a nonce, gives it to the child on standard
     input (not on its command line or environment), and passes only if the record exists, carries the nonce and says ``ok``. A round passes
-    only if at least one test ran that was not skipped or an expected failure. This stops accidental and naive forgery; code that
-    inspects the child's memory for the nonce is for the reviewer to catch by reading it.
+    only if at least one test ran that was not skipped or an expected failure. This does not stop in-process forgery: the verdict is
+    computed in the process that runs the code under test, so a test module that patches ``unittest`` (the runner, the result or the
+    nonce's reader) can forge a pass. Reading the tests for that is the reviewer's job.
 
     Parameters
     ----------
