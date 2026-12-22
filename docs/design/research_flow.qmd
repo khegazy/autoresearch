@@ -54,8 +54,10 @@ whole design, including parts that later phases add. The list is checked against
   lab; candidates, their hidden evaluation and the acceptance rule; the leaderboard; the
   daily digest; handoff notes and a fresh student at the end of an approach. See
   [Lab tools and hooks](../design/lab_tools.qmd) and [Submitting trials](../design/submission.qmd).
-- **Not built (Phases 2 and 3):** the skeptic, the code reviewer and the investigator; the
-  pre-flight search, key findings, completion summaries, checkpoints and meetings; the
+- **Built for Phase 2 (package A, 22 December 2026, review pending):** the board, described under "The board (Phase 2)"
+  below. It is offered only when `lab.phase` is 2 or more.
+- **Not built (Phases 2 and 3):** the skeptic, the code reviewer and the investigator; key findings,
+  the library, checkpoints and meetings; the
   deadline for a screening report (D-047) and the count of *Engineer* verdicts (D-046);
   refinement and ablation (D-039, D-052, D-053); the closing checks; a student moving to
   another problem (D-048); `waits_on` and the shared bug fix (D-040); and a candidate judged
@@ -512,6 +514,60 @@ What the professor's answers add:
      the problem its own problem waits on, it keeps its conversation; any other move brings a
      fresh agent (D-049, D-050).
 
+## The board (Phase 2)
+
+From `lab.phase: 2` a student says what it means to do before it writes an approach note, so that two students
+do not spend a budget on the same work (spec Section 5.5.8; phase 2 plan Sections 2.11 to 2.13). At phase 1 none
+of these tools is offered and nothing else changes.
+
+1. **Intent.** `post_intent` records an *intent*: the problem, a sentence of text, and three one-line fields,
+   `method_family`, `component_changed` and `data_used`. Two intents posted in the same moment are handled one after the other
+   (every tool call is), so the second one's pre-flight lists the first.
+2. **Pre-flight.** The lab compares the intent with every approach, intent, approved report, finding, open idea note
+   and idea card of the lab, and lists the best matches (at most 8). A match is the mean word overlap of the fields
+   both records have, after the words are lower-cased, stripped of stop words and of a plural `s`; the overlap is
+   the number of shared words divided by the length of the shorter list (the overlap coefficient the_lab.api uses
+   too). The intent is "the same approach" as a match when each of the three fields overlaps by at least the threshold and the
+   match is still active and its owner is not replaced. A pair must also share at least one word of `method_family` or
+   `component_changed`, so that a generic `data_used` cannot carry a match. The_lab.api's `GET /ideas/search` is not asked
+   yet: it could only score a record that carries the id of a the_lab.api idea, and nothing sets that id.
+3. **Answers.** `answer_preflight` answers every match (`use`, `extend`, `disagree`, `unrelated`) and every other
+   problem of the project (`addresses`, `informs`, `unrelated`), once, with a reason each (the call is needed even when
+   there is nothing to answer). `write_approach_note` is refused (`gate_preflight`) until it is done, and for an intent
+   whose approach the postdoc agreed to or that has gone on; a revised note that replaces the still-proposed one keeps its intent. The owner of a same-approach match is told whatever the answer was; the postdoc is
+   told of every answered pre-flight that had a match, with the answers; for `addresses` or `informs` the postdoc and the
+   students on that problem are told. The event for this is
+   `intent.notice`, news with the intent's words marked as the peer's. A student who is told of an overlap asks the postdoc
+   with `request_postdoc` and reason `overlap`.
+4. **Summaries.** A closing report the professor approved is a completion summary. A student whose problems or methods
+   its tags match must call `acknowledge_summary` before its next intent (`gate_summary_ack`). A closing report must tag every
+   problem its intent answered with `addresses` or `informs`.
+5. **Idea notes.** `similar_idea_notes` searches the open notes; `comment_idea_note` adds a comment of at most 300
+   characters. "Taken by" in the lab view now comes from approaches that build on a note and from intents that link to it.
+6. **Digest.** From phase 2 the digest lists each new idea note and intent by id and author only.
+
+**Measured threshold.** The matcher was run on the test lab's 46 past approach notes, which the owner's lab wrote
+before the board existed. For each of the 1035 pairs a label was written by hand: *same* (the same change of the same
+component), *related* (the same family of methods, another change) or *unrelated*; 57 pairs were *same*, 112 *related*
+and 866 *unrelated*. The table gives, per threshold, the precision and recall of "is listed as a match" against
+*same* or *related* (and the recall of *same* alone).
+
+| Threshold | Precision | Recall (same or related) | Recall (same) |
+| --- | --- | --- | --- |
+| 0.3 | 0.32 | 0.92 | 0.98 |
+| 0.4 | 0.44 | 0.74 | 0.93 |
+| 0.5 | 0.53 | 0.50 | 0.65 |
+| 0.6 | 0.66 | 0.28 | 0.44 |
+
+The lab uses **0.4** (`MATCH_THRESHOLD`), because a pre-flight that misses a duplicate costs a budget, and one extra
+match costs a sentence. In the realistic order (each note searched against the notes before it, best 8 kept) it gives a precision of
+0.48 and a recall of 0.62 for *same or related* (0.74 for *same*). The rule for "the same approach" (all three fields at
+least 0.4) is stricter: precision 0.33 for *same* and 0.67 for *same or related*, recall of *same* 0.35. The labels were written by one
+labeller (the build agent) and are not an independent judgment. The rule that `method_family` or `component_changed`
+must overlap (added after review) leaves every figure at 0.4 and above unchanged and raises the precision at 0.3 from
+0.29 to 0.32. The labels and the script are kept outside the
+repository, because the notes are the owner's private research; no note text is in the repository.
+
 ## Confidence
 
 - **Sure of:** the Phase 1 parts listed under "What is built today", which the design pages
@@ -534,6 +590,11 @@ What the professor's answers add:
   session (see [the test lab](../design/test_lab.qmd), Section 9). The definition of *Good*
   ("more than delta in every screening seed") comes from the Plan, which is not in the public
   repository, and was not re-checked here.
+- **Board (Phase 2):** the matcher is word overlap only, so it cannot match two descriptions that share no
+  words (for example "input feature scale" and "frequency band"), and `data_used` is nearly the same text
+  in every note of the test problem, so it adds little. The precision and recall above rest on one labeller's
+  judgment of 46 notes of one problem. "Completion summary" and "tags match" are the build agent's reading of
+  the spec (decision log, D-128).
 
 ## Connections
 

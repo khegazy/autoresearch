@@ -2573,15 +2573,40 @@ given tools: dissents through `reply_request(dissent)`, the postdoc's case and w
 declined proposal refused at `report_fault` without a new evidence id. Spec Section 5.5.7. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* working-case what-if scorings join the visible queue and are released at fixed times; hidden patched scorings are lab-internal `HW-` runs that start only when the scorer is otherwise idle and each hold it for exactly `scorer_timeout_minutes`, and the approval page states this timing channel; `owner_only` counts the candidate ids given and nothing else; the evaluator is staged as public export, patch, then private overlay for hidden runs only; working-case runs use the patched public evaluator alone; which patched files the overlay replaces is shown only to the owner on the approval page, and no agent-visible text depends on it; padding is accepted as the cost, since each patched hidden run needs the owner's approval; hidden runs' declared outputs are copied to `state/outputs/` at scoring, at most `evaluation.keep_hidden_outputs_gib` in total. *Reverse if:* the owner wants
 patched hidden runs never to execute agent-written code, which would return the tool to Q-TRUST-6 (b).
 
-**D-127. Digits inside a word are not typed digits (review of spec revision 6, ruling of the lead agent, 22 Dec 2026).**
+**D-127. Digits inside a name are not typed digits (review of spec revision 6, ruling of the lead agent, 22 Dec 2026).**
 `FlowTools.typed_digits` refuses every `str.isnumeric` character outside a resolved placeholder or an existing id, so
 ordinary names such as `L2`, `poisson1d` and `float32` were refused in reports, closing summaries and other checked text.
-A *word* is a maximal run of ASCII letters, ASCII digits and `_`; an ASCII digit inside a word whose first character is
-an ASCII letter is allowed. Everything else stays refused: a digit in a word that starts with a digit or `_` (`1D`, written
-"one-dimensional"), a digit outside a word, and any non-ASCII numeric character. It is a Phase 1 fix, built with a test row
-by package A, and holds at every phase. A number hidden in a word (`x93`) passes, as a number written in words already
-does; both are the skeptic's to catch. Spec Section 5.5.2, item 4. *Reverse if:* agents are seen hiding results in words
-of this form.
+A *word* is a maximal run of ASCII letters, ASCII digits and `_`; a digit is allowed only in a word that starts with an
+ASCII letter and holds exactly one maximal run of ASCII digits, immediately preceded by an ASCII letter (`L2`, `poisson1d`,
+`float32`, `bf16`, `A100`, `rel_l2`). Everything else stays refused: a digit in a word that starts with a digit or `_` (`1D`,
+written "one-dimensional"), after `_` (`x_1`), a second run in a word (`x0_93`, `v0p93`, `e9e3`, `rel_l2_0_0123`), outside a
+word, and any non-ASCII numeric character. The first form of this ruling allowed any ASCII digit after a leading letter, and
+the review of package A showed that it let a decimal number through as one word (`x0_93`); the lead narrowed it. It is a
+Phase 1 fix, built with a test row by package A, and holds at every phase. A number hidden in a name with one run of digits
+(`x093`) passes, as a number written in words already does; both are the skeptic's to catch (the skeptic's role text, built
+in package K, says so). Spec Section 5.5.2, item 4. *Reverse if:* agents are seen hiding results in names of this form.
+
+**D-128. The board: intents, pre-flight and the matcher (spec revision 6, package A agent, 22 Dec 2026).**
+The matcher compares the three structured fields by the overlap coefficient (shared words over the shorter list, as
+the_lab.api's `find_similar_ideas` does), after lower-casing, dropping its stop words and one-letter words and a plural
+`s`; a match needs a mean overlap of 0.4 (`MATCH_THRESHOLD`), chosen on 46 hand-labelled past approach notes (1035
+pairs): precision 0.44, recall 0.74 for same or related, 0.93 for same; 0.5 gives 0.53 and 0.50. "Same approach"
+needs each field at 0.4 and the other approach active, its owner not replaced. A pair also needs `method_family` or
+`component_changed` to overlap at all, so that a generic `data_used` cannot carry a match; on the labelled set this
+changes nothing at 0.4 (a mean of 0.4 already needs one of them), and raises the precision at 0.3 from 0.29 to 0.32.
+Where the spec was silent: a *completion summary* is a closing
+report the professor approved, by another agent; its tags *match* a student when a problem or, at the threshold, a
+component or method family overlaps; *open problem* is every other problem that existed when the intent was posted
+(`waits_on` is a Phase 3 field); the owner of an overlapped approach is told by a new event, `intent.notice`, and
+records its side with `request_postdoc` reason `overlap`; from phase 2 `write_approach_note` must name an answered
+answered intent, once per intent (`preflight_answered_at`, set by `answer_preflight` even when there is nothing to
+answer), and an intent whose approach was agreed to or has gone on is refused (a revised note replaces the still-proposed one
+under D-111, so it keeps its intent and pre-flight). The postdoc gets one `intent.notice` per answered
+pre-flight that had a match, with the answers (plan Sec. 2.13), besides the owner notices. Comments on parked or dropped
+idea notes stay allowed. The_lab.api's idea search is not asked: it could score only a record whose `lab_api_idea_id`
+is set, nothing sets it, and the call would hold the lab's lock for up to 60 seconds; it waits until something sets
+that id. Spec Section 5.5.8. *Reverse if:* the owner wants a stricter or looser match (one
+constant), or a reading of "completion summary" that includes approved reports of other stages.
 
 **D-130. Checker sessions: where each rule lives (package K of the Phase 2 build, 22 Dec 2026).**
 Spec Section 5.5.1 is built in `autoresearch/checkers.py` (one class, `Checkers`), with the session mechanics kept where they were:

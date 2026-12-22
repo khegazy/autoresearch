@@ -236,11 +236,11 @@ class IdeaCard(Record):
 
 
 class Comment(Strict):
-    """A comment on an idea note."""
+    """A comment on an idea note (spec Sec. 3.3, ``comments``; at most 300 characters, no lab voice)."""
 
     by: Agent
     at: Time
-    text: str = Field(max_length=300)
+    text: Prose = Field(min_length=1, max_length=300)
     link: str | None = None
 
 
@@ -273,7 +273,14 @@ class PreflightAnswer(Strict):
     """An intent's answer about one match found by the pre-flight check."""
 
     answer: Literal["use", "extend", "disagree", "unrelated"]
-    reason: str
+    reason: Line
+
+
+class ProblemAnswer(Strict):
+    """An intent's answer about one other open problem of the project (R5-23)."""
+
+    answer: Literal["addresses", "informs", "unrelated"]
+    reason: Line
 
 
 class Intent(Record):
@@ -281,14 +288,18 @@ class Intent(Record):
 
     KIND, PREFIX, PATH = "intent", "IN", "board/intents/{id}.md"
     problem: ident("P") = own("A")
-    text: str = own("A", pattern=r"^[^\n\r]*$")  # one line
-    method_family: str = own("A")
-    component_changed: str = own("A")
-    data_used: str = own("A")
-    links: list[str] = own("A", [])
+    text: Line = own("A")  # one line
+    method_family: Line = own("A")
+    component_changed: Line = own("A")
+    data_used: Line = own("A")
+    links: list[str] = own("A", [], max_length=8)
     preflight_answers: dict[str, PreflightAnswer] = own("A", {})
+    other_problems: dict[ident("P"), ProblemAnswer] = own("A", {})
     author: Agent = own("L")
     preflight_run_at: Time | None = own("L", None)
+    preflight_answered_at: Time | None = own(
+        "L", None
+    )  # set once by ``answer_preflight``; ``write_approach_note`` needs it
     preflight_matches: list[dict[str, Any]] = own("L", [])
 
 

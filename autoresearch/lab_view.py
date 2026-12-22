@@ -50,6 +50,7 @@ from autoresearch.records import (
     Digest,
     Direction,
     IdeaNote,
+    Intent,
     Problem,
     Question,
     Report,
@@ -98,6 +99,7 @@ ADDRESSED = frozenset(
         "audit.submitted",
         "review.submitted",
         "investigation.submitted",
+        "intent.notice",
     }
 )  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -544,16 +546,24 @@ class LabView:
     def ideas(self, problems: set[str] | None = None) -> list[dict[str, Any]]:
         """Return the open idea notes (of ``problems`` only, if given), as text an agent may read (R-SHOW).
 
-        ``taken_by`` lists the approaches whose ``builds_on`` names the note: derived, not stored (console plan 3.1; the
-        spec derives it from Phase 2 intents).
+        ``taken_by`` lists the approaches whose ``builds_on`` names the note and, from Phase 2, the intents whose ``links``
+        name it: derived, not stored (console plan 3.1; spec Sec. 3.3). ``comments`` (``comment_idea_note``) appears only
+        on a note that has some.
         """
-        approaches = list_records(self.sub.notebook, Approach)
+        taken = [(a.id, a.builds_on) for a in list_records(self.sub.notebook, Approach)] + [(i.id, i.links) for i in list_records(self.sub.notebook, Intent)]  # fmt: skip
         return [
             {"note": n.id, "idea": show(n.idea, "text"), "belongs_to": n.belongs_to, "originator": n.originator, "prompted_by": n.prompted_by,
-             "taken_by": [a.id for a in approaches if n.id in a.builds_on]}
+             "taken_by": [i for i, cited in taken if n.id in cited],
+             **({"comments": [{"by": c.by, "at": c.at, "text": show(c.text, "text"), "link": c.link} for c in n.comments]} if n.comments else {})}
             for n in list_records(self.sub.notebook, IdeaNote)
             if n.status == "open" and (problems is None or n.belongs_to in problems)
         ]  # fmt: skip
+
+    def students_on(self, problem: str) -> list[str]:
+        """Return the students that work on ``problem``: those with an approach on it or a share of it that is not zero (:func:`has_work`), none of them replaced (``intent.notice`` goes to them)."""
+        sub = self.sub
+        found = {a.student for a in list_records(sub.notebook, Approach) if a.problem == problem} | {s for s, share in sub.allocations(problem).items() if has_work(share)}  # fmt: skip
+        return sorted(s for s in found if sub.agent_state(s) != "replaced")
 
     def flow(
         self,

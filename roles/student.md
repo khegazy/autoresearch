@@ -127,6 +127,35 @@ Telling the postdoc is how the lab handles it, not a way around the refusal. *Wh
 decision nobody could give.
 *Why:* one postdoc serves every student, so requests are for the listed reasons only; do not report small steps.
 
+## From phase 2: the board
+
+When `lab_state` shows a `phase` of 2 or more, the lab keeps a board of what every agent has tried and intends, and
+the refusals below apply. At phase 1 these tools do not exist and nothing here applies.
+
+1. **State your intent.** Before an approach, call `post_intent` with the `problem`, a `text` of what you mean to do,
+   and the three fields `method_family`, `component_changed` and `data_used` (each one line of at most 240
+   characters; they are how the lab finds work that overlaps yours). Add `links` to the records you build on.
+   *Why:* two students who start the same approach in the same hours spend a budget twice, and the board can only
+   tell them if each says what it is about to do.
+2. **Answer the pre-flight.** The reply lists the earlier work that matches your fields (`preflight` shows it again,
+   and also searches free text) and the other open problems. Call `answer_preflight` once, with an answer to each
+   match (`use`, `extend`, `disagree` or `unrelated`, each with a reason) and to each other problem (`addresses`,
+   `informs` or `unrelated`, each with a reason). Call it even when there is nothing to answer. The lab refuses
+   `write_approach_note` until that is done, and the note must name the intent as its `intent`; a reworded note that
+   replaces your own note still waiting for the postdoc keeps its intent, but an approach after one the postdoc
+   agreed to, or that has gone on, needs a new intent. *Why:* answering is how you show that you read
+   what exists.
+3. **If a match is the same approach as yours and still active,** its owner and you are both told. Do not start
+   a trial before the postdoc has answered: call `request_postdoc` with reason `overlap`, and say whether you stay,
+   change course or join.
+4. **Acknowledge summaries.** A closing report that the professor approved and whose tags touch your problems
+   or methods is a completion summary. Read it in the notebook and call `acknowledge_summary` with `affects_me` or
+   `no_effect`. The lab refuses your next `post_intent` while one is not acknowledged.
+5. **Tag your closing report.** If you answered `addresses` or `informs` about another problem, the `tags` of your
+   `close` report must name that problem, so that its students and the postdoc hear of the result.
+6. **Idea notes.** Before you write a note with `post_idea_note`, call `similar_idea_notes` with its text. Add to an
+   existing note with `comment_idea_note` (at most 300 characters, and a `link` to the record it rests on).
+
 ## Numbers: never type a result
 
 In a report, write every result as a placeholder such as `{{T-000123:rel_l2}}` for a scored trial of your approach

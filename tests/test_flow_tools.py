@@ -935,7 +935,7 @@ def test_trial_ids_must_belong_to_the_approach_and_a_hidden_id_looks_unknown(tmp
     assert not (lab.notebook / "problems" / "P-001" / "reports").exists()
 
 
-TYPED = ["0.25", "25%", "-3", " 12 ", "x0.93", "0.93x", "1e-3", "0,93", ".93", "~0.9", "0.9(1)", "T-000001=0.9", "\uff10.\uff19\uff13", "\u0660.\u0669\u0663", "\u00bd", "\u2167", "\u00b2", "\u4e09", "{{T-000001:rel_l2}}0", "T-0{{T-000001:rel_l2}}00001", "T-93", "C-P-1-1"]  # fmt: skip
+TYPED = ["0.25", "25%", "-3", " 12 ", "x0.93", "0.93x", "1e-3", "0,93", ".93", "~0.9", "0.9(1)", "T-000001=0.9", "\uff10.\uff19\uff13", "\u0660.\u0669\u0663", "\u00bd", "\u2167", "\u00b2", "\u4e09", "{{T-000001:rel_l2}}0", "T-0{{T-000001:rel_l2}}00001", "T-93", "C-P-1-1", "1D", "2nd", "_1", "x\u00b2", "L2 \u0663", "x_1", "x0_93", "v0p93", "e9e3", "rel_l2_0_0123"]  # fmt: skip
 
 
 @pytest.mark.parametrize("cell", [*TYPED, 3, 0.25, ["1", "2.5"]])
@@ -953,6 +953,7 @@ def test_a_table_cell_that_is_a_typed_number_is_refused(tmp_path, cell):
         "good",
         "fig b",
         "P-001 and A-001",  # ids of records that exist: an id that names nothing no longer passes (review 10a)
+        "L2 error on poisson1d in float32 with bf16 on an A100 and rel_l2",  # one run of digits directly after a letter is a name (D-127)
     ],
 )
 def test_text_cells_and_placeholders_are_allowed(tmp_path, cell):
@@ -961,6 +962,21 @@ def test_text_cells_and_placeholders_are_allowed(tmp_path, cell):
     trial = args["trial_ids"][0]
     got = lab.call(lab.agent, "submit_report", **{**args, "tables": {"main": {"note": cell.replace("T-000001", trial).replace("{{T-000001", "{{" + trial)}}})  # fmt: skip
     assert got["ok"], got
+
+
+def test_typed_digits_counts_only_digits_outside_names(tmp_path):
+    """A name has one run of ASCII digits, directly after an ASCII letter, in a word that starts with a letter (spec Sec. 5.5.2 item 4, D-127)."""
+    typed = lab_with(tmp_path).flow.typed_digits
+    assert typed("L2 poisson1d float32 bf16 A100 rel_l2 a1_b") == []
+    for word in ("1D", "2nd", "_1", "x_1", "x0_93", "v0p93", "e9e3", "rel_l2_0_0123"):
+        assert typed(word), word
+    assert typed("x0.93") == [
+        "9",
+        "3",
+    ]  # the digits after the point stand outside any word
+    assert typed("x\u00b2") == ["\u00b2"] and typed("float\u0663") == [
+        "\u0663"
+    ]  # non-ASCII numerals always
 
 
 def test_every_unresolvable_placeholder_gets_the_same_sentence(tmp_path):
@@ -1887,6 +1903,33 @@ def test_a_handoff_before_the_approach_has_ended_is_refused_and_nothing_is_writt
     ended(lab, mark)
     assert "has not ended" in refused(
         lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert not list_records(lab.notebook, Handoff)
+
+
+def test_a_handoff_refusal_names_the_candidate_under_evaluation_and_says_its_verdict_wakes_the_student(
+    tmp_path,
+):
+    """Phase 2 plan Sec. 3: the handoff has to tell the verdict truthfully, so the refusal says what the student waits for."""
+    lab = lab_with(tmp_path)
+    ended(
+        lab, "approved_by_professor", "full"
+    )  # a full report was approved: the approach goes on
+    plain = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert (
+        "candidate" not in plain
+        and "closing report was approved by the professor" in plain
+    )
+    candidate(lab)
+    reason = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert (
+        "C-P-001-01" in reason
+        and "under hidden evaluation" in reason
+        and "wakes you when the verdict is released" in reason
     )
     assert not list_records(lab.notebook, Handoff)
 
