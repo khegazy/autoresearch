@@ -125,6 +125,9 @@ TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own 
 # container that is neither up nor dead is waited for.
 START_ATTEMPTS, START_TIMEOUT_S = 3, 120.0
 START_POLL_S = 0.5
+# How long ``end`` waits for the ``podman run`` client to exit after ``rm``: the client unmounts the image's layers as it
+# exits, and killing its tmux session first left one layer mounted per container (752 on one login node, D-117)
+CLIENT_EXIT_S = 30.0
 ADMISSION_POLL_S = 30.0  # how often a delayed start looks at free memory again
 _RECORD_MAX_BYTES = 64 * 1024  # a record is a few hundred bytes
 _TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
@@ -1030,7 +1033,9 @@ class Sessions:
                     text = run_tmux(self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False).stdout.strip()  # fmt: skip
                     break
                 time.sleep(START_POLL_S)
-            run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
+            self._end_session(
+                name
+            )  # a client still mounting the image after START_TIMEOUT_S is ended like any other (D-117)
             if _TRANSIENT not in text or attempt == START_ATTEMPTS:
                 raise SessionStartError(
                     f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
@@ -1040,9 +1045,21 @@ class Sessions:
             )
 
     def end(self, agent_id: str) -> None:
-        """End the agent's container (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`) and its tmux session; both may be absent."""
-        name = self.session_name(agent_id)
+        """End the agent's container and its tmux session (:meth:`_end_session`); both may be absent."""
+        self._end_session(self.session_name(agent_id))
+
+    def _end_session(self, name: str) -> None:
+        """End container ``name`` (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`) and the tmux session that runs it.
+
+        The session is killed only once its ``podman run`` client has exited (its pane is dead or gone), or after
+        :data:`CLIENT_EXIT_S`: the client unmounts the image's layers (podman-hpc's ``squashfuse_ll`` mounts) as it exits, and a
+        session killed at once left them mounted. On one login node 752 such mounts made every file read slow, a score
+        took up to 9 minutes and a Python import 14 s against 0.5 s (live run, 21 Dec 2026; D-117).
+        """
         self._podman("rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name)
+        deadline = time.monotonic() + CLIENT_EXIT_S
+        while pane_dead(self.sockets, name) is False and time.monotonic() < deadline:
+            time.sleep(START_POLL_S)
         run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
 
     def revive(self, agent_id: str) -> str | None:

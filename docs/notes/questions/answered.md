@@ -2103,3 +2103,6 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   rather than the layers of the images in use: it needs no reading of podman's internal files, and the node has 2.9 TB
   free; the old layers are copied once and never read. Nothing is linked: a link inside an image resolves in the
   container, and the store's files are all layers or small index files. The test lab's scorer limit stays 30 minutes.
+- **Then (21 Dec 2026, your answer "Remove D-116"):** the cause was not scratch but 752 image mounts the lab itself had
+  left on the node (D-117); with them gone the node read the images from scratch in 8.8 s, so D-116 was reverted. The
+  test lab's scorer limit can go back to 10 minutes once D-117 has run a while.

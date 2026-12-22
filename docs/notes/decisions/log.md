@@ -2450,3 +2450,26 @@ decisions, and what would reverse each.
 - **Cost.** `podman_env` now reads two 20 KB index files from scratch in the lab manager's own process at each
   container start, with no time limit; a hung scratch would hang that thread, as the lab's other reads of scratch
   already do. A copy made stale by a migrate is not used until the next `serve` start.
+- **Reverted the same day (D-117), with the owner's agreement.** Measured on the lab's node with the copy in place,
+  `import torch` in the trial image still took 590 to 655 s, against 770 to 850 s from scratch, while another login
+  node read the same images from scratch in 6.9 s. Scratch was not the cause; D-117 is. With D-117's cleanup the copy
+  saved about 1 s per container (7.5 s against 8.8 s), not worth its code and an 11 GB copy at each start on a new node.
+
+**D-117. The lab no longer leaves an image mount behind each container it ends (live run, 21 Dec 2026).**
+- **Why.** The lab's login node held 752 `squashfuse_ll` processes of the builder's, each serving one image layer
+  mounted inside podman's rootless namespace, with no container running; they had grown by 150 to 280 a day for 5 days.
+  They made every file read on that node slow: a Python import from scratch took 14.6 s (0.48 s after the cleanup),
+  `import torch` in a container 355 s (7.5 to 8.8 s after), and a score up to 9 minutes; this was the slowness behind
+  Q-ENV-8, wrongly put down to scratch. `Sessions.end` ran `podman rm --force` and at once killed the tmux session whose
+  command was the container's `podman run --rm` client, so the client died before it unmounted the layers. Reproduced:
+  2 containers ended that way left 2 mounts; 2 ended after their panes died left none; a plain `podman-hpc run --rm`
+  leaves none.
+- **What is changed.** `Sessions._end_session` (used by `end`, and by a failed start's cleanup in `_launch`) kills the
+  session only once its pane is dead or gone, or after `CLIENT_EXIT_S` (30 s). The 752 mounts were unmounted by hand
+  inside podman's namespace (`podman-hpc unshare`, then `umount` of each), with no container running; nothing in the
+  lab removes mounts left before this change.
+- **Review (adversarial, Opus, medium).** Nothing serious in `end`; no other `kill-session` ends a container. Fixed: a
+  start that timed out with its client still mounting the image killed the session at once (now `_end_session`); the
+  test waited 30 s needlessly.
+- **Cost.** A fetch or scorer container whose `podman run` times out is killed by `subprocess.run` before `rm`, which
+  probably leaves its mount (not measured; one per time-out). Ending an agent whose client does not exit waits 30 s.
