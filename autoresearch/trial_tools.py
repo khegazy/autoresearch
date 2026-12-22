@@ -30,14 +30,15 @@ import logging
 import math
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import yaml
 from pydantic import Field
 
-from autoresearch.acceptance import acceptance_test, candidate_level
+from autoresearch.acceptance import acceptance_test, candidate_level, seed_spread
+from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import NoArguments, Refusal, Tool
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent
@@ -101,6 +102,20 @@ class NominateCandidate(Strict):
     commit: Commit
 
 
+class Reference(NamedTuple):
+    """A problem's reference (spec Sec. 5.5.4, item 4): the commit that the comparison and nomination arms of the current best run.
+
+    ``branch`` is the lab branch ``lab/reference/<P>`` from phase 2 (the one the reference is published on); ``source`` is
+    what the commit came from, a ``C-`` id, a ``PR-<n>`` or ``baseline``, and is the candidate's ``compared_with``; ``approach`` is
+    the approach of that candidate, else ``None``.
+    """
+
+    commit: str | None
+    branch: str
+    source: str
+    approach: str | None
+
+
 def round_to(value: float, step: float) -> float:
     """Round ``value`` to a multiple of ``step`` (the shown full-evaluation score, C-11), without float noise in the result."""
     return round(round(value / step) * step, 12)
@@ -118,6 +133,7 @@ class TrialTools:
     def __init__(self, sub: Submission) -> None:
         self.sub = sub
         self.candidate_dir = sub.state_dir / "candidates"
+        sub.reference = self.reference  # ``Submission.submit_trial`` adds a comparison's reference arm; the derivation needs the candidates
 
     def tools(self) -> list[Tool]:
         """Return the tools of this class (all Phase 1) for :func:`autoresearch.lab_tools.make_handler`."""
@@ -210,7 +226,13 @@ class TrialTools:
                 Candidate.model_validate_json(p.read_bytes())
                 for p in self.candidate_dir.glob(pattern)
             ),
-            key=lambda c: (c.problem, c.number),
+            key=lambda c: (
+                c.problem,
+                c.kind == "refinement",
+                c.number or 0,
+                len(c.id),
+                c.id,
+            ),  # candidates by number, then refinements by id
         )
 
     def released_candidates(self) -> list[Candidate]:
@@ -253,6 +275,8 @@ class TrialTools:
                 "working_mean": self.working_mean(c.trials),
                 "marks": {r.id: m.value for r in reports if c.id in r.candidates and (m := current_mark(decisions, r.id))},
                 "_nominated_at": c.nominated_at,
+                **({"compared_with": c.compared_with} if c.compared_with else {}),  # Phase 2: the version it was tested against (Q-PLAN-2 Q6)
+                **({"kind": c.kind} if c.kind == "refinement" else {}),
             })  # fmt: skip
 
         def key(row: dict[str, Any]) -> tuple:
@@ -263,10 +287,17 @@ class TrialTools:
                 for k in self.sub.lab.ranking.keys
             )
 
+        # The ranking keys order kind ``candidate`` only; a refinement's row follows them, with its verdict and no rank (spec Sec. 5.5.4).
+        rows, refinements = (
+            [r for r in rows if "kind" not in r],
+            [r for r in rows if "kind" in r],
+        )
         rows.sort(key=key)
         keys = [key(row) for row in rows]
         for row, k in zip(rows, keys, strict=True):
             row["rank"] = keys.index(k) + 1
+        rows += [{**row, "rank": None} for row in refinements]
+        for row in rows:
             del row["_nominated_at"]
         return rows
 
@@ -427,20 +458,23 @@ class TrialTools:
             list(range(k)) * len(cases),
             [o for o in cases.values() for _ in range(k)],
         )  # one run per (case, seed), case-major
-        number = len(existing) + 1
-        candidate_id = f"C-{problem.id}-{number:02d}"
-        best = self.current_best(problem)
+        refinement = (
+            approach.refines is not None
+        )  # the baseline's final hidden evaluation: no number, level or acceptance test (spec Sec. 5.5.4)
+        if refinement and any(not (c.id in released and c.verdict == "not_judged") for c in existing if c.kind == "refinement" and c.approach == approach.id):  # fmt: skip
+            raise Refusal(
+                "invalid", f"{approach.id} has nominated its refined version already"
+            )
+        number = (
+            None if refinement else sum(c.kind == "candidate" for c in existing) + 1
+        )  # ``number`` counts kind ``candidate`` only, so a refinement moves no later level
+        candidate_id = f"C-{problem.id}-R{sum(c.kind == 'refinement' for c in existing) + 1}" if refinement else f"C-{problem.id}-{number:02d}"  # fmt: skip
+        ref = self.reference(problem)
         arms = (
             (arguments.commit, approach.branch, approach.id),
-            (
-                best.commit if best else problem.baseline_commit,
-                sub.find(Approach, best.approach)[0].branch
-                if best
-                else lab.project.main_branch,
-                best.approach if best else None,
-            ),
+            (ref.commit, ref.branch, ref.approach),
         )
-        if arms[1][0] is None:
+        if ref.commit is None:
             raise Refusal(
                 "invalid", f"{problem.id} has no baseline commit to compare against"
             )
@@ -465,9 +499,10 @@ class TrialTools:
             ]
             by_score = sorted((t for t in scored if self.working_mean([t]) is not None), key=lambda t: self.working_mean([t]))  # fmt: skip
             candidate = Candidate(
-                id=candidate_id, problem=problem.id, number=number, nominated_at=utc_now(),
-                level=candidate_level(lab.acceptance.alpha, number), commit=arguments.commit, approach=approach.id,
+                id=candidate_id, kind="refinement" if refinement else "candidate", problem=problem.id, number=number, nominated_at=utc_now(),
+                level=None if refinement else candidate_level(lab.acceptance.alpha, number), commit=arguments.commit, approach=approach.id,
                 trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
+                compared_with=ref.source if lab.lab.phase >= 2 else None,
             )  # fmt: skip
             write_state_json(self.candidate_dir / problem.id / f"{candidate.id}.json", candidate)  # fmt: skip
         except BaseException:
@@ -483,9 +518,15 @@ class TrialTools:
         The lab reads the verdict from the candidate record, which agents never see; the
         ranking is the one :meth:`ranked` applies.
         """
-        accepted = {
-            c.id: c for c in self.candidates(problem.id) if c.verdict == "accepted"
+        released = {
+            d.target
+            for d in read_decisions(self.sub.decisions.path)
+            if d.kind == "acceptance"
         }
+        accepted = {
+            c.id: c for c in self.candidates(problem.id)
+            if c.verdict == "accepted" and (self.sub.lab.lab.phase < 2 or c.id in released)  # from phase 2 only a released verdict counts: the reference is dated by it
+        }  # fmt: skip
         return next(
             (
                 accepted[r["candidate"]]
@@ -494,6 +535,91 @@ class TrialTools:
             ),
             None,
         )
+
+    def reference(self, problem: Problem) -> Reference:
+        """Return the problem's reference, derived and, from phase 2, published on the lab branch (spec Sec. 5.5.4, item 4).
+
+        The newer, by decision-log position, of (a) the current best's commit, dated by its ``acceptance`` entry, and (b) the
+        commit of the problem's newest ``reference_change`` decision whose source is not a pull request with a
+        ``capability_rejected`` decision (a rejected bug fix drops out, so the reference it replaced comes back); with
+        neither, ``baseline_commit``. Nothing is stored. From phase 2 the commit is pushed to the branch
+        ``lab/reference/<P>`` of ``mirror.git`` and ``project-hidden/`` at every call (a push of an unchanged ref does nothing), so the
+        arms that run from the branch always run the derived commit; at phase 1 the branch is the current best's approach branch, else ``main``.
+
+        Returns
+        -------
+        Reference
+            ``commit`` is ``None`` only if the problem has no ``baseline_commit`` and no best.
+        """
+        sub, best = self.sub, self.current_best(problem)
+        decisions = read_decisions(sub.decisions.path)
+        rejected = {d.target for d in decisions if d.kind == "capability_rejected"}
+        dated = [(d.seq, d.value["commit"], d.value["source"]) for d in decisions if d.kind == "reference_change" and d.target == problem.id and d.value["source"] not in rejected]  # fmt: skip
+        if best:
+            dated.append((next((d.seq for d in decisions if d.kind == "acceptance" and d.target == best.id), 0), best.commit, best.id))  # fmt: skip
+        _, commit, source = (
+            max(dated) if dated else (0, problem.baseline_commit, "baseline")
+        )
+        by_id = {c.id: c for c in self.candidates(problem.id)}
+        approach = by_id[source].approach if source in by_id else None
+        if sub.lab.lab.phase < 2:
+            return Reference(
+                commit,
+                sub.find(Approach, approach)[0].branch
+                if approach
+                else sub.lab.project.main_branch,
+                source,
+                approach,
+            )
+        branch = f"lab/reference/{problem.id}"
+        for target in (sub.root / "mirror.git", sub.root / "project-hidden"):
+            if commit is not None:
+                lab_git(
+                    sub.root / "project",
+                    "push",
+                    "--quiet",
+                    str(target),
+                    f"+{commit}:refs/heads/{branch}",
+                )
+        return Reference(commit, branch, source, approach)
+
+    def noise_spread(self, problem: str) -> tuple[dict[str, float], float]:
+        """Return the seed-to-seed spread of a problem's baseline from its ``noise`` runs: the sample standard deviation over seeds of the log score, per case and overall (C-47; spec Sec. 5.5.5).
+
+        Computed from the score records when asked (the margin of the automatic key finding, the boundary rates of
+        ``what_if``), never stored: by :func:`autoresearch.acceptance.seed_spread` on the ``(cases, seeds)`` grid of
+        ``acceptance.primary_score`` of the scored (``ok``) noise runs.
+
+        Returns
+        -------
+        tuple of (dict, float)
+            ``({case: sd}, overall sd)``, in natural-log units.
+
+        Raises
+        ------
+        ValueError
+            If fewer than 2 noise runs of the problem are scored, or they score different cases.
+        """
+        name, cells = self.sub.lab.acceptance.primary_score.name, []
+        for t, run in sorted(self.sub.runs.items()):
+            record = (
+                self.score(t)
+                if run.kind == "noise" and run.problem == problem
+                else None
+            )
+            if record and record["status"] == "ok":
+                cells.append(
+                    {case: m[name] for case, m in record["cases"].items() if name in m}
+                )
+        if len(cells) < 2 or any(c.keys() != cells[0].keys() or not c for c in cells):
+            raise ValueError(
+                f"{problem} needs at least 2 scored noise runs with the same cases, has {len(cells)}"
+            )
+        cases = sorted(cells[0])
+        per_case, overall = seed_spread(
+            np.array([[c[case] for c in cells] for case in cases])
+        )
+        return dict(zip(cases, per_case.tolist(), strict=True)), overall
 
     def released(self, evaluated_at: str) -> bool:
         """Whether the verdict reached at ``evaluated_at`` may be shown now (spec Sec. 2.3, ``evaluation.verdict_release_minutes``; Sec. 3.4).
@@ -538,11 +664,9 @@ class TrialTools:
         ):  # a crash left arms with no record; the lock rules out a live nomination
             if not held["released"] and owner not in known:
                 sub.release(owner)
-        given = {
-            d.target
-            for d in read_decisions(sub.decisions.path)
-            if d.kind == "acceptance"
-        }
+        decisions = read_decisions(sub.decisions.path)
+        given = {d.target for d in decisions if d.kind == "acceptance"}
+        adopted = {d.value["source"] for d in decisions if d.kind == "reference_change"}
         for c in self.candidates():
             if c.verdict is None:
                 self.judge(c)
@@ -559,6 +683,11 @@ class TrialTools:
                 retry = " The same commit may be nominated once more." if sum(x.commit == c.commit and x.approach == c.approach for x in self.candidates(c.problem)) < 2 else ""  # fmt: skip
                 text = f". It ended without a judgment, from the lab or the commit; no agent is given the reason.{retry}" if c.verdict == "not_judged" else ""  # fmt: skip
                 emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}{text}", data={"agent": student})  # fmt: skip
+            if (
+                c.id in given and c.verdict == "adopted" and c.id not in adopted
+            ):  # an adopted refinement is the problem's reference from its release; also after a crash between the two writes
+                append_decision(sub.decisions, kind="reference_change", by="lab_manager", target=c.problem, value={"commit": c.commit, "source": c.id})  # fmt: skip
+                adopted.add(c.id)
             if (
                 c.id in given
             ):  # also after a crash between the two writes: a second release does nothing
@@ -628,14 +757,38 @@ class TrialTools:
             if all(sub.state(t) == "scored" for ts in effective.values() for t in ts):
                 try:
                     new, best = (self.grid(ts) for ts in effective.values())
-                    verdict = acceptance_test(
-                        new, best, lab.acceptance.delta, lab.acceptance.alpha, c.number
-                    )
+                    if (
+                        c.kind == "refinement"
+                    ):  # no acceptance test: adopted if its mean log score (Eq. (1)) is lower than the reference arm's (Q-PLAN-2 Q4 (a); R5-26)
+                        if new.shape != best.shape or not all(
+                            np.isfinite(g).all() and (g > 0).all() for g in (new, best)
+                        ):
+                            raise ValueError(
+                                "the arms have unequal cases or seeds, or a score that is not finite and positive"
+                            )
+                        statistic = float(np.log(new).mean() - np.log(best).mean())
+                        verdict = None
+                    else:
+                        verdict = acceptance_test(
+                            new,
+                            best,
+                            lab.acceptance.delta,
+                            lab.acceptance.alpha,
+                            c.number,
+                        )
                 except ValueError as error:
                     reason = str(error)
                 else:
-                    c.verdict = "accepted" if verdict.accepted else "rejected"
-                    c.statistic, c.bound, c.test, c.rule_commit = verdict.statistic, verdict.upper_bound, "welch", sub.provenance["evaluator"]["private_commit"]  # fmt: skip
+                    if verdict is None:
+                        c.verdict, c.statistic, c.test = ("adopted" if statistic < 0 else "not_adopted"), statistic, "mean_log_score"  # fmt: skip
+                    else:
+                        c.verdict = "accepted" if verdict.accepted else "rejected"
+                        c.statistic, c.bound, c.test = (
+                            verdict.statistic,
+                            verdict.upper_bound,
+                            "welch",
+                        )
+                    c.rule_commit = sub.provenance["evaluator"]["private_commit"]
                     c.rounded_full_score = round_to(
                         float(np.log(new).mean()), lab.acceptance.delta
                     )

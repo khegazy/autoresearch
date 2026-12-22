@@ -167,7 +167,7 @@ DETAIL = {
     "/experiments": rf"(?:A-[0-9]{{{WIDTH['A']},}}|P-[0-9]{{{WIDTH['P']},}})",
     "/trials": rf"T-[0-9]{{{WIDTH['T']},}}",  # visible runs only: an H- or L- id is an unknown page, as on get_trial
     "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
-    "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-[0-9]{{2,}}",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
+    "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-(?:[0-9]{{2,}}|R[0-9]+)",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it

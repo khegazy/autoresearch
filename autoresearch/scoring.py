@@ -244,9 +244,11 @@ def score_trial(
         if {k: v for k, v in stored.items() if k != "scored_at"} == record:
             return stored  # same outputs, same evaluator, same result: change nothing
     if record["status"] != "failed":
-        shutil.rmtree(
-            trial_dir / "cases", ignore_errors=True
-        )  # spec Sec. 4.1: removed after scoring
+        for copy in (
+            "cases",
+            "methods",
+        ):  # spec Sec. 4.1: removed after scoring (``methods/`` of a planted run)
+            shutil.rmtree(trial_dir / copy, ignore_errors=True)
     scores_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record["scored_at"] = utc_now()
     write_durable(path, json.dumps(record, indent=2, sort_keys=True) + "\n")

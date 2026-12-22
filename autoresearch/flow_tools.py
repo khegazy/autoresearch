@@ -95,7 +95,7 @@ PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
-    r"|C-P-[0-9]{3}-[0-9]{2}|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
+    r"|C-P-[0-9]{3}-(?:[0-9]{2}|R[0-9]+)|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
 )
 UNRESOLVED = "the placeholder {{{{{id}:{metric}}}}} does not name a scored trial of this report or a released candidate of its approach"
 
@@ -767,11 +767,19 @@ class FlowTools:
             raise Refusal(
                 "invalid", "from phase 2 an approach names the intent it follows"
             )
+        approaches = list_records(sub.notebook, Approach)
+        replaced = [old for old in approaches if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
+        if (
+            a.refines is not None
+        ):  # the baseline's start refinement (spec Sec. 5.5.4, item 1): from phase 2, one per problem, before its first accepted candidate
+            if sub.lab.lab.phase < 2:
+                raise Refusal("invalid", "refines belongs to phase 2")
+            if any(c.problem == problem.id and c.verdict == "accepted" for c in self.trials.released_candidates()) or any(o.problem == problem.id and o.refines and o.status != "abandoned" and o not in replaced for o in approaches):  # fmt: skip
+                raise Refusal("invalid", f"{problem.id} has an accepted candidate or an approach that refines its baseline already")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
         }
-        replaced = [old for old in list_records(sub.notebook, Approach) if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
         ids = [old.id for old in replaced]
         record = self.make(
             Approach, id=number, originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id,
@@ -1302,6 +1310,13 @@ class FlowTools:
 
         Run when an allocation is filed and again when an approved one is applied.
         """
+        if (
+            self.sub.lab.lab.phase >= 2 and problem.id not in self.sub.ready
+        ):  # the opening runs (spec Sec. 5.5.5)
+            raise Refusal(
+                "invalid",
+                "the problem's opening runs are not finished; you will be told",
+            )
         pool, shares = self.sub.pool(problem), self.sub.allocations(problem.id)
         others = {s: v for s, v in shares.items() if s != student}
         try:  # every student of the lab has a resume record from the lab's start (``lab_manager.start``)

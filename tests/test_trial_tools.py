@@ -503,7 +503,7 @@ def test_an_unagreed_approach_an_unset_delta_and_phase_two_are_refused(tmp_path)
     submit(lab)
     refused = nominate(lab)
     assert refused["code"] == "invalid" and "delta" in refused["reason"]
-    lab = make_phase1(tmp_path / "c", problem={"baseline_commit": "f" * 40}, lab_changes={"lab": {"instance": "test-lab", "site": "test", "phase": 2}})  # fmt: skip
+    lab = make_phase1(tmp_path / "c", problem={"baseline_commit": "f" * 40}, lab_changes={"lab": {"instance": "test-lab", "site": "test", "phase": 2}, "evaluation": {"noise_run": {"template": "poisson", "steps": 100}}})  # fmt: skip
     submit(lab)
     assert nominate(lab)["code"] == "not_offered" and not [
         t for t in lab.sub.runs if t.startswith("H-")

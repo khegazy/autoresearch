@@ -84,6 +84,7 @@ ADDRESSED = frozenset(
         "report.marked",
         "question.answered",
         "approval.decided",
+        "problem.ready",
         "agent.folder_limit",
         "agent.stop_gate_exhausted",
         "agent.replaced",
@@ -120,6 +121,7 @@ STAGE_STATUS = {
 CANDIDATE_STATUS = {
     "under_evaluation": "candidate under hidden evaluation", "accepted": "candidate accepted",
     "rejected": "candidate rejected", "not_judged": "candidate not judged",
+    "adopted": "refined version adopted", "not_adopted": "refined version not adopted",
 }  # fmt: skip
 STUDENT_BLOCK = (
     "No trial is running, no request is open and no report is submitted. No person reads this terminal, so nothing "
@@ -554,8 +556,8 @@ class LabView:
         candidates = max(
             (c for c in ranked if c["approach"] == approach.id),
             key=lambda c: int(
-                c["candidate"].rsplit("-", 1)[1]
-            ),  # by number: C-P-001-100 sorts before C-P-001-99 as text
+                c["candidate"].rsplit("-", 1)[1].removeprefix("R")
+            ),  # by number: C-P-001-100 sorts before C-P-001-99 as text; a refinement's id ends in R<k>
             default=None,
         )
         ended = next(
