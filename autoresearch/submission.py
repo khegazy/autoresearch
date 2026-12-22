@@ -56,7 +56,7 @@ from datetime import time as day_time
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx
 import yaml
@@ -120,6 +120,9 @@ from autoresearch.trial import (
     utc_now,
     write_durable,
 )
+
+if TYPE_CHECKING:  # ``library`` imports ``trial_tools``, which imports this module
+    from autoresearch.library import Library
 
 logger = logging.getLogger(__name__)
 
@@ -395,6 +398,14 @@ class Wandb(Keys):
         return f"{WANDB_APP}/{self.entity}/{self.project}/runs/{run_id}"
 
 
+class LibraryKeys(Keys):
+    """``library`` of ``lab.yaml`` (Proposed, package B): ``contact`` is a contact address of the owner for Crossref's polite pool; ``null`` (the default) sends the generic client name alone."""
+
+    contact: str | None = Field(
+        None, pattern=r"^[^\s<>\"']+@[^\s<>\"']+$", max_length=200
+    )
+
+
 class Settings(Keys):
     """The keys of ``lab.yaml`` that submission and the lab tools read (Sec. 2.3); node-hours become integer milli-node-hours."""
 
@@ -412,6 +423,7 @@ class Settings(Keys):
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
     wandb: Wandb | None = None
+    library: LibraryKeys = LibraryKeys()
 
     def wandb_run(self, trial: str) -> str:
         """Return the W&B run id of a trial: ``<lab instance>--<trial id>`` (D-072, Q-UI-19).
@@ -666,6 +678,9 @@ class Submission:
         (:meth:`prepare_submit`). ``None`` (tests) gives ``fetch`` no bundle.
     clock : callable
         ``clock() -> datetime`` (UTC); every wait and expiry of this class reads it, so a test sets the time.
+    library : Library, optional
+        From phase 2, the fetched range's ``# Ref:`` comments are checked against it (:meth:`submit_trial`); also the citation
+        check of ``FlowTools`` (one library, owned here).
     """
 
     def __init__(
@@ -673,7 +688,7 @@ class Submission:
         events: JsonlLog, decisions: JsonlLog, clients: dict[str, httpx.Client],
         agent_state: Callable[[str], str], fetch: Callable[[Agent, Approach, Path | None], str], provenance: dict[str, Any],
         bundle: Callable[[Agent, Approach], Path] | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        folder_over: Callable[[str], str | None] = lambda agent: None,
+        folder_over: Callable[[str], str | None] = lambda agent: None, library: Library | None = None,
     ) -> None:  # fmt: skip
         if site.site not in lab.budget.project:
             raise ValueError(f"budget.project has no entry for the site {site.site!r}")
@@ -685,7 +700,12 @@ class Submission:
         self.state_dir, self.root = private / "state", root
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
-        self.bundle, self.clock, self.folder_over = bundle, clock, folder_over
+        self.bundle, self.clock, self.folder_over, self.library = (
+            bundle,
+            clock,
+            folder_over,
+            library,
+        )
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
             str, dict[str, Any]
@@ -1206,6 +1226,13 @@ class Submission:
             commit = self.gate3(
                 self.fetch, agent, approach, bundle
             )  # gate 3 (the lab derives the ref; the caller names none)
+            if (
+                self.library is not None and self.lab.lab.phase >= 2
+            ):  # gate 3.6, phase2 Sec. 2.10: flags, never refuses; the range is what the approach's previous commit lacks
+                before = next((r.commit for r in reversed(self.runs.values()) if r.kind == "agent" and r.approach == approach.id), f"refs/heads/{self.lab.project.main_branch}")  # fmt: skip
+                self.library.flag_citations(
+                    self.root / "project", before, commit, agent.lab_id
+                )
         finally:
             if bundle is not None:
                 bundle.unlink(

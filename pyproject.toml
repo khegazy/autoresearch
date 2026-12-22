@@ -22,6 +22,8 @@ dependencies = [
   "websockets>=14,<17",
   "wandb>=0.31.3",  # the upload child of ``Submission.upload`` (D-072); the names of ``rread.WANDB_SETTINGS`` are those of this version
   "ruamel-yaml>=0.18",
+  "pybtex>=0.24",  # the library's BibTeX entries and author names (``autoresearch/library.py``; docs/design/library.qmd Section 7)
+  "defusedxml>=0.7",  # arXiv's Atom reply is untrusted XML
 ]
 
 [project.scripts]
