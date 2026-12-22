@@ -20,7 +20,7 @@ import json
 import math
 import re
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -62,11 +62,6 @@ HIDDEN_KINDS = (
     "full_eval",
     "locked_test",
 )  # runs whose outputs are kept and that a patched hidden scoring re-scores
-# A patch line that changes more than file text: a rename, a copy, a mode change, a binary file or a link (spec Sec. 5.2: only text edits of the evaluator).
-PATCH_REFUSED = re.compile(
-    r"^(?:rename |copy |similarity |old mode|new mode|new file mode 120000|GIT binary patch|Binary files )",
-    re.M,
-)
 
 
 class RuleParameters(Strict):
@@ -131,27 +126,6 @@ class WhatIf(Strict):
     patch: bool = Field(False, description="Score `trials` with the fault report's patch; returns a WI id at once.")  # fmt: skip
     hidden: bool = Field(False, description="With `patch`: ask the owner to run the patch on hidden cases. You learn only the owner's decision.")  # fmt: skip
     run: str | None = Field(None, max_length=32, description="A WI id alone: its results once released.")  # fmt: skip
-
-
-def patch_files(patch: str) -> list[str]:
-    """Return the file names a unified diff changes, relative to the repository (the ``b/`` side of each ``diff --git`` line); ``ValueError`` if it is not plainly a text edit.
-
-    The patch may not rename, copy, change a mode, hold a binary or link, or name a path with ``..`` or a leading ``/``. Used for the check of
-    ``report_fault`` and, for the owner's page, to name the files the private evaluator replaces.
-    """
-    names = re.findall(r"^diff --git a/(\S+) b/(\S+)$", patch, re.M)
-    if (
-        not names
-        or PATCH_REFUSED.search(patch)
-        or any(
-            a != b or ".." in PurePosixPath(b).parts or b.startswith("/")
-            for a, b in names
-        )
-    ):
-        raise ValueError(
-            "a patch is a plain unified diff (`git diff`) of text files: no rename, copy, mode change, binary file or link"
-        )
-    return [b for _, b in names]
 
 
 class Investigator:
@@ -243,20 +217,8 @@ class Investigator:
         body = a.suspected_fault
         if a.patch is not None:
             evaluator = sub.lab.project.working_evaluator
-            folder = PurePosixPath(evaluator.path).parent.as_posix()
             if len(a.patch.encode()) > MAX_PATCH_BYTES:
                 raise Refusal("too_long", f"a patch is at most {MAX_PATCH_BYTES} bytes")
-            try:
-                files = patch_files(a.patch)
-            except ValueError as error:
-                raise Refusal("invalid", str(error)) from None
-            if (folder == "." and files != [evaluator.path]) or (
-                folder != "." and not all(f.startswith(folder + "/") for f in files)
-            ):
-                raise Refusal(
-                    "invalid",
-                    f"a patch may touch only files below {folder}/ (the working evaluator's folder)",
-                )
             with tempfile.TemporaryDirectory(dir=sub.root) as scratch:
                 (Path(scratch) / "patch.diff").write_text(a.patch)
                 try:  # the check is the scorer's own staging: export, then ``git apply`` (Sec. 5.5.7, item 5)
@@ -265,12 +227,15 @@ class Investigator:
                         evaluator.commit,
                         Path(scratch) / "export",
                         None,
-                        Path(scratch) / "patch.diff",
+                        (Path(scratch) / "patch.diff", evaluator.scope),
                     )
-                except RuntimeError as error:
+                except (
+                    RuntimeError,
+                    ValueError,
+                ) as error:  # not a plain edit of the evaluator's files, or does not apply
                     raise Refusal(
                         "invalid",
-                        f"the patch does not apply to {evaluator.path}'s commit: {str(error)[:200]}",
+                        f"the patch is refused ({evaluator.scope} only, plain text edits) or does not apply to {evaluator.path}'s commit: {str(error)[:200]}",
                     ) from None
             fields["patch_sha256"] = hashlib.sha256(a.patch.encode()).hexdigest()
             (sub.state_dir / "patches").mkdir(mode=0o700, exist_ok=True)
@@ -715,10 +680,9 @@ def owner_section(trials: TrialTools, request: ApprovalRequest) -> dict[str, Any
         out["overlaid"] = sorted(
             replaced
             & set(
-                patch_files(
-                    (
-                        sub.state_dir / "patches" / f"{change['patch_sha256']}.diff"
-                    ).read_text()
+                scoring.patch_files(
+                    sub.state_dir / "patches" / f"{change['patch_sha256']}.diff",
+                    sub.root,
                 )
             )
         )

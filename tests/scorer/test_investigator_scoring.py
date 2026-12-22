@@ -61,9 +61,11 @@ def repos(tmp_path):
 def test_the_order_is_export_then_patch_then_overlay(tmp_path, repos):
     public, commit, private, secret, patch = repos
     plain = scoring.stage_evaluator(public, commit, tmp_path / "plain")
-    working = scoring.stage_evaluator(public, commit, tmp_path / "working", None, patch)
+    working = scoring.stage_evaluator(
+        public, commit, tmp_path / "working", None, (patch, "evaluator")
+    )
     hidden = scoring.stage_evaluator(
-        public, commit, tmp_path / "hidden", (private, secret), patch
+        public, commit, tmp_path / "hidden", (private, secret), (patch, "evaluator")
     )
     assert (
         plain / "evaluator" / "helper.py"
@@ -84,7 +86,9 @@ def test_a_patch_that_does_not_apply_leaves_no_folder_and_raises(tmp_path, repos
     bad = tmp_path / "bad.diff"
     bad.write_text(patch_text(**{"helper.py": "something else\n"}))
     with pytest.raises(RuntimeError):
-        scoring.stage_evaluator(public, commit, tmp_path / "x", None, bad)
+        scoring.stage_evaluator(
+            public, commit, tmp_path / "x", None, (bad, "evaluator")
+        )
     assert not (tmp_path / "x").exists() and not list(tmp_path.glob("x.tmp.*"))
 
 
@@ -139,7 +143,7 @@ def test_the_score_child_scores_a_staged_copy_with_the_patch_and_removes_the_cop
     scoring.score_trial(box.trials / "T-000001", box.state / "runs" / "T-000001" / "scores", eval_src=box.root / "eval", evaluator="ev.py", version="v1", lab="testlab", podman_scratch=box.root / "podman", flags=["--network=none"], timeout_s=30, keep_dir=kept(box), keep_room=1 << 20)  # fmt: skip
     stage_to = box.trials / "HW-000001"
     request = {
-        "op": "score", "repo": str(public), "commit": commit, "host_path": scoring.HOST_PATH, "private": [str(private), secret], "patch": str(patch), "stage": str(kept(box)),
+        "op": "score", "repo": str(public), "commit": commit, "host_path": scoring.HOST_PATH, "private": [str(private), secret], "patch": [str(patch), "evaluator"], "stage": str(kept(box)),
         "kwargs": {
             "trial_dir": str(stage_to), "scores_dir": str(box.state / "what_if" / "HW-000001" / "T-000001"), "eval_src": str(box.root / "staged" / "hw"),
             "evaluator": "evaluator/ev.py", "version": "hw-version", "case_set": "sel-v1", "refs_src": None, "lab": "testlab",
@@ -164,3 +168,108 @@ def test_the_score_child_scores_a_staged_copy_with_the_patch_and_removes_the_cop
     assert not (
         box.state / "runs" / "T-000001" / "scores" / "hw-version.json"
     ).exists()  # never where a trial's score is read
+
+
+# ------------------------------------------------------- what a patch may be, and what a patched tree may hold
+
+LINK = "diff --git a/evaluator/link.py b/evaluator/link.py\nnew file mode 120000\n--- /dev/null\n+++ b/evaluator/link.py\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n"  # fmt: skip
+NEW = "diff --git a/evaluator/new.py b/evaluator/new.py\nnew file mode 100755\n--- /dev/null\n+++ b/evaluator/new.py\n@@ -0,0 +1 @@\n+x = 1\n"  # fmt: skip
+
+
+@pytest.mark.parametrize("text, reason", [
+    (LINK, "link"),
+    (LINK.replace("120000", "100644").replace("/etc/passwd", "x = 1"), None),  # the same file as a regular one is allowed
+    (NEW, None),
+    ("diff --git a/evaluator/helper.py b/evaluator/helper.py\nold mode 100644\nnew mode 100755\n", "mode"),
+    ("diff --git a/evaluator/helper.py b/evaluator/other.py\nsimilarity index 100%\nrename from evaluator/helper.py\nrename to evaluator/other.py\n", "rename"),
+    ("diff --git a/evaluator/helper.py b/evaluator/copy.py\nsimilarity index 100%\ncopy from evaluator/helper.py\ncopy to evaluator/copy.py\n", "copy"),
+    ("diff --git a/evaluator/b.bin b/evaluator/b.bin\nnew file mode 100644\nBinary files /dev/null and b/evaluator/b.bin differ\n", "binary"),
+    ("", "empty"),
+    (patch_text(**{"helper.py": PUBLIC_HELPER}).replace("evaluator/helper.py", "evaluator/../helper.py"), "dots"),
+])  # fmt: skip
+def test_a_patch_is_read_as_git_reads_it_and_only_a_plain_text_edit_passes(
+    tmp_path, text, reason
+):
+    diff = tmp_path / "p.diff"
+    diff.write_text(text)
+    if reason is None:
+        assert scoring.patch_files(diff, tmp_path, "evaluator")
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            scoring.patch_files(diff, tmp_path, "evaluator")
+
+
+def test_the_names_are_those_of_the_file_lines_that_git_reads_not_those_of_the_header(
+    tmp_path,
+):
+    """A header that names the evaluator over file lines that name another file: git changes the other file, so the folder check must refuse it."""
+    diff = tmp_path / "p.diff"
+    diff.write_text(patch_text(**{"helper.py": PUBLIC_HELPER}).replace("--- a/evaluator/helper.py\n+++ b/evaluator/helper.py", "--- a/feature.py\n+++ b/feature.py"))  # fmt: skip
+    assert scoring.patch_files(diff, tmp_path) == ["feature.py"]
+    with pytest.raises(ValueError, match="only evaluator"):
+        scoring.patch_files(diff, tmp_path, "evaluator")
+
+
+def test_a_scope_that_is_one_file_allows_that_file_only(tmp_path):
+    diff = tmp_path / "p.diff"
+    diff.write_text(patch_text(**{"ev.py": "x\n"}))
+    assert scoring.patch_files(diff, tmp_path, "evaluator/ev.py") == ["evaluator/ev.py"]
+    with pytest.raises(ValueError):
+        scoring.patch_files(
+            diff, tmp_path, "evaluator/e"
+        )  # a name that only starts the same way
+
+
+def test_git_is_told_to_make_no_links_and_to_skip_every_path_outside_the_scope(
+    tmp_path, repos, monkeypatch
+):
+    public, commit, _, _, patch = repos
+    calls = []
+    real = scoring.lab_git
+    monkeypatch.setattr(
+        scoring, "lab_git", lambda repo, *args: calls.append(args) or real(repo, *args)
+    )
+    scoring.stage_evaluator(
+        public, commit, tmp_path / "staged", None, (patch, "evaluator")
+    )
+    (apply,) = [
+        a
+        for a in calls
+        if "apply" in a and "--numstat" not in a and "--summary" not in a
+    ]
+    assert apply[:3] == ("-c", "core.symlinks=false", "apply") and {"--include=evaluator", "--include=evaluator/*", "--exclude=*"} <= set(apply)  # fmt: skip
+
+
+def test_a_staged_tree_with_a_link_in_it_is_refused_and_leaves_no_folder(tmp_path):
+    """A link inside the folder passes the archive's ``data`` filter; the walk after the patch refuses it, since the scorer would follow it on the host."""
+    public = tmp_path / "public"
+    commit = repository(public, {"evaluator/helper.py": PUBLIC_HELPER})
+    (public / "evaluator" / "link.py").symlink_to("helper.py")
+    git(public, "add", "-A"), git(public, "commit", "-qm", "link")
+    commit = git(public, "rev-parse", "HEAD")
+    patch = tmp_path / "patch.diff"
+    patch.write_text(patch_text(**{"helper.py": PUBLIC_HELPER}))
+    with pytest.raises(RuntimeError, match=r"link\.py"):
+        scoring.stage_evaluator(
+            public, commit, tmp_path / "x", None, (patch, "evaluator")
+        )
+    assert not (tmp_path / "x").exists() and not list(tmp_path.glob("x.tmp.*"))
+    assert scoring.stage_evaluator(
+        public, commit, tmp_path / "y"
+    ).is_dir()  # an unpatched export is as before
+
+
+def test_the_evaluator_is_copied_with_its_links_as_links(lab, monkeypatch):
+    """``score_trial`` copies ``eval_src`` for the container; a link must be copied as a link and never followed to the host file it names."""
+    box = lab
+    seen = []
+    real = scoring.shutil.copytree
+    monkeypatch.setattr(
+        scoring.shutil,
+        "copytree",
+        lambda *a, **k: seen.append((a[0], k.get("symlinks"))) or real(*a, **k),
+    )
+    (box.root / "host_secret").write_text("S")
+    (box.root / "eval" / "link").symlink_to(box.root / "host_secret")
+    scoring.score_trial(box.trials / "T-000001", box.state / "runs" / "T-000001" / "scores", eval_src=box.root / "eval", evaluator="ev.py", version="v1", lab="testlab", podman_scratch=box.root / "podman", flags=["--network=none"], timeout_s=30, keep_dir=kept(box), keep_room=1 << 20)  # fmt: skip
+    assert (box.root / "eval", True) in seen

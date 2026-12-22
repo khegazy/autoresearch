@@ -23,7 +23,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
@@ -185,7 +185,9 @@ def score_trial(
         shutil.rmtree(score, ignore_errors=True)  # whatever a crash left
         score.mkdir(mode=0o700)
         try:
-            shutil.copytree(eval_src, score / "eval")
+            shutil.copytree(
+                eval_src, score / "eval", symlinks=True
+            )  # a link is copied as a link, never followed to the host file it names
             mounts = [
                 (trial_dir / "out", scorer.IN, ":ro"),
                 (score / "eval", scorer.EVAL, ":ro"),
@@ -316,12 +318,59 @@ def keep_outputs(trial_dir: Path, record: dict, dest: Path, room: int) -> bool:
         return False
 
 
+def patch_files(patch: Path, cwd: Path, scope: str | None = None) -> list[str]:
+    """Return the files a unified diff changes, as git itself reads them; refuse anything but a plain edit of text files.
+
+    Names come from ``git apply --numstat -z`` and modes from ``--summary``, so no pattern of mine can read the diff differently from git.
+    Refused (``ValueError``; a diff that git cannot read, such as an empty one, is a ``RuntimeError`` from git): a rename, a copy, a mode change, a created or deleted file of a mode other than 100644 or 100755
+    (git lists none for a file made with the default mode; no link passes), a binary change, a name with ``..`` or a leading ``/``, and a name outside ``scope``.
+
+    Parameters
+    ----------
+    patch : pathlib.Path
+        The diff file.
+    cwd : pathlib.Path
+        A folder outside any git work tree (inside one, ``git apply`` skips paths outside the current folder).
+    scope : str, optional
+        The one file, or the folder, relative to the repository root, that the diff may change.
+
+    Returns
+    -------
+    list of str
+        The changed paths, relative to the repository root.
+    """
+    entries = lab_git(cwd, "apply", "--numstat", "-z", "--", str(patch)).split(
+        "\0"
+    )  # "<added>\t<deleted>\t<path>"; "-" counts for a binary file
+    names = [
+        e.split("\t", 2)[2] for e in entries if e and re.fullmatch(r"\d+\t\d+\t.+", e)
+    ]
+    plain = all(re.fullmatch(r"\d+\t\d+\t.+", e) for e in entries if e) and all(
+        re.fullmatch(r" (create|delete) (mode 100(644|755) |(?!mode ))\S.*", line)
+        for line in lab_git(cwd, "apply", "--summary", "--", str(patch)).splitlines()
+    )  # a rename lists "\t\t" and two names, so only a plain edit passes both
+    if not names or not plain:
+        raise ValueError(
+            "a patch is a plain unified diff of text files: no rename, copy, mode change, binary file or link"
+        )
+    for name in names:
+        if (
+            ".." in PurePosixPath(name).parts
+            or name.startswith("/")
+            or (
+                scope is not None and name != scope and not name.startswith(scope + "/")
+            )
+        ):
+            raise ValueError(f"a patch may change only {scope}, not {name}")
+    return names
+
+
 def stage_evaluator(
     repo: Path,
     commit: str,
     dest: Path,
     private: tuple[Path, str] | None = None,
-    patch: Path | None = None,
+    patch: tuple[Path, str] | None = None,
 ) -> Path:
     """Export ``commit`` of the lab's clone to ``dest`` (once): the folder :func:`score_trial` takes as ``eval_src``.
 
@@ -343,11 +392,13 @@ def stage_evaluator(
         The private repository and its commit, for a hidden kind: only its ``evaluator/`` folder is
         extracted, over the export of ``commit`` (so the private evaluator finds the public package
         it imports). Never the cases or references: those are staged apart (``refs_src``).
-    patch : pathlib.Path, optional
-        A unified diff (a fault report's, ``state/patches/<sha256>.diff``) applied with ``git apply`` to the export of ``commit``
+    patch : tuple of (pathlib.Path, str), optional
+        A unified diff (a fault report's, ``state/patches/<sha256>.diff``) and the one file or folder it may change (``WorkingEvaluator.scope``), applied with ``git apply`` to the export of ``commit``
         *before* the private overlay, so on a hidden run the parts of the patch in files the overlay replaces are undone (spec
         Sec. 5.5.7, item 5: export, patch, overlay, in this order). The caller names ``dest`` by the commit, the patch's hash and
-        the private commit, so a patched copy never takes the place of the unpatched one.
+        the private commit, so a patched copy never takes the place of the unpatched one. It is read by :func:`patch_files` (a plain text
+        edit inside the scope), applied with symbolic links switched off and with every other path skipped, and the tree is refused after it if
+        any entry is not a regular file or a folder.
 
     Returns
     -------
@@ -357,9 +408,9 @@ def stage_evaluator(
     Raises
     ------
     ValueError
-        If ``commit`` is not a full hash.
+        If ``commit`` is not a full hash, or ``patch`` is not a plain edit of text files inside ``scope``.
     RuntimeError
-        If git cannot archive it or cannot apply ``patch``.
+        If git cannot archive it or cannot apply ``patch``, or the patched tree holds anything but regular files and folders.
     """
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"{commit!r} is not a full commit hash")
@@ -386,7 +437,17 @@ def stage_evaluator(
                 )  # the lab's own commit; the "data" filter refuses links out of the folder
             archive.unlink()
             if patch is not None and source == repo:
-                lab_git(partial, "apply", "--", str(patch))
+                diff, scope = patch
+                patch_files(diff, partial, scope)
+                lab_git(partial, "-c", "core.symlinks=false", "apply", f"--include={scope}", f"--include={scope}/*", "--exclude=*", "--", str(diff))  # fmt: skip
+                for entry in partial.rglob(
+                    "*"
+                ):  # a link or device left by the patch would be followed by the scorer (the "data" filter covered only the archive)
+                    if not (
+                        stat.S_ISREG(mode := entry.lstat().st_mode)
+                        or stat.S_ISDIR(mode)
+                    ):
+                        raise RuntimeError(f"the patched tree holds {entry.relative_to(partial)}, which is not a regular file or a folder")  # fmt: skip
     except (
         BaseException
     ):  # a patch that does not apply, or git that fails: no partial folder stays

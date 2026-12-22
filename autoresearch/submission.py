@@ -55,7 +55,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx
@@ -256,6 +256,12 @@ class WorkingEvaluator(Keys):
 
     path: str
     commit: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+    @property
+    def scope(self) -> str:
+        """The file or folder a fault report's patch may change: the evaluator's folder, or its one file when it sits at the repository root."""
+        folder = PurePosixPath(self.path).parent.as_posix()
+        return self.path if folder == "." else folder
 
 
 class ProjectKeys(Keys):
@@ -2924,7 +2930,7 @@ class Submission:
         }  # fmt: skip
         if keep:
             kwargs |= {"keep_dir": str(self.state_dir / "outputs" / trial), "keep_room": max(0, int(self.lab.evaluation.keep_hidden_outputs_gib * 2**30) - self.outputs_kept())}  # fmt: skip
-        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.state_dir.parent), job.private_commit if job else private] if hidden else None, "patch": patch and str(patch), "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
+        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.state_dir.parent), job.private_commit if job else private] if hidden else None, "patch": patch and [str(patch), evaluator.scope], "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
         if hw:
             self.scorer_hold = time.monotonic() + timeout
         self.scorer = (

@@ -85,7 +85,7 @@ from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
-from autoresearch.investigator import HIDDEN_KINDS, owner_section
+from autoresearch.investigator import HIDDEN_KINDS, MAX_PATCH_BYTES, owner_section
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
@@ -1231,7 +1231,7 @@ class Console:
                 f"<h4>Timing channel</h4><p>Approving lets agent-written code read hidden cases. The time it takes could carry information out, so read the patch for timing behaviour "
                 f"(loops, sleeps, or work whose amount depends on case values). Each hidden run is scored alone, when no other scoring is queued or running; each holds the scorer for exactly {minutes:g} minutes "
                 f"and is killed then if it still runs (listed as timed out). {runs} hidden runs of {t(s.change['problem'])} exist now, so the scorer is held up to {runs * minutes:g} minutes; "
-                f"a visible scoring that arrives meanwhile waits at most {minutes:g} minutes.</p><h4>Patch</h4><pre>{t(patch)}</pre>"
+                f"a visible scoring that arrives meanwhile waits at most {minutes:g} minutes.</p><h4>Patch</h4><pre>{t(patch, limit=MAX_PATCH_BYTES)}</pre>"
                 f"<p>Files of the patch that your private evaluator replaces on hidden cases (those parts will not take effect there): {t(', '.join(section['overlaid']) or 'none')}</p>"
             )
         return html + f"<h4>Owner-only section</h4><pre>{t(json.dumps(section, indent=1, sort_keys=True, default=str), limit=20000)}</pre>"  # fmt: skip

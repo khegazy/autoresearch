@@ -462,7 +462,7 @@ def score(request: dict[str, Any]) -> None:
     """Child side of ``score``: stage the evaluator export if it is missing, then call ``score_trial``.
 
     ``request["private"]`` (a hidden kind: ``[private repository, its commit]``) lays the private ``evaluator/`` over the export,
-    ``request["patch"]`` applies a fault report's diff to the public export first (spec Sec. 5.5.7, item 5), and ``request["stage"]``
+    ``request["patch"]`` (``[diff file, scope]``) applies a fault report's diff to the public export first (spec Sec. 5.5.7, item 5), and ``request["stage"]``
     names a folder of saved outputs (``state/outputs/<H-id>/``) that is copied to ``kwargs["trial_dir"]`` for the scoring and removed after it.
     """
     from autoresearch import scoring
@@ -477,7 +477,7 @@ def score(request: dict[str, Any]) -> None:
     )
     scoring.stage_evaluator(
         Path(request["repo"]), request["commit"], Path(request["kwargs"]["eval_src"]),
-        private and (Path(private[0]), private[1]), patch and Path(patch),
+        private and (Path(private[0]), private[1]), patch and (Path(patch[0]), patch[1]),
     )  # fmt: skip
     kwargs = {
         k: Path(v) if k in PATH_KEYS and v is not None else v

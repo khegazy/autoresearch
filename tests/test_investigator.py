@@ -23,7 +23,7 @@ from autoresearch.acceptance import (
     candidate_level,
 )
 from autoresearch.checkers import ANSWER_KEYS
-from autoresearch.investigator import Investigator, owner_section, patch_files
+from autoresearch.investigator import MAX_PATCH_BYTES, Investigator, owner_section
 from autoresearch.lab_tools import make_handler
 from autoresearch.pings import _HIDDEN_ID
 from autoresearch.records import (
@@ -173,8 +173,12 @@ def test_a_patch_is_kept_by_its_hash_and_must_apply_to_the_evaluator(lab):
 
 @pytest.mark.parametrize("patch", [
     PATCH.replace("evaluator/evaluate.py", "feature.py"),  # outside the evaluator's folder
-    PATCH.replace("diff --git a/evaluator/evaluate.py b/evaluator/evaluate.py", "diff --git a/evaluator/evaluate.py b/evaluator/other.py"),  # a rename
-    PATCH + "rename from evaluator/helper.py\n",
+    "diff --git a/evaluator/evaluate.py b/evaluator/other.py\nsimilarity index 100%\nrename from evaluator/evaluate.py\nrename to evaluator/other.py\n",  # a rename
+    "diff --git a/evaluator/helper.py b/evaluator/copy.py\nsimilarity index 100%\ncopy from evaluator/helper.py\ncopy to evaluator/copy.py\n",  # a copy
+    PATCH.replace("--- a/evaluator/evaluate.py\n+++ b/evaluator/evaluate.py", "--- a/feature.py\n+++ b/feature.py"),  # the header names the evaluator, the file lines (which git reads) another file
+    "diff --git a/evaluator/link.py b/evaluator/link.py\nnew file mode 120000\n--- /dev/null\n+++ b/evaluator/link.py\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n",  # a link
+    PATCH.replace("--- a/", "old mode 100644\nnew mode 100755\n--- a/"),  # a mode change
+    "diff --git a/evaluator/b.bin b/evaluator/b.bin\nnew file mode 100644\nBinary files /dev/null and b/evaluator/b.bin differ\n",  # a binary file
     PATCH.replace("evaluator/", "evaluator/../"),
     "not a patch",
     PATCH + " " * (64 * 1024),
@@ -186,13 +190,6 @@ def test_a_patch_that_is_more_than_a_text_edit_below_the_evaluator_is_refused(
     assert not (lab.sub.state_dir / "patches").exists() or not list(
         (lab.sub.state_dir / "patches").glob("*.diff")
     )
-
-
-def test_patch_files_names_the_changed_files_and_refuses_what_is_not_text():
-    assert patch_files(PATCH) == ["evaluator/evaluate.py"]
-    for bad in ("", PATCH + "GIT binary patch\n", PATCH + "new file mode 120000\n"):
-        with pytest.raises(ValueError, match="plain unified diff"):
-            patch_files(bad)
 
 
 def declined_fault(lab, **fields):
@@ -659,10 +656,10 @@ def finished_trial(lab, seed=20, kind="agent", **fields):
     return trial
 
 
-def patched_study(lab, parameters=None):
+def patched_study(lab, parameters=None, patch=PATCH):
     """A study on a fault with a patch, with noise runs; return ``(agent, fault id)``."""
     noise_runs(lab)
-    fault, _, agent = study(lab, patch=PATCH, parameters=parameters)
+    fault, _, agent = study(lab, patch=patch, parameters=parameters)
     return agent, fault
 
 
@@ -686,7 +683,8 @@ def test_a_patched_what_if_is_scored_after_the_visible_trials_and_changes_no_sco
     )
     kwargs = request["kwargs"]
     assert (
-        request["patch"] == str(lab.sub.state_dir / "patches" / f"{sha}.diff")
+        request["patch"]
+        == [str(lab.sub.state_dir / "patches" / f"{sha}.diff"), "evaluator"]
         and request["private"] is None
         and kwargs["refs_src"] is None
     )
@@ -921,7 +919,7 @@ def test_an_hw_scoring_starts_only_when_nothing_else_is_queued_or_running(lab, c
         1,
         60 - 15,
     )  # the container ends before the child does
-    assert sidecar["stage"] == str(lab.sub.state_dir / "outputs" / first) and sidecar["patch"] == str(lab.sub.state_dir / "patches" / f"{sha}.diff")  # fmt: skip
+    assert sidecar["stage"] == str(lab.sub.state_dir / "outputs" / first) and sidecar["patch"] == [str(lab.sub.state_dir / "patches" / f"{sha}.diff"), "evaluator"]  # fmt: skip
     assert sidecar["private"] == [
         str(lab.sub.state_dir.parent),
         lab.sub.provenance["evaluator"]["private_commit"],
@@ -1403,3 +1401,22 @@ def test_the_events_of_the_hidden_request_and_of_a_hw_job_are_hidden_class(lab):
         and _HIDDEN_ID.search("see HW-000123 here")
         and not _HIDDEN_ID.search("AHW-000123")
     )
+
+
+def test_the_owner_sees_the_whole_patch_up_to_the_one_size_limit(lab, tmp_path):
+    """The page may not cut a patch that the owner is asked to approve (the limit is ``MAX_PATCH_BYTES``, the same as the filing's)."""
+    filler = "".join(f"+# filler line {i:05d} " + "x" * 60 + "\n" for i in range(650))
+    big = (
+        PATCH.replace("@@ -1,2 +1,2 @@", f"@@ -1,2 +1,{652} @@")
+        + filler
+        + "+# LAST-LINE-OF-THE-PATCH\n"
+    )
+    assert (
+        40_000 < len(big) <= MAX_PATCH_BYTES and len(big) > 20_000
+    )  # more than the usual cut of an agent text on a page
+    owner, _ = pages(lab, tmp_path)
+    private_repo(lab)
+    agent, _ = patched_study(lab, patch=big)
+    hidden_request(lab, agent)
+    html = owner.get("/needs").text
+    assert "LAST-LINE-OF-THE-PATCH" in html and "filler line 00649" in html and "…" not in html.split("<h4>Patch</h4>")[1].split("</pre>")[0]  # fmt: skip
