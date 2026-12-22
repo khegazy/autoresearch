@@ -95,7 +95,7 @@ and the Phase 1 code it extends. Section 2.16 lists what is deferred past Phase 
   and it is not re-tuned when first beaten. A tuned version replaces the reference if its mean log score (Eq. (1))
   is lower in the comparison batch, with no acceptance test (R5-26).
 - **Open:** gate 8a needs a count of rounds, and no tool says which batch ends a round
-  (`issues/rounds_are_not_counted.md`, whose proposed fix is a flag on the comparison batch). The `refinement.*`
+  (built in package L: a flag on the comparison batch; D-133). The `refinement.*`
   settings are marked "from phase 3" (spec Sec. 2.3). Question Q-TRUST-5 asks whether Phase 2 builds gate 8a for the
   baseline only.
 - **Extends:** `Submission.check_call` (gate 8, `EXTENSION` at `submission.py:1154`), `TrialTools.current_best`.

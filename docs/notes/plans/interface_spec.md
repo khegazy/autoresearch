@@ -817,7 +817,9 @@ The extra field is a field of the decision-log entry itself: `verdict` on an
 
 Every `mark` entry carries `record_sha256`, the SHA-256 of the canonical encoding (Section
 3.4, "Approval request subjects") of the record's author fields (the fields labelled A in
-Section 3.3) and its body, so fields the lab fills later do not change it (review W27). The
+Section 3.3) and its body, so fields the lab fills later do not change it (review W27). An author
+field added after Phase 1 (`refines`) is hashed only when it is set, so a record written before it
+existed keeps its hash and no approval goes stale (D-132). The
 hash covers a report's placeholders, not the numbers filled into them: a re-score under a
 new evaluator version keeps the mark, and the report page shows the evaluator version of
 the values it displays (review R3-27). The console form submits the hash it showed,
@@ -1596,7 +1598,7 @@ relative to that stored value is not applied; it files a `direction_change` requ
       before the problem's first accepted candidate there are no refinements. An ablation
       (an approach with `ablates` set) runs on the working evaluation only and ends after
       `ablation.max_rounds` rounds; its budget is agreed like any approach's (Q-PLAN-13 (a),
-      R5-33). **Counting rounds** (revision 6; issue `rounds_are_not_counted.md`; D-124): a round
+      R5-33). **Counting rounds** (revision 6; Section 5.5.4; D-124, D-133): a round
       is one comparison batch, submitted with `submit_trial(..., comparison: true)`; the lab adds
       the reference arm and counts the distinct `comparison.round` values of the approach's run
       records, at submission. A comparison batch takes no overrides. A comparison past `refinement.max_rounds`, or any trial of the
@@ -1887,7 +1889,10 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    candidate record has `kind: refinement`, its own id form `C-<P>-R<k>`, `number` and `level` null,
    and no acceptance test; `number` counts kind `candidate` only, so the refinement moves no later
    candidate's level. It runs on the hidden server against the reference, in the same pair of jobs,
-   and counts against `budget.problem.full_evals`. Its verdict is `adopted` if the chosen arm's mean
+   and counts against `budget.problem.full_evals`. The nomination is refused (`invalid`) if its commit is
+   the reference commit itself, and an approach nominates one refined version: a second commit is refused,
+   and a `not_judged` one may be nominated again once, at the same commit only (Section 4; D-090).
+   Refinement ids are `R` followed by a positive integer without a leading zero (`R[1-9][0-9]*`). Its verdict is `adopted` if the chosen arm's mean
    log score (Eq. (1)) is lower than the reference arm's, else `not_adopted` (Q-PLAN-2 Q4 (a),
    R5-26), or `not_judged` by the failed-seed rule of Section 4. It is released at the release time
    with its rounded score, like any verdict, and the gap flag applies to it. The leaderboard lists
@@ -1898,7 +1903,12 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    request with a `capability_rejected` decision; with neither, `baseline_commit`. The lab writes
    `reference_change` (`{commit, source}`, Section 3.4) for two events only: an adopted refinement,
    at its release time with its `acceptance` entry, and a shared bug fix's merge (Section 5.5.6).
-   Whenever the derived reference changes, the lab pushes it with `lab_git` to the branch
+   A refinement is adopted only if its `compared_with` still equals the reference's source at its
+   release time; if the reference changed while the refinement was evaluated, its verdict is
+   `not_adopted` with the reason "the reference changed while it was evaluated", because it was
+   not compared with the reference it would replace. Whenever the lab writes a `reference_change`,
+   and before a comparison batch or a nomination is submitted (after its other gates pass), the lab pushes
+   the derived reference with `lab_git` to the branch
    `lab/reference/<P>` of `mirror.git` and `project-hidden/`. Every later comparison's reference arm
    and every nomination's current-best arm run from that branch, and each candidate records the
    reference's source as `compared_with` (Q-PLAN-2 Q6). A rejected bug fix drops out of (b), so the
@@ -1929,19 +1939,33 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    T = (the time the last noise run, retries included, ended) + M,
 
    where M is a noise job's requested walltime (Section 2.3, `walltime_margin`); the planted job,
-   with the same commit, template, steps and one turn, asks the same walltime. A run has *ended*
-   when it is `scored` or in any terminal state, whatever the outcome. If a planted run has not
-   ended at T, or the planted runs wait on `budget.lab_checks`, the problem is released at T all the
-   same, and the owner gets `planted.failed` with `data.reason: not_ended` (or the
-   `budget.lab_checks` event). The text never says which runs. A planted run still queued or
-   running after T holds a job slot, a timing path that package L adds to
-   `issues/hidden_run_timing_paths.md`.
+   with the same commit, template, steps and one turn, asks the same walltime. A noise run has
+   *ended* the first time it is `finished` or in any terminal state, whatever the outcome and
+   whether or not the scorer has reached it, so the scorer's queue (which may be holding a hidden
+   run) never moves T. The problem is not released while a noise run that failed by a lab fault
+   still waits for its one retry (a retry the budget refuses is told by item 5). If a planted run
+   has not ended at T, or the planted runs wait on `budget.lab_checks`, the problem is released at T
+   all the same, and the owner gets `planted.failed` with `data.reason: not_ended` (or the
+   `budget.lab_checks` event). The text never says which runs. A planted job holds a job slot from
+   its submission, so it can delay other problems' noise jobs and students' visible jobs, which then
+   show `waiting_for: total_jobs`; this is item 7 of `issues/hidden_run_timing_paths.md`.
 3. **Planted check.** After scoring, each planted run's score is compared with the expected
    outcome of its method (kept with the methods in the private repository, D-019); a mismatch raises
-   `planted.failed` (`data.reason: wrong_answer`) to the owner only (Section 8).
+   `planted.failed` to the owner only (Section 8): `data.reason: wrong_answer` for a score outside
+   the bounds, an unknown method or a run that ended with no score, and `lab_fault` for a run the lab
+   lost (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`; not retried). The score is read from the
+   record of the current evaluator versions only. The methods file is read once for each pass; if
+   it is unusable the owner gets one `planted.failed` with `reason: bad_methods`, no planted run is
+   made or checked until it is fixed, and the noise runs are made all the same.
 4. **Phase upgrade** (finding 18). When `lab.phase` is raised to 2, each open problem without noise
    runs gets its opening runs as above before its next `allocate_budget`, which is refused until
    its `problem.ready`; shares already allocated stay.
+5. **An opening that waits.** A problem the professor closed is skipped. At the first refusal of an
+   opening (the budget, the days of the pool, a noise retry the budget refuses, or no
+   `baseline_commit`) for each cause, the owner gets the urgent event `problem.opening_waits`
+   (class `allocation`) and the postdoc the news "the opening runs of P wait for ..." (`data.agent`); a refused planted opening
+   is the hidden `budget.lab_checks` event instead. Each is sent once for each cause, also after
+   a restart (the sent set is rebuilt from the journal), and the opening is tried again at every pass.
 
 #### 5.5.6 Pull requests and the pending branch (Q-TRUST-2 (a); phase2 Sec. 2.5; D-125)
 
@@ -2400,7 +2424,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `budget.site_ceiling` | owner | yes | allocation | Plan L906 |
 | `budget.lab_checks` (the problem's lab-check budget is used up; planted runs wait) | owner | yes | hidden | Section 2.3; review W25 |
 | `evaluation.cases_exhausted` (selection or locked cases at their use limit, C-9) | owner | yes | hidden | Section 2.3; review W25 |
-| `planted.failed` (a planted or known-answer run gave the wrong answer, `data.reason: wrong_answer`; from Phase 2 also `not_ended`, a planted run not ended at its problem's release time, Section 5.5.5) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
+| `planted.failed` (a planted or known-answer run gave the wrong answer, `data.reason: wrong_answer`; from Phase 2 also `not_ended`, a planted run not ended at its problem's release time, `lab_fault`, a planted run the lab lost, and `bad_methods`, an unusable methods file, Section 5.5.5) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
 | `pings.channel_failed` | the same audience, on its other channels | yes | — | Below; review W26 |
 | `key_finding.posted`, `key_finding.finalized` | professor | no | research | Plan L1084 |
 | `method.disagreement` | professor | no | research | Plan L1086 |
@@ -2423,6 +2447,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `audit.submitted`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review (and to the postdoc when a failed review's range holds commits an earlier passed review covered, Section 5.5.3, item 2), and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
 | `citation.flagged` (a fetched commit cites an unknown or unverified key in a code comment) | journal only, never a ping; addressed to the commit's author and, as a second event, to the postdoc | no | none | Section 5.5.2; phase2 Sec. 2.10 |
 | `capability.rejected`, `pr.merged`, `pr.closed` | journal only, never a ping; `capability.rejected` is addressed to each student whose trials used the rejected pull request | no | none | Section 5.5.6; Plan L965 |
+| `problem.opening_waits` (a problem's opening runs were refused, Section 5.5.5 item 5) | owner; the postdoc as news (`data.agent`) | yes | allocation | Section 5.5.5. Once for each cause and problem |
 | `problem.ready` (a problem's release time came, Section 5.5.5), `what_if.done` (a working-case what-if run's results are released) | journal only, never a ping; `problem.ready` is addressed to the postdoc, `what_if.done` to the investigator of the study (`data.agent`) | no | none | Sections 5.5.5, 5.5.7. A `hidden_patch_run` request's `approval.needed` concerns hidden cases, so its emitter sets `data.hidden` and it is class `hidden` by the rule above: the owner only |
 | `agent.stop_gate_exhausted` | journal only, never a ping; news for the agent the Stop gate let go (`data.agent`), which wakes it. The professor hears of a stuck agent from `agent.no_progress` (D-095) | no | research | C-19 |
 
@@ -3395,7 +3420,7 @@ agent's rulings D-119 to D-126. Each row names the plan's open point it settles.
 | Q-TRUST-2 (a); phase2 Sec. 2.5, item 1; Sec. 8, item 2 | The test lab's merge-capable token is `<pa>/private/<lab>/secrets/github_merge_token`, setting `github.merge_token_file`, read only by `serve` for the stand-in's merge button, refused unless `lab.professor` is `stand_in`; `gh` runs on the host with a built environment and the token only in `GH_TOKEN` (D-125) | 1.2, 2.3, 2.4, 5.5.6, 7 |
 | Q-TRUST-3 (a); phase2 Sec. 2.15 | The settled-batch rule is the only checkpoint rule; `budget.checkpoint_share` and the Stop rule's "checkpoint in date" are removed | 2.3, 2.4, 4.3, 5.3 gate 6, 5.4, 5.5.8 |
 | Q-TRUST-4 (c) | No interface change: both readings of "an over-budget job" are planted in the acceptance test (phase2 Sec. 6.2, F3) | — |
-| Q-TRUST-5 (a); phase2 Sec. 2.2; issue `rounds_are_not_counted.md` | Round counting: `submit_trial(comparison: true)`, a lab-added reference arm, `comparison` in the run record, rounds counted at submission and refused past `refinement.max_rounds`; `approach.refines: baseline`; the final hidden evaluation as a `refinement` candidate with no number and verdict `adopted` or `not_adopted`; `problem.reference`; `refinement.*` read from Phase 2 for the baseline only (D-124) | 2.3, 2.4, 3.3, 3.4, 5.2, 5.3 gate 8a, 5.5.4 |
+| Q-TRUST-5 (a); phase2 Sec. 2.2; round counting (Section 5.5.4; D-133) | Round counting: `submit_trial(comparison: true)`, a lab-added reference arm, `comparison` in the run record, rounds counted at submission and refused past `refinement.max_rounds`; `approach.refines: baseline`; the final hidden evaluation as a `refinement` candidate with no number and verdict `adopted` or `not_adopted`; `problem.reference`; `refinement.*` read from Phase 2 for the baseline only (D-124) | 2.3, 2.4, 3.3, 3.4, 5.2, 5.3 gate 8a, 5.5.4 |
 | Q-TRUST-6 (c); phase2 Sec. 2.6, item 1 | `what_if` may run the fault report's patch on working cases in the scorer's container, and on hidden cases after a `hidden_patch_run` approval that only the owner decides; hidden results go to the owner-only section alone; what-if records live in `state/what_if/`, never in `state/runs/<id>/scores/` (D-126) | 1.2, 1.3, 3.4, 5.2, 5.5.7, 8, 12 |
 | Q-TRUST-7 (b); phase2 Sec. 2.4, item 1 | The lab starts a review at each report, at each nomination of an unreviewed commit and at each pull request; the latter two are refused with `unreviewed` while it does; `record_verdict`'s acceptance needs the report's review passed; trials before a review are exploratory and count once covered. Plan L945's trigger is dropped (D-122) | 4, 5.1, 5.2, 5.5.3 |
 | phase2 Sec. 2.3, items 2, 3 (*mine*) | Checker sessions: one per role at a time, queued as `created` agents through the cold start's path; limits `checkers.<role>.max_tool_calls` and `.max_minutes` (the plan's "turn limit", renamed because "turn" already means a `Stop` firing); at the limit the lab writes the record; `assignment.json` (D-119) | 0, 1.2, 2.3, 2.4, 5.4, 5.5.1, 8 |
@@ -3440,7 +3465,7 @@ Source: the adversarial review of revision 6 (findings 1 to 21), under the lead 
 | 2 | What-if scorings of working cases join the visible queue; their results and `what_if.done` are released at fixed times, as verdicts are | 5.2, 5.5.7, 8 |
 | 3 | `WI-` only for working-case runs; hidden patched scorings take the lab-internal `HW-` sequence; an id other than the caller's own `WI-` runs gets the unknown-id text; `WI` and `HW` in Section 3.2 and `records.WIDTH` | 0, 1.2, 3.2, 5.2, 5.5.7, 8 |
 | 4 | `owner_only` is the number of distinct existing candidate ids passed, independent of parameters and hidden-run state, with a test before and after the hidden runs | 3.3, 5.2, 5.5.7, 5.5.9 |
-| 5 | Noise and planted runs cannot share Slurm jobs (two servers), so `problem.ready` comes at the noise runs' end plus a fixed margin, the noise job's walltime; a planted run not ended by then pings the owner (`planted.failed`, `not_ended`); "ended" is `scored` or any terminal state | 5.5.5, 5.5.9, 8 |
+| 5 | Noise and planted runs cannot share Slurm jobs (two servers), so `problem.ready` comes at the noise runs' end plus a fixed margin, the noise job's walltime; a planted run not ended by then pings the owner (`planted.failed`, `not_ended`); a noise run "ended" when it first reaches `finished` or a terminal state (22 Dec 2026 review) | 5.5.5, 5.5.9, 8 |
 | 6 (blocker) | A refinement's candidate has its own id form `C-<P>-R<k>`, `number` and `level` null, verdicts `adopted` and `not_adopted`; `number` counts kind `candidate` only, `full_evals` both | 0, 3.2, 3.4, 5.2, 5.5.4 |
 | 7 | The gap flag's w is the mean over the candidate's trials of the log of each trial's mean over cases, as `grid` aggregates; the "leaderboard shows" claim is dropped; the baseline's own gap on the stand-in's form is noted as a conjecture | 2.3, 5.5.2 |
 | 8 (blocker) | A checker's minutes stop while its own trial is in flight; at a limit after a `budget_review` refusal the lab writes no record and pings the owner; `budget.review` is sized by a stated formula (6 for the test lab); the postdoc asks for more through `extend_pool` | 2.3, 2.4, 3.4, 5.2, 5.5.1, 8 |

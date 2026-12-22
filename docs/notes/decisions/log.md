@@ -2591,7 +2591,18 @@ pool, packed `gpus_per_node` to a job) and one hidden `planted` run for each met
 the hidden server, charged to `budget.lab_checks`). `Settings` refuses a phase 2 lab without `noise_run` or with `noise_seeds` under
 twice `acceptance.seeds`. `problem.ready` is emitted once, journal only and addressed to the postdoc (`data.agent`), at the last
 noise run's end (retries included) plus the noise job's requested walltime; `planted.failed` with `reason: not_ended` comes first if
-a planted run has not ended. Only noise runs and a fixed walltime enter the time. `FlowTools.check_shares` refuses
+a planted run has not ended. Only noise runs and a fixed walltime enter the time. A noise run's end is the first time it is `finished`
+or terminal (`ENDED`), whatever the scorer does (adversarial review, finding 1, ruling of 22 Dec 2026): the scorer may be busy with a
+hidden run, and waiting for it would let a planted run move the time. The problem is not ready while a failed noise run still waits for
+its one retry; a retry the budget refuses is told like any refused opening. A refused opening (budget, days, or no `baseline_commit`)
+is told once for each cause to the owner (`problem.opening_waits`, urgent, class `allocation`) and to the postdoc as news ("the opening
+runs of P wait for ..."); a planted refusal is the hidden `budget.lab_checks`. The set of causes already told (`warned`) is rebuilt from
+the journal at load, so a restart does not repeat them, and a problem the professor closed is skipped. The planted methods file is read
+once for each pass inside a try: if it is unusable the owner gets one hidden `planted.failed` (`bad_methods`), planted runs are skipped
+and the noise runs are made all the same. Each part of the lab manager's step (submission, trials, flow, and the upload inside the
+submission's) has its own try that logs the exception, so one failure never stops the others. A planted run lost by the lab is
+`planted.failed` with `reason: lab_fault`, and the check reads only the score record of the current evaluator versions
+(`Submission.record_name`). `FlowTools.check_shares` refuses
 `allocate_budget` (and the apply of an approved one) until the event, with the text of spec Section 5.5.5. The spread is not stored:
 `TrialTools.noise_spread` computes it from the scored noise runs with `acceptance.seed_spread` (sample standard deviation, ddof 1, of
 the log score per case and of the per-seed mean over cases). *Gap filled (mine, for package Z to confirm):* the spec leaves the
@@ -2603,8 +2614,8 @@ matched to its method by its overrides. A mismatch, an unknown method or a run t
 expected-outcome format, or a planted run that failed by a lab fault should be repeated.
 
 **D-132. The baseline's start refinement: comparison, gate 8a, the refinement candidate and the derived reference (package L, 22 Dec 2026).**
-`approach.refines: baseline` (an `A` field, so every approach's `record_sha256` changes: an open `large_compute` approval of an
-existing approach goes stale at the upgrade, which is harmless at Phase 1's end) is accepted by `write_approach_note` only from
+`approach.refines: baseline` (an `A` field marked `late`: `record_sha256` hashes an author field added after Phase 1 only when it is
+set, so an approach written before it keeps its hash and no Phase 1 approval goes stale; review finding 3, ruling of 22 Dec 2026) is accepted by `write_approach_note` only from
 phase 2, once for each problem and only before the problem's first released accepted candidate. `submit_trial(comparison: true)` takes
 no overrides and exactly `acceptance.seeds` seeds, and adds a lab arm of the same seeds run from `lab/reference/<P>`; the two batches
 carry `comparison: {round, arm}` in their run records, and a round is the distinct round numbers of an approach's records, counted at
@@ -2617,8 +2628,15 @@ alpha level moves. `judge` decides it by `mean(log new) - mean(log reference)`: 
 reference is derived on every call (`TrialTools.reference`), never stored: the newer, by decision position, of the current best (a
 released accepted candidate, dated by its `acceptance` entry) and the problem's newest `reference_change`
 decision whose source is not a pull request with a `capability_rejected` decision, else `baseline_commit`. `step` writes
-`reference_change` (`{commit, source}`, target the problem) once an adopted refinement's `acceptance` entry exists. From phase 2 the
-derived commit is pushed with `+<sha>:refs/heads/lab/reference/<P>` to `mirror.git` and `project-hidden/` at every call. *Left to
+`reference_change` (`{commit, source}`, target the problem) once an adopted refinement's `acceptance` entry exists. A refinement is
+adopted only if its `compared_with` still equals the reference's source at its release; otherwise it is `not_adopted`, with the reason
+"the reference changed while it was evaluated" (kept in `not_judged_reason`, which is reused: no new field). A nomination is refused if
+its commit is the reference commit, and an approach nominates one refined version (a `not_judged` one may be nominated again, at the
+same commit only); the release text of a refinement says "your tuned baseline". From phase 2 the derived commit is pushed with
+`+<sha>:refs/heads/lab/reference/<P>` to `mirror.git` and `project-hidden/` when `step` writes a `reference_change` and, in
+`submit_trial(comparison)` and `nominate_candidate`, only after the other gates pass (`reference(problem, publish=True)`); reads
+without `publish` push nothing. `Submission.reference` is set by the lab manager's wiring (`_lab_tools`), and a comparison without it
+is refused (`not_offered`). *Left to
 package C:* `nominate_candidate` still refuses every nomination from phase 2 (`not_offered`, the review range check), so the refinement
 candidate runs end to end in tests at phase 1, and its phase 2 path (the reference push, `compared_with`) is tested through
 `reference()` and `submit_trial` directly. *Reverse if:* the owner wants the adoption rule to be a test, not a mean, or the share test
