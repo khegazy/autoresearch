@@ -154,9 +154,14 @@ class TrialTools:
         )
 
     def working_mean(
-        self, trials: list[str], measure: str | None = None
+        self, trials: list[str], measure: str | None = None, log: bool = False
     ) -> float | None:
-        """Return the mean over trials of the mean over cases of ``measure`` (default ``acceptance.primary_score``), or ``None`` if no trial has one (the working score, shown unrounded: it is a visible-server number)."""
+        """Return the mean over trials of the mean over cases of ``measure`` (default ``acceptance.primary_score``), or ``None`` if no trial has one (the working score, shown unrounded: it is a visible-server number).
+
+        With ``log`` each trial's mean over cases goes through the natural logarithm before the mean over trials: w = (1/n) sum_t log m_t
+        (spec Sec. 5.5.2, item 2; the gap flag's working score, in log units). A trial mean of 0 or less gives ``-inf``, the limit of the
+        logarithm as the error goes to zero, so such a candidate counts as having the largest possible gap.
+        """
         name, means = measure or self.sub.lab.acceptance.primary_score.name, []
         for trial in trials:
             record = self.score(trial)
@@ -164,7 +169,10 @@ class TrialTools:
                 c[name] for c in (record or {}).get("cases", {}).values() if name in c
             ]
             if record and record["status"] == "ok" and values:
-                means.append(sum(values) / len(values))
+                mean = sum(values) / len(values)
+                means.append(
+                    (math.log(mean) if mean > 0 else -math.inf) if log else mean
+                )
         return sum(means) / len(means) if means else None
 
     def get_trial(self, agent: Agent, arguments: GetTrial) -> dict[str, Any]:
@@ -523,7 +531,8 @@ class TrialTools:
         1. **Orphans:** a reservation whose nomination left no candidate record (a crash) is released.
         2. **Judge** each candidate that has no verdict yet (:meth:`judge`).
         3. **Release** each verdict that has none in the decision log when its release time has come
-           (:meth:`released`): append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
+           (:meth:`released`): from phase 2, first set the candidate's ``gap_flag`` (g = ``rounded_full_score`` minus the working
+           score ``working_mean(trials, log=True)``, above ``evaluation.overfit_gap``; never while that is null), then append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
            (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
            the reservation up (:meth:`Submission.release`); a verdict already in the log has its reservation given
            up again, which does nothing if it was (a crash between the two writes).
@@ -551,6 +560,14 @@ class TrialTools:
                 and c.id not in given
                 and self.released(c.evaluated_at)
             ):
+                if (
+                    sub.lab.lab.phase >= 2
+                    and c.rounded_full_score is not None
+                    and (gap := sub.lab.evaluation.overfit_gap) is not None
+                    and (w := self.working_mean(c.trials, log=True)) is not None
+                ):  # the gap flag (spec Sec. 5.5.2, item 2): released values only, g = full_rounded - w; ``Checkers.step`` starts the audit
+                    c.gap_flag = c.rounded_full_score - w > gap
+                    write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
                 given.add(c.id)
                 # News for the student of the approach, which may have stopped to wait for it (D-085); at the release time, as the entry

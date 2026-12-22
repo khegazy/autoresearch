@@ -339,7 +339,10 @@ class Packing(Keys):
 
 
 class Evaluation(Keys):
-    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed) and ``evaluation.verdict_release_minutes`` (Sec. 2.3).
+    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed), ``evaluation.verdict_release_minutes`` and, from phase 2, ``evaluation.overfit_gap`` (Sec. 2.3).
+
+    ``overfit_gap`` (log units, not negative; ``None``, the default, flags nothing) is the gap between a candidate's released rounded full score
+    and its mean log working score above which the candidate is flagged to the skeptic (:meth:`~autoresearch.trial_tools.TrialTools.step`, Sec. 5.5.2).
 
     ``verdict_release_minutes`` is ``None``, the default, when a candidate's verdict is released
     as soon as its evaluation is complete; then its reserved job slots are freed with the verdict
@@ -348,6 +351,7 @@ class Evaluation(Keys):
 
     scorer_timeout_minutes: int = Field(10, ge=1)
     verdict_release_minutes: int | None = Field(None, ge=1)
+    overfit_gap: float | None = Field(None, ge=0, allow_inf_nan=False)
 
 
 class DigestConfig(Keys):

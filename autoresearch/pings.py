@@ -62,7 +62,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "approval.needed": ("professor", True, "research"),
     "question.for_professor": ("professor", True, "research"),
     "meeting.professor_requested": ("professor", True, "research"),
-    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close"
+    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close", or data.audit_failed (from phase 2: the report's audit failed, owner Q-TRUST-1 (c))
     "alert.raised": ("professor", True, "research"),
     "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement (``FlowTools.write_problem_statement``); no agent's news: a student sees a problem once it has a share
     "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
@@ -538,7 +538,7 @@ class Pinger:
         )
         urgent = urgent or (
             event.event == "report.accepted_by_postdoc"
-            and event.data.get("stage") == "close"
+            and (event.data.get("stage") == "close" or event.data.get("audit_failed"))
         )
         klass = event_class(event)
         if klass == "hidden":

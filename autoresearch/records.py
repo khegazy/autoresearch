@@ -436,6 +436,27 @@ class Finding(Record):
     responses: dict[Agent, Response] = own("L", {})
 
 
+SweptKey = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$", max_length=100
+    ),
+]  # a Hydra key a report says it varies (``Report.swept``), as a plain dotted name
+
+
+class CheckFinding(Strict):
+    """Why a report's ``checks`` is ``failed`` (spec Sec. 5.5.2, item 4.3): one finding of the config check.
+
+    ``check`` is ``not_varied`` (no two trials differ in ``key`` among the lab-recorded overrides), ``no_effect`` (two trials that
+    differ only in ``key`` wrote identical declared output files) or ``config_mismatch`` (a trial's ``config_reported.yaml`` does not
+    show the value the lab recorded for ``key``); ``detail`` is a sentence written by the lab.
+    """
+
+    check: Literal["not_varied", "no_effect", "config_mismatch"]
+    key: SweptKey
+    detail: str
+
+
 class Report(Record):
     """Report (Plan L516, L551, L966). Marks live in the decision log, not here."""
 
@@ -454,10 +475,18 @@ class Report(Record):
     references: list[str] = own("A", [])
     summary: str = own("A", max_length=2000)
     tags: Tags = own("A", Tags())
+    swept: list[SweptKey] = own(
+        "A", []
+    )  # the Hydra keys the report claims to vary (Phase 2; spec Sec. 5.5.2, item 4.3)
     pending_capabilities: list[str] = own("L", [])
     review: ident("RV") | Literal["placeholder"] = own("L", "placeholder")
-    audit: ident("AU") | Literal["placeholder"] = own("L", "placeholder")
+    audit: ident("AU") | Literal["pending", "placeholder"] = own(
+        "L", "placeholder"
+    )  # ``pending`` from submission to the audit's record (Phase 2)
     checks: Literal["placeholder", "passed", "failed"] = own("L", "placeholder")
+    check_findings: list[CheckFinding] = own(
+        "L", []
+    )  # why ``checks`` is ``failed`` (Phase 2)
     acks: dict[Agent, Literal["affects_me", "no_effect"]] = own("L", {})
     affects_others: list[str] = own("L", [])
 
@@ -1450,6 +1479,9 @@ class Candidate(Strict):
     )
     evaluated_at: Time | None = (
         None  # when the lab reached the verdict; the decision is released at the first release time after it
+    )
+    gap_flag: bool | None = (
+        None  # Phase 2, set at the verdict's release: its rounded full score is above ``evaluation.overfit_gap`` log units worse than its working scores (spec Sec. 5.5.2, item 2); the one place the flag is stored
     )
 
     def effective_runs(self) -> dict[str, list[str]]:

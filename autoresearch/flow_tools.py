@@ -27,12 +27,17 @@ postdoc turns, counted by :class:`~autoresearch.lab_view.LabView`).
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import json
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Sequence
+from functools import reduce
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
+import yaml
 from pydantic import Field, ValidationError
 
 from autoresearch.durable import read_jsonl
@@ -50,6 +55,7 @@ from autoresearch.records import (
     Amendment,
     Approach,
     Audit,
+    CheckFinding,
     Checkpoint,
     Comment,
     Digest,
@@ -91,7 +97,7 @@ from autoresearch.records import (
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.show import show
 from autoresearch.submission import IN_FLIGHT, Submission, milli
-from autoresearch.trial import utc_now, write_durable
+from autoresearch.trial import parse_override, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
 BODY_MAX_CHARS = 20_000  # the body of a record an agent writes; not a message
@@ -443,6 +449,38 @@ def leaves(value: object) -> list[object]:
     if isinstance(value, dict):
         return [x for v in value.values() for x in leaves(v)]
     return [x for v in value for x in leaves(v)] if isinstance(value, list) else [value]
+
+
+AUDIT_RANK = {
+    "fail": 0,
+    "concerns": 1,
+    "pass": 2,
+}  # the order of ``/needs``: a failed audit first (spec Sec. 5.5.2, item 5)
+REPORTED_CONFIG_BYTES = (
+    1 << 20
+)  # the largest ``config_reported.yaml`` the config check parses (spec Sec. 3.4: R-READ's 1 MiB cap at capture)
+
+
+def read_reported_config(
+    path: Path,
+) -> dict[str, object] | list[object] | str | float | bool | None:
+    """Return the parsed ``config_reported.yaml`` of a trial, or ``None`` if it cannot be trusted to parse (untrusted: written by the trial's code).
+
+    Refused as ``None``: a file over :data:`REPORTED_CONFIG_BYTES`, one that is not UTF-8 or not YAML, and one with an alias (``*name``), which
+    can expand a small file into a very large structure; the alias test reads the parser's events, which are linear in the file's size.
+    """
+    try:
+        text = path.read_bytes()[: REPORTED_CONFIG_BYTES + 1].decode()
+        if len(text) > REPORTED_CONFIG_BYTES or any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):  # fmt: skip
+            return None
+        return yaml.safe_load(text)
+    except (OSError, ValueError, RecursionError, yaml.YAMLError):
+        return None
+
+
+def audits_of(report: Report, audits: Iterable[Audit]) -> list[Audit]:
+    """Return the audits shown beside a report: those of the report itself and of each candidate it names (spec Sec. 5.5.2, item 5)."""
+    return [a for a in audits if a.target == report.id or a.target in report.candidates]
 
 
 class FlowTools:
@@ -1480,13 +1518,69 @@ class FlowTools:
                     "unresolved_placeholder", UNRESOLVED.format(id=what, metric=metric)
                 )
 
+    def config_findings(
+        self, swept: list[str], trial_ids: list[str]
+    ) -> list[CheckFinding]:
+        """Return the findings of the config check of a report's ``swept`` keys over its trials (spec Sec. 5.5.2, item 4.3; D-121, D-136).
+
+        A key's value in a trial is what the lab recorded: its override in the run record, and for the template's seed and step keys the
+        run's ``seed`` and ``steps``. A trial that does not set the key has no value (``None``). For each key:
+
+        1. ``not_varied``: fewer than two different values among the trials.
+        2. ``no_effect``: two trials with one commit, template, seed, step count and every other value, differing only in this key, whose score
+           records hold the same output hashes (SHA-256 of the files named by ``templates.<t>.outputs.files``; never ``result.json``). Evidence
+           only: different outputs prove nothing and no finding clears a claim.
+        3. ``config_mismatch``: a trial whose ``state/runs/<id>/config_reported.yaml`` (untrusted; no alias, at most
+           :data:`REPORTED_CONFIG_BYTES`) does not show the value the lab recorded for the key. The report's trials are read; a missing file
+           gives no finding.
+
+        Parameters
+        ----------
+        swept : list of str
+            The Hydra keys the report says it varies.
+        trial_ids : list of str
+            The report's trials (visible, of the report's approach).
+        """
+        sub, findings = self.sub, []
+        values: dict[str, dict[str, Any]] = {}
+        for t in trial_ids:
+            run, template = sub.runs[t], sub.lab.templates[sub.runs[t].template]
+            recorded = (parse_override(text) for text in run.overrides)
+            values[t] = {**{k.removeprefix("+"): v for k, v in recorded}, template.seed_key: run.seed, template.steps_key: run.steps}  # fmt: skip
+        scores = {t: self.trials.score(t) for t in values}
+        outputs = {t: s["outputs"] if s and s["status"] == "ok" else {} for t, s in scores.items()}  # fmt: skip
+        for key in swept:
+            if len({json.dumps(v.get(key)) for v in values.values()}) < 2:
+                findings.append(CheckFinding(check="not_varied", key=key, detail=f"no two of the report's trials differ in {key} among the values the lab recorded"))  # fmt: skip
+            groups = defaultdict(list)  # trials that match in everything but the key
+            for t, v in values.items():
+                groups[sub.runs[t].commit, sub.runs[t].template, json.dumps({k: x for k, x in v.items() if k != key}, sort_keys=True)].append(t)  # fmt: skip
+            if any(outputs[x] and outputs[x] == outputs[y] and values[x].get(key) != values[y].get(key) for g in groups.values() for x, y in itertools.combinations(g, 2)):  # fmt: skip
+                findings.append(CheckFinding(check="no_effect", key=key, detail=f"two trials that differ only in {key} wrote identical output files: the key may have had no effect"))  # fmt: skip
+            for t, v in values.items():
+                path = sub.state_dir / "runs" / t / "config_reported.yaml"
+                if key not in v or not path.is_file():
+                    continue
+                try:
+                    shown = reduce(lambda node, part: node[part], key.split("."), read_reported_config(path))  # fmt: skip
+                except (
+                    KeyError,
+                    TypeError,
+                ):  # the key is not there, or the file was unreadable
+                    shown = None
+                if shown != v[key]:
+                    findings.append(CheckFinding(check="config_mismatch", key=key, detail=f"the reported configuration of {t} does not show the value the lab recorded for {key}"))  # fmt: skip
+        return findings
+
     def submit_report(self, agent: Agent, a: SubmitReport) -> dict[str, Any]:
         """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
 
         Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; a closing report
         waits until no trial of the approach is in flight (:data:`~autoresearch.submission.IN_FLIGHT`); the
-        candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`);
-        ``revises`` names a report of the caller's on this approach that was returned or sent back.
+        candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`), and from
+        phase 2 no claim or summary holds one; from phase 2 every reference is verified; ``revises`` names a report of the caller's on this
+        approach that was returned or sent back. From phase 2 the config check (:meth:`config_findings`) sets ``checks`` and ``check_findings``
+        without refusing, and ``audit`` is ``pending`` until the skeptic's record exists.
         """
         sub = self.sub
         approach = self.mine(agent, Approach, a.approach)
@@ -1539,6 +1633,8 @@ class FlowTools:
                 "invalid",
                 "a table cell is a placeholder such as {{T-000123:rel_l2}} or the id of an existing record, with no other digit",
             )
+        if sub.lab.lab.phase >= 2 and (digits := self.typed_digits(a.claim) or self.typed_digits(a.summary)):  # the number check also on the claim and the summary (spec Sec. 5.5.2, item 4.1)  # fmt: skip
+            raise Refusal("invalid", f"write results in the claim and the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
         if (
             sub.library is not None and sub.lab.lab.phase >= 2
         ):  # the citation check (Plan L550; spec Sec. 5.5.2 item 4.2)
@@ -1588,15 +1684,24 @@ class FlowTools:
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
+        if (
+            sub.lab.lab.phase >= 2
+        ):  # the config check (spec Sec. 5.5.2, item 4.3) sets ``checks``; the audit is owed (``Checkers.start_audits`` starts it)
+            found = self.config_findings(a.swept, a.trial_ids)
+            fields |= {"checks": "failed" if found else "passed", "check_findings": found, "audit": "pending"}  # fmt: skip
         record = self.make(
             Report, id=number, originator=agent.lab_id, created_at=utc_now(), **fields
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
-        return {"report": number, "request": request.id}
+        return {"report": number, "request": request.id, **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
 
     def record_verdict(self, agent: Agent, a: RecordVerdict) -> dict[str, Any]:
-        """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor."""
+        """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
+
+        From phase 2 an acceptance is refused with ``checks_failed`` while the report's ``checks`` is ``failed`` and with ``audit_pending`` until
+        its audit is written. A failed audit does not block; the event is then urgent (``data.audit_failed``).
+        """
         sub = self.sub
         report, body = sub.find(Report, a.report)
         if a.accept and a.verdict is None:
@@ -1610,11 +1715,19 @@ class FlowTools:
             raise Refusal(
                 "invalid", f"{report.id} already has the mark {current.value}"
             )
+        if (
+            a.accept and sub.lab.lab.phase >= 2
+        ):  # what blocks acceptance (owner, Q-TRUST-1 (c); spec Sec. 5.5.2, item 5); returning is never refused
+            if report.checks == "failed":
+                raise Refusal("checks_failed", f"the lab's checks of {report.id} failed ({'; '.join(f'{f.check} of {f.key}' for f in report.check_findings)}): return it with the reason, so the student can correct it")  # fmt: skip
+            if report.audit == "pending":
+                raise Refusal("audit_pending", f"the skeptic's audit of {report.id} is not written yet: wait for audit.submitted, or return the report")  # fmt: skip
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip
         if a.accept:
-            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict})", data={"stage": report.stage, "problem": report.problem})  # fmt: skip
+            failed = any(x.verdict == "fail" for x in audits_of(report, list_records(sub.notebook, Audit)))  # urgent for the professor (owner, Q-TRUST-1 (c); ``pings.route``)  # fmt: skip
+            emit(sub.events, "report.accepted_by_postdoc", report.id, f"{report.id} was accepted by the postdoc ({a.verdict})", data={"stage": report.stage, "problem": report.problem, **({"audit_failed": True} if failed else {})})  # fmt: skip
         emit(
             sub.events,
             "report.marked",
