@@ -2394,7 +2394,10 @@ class Submission:
                     logger.warning(
                         "could not cancel %s: %s", experiment["label"], error
                     )
-        self.read_reported()
+        try:
+            self.read_reported()
+        except Exception:  # the extra read must never stop the step, whatever it hits
+            logger.exception("reading the reported files of finished trials failed")
 
     def read_files(
         self,
@@ -2497,37 +2500,54 @@ class Submission:
         :func:`~autoresearch.rread.read_digest`). A file that R-READ refuses or that is absent is a fact about the trial: the read is
         done (``reported: read``) and the file is absent. A stall or a file system error is the lab's: the trial is read again at a later
         step, and after :data:`~autoresearch.records.REPORTED_ATTEMPTS` such reads it is ``reported: unread``. A stall here never counts in
-        ``io_stalls``, which only fails trials that are still in a job.
+        ``io_stalls``, which only fails trials that are still in a job. An exception (a template without ``outputs.max_bytes`` is not one: the
+        scorer's default applies) is logged and counts as a failed attempt for each trial, so this extra read never stops :meth:`follow`.
         """
         todo = [t for t, r in sorted(self.results.items()) if r.exit_code is not None and r.reported == "pending" and self.runs[t].kind == "agent"][:REPORTED_BATCH]  # fmt: skip
         if not todo:
             return
-        config = self.read_files(todo, {"names": {"config": ["out", ".hydra", "config.yaml"]}, "as": {"config": "text"}}, output_cap=rread.CONFIG_LINE_BYTES * len(todo))  # fmt: skip
-        digests: dict[str, dict[str, Any] | None] = {}
-        for name in {self.runs[t].template for t in todo}:
-            group = [t for t in todo if self.runs[t].template == name]
-            outputs = (
-                self.lab.templates[name].outputs if name in self.lab.templates else None
+        try:  # this read is an extra: whatever goes wrong, the step goes on and each trial counts a failed attempt
+            config = self.read_files(todo, {"names": {"config": ["out", ".hydra", "config.yaml"]}, "as": {"config": "text"}}, output_cap=rread.CONFIG_LINE_BYTES * len(todo))  # fmt: skip
+            digests: dict[str, dict[str, Any] | None] = {}
+            for name in {self.runs[t].template for t in todo}:
+                group = [t for t in todo if self.runs[t].template == name]
+                outputs = (
+                    self.lab.templates[name].outputs
+                    if name in self.lab.templates
+                    else None
+                )
+                digests |= self.read_files(group, {"names": {f"out:{p}": ["out", p] for p in outputs["files"]}, "as": {f"out:{p}": "digest" for p in outputs["files"]}, "limits": {"digest": {k: v for k, v in outputs.items() if k == "max_bytes"}}}) if outputs else {t: {"io": None, "found": {}, "bad": ["template left lab.yaml"]} for t in group}  # fmt: skip
+        except Exception:
+            logger.exception(
+                "reading the reported configurations and outputs of %s failed", todo
             )
-            digests |= self.read_files(group, {"names": {f"out:{p}": ["out", p] for p in outputs["files"]}, "as": {f"out:{p}": "digest" for p in outputs["files"]}, "limits": {"digest": {"max_bytes": outputs["max_bytes"]}}}) if outputs else {t: {"io": None, "found": {}, "bad": ["template left lab.yaml"]} for t in group}  # fmt: skip
+            config = digests = {t: None for t in todo}
         for t in todo:
             self.io_stalls.pop(t, None)
             if t not in config or t not in digests:
                 continue  # after a trial a stall interrupted: read at the next step, no attempt used
             lines = (config[t], digests[t])
-            old = self.results[t]
-            if any(
-                x is None or x["io"] for x in lines
-            ):  # a stall or a file system error: the lab's fault, try again later
-                tries = old.reported_attempts + 1
-                facts: dict[str, Any] = {"reported_attempts": tries, "reported": "unread" if tries >= REPORTED_ATTEMPTS else "pending"}  # fmt: skip
-            else:
+            try:
+                if any(
+                    x is None or x["io"] for x in lines
+                ):  # a stall or a file system error: the lab's fault, try again later
+                    raise OSError("the read stalled or the file system failed")
                 found = lines[0]["found"]
-                facts = {"reported": "read", "outputs": list({o["path"]: o for k, v in lines[1]["found"].items() for o in v["files"]}.values())}  # fmt: skip
+                facts: dict[str, Any] = {"reported": "read", "outputs": list({o["path"]: o for k, v in lines[1]["found"].items() for o in v["files"]}.values())}  # fmt: skip
                 if "config" in found:
                     write_durable(self.state_dir / "runs" / t / "config_reported.yaml", found["config"]["text"])  # fmt: skip
                     facts["config_reported_sha256"] = hashlib.sha256(found["config"]["text"].encode()).hexdigest()  # fmt: skip
-            write_durable(self.state_dir / "runs" / t / "result.json", self.dump_result(t, **facts))  # fmt: skip
+                text = self.dump_result(t, **facts)
+            except Exception:  # an extra read never stops the step: the attempt is counted, and after the last the trial is ``unread``
+                tries = self.results[t].reported_attempts + 1
+                logger.warning(
+                    "%s: its reported files were not read (attempt %d)",
+                    t,
+                    tries,
+                    exc_info=True,
+                )
+                text = self.dump_result(t, reported_attempts=tries, reported="unread" if tries >= REPORTED_ATTEMPTS else "pending")  # fmt: skip
+            write_durable(self.state_dir / "runs" / t / "result.json", text)
 
     @staticmethod
     def time_of(written: dict[str, Any]) -> str:

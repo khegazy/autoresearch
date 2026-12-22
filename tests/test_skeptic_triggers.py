@@ -948,6 +948,44 @@ def test_a_read_that_fails_once_is_tried_again_and_then_succeeds(tmp_path, monke
     assert (result.reported, result.reported_attempts) == ("read", 1) and result.config_reported_sha256 == digest("a: 1\n") and [o.path for o in result.outputs] == ["u.npy"]  # fmt: skip
 
 
+def test_a_template_without_max_bytes_still_gets_its_digests_and_an_exception_never_stops_the_step(
+    tmp_path, monkeypatch
+):
+    """``outputs.max_bytes`` is optional (the scorer's default applies): a trial of such a template finishes, ``follow`` completes and the digests are recorded."""
+    template = {
+        **SUBMISSION_LAB["templates"]["poisson"],
+        "outputs": {"format": "npy", "files": ["u.npy"]},
+    }
+    lab = make_submission(
+        tmp_path,
+        lab_changes={
+            "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
+            "templates": {"poisson": template},
+        },
+    )
+    [t, other], _ = running_job(lab, seeds=(0, 1))
+    for name in (t, other):
+        out = lab.root / "trials" / name / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "u.npy").write_bytes(b"abc")
+    write_file(lab, t, "exit", exit_code=0)
+    lab.sub.step()
+    assert lab.sub.state(t) == "finished"
+    result = lab.sub.results[t]
+    assert (result.reported, result.reported_attempts) == ("read", 0) and [(o.path, o.sha256) for o in result.outputs] == [("u.npy", digest("abc"))]  # fmt: skip
+    real = lab.sub.read_files
+
+    def breaks(trials, request=None, output_cap=None):
+        if request and "config" in request["names"]:
+            raise KeyError("max_bytes")  # whatever the extra read hits
+        return real(trials, request, output_cap)
+
+    monkeypatch.setattr(lab.sub, "read_files", breaks)
+    write_file(lab, other, "exit", exit_code=0)
+    lab.sub.step()  # follow completes: the exit is recorded and the failed read counts an attempt
+    assert lab.sub.state(other) == "finished" and (lab.sub.results[other].exit_code, lab.sub.results[other].reported_attempts) == (0, 1)  # fmt: skip
+
+
 def test_the_trials_that_end_in_one_step_are_read_in_one_child_for_the_configurations_and_one_for_the_digests(
     tmp_path, monkeypatch
 ):
