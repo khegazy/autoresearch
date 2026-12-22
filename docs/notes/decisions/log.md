@@ -2675,3 +2675,46 @@ reviewer's view reads `citation.flagged` `data.commit` from package B's unmerged
 `ProjectKeys` with an empty default; (9) the Stop text names the checker's own id, because an assignment has no id; (10) the minutes
 clock also stops while a trial is `finished` and waits for the scorer, because `IN_FLIGHT` includes it; (11) the budget wait reads
 the decision log from the marker's `after`; (12) a lab fault is `LAB_FAULTS` or a missing exit code, since the code has no "exit -1".
+
+**D-136. Skeptic triggers and the lab's checks of a report (package D of the Phase 2 build, 22 Dec 2026).**
+Built to spec Section 5.5.2 and the owner's answer Q-TRUST-1 (c). What was decided where the spec left a choice or the code did not
+match it:
+(1) *The triggers are records.* `submit_report` writes `audit: pending` and `checks`; `TrialTools.step` writes `Candidate.gap_flag`
+at the release time, before the `acceptance` entry; `Checkers.step` calls `Checkers.start_audits`, which starts one audit for each
+pending report and each released flagged candidate that has no assignment yet. A crash or a failed clone between the record and the
+start therefore loses nothing, and "exactly one" holds because the assignment file is the test. `Checkers.audit(target)` is the one call that
+makes a skeptic from a report, a finding or a candidate (package E calls it for a key finding). `Checkers.store` rewrites the report's
+`audit` to the audit's id before it writes the audit, so a crash between the two is repaired by the checker's next submission. `TrialTools`
+knows nothing of checkers, and `FlowTools` needs no reference to them.
+(2) *`record_verdict`* refuses an acceptance with `checks_failed` while `report.checks` is `failed`, then with `audit_pending` while
+`report.audit` is `pending`; a return is never refused. A report written before the phase upgrade keeps `placeholder` and is not blocked.
+The event `report.accepted_by_postdoc` carries `audit_failed: true` when the audit of the report or of a candidate it names has verdict
+`fail`; `Pinger.route` makes that urgent. `/needs` orders reports failed audit first, then `concerns`, then the rest in notebook order, and
+shows each audit (its verdict, its writer's text under R-SHOW) and the lab's checks beside the report.
+(3) *The config check reads the lab's records.* The output hashes come from the score record's `outputs`, not `result.json` (the spec's
+source, whose `outputs` nothing fills); the template's seed and step keys count as recorded values; a trial that leaves the key unset has
+the value `None`. A pair of trials is "differing only in the key" if commit, template and every other recorded value are equal.
+**`config_reported.yaml` is written by nothing in the code** (spec Section 3.4 says `serve` keeps it, and plan Section 2.7 lists it as
+"fixed"): `config_mismatch` is built and tested against such a file but inert in a real lab until a package writes it from
+`trials/<id>/out/.hydra/config.yaml` under R-READ. The reader refuses an alias (it can expand a small file very far), a file over 1 MiB and
+anything that is not YAML, and a refused or non-matching file is `config_mismatch`; a missing file is no finding. *Reverse if:* the owner
+wants the unreadable file to count as no finding (it is a way to escape the check) or wants the writer built in this package.
+(4) *The gap flag.* `TrialTools.working_mean(trials, log=True)` is w; a trial mean of 0 or less is `-inf`, so the candidate is flagged (the limit
+of the logarithm). `evaluation.overfit_gap` was in the spec and the console's test-settings form but not in `Settings`; it is now
+(`float >= 0` or `None`). Only released values and the candidate's visible working scores are read; the test makes `grid` and a raw score read fail.
+(5) *Number check.* From phase 2 `typed_digits` (unchanged) also runs on `claim` and `summary`; it refuses with `invalid`.
+(6) *Evaluator checks* (D-137).
+Not done: the full evaluator in the private repository (outside this repository) needs the same two calls to `extra_checks`; no site test of
+a `skeptic_rerun` was written (SP-det covers the signal, and the rerun path is package K's). Spec Section 5.5.2.
+
+**D-137. The test problem's residual and boundary checks (package D, 22 Dec 2026).**
+The working evaluator's `checks` gain `residual_rel_l2` and `boundary_error` (`examples/poisson1d/problem.py: extra_checks`; they are in
+neither the acceptance score nor the ranking). The evaluator sees only the prediction on the fixed 1001-point grid, so the "fresh-point
+residual" of the plan is taken on that grid (its points are not the training's random collocation points) with the second difference D at the
+interior points: `residual_rel_l2 = ||D(u_pred - u)|| / ||D u||`, the residual of the discrete operator against the same operator applied to the
+truth, which is zero for the true solution at any resolution (`D u / h^2 - f` is not, by the truncation error). `boundary_error` is the
+larger absolute error at x = 0 and x = 1, in the units of `u`. Both definitions are mine, not from the paper (the plan names the checks and
+no formula). Hand-computed test: a prediction `u + eps sin(2 pi x)` gives `eps lam_1 / sqrt((a_1 lam_1)^2 + (a_25 lam_25)^2)` with
+`lam_k = 4 sin^2(pi k h)`, 1.603e-4 for eps = 0.01. A change of the evaluator is a new evaluator version, so saved outputs are scored
+again under it. *Reverse if:* the stand-in prefers a residual from the network itself (autograd at fresh points), which the evaluator cannot do
+from a saved prediction.

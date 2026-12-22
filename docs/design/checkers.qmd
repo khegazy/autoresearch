@@ -11,8 +11,9 @@ ends them (`autoresearch/checkers.py` and the small parts of `sessions.py`, `con
 decision is D-130 in the build log. Everything here is offered only at `lab.phase` 2 or later; at phase 1 no tool, view or rule
 changes.
 
-What this page does not cover: the triggers that make an assignment (a report, a nomination, a pull request, a study request; packages
-C, D and G call `Checkers.assign`), and the `what_if` tool.
+What this page covers beyond the checkers themselves: the skeptic's triggers and the lab's checks of a report (Section 8, package D).
+What it does not cover: the other triggers that make an assignment (a nomination, a pull request, a study request; packages C and G
+call `Checkers.assign`), and the `what_if` tool.
 
 ## 1. The pieces
 
@@ -135,6 +136,55 @@ ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results alre
 12. A run ended by a lab fault is recognised by `LAB_FAULTS` or by having no exit code. The code has no "exit -1" convention, so the
     lead's list ("node_fault, exit -1, lab_io, job_lost, submit_lost") is read as that set.
 
+## 8. Triggers and the lab's checks (package D)
+
+Package D (spec Section 5.5.2, decision D-136) makes the skeptic's audits start by themselves and adds the lab's own checks of a report.
+All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `submit_report`, the refusals and the pings are unchanged.
+
+1. **Starting an audit.** `Checkers.audit(target)` is the one call that makes a skeptic. It takes a report, a finding or a released
+   candidate, reads the target's trials and commit, and calls `assign("skeptic", ...)`. Package E calls it for a key finding.
+   - A report's clone is at the head of its approach branch when the audit starts (spec Section 1.3).
+   - A candidate's clone is at `Candidate.commit`. A finding's clone is at the commit of its latest evidence trial.
+2. **When it starts.** Every trigger is a record, and `Checkers.start_audits` (the first thing `Checkers.step` does) reads the records.
+   - `submit_report` writes `Report.audit = "pending"`.
+   - `TrialTools.step` writes `Candidate.gap_flag` when it releases a candidate. The gap is
+     $g = \mathrm{full\_rounded} - w$ with $w = \frac{1}{n}\sum_{t} \log m_t$ (equation 1), where $m_t$ is the mean over cases of trial $t$'s
+     `acceptance.primary_score` as the student sees it. The flag is set when $g$ is above `evaluation.overfit_gap`, and never while that
+     setting is null. A trial mean of 0 or less gives $\log m_t = -\infty$, so the candidate is flagged (the limit of the logarithm).
+   - `start_audits` starts an audit for each pending report and each flagged candidate that has no `skeptic-<target>` assignment.
+     The assignment file is the test for "already started", so a repeat step starts nothing. A failed start (for example a clone that
+     fails) is logged and retried at the next step.
+   - `Checkers.store` rewrites `Report.audit` to the audit's id before it writes the audit, so a crash between the two is repaired.
+3. **The checks at `submit_report`.**
+   - *Number check:* `typed_digits` (unchanged) also runs on `claim` and `summary`; a digit outside a placeholder is refused as `invalid`.
+   - *Config check* on the keys the author lists in `report.swept`. The values are the overrides the lab recorded for each evidence
+     trial, plus the template's seed and step keys. A trial that leaves the key unset has the value `None`.
+     - `not_varied`: fewer than two distinct recorded values.
+     - `no_effect`: two trials of the same commit, template and other values, with different values of the key, have the same
+       declared output files (compared by the hashes in the score record). It can flag but never clear a claim, and `result.json` is never read.
+     - `config_mismatch`: the key's value in `trials/<id>/config_reported.yaml` differs from the recorded value.
+   - `checks` is `failed` if there is any finding and `passed` otherwise; the findings are in `check_findings` and in the tool's return.
+4. **At `record_verdict`.** An acceptance is refused with `checks_failed` while `checks` is `failed`, then with `audit_pending` while
+   `audit` is `pending`. A return is never refused. If the audit of the report or of one of its candidates has verdict `fail`, the
+   `report.accepted_by_postdoc` event carries `audit_failed: true` and is urgent.
+5. **`/needs`** orders reports by their worst audit (fail, then concerns, then the rest, in notebook order) and shows each audit's
+   verdict and `method_vs_code` beside the report, with the lab's checks.
+6. **Test problem.** The working evaluator also returns `residual_rel_l2` and `boundary_error` under `checks` (see
+   [the test problem](test_problem.qmd), Section 4). The private full evaluator must make the same call.
+
+Where this section departs from the specification or fills a gap:
+
+1. `config_reported.yaml` is written by no code, and neither are `RunResult.config_reported_sha256` and `RunResult.outputs`. The spec
+   treats them as existing. `config_mismatch` is built and tested against such a file but does nothing in a real lab until a writer
+   exists; `no_effect` uses the score record's `outputs` instead.
+2. `evaluation.overfit_gap` was not a `Settings` field, so a setting of it would have been ignored. It is now (a float of 0 or more, or null).
+3. Seed and step keys count as recorded values, because `checks_failed` is a hard block and a seed sweep would otherwise fail with `not_varied`.
+   This is my reading of "the values the lab recorded".
+4. A report submitted at phase 1 and accepted after the upgrade has `audit: placeholder` and is not blocked.
+5. `Candidate.gap_flag` is added here to match the spec; package L adds the same field, so a merge conflict there is expected and trivial.
+6. A report has no field that names findings, so the audit shown beside a report covers the report and its candidates only.
+   Package E can extend `audits_of`.
+
 ## Confidence
 
 - **Sure** (tests, run here): the queue rules, the limit arithmetic, the minutes clock, the record at a limit and none after a budget
@@ -142,6 +192,10 @@ ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results alre
   podman-hpc and the_lab.api.
 - **Unsure:** the default limits (guesses until the rehearsal measures real sessions); that a real Claude session ends its turn
   and calls `wound_down` when asked at a limit; and the three gaps above that depend on other packages (items 4, 5 and 7).
+- **Package D (Section 8), sure** (tests with fakes, run here): the triggers start exactly one audit, a failed start is retried, the
+  gap arithmetic against a hand computation, the three config findings including the `result.json` decoy, both refusals, the urgent
+  event and the `/needs` order. **Unsure:** `config_mismatch` in a real lab (no file writer yet), whether a seed sweep should count
+  by the recorded seed key (my reading), and the gap threshold (a setting the owner chooses after measuring).
 
 ## Connections
 

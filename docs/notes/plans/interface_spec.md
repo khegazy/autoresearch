@@ -1742,6 +1742,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 
 1. **Triggers.** An audit starts at each `submit_report` (target the report), at each key finding
    (the quick check, target the finding, Plan L382) and at each gap flag (target the candidate).
+   *As built (package D, D-136):* a report and a gap flag are records, not calls: `submit_report` writes
+   `audit: pending` and `TrialTools.step` writes `gap_flag` at the release time, and `Checkers.step` starts
+   the audit of each (`Checkers.start_audits`), once, so a failed clone loses no audit and is repeated at the
+   next step. The report's clone is at its approach branch's head when the audit starts, a candidate's at its
+   commit. A key finding calls `Checkers.audit(finding)` itself (package E).
 2. **Gap flag** (Plan L232; phase2 Sec. 2.3, item 4; revision 6 review, finding 7). At a
    candidate's release time, in `TrialTools.step` where `verdict.released` is emitted, the lab
    computes g = `full_rounded` − w. `full_rounded` is the released rounded mean log score of the
@@ -1798,6 +1803,14 @@ container (Section 1.3) for one assignment, which ends when its record is submit
       effect, and differing outputs prove nothing: the signal can only fire, never clear a claim,
       and a commit that drops the deterministic settings only silences it (false negatives). A key
       the code reads and then ignores while the outputs still differ is the skeptic's to find.
+   *As built (package D, D-136):* (1) the output hashes are read from the trial's score record
+   (`state/runs/<id>/scores/*.json`, `outputs`, the SHA-256 of each declared file the scorer read), because
+   `result.json`'s `outputs` and `config_reported_sha256` are not filled by any code yet; (2) the template's
+   seed and step keys count as recorded values of a trial (`run.seed`, `run.steps`), so a sweep of the seed
+   is varied; (3) **`config_reported.yaml` is not written by any code yet** (Section 3.4 says `serve` keeps it): the
+   check reads the file when it exists (no alias, at most 1 MiB, else `config_mismatch`) and gives no finding
+   when it is missing, so `config_mismatch` is inert in a real lab until a writer exists; (4) a trial that sets
+   the key and another that leaves it unset have two different values.
    `checks` is `passed` when the config check finds nothing; the first two checks never let a
    report exist with a failure, so a stored `failed` always comes from the config check.
 5. **What blocks acceptance** (owner, Q-TRUST-1 (c)). `record_verdict` with `accept: true` is
