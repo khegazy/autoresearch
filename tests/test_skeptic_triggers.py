@@ -21,6 +21,7 @@ from autoresearch.records import (
     Finding,
     Problem,
     Report,
+    RunResult,
     append_decision,
     find_record,
     glob_records,
@@ -52,7 +53,9 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def trial(rig, overrides=(), seed=0, outputs="same", cases=None, config=True):
+def trial(
+    rig, overrides=(), seed=0, outputs="same", cases=None, config=True, reported="read"
+):
     """Submit one trial of A-001 with ``overrides`` and give it what the lab keeps of a finished trial: a score record, the hash of one declared output file in ``result.json`` (``outputs``; None: no output) and, with ``config``, a ``config_reported.yaml`` that shows what the lab recorded."""
     made = rig.sub.submit_trial(rig.p.agent, SubmitTrial(template="poisson", seeds=[seed], approach="A-001", overrides=list(overrides)))  # fmt: skip
     ident = made["trials"][0]["id"]
@@ -64,7 +67,7 @@ def trial(rig, overrides=(), seed=0, outputs="same", cases=None, config=True):
         "outputs": {"u.npy": digest(outputs)} if outputs else {}, "scored_at": NOW,
     }))  # fmt: skip
     kept = [{"path": "u.npy", "sha256": digest(outputs), "bytes": 8}] if outputs else []
-    write_durable(rig.sub.state_dir / "runs" / ident / "result.json", rig.sub.dump_result(ident, exit_code=0, outputs=kept))  # fmt: skip
+    write_durable(rig.sub.state_dir / "runs" / ident / "result.json", rig.sub.dump_result(ident, exit_code=0, outputs=kept, reported=reported))  # fmt: skip
     if config:
         run, template = rig.sub.runs[ident], rig.sub.lab.templates["poisson"]
         shown: dict = {}
@@ -339,7 +342,6 @@ def test_only_the_outputs_of_result_json_are_read_for_no_effect(rig):
     [
         {"overrides": ["optim.lr=0.1", "model.width=16"]},
         {"overrides": ["optim.lr=0.1"], "seed": 1},
-        {"overrides": ["optim.lr=0.1"], "outputs": None},
     ],
 )
 def test_no_effect_needs_trials_that_differ_only_in_the_key_and_have_outputs(
@@ -773,7 +775,15 @@ def test_the_needs_page_shows_the_audit_still_owed_beside_the_report(tmp_path):
     append_decision(lab.decisions, kind="mark", by="postdoc", target="RP-001", value="accepted_by_postdoc", verdict="good", record_sha256=record_sha256(marked, body))  # fmt: skip
     rig = Rig(tmp_path, lab=lab)
     assert rig.login().status_code == 303
-    assert "Audit not written yet for RP-001, C-P-001-01" in rig.get("/needs").text
+    page = rig.get("/needs").text
+    assert "audit of RP-001, C-P-001-01 is not written yet" in page
+    assert (
+        'value="reject"' in page and 'value="approve"' not in page
+    )  # the approve button waits for the audit
+    refused = rig.act(
+        "/mark", report="RP-001", sha256=record_sha256(marked, body), button="approve"
+    )
+    assert refused.status_code == 409 and "is not written yet" in refused.text
 
 
 # ------------------------------------------------------------------------------------------ the writer of config_reported.yaml
@@ -783,7 +793,6 @@ def test_the_lab_keeps_the_reported_configuration_and_hashes_the_declared_output
     tmp_path,
 ):
     """End to end on the fake site: a job script writes ``exit``, and the next ``follow`` reads ``out/.hydra/config.yaml`` and the declared ``u.npy`` under R-READ."""
-    from autoresearch.records import RunResult
 
     lab = make_submission(tmp_path)
     ids, _ = running_job(lab, seeds=(0, 1))
@@ -834,16 +843,198 @@ def test_an_unsafe_reported_configuration_is_not_kept_and_the_trial_still_finish
 
 def test_the_written_files_feed_the_config_check_of_a_report(rig):
     """A trial that ended with the writer's files passes; one whose configuration was absent when it ended is a ``config_mismatch``."""
-    a, b = trial(rig, ["optim.lr=0.01"], config=False, outputs=None), trial(rig, ["optim.lr=0.1"], config=False, outputs=None)  # fmt: skip
+    a, b = trial(rig, ["optim.lr=0.01"], config=False, outputs=None, reported="pending"), trial(rig, ["optim.lr=0.1"], config=False, outputs=None, reported="pending")  # fmt: skip
     for t, lr, wrote in ((a, 0.01, True), (b, 0.1, False)):
         out = rig.sub.root / "trials" / t / "out"
         (out / ".hydra").mkdir(parents=True, exist_ok=True)
         (out / "u.npy").write_bytes(t.encode())
         if wrote:
             (out / ".hydra" / "config.yaml").write_text(f"optim:\n  lr: {lr}\nseed: 0\ntrainer:\n  steps: {rig.sub.runs[t].steps}\n")  # fmt: skip
-        write_durable(rig.sub.state_dir / "runs" / t / "result.json", rig.sub.dump_result(t, exit_code=0, **rig.sub.read_reported(t)))  # fmt: skip
+    rig.sub.read_reported()
+    assert [rig.sub.results[t].reported for t in (a, b)] == ["read", "read"]
     got = report(rig, [a, b], swept=["optim.lr"])
     assert [(f["check"], f["detail"].split(" is absent")[0]) for f in got["check_findings"]] == [("config_mismatch", f"the reported configuration of {b}")]  # fmt: skip
+
+
+def test_a_trial_without_output_hashes_is_outputs_unread_and_never_silently_dropped_from_no_effect(
+    rig,
+):
+    a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs=None)
+    got = report(rig, [a, b], swept=["optim.lr"])
+    assert (got["checks"], kinds_of(got)) == ("failed", ["outputs_unread"])
+    assert (
+        b in got["check_findings"][0]["detail"]
+        and a not in got["check_findings"][0]["detail"]
+    )
+
+
+def test_a_configuration_the_lab_could_not_read_is_config_unread_and_not_config_mismatch(
+    rig,
+):
+    a, b = (
+        trial(rig, ["optim.lr=0.01"]),
+        trial(rig, ["optim.lr=0.1"], outputs="other", reported="unread"),
+    )
+    got = report(rig, [a, b], swept=["optim.lr"])
+    assert (got["checks"], kinds_of(got)) == ("failed", ["config_unread"])
+    assert (
+        "could not, or not yet" in got["check_findings"][0]["detail"]
+        and b in got["check_findings"][0]["detail"]
+    )
+
+
+def test_each_reported_configuration_is_parsed_once_whatever_the_number_of_keys(
+    rig, monkeypatch
+):
+    import autoresearch.flow_tools as module
+
+    a, b = trial(rig, ["optim.lr=0.01", "model.width=8"]), trial(rig, ["optim.lr=0.1", "model.width=16"], outputs="other")  # fmt: skip
+    real, calls = module.read_reported_config, []
+    monkeypatch.setattr(
+        module, "read_reported_config", lambda path: calls.append(path) or real(path)
+    )
+    assert report(rig, [a, b], swept=["optim.lr", "model.width"])["checks"] == "passed"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "shown", ["9" * 400, "9" * 5000, ".inf", ".nan", "[1, 2]", "{a: 1}"]
+)
+def test_no_value_a_trial_reports_can_crash_the_config_check(rig, shown):
+    a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
+    reported_config(rig, a, f"optim:\n  lr: {shown}\n")
+    got = report(rig, [a, b], swept=["optim.lr"])
+    assert got["ok"] and kinds_of(got) == ["config_mismatch"]
+
+
+def test_a_stalled_read_after_the_exit_keeps_the_trials_end_is_tried_three_times_and_then_recorded(
+    tmp_path, monkeypatch
+):
+    lab = make_submission(tmp_path)
+    [t], _ = running_job(lab, seeds=(0,))
+    real = lab.sub.read_files
+    monkeypatch.setattr(lab.sub, "read_files", lambda trials, request=None, output_cap=None: {x: None for x in trials} if request and "config" in request["names"] else real(trials, request, output_cap))  # fmt: skip
+    write_file(lab, t, "exit", exit_code=0)
+    lab.sub.step()
+    result = lab.sub.results[t]
+    assert lab.sub.state(t) == "finished" and result.exit_code == 0 and (result.reported, result.reported_attempts) == ("pending", 1)  # fmt: skip
+    lab.sub.step(), lab.sub.step(), lab.sub.step()
+    saved = RunResult.model_validate_json(
+        (lab.sub.state_dir / "runs" / t / "result.json").read_text()
+    )
+    assert (saved.reported, saved.reported_attempts, saved.exit_code) == ("unread", 3, 0)  # the count is kept in result.json, and the fourth step reads nothing  # fmt: skip
+    assert (
+        t not in lab.sub.io_stalls
+    )  # a finished trial's stall is not a stall of a trial in a job
+
+
+def test_a_read_that_fails_once_is_tried_again_and_then_succeeds(tmp_path, monkeypatch):
+    lab = make_submission(tmp_path)
+    [t], _ = running_job(lab, seeds=(0,))
+    out = lab.root / "trials" / t / "out"
+    (out / ".hydra").mkdir(parents=True, exist_ok=True)
+    (out / ".hydra" / "config.yaml").write_text("a: 1\n")
+    (out / "u.npy").write_bytes(b"abc")
+    real, calls = lab.sub.read_files, []
+
+    def flaky(trials, request=None, output_cap=None):
+        calls.append(request)
+        return {x: {"trial": x, "found": {}, "bad": [], "io": "EIO"} for x in trials} if request and "config" in request["names"] and len(calls) < 4 else real(trials, request, output_cap)  # fmt: skip
+
+    monkeypatch.setattr(lab.sub, "read_files", flaky)
+    write_file(lab, t, "exit", exit_code=0)
+    lab.sub.step(), lab.sub.step()
+    result = lab.sub.results[t]
+    assert (result.reported, result.reported_attempts) == ("read", 1) and result.config_reported_sha256 == digest("a: 1\n") and [o.path for o in result.outputs] == ["u.npy"]  # fmt: skip
+
+
+def test_the_trials_that_end_in_one_step_are_read_in_one_child_for_the_configurations_and_one_for_the_digests(
+    tmp_path, monkeypatch
+):
+    lab = make_submission(tmp_path)
+    ids, _ = running_job(lab, seeds=(0, 1))
+    real, requests = lab.sub.read_files, []
+
+    def spy(trials, request=None, output_cap=None):
+        requests.append(
+            (sorted(trials), sorted((request or {}).get("names", {})), output_cap)
+        )
+        return real(trials, request, output_cap)
+
+    monkeypatch.setattr(lab.sub, "read_files", spy)
+    for t in ids[:2]:
+        write_file(lab, t, "exit", exit_code=0)
+    lab.sub.step()
+    from autoresearch import rread
+
+    assert [r for r in requests if "config" in r[1]] == [
+        (sorted(ids[:2]), ["config"], 2 * rread.CONFIG_LINE_BYTES)
+    ]
+    assert [r[:2] for r in requests if "out:u.npy" in r[1]] == [
+        (sorted(ids[:2]), ["out:u.npy"])
+    ]
+
+
+def test_the_cap_of_the_configuration_child_covers_the_worst_case_json_expansion():
+    from autoresearch import rread
+
+    worst = json.dumps(
+        {"text": "\x01" * rread.CONFIG_BYTES}
+    )  # a control character is six bytes in JSON, the worst case
+    assert len(worst) < rread.CONFIG_LINE_BYTES and rread.CONFIG_LINE_BYTES == 6 * rread.CONFIG_BYTES + 4096  # fmt: skip
+
+
+def test_the_digest_mode_refuses_before_reading_hashes_in_chunks_and_refuses_names_the_scorer_refuses(
+    tmp_path, monkeypatch
+):
+    from autoresearch import rread
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.npy").write_bytes(b"abcde")
+    (out / "z.bin").write_bytes(b"123")
+    with pytest.raises(ValueError, match="more than 7 bytes"):
+        rread.read_digest(
+            str(tmp_path), ["out", "a*"], max_bytes=7
+        )  # the listed sizes of the whole folder add up to 8
+    monkeypatch.setattr(rread, "DIGEST_CHUNK", 2)
+    assert rread.read_digest(str(tmp_path), ["out", "a*"], max_bytes=8) == {"files": [{"path": "a.npy", "sha256": digest("abcde"), "bytes": 5}]}  # fmt: skip
+    (out / "bad name.npy").write_bytes(b"x")
+    with pytest.raises(ValueError, match="not allowed"):
+        rread.read_digest(str(tmp_path), ["out", "*"], max_bytes=100)
+    with pytest.raises(ValueError, match="series limits"):
+        rread.read_files(
+            {"items": [], "cap": 1, "limits": {"digest": {"max_bytes": 0}}}
+        )
+
+
+def test_a_report_with_trials_on_an_approach_with_no_branch_is_refused_its_audit_and_the_postdoc_is_told_once(
+    rig,
+):
+    a, b = trial(rig, ["optim.lr=0.01"]), trial(rig, ["optim.lr=0.1"], outputs="other")
+    git(rig.project, "branch", "-D", "idea/1")
+    assert report(rig, [a, b], swept=["optim.lr"])["ok"]
+    rig.checkers.step(), rig.checkers.step(), rig.checkers.step()
+    assert skeptics(rig) == [] and owed(rig) == [
+        "RP-001"
+    ]  # still owed: only a return ends it
+    [event] = rig.events("audit.refused")
+    assert event["subject"] == "RP-001" and event["data"] == {"agent": "postdoc"} and "names trials" in event["summary"] and "Return the report" in event["summary"]  # fmt: skip
+    assert accept(rig)["code"] == "audit_pending"
+
+
+def test_a_report_of_no_trials_on_an_approach_with_no_branch_and_no_baseline_commit_is_refused_not_cloned_from_the_default_checkout(
+    rig,
+):
+    git(rig.project, "branch", "-D", "idea/1")
+    assert report(rig, [], proposed_verdict="bad")[
+        "ok"
+    ]  # the rig's problem has no baseline commit
+    rig.checkers.step()
+    assert (
+        skeptics(rig) == []
+        and "no baseline commit" in rig.events("audit.refused")[0]["summary"]
+    )
 
 
 def test_the_read_modes_refuse_what_r_read_refuses(tmp_path):

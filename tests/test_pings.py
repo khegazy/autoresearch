@@ -186,6 +186,7 @@ SPEC_EVENTS = {
     "wandb.failed",  # Submission.upload: the lab's upload to Weights & Biases failed four times in a row (D-072)
     "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released", "intent.notice", "citation.flagged",  # the journal-only events (never a ping)
     "checker.limit_reached", "audit.submitted", "review.submitted", "investigation.submitted",  # checker sessions (phase 2, spec Sec. 5.5.1)
+    "audit.refused",  # a report's audit cannot start (package D, D-136; spec Sec. 8)
 }  # fmt: skip
 
 

@@ -83,6 +83,7 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
+    REPORTED_ATTEMPTS,
     Alert,
     Approach,
     ApprovalRequest,
@@ -563,6 +564,7 @@ REVIEW_KINDS = {
     "skeptic_rerun",
 }  # pay from ``budget.review`` of the problem, never from a pool or an allocation
 FILE_CAP = 4096  # bytes of a started or exit file
+REPORTED_BATCH = 8  # finished trials whose configuration and outputs are read in one step (:meth:`Submission.read_reported`): the output cap of the configuration child grows with it
 # PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
 # to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
 # trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
@@ -2392,6 +2394,7 @@ class Submission:
                     logger.warning(
                         "could not cancel %s: %s", experiment["label"], error
                     )
+        self.read_reported()
 
     def read_files(
         self,
@@ -2478,36 +2481,53 @@ class Submission:
                 logger.warning("%s: the lab could not run its step: %s", trial, fault)
                 code = code or -1
             self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "node_fault" if fault else "nonzero_exit"}))  # fmt: skip
-            write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"]), **self.read_reported(trial)))  # fmt: skip
+            write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"])))  # fmt: skip
 
-    def read_reported(self, trial: str) -> dict[str, Any]:
-        """Keep a finished trial's reported configuration and hash its declared outputs, once, when its ``exit`` is read (spec Sec. 3.4; D-136).
+    def read_reported(self) -> None:
+        """Keep the reported configuration of the agent trials that ended and hash their declared outputs (spec Sec. 3.4; D-136).
 
-        The trial's ``out/.hydra/config.yaml`` (untrusted: the trial's code wrote it) is read under R-READ (a regular file, no link, at most
+        Runs at the end of :meth:`follow`, after every ``exit`` of the step is recorded, so a failed read never loses a trial's end. It takes
+        up to :data:`REPORTED_BATCH` finished agent trials whose ``result.json`` says ``reported: pending``, and reads them in one child
+        for the configurations (its own request, with the output cap of the worst case, :data:`~autoresearch.rread.CONFIG_LINE_BYTES`) and
+        one child for each template's output digests, each child with its own 30 s deadline.
+
+        A trial's ``out/.hydra/config.yaml`` (untrusted: the trial's code wrote it) is read under R-READ (a regular file, no link, at most
         :data:`~autoresearch.rread.CONFIG_BYTES`) and kept as ``state/runs/<id>/config_reported.yaml``, which the config check of a report
-        reads. The files the template's ``outputs.files`` patterns match are hashed the same way. A configuration that is absent or unreadable,
-        or a read that stalled, leaves ``config_reported_sha256`` ``None``, which is how the config check knows the file is absent.
-
-        Returns
-        -------
-        dict
-            The facts for :meth:`dump_result`: ``outputs`` (path, SHA-256 and size of each declared file) and, if there is one,
-            ``config_reported_sha256``; empty if the template is gone from ``lab.yaml`` or the read failed.
+        reads. The files that match the template's ``outputs.files`` patterns are hashed under R-READ (see
+        :func:`~autoresearch.rread.read_digest`). A file that R-READ refuses or that is absent is a fact about the trial: the read is
+        done (``reported: read``) and the file is absent. A stall or a file system error is the lab's: the trial is read again at a later
+        step, and after :data:`~autoresearch.records.REPORTED_ATTEMPTS` such reads it is ``reported: unread``. A stall here never counts in
+        ``io_stalls``, which only fails trials that are still in a job.
         """
-        template = self.lab.templates.get(self.runs[trial].template)
-        if template is None:
-            return {}
-        names = {"config": ["out", ".hydra", "config.yaml"], **{f"out:{p}": ["out", p] for p in template.outputs["files"]}}  # fmt: skip
-        line = self.read_files([trial], {"names": names, "as": {k: "text" if k == "config" else "digest" for k in names}}).get(trial)  # fmt: skip
-        if line is None or line["io"]:
-            return {}
-        found = line["found"]
-        facts: dict[str, Any] = {"outputs": list({o["path"]: o for k, v in found.items() if k != "config" for o in v["files"]}.values())}  # fmt: skip
-        if "config" in found:
-            text = found["config"]["text"]
-            write_durable(self.state_dir / "runs" / trial / "config_reported.yaml", text)  # fmt: skip
-            facts["config_reported_sha256"] = hashlib.sha256(text.encode()).hexdigest()
-        return facts
+        todo = [t for t, r in sorted(self.results.items()) if r.exit_code is not None and r.reported == "pending" and self.runs[t].kind == "agent"][:REPORTED_BATCH]  # fmt: skip
+        if not todo:
+            return
+        config = self.read_files(todo, {"names": {"config": ["out", ".hydra", "config.yaml"]}, "as": {"config": "text"}}, output_cap=rread.CONFIG_LINE_BYTES * len(todo))  # fmt: skip
+        digests: dict[str, dict[str, Any] | None] = {}
+        for name in {self.runs[t].template for t in todo}:
+            group = [t for t in todo if self.runs[t].template == name]
+            outputs = (
+                self.lab.templates[name].outputs if name in self.lab.templates else None
+            )
+            digests |= self.read_files(group, {"names": {f"out:{p}": ["out", p] for p in outputs["files"]}, "as": {f"out:{p}": "digest" for p in outputs["files"]}, "limits": {"digest": {"max_bytes": outputs["max_bytes"]}}}) if outputs else {t: {"io": None, "found": {}, "bad": ["template left lab.yaml"]} for t in group}  # fmt: skip
+        for t in todo:
+            self.io_stalls.pop(t, None)
+            if t not in config or t not in digests:
+                continue  # after a trial a stall interrupted: read at the next step, no attempt used
+            lines = (config[t], digests[t])
+            old = self.results[t]
+            if any(
+                x is None or x["io"] for x in lines
+            ):  # a stall or a file system error: the lab's fault, try again later
+                tries = old.reported_attempts + 1
+                facts: dict[str, Any] = {"reported_attempts": tries, "reported": "unread" if tries >= REPORTED_ATTEMPTS else "pending"}  # fmt: skip
+            else:
+                found = lines[0]["found"]
+                facts = {"reported": "read", "outputs": list({o["path"]: o for k, v in lines[1]["found"].items() for o in v["files"]}.values())}  # fmt: skip
+                if "config" in found:
+                    write_durable(self.state_dir / "runs" / t / "config_reported.yaml", found["config"]["text"])  # fmt: skip
+                    facts["config_reported_sha256"] = hashlib.sha256(found["config"]["text"].encode()).hexdigest()  # fmt: skip
+            write_durable(self.state_dir / "runs" / t / "result.json", self.dump_result(t, **facts))  # fmt: skip
 
     @staticmethod
     def time_of(written: dict[str, Any]) -> str:
