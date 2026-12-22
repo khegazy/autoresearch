@@ -1238,6 +1238,7 @@ def _lab_tools(
     )
     if submission is not None:
         trials = TrialTools(submission)
+        submission.reference = trials.reference  # a comparison's reference arm (spec Sec. 5.5.4); ``submit_trial`` refuses a comparison without it
         view = LabView(submission, trials, sessions)
         messenger = Messenger(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
@@ -1255,8 +1256,14 @@ def _lab_tools(
         sessions.lab_tools = frozenset(t.name for t in tools)
 
     def step() -> None:
-        for one in steps:
-            one()
+        for one in steps:  # one part's error never stops the others: each is logged, and every part is tried again at the next pass
+            try:
+                one()
+            except Exception:
+                logger.exception(
+                    "the lab's %s failed; the other steps go on",
+                    getattr(one, "__qualname__", one),
+                )
 
     handler = make_handler(
         tools,

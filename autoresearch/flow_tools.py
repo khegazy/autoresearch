@@ -95,7 +95,7 @@ PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
-    r"|C-P-[0-9]{3}-(?:[0-9]{2}|R[0-9]+)|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
+    r"|C-P-[0-9]{3}-(?:[0-9]{2}|R[1-9][0-9]*)|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
 )
 UNRESOLVED = "the placeholder {{{{{id}:{metric}}}}} does not name a scored trial of this report or a released candidate of its approach"
 

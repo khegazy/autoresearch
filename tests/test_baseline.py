@@ -1,4 +1,4 @@
-"""Package L: lab-launched runs and the baseline (phase 2; spec Sec. 5.5.4, 5.5.5 and 5.3 gate 8a; D-131 to D-134).
+"""Package L: lab-launched runs and the baseline (phase 2; spec Sec. 5.5.4, 5.5.5 and 5.3 gate 8a; D-131 to D-133).
 
 A made-up lab with two cases, a fake the_lab.api for each server and the crafted score child of
 ``tests/fakes/crafted_child.py``. ``play`` is Slurm and the job script: it makes every waiting job run and end, with the
@@ -32,8 +32,10 @@ from autoresearch.records import (
     Problem,
     append_decision,
     read_decisions,
+    record_sha256,
     recover_notebook,
     write_record,
+    write_state_json,
 )
 from autoresearch.submission import POOLED, Settings, Submission, SubmitTrial
 from pydantic import ValidationError
@@ -705,7 +707,7 @@ def test_the_reference_is_derived_pushed_to_the_lab_branch_and_drops_a_rejected_
     problem = lab.sub.find(Problem, "P-001")[0]
 
     def now():
-        return lab.tools.reference(problem)
+        return lab.tools.reference(problem, publish=True)
 
     def pushed():
         return {
@@ -901,3 +903,351 @@ def test_a_tuned_baseline_replaces_the_reference_only_when_its_mean_log_score_is
     assert (
         lab.tools.current_best(problem) is None
     )  # a refinement is never the accepted best: the baseline's own tuned version
+
+
+# ---- rulings of the review of package L (22 Dec 2026) --------------------------------------
+
+
+def events_named(lab, name):
+    return [e for e in journal(lab) if e["event"] == name]
+
+
+def test_an_unusable_planted_file_is_told_to_the_owner_once_and_fixing_it_makes_the_planted_runs(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    path = lab.private / "methods" / "planted.yaml"
+    good = path.read_text()
+    path.write_text("[not, a, mapping]\n")
+    lab.sub.step()
+    lab.sub.step()
+    lab.reopen().step()  # every pass, and a restart
+    [failed] = events_named(lab, "planted.failed")
+    assert (
+        failed["data"]["reason"] == "bad_methods"
+        and pings.event_class(Event.model_validate(failed)) == "hidden"
+    )
+    assert (
+        len(by_kind(lab, "noise")) == 4 and by_kind(lab, "planted") == []
+    )  # the noise runs do not need the file
+    path.write_text(good)
+    lab.sub.step()
+    assert (
+        len(by_kind(lab, "planted")) == len(METHODS)
+        and len(events_named(lab, "planted.failed")) == 1
+    )
+
+
+def test_an_opening_that_waits_is_told_once_for_each_cause_to_the_owner_and_the_postdoc(
+    tmp_path,
+):
+    clock = Clock()
+    lab = make_p2(tmp_path, clock=clock)
+    clock.advance(days=30)  # past the pool's 7 days
+    lab.sub.step()
+    lab.sub.step()
+    lab.reopen().step()
+    [told] = events_named(lab, "problem.opening_waits")
+    assert told["subject"] == "P-001" and told["data"] == {
+        "agent": "postdoc",
+        "cause": "budget_problem",
+    }
+    assert (
+        told["summary"].startswith("the opening runs of P-001 wait for")
+        and pings.EVENTS["problem.opening_waits"][0] == "owner"
+    )
+    assert (
+        len(
+            [
+                line
+                for _, _, line in lab.view.items("postdoc", 0)[1]
+                if "opening runs of P-001 wait" in line
+            ]
+        )
+        == 1
+    )
+    assert [
+        line
+        for _, _, line in lab.view.items("student1-g1", 0)[1]
+        if "opening runs" in line
+    ] == []
+    assert not by_kind(lab, "noise")
+
+
+def test_a_problem_without_a_baseline_commit_is_told_and_a_closed_problem_is_left_alone(
+    tmp_path,
+):
+    lab = make_p2(tmp_path, methods={})
+    problem, body = lab.sub.find(Problem, "P-001")
+    write_record(
+        lab.notebook, problem.model_copy(update={"baseline_commit": None}), body
+    )
+    lab.sub.step()
+    [told] = events_named(lab, "problem.opening_waits")
+    assert (
+        told["data"]["cause"] == "no_baseline_commit"
+        and "a baseline commit" in told["summary"]
+    )
+    write_record(
+        lab.notebook, problem, body
+    )  # the commit is back, but the professor closed the problem
+    lab.write_report("RP-001", stage="close")
+    append_decision(
+        lab.decisions,
+        kind="mark",
+        by="professor",
+        target="RP-001",
+        value="approved_by_professor",
+        record_sha256="a" * 64,
+    )
+    lab.sub.step()
+    assert by_kind(lab, "noise") == []
+
+
+def test_a_problem_is_not_ready_while_a_failed_noise_run_waits_for_its_retry_and_after_a_retry_only_when_it_ended(
+    tmp_path,
+):
+    clock = Clock()
+    lab = make_p2(tmp_path, methods={}, clock=clock)
+    lab.sub.step()
+    lab.sub.step()
+    label = lab.sub.experiment[lab.sub.runs["T-000001"].batch]["label"]
+    lab.api.set(
+        label,
+        "failed",
+        slurm_job_id="42",
+        slurm_state="NODE_FAIL",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    lab.sub.step()  # the four runs fail by a lab fault; the retry is made in the same pass
+    retries = [t for t, r in lab.sub.runs.items() if r.retry_of]
+    assert len(retries) == 4
+    clock.advance(seconds=100_000)
+    lab.sub.step()
+    assert events_named(lab, "problem.ready") == []  # the retry has not ended
+    play(lab, flat(), only=lambda run: run.retry_of is not None)
+    lab.sub.step()
+    assert len(events_named(lab, "problem.ready")) == 1
+
+
+def test_a_noise_retry_the_budget_refuses_keeps_the_problem_unready_and_is_told_once(
+    tmp_path,
+):
+    clock = Clock()
+    lab = make_p2(tmp_path, methods={}, clock=clock)
+    lab.sub.step()
+    lab.sub.step()
+    label = lab.sub.experiment[lab.sub.runs["T-000001"].batch]["label"]
+    lab.api.set(
+        label,
+        "failed",
+        slurm_job_id="42",
+        slurm_state="NODE_FAIL",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    clock.advance(seconds=100_000)
+    lab.sub.lab.budget.project["test"] = (
+        1  # the project's budget at the site is used up, now that the runs have failed
+    )
+    lab.sub.step()
+    lab.sub.step()
+    two = lab.reopen()
+    two.lab.budget.project["test"] = 1
+    two.step()
+    assert [r.retry_of for r in two.runs.values()] == [None] * 4 and events_named(
+        lab, "problem.ready"
+    ) == []
+    [told] = events_named(lab, "problem.opening_waits")
+    assert told["data"]["cause"] == "budget_site"
+
+
+def test_a_planted_run_lost_by_the_lab_is_a_lab_fault_and_not_a_wrong_answer(tmp_path):
+    lab = make_p2(tmp_path)
+    lab.sub.step()
+    lab.sub.step()
+    batch = lab.sub.runs[by_kind(lab, "planted")[0]].batch
+    lab.hidden_api.set(
+        lab.sub.experiment[batch]["label"],
+        "failed",
+        slurm_job_id="42",
+        slurm_state="NODE_FAIL",
+        slurm_elapsed_s=60,
+        slurm_nodes=1,
+    )
+    lab.sub.step()
+    lab.sub.step()
+    failed = events_named(lab, "planted.failed")
+    assert len(failed) == len(METHODS) and {e["data"]["reason"] for e in failed} == {
+        "lab_fault"
+    }
+    lab.reopen().step()
+    assert len(events_named(lab, "planted.failed")) == len(
+        METHODS
+    )  # told once, also after a restart
+
+
+def test_the_planted_check_reads_the_score_record_of_the_current_evaluator_and_no_other(
+    tmp_path,
+):
+    lab = make_p2(tmp_path)
+    lab.sub.step()
+    for t in by_kind(
+        lab, "planted"
+    ):  # a record of an older evaluator, with a bad score, that sorts first
+        stale = lab.sub.state_dir / "runs" / t / "scores"
+        stale.mkdir(parents=True)
+        (stale / f"{'0' * 40}-{'0' * 40}.json").write_text(
+            json.dumps(
+                {
+                    "cases": {
+                        c: {
+                            "rel_l2": 0.5
+                            if method_of(lab.sub.runs[t]) == "leaky"
+                            else 0.0
+                        }
+                        for c in CASES
+                    }
+                }
+            )
+        )
+    play(lab, planted_grade(RIGHT))
+    lab.sub.step()
+    assert events_named(lab, "planted.failed") == []
+
+
+def refinement_lab(tmp_path, compared_with):
+    """A phase 1 lab whose refining approach nominated a refinement (it ran phase 2's path as far as the code lets) that says it was compared with ``compared_with``."""
+    lab = make_candidate_lab(tmp_path, approach={"refines": "baseline"})
+    nominate(lab)
+    got = record(lab)
+    write_state_json(
+        lab.tools.candidate_dir / "P-001" / f"{got.id}.json",
+        got.model_copy(update={"compared_with": compared_with}),
+        overwrite=True,
+    )
+    return lab
+
+
+@pytest.mark.parametrize(
+    ("compared_with", "verdict"),
+    [("baseline", "adopted"), ("C-P-001-01", "not_adopted")],
+)
+def test_a_refinement_is_adopted_only_if_the_reference_it_was_compared_with_is_still_the_reference(
+    tmp_path, compared_with, verdict
+):
+    lab = refinement_lab(tmp_path, compared_with)
+    advance(lab, scores(challenger=0.5))  # the new version is clearly better
+    lab.tools.step()
+    lab.tools.step()
+    got = record(lab)
+    assert got.verdict == verdict
+    assert [
+        d.value["verdict"]
+        for d in read_decisions(lab.decisions.path)
+        if d.kind == "acceptance"
+    ] == [verdict]
+    changes = [
+        d for d in read_decisions(lab.decisions.path) if d.kind == "reference_change"
+    ]
+    assert len(changes) == (verdict == "adopted") and (
+        verdict == "adopted"
+        or got.not_judged_reason == "the reference changed while it was evaluated"
+    )
+    [released] = [e for e in journal(lab) if e["event"] == "verdict.released"]
+    assert "your tuned baseline" in released["summary"] and (
+        ("now the problem's reference" in released["summary"]) == (verdict == "adopted")
+    )
+
+
+def test_a_refinement_cannot_be_the_reference_commit_and_an_approach_nominates_one_refined_version(
+    tmp_path,
+):
+    lab = make_candidate_lab(tmp_path, approach={"refines": "baseline"})
+    problem, body = lab.sub.find(Problem, "P-001")
+    write_record(
+        lab.notebook, problem.model_copy(update={"baseline_commit": CHALLENGER}), body
+    )
+    got = lab.call(lab.agent, "nominate_candidate", approach="A-001", commit=CHALLENGER)
+    assert (
+        got["ok"] is False
+        and got["code"] == "invalid"
+        and "reference itself" in got["reason"]
+    )
+    write_record(lab.notebook, problem, body)
+    assert (
+        lab.call(lab.agent, "nominate_candidate", approach="A-001", commit=CHALLENGER)[
+            "candidate"
+        ]
+        == "C-P-001-R1"
+    )
+    lab.sub.fetch = (
+        lambda agent, approach, bundle: "d" * 40
+    )  # another commit of the same approach
+    lab.sub.submit_trial(
+        lab.agent,
+        SubmitTrial(template="poisson", overrides=[], seeds=[1], approach="A-001"),
+    )
+    again = lab.call(lab.agent, "nominate_candidate", approach="A-001", commit="d" * 40)
+    assert (
+        again["ok"] is False
+        and again["code"] == "invalid"
+        and "refined version already" in again["reason"]
+    )
+
+
+def test_a_reference_change_moves_the_lab_branch_when_it_is_written(tmp_path):
+    lab = make_git_lab(tmp_path)
+    c = lab.commits
+    adopted = Candidate(**{**CANDIDATE, "approach": "A-001", "commit": c.ok, "verdict": "adopted", "evaluated_at": "2026-12-14T10:00:00Z"})  # fmt: skip
+    write_state_json(lab.tools.candidate_dir / "P-001" / "C-P-001-R1.json", adopted)
+    append_decision(
+        lab.decisions,
+        kind="acceptance",
+        by="lab_manager",
+        target="C-P-001-R1",
+        value={"verdict": "adopted", "rounded_full_score": None},
+    )
+    lab.tools.step()
+    assert [
+        d.value
+        for d in read_decisions(lab.decisions.path)
+        if d.kind == "reference_change"
+    ] == [{"commit": c.ok, "source": "C-P-001-R1"}]
+    for repo in ("mirror.git", "project-hidden"):
+        assert (
+            git(lab, "rev-parse", "refs/heads/lab/reference/P-001", repo=repo) == c.ok
+        )  # no comparison or nomination was needed to publish it
+
+
+def test_a_comparison_without_the_reference_derivation_wired_is_refused_clearly(
+    tmp_path,
+):
+    lab = make_git_lab(tmp_path)
+    lab.sub.reference = None
+    with pytest.raises(Refusal, match="reference derivation"):
+        trial_call(lab, comparison=True)
+
+
+def test_a_comparison_that_a_later_gate_refuses_pushes_nothing(tmp_path):
+    lab = make_git_lab(tmp_path)
+    assert (
+        refused_code(lab, comparison=True, overrides=["optim.lr=0.1"]) == "invalid"
+    )  # gate 2
+    for _ in range(3):
+        trial_call(lab, comparison=True)
+    for repo in ("mirror.git", "project-hidden"):
+        git(lab, "update-ref", "-d", "refs/heads/lab/reference/P-001", repo=repo)
+    assert refused_code(lab, comparison=True) == "budget_refinement"  # gate 8a
+    for repo in ("mirror.git", "project-hidden"):
+        assert git(lab, "for-each-ref", "refs/heads/lab", repo=repo) == ""
+
+
+def test_an_author_field_added_after_phase_one_is_hashed_when_set(tmp_path):
+    """The unset case (the phase 1 hash is unchanged) is ``test_baseline_review``'s."""
+    lab = make_phase1(tmp_path, problem={"baseline_commit": BEST}, site_changes=ROOMY)
+    approach, body = lab.sub.find(Approach, "A-001")
+    assert record_sha256(
+        approach.model_copy(update={"refines": "baseline"}), body
+    ) != record_sha256(approach, body)

@@ -516,8 +516,8 @@ TRANSITIONS: frozenset[tuple[str | None, str]] = frozenset({
 })  # fmt: skip
 TERMINAL = frozenset({"rejected", "cancelled", "failed", "invalid"})
 ENDED = (
-    TERMINAL | {"scored", "reviewed", "counted"}
-)  # a run has ended when it is scored or in any terminal state, whatever the outcome (spec Sec. 5.5.5)
+    TERMINAL | {"finished"}
+)  # a run has ended when its job did (``finished``: its files are in, whatever the scorer does next) or it reached a terminal state, whatever the outcome (spec Sec. 5.5.5)
 SETTLED = TERMINAL | {
     "counted"
 }  # the ends of an agent trial that settle its batch (:meth:`Submission.summary_due`)
@@ -741,16 +741,16 @@ class Submission:
         ] = {}  # trial -> scoring children that ended without a record (same)
         self.ended_at: dict[
             str, str
-        ] = {}  # trial -> time it first reached a state of ``ENDED``
+        ] = {}  # trial -> time it first reached a state of ``ENDED`` (the scorer plays no part: a hidden run's scoring cannot move it)
         self.ready: set[str] = set()  # problems with a ``problem.ready`` event
         self.checked: set[str] = (
             set()
         )  # planted runs whose check was made (a failure is in a ``planted.failed`` event, so it is not repeated after a restart)
-        self.warned: set[tuple[str, str]] = (
+        self.warned: set[tuple[str, str, str]] = (
             set()
-        )  # (kind, problem) whose opening runs the budgets refused, logged once
-        self.reference: Callable[[Problem], Any] | None = (
-            None  # set by ``TrialTools``, which derives a problem's reference (spec Sec. 5.5.4)
+        )  # (kind, problem, cause) of an opening that waits, told once (:meth:`warn_opening`); rebuilt from the journal by :meth:`load`
+        self.reference: Callable[..., Any] | None = (
+            None  # ``TrialTools.reference``, set where the lab is wired (``lab_manager._lab_tools``): a comparison's reference arm needs it (spec Sec. 5.5.4)
         )
         self.retry_refused: set[str] = (
             set()
@@ -803,7 +803,7 @@ class Submission:
         )
         self.settled, self.posted, self.uploaded = {}, {}, set()
         self.reservations, self.reserved_batch = {}, {}
-        self.ended_at, self.ready, self.checked = {}, set(), set()
+        self.ended_at, self.ready, self.checked, self.warned = {}, set(), set(), set()
         for entry in read_jsonl(self.events.path):
             kind, subject, data = (
                 entry["event"],
@@ -816,8 +816,24 @@ class Submission:
                 self.record_state(subject, data, entry["seq"], entry["at"])
             elif kind == "problem.ready":
                 self.ready.add(subject)
-            elif kind == "planted.failed":
+            elif kind == "planted.failed" and data.get("reason") in (
+                "wrong_answer",
+                "lab_fault",
+            ):  # the subject is the checked run
                 self.checked.add(subject)
+            elif kind == "planted.failed" and data.get("reason") == "bad_methods":
+                self.warned.add(("planted", "-", data["error"]))
+            elif (
+                kind in ("problem.opening_waits", "budget.lab_checks")
+                and "cause" in data
+            ):
+                self.warned.add(
+                    (
+                        "noise" if kind == "problem.opening_waits" else "planted",
+                        subject,
+                        data["cause"],
+                    )
+                )
             elif kind == "checkpoint.posted":
                 self.posted[subject] = entry["seq"]
             elif kind == "trial.submit_intent":
@@ -1282,6 +1298,11 @@ class Submission:
             (commit, approach.branch)
         ]  # a comparison adds the problem's reference, run from the lab's branch (spec Sec. 5.5.4)
         if comparing:
+            if self.reference is None:
+                raise Refusal(
+                    "not_offered",
+                    "this lab was started without the reference derivation a comparison needs",
+                )
             reference = self.reference(problem)
             if reference.commit is None:
                 raise Refusal(
@@ -1315,6 +1336,10 @@ class Submission:
                 "duplicate_open",
                 f"{approach.id} already has an open approval request for a large batch",
             )
+        if comparing:
+            self.reference(
+                problem, publish=True
+            )  # only now, the gates passed: the reference arm runs from the lab's branch
         trials = [t for arm, (c, branch) in enumerate(arms) for t in self.add_batch("agent", template=arguments.template, overrides=overrides, seeds=seeds, steps=steps, commit=c, branch=branch, problem=problem.id, approach=approach.id, student=agent.lab_id, pack=pack, comparison={"round": len(rounds) + 1, "arm": "reference" if arm else "chosen"} if comparing else None)]  # fmt: skip
         if large:
             self.request_approval(agent.lab_id, approach.id, trials)
@@ -2578,6 +2603,12 @@ class Submission:
                 if trials[0] not in self.retry_refused:
                     self.retry_refused.add(trials[0])
                     logger.warning("no retry of %s yet: %s", trials[0], refusal)
+                if (
+                    kind == "noise" and problem is not None
+                ):  # a problem waits for it (:meth:`open_problems`)
+                    self.warn_opening(
+                        "noise", problem, refusal.code, f"budget: {refusal.reason}"
+                    )
                 continue
             self.add_batch(kind, template=template, overrides=dict(parse_override(o) for o in overrides), seeds=[self.runs[t].seed for t in trials], steps=steps, commit=commit, branch=branch, problem=problem, approach=approach, student=student, retry_of=trials, observed_s=observed, comparison=comparison and dict(zip(("round", "arm"), comparison, strict=True)))  # fmt: skip
 
@@ -2611,19 +2642,18 @@ class Submission:
             self.lab.project.working_evaluator,
             self.provenance["evaluator"]["private_commit"],
         )
-
-        def version(t: str) -> str:
-            """Return the record's name: the working evaluator's commit, and for a hidden kind the private one too."""
-            return evaluator.commit + (
-                "-" + private if self.runs[t].kind in HIDDEN_SCORED else ""
-            )
-
         if self.scorer is not None:
             trial, child = self.scorer
             if not child.poll():
                 return
             self.scorer = None
-            path = self.state_dir / "runs" / trial / "scores" / f"{version(trial)}.json"
+            path = (
+                self.state_dir
+                / "runs"
+                / trial
+                / "scores"
+                / f"{self.record_name(trial)}.json"
+            )
             try:
                 record = json.loads(path.read_text()) if child.returncode == 0 else None
             except (FileNotFoundError, ValueError):
@@ -2675,8 +2705,8 @@ class Submission:
             hidden = self.runs[trial].kind in HIDDEN_SCORED
             kwargs = {
                 "trial_dir": str(self.root / "trials" / trial), "scores_dir": str(self.state_dir / "runs" / trial / "scores"),
-                "eval_src": str(self.root / "evaluator" / version(trial)), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
-                "version": version(trial), "case_set": self.lab.project.case_set,
+                "eval_src": str(self.root / "evaluator" / self.record_name(trial)), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
+                "version": self.record_name(trial), "case_set": self.lab.project.case_set,
                 "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
                 "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
                 "flags": self.site.containers.scorer_flags, "timeout_s": timeout, "attempts": SCORER_ATTEMPTS,
@@ -2830,70 +2860,112 @@ class Submission:
         self.promote()
         self.launch()
         self.score()
-        self.check_planted()
-        self.open_problems()
-        self.upload()
+        methods = self.planted_methods()
+        self.check_planted(methods)
+        self.open_problems(methods)
+        try:
+            self.upload()
+        except Exception:  # a failed upload never stops the lab's other work
+            logger.exception("the upload to Weights & Biases failed")
 
-    def planted_methods(self) -> dict[str, PlantedMethod]:
-        """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name.
+    def record_name(self, trial: str) -> str:
+        """Return the file stem of a trial's score record: the working evaluator's commit, and for a hidden kind the private evaluator's too (the evaluator versions of this start)."""
+        private = (
+            "-" + self.provenance["evaluator"]["private_commit"]
+            if self.runs[trial].kind in HIDDEN_SCORED
+            else ""
+        )
+        return self.lab.project.working_evaluator.commit + private
 
-        Raises
-        ------
-        ValueError
-            If an entry is malformed or two methods share their overrides (a run is matched to its method by them).
+    def planted_methods(self) -> dict[str, PlantedMethod] | None:
+        """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name; read once a step.
+
+        A file that cannot be read, is malformed or gives two methods the same overrides (a run is matched to its method by them)
+        does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each distinct error) and
+        ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not need the file.
         """
         path = self.state_dir.parent / "methods" / "planted.yaml"
-        found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
-        if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
-            found
-        ):
-            raise ValueError(f"{path}: two planted methods have the same overrides")
+        try:
+            found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
+            if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
+                found
+            ):
+                raise ValueError("two planted methods have the same overrides")
+        except (
+            OSError,
+            ValueError,
+            AttributeError,
+            yaml.YAMLError,
+        ) as error:  # a pydantic ValidationError is a ValueError; a file that is not a mapping gives AttributeError
+            detail = " ".join(f"{path.name}: {error}".split())[:300]
+            if ("planted", "-", detail) not in self.warned:
+                self.warned.add(("planted", "-", detail))
+                logger.error("the planted methods are unusable: %s", detail)
+                emit(self.events, "planted.failed", path.name, "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
+            return None
         return found
 
-    def open_problems(self) -> None:
-        """From phase 2, give each problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).
+    def warn_opening(self, kind: str, problem: str, cause: str, need: str) -> None:
+        """Tell, once for each ``(kind, problem, cause)`` (also after a restart: :meth:`load` rebuilds ``warned``), that the opening runs of a problem wait.
 
-        Idempotent, so it also serves a problem written meanwhile, the phase upgrade and a restart. For each problem
-        with a ``baseline_commit`` and no run of the kind yet:
+        A ``noise`` kind (the opening or the retry of a noise run) is ``problem.opening_waits``: the owner is pinged and the postdoc
+        is told "the opening runs of P wait for <need>", because ``allocate_budget`` stays refused until the problem is ready.
+        A ``planted`` kind is the hidden ``budget.lab_checks`` for the owner alone. ``cause`` is a refusal code or ``no_baseline_commit``.
+        """
+        if (kind, problem, cause) in self.warned:
+            return
+        self.warned.add((kind, problem, cause))
+        logger.error("the opening %s runs of %s wait for %s", kind, problem, need)
+        if kind == "planted":
+            emit(self.events, "budget.lab_checks", problem, f"the planted runs of {problem} wait for budget.lab_checks", data={"hidden": True, "cause": cause})  # fmt: skip
+        else:
+            emit(self.events, "problem.opening_waits", problem, f"the opening runs of {problem} wait for {need}", data={"agent": "postdoc", "cause": cause})  # fmt: skip
+
+    def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
+        """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).
+
+        Idempotent, so it also serves a problem written meanwhile, the phase upgrade and a restart. A problem the professor
+        closed is skipped. For each other problem with no run of the kind yet:
 
         1. **Noise runs:** ``evaluation.noise_seeds`` visible ``noise`` runs of the baseline, the template and steps of
            ``evaluation.noise_run``, charged to the problem pool, packed ``gpus_per_node`` to a job.
-        2. **Planted runs:** one hidden ``planted`` run of each method of :meth:`planted_methods`, in one job
-           (the hidden server cannot share a job with the visible one), charged to ``budget.lab_checks``. A budget
-           that refuses is logged once, and for ``planted`` the owner gets ``budget.lab_checks``; the call is tried at every pass.
-        3. **Ready:** once every noise run (retries included) has ended, at the last end plus one noise job's requested
-           walltime, ``planted.failed`` (``not_ended``, owner only) if a planted run has not ended, then ``problem.ready``
-           (journal only, news for the postdoc). Only noise runs and the fixed walltime decide the time, so no planted
-           run's end shows in it (spec Sec. 5.5.9, item 8).
+        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable), in one job
+           (the hidden server cannot share a job with the visible one), charged to ``budget.lab_checks``.
+        3. **Waiting:** a refusal (budget, days, or no ``baseline_commit``) is told once for each cause (:meth:`warn_opening`)
+           and the opening is tried again at every pass.
+        4. **Ready:** once every noise run has ended, and no failed one still waits for its retry, at the last end plus one noise
+           job's requested walltime: ``planted.failed`` (``not_ended``, owner only) if a planted run has not ended, then
+           ``problem.ready`` (journal only, news for the postdoc). A run has ended when its job did (:data:`ENDED`). Only noise
+           runs and the fixed walltime decide the time, so no planted run shows in it (spec Sec. 5.5.9, item 8).
         """
         if self.lab.lab.phase < 2:
             return
         run, have = self.lab.evaluation.noise_run, {(r.kind, r.problem) for r in self.runs.values() if r.kind in ("noise", "planted")}  # fmt: skip
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
-            ("planted", [m.overrides for m in self.planted_methods().values()], self.state_dir.parent / "methods"),
+            ("planted", [m.overrides for m in (methods or {}).values()], self.state_dir.parent / "methods"),
         ]  # fmt: skip
+        marks = read_decisions(self.decisions.path)
+        closed = {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
         for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
-            todo = [
-                (k, c, src)
-                for k, c, src in plan
-                if c and (k, path.parent.name) not in have
-            ]
+            todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None
-            for kind, cases, src in todo if problem and problem.baseline_commit else []:
+            for kind, cases, src in todo:
                 seeds = list(range(len(cases))) if kind == "noise" else [0] * len(cases)
+                if not problem.baseline_commit:
+                    self.warn_opening(
+                        "noise", problem.id, "no_baseline_commit", "a baseline commit"
+                    )
+                    continue
                 try:
                     self.check_budgets(kind, problem, None, self.quote(self.lab.templates[run.template], run.steps, seeds)[1], len(seeds))  # fmt: skip
                 except Refusal as refusal:
-                    if (kind, problem.id) not in self.warned:
-                        self.warned.add((kind, problem.id))
-                        logger.error(
-                            "no %s runs of %s yet: %s", kind, problem.id, refusal
-                        )
-                        if kind == "planted":
-                            emit(self.events, "budget.lab_checks", problem.id, f"the planted runs of {problem.id} wait for budget.lab_checks", data={"hidden": True})  # fmt: skip
+                    self.warn_opening(
+                        kind, problem.id, refusal.code, f"budget: {refusal.reason}"
+                    )
                     continue
                 self.add_batch(kind, template=run.template, overrides=cases, seeds=seeds, steps=run.steps, commit=problem.baseline_commit, branch=self.lab.project.main_branch, problem=problem.id, src=src)  # fmt: skip
+        retried = {r.retry_of for r in self.runs.values() if r.retry_of}
         for problem_id in sorted(
             {r.problem for r in self.runs.values() if r.kind == "noise"} - self.ready
         ):
@@ -2902,7 +2974,8 @@ class Submission:
                 for t, r in self.runs.items()
                 if r.kind == "noise" and r.problem == problem_id
             )
-            if not all(t in self.ended_at for t in noise):
+            waits = any(self.last[t]["state"] == "failed" and self.last[t].get("failure") in LAB_FAULTS and self.runs[t].retry_of is None and t not in retried for t in noise)  # fmt: skip
+            if waits or not all(t in self.ended_at for t in noise):
                 continue
             due = max(datetime.fromisoformat(self.ended_at[t]) for t in noise) + timedelta(seconds=self.walltime(self.batches()[self.runs[noise[0]].batch]))  # fmt: skip
             if self.clock() < due:
@@ -2912,18 +2985,20 @@ class Submission:
             emit(self.events, "problem.ready", problem_id, f"{problem_id} is ready: the postdoc may allocate budgets", data={"agent": "postdoc"})  # fmt: skip
             self.ready.add(problem_id)
 
-    def check_planted(self) -> None:
-        """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` (``wrong_answer``) to the owner only (spec Sec. 5.5.5, item 3).
+    def check_planted(self, methods: dict[str, PlantedMethod] | None) -> None:
+        """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` to the owner only (spec Sec. 5.5.5, item 3).
 
-        A run is matched to its method by its overrides. Its score is the mean over cases of ``acceptance.primary_score``
-        of its score record; a run that ended with no score (failed, invalid, cancelled), an unknown method or a score outside
-        ``expected`` is a mismatch. The event is hidden class: its subject is the run, its data hold the method, the score and the
-        bounds, and nothing of it reaches an agent (``pings.event_class``). Each run is checked once (``checked``).
+        A run is checked once it is scored or in a terminal state (a ``finished`` one is waiting for the scorer). It is matched to its
+        method by its overrides. Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
+        evaluator versions (:meth:`record_name`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
+        with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. The event is hidden class: its
+        subject is the run, its data hold the method, the score and the bounds, and nothing of it reaches an agent
+        (``pings.event_class``). Nothing is checked while ``methods`` is ``None`` (an unusable file). Each run is checked once (``checked``).
         """
-        todo = sorted(t for t, r in self.runs.items() if r.kind == "planted" and t in self.ended_at and t not in self.checked)  # fmt: skip
-        if not todo:
+        todo = sorted(t for t, r in self.runs.items() if r.kind == "planted" and self.state(t) in TERMINAL | {"scored"} and t not in self.checked)  # fmt: skip
+        if not todo or methods is None:
             return
-        methods, name = self.planted_methods(), self.lab.acceptance.primary_score.name
+        name = self.lab.acceptance.primary_score.name
         by_overrides = {
             tuple(override_arg(k, v) for k, v in m.overrides.items()): n
             for n, m in methods.items()
@@ -2931,20 +3006,36 @@ class Submission:
         for trial in todo:
             self.checked.add(trial)
             method = by_overrides.get(tuple(self.runs[trial].overrides))
-            record = next((json.loads(p.read_text()) for p in sorted((self.state_dir / "runs" / trial / "scores").glob("*.json")) if self.state(trial) == "scored"), None)  # fmt: skip
+            path = (
+                self.state_dir
+                / "runs"
+                / trial
+                / "scores"
+                / f"{self.record_name(trial)}.json"
+            )
+            record = (
+                json.loads(path.read_text())
+                if self.state(trial) == "scored" and path.is_file()
+                else None
+            )
             values = [
                 c[name] for c in (record or {}).get("cases", {}).values() if name in c
             ]
             score = sum(values) / len(values) if values else None
             bounds = methods[method].expected if method else {}
+            fault = (
+                self.state(trial) == "failed"
+                and self.last[trial].get("failure") in LAB_FAULTS
+            )
             if (
-                method is None
+                fault
+                or method is None
                 or score is None
                 or not bounds.get("min", -math.inf)
                 <= score
                 <= bounds.get("max", math.inf)
             ):
-                emit(self.events, "planted.failed", trial, f"a planted check of {self.runs[trial].problem} failed: method {method}, score {score}", data={"hidden": True, "reason": "wrong_answer", "method": method, "score": score, "expected": bounds})  # fmt: skip
+                emit(self.events, "planted.failed", trial, f"a planted check of {self.runs[trial].problem} failed: method {method}, score {score}", data={"hidden": True, "reason": "lab_fault" if fault else "wrong_answer", "method": method, "score": score, "expected": bounds})  # fmt: skip
 
     def clean_after_crash(self) -> None:
         """Cold-start step 10: remove what a ``serve`` that was killed left behind (spec Sec. 9, step 10; ``docs/notes/plans/wp9b_part2.md`` item 7).

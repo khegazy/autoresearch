@@ -133,7 +133,6 @@ class TrialTools:
     def __init__(self, sub: Submission) -> None:
         self.sub = sub
         self.candidate_dir = sub.state_dir / "candidates"
-        sub.reference = self.reference  # ``Submission.submit_trial`` adds a comparison's reference arm; the derivation needs the candidates
 
     def tools(self) -> list[Tool]:
         """Return the tools of this class (all Phase 1) for :func:`autoresearch.lab_tools.make_handler`."""
@@ -461,7 +460,10 @@ class TrialTools:
         refinement = (
             approach.refines is not None
         )  # the baseline's final hidden evaluation: no number, level or acceptance test (spec Sec. 5.5.4)
-        if refinement and any(not (c.id in released and c.verdict == "not_judged") for c in existing if c.kind == "refinement" and c.approach == approach.id):  # fmt: skip
+        mine = [
+            c for c in existing if c.kind == "refinement" and c.approach == approach.id
+        ]
+        if refinement and mine and mine[0].commit != arguments.commit:  # one refined version for each approach; a ``not_judged`` one may be nominated again, the same commit once (the rule above)  # fmt: skip
             raise Refusal(
                 "invalid", f"{approach.id} has nominated its refined version already"
             )
@@ -478,6 +480,8 @@ class TrialTools:
             raise Refusal(
                 "invalid", f"{problem.id} has no baseline commit to compare against"
             )
+        if refinement and arguments.commit == ref.commit:
+            raise Refusal("invalid", f"commit {arguments.commit[:12]} is the problem's reference itself: a refinement is a different commit")  # fmt: skip
         # Both arms' jobs ask the walltime of the slower commit, so one reservation, the QOS, the charge and each job's request are one number (D-088).
         observed = max((o for c, _, _ in arms if (o := sub.observed_s(c, approach.template, approach.trial_steps))), default=None)  # fmt: skip
         _, total = sub.quote(
@@ -491,6 +495,9 @@ class TrialTools:
             sub.job_walltime(template, approach.trial_steps, len(seeds), observed),
         )  # one job per arm
         try:  # all or nothing: the arms' batches wait until all exist, then go to Slurm together (rule 6)
+            self.reference(
+                problem, publish=True
+            )  # the gates passed: the current-best arm runs from the lab's branch
             # EXTENSION(Track A): add_batch copies the case inputs (src) into every run under the lab lock, so this call lasts
             # as long as the copies, which grow with the hidden inputs and which an agent can time; link them from one staged copy instead.
             made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=case_dir / "inputs", reservation=candidate_id, observed_s=observed) for commit, branch, arm_approach in arms]  # fmt: skip
@@ -536,15 +543,15 @@ class TrialTools:
             None,
         )
 
-    def reference(self, problem: Problem) -> Reference:
+    def reference(self, problem: Problem, publish: bool = False) -> Reference:
         """Return the problem's reference, derived and, from phase 2, published on the lab branch (spec Sec. 5.5.4, item 4).
 
         The newer, by decision-log position, of (a) the current best's commit, dated by its ``acceptance`` entry, and (b) the
         commit of the problem's newest ``reference_change`` decision whose source is not a pull request with a
         ``capability_rejected`` decision (a rejected bug fix drops out, so the reference it replaced comes back); with
-        neither, ``baseline_commit``. Nothing is stored. From phase 2 the commit is pushed to the branch
-        ``lab/reference/<P>`` of ``mirror.git`` and ``project-hidden/`` at every call (a push of an unchanged ref does nothing), so the
-        arms that run from the branch always run the derived commit; at phase 1 the branch is the current best's approach branch, else ``main``.
+        neither, ``baseline_commit``. Nothing is stored. With ``publish`` (from phase 2) the commit is pushed to the branch
+        ``lab/reference/<P>`` of ``mirror.git`` and ``project-hidden/`` (a push of an unchanged ref does nothing); the callers that start an arm
+        from the branch publish just before they do, and :meth:`step` publishes when it writes a ``reference_change``, so the arms always run the derived commit; at phase 1 the branch is the current best's approach branch, else ``main``.
 
         Returns
         -------
@@ -572,15 +579,9 @@ class TrialTools:
                 approach,
             )
         branch = f"lab/reference/{problem.id}"
-        for target in (sub.root / "mirror.git", sub.root / "project-hidden"):
-            if commit is not None:
-                lab_git(
-                    sub.root / "project",
-                    "push",
-                    "--quiet",
-                    str(target),
-                    f"+{commit}:refs/heads/{branch}",
-                )
+        if publish and commit is not None:
+            for target in (sub.root / "mirror.git", sub.root / "project-hidden"):
+                lab_git(sub.root / "project", "push", "--quiet", str(target), f"+{commit}:refs/heads/{branch}")  # fmt: skip
         return Reference(commit, branch, source, approach)
 
     def noise_spread(self, problem: str) -> tuple[dict[str, float], float]:
@@ -671,6 +672,25 @@ class TrialTools:
             if c.verdict is None:
                 self.judge(c)
             if (
+                c.verdict == "adopted"
+                and c.id not in given
+                and c.compared_with is not None
+                and self.released(c.evaluated_at)
+            ):  # spec Sec. 5.5.4, item 4: adopted only if the reference it was compared with is still the reference at its release
+                if (
+                    self.reference(self.sub.find(Problem, c.problem)[0]).source
+                    != c.compared_with
+                ):
+                    c.verdict, c.not_judged_reason = (
+                        "not_adopted",
+                        "the reference changed while it was evaluated",
+                    )
+                    write_state_json(
+                        self.candidate_dir / c.problem / f"{c.id}.json",
+                        c,
+                        overwrite=True,
+                    )
+            if (
                 c.verdict is not None
                 and c.id not in given
                 and self.released(c.evaluated_at)
@@ -682,12 +702,19 @@ class TrialTools:
                 # ``not_judged`` has several causes, the lab's or the commit's, and none is shown (D-090); the text also goes to the professor's inbox and the owner; an event summary holds 200 characters
                 retry = " The same commit may be nominated once more." if sum(x.commit == c.commit and x.approach == c.approach for x in self.candidates(c.problem)) < 2 else ""  # fmt: skip
                 text = f". It ended without a judgment, from the lab or the commit; no agent is given the reason.{retry}" if c.verdict == "not_judged" else ""  # fmt: skip
-                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id} is released: {c.verdict}{text}", data={"agent": student})  # fmt: skip
+                if (
+                    c.kind == "refinement" and c.verdict != "not_judged"
+                ):  # the baseline's tuned version: no acceptance test, it replaces the reference or not
+                    text = {"adopted": ", so it is now the problem's reference", "not_adopted": ", so the reference stays" + (f" ({c.not_judged_reason})" if c.not_judged_reason else "")}[c.verdict]  # fmt: skip
+                emit(sub.events, "verdict.released", c.id, f"the verdict of {c.id}, your tuned baseline, is released: {c.verdict}{text}" if c.kind == "refinement" else f"the verdict of {c.id} is released: {c.verdict}{text}", data={"agent": student})  # fmt: skip
             if (
                 c.id in given and c.verdict == "adopted" and c.id not in adopted
             ):  # an adopted refinement is the problem's reference from its release; also after a crash between the two writes
                 append_decision(sub.decisions, kind="reference_change", by="lab_manager", target=c.problem, value={"commit": c.commit, "source": c.id})  # fmt: skip
                 adopted.add(c.id)
+                self.reference(
+                    sub.find(Problem, c.problem)[0], publish=True
+                )  # the branch moves with the decision, not at the next comparison
             if (
                 c.id in given
             ):  # also after a crash between the two writes: a second release does nothing

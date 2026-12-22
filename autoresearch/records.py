@@ -125,9 +125,19 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
-def own(owner: str, default: object = PydanticUndefined, **kwargs: object) -> object:
-    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3)."""
-    return Field(default, json_schema_extra={"owner": owner}, **kwargs)
+def own(
+    owner: str,
+    default: object = PydanticUndefined,
+    *,
+    late: bool = False,
+    **kwargs: object,
+) -> object:
+    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3).
+
+    ``late`` marks an author field added after Phase 1: :func:`record_sha256` hashes it only when it is set, so a record
+    written before the field existed keeps its hash (an open approval of Phase 1 does not go stale at the upgrade).
+    """
+    return Field(default, json_schema_extra={"owner": owner, "late": late}, **kwargs)
 
 
 class Tags(Strict):
@@ -333,7 +343,7 @@ class Approach(Record):
     data_used: str = own("A")
     builds_on: list[str] = own("A")
     refines: Literal["baseline"] | None = own(
-        "A", None
+        "A", None, late=True
     )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4)
     template: str = own("A")
     trial_steps: int = own("A", ge=1)
@@ -775,7 +785,7 @@ def record_sha256(record: Record, body: str) -> str:
     """Hash a record's author fields and body (spec Sec. 3.2, "Approval marks").
 
     Fields the lab or the postdoc fill later (labels ``L``, ``P``, ``PL``) are not in the
-    hash, so they never change it. ``tables`` hold placeholders, so filled numbers are not
+    hash, so they never change it. An author field added after Phase 1 (``late``, :func:`own`) is in it only when set. ``tables`` hold placeholders, so filled numbers are not
     in it either.
 
     Parameters
@@ -790,14 +800,16 @@ def record_sha256(record: Record, body: str) -> str:
     str
         64 hex digits.
     """
-    author = {
+    fields = type(record).model_fields
+    author = {n for n, f in fields.items() if "A" in f.json_schema_extra["owner"]}
+    dumped = record.model_dump(mode="json", include=author)
+    for name in [
         n
-        for n, f in type(record).model_fields.items()
-        if "A" in f.json_schema_extra["owner"]
-    }
-    return canonical_sha256(
-        {"author": record.model_dump(mode="json", include=author), "body": body}
-    )
+        for n in dumped
+        if fields[n].json_schema_extra.get("late") and dumped[n] is None
+    ]:
+        del dumped[name]  # a late field that is not set is not in the hash
+    return canonical_sha256({"author": dumped, "body": body})
 
 
 # ---------------------------------------------------------------------------------------
@@ -1223,7 +1235,7 @@ class Decision(Strict):
                 "commit",
                 "source",
             }
-            if not ok or not re.fullmatch(r"[0-9a-f]{40}", str(self.value["commit"])) or not re.fullmatch(r"C-P-[0-9]{3,}-(?:[0-9]{2,}|R[0-9]+)|PR-[0-9]+", str(self.value["source"])):  # fmt: skip
+            if not ok or not re.fullmatch(r"[0-9a-f]{40}", str(self.value["commit"])) or not re.fullmatch(r"C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)|PR-[0-9]+", str(self.value["source"])):  # fmt: skip
                 problems.append(
                     "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
@@ -1433,7 +1445,7 @@ class Candidate(Strict):
     """
 
     id: Annotated[
-        str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-(?:[0-9]{2,}|R[0-9]+)$")
+        str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)$")
     ]
     kind: Literal["candidate", "refinement"] = "candidate"
     problem: ident("P")
@@ -1472,7 +1484,7 @@ class Candidate(Strict):
     @model_validator(mode="after")
     def _id_number_and_level_follow_kind(self) -> "Candidate":
         refinement = self.kind == "refinement"
-        if refinement != bool(re.fullmatch(r"C-P-[0-9]{3,}-R[0-9]+", self.id)) or (self.number is None) != refinement or (self.level is None) != refinement:  # fmt: skip
+        if refinement != bool(re.fullmatch(r"C-P-[0-9]{3,}-R[1-9][0-9]*", self.id)) or (self.number is None) != refinement or (self.level is None) != refinement:  # fmt: skip
             raise ValueError(f"{self.id}: a candidate has a numeric id, number and level; a refinement has an R id and neither")  # fmt: skip
         if self.verdict is not None and (self.verdict in ("adopted", "not_adopted")) != refinement and self.verdict != "not_judged":  # fmt: skip
             raise ValueError(

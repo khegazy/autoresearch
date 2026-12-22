@@ -651,6 +651,7 @@ def make_phase1(tmp_path: Path, **kwargs):
         agent
     )  # as ``serve`` wires it
     lab.tools, lab.refusals = TrialTools(lab.sub), []
+    lab.sub.reference = lab.tools.reference  # as ``serve`` wires it
     lab.view = LabView(lab.sub, lab.tools, lab.sessions)
     lab.posts, lab.writes, lab.write_limit = (
         lab.api.posts,
