@@ -33,7 +33,7 @@ from typing import Any
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools
+from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, unaudited
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -54,6 +54,7 @@ from autoresearch.records import (
     Request,
     Review,
     ReviewFinding,
+    current_mark,
     find_record,
     glob_records,
     list_records,
@@ -292,44 +293,45 @@ class Checkers:
     def audit(self, target: Report | Finding | Candidate) -> str:
         """Start the skeptic's audit of a report, a key finding or a gap-flagged candidate and return its agent id (spec Sec. 5.5.2, item 1).
 
-        The one call of the three triggers: a report (:meth:`start_audits`, for each ``audit: pending``), a candidate (:meth:`start_audits`,
+        The one call of the three triggers: a report (:meth:`start_audits`, for each audit owed: :func:`~autoresearch.flow_tools.unaudited`), a candidate (:meth:`start_audits`,
         for each released ``gap_flag``) and a key finding (package E calls it where the finding is made). It collects what :meth:`assign`
         wants from the target's own record, so no trigger chooses a skeptic's inputs. The skeptic's clone is at the report's approach-branch
-        head (read now: a start that is repeated after a failure gets the head of that time), the candidate's commit, or the newest commit
-        of the finding's evidence trials.
+        head (read now: a start that is repeated after a failure gets the head of that time) or, if the approach never fetched a branch, the
+        problem's baseline commit (``detail["clone_from"]`` says so), the candidate's commit, or the newest commit of the finding's evidence trials.
 
         Raises
         ------
         ValueError
             As :meth:`assign` does (below phase 2, or a skeptic for this target exists already).
         """
-        sub = self.sub
+        sub, source = self.sub, {}
         if isinstance(target, Candidate):
             kind, trials, problem, commit = "candidate", target.trials, target.problem, target.commit  # fmt: skip
             author = sub.find(Approach, target.approach)[0].student
         elif isinstance(target, Report):
             kind, trials, problem, author = "report", [*target.trial_ids, *target.candidates], target.problem, target.originator  # fmt: skip
             branch = sub.find(Approach, target.approach)[0].branch
-            commit = lab_git(sub.root / "project", "rev-parse", "--verify", f"refs/heads/{branch}")  # fmt: skip
+            try:
+                commit = lab_git(sub.root / "project", "rev-parse", "--verify", f"refs/heads/{branch}")  # fmt: skip
+            except RuntimeError:  # the approach never fetched a branch (a report from reading alone): the skeptic starts from the problem's baseline
+                commit, source = sub.find(Problem, target.problem)[0].baseline_commit, {"clone_from": "the problem's baseline commit: the approach has no branch"}  # fmt: skip
         else:
             kind, trials, problem, author = "finding", target.evidence_trial_ids, target.problems[0], target.originator  # fmt: skip
             commit = sub.runs[max(trials)].commit if trials else None
-        return self.assign("skeptic", target=target.id, kind=kind, inputs=[target.id, *trials], problem=problem, detail={"author": author, "commit": commit})  # fmt: skip
+        return self.assign("skeptic", target=target.id, kind=kind, inputs=[target.id, *trials], problem=problem, detail={"author": author, "commit": commit, **source})  # fmt: skip
 
     def start_audits(self) -> None:
-        """Start the audit of every report that waits for one (``audit: pending``) and of every candidate whose released verdict is gap-flagged, once each.
+        """Start the audit of every report and every gap-flagged released candidate whose audit is owed (:func:`~autoresearch.flow_tools.unaudited`), once each.
 
-        The triggers are records, not calls: ``FlowTools.submit_report`` writes ``audit: pending`` and ``TrialTools.step`` writes
-        ``gap_flag`` at the release time, so a crash or a failed clone between the record and the start loses nothing; the next step starts the
-        audit (a target whose assignment exists has been started). A failure is logged and tried again at the next step.
+        The triggers are records, not calls: ``FlowTools.submit_report`` writes a report with ``audit`` ``None`` and ``TrialTools.step`` writes
+        ``gap_flag`` at the release time, so a crash or a failed clone between the record and the start loses nothing. A target is started when
+        its skeptic has no session record (``resume.json``, written by ``Sessions.create`` once the clone is made), so an ``assignment.json``
+        left by a crash inside the clone does not count as a start; ``assign`` writes it again. A failure is logged and tried again at the next
+        step, once per target per step (the cost is one listing of the audits and of the candidates).
         """
         sub = self.sub
-        owed = [r for r in list_records(sub.notebook, Report) if r.audit == "pending"]
-        for target in [
-            *owed,
-            *(c for c in self.trials.released_candidates() if c.gap_flag),
-        ]:
-            if self.assignment(f"skeptic-{target.id}") is None:
+        for target in unaudited(sub.notebook, list_records(sub.notebook, Report), self.trials.released_candidates()):  # fmt: skip
+            if not (self.folder(f"skeptic-{target.id}") / "resume.json").exists():
                 try:
                     self.audit(target)
                 except Exception:
@@ -524,15 +526,18 @@ class Checkers:
         return assignment
 
     def store(self, record: Record, body: str, assignment: Assignment) -> None:
-        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation."""
-        if (
-            record.KIND == "audit" and assignment.kind == "report"
-        ):  # the report names its audit (``pending`` until now); first, so a crash in between is repaired by the checker's next submission
-            report, text = self.sub.find(Report, assignment.target)
-            write_record(
-                self.sub.notebook, report.model_copy(update={"audit": record.id}), text
-            )
+        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation.
+
+        A failed audit of a candidate that a report names, which the postdoc accepted already (it was waiting for the professor), emits
+        ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.
+        """
         write_record(self.sub.notebook, record, body)
+        if (
+            record.KIND == "audit" and record.verdict == "fail"
+        ):  # a failed audit of a candidate of a report the postdoc accepted already: tell the professor as ``record_verdict`` would (owner, Q-TRUST-1 (c))
+            marks = read_decisions(self.sub.decisions.path)
+            for r in (r for r in list_records(self.sub.notebook, Report) if record.target in r.candidates and getattr(current_mark(marks, r.id), "value", None) == "accepted_by_postdoc"):  # fmt: skip
+                emit(self.sub.events, "report.accepted_by_postdoc", r.id, f"the audit {record.id} of {record.target}, a candidate of {r.id}, failed after the postdoc accepted {r.id}", data={"stage": r.stage, "problem": r.problem, "audit_failed": True})  # fmt: skip
         detail = assignment.detail
         who = (
             ["postdoc"]
@@ -757,6 +762,9 @@ class Checkers:
         }  # fmt: skip
         detail = a.detail
         if agent.role == "skeptic":
+            out |= {
+                k: detail[k] for k in ("clone_from",) if k in detail
+            }  # a report of an approach with no branch: where the clone is
             out["may_still_run"]["rerun_left"] = not any(
                 sub.runs[t].kind == "skeptic_rerun" for t in runs
             )

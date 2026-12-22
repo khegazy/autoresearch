@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -355,9 +357,35 @@ def read_series(
     return found
 
 
+CONFIG_BYTES = (
+    1 << 20
+)  # the largest ``config_reported.yaml`` the lab keeps and parses (spec Sec. 3.4)
+
+
+def read_text(folder: str, parts: list[str]) -> dict[str, Any]:
+    """Mode ``text``: the file below ``folder`` as UTF-8 text, at most :data:`CONFIG_BYTES` (R-READ), for the lab's copy of a trial's reported configuration."""
+    from autoresearch.scorer import read_file
+
+    return {"text": read_file(folder, parts, CONFIG_BYTES).decode()}
+
+
+def read_digest(folder: str, parts: list[str]) -> dict[str, Any]:
+    """Mode ``digest``: the path, SHA-256 and size of each file below ``folder/parts[:-1]`` that matches the pattern ``parts[-1]`` (an output pattern of a template, matched as the scorer matches it).
+
+    The listing refuses links and special files (R-READ 5), and each file is read under R-READ with the scorer's default size cap.
+    """
+    from autoresearch.scorer import DEFAULT_MAX_BYTES, list_tree, read_file
+
+    root = Path(folder, *parts[:-1])
+    names = [n for n in list_tree(root) if fnmatch.fnmatchcase(n, parts[-1])]
+    return {"files": [{"path": n, "sha256": hashlib.sha256(raw := read_file(root, n.split("/"), DEFAULT_MAX_BYTES)).hexdigest(), "bytes": len(raw)} for n in names]}  # fmt: skip
+
+
 MODES = {
     "tail": read_tail,
     "series": read_series,
+    "text": read_text,
+    "digest": read_digest,
 }  # the modes of ``files`` besides ``json``, which is the default
 
 
@@ -366,8 +394,8 @@ def read_files(request: dict[str, Any]) -> None:
 
     ``request["names"]`` maps a label to the path of a file below the folder (default:
     ``started`` and ``exit``); ``trial`` is the caller's label for the folder (a trial or an
-    agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail`` or
-    ``series`` (:func:`read_tail`, :func:`read_series`); ``request["limits"]`` may map a mode to the keyword arguments
+    agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail``, ``series``, ``text`` or
+    ``digest`` (:func:`read_tail`, :func:`read_series`, :func:`read_text`, :func:`read_digest`); ``request["limits"]`` may map a mode to the keyword arguments
     its function takes (``{"series": {"measures": 16, "buckets": 1000}}``; the defaults are the console's). ``found`` maps each label to its parsed JSON
     object or the mode's result; ``bad`` lists files that R-READ refused or that are not a JSON object
     (a fact about the file, logged by the caller); ``io`` is set to the message of an ``OSError`` other

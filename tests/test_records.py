@@ -722,7 +722,7 @@ def test_record_sha256_covers_author_fields_and_body_only():
             make(
                 "report",
                 review="RV-001",
-                audit="AU-001",
+                audit=None,
                 checks="passed",
                 pending_capabilities=["x"],
             ),

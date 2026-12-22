@@ -480,9 +480,9 @@ class Report(Record):
     )  # the Hydra keys the report claims to vary (Phase 2; spec Sec. 5.5.2, item 4.3)
     pending_capabilities: list[str] = own("L", [])
     review: ident("RV") | Literal["placeholder"] = own("L", "placeholder")
-    audit: ident("AU") | Literal["pending", "placeholder"] = own(
+    audit: Literal["placeholder"] | None = own(
         "L", "placeholder"
-    )  # ``pending`` from submission to the audit's record (Phase 2)
+    )  # ``placeholder``: written at Phase 1, no audit owed. ``None`` (Phase 2): an audit is owed, and whether it is written is read from the ``Audit`` whose ``target`` is this report (``flow_tools.unaudited``), so the fact is stored once
     checks: Literal["placeholder", "passed", "failed"] = own("L", "placeholder")
     check_findings: list[CheckFinding] = own(
         "L", []

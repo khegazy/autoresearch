@@ -2676,35 +2676,46 @@ reviewer's view reads `citation.flagged` `data.commit` from package B's unmerged
 clock also stops while a trial is `finished` and waits for the scorer, because `IN_FLIGHT` includes it; (11) the budget wait reads
 the decision log from the marker's `after`; (12) a lab fault is `LAB_FAULTS` or a missing exit code, since the code has no "exit -1".
 
-**D-136. Skeptic triggers and the lab's checks of a report (package D of the Phase 2 build, 22 Dec 2026).**
+**D-136. Skeptic triggers and the lab's checks of a report (package D of the Phase 2 build, 22 Dec 2026; revised after the adversarial review).**
 Built to spec Section 5.5.2 and the owner's answer Q-TRUST-1 (c). What was decided where the spec left a choice or the code did not
 match it:
-(1) *The triggers are records.* `submit_report` writes `audit: pending` and `checks`; `TrialTools.step` writes `Candidate.gap_flag`
-at the release time, before the `acceptance` entry; `Checkers.step` calls `Checkers.start_audits`, which starts one audit for each
-pending report and each released flagged candidate that has no assignment yet. A crash or a failed clone between the record and the
-start therefore loses nothing, and "exactly one" holds because the assignment file is the test. `Checkers.audit(target)` is the one call that
-makes a skeptic from a report, a finding or a candidate (package E calls it for a key finding). `Checkers.store` rewrites the report's
-`audit` to the audit's id before it writes the audit, so a crash between the two is repaired by the checker's next submission. `TrialTools`
-knows nothing of checkers, and `FlowTools` needs no reference to them.
-(2) *`record_verdict`* refuses an acceptance with `checks_failed` while `report.checks` is `failed`, then with `audit_pending` while
-`report.audit` is `pending`; a return is never refused. A report written before the phase upgrade keeps `placeholder` and is not blocked.
-The event `report.accepted_by_postdoc` carries `audit_failed: true` when the audit of the report or of a candidate it names has verdict
-`fail`; `Pinger.route` makes that urgent. `/needs` orders reports failed audit first, then `concerns`, then the rest in notebook order, and
-shows each audit (its verdict, its writer's text under R-SHOW) and the lab's checks beside the report.
-(3) *The config check reads the lab's records.* The output hashes come from the score record's `outputs`, not `result.json` (the spec's
-source, whose `outputs` nothing fills); the template's seed and step keys count as recorded values; a trial that leaves the key unset has
-the value `None`. A pair of trials is "differing only in the key" if commit, template and every other recorded value are equal.
-**`config_reported.yaml` is written by nothing in the code** (spec Section 3.4 says `serve` keeps it, and plan Section 2.7 lists it as
-"fixed"): `config_mismatch` is built and tested against such a file but inert in a real lab until a package writes it from
-`trials/<id>/out/.hydra/config.yaml` under R-READ. The reader refuses an alias (it can expand a small file very far), a file over 1 MiB and
-anything that is not YAML, and a refused or non-matching file is `config_mismatch`; a missing file is no finding. *Reverse if:* the owner
-wants the unreadable file to count as no finding (it is a way to escape the check) or wants the writer built in this package.
-(4) *The gap flag.* `TrialTools.working_mean(trials, log=True)` is w; a trial mean of 0 or less is `-inf`, so the candidate is flagged (the limit
-of the logarithm). `evaluation.overfit_gap` was in the spec and the console's test-settings form but not in `Settings`; it is now
-(`float >= 0` or `None`). Only released values and the candidate's visible working scores are read; the test makes `grid` and a raw score read fail.
-(5) *Number check.* From phase 2 `typed_digits` (unchanged) also runs on `claim` and `summary`; it refuses with `invalid`.
-(6) *Evaluator checks* (D-137).
-Not done: the full evaluator in the private repository (outside this repository) needs the same two calls to `extra_checks`; no site test of
+(1) *The triggers are records.* `submit_report` writes a report whose `audit` is `null`; `TrialTools.step` writes `Candidate.gap_flag` at the
+release time, before the `acceptance` entry; `Checkers.step` calls `Checkers.start_audits`. `Checkers.audit(target)` is the one call that makes a
+skeptic from a report, a finding or a candidate (package E calls it for a key finding). *Pending is derived, not stored (review ruling 2):*
+`flow_tools.unaudited` says a report (written from phase 2) or a released gap-flagged candidate is owed an audit until an `Audit` with
+`target == its id` exists, as the spec does for `report.review`. `Report.audit` keeps only `placeholder` (a Phase 1 report, which keeps skipping
+the checks and the audit: it was written under the Phase 1 rules) and `null`. `Checkers.store` no longer rewrites the report, so no crash between two
+writes can lift the block. *"Started" is the session record (ruling 1):* `start_audits` starts a target whose skeptic has no `resume.json`, because
+`assign` writes `assignment.json` before the clone and a kill inside the clone left an assignment and no session. `start_audits` runs at every
+step; its cost (one listing of the audits and of the candidates) is accepted. A report of an approach with no branch is audited from the problem's
+baseline commit and `detail.clone_from` says so (ruling 3), in one attempt, with no error repeated every step.
+(2) *`record_verdict`* refuses an acceptance with `checks_failed` while `report.checks` is `failed`, then with `audit_pending` while the report's
+audit, or the audit of a released gap-flagged candidate it names, is not written (ruling 5; the security scan found the second hole); a return
+is never refused. The event `report.accepted_by_postdoc` carries `audit_failed: true` when an audit of the report or of a candidate it names has
+verdict `fail`, and `Checkers.store` emits it again when a `fail` audit of a candidate lands after the postdoc accepted the report (review finding 6).
+`Pinger.route` makes it urgent. `/needs` orders reports failed audit first, then `concerns`, then the rest in notebook order, and shows each audit
+(its verdict, its writer's text under R-SHOW), an audit still owed, and the lab's checks beside the report.
+(3) *The config check reads the lab's records.* Every recorded value is compared in one canonical form (ruling 4: a bool stays a bool, an int or a
+float becomes a float), so `1` and `1.0` are one value and `False` is not `0`; the same form is used in `not_varied`, `no_effect`, the grouping and
+the comparison with the reported configuration. The template's seed and step keys count as recorded values; a trial that leaves the key unset has
+the value `null`. A pair of trials is "differing only in the key" if commit, template and every other recorded value are equal. `swept` is
+de-duplicated and refused above 20 keys; a trial whose template has left `lab.yaml` refuses the report with `invalid` (ruling 7).
+(4) *The writer of `config_reported.yaml` is built (ruling 6; plan Section 2.7 gives it to this package).* When `serve` reads a trial's `exit`
+file, `Submission.read_reported` reads `out/.hydra/config.yaml` (at most 1 MiB) and hashes the files of the template's `outputs.files`, both in
+the R-READ child (new `rread` modes `text` and `digest`), keeps the configuration as `state/runs/<id>/config_reported.yaml` and fills
+`config_reported_sha256` and `outputs` in `result.json`. `no_effect` reads those `outputs` (the earlier reading of the score record is gone: one
+source). An absent configuration (or a link, an oversize file, not text) leaves no file and `config_mismatch` is the finding. Trials that ended before this
+code existed have no file, so a report that sweeps a key over them gets `config_mismatch`. The reader refuses an alias (it can expand a small
+file very far), a file over 1 MiB and anything that is not YAML. *Reverse if:* hashing a large output inside the 30 s read limit stalls
+trials (the digest is then taken from the score record, which the scorer computes anyway, and `bytes` dropped).
+(5) *The gap flag.* `TrialTools.working_mean(trials, log=True)` is w; a trial mean of 0 or less is `-inf`, so the candidate is flagged (the limit
+of the logarithm). `evaluation.overfit_gap` was in the spec and the console's test-settings form but not in `Settings`; it is now (`float >= 0` or
+`None`). Only released values and the candidate's visible working scores are read.
+(6) *Number check.* From phase 2 `typed_digits` (unchanged) also runs on `claim` and `summary`; it refuses with `invalid`. A refinement id such as
+`C-P-001-R1` is refused until `LAB_ID` accepts that form; package L brings the form, and the lead extends `LAB_ID` at the merge (ruling 9).
+(7) *Escapes the check allows by design (ruling 8):* an empty `swept`, a different seed for each swept value, and an unrelated extra override. They
+are left to the skeptic, and every report is audited anyway. *Reverse if:* the first audits show the skeptic does not catch them.
+(8) *Evaluator checks* (D-137). Not done: the full evaluator in the private repository needs the same call to `extra_checks`; no site test of
 a `skeptic_rerun` was written (SP-det covers the signal, and the rerun path is package K's). Spec Section 5.5.2.
 
 **D-137. The test problem's residual and boundary checks (package D, 22 Dec 2026).**

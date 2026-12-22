@@ -2478,7 +2478,36 @@ class Submission:
                 logger.warning("%s: the lab could not run its step: %s", trial, fault)
                 code = code or -1
             self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "node_fault" if fault else "nonzero_exit"}))  # fmt: skip
-            write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"])))  # fmt: skip
+            write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"]), **self.read_reported(trial)))  # fmt: skip
+
+    def read_reported(self, trial: str) -> dict[str, Any]:
+        """Keep a finished trial's reported configuration and hash its declared outputs, once, when its ``exit`` is read (spec Sec. 3.4; D-136).
+
+        The trial's ``out/.hydra/config.yaml`` (untrusted: the trial's code wrote it) is read under R-READ (a regular file, no link, at most
+        :data:`~autoresearch.rread.CONFIG_BYTES`) and kept as ``state/runs/<id>/config_reported.yaml``, which the config check of a report
+        reads. The files the template's ``outputs.files`` patterns match are hashed the same way. A configuration that is absent or unreadable,
+        or a read that stalled, leaves ``config_reported_sha256`` ``None``, which is how the config check knows the file is absent.
+
+        Returns
+        -------
+        dict
+            The facts for :meth:`dump_result`: ``outputs`` (path, SHA-256 and size of each declared file) and, if there is one,
+            ``config_reported_sha256``; empty if the template is gone from ``lab.yaml`` or the read failed.
+        """
+        template = self.lab.templates.get(self.runs[trial].template)
+        if template is None:
+            return {}
+        names = {"config": ["out", ".hydra", "config.yaml"], **{f"out:{p}": ["out", p] for p in template.outputs["files"]}}  # fmt: skip
+        line = self.read_files([trial], {"names": names, "as": {k: "text" if k == "config" else "digest" for k in names}}).get(trial)  # fmt: skip
+        if line is None or line["io"]:
+            return {}
+        found = line["found"]
+        facts: dict[str, Any] = {"outputs": list({o["path"]: o for k, v in found.items() if k != "config" for o in v["files"]}.values())}  # fmt: skip
+        if "config" in found:
+            text = found["config"]["text"]
+            write_durable(self.state_dir / "runs" / trial / "config_reported.yaml", text)  # fmt: skip
+            facts["config_reported_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+        return facts
 
     @staticmethod
     def time_of(written: dict[str, Any]) -> str:

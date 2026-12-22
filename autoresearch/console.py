@@ -91,6 +91,7 @@ from autoresearch.flow_tools import (
     FlowTools,
     RaiseAlert,
     audits_of,
+    unaudited,
 )
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
@@ -856,6 +857,8 @@ class Console:
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
+                if owed := [x.id for x in unaudited(sub.notebook, [r], self.flow.trials.released_candidates()) if x.id == r.id or x.id in r.candidates]:  # fmt: skip
+                    beside += f"<p>Audit not written yet for {t(', '.join(owed))}: you cannot accept this report until it is.</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
                 out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
