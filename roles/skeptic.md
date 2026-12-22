@@ -24,6 +24,7 @@ goes into your audit.
    lists the templates and the acceptance rule.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step and call `wound_down`. If it tells you that you have reached a limit, submit what you have.
+   If a message says the review budget has no room, follow it. If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is approved.
 
 ## What to check
 
@@ -47,7 +48,7 @@ Write each check into the audit field that holds it.
    yours to find.
 6. **Try to break it** (`break_attempts`). Write down each way you tried to make the claim fail (another seed, a
    smaller setting, a held-out case you may read) and what happened.
-7. **One rerun** (`rerun_trial`). Use `submit_trial` with `rerun` set to one trial of your target (and nothing else):
+7. **One rerun** (`rerun_trial`). Use `submit_checker_trial` with `rerun` set to one trial of your target (and nothing else):
    the lab copies that trial's template, overrides, seed, steps and commit and runs it again. You have one rerun per
    audit. It is charged to the problem's review budget; if the budget refuses it, do the checks that need no run and
    say so in the audit. The lab keeps your assignment and resumes you when more budget is approved. Compare the rerun

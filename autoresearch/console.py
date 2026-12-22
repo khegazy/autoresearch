@@ -113,7 +113,7 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import role_of, run_tmux
+from autoresearch.sessions import CHECKER_ROLES, role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -847,6 +847,9 @@ class Console:
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+            out.append("<h2>Checkers waiting for you</h2>")
+            for role, stopped, queued in needs["checkers"]:
+                out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
         elif page == "/agents":
             records, _ = self.control.sessions.load()
             last: dict[str, str] = {}
@@ -1169,13 +1172,16 @@ class Console:
         )
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark."""
+        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark, and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        records = self.control.sessions.load()[0]
+        held, waiting = self.control.sessions.checker_slots(records)
         return {
             "approvals": [r for r, d in self.sub.approvals() if d is None],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
+            "checkers": [(role, stopped, waiting[role]) for role in CHECKER_ROLES if waiting[role] and (stopped := [a for a in held[role] if (records[a].state, records[a].stop_reason) == ("stopped", "owner_stop")])],
         }  # fmt: skip
 
     def dashboard(

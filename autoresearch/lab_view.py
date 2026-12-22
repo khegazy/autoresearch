@@ -61,7 +61,7 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
 from autoresearch.show import show
-from autoresearch.submission import IN_FLIGHT, POOLED, Submission
+from autoresearch.submission import IN_FLIGHT, POOLED, REVIEW_KINDS, Submission
 from autoresearch.trial import write_durable
 from autoresearch.trial_tools import ALL_ROLES, TrialTools
 
@@ -226,7 +226,11 @@ class LabView:
             news = (
                 event.event == "trial.state"
                 and run is not None
-                and run.kind == "agent"
+                and run.kind
+                in {
+                    "agent",
+                    *REVIEW_KINDS,
+                }  # a checker's own trial ends: news for it, which wakes it (spec Sec. 5.4)
                 and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )

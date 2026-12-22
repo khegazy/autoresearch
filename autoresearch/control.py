@@ -124,9 +124,9 @@ LIMIT_TEXTS = {
         "is ended and the lab writes the record."
     ),
     "budget_review": (
-        "[lab] The review budget has no room for the run you asked for, and you have reached a limit. Please finish your current step now "
-        "and write a short note of where you are. When you are done, call the lab tool wound_down. You have {minutes:g} minutes; after that "
-        "your session is ended, and the lab resumes it when more review budget is approved."
+        "[lab] The review budget has no room for the run you asked for, and you have reached a limit. Please finish your current step now. "
+        "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is approved. "
+        "When you are done, call the lab tool wound_down. You have {minutes:g} minutes; after that your session is ended."
     ),
 }  # a checker at its limit (spec Sec. 5.5.1, item 3); keyed by the ``stop_reason``
 REPLACE_TEXT = (
@@ -898,7 +898,7 @@ class Control:
         Raises
         ------
         ValueError
-            If the agent is unknown, ``replaced``, running, or a replace successor never started (run ``replace`` again).
+            If the agent is unknown, ``replaced``, running, a checker whose assignment is over (``submitted`` or ``limit_reached``), or a replace successor never started (run ``replace`` again).
         """
         records, _ = self.sessions.load()
         # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
@@ -911,6 +911,14 @@ class Control:
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
                 raise ValueError(f"{agent} is running")
+            if (
+                role_of(agent) in CHECKER_ROLES
+                and records[agent].state == "stopped"
+                and records[agent].stop_reason in CHECKER_DONE
+            ):
+                raise ValueError(
+                    f"{agent} is a checker whose assignment is over ({records[agent].stop_reason}); it cannot be resumed"
+                )
             if agent in unstarted:
                 raise ValueError(f"{agent} is the successor of {unstarted[agent]} and was never started (its proxy socket was refused); run replace {unstarted[agent]} again")  # fmt: skip
         # A checker waiting for a slot, or done, starts only through ``start_checkers`` (one session per role, spec Sec. 5.5.1).

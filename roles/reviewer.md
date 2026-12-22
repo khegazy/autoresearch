@@ -22,6 +22,7 @@ may not message the author: your findings go into your review, which the author 
    that exist.
 3. **A message that starts with `[lab]` is from the lab manager**, a plain program. If it asks you to wind down,
    finish your step and call `wound_down`.
+   If a message says the review budget has no room, follow it. If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is approved.
 
 ## What to attack
 
@@ -33,7 +34,7 @@ opinions. Every finding that can be shown by a test names that test.
    comment), and report an equation that has no citation. For numerical code, run regression tests against a
    reference solution.
 2. **Write tests meant to fail** and run them. Add them under the project's test paths and list them in
-   `tests_added`. Run them as trials with `submit_trial`: give the `template`, the `seeds` and any `overrides`; the lab
+   `tests_added`. Run them as trials with `submit_checker_trial`: give the `template`, the `seeds` and any `overrides`; the lab
    runs your tests at the head of your range, on the review budget. The lab counts your finished test runs itself.
 3. **Configuration keys that name a class or function are code.** Hydra can construct any class from a configuration
    value, so a key whose value is a class path or a function name is reviewed like code: what can it be set to, and
@@ -50,6 +51,6 @@ opinions. Every finding that can be shown by a test names that test.
 
 Call `submit_review` once: the `verdict` (`pass` or `fail`), each finding with a `severity` (`blocker`, `major` or
 `minor`), the `location`, the `description` and the `test` that shows it, the `tests_added`, and your reasoning in
-`body`. The lab refuses a review that has no finished test run of yours, and refuses a `pass` when your newest finished
-test run failed. A second call is refused. The call ends your session. If the budget refuses a test run, do the checks
+`body`. The lab refuses a review that has no finished test run of yours, and refuses a `pass` while a test run of yours
+has not ended or a run of your newest batch of test runs failed. A second call is refused. The call ends your session. If the budget refuses a test run, do the checks
 that need no run; the lab keeps your assignment and resumes you when more budget is approved.

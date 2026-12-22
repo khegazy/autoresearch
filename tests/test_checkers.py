@@ -24,6 +24,7 @@ from autoresearch.lab_view import STOP_LIMIT, LabView
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.records import (
     AGENT_RE,
+    ApprovalRequest,
     Audit,
     Candidate,
     Investigation,
@@ -33,6 +34,7 @@ from autoresearch.records import (
     RunResult,
     append_decision,
     list_records,
+    read_state_json,
     write_record,
 )
 from autoresearch.sessions import CHECKERS_PER_ROLE, MIRROR_MOUNT
@@ -197,9 +199,14 @@ def rig(make_rig):
     return make_rig()
 
 
-def finish_test_run(rig, agent_id, exit_code, at="2026-12-22T10:00:00Z"):
-    """Make the checker's own newest ``review_test`` run finished with ``exit_code`` (what the job's files would give)."""
-    trial = max(
+def finish_test_run(
+    rig, agent_id, exit_code, at="2026-12-22T10:00:00Z", trial=None, failure=None
+):
+    """End a ``review_test`` run of the checker (default: its newest) with ``exit_code``, as the lab would: its result and its state.
+
+    The run leaves flight as ``scored``, or as ``failed`` (``failure`` ``nonzero_exit`` unless a lab fault is given) for a nonzero exit.
+    """
+    trial = trial or max(
         t
         for t, r in rig.sub.runs.items()
         if r.student == agent_id and r.kind == "review_test"
@@ -207,6 +214,10 @@ def finish_test_run(rig, agent_id, exit_code, at="2026-12-22T10:00:00Z"):
     rig.sub.results[trial] = RunResult(
         server="visible", started_at=at, finished_at=at, exit_code=exit_code
     )
+    failed = exit_code != 0 or failure
+    path = ["pending", "approved", "queued", "running", *(["failed"] if failed else ["finished", "scored"])]  # fmt: skip
+    for state in path[path.index(rig.sub.state(trial)) + 1 :]:
+        rig.sub.move([trial], state, **({"failure": failure or "nonzero_exit"} if state == "failed" else {}))  # fmt: skip
     return trial
 
 
@@ -244,7 +255,7 @@ def test_phase_1_offers_none_of_it(make_rig):
             "write_audit",
             "submit_review",
             "submit_investigation",
-            "submit_trial",
+            "submit_checker_trial",
         } & set(names), names
         assert (
             rig.view.lab_state(agent, SimpleNamespace())["assignment"] is None
@@ -257,16 +268,20 @@ def test_phase_1_offers_none_of_it(make_rig):
 
 def test_phase_2_offers_each_checker_its_tools(rig):
     skeptic, reviewer, investigator = rig.skeptic(), rig.reviewer(), rig.investigator()
-    assert {"write_audit", "submit_trial", "lab_state", "get_trial"} <= set(
+    assert {"write_audit", "submit_checker_trial", "lab_state", "get_trial"} <= set(
         rig.list(rig.agent(skeptic))
     )
-    assert {"submit_review", "submit_trial"} <= set(rig.list(rig.agent(reviewer)))
-    names = rig.list(rig.agent(investigator))
-    assert "submit_investigation" in names and "submit_trial" not in names
-    assert "write_audit" not in rig.list(rig.agent(reviewer))
-    assert "write_audit" not in rig.list(rig.p.agent) and "submit_trial" in rig.list(
-        rig.p.agent
+    assert {"submit_review", "submit_checker_trial"} <= set(
+        rig.list(rig.agent(reviewer))
     )
+    names = rig.list(rig.agent(investigator))
+    assert "submit_investigation" in names and "submit_checker_trial" not in names
+    assert "write_audit" not in rig.list(rig.agent(reviewer))
+    student = rig.list(rig.p.agent)  # phase 1's tool is the student's alone
+    assert "write_audit" not in student and "submit_checker_trial" not in student
+    assert "submit_trial" in student
+    for agent_id in (skeptic, reviewer, investigator):
+        assert "submit_trial" not in rig.list(rig.agent(agent_id))
 
 
 # --------------------------------------------------------------------------------- assignments
@@ -476,7 +491,7 @@ def test_the_minutes_clock_does_not_run_while_the_checkers_own_trial_is_in_fligh
     rig.now[0] += 30
     rig.checkers.step()
     assert seconds() == 30
-    made = rig.call(rig.agent(agent_id), "submit_trial", rerun=rig.trial)
+    made = rig.call(rig.agent(agent_id), "submit_checker_trial", rerun=rig.trial)
     assert made["ok"], made
     rerun = made["trials"][0]["id"]
     assert rig.sub.state(rerun) in ("pending", "approved", "queued", "running")
@@ -571,7 +586,7 @@ def test_no_record_after_a_budget_review_refusal_and_the_same_session_resumes_wh
     rig.sessions.start(agent_id)
     session = rig.sessions.read_record(agent_id).session_id
     agent = rig.agent(agent_id)
-    refused = rig.call(agent, "submit_trial", rerun=rig.trial)
+    refused = rig.call(agent, "submit_checker_trial", rerun=rig.trial)
     assert refused["ok"] is False and refused["code"] == "budget_review"
     need = json.loads(
         (rig.sub.state_dir / "agents" / agent_id / "budget_needed").read_text()
@@ -613,7 +628,7 @@ def test_no_record_after_a_budget_review_refusal_and_the_same_session_resumes_wh
     control.start_checkers(), control.drain()
     resumed = rig.sessions.read_record(agent_id)
     assert resumed.state == "running" and resumed.session_id == session
-    assert rig.call(agent, "submit_trial", rerun=rig.trial)["ok"]
+    assert rig.call(agent, "submit_checker_trial", rerun=rig.trial)["ok"]
 
 
 def test_a_budget_wait_does_not_end_while_the_approved_room_is_too_small(make_rig):
@@ -621,7 +636,7 @@ def test_a_budget_wait_does_not_end_while_the_approved_room_is_too_small(make_ri
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
     assert (
-        rig.call(rig.agent(agent_id), "submit_trial", rerun=rig.trial)["code"]
+        rig.call(rig.agent(agent_id), "submit_checker_trial", rerun=rig.trial)["code"]
         == "budget_review"
     )
     rig.sessions.stop(agent_id, reason="budget_review")
@@ -659,19 +674,25 @@ def test_gate_1_gives_each_role_its_own_arguments(rig):
         (skeptic, {"rerun": "T-999999"}),
         (reviewer, {"rerun": rig.trial}),
         (reviewer, {"seeds": [0]}),
-        (rig.p.agent, {"rerun": rig.trial}),
-        (rig.p.agent, {"template": "poisson", "seeds": [0]}),
     ):
-        refused = rig.call(agent, "submit_trial", **arguments)
+        refused = rig.call(agent, "submit_checker_trial", **arguments)
         assert refused["ok"] is False and refused["code"] == "invalid", (
             arguments,
             refused,
         )
-    made = rig.call(skeptic, "submit_trial", rerun=rig.trial)
+    assert rig.call(rig.p.agent, "submit_checker_trial", rerun=rig.trial)["code"] == "role"  # fmt: skip
+    assert rig.call(skeptic, "submit_trial", template="poisson", seeds=[0], approach="A-001")["code"] == "role"  # fmt: skip
+    assert {n: f.is_required() for n, f in SubmitTrial.model_fields.items()} == {
+        "template": True,
+        "overrides": False,
+        "seeds": True,
+        "approach": True,
+    }  # phase 1's schema
+    made = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)
     run = rig.sub.runs[made["trials"][0]["id"]]
     source = rig.sub.runs[rig.trial]
     assert (run.kind, run.student, run.template, run.commit, run.seed, run.approach) == ("skeptic_rerun", skeptic.lab_id, source.template, source.commit, source.seed, source.approach)  # fmt: skip
-    again = rig.call(skeptic, "submit_trial", rerun=rig.trial)
+    again = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)
     assert again["code"] == "invalid" and "one rerun" in again["reason"]
 
 
@@ -683,7 +704,7 @@ def test_a_review_test_runs_at_the_head_on_the_review_branch_and_is_charged_to_t
     pool_before = rig.sub.spent(problem="P-001")
     made = rig.call(
         reviewer,
-        "submit_trial",
+        "submit_checker_trial",
         template="poisson",
         seeds=[0, 1],
         overrides=["optim.lr=0.1"],
@@ -695,12 +716,16 @@ def test_a_review_test_runs_at_the_head_on_the_review_branch_and_is_charged_to_t
     assert used > 0 and rig.sub.spent(problem="P-001")[0] - pool_before[0] == used
     assert (
         rig.call(
-            reviewer, "submit_trial", template="poisson", seeds=[0], overrides=["bad"]
+            reviewer,
+            "submit_checker_trial",
+            template="poisson",
+            seeds=[0],
+            overrides=["bad"],
         )["code"]
         == "invalid"
     )
     assert (
-        rig.call(reviewer, "submit_trial", template="nope", seeds=[0])["code"]
+        rig.call(reviewer, "submit_checker_trial", template="nope", seeds=[0])["code"]
         == "invalid"
     )
 
@@ -710,7 +735,7 @@ def test_a_paused_checker_cannot_submit_a_trial(rig):
     rig.sessions.start(agent_id)
     rig.sessions.stop(agent_id, reason="security", state="paused")
     assert (
-        rig.call(rig.agent(agent_id), "submit_trial", rerun=rig.trial)["code"]
+        rig.call(rig.agent(agent_id), "submit_checker_trial", rerun=rig.trial)["code"]
         == "paused"
     )
 
@@ -763,7 +788,9 @@ def test_an_audit_may_name_its_own_rerun(rig):
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
     skeptic = rig.agent(agent_id)
-    rerun = rig.call(skeptic, "submit_trial", rerun=rig.trial)["trials"][0]["id"]
+    rerun = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)["trials"][0][
+        "id"
+    ]
     assert rig.call(skeptic, "write_audit", **audit_fields(rerun_trial=rerun))["ok"]
     assert list_records(rig.p.notebook, Audit)[0].rerun_trial == rerun
     rig.checkers.pool.shutdown(wait=True)
@@ -794,7 +821,7 @@ def test_the_lab_counts_a_reviews_tests_and_a_pass_needs_the_newest_to_pass(rig)
     reviewer = rig.agent(agent_id)
     refused = rig.call(reviewer, "submit_review", **review_fields())
     assert refused["code"] == "invalid" and "finished review_test" in refused["reason"]
-    rig.call(reviewer, "submit_trial", template="poisson", seeds=[0])
+    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
     assert (
         rig.call(reviewer, "submit_review", **review_fields())["code"] == "invalid"
     )  # started, not finished
@@ -822,7 +849,7 @@ def test_the_lab_counts_a_reviews_tests_and_a_pass_needs_the_newest_to_pass(rig)
 def test_a_passing_review_with_a_passing_newest_test(rig):
     agent_id = rig.reviewer()
     reviewer = rig.agent(agent_id)
-    rig.call(reviewer, "submit_trial", template="poisson", seeds=[0])
+    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
     finish_test_run(rig, agent_id, exit_code=0)
     assert rig.call(reviewer, "submit_review", verdict="pass", body="ok")["ok"]
     assert list_records(rig.p.notebook, Review)[0].tests_run == {
@@ -830,6 +857,112 @@ def test_a_passing_review_with_a_passing_newest_test(rig):
         "failed": 0,
     }
     rig.checkers.pool.shutdown(wait=True)
+
+
+def test_a_pass_judges_the_newest_batch_and_a_lab_fault_is_not_a_failed_test(rig):
+    """Spec Sec. 5.5.3, item 4: every counted run of the newest batch must pass; a run that a lab fault ended is neither passed nor failed."""
+    agent_id = rig.reviewer()
+    reviewer = rig.agent(agent_id)
+    first = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0, 1])
+    a, b = (t["id"] for t in first["trials"])
+    finish_test_run(rig, agent_id, 1, trial=a)
+    finish_test_run(
+        rig, agent_id, 0, trial=b
+    )  # the newest id passed, its batch-mate did not
+    refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
+    assert refused["code"] == "invalid" and "nonzero" in refused["reason"]
+    second = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[2])["trials"][0]["id"]  # fmt: skip
+    finish_test_run(rig, agent_id, 0, trial=second)
+    third = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[3])["trials"][0]["id"]  # fmt: skip
+    finish_test_run(
+        rig, agent_id, -1, trial=third, failure="node_fault"
+    )  # a lab fault: not counted
+    assert rig.checkers.own_test_runs(agent_id) == ({"passed": 2, "failed": 1}, None)
+    assert rig.call(reviewer, "submit_review", verdict="pass", body="ok")["ok"]
+    rig.checkers.pool.shutdown(wait=True)
+
+
+def test_a_retried_lab_fault_of_a_skeptic_does_not_use_up_its_one_rerun(rig):
+    agent_id = rig.skeptic()
+    skeptic = rig.agent(agent_id)
+    lost = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)["trials"][0]["id"]
+    for state, data in (("approved", {}), ("queued", {}), ("failed", {"failure": "node_fault"})):  # fmt: skip
+        if rig.sub.state(lost) != state:
+            rig.sub.move([lost], state, **data)
+    assert "one rerun" in rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)["reason"]  # the retry is not made yet  # fmt: skip
+    rig.sub.retry_lab_faults()
+    (retry,) = (t for t, r in rig.sub.runs.items() if r.retry_of == lost)
+    assert (
+        rig.sub.runs[retry].student == agent_id
+    )  # the checker's, so the lab's budget is the review budget
+    assert "one rerun" in rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)["reason"]  # the retry holds the one  # fmt: skip
+
+
+def test_a_checker_whose_assignment_is_over_is_not_resumed(rig):
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    rig.sessions.stop(agent_id, reason="submitted")
+    with pytest.raises(ValueError, match="assignment is over"):
+        rig.control().resume(agent_id)
+    assert rig.sessions.read_record(agent_id).state == "stopped"
+
+
+def test_a_record_written_in_a_budget_wind_down_is_made_final_by_the_step_too(make_rig):
+    """``finish`` does it when it meets the stopped session; if its stop never ran (a crash), ``Checkers.step`` does."""
+    rig = make_rig(
+        budget={**SUBMISSION_LAB["budget"], "review": 0.001},
+        checkers={"skeptic": {"max_tool_calls": 3, "max_minutes": 60}},
+    )
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    agent = rig.agent(agent_id)
+    assert (
+        rig.call(agent, "submit_checker_trial", rerun=rig.trial)["code"]
+        == "budget_review"
+    )
+    rig.sessions.stop(agent_id, reason="budget_review")
+    rig.checkers.finish = lambda agent: None
+    assert rig.call(agent, "write_audit", **audit_fields())["ok"]
+    rig.checkers.step()
+    assert rig.sessions.read_record(agent_id).stop_reason == "submitted"
+    assert not (rig.sub.state_dir / "agents" / agent_id / "budget_needed").exists()
+    assert agent_id not in rig.sessions.checker_queue(rig.sessions.load()[0])
+
+
+def test_finish_makes_a_session_stopped_for_a_budget_wait_final(make_rig):
+    rig = make_rig(
+        budget={**SUBMISSION_LAB["budget"], "review": 0.001},
+        checkers={"skeptic": {"max_tool_calls": 3, "max_minutes": 60}},
+    )
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    agent = rig.agent(agent_id)
+    assert (
+        rig.call(agent, "submit_checker_trial", rerun=rig.trial)["code"]
+        == "budget_review"
+    )
+    rig.sessions.stop(agent_id, reason="budget_review")
+    assert rig.call(agent, "write_audit", **audit_fields())["ok"]
+    rig.checkers.pool.shutdown(wait=True)
+    assert rig.sessions.read_record(agent_id).stop_reason == "submitted"
+    assert not (rig.sub.state_dir / "agents" / agent_id / "budget_needed").exists()
+
+
+def test_an_approved_extension_never_lowers_the_pool(make_rig):
+    """A request for 20 node-hours is open when another extension raises the pool to 40: its approval writes the larger values (the pool only grows)."""
+    rig = make_rig()
+    postdoc = make_agent("postdoc", "postdoc")
+    ident = rig.p.flow.extend_pool(postdoc, ExtendPool(problem="P-001", node_hours=20, trials=2000, days=7, reason="r", review_node_hours=3))["approval"]  # fmt: skip
+    append_decision(rig.p.decisions, kind="pool_extension", by="postdoc", target="P-001", value={"node_hours_milli": 40000, "trials": 3000, "days": 9})  # fmt: skip
+    found = read_state_json(rig.sub.state_dir / "approvals" / f"{ident}.json", ApprovalRequest)  # fmt: skip
+    append_decision(rig.p.decisions, kind="approval", by="professor", target=ident, value="approve", request_sha256=found.sha256)  # fmt: skip
+    rig.p.flow.step()
+    problem = rig.sub.find(Problem, "P-001")[0]
+    pool = rig.sub.pool(problem)
+    assert (pool.node_hours, pool.trials, pool.days) == (40000, 3000, 9)
+    assert (
+        rig.sub.review_budget(problem) == 2000 + 3000
+    )  # the lab's setting and the approved review hours
 
 
 def investigation_fields(**changes):
@@ -939,7 +1072,7 @@ def test_a_skeptics_lab_state_lists_its_inputs_and_what_is_left(rig):
         and view["may_still_run"]["review_node_hours_left"] == 2
     )
     assert (view["tool_calls_left"], view["minutes_left"]) == (150, 60.0)
-    rig.call(rig.agent(agent_id), "submit_trial", rerun=rig.trial)
+    rig.call(rig.agent(agent_id), "submit_checker_trial", rerun=rig.trial)
     again = rig.call(rig.agent(agent_id), "lab_state")["assignment"]
     assert (
         again["may_still_run"]["rerun_left"] is False
@@ -1001,7 +1134,9 @@ def test_the_stop_rule_blocks_a_checker_until_it_submits_or_has_a_trial_in_fligh
         "decision": "block",
         "reason": f"Your assignment {agent_id} is not submitted yet.",
     }
-    rig.call(skeptic, "submit_trial", rerun=rig.trial)  # its own trial is in flight
+    rig.call(
+        skeptic, "submit_checker_trial", rerun=rig.trial
+    )  # its own trial is in flight
     assert rig.hook(skeptic, "stop")["decision"] == "allow"
     for t, r in rig.sub.runs.items():
         if r.student == agent_id:

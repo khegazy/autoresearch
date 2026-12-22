@@ -34,7 +34,9 @@ def test_the_end_of_a_checkers_own_trial_is_news_for_it(rig):
     never delivered, ``Control.wake`` never nudges the idle checker, its minutes clock runs again, and the lab writes "not finished".
     """
     agent_id = rig.reviewer()
-    made = rig.call(rig.agent(agent_id), "submit_trial", template="poisson", seeds=[0])
+    made = rig.call(
+        rig.agent(agent_id), "submit_checker_trial", template="poisson", seeds=[0]
+    )
     trial = made["trials"][0]["id"]
     if rig.sub.state(trial) == "pending":
         walk(rig, trial, "approved")
@@ -57,7 +59,10 @@ def test_a_record_written_during_a_budget_review_wind_down_is_final(make_rig):
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
     agent = rig.agent(agent_id)
-    assert rig.call(agent, "submit_trial", rerun=rig.trial)["code"] == "budget_review"
+    assert (
+        rig.call(agent, "submit_checker_trial", rerun=rig.trial)["code"]
+        == "budget_review"
+    )
     need = json.loads((rig.sub.state_dir / "agents" / agent_id / "budget_needed").read_text())["need_milli"]  # fmt: skip
     rig.sessions.stop(
         agent_id, reason="budget_review"
@@ -82,10 +87,13 @@ def test_a_checker_with_its_record_written_is_never_over_a_budget_limit(make_rig
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
     agent = rig.agent(agent_id)
-    assert rig.call(agent, "submit_trial", rerun=rig.trial)["code"] == "budget_review"
+    assert (
+        rig.call(agent, "submit_checker_trial", rerun=rig.trial)["code"]
+        == "budget_review"
+    )
     rig.checkers.pool = type(rig.checkers.pool)(max_workers=1)
-    rig.checkers.finish = (
-        lambda agent: None
+    rig.checkers.finish = lambda agent: (
+        None
     )  # the stop of ``finish`` has not happened yet
     assert rig.call(agent, "write_audit", **audit_fields())["ok"]
     rig.hook(agent), rig.hook(agent)
@@ -102,7 +110,7 @@ def test_a_budget_wait_ends_only_on_an_approval_not_on_room_from_the_checkers_ow
     """
     probe = make_rig()
     probe_id = probe.reviewer()
-    one = probe.call(probe.agent(probe_id), "submit_trial", template="poisson", seeds=[0])["reserved_node_hours"]  # fmt: skip
+    one = probe.call(probe.agent(probe_id), "submit_checker_trial", template="poisson", seeds=[0])["reserved_node_hours"]  # fmt: skip
     rig = make_rig(
         budget={**SUBMISSION_LAB["budget"], "review": round(one * 1.5, 3)},
         checkers={"reviewer": {"max_tool_calls": 3, "max_minutes": 60}},
@@ -110,10 +118,10 @@ def test_a_budget_wait_ends_only_on_an_approval_not_on_room_from_the_checkers_ow
     agent_id = rig.reviewer()
     rig.sessions.start(agent_id)
     agent = rig.agent(agent_id)
-    first = rig.call(agent, "submit_trial", template="poisson", seeds=[0])
+    first = rig.call(agent, "submit_checker_trial", template="poisson", seeds=[0])
     assert first["ok"], first
     assert (
-        rig.call(agent, "submit_trial", template="poisson", seeds=[0])["code"]
+        rig.call(agent, "submit_checker_trial", template="poisson", seeds=[0])["code"]
         == "budget_review"
     )
     rig.hook(agent), rig.hook(agent), rig.hook(agent)
@@ -131,11 +139,11 @@ def test_a_checker_cannot_submit_a_trial_once_its_record_is_written(rig):
     finished checker, above) a reviewer can still spend ``budget.review``."""
     agent_id = rig.reviewer()
     reviewer = rig.agent(agent_id)
-    rig.call(reviewer, "submit_trial", template="poisson", seeds=[0])
+    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
     finish_test_run(rig, agent_id, exit_code=0)
     rig.checkers.finish = lambda agent: None  # the worker thread has not stopped it yet
     assert rig.call(reviewer, "submit_review", verdict="pass", body="ok")["ok"]
-    after = rig.call(reviewer, "submit_trial", template="poisson", seeds=[0])
+    after = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
     assert after["ok"] is False and after["code"] == "invalid", after
 
 
@@ -144,9 +152,11 @@ def test_a_review_cannot_pass_while_a_test_run_of_its_own_is_in_flight(rig):
     flight is judged on an older run: its pass ignores the test it is running now (spec gap; the lead's scan, item 1)."""
     agent_id = rig.reviewer()
     reviewer = rig.agent(agent_id)
-    rig.call(reviewer, "submit_trial", template="poisson", seeds=[0])
+    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
     finish_test_run(rig, agent_id, exit_code=0)
-    assert rig.call(reviewer, "submit_trial", template="poisson", seeds=[1])["ok"]
+    assert rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[1])[
+        "ok"
+    ]
     refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
     assert refused["ok"] is False and refused["code"] == "invalid", refused
 
@@ -156,7 +166,7 @@ def test_a_lab_fault_of_a_checkers_trial_is_retried(rig):
     ``check_budgets``, which has no allocation for it, so every retry is refused with ``budget_student``; the skeptic's one rerun is
     then lost to the lab's fault (a second ``rerun`` is refused)."""
     agent_id = rig.skeptic()
-    made = rig.call(rig.agent(agent_id), "submit_trial", rerun=rig.trial)
+    made = rig.call(rig.agent(agent_id), "submit_checker_trial", rerun=rig.trial)
     trial = made["trials"][0]["id"]
     if rig.sub.state(trial) == "pending":
         walk(rig, trial, "approved")

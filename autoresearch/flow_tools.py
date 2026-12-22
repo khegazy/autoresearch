@@ -1506,6 +1506,9 @@ class FlowTools:
     def apply_approved(self) -> None:
         """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``).
 
+        An extension writes the larger of the requested and the current pool values, so an approval that arrives after another extension
+        cannot lower the pool.
+
         The request is applied only if the professor's decision names the request as it is, the problem is as
         it was, and an allocation still fits the pool (:meth:`check_shares`: another share may have been made
         since it was filed). Otherwise the lab writes a ``stale`` approval entry with the reason, so the
@@ -1533,7 +1536,13 @@ class FlowTools:
             if reason:
                 append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
                 continue
-            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
+            change = subject.change
+            if (
+                kind == "pool_extension"
+            ):  # the pool only grows: a later extension may have raised it past what this one asked
+                now = sub.pool(problem)
+                change = {**change, "node_hours_milli": max(change["node_hours_milli"], now.node_hours), "trials": max(change["trials"], now.trials), "days": max(change["days"], now.days)}  # fmt: skip
+            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**change, "approval": request.id})  # fmt: skip
             if kind == "budget_allocation" and has_work(subject.change):
                 emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
 

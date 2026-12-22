@@ -46,6 +46,7 @@ from autoresearch.records import (
     Audit,
     Finding,
     Investigation,
+    PoolExtension,
     Problem,
     Record,
     Report,
@@ -57,6 +58,7 @@ from autoresearch.records import (
     list_records,
     next_id,
     next_state_id,
+    read_decisions,
     read_state_json,
     tool_input,
     write_record,
@@ -64,7 +66,13 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
 from autoresearch.show import show
-from autoresearch.submission import IN_FLIGHT, REVIEW_KINDS, Submission
+from autoresearch.submission import (
+    IN_FLIGHT,
+    LAB_FAULTS,
+    REVIEW_KINDS,
+    Submission,
+    SubmitCheckerTrial,
+)
 from autoresearch.trial import utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
@@ -137,7 +145,7 @@ class Checkers:
         )  # ends a session that has submitted: not in the lab's lock (a stop takes seconds)
 
     def tools(self) -> list[Tool]:
-        """Return the three submit tools for :func:`autoresearch.lab_tools.make_handler` (offered from phase 2, one role each)."""
+        """Return the checkers' tools for :func:`autoresearch.lab_tools.make_handler` (from phase 2): the three submit tools, one role each, and ``submit_checker_trial`` for the skeptic and the reviewer."""
         return [
             Tool(
                 "write_audit", frozenset({"skeptic"}), 2, WriteAudit, self.write_audit
@@ -155,6 +163,13 @@ class Checkers:
                 2,
                 SubmitInvestigation,
                 self.submit_investigation,
+            ),
+            Tool(
+                "submit_checker_trial",
+                frozenset({"skeptic", "reviewer"}),
+                2,
+                SubmitCheckerTrial,
+                self.submit_trial,
             ),
         ]
 
@@ -345,9 +360,9 @@ class Checkers:
     def over_limit(self, agent_id: str) -> str | None:
         """Return why a checker must stop, or ``None``: ``budget_review`` if one of its trials was refused for the review budget, else ``limit_reached``.
 
-        Read by :class:`~autoresearch.control.Control` in its own thread, without the lab's lock; the files it reads are replaced whole.
+        A checker whose record is written is never over a limit: the record is final (spec Sec. 5.5.1, item 4). Read by :class:`~autoresearch.control.Control` in its own thread, without the lab's lock; the files it reads are replaced whole.
         """
-        if self.assignment(agent_id) is None:
+        if self.assignment(agent_id) is None or self.written(agent_id) is not None:
             return None
         calls, minutes = self.limits(agent_id)
         usage = self.usage(agent_id)
@@ -367,8 +382,11 @@ class Checkers:
         2. **Limit record.** A checker stopped as ``limit_reached`` whose wind-down has ended and that wrote no record gets the lab's record
            (:meth:`write_limit_record`); one that submitted during its grace time is left alone.
         3. **Budget wait.** A checker stopped as ``budget_review`` whose marker says how much it needed is resumed (the marker and its usage are
-           removed; the queue starts it) once ``budget.review`` of its problem has that much room. Approval of ``extend_pool``'s
-           ``review_node_hours`` is what makes the room.
+           removed; the queue starts it) once a ``pool_extension`` with ``review_node_hours_milli`` was decided after the marker was written (the
+           marker's ``after``: the length of the decision log then) and ``budget.review`` of its problem has that much room. Only such an
+           approval ends the wait: room that the checker's own runs free (a cancelled trial) does not.
+        4. **Written record.** A checker stopped as ``budget_review`` that wrote its record in its grace time is made final (``submitted``,
+           the marker removed) and never resumed (item 4); :meth:`finish` does the same when it finds the session stopped.
         """
         sub, now = self.sub, self.clock()
         if sub.lab.lab.phase < 2:
@@ -393,26 +411,42 @@ class Checkers:
                             },
                         )
                 elif (
-                    record.state == "stopped" and record.stop_reason == "limit_reached"
-                ):
-                    if (
-                        not self.sessions.wind_down_file(agent_id).exists()
-                        and self.written(agent_id) is None
-                    ):
-                        self.write_limit_record(agent_id, assignment)
-                elif (
                     record.state == "stopped"
-                    and record.stop_reason == "budget_review"
-                    and (marker := self.folder(agent_id) / BUDGET_NEEDED).exists()
-                ):
-                    problem, _ = sub.find(Problem, assignment.problem)
-                    room = (
-                        sub.review_budget(problem)
-                        - sub.spent(kinds=REVIEW_KINDS, problem=problem.id)[0]
-                    )
-                    if room >= json.loads(marker.read_text())["need_milli"]:
-                        (self.folder(agent_id) / "usage.json").unlink(missing_ok=True)
-                        marker.unlink()
+                    and not self.sessions.wind_down_file(agent_id).exists()
+                ):  # its grace time is over
+                    marker = self.folder(agent_id) / BUDGET_NEEDED
+                    if record.stop_reason == "limit_reached":
+                        if self.written(agent_id) is None:
+                            self.write_limit_record(agent_id, assignment)
+                    elif record.stop_reason == "budget_review":
+                        if (
+                            self.written(agent_id) is not None
+                        ):  # submitted in its grace time: final
+                            self.sessions.mark_submitted(agent_id)
+                            marker.unlink(missing_ok=True)
+                        elif marker.exists():
+                            need = json.loads(marker.read_text())
+                            problem, _ = sub.find(Problem, assignment.problem)
+                            extended = any(
+                                d.kind == "pool_extension"
+                                and d.target == problem.id
+                                and PoolExtension.model_validate(
+                                    d.value
+                                ).review_node_hours_milli
+                                > 0
+                                for d in read_decisions(sub.decisions.path)[
+                                    need["after"] :
+                                ]
+                            )
+                            room = (
+                                sub.review_budget(problem)
+                                - sub.spent(kinds=REVIEW_KINDS, problem=problem.id)[0]
+                            )
+                            if extended and room >= need["need_milli"]:
+                                (self.folder(agent_id) / "usage.json").unlink(
+                                    missing_ok=True
+                                )
+                                marker.unlink()
             except Exception:
                 logger.exception("checker %s: its step failed", agent_id)
 
@@ -461,16 +495,13 @@ class Checkers:
         def end() -> None:
             try:
                 self.sessions.stop(agent.lab_id, reason="submitted")
-            except (
-                ValueError
-            ):  # already stopped (a limit got there first): the record is what counts
-                logger.info(
-                    "%s was stopped before its submission ended it", agent.lab_id
-                )
+            except ValueError:  # already stopped (a limit got there first): the record is what counts, and it is final
+                self.sessions.mark_submitted(agent.lab_id)
             except Exception:  # a future keeps its error silent: say it
                 logger.exception(
                     "%s: ending its session after the submission failed", agent.lab_id
                 )
+            (self.folder(agent.lab_id) / BUDGET_NEEDED).unlink(missing_ok=True)
             (self.sessions.sockets / "agents" / agent.lab_id / "proxy.sock").unlink(
                 missing_ok=True
             )
@@ -511,31 +542,46 @@ class Checkers:
         self.finish(agent)
         return {"audit": record.id}
 
-    def own_test_runs(self, agent_id: str) -> tuple[dict[str, int], int | None]:
-        """Return ``(tests_run, newest exit code)`` of the checker's finished ``review_test`` runs, from the lab's run records (spec Sec. 5.5.3, item 4).
+    def own_test_runs(self, agent_id: str) -> tuple[dict[str, int], str | None]:
+        """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
-        ``tests_run`` counts ``passed`` (exit code 0) and ``failed`` (any other); the exit code is that of the run that finished last, or ``None`` if none finished.
+        ``tests_run`` counts the finished runs that exited ``0`` as ``passed`` and the others as ``failed``; a run that a lab fault ended
+        (:data:`~autoresearch.submission.LAB_FAULTS`, or no exit code) is neither: the lab retries it. The reason is a text, or ``None`` if
+        a pass is allowed: no run of the checker is in flight (:data:`~autoresearch.submission.IN_FLIGHT`), and every counted run of its newest batch
+        (the batch of the highest trial id) exited ``0``.
         """
-        done = sorted((x for t, r in self.sub.runs.items() if r.student == agent_id and r.kind == "review_test" and (x := self.sub.results.get(t)) and x.finished_at), key=lambda x: x.finished_at)  # fmt: skip
+        sub = self.sub
+        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test"}  # fmt: skip
+        done = {t: x for t in own if (x := sub.results.get(t)) and x.finished_at and x.exit_code is not None and sub.last[t].get("failure") not in LAB_FAULTS}  # fmt: skip
+        flying = next((t for t in own if sub.state(t) in IN_FLIGHT), None)
+        newest = [t for t in done if own[t].batch == own[max(done)].batch] if done else []  # fmt: skip
+        why = (
+            f"your review_test run {flying} has not ended"
+            if flying
+            else f"a run of your newest batch of review_test runs ({', '.join(t for t in newest if done[t].exit_code)}) exited nonzero"
+            if any(done[t].exit_code for t in newest)
+            else None
+        )
         return {
-            "passed": sum(x.exit_code == 0 for x in done),
-            "failed": sum(x.exit_code != 0 for x in done),
-        }, done[-1].exit_code if done else None
+            "passed": sum(x.exit_code == 0 for x in done.values()),
+            "failed": sum(x.exit_code != 0 for x in done.values()),
+        }, why
+
+    def submit_trial(self, agent: Agent, a: SubmitCheckerTrial) -> dict[str, Any]:
+        """Run ``submit_checker_trial``: refuse a checker without an assignment (``not_found``) or with its record written (``invalid``), else :meth:`Submission.submit_checker_trial`."""
+        return self.sub.submit_checker_trial(agent, a, self.open_assignment(agent))
 
     def submit_review(self, agent: Agent, a: SubmitReview) -> dict[str, Any]:
-        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs the newest one to have passed. Ends the session."""
+        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch to have passed (:meth:`own_test_runs`). Ends the session."""
         assignment = self.open_assignment(agent)
-        tests, newest = self.own_test_runs(agent.lab_id)
+        tests, why = self.own_test_runs(agent.lab_id)
         if not any(tests.values()):
             raise Refusal(
                 "invalid",
-                "a review needs one finished review_test run of yours: run the tests with submit_trial first",
+                "a review needs one finished review_test run of yours: run the tests with submit_checker_trial first",
             )
-        if a.verdict == "pass" and newest != 0:
-            raise Refusal(
-                "invalid",
-                "your newest finished review_test failed, so the review cannot pass",
-            )
+        if a.verdict == "pass" and why:
+            raise Refusal("invalid", f"the review cannot pass: {why}")
         detail = assignment.detail
         fields = {n: getattr(a, n) for n in SubmitReview.model_fields if n != "body"}
         record = self.make(

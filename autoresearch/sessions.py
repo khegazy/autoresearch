@@ -1348,6 +1348,16 @@ class Sessions:
                 else record
             )
 
+    def mark_submitted(self, agent_id: str) -> None:
+        """Make a stopped checker final: ``stop_reason`` ``submitted``, for one that wrote its record while it was stopped for a limit (spec Sec. 5.5.1, item 4).
+
+        Does nothing for a session that is not ``stopped``. Takes the agent's lock, so it waits for a :meth:`stop` of the agent that is under way.
+        """
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            if record.state == "stopped" and record.stop_reason != "submitted":
+                self._write(agent_id, record, stop_reason="submitted")
+
     def wind_down_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/wind_down``: its deadline while a wind-down of the agent is under way (it survives a crash of the lab manager)."""
         return self.state / "agents" / agent_id / "wind_down"
@@ -1502,19 +1512,18 @@ class Sessions:
                     self.end(agent_id)
         return self.start_in_order(wanted)
 
-    def checker_queue(
+    def checker_slots(
         self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False
-    ) -> list[str]:
-        """Return the checkers to start now (spec Sec. 5.5.1, item 2): per role, the oldest waiting ones that fit beside the sessions that hold a slot.
+    ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """Return ``(held, waiting)``, each per checker role, of the checkers that hold a slot and those that wait (spec Sec. 5.5.1, item 2).
 
         A checker *waits* while it is ``stopped`` as ``created`` (never started), or as ``start_failed`` (``retry_failed``: the cold start tries
-        it again, a running lab does not), or as ``budget_review`` once its ``budget_needed`` file is gone because ``Checkers.step`` found room
-        in ``budget.review`` (item 3). One stopped as ``submitted`` or ``limit_reached`` is over, and one waiting for more review budget holds
-        no slot. Every other checker (``running``, ``paused``, or stopped by the owner) *holds a slot*. Waiting ones start oldest first by the
-        ``created_at`` of their ``assignment.json`` (an unreadable one counts as oldest), then by id, at most :data:`CHECKERS_PER_ROLE`
-        minus the slots held per role. Called by :meth:`resume_all` and :meth:`~autoresearch.control.Control.start_checkers`; starting is the caller's.
+        it again, a running lab does not), or as ``budget_review`` once its ``budget_needed`` file is gone because ``Checkers.step`` found an
+        approval of more review budget (item 3). One stopped as ``submitted`` or ``limit_reached`` is over, and one waiting for more review budget
+        holds no slot. Every other checker (``running``, ``paused``, or stopped by the owner) *holds a slot*. The waiting ones are oldest first by the
+        ``created_at`` of their ``assignment.json`` (an unreadable one counts as oldest), then by id.
         """
-        held: dict[str, int] = dict.fromkeys(CHECKER_ROLES, 0)
+        held: dict[str, list[str]] = {role: [] for role in CHECKER_ROLES}
         waiting: dict[str, list[tuple[str, str]]] = {role: [] for role in CHECKER_ROLES}
         for agent_id, record in records.items():
             if (role := role_of(agent_id)) not in CHECKER_ROLES:
@@ -1534,11 +1543,21 @@ class Sessions:
                     created = ""
                 waiting[role].append((created, agent_id))
             elif reason != "start_failed":
-                held[role] += 1
+                held[role].append(agent_id)
+        return held, {r: [a for _, a in sorted(w)] for r, w in waiting.items()}
+
+    def checker_queue(
+        self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False
+    ) -> list[str]:
+        """Return the checkers to start now: per role, the oldest waiting ones that fit beside the sessions that hold a slot, at most :data:`CHECKERS_PER_ROLE` in all (:meth:`checker_slots`).
+
+        Called by :meth:`resume_all` and :meth:`~autoresearch.control.Control.start_checkers`; starting is the caller's.
+        """
+        held, waiting = self.checker_slots(records, retry_failed=retry_failed)
         return [
             a
             for role in CHECKER_ROLES
-            for _, a in sorted(waiting[role])[: max(CHECKERS_PER_ROLE - held[role], 0)]
+            for a in waiting[role][: max(CHECKERS_PER_ROLE - len(held[role]), 0)]
         ]
 
     # ---------------------------------------------------------------------------- tools

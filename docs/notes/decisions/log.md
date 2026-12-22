@@ -2605,3 +2605,29 @@ reviewer's `review_test` runs the template's `max_steps` at the range's head. *N
 study triggers (C, D, G), `what_if`, and `owner_only_candidates` (it is 0 until G counts the study's calls). *Reverse if:* the
 limits of Section 2.3 turn out to be wrong for real sessions (package Z's rehearsal measures them), or Claude Code gains a per-session
 token cap the lab can set.
+
+*Review response (the lead's rulings, same day).* A checker's own trial ending is news for it (`LabView.items`), so a wake-up nudges
+an idle checker. A written record is final: `over_limit` is `None` once it exists, and `finish` (on the `ValueError` of a stop that
+met a stopped session) and `Checkers.step` make the session `submitted` (`Sessions.mark_submitted`), so a checker that submits in a
+`budget_review` grace time is never resumed; `Control.resume <checker>` of a checker whose assignment is over is refused. A budget
+wait ends only on an approval: `budget_needed` holds `after`, the decision log's length, and `Checkers.step` resumes only after a
+`pool_extension` with `review_node_hours_milli` above 0 was written later and the room is enough. The checker's trial tool is
+**`submit_checker_trial`** (skeptic and reviewer, from phase 2), with its own argument model, so the student's `submit_trial` is as in
+phase 1; it is refused with `not_found` without an assignment and `invalid` once the record is written. `retry_lab_faults` charges a
+checker's run to `budget.review` and no allocation, and the skeptic's one rerun does not count a lab-fault run that has a retry. A
+`pass` is refused while any own `review_test` run is in flight or any counted run of the newest batch (highest trial id) exited
+nonzero; a run ended by a lab fault is not a failed test (spec Section 5.5.3, item 4). The `budget_review` wind-down text and the three
+role files say "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is
+approved." An approved `beyond_ceiling` extension writes the larger of the requested and the current pool values; the console's
+"Needs you" page names a checker role whose queue a checker stopped by the owner blocks.
+
+*Where package K departs from the specification or fills a gap* (the same twelve items as Section 7 of `docs/design/checkers.qmd`):
+(1) `assignment.json` has two keys beyond the spec's four, `problem` and `detail`; (2) `Investigation.fault` is new and required;
+(3) the seven answer keys are `fault_real`, `results_changed`, `acceptance_easier`, `planted_faults`, `narrower_change`,
+`raised_after_failure` and `verdict_reason` (my choice of names); (4) `NOT_FINISHED` marks the lab's record at a limit, for package C's
+coverage rule; (5) a reviewer's `review_test` runs the template's `max_steps`, which is right only if package C's test template sets it
+sensibly; (6) a finished checker's proxy socket is removed by unlinking the file, since the proxy keeps no per-agent state; (7) the
+reviewer's view reads `citation.flagged` `data.commit` from package B's unmerged code; (8) `project.test_paths` is added to
+`ProjectKeys` with an empty default; (9) the Stop text names the checker's own id, because an assignment has no id; (10) the minutes
+clock also stops while a trial is `finished` and waits for the scorer, because `IN_FLIGHT` includes it; (11) the budget wait reads
+the decision log from the marker's `after`; (12) a lab fault is `LAB_FAULTS` or a missing exit code, since the code has no "exit -1".
