@@ -31,3 +31,10 @@ Section 3, items 1 and 6). The batch-id gap (item 1) is fixed: hidden batches ha
    slot kept for visible runs, or hidden scoring started only at fixed times, would close it.
    Neither is built.
 6. **The site budget check** is now owner question Q-BUDGET-3 (item 2 above).
+7. **A planted run that is still queued or running after `problem.ready`** (package L, D-131). The noise runs and the planted runs of a
+   problem are submitted together but cannot share a job (two servers), so `problem.ready` is fixed by the noise runs and a noise
+   job's walltime alone, and the owner gets `planted.failed` (`not_ended`) if a planted run has not ended by then. The late planted
+   run still holds a job slot, so a student whose `waiting_for: total_jobs` or `qos_limit` clears when it ends can infer that it
+   existed and roughly when it ended (items 1 and 5 apply to it). The planted job asks the same walltime as a noise job, so
+   it ends before `problem.ready` unless the hidden server's queue is slower than the visible one's; a lab that sees `not_ended` often
+   could submit the planted job first (not built).
