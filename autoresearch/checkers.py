@@ -25,7 +25,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -323,11 +323,28 @@ class Checkers:
         write_durable(self.folder(agent_id) / "usage.json", json.dumps(usage))
 
     def flying(self, agent_id: str) -> bool:
-        """Say whether one of the checker's own trials (``skeptic_rerun``, ``review_test``) is in flight (:data:`~autoresearch.submission.IN_FLIGHT`)."""
+        """Say whether one of the checker's own trials (``skeptic_rerun``, ``review_test``) is in flight (:data:`~autoresearch.submission.IN_FLIGHT`), or an investigator's what-if scoring has not been released yet (no ``done`` file in its folder)."""
+        sub = self.sub
         return any(
-            r.student == agent_id and self.sub.state(t) in IN_FLIGHT
-            for t, r in self.sub.runs.items()
+            r.student == agent_id and sub.state(t) in IN_FLIGHT
+            for t, r in sub.runs.items()
+        ) or any(
+            job.study == agent_id
+            and not (sub.state_dir / "what_if" / job.id / "done").exists()
+            for job in sub.what_if_jobs("WI")
         )
+
+    def named(self, agent_id: str, add: Iterable[str] = ()) -> set[str]:
+        """Return the candidate ids the investigator's ``what_if`` calls have named, after adding ``add`` (``state/agents/<id>/named_candidates.json``).
+
+        Only ids of existing candidates are given. The count is the investigation's ``owner_only_candidates`` (spec Sec. 5.5.7, item 4).
+        """
+        path = self.folder(agent_id) / "named_candidates.json"
+        found = set(json.loads(path.read_text())) if path.exists() else set()
+        if not found >= set(add):
+            found |= set(add)
+            write_durable(path, json.dumps(sorted(found)))
+        return found
 
     def count_call(self, agent: Agent) -> str:
         """Count one tool call of a checker (the ``PostToolUse`` hook, under the lab's lock) and return the note to say after it, or ``""``.
@@ -529,6 +546,8 @@ class Checkers:
             if cls is Audit
             else agent_id.split("-", 1)[1]
         )
+        if cls is Investigation:
+            fields.setdefault("owner_only_candidates", len(self.named(agent_id)))
         return FlowTools.make(cls, id=number, created_at=utc_now(), **fields)
 
     def write_audit(self, agent: Agent, a: WriteAudit) -> dict[str, Any]:
@@ -762,7 +781,7 @@ class Checkers:
             request = find_record(sub.notebook, Request, a.target)[0]
             out["study"] = {
                 "fault_request": {"request": request.id, "path": self.where(request.id), "fields": show(json.dumps(request.fields, sort_keys=True, ensure_ascii=False), "text")},
-                "proposal": show(detail["proposal"], "text"), "parameters": show(json.dumps(detail.get("parameters"), sort_keys=True, ensure_ascii=False), "text"),
+                "proposal": show(detail["proposal"], "text"), "reasons": show(detail.get("reasons", ""), "text"), "parameters": show(json.dumps(detail.get("parameters"), sort_keys=True, ensure_ascii=False), "text"),
                 "thread_id": request.thread_id,
             }  # fmt: skip
         return out

@@ -98,6 +98,7 @@ from autoresearch.records import (
     Strict,
     Subject,
     Time,
+    WhatIfJob,
     append_decision,
     approach_ended,
     batch_change,
@@ -369,6 +370,9 @@ class Evaluation(Keys):
         8, ge=2
     )  # from phase 2: seeds of a problem's ``noise`` runs, at least twice ``acceptance.seeds`` (checked by ``Settings``)
     noise_run: NoiseRun | None = None  # required from phase 2 (checked by ``Settings``)
+    keep_hidden_outputs_gib: float = Field(
+        2, gt=0
+    )  # total size of the copies of hidden runs' outputs in ``state/outputs/`` (spec Sec. 5.5.7, item 7); beyond it nothing more is copied
 
 
 class DigestConfig(Keys):
@@ -609,6 +613,7 @@ FILE_CAP = 4096  # bytes of a started or exit file
 JOB_END_WINDOW_S = 120
 SCORER_ATTEMPTS = 2  # spec Sec. 4: a scorer that fails "twice" is a scorer error
 SCORER_SLACK_S = 60  # seconds beyond the attempts' timeouts that the scorer child gets for its copies and the staging
+HW_STAGING_S = 15  # an ``HW-`` scoring holds the scorer for exactly ``scorer_timeout_minutes``: its container is killed this much sooner, for the copies and the staging (spec Sec. 5.5.7, item 5.2)
 UPLOADABLE = (
     "scored",
     "counted",
@@ -813,7 +818,10 @@ class Submission:
             set()
         )  # first trial of each retry the budgets held back (logged once)
         self.scorer: tuple[str, rread.Child] | None = (
-            None  # the trial being scored, and its child process
+            None  # the trial being scored (or ``<job>/<trial>``: a what-if unit), and its child process
+        )
+        self.scorer_hold: float | None = (
+            None  # ``time.monotonic()`` until which an ``HW-`` scoring holds the scorer, however soon its child ends (spec Sec. 5.5.7, item 5.2)
         )
         self.uploaded: set[str] = (
             set()
@@ -1852,7 +1860,10 @@ class Submission:
             "approval.needed",
             number,
             f"{subject.type} request {number} from {requested_by}",
-            data={"agent": requested_by},
+            data={
+                "agent": requested_by,
+                **({"hidden": True} if subject.type == "hidden_patch_run" else {}),
+            },  # the request concerns hidden cases: owner only (spec Sec. 8)
         )
         return number
 
@@ -2793,6 +2804,14 @@ class Submission:
            (spec Sec. 1.3, "Scorer"); its record is ``<working commit>-<private commit>.json``. A
            ``planted`` run is scored the same way, and :meth:`check_planted` then compares its score with its method's.
 
+        4. **What-if units** (spec Sec. 5.5.7): a ``WI-`` job's visible runs are scored with its patch after the visible trials, and
+           an ``HW-`` job's hidden run (its kept copy staged as a trial folder) only when nothing else is queued or running. An ``HW-``
+           scoring runs once, its container ends :data:`HW_STAGING_S` before the timeout, and the scorer is held until
+           ``scorer_timeout_minutes`` after the start whatever happens (:attr:`scorer_hold`): the run takes the same time
+           for any patch. A unit moves no trial; its record is ``state/what_if/<job>/<run>/<version>.json`` (:meth:`end_unit`).
+           A scored ``full_eval`` or ``locked_test`` run keeps a copy of its outputs in ``state/outputs/<id>/`` while
+           ``evaluation.keep_hidden_outputs_gib`` has room (:func:`autoresearch.scoring.keep_outputs`).
+
         The child is killed after ``attempts x evaluation.scorer_timeout_minutes`` plus a minute for the
         copies, and never blocks the step: it is polled once per pass.
         """
@@ -2805,38 +2824,47 @@ class Submission:
             if not child.poll():
                 return
             self.scorer = None
-            path = (
-                self.state_dir
-                / "runs"
-                / trial
-                / "scores"
-                / f"{self.record_name(trial)}.json"
-            )
-            try:
-                record = json.loads(path.read_text()) if child.returncode == 0 else None
-            except (FileNotFoundError, ValueError):
-                record = None
-            if record is None:
-                self.score_stalls[trial] = self.score_stalls.get(trial, 0) + 1
-                logger.error("scoring %s ended without a record (killed: %s): %s", trial, child.timed_out, child.stderr)  # fmt: skip
-                if self.score_stalls[trial] >= 2:
+            if (
+                "/" in trial
+            ):  # a what-if unit (``<job>/<trial>``): its record is its own and it moves no trial
+                self.end_unit(trial, child)
+            else:
+                path = (
+                    self.state_dir
+                    / "runs"
+                    / trial
+                    / "scores"
+                    / f"{self.record_name(trial)}.json"
+                )
+                try:
+                    record = (
+                        json.loads(path.read_text()) if child.returncode == 0 else None
+                    )
+                except (FileNotFoundError, ValueError):
+                    record = None
+                if record is None:
+                    self.score_stalls[trial] = self.score_stalls.get(trial, 0) + 1
+                    logger.error("scoring %s ended without a record (killed: %s): %s", trial, child.timed_out, child.stderr)  # fmt: skip
+                    if self.score_stalls[trial] >= 2:
+                        emit(
+                            self.events,
+                            "lab.io_stalled",
+                            trial,
+                            f"{trial}: scoring could not be completed twice",
+                        )
+                        self.move([trial], "failed", failure="lab_io")
+                elif record["status"] == "failed":
                     emit(
                         self.events,
-                        "lab.io_stalled",
+                        "scorer.failed",
                         trial,
-                        f"{trial}: scoring could not be completed twice",
+                        f"scoring {trial} failed: {record['detail']}",
                     )
-                    self.move([trial], "failed", failure="lab_io")
-            elif record["status"] == "failed":
-                emit(
-                    self.events,
-                    "scorer.failed",
-                    trial,
-                    f"scoring {trial} failed: {record['detail']}",
-                )
-                self.move([trial], "failed", failure="scorer_error")
-            else:
-                self.move([trial], "scored" if record["status"] == "ok" else "invalid")
+                    self.move([trial], "failed", failure="scorer_error")
+                else:
+                    self.move(
+                        [trial], "scored" if record["status"] == "ok" else "invalid"
+                    )
         for trial in (
             sorted(self.last) if self.lab.lab.phase == 1 else []
         ):  # also after a crash between two moves
@@ -2858,22 +2886,107 @@ class Submission:
             ),
             key=lambda t: (self.runs[t].kind in HIDDEN_SCORED, t),
         )
-        if self.scorer is None and queue:
-            trial, timeout = queue[0], self.lab.evaluation.scorer_timeout_minutes * 60
-            hidden = self.runs[trial].kind in HIDDEN_SCORED
-            kwargs = {
-                "trial_dir": str(self.root / "trials" / trial), "scores_dir": str(self.state_dir / "runs" / trial / "scores"),
-                "eval_src": str(self.root / "evaluator" / self.record_name(trial)), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
-                "version": self.record_name(trial), "case_set": self.lab.project.case_set,
-                "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
-                "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
-                "flags": self.site.containers.scorer_flags, "timeout_s": timeout, "attempts": SCORER_ATTEMPTS,
-            }  # fmt: skip
-            request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.state_dir.parent), private] if hidden else None}  # fmt: skip
-            self.scorer = (
-                trial,
-                rread.Child(request, SCORER_ATTEMPTS * timeout + SCORER_SLACK_S),
+        # What-if scorings of visible runs (spec Sec. 5.5.7, item 2) wait behind the visible trials and before the hidden ones; an ``HW-``
+        # unit (item 5) starts only when nothing else is queued or running, and then holds the scorer for the whole timeout.
+        units = [(f"{j.id}/{t}", j, t) for j, t in self.what_if_units("WI")]
+        items = [(t, None, t) for t in queue if self.runs[t].kind not in HIDDEN_SCORED] + units + [(t, None, t) for t in queue if self.runs[t].kind in HIDDEN_SCORED]  # fmt: skip
+        if not items and self.scorer is None:
+            items = [(f"{j.id}/{t}", j, t) for j, t in self.what_if_units("HW")]
+        if (
+            self.scorer is not None
+            or not items
+            or (self.scorer_hold or 0) > time.monotonic()
+        ):
+            return
+        key, job, trial = items[0]
+        timeout, hw = (
+            self.lab.evaluation.scorer_timeout_minutes * 60,
+            job is not None and job.id.startswith("HW-"),
+        )
+        hidden = hw or (job is None and self.runs[trial].kind in HIDDEN_SCORED)
+        version = self.record_name(trial) if job is None else self.what_if_version(job)
+        patch = (
+            job
+            and job.patch_sha256
+            and self.state_dir / "patches" / f"{job.patch_sha256}.diff"
+        )
+        keep = (
+            hidden and not hw and self.runs[trial].kind != "planted"
+        )  # the saved copy of a hidden run (item 7); a planted run's outputs are not kept
+        kwargs = {
+            "trial_dir": str(self.root / "trials" / (job.id if hw else trial)),
+            "scores_dir": str(self.state_dir / "runs" / trial / "scores" if job is None else self.state_dir / "what_if" / job.id / trial),
+            "eval_src": str(self.root / "evaluator" / version), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
+            "version": version, "case_set": self.lab.project.case_set,
+            "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
+            "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
+            "flags": self.site.containers.scorer_flags, "timeout_s": timeout - HW_STAGING_S if hw else timeout, "attempts": 1 if hw else SCORER_ATTEMPTS,
+        }  # fmt: skip
+        if keep:
+            kwargs |= {"keep_dir": str(self.state_dir / "outputs" / trial), "keep_room": max(0, int(self.lab.evaluation.keep_hidden_outputs_gib * 2**30) - self.outputs_kept())}  # fmt: skip
+        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.state_dir.parent), job.private_commit if job else private] if hidden else None, "patch": patch and str(patch), "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
+        if hw:
+            self.scorer_hold = time.monotonic() + timeout
+        self.scorer = (
+            key,
+            rread.Child(
+                request, timeout if hw else SCORER_ATTEMPTS * timeout + SCORER_SLACK_S
+            ),
+        )
+
+    def what_if_jobs(self, prefix: str) -> list[WhatIfJob]:
+        """Return the jobs ``state/what_if/<prefix>-*/job.json`` (``WI`` or ``HW``), oldest first (spec Sec. 5.5.7, items 2 and 5)."""
+        paths = (self.state_dir / "what_if").glob(f"{prefix}-*/job.json")
+        return sorted(
+            (read_state_json(path, WhatIfJob) for path in paths),
+            key=lambda job: int(job.id[3:]),
+        )
+
+    def what_if_version(self, job: WhatIfJob) -> str:
+        """Return the evaluator version a job scores with, the file stem of its records: the working commit, ``-p<patch>`` and for ``HW-`` the private commit."""
+        patch = f"-p{job.patch_sha256[:12]}" if job.patch_sha256 else ""
+        private = f"-{job.private_commit}" if job.private_commit else ""
+        return self.lab.project.working_evaluator.commit + patch + private
+
+    def what_if_units(self, prefix: str) -> list[tuple[WhatIfJob, str]]:
+        """Return the (job, run) pairs of ``prefix`` jobs with no score record yet; an ``HW-`` unit needs a kept copy of its run's outputs (item 7)."""
+        return [
+            (job, trial)
+            for job in self.what_if_jobs(prefix)
+            for trial in job.trials
+            if not (self.state_dir / "what_if" / job.id / trial / f"{self.what_if_version(job)}.json").exists()
+            and (prefix == "WI" or (self.state_dir / "outputs" / trial).is_dir())
+        ]  # fmt: skip
+
+    def outputs_kept(self) -> int:
+        """Return the bytes of the copies of hidden runs' outputs in ``state/outputs/`` (the console's storage line, and what ``keep_hidden_outputs_gib`` is measured against)."""
+        return sum(
+            f.stat().st_size
+            for f in (self.state_dir / "outputs").rglob("*")
+            if f.is_file() and not f.is_symlink()
+        )
+
+    def end_unit(self, key: str, child: rread.Child) -> None:
+        """Finish a what-if unit (``<job>/<trial>``): if its child left no record (killed at its deadline, crashed), write a ``failed`` one so it is not run again; remove an ``HW-`` job's staged folder."""
+        job, trial = key.split("/")
+        job = read_state_json(self.state_dir / "what_if" / job / "job.json", WhatIfJob)
+        version, folder = (
+            self.what_if_version(job),
+            self.state_dir / "what_if" / job.id / trial,
+        )
+        if not (folder / f"{version}.json").exists():
+            detail = (
+                "timed out"
+                if child.timed_out
+                else f"the scorer ended without a record: {child.stderr}"
             )
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            record = {"trial": trial, "evaluator_version": version, "case_set": self.lab.project.case_set, "status": "failed", "invalid_reason": None, "failure": "scorer_error", "detail": scoring.scorer.printable(detail), "cases": {}, "checks": {}, "outputs": {}, "scored_at": utc_now()}  # fmt: skip
+            write_durable(
+                folder / f"{version}.json",
+                json.dumps(record, indent=2, sort_keys=True) + "\n",
+            )
+        shutil.rmtree(self.root / "trials" / job.id, ignore_errors=True)
 
     def upload(self) -> None:
         """Upload finished visible trials to Weights & Biases at fixed times (D-072); polled once per step like :meth:`score`. Does nothing unless ``lab.yaml`` has a ``wandb`` block.
@@ -3248,7 +3361,11 @@ class Submission:
                     *(() if state == "finished" else ("methods",)),
                 ):  # a finished planted run keeps its methods/ until it is scored (``scoring.score_trial`` removes them)
                     shutil.rmtree(folder / copy, ignore_errors=True)
-        for folder in (self.root / "fetch").glob("*"):
+        for folder in (
+            *(self.root / "fetch").glob("*"),
+            *(self.root / "trials").glob("HW-*"),
+            *(self.state_dir / "outputs").glob("*.tmp"),
+        ):  # an ``HW-`` folder holds a staged copy of a hidden run's outputs; a ``.tmp`` one a copy that was not finished (item 7)
             shutil.rmtree(folder, ignore_errors=True)
 
     def close(self) -> None:

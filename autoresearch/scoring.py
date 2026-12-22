@@ -15,6 +15,7 @@ scorer contract), 9 (R-READ) and Sec. 3.4's R-VIEW; the design page is ``docs/de
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -69,6 +70,8 @@ def score_trial(
     flags: list[str],
     timeout_s: float,
     attempts: int = 2,
+    keep_dir: Path | None = None,
+    keep_room: int = 0,
 ) -> dict:
     """Score a finished trial's saved outputs in the scorer container and write the score record.
 
@@ -116,6 +119,12 @@ def score_trial(
         ``evaluation.scorer_timeout_minutes`` in seconds.
     attempts : int
         Runs allowed before the record is ``failed``.
+    keep_dir : pathlib.Path or None
+        For a hidden run (spec Sec. 5.5.7, item 7): where to keep a copy of the files the record lists, ``state/outputs/<H-id>/`` (it
+        becomes a folder like a trial's: ``inputs.json`` and ``out/``, so a later scoring stages it as the run's own). Made
+        whole or not at all, and only if a score record ``ok`` is written; see :func:`keep_outputs`.
+    keep_room : int
+        Bytes the copy may use: what ``evaluation.keep_hidden_outputs_gib`` has left, and at most the template's ``outputs.max_bytes``.
 
     Returns
     -------
@@ -252,11 +261,67 @@ def score_trial(
     scores_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record["scored_at"] = utc_now()
     write_durable(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    if keep_dir is not None and record["status"] == "ok":
+        keep_outputs(
+            trial_dir, record, keep_dir, min(keep_room, spec["outputs"]["max_bytes"])
+        )
     return record
 
 
+def keep_outputs(trial_dir: Path, record: dict, dest: Path, room: int) -> bool:
+    """Copy the output files of a scored hidden run, and its ``inputs.json``, to ``dest`` (spec Sec. 5.5.7, item 7); return whether they were kept.
+
+    Each file the score record lists (``record["outputs"]``, the files the scorer read) is opened by
+    :func:`autoresearch.scorer.open_regular` (R-READ: no link, no FIFO, one name, bounded size), copied in chunks, and its SHA-256
+    compared with the record's, so the copy is what was scored. The folder is made beside ``dest`` and renamed, so ``dest`` is
+    whole or absent. Nothing is kept, and nothing says why, if the files together exceed ``room``, one has changed since it was
+    scored, or the file system fails: the run is then listed as "not kept" on the owner's page.
+
+    Parameters
+    ----------
+    trial_dir : pathlib.Path
+        ``trials/<id>/``, holding ``inputs.json`` and ``out/``.
+    record : dict
+        The ``ok`` score record.
+    dest : pathlib.Path
+        ``state/outputs/<id>``; left alone if it exists.
+    room : int
+        Bytes allowed in all.
+    """
+    if dest.exists() or room <= 0:
+        return dest.exists()
+    partial, used = dest.with_name(f"{dest.name}.tmp"), 0
+    shutil.rmtree(partial, ignore_errors=True)
+    try:
+        for name, digest in sorted(record["outputs"].items()):
+            target = partial / "out" / name
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            seen = hashlib.sha256()
+            with os.fdopen(scorer.open_regular(trial_dir / "out", name.split("/"), room - used), "rb") as src, target.open("xb") as copy:  # fmt: skip
+                while chunk := src.read(1 << 20):
+                    used += len(chunk)
+                    if used > room:
+                        raise ValueError(f"the outputs hold more than {room} bytes")
+                    seen.update(chunk)
+                    copy.write(chunk)
+                copy.flush()
+                os.fsync(copy.fileno())
+            if seen.hexdigest() != digest:
+                raise ValueError(f"{name} changed after it was scored")
+        shutil.copy2(trial_dir / "inputs.json", partial / "inputs.json")
+        partial.rename(dest)
+        return True
+    except (ValueError, OSError):
+        shutil.rmtree(partial, ignore_errors=True)
+        return False
+
+
 def stage_evaluator(
-    repo: Path, commit: str, dest: Path, private: tuple[Path, str] | None = None
+    repo: Path,
+    commit: str,
+    dest: Path,
+    private: tuple[Path, str] | None = None,
+    patch: Path | None = None,
 ) -> Path:
     """Export ``commit`` of the lab's clone to ``dest`` (once): the folder :func:`score_trial` takes as ``eval_src``.
 
@@ -278,6 +343,11 @@ def stage_evaluator(
         The private repository and its commit, for a hidden kind: only its ``evaluator/`` folder is
         extracted, over the export of ``commit`` (so the private evaluator finds the public package
         it imports). Never the cases or references: those are staged apart (``refs_src``).
+    patch : pathlib.Path, optional
+        A unified diff (a fault report's, ``state/patches/<sha256>.diff``) applied with ``git apply`` to the export of ``commit``
+        *before* the private overlay, so on a hidden run the parts of the patch in files the overlay replaces are undone (spec
+        Sec. 5.5.7, item 5: export, patch, overlay, in this order). The caller names ``dest`` by the commit, the patch's hash and
+        the private commit, so a patched copy never takes the place of the unpatched one.
 
     Returns
     -------
@@ -289,7 +359,7 @@ def stage_evaluator(
     ValueError
         If ``commit`` is not a full hash.
     RuntimeError
-        If git cannot archive it.
+        If git cannot archive it or cannot apply ``patch``.
     """
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"{commit!r} is not a full commit hash")
@@ -302,16 +372,27 @@ def stage_evaluator(
     partial = dest.with_name(f"{dest.name}.tmp.{os.getpid()}")
     partial.mkdir(mode=0o700, parents=True)
     archive = partial.with_suffix(".tar")
-    for source, rev, paths in (
-        (repo, commit, []),
-        *([(private[0], private[1], ["evaluator"])] if private else []),
-    ):
-        lab_git(source, "archive", "--format=tar", f"--output={archive}", rev, *paths)
-        with tarfile.open(archive) as tar:
-            tar.extractall(
-                partial, filter="data"
-            )  # the lab's own commit; the "data" filter refuses links out of the folder
-        archive.unlink()
+    try:
+        for source, rev, paths in (
+            (repo, commit, []),
+            *([(private[0], private[1], ["evaluator"])] if private else []),
+        ):
+            lab_git(
+                source, "archive", "--format=tar", f"--output={archive}", rev, *paths
+            )
+            with tarfile.open(archive) as tar:
+                tar.extractall(
+                    partial, filter="data"
+                )  # the lab's own commit; the "data" filter refuses links out of the folder
+            archive.unlink()
+            if patch is not None and source == repo:
+                lab_git(partial, "apply", "--", str(patch))
+    except (
+        BaseException
+    ):  # a patch that does not apply, or git that fails: no partial folder stays
+        shutil.rmtree(partial, ignore_errors=True)
+        archive.unlink(missing_ok=True)
+        raise
     partial.rename(dest)
     return dest
 

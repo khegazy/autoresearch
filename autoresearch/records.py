@@ -55,7 +55,7 @@ from autoresearch.trial import utc_now, write_durable
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
-    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4,
+    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
@@ -619,6 +619,14 @@ class Meeting(Record):
     board: list[dict[str, Any]] = own("L", [])
 
 
+class Dissent(Strict):
+    """A dissent on a ``fault`` request (Plan L984, L1001; spec Sec. 5.5.7, item 1): who wrote it, when, and one to 600 characters."""
+
+    by: Agent
+    at: Time
+    text: Prose = Field(min_length=1, max_length=600)
+
+
 class Request(Record):
     """Postdoc request (Plan L410-420)."""
 
@@ -641,6 +649,9 @@ class Request(Record):
     extensions: list[Amendment] = own("L", [])
     unresolved: bool = own("L", False)
     thread_id: str | None = own("L", None)
+    dissents: list[Dissent] = own(
+        "L", []
+    )  # ``fault`` requests only (Phase 2, ``FlowTools.reply_request``)
 
 
 class Digest(Record):
@@ -1545,6 +1556,39 @@ class Assignment(Strict):
     detail: dict[str, Any] = {}
 
 
+class WhatIfJob(Strict):
+    """``state/what_if/<id>/job.json``: a patched or re-scored scoring job of spec Sec. 5.5.7, one of the lab's, never read by an agent.
+
+    ``WI-<n>`` is an investigator's ``what_if(patch: true)``: the saved outputs of visible trials (``trials``, ``T-`` ids) scored
+    with the fault report's patch (``patch_sha256``) and no hidden mount, for the investigator ``study``. ``HW-<n>`` is one hidden run
+    (``trials`` holds its one ``H-`` id) scored with the private evaluator of ``private_commit`` over the public evaluator, patched
+    (``patch_sha256``, approved by the ``hidden_patch_run`` request ``approval``) or, with no patch, re-scored under the owner's newer
+    evaluator after an approved change (``approval`` is that change). Each unit's score record is ``<id>/<trial id>/<version>.json``.
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^(?:WI-[0-9]{4,}|HW-[0-9]{6,})$")]
+    created_at: Time
+    problem: ident("P")
+    trials: list[Annotated[str, StringConstraints(pattern=r"^[TH]-[0-9]{6,}$")]] = (
+        Field(min_length=1)
+    )
+    patch_sha256: Sha256 | None
+    study: Agent | None = None
+    approval: ident("AR") | None = None
+    private_commit: Commit | None = None
+
+    @model_validator(mode="after")
+    def _fields_follow_the_kind(self) -> "WhatIfJob":
+        hidden = self.id.startswith("HW-")
+        if hidden == (self.private_commit is None) or hidden != (self.approval is not None) or (not hidden and (self.patch_sha256 is None or self.study is None)) or (hidden and len(self.trials) != 1):  # fmt: skip
+            raise ValueError(f"{self.id}: a WI job has a patch and a study; an HW job has one hidden run, an approval and a private commit")  # fmt: skip
+        if hidden != all(t.startswith("H-") for t in self.trials):
+            raise ValueError(
+                f"{self.id}: a WI job names T- runs and an HW job an H- run"
+            )
+        return self
+
+
 # In ``state/agents/<checker id>/``: a ``submit_trial`` of the checker was refused with ``budget_review`` (``{problem, need_milli}``); the lab
 # resumes the checker once ``budget.review`` has room (``Checkers.step``, spec Sec. 5.5.1, item 3).
 BUDGET_NEEDED = "budget_needed"
@@ -1571,7 +1615,17 @@ _CHANGE_KEYS = {
     ("evaluation_change", "any"): {"proposal"},
     ("criteria_change", "any"): {"proposal"},
     ("ranking_change", "any"): {"proposal"},
+    ("hidden_patch_run", "any"): {
+        "problem",
+        "patch_sha256",
+        "working_commit",
+        "evaluator_tree",
+    },
 }
+# From Phase 2 a change request filed by ``propose_change`` (spec Sec. 5.5.7, item 1) also names its study and whether it was withdrawn;
+# ``parameters`` is the JSON text of the proposal's parameters, because the canonical encoding admits no float (``canonical_sha256``).
+STUDY_KEYS = {"proposal", "parameters", "study", "withdrawn"}
+EVALUATION_CHANGES = ("evaluation_change", "criteria_change", "ranking_change")
 
 
 class Subject(Strict):
@@ -1583,7 +1637,7 @@ class Subject(Strict):
 
     type: Literal[
         "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
-        "criteria_change", "ranking_change",
+        "criteria_change", "ranking_change", "hidden_patch_run",
     ]  # fmt: skip
     target: Annotated[
         str, StringConstraints(pattern=rf"^(?:[A-Z]+-[0-9]+|{AGENT_RE})$")
@@ -1609,6 +1663,8 @@ class Subject(Strict):
             wanted = (wanted or set()) | {
                 "review_node_hours_milli"
             }  # Phase 2: more ``budget.review`` (``extend_pool``, spec Sec. 5.5.1)
+        if self.type in EVALUATION_CHANGES and "study" in self.change:
+            wanted = STUDY_KEYS
         if wanted is None or set(self.change) != wanted:
             raise ValueError(
                 f"{self.type} on a {kind} target needs change keys {wanted}"

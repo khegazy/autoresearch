@@ -88,6 +88,7 @@ ADDRESSED = frozenset(
         "report.marked",
         "question.answered",
         "approval.decided",
+        "what_if.done",
         "problem.ready",
         "problem.opening_waits",
         "agent.folder_limit",
