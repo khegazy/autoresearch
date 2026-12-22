@@ -523,12 +523,16 @@ class FlowTools:
         A result may be written only as a placeholder (``{{T-000123:rel_l2}}``), which the lab fills in. Any
         other digit is refused, so no spelling of a number gets through (``x0.93``, ``1e-3``, ``0,93``,
         ``.93``): ``str.isnumeric`` also catches the digits of other scripts, fractions such as ``½`` and
-        Roman numerals. A placeholder or an id that names nothing keeps its digits in the result (a made-up
+        Roman numerals. A *word* is a maximal run of ASCII letters, ASCII digits and ``_``, and the digits of a
+        word that starts with an ASCII letter are names, not numbers (``L2``, ``poisson1d``, ``float32``,
+        ``x_1``; spec Sec. 5.5.2, item 4, D-127); a digit in a word that starts with a digit or ``_``
+        (``1D``, ``2nd``, ``_1``) or outside any word (the ``93`` of ``x0.93``) is still refused. A placeholder or an id that names nothing keeps its digits in the result (a made-up
         ``T-000093`` or ``{{x:0_93}}`` would carry a number). Words ("zero point nine") are not caught; that is
         a limit of the rule, not of its code.
         """
         rest = PLACEHOLDER.sub(lambda m: " " if self.names(*m.groups()) else m[0], text)
         rest = LAB_ID.sub(lambda m: " " if self.names(m[0]) else m[0], rest)  # a space, so that the cut-out pieces do not join  # fmt: skip
+        rest = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*", " ", rest)
         return [char for char in rest if char.isnumeric()]
 
     # ------------------------------------------------------------ summaries, ideas, direction
