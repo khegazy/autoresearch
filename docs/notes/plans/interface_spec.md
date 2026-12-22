@@ -1804,7 +1804,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit is
    written (the limits of Section 5.5.1 make sure it is), and with `review_failed` or `unreviewed`
    until every trial commit of the report is covered by a passed review (owner, Q-TRUST-7 (b);
-   Section 5.5.3, item 2). A failed audit does not block: the postdoc
+   Section 5.5.3, item 2). It fails closed from phase 2: a lab without checkers refuses with
+   `not_offered`, and a report that names no trials with `unreviewed` (the acceptance claims a
+   result that cannot be tied to reviewed code); returning is never refused (D-135). A failed audit does not block: the postdoc
    may still accept, and the accepted report is then listed first among the reports awaiting the
    professor's mark on `/needs` (both consoles), with the audit beside it, and its
    `report.accepted_by_postdoc` event is urgent (Section 8). An audit of a candidate or a finding is
@@ -1846,8 +1848,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    its range that no earlier passed review of the same approach covers (ruling of the lead agent,
    22 Dec 2026). A commit is *covered* when it lies in the range of a passed review and in no
    failed range (a review the lab wrote at a checker's limit, Section 5.5.1, item 3, has no failed
-   range). A recheck's range starts at the failed review's head, so a passed recheck covers only
-   the commits after it; the commits of a failed range never count, because trials at them ran the
+   range). A passed review covers the commit it passed (its head) and any commit of its range
+   with the same tree (`git rev-parse <c>^{tree}`); the other commits of the range were never seen
+   as a whole state, so a student cannot nominate or count one (Q-TRUST-7; build review of package C,
+   D-135). A recheck's range starts at the failed review's head, so a passed recheck covers only
+   its head; the commits of a failed range never count, because trials at them ran the
    faulted code. A trial is covered when its commit is. When a failed review's range also holds
    commits an earlier passed review covered, its fault may lie in code that review passed: the lab
    sends the failed review to the postdoc as news (`review.submitted`, naming the earlier review),
@@ -1863,7 +1868,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 4. **What a review must deliver** (Plan L947, L951: "tests that run, not opinions"; finding 9).
    The reviewer's `review_test` runs at the range's head, or at a commit of `review/<RV id>` that
    descends from the head and differs from it only in files matching `project.test_paths`
-   (`git diff --name-only head..commit` with `lab_git`), so tests can be added without changing the
+   (`git diff --no-renames --name-only -z head commit` with `lab_git`, so a source file renamed into the
+   test folder still lists its old path), so tests can be added without changing the
    code under review. `tests_run` is counted by the lab from those run records (exit code 0:
    passed; any other finished run: failed), not taken from the reviewer's words (phase2 Sec. 2.4,
    item 3), so a pull request's "tests pass" line reads lab facts. `submit_review` is refused
@@ -1877,6 +1883,13 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 5. **Recheck.** After a failed review, the author's fix is rechecked once (Plan L948): the author's
    `request_review` with `recheck_of`, over the failed review's head to the fixed head, starts a
    fresh reviewer that receives the failed record; a second recheck of the same review is refused.
+   The limit holds whatever the author commits: a range that holds the head of a failed review (a
+   nomination or pull request above it, or a `request_review` from the baseline) is made that
+   review's recheck, starting at the failed head, unless a recheck of it already passed; if the
+   head's tree equals the failed head's tree the call is refused with `invalid` (no fix), and so is
+   a second recheck (a report names the failed review instead, as in item 1). A range whose
+   head is not in `rev-list base..head` (the base is not a proper ancestor) is refused with `invalid`,
+   and a pending review is matched by its head as well as by its range (D-135).
 6. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
 
 #### 5.5.4 The baseline's start refinement and round counting (Q-TRUST-5 (a); phase2 Sec. 2.2; D-124)

@@ -33,8 +33,8 @@ opinions. Every finding that can be shown by a test names that test.
    cases. Compare each implemented equation with the source the code cites (the equation or section number in the
    comment), and report an equation that has no citation. For numerical code, run regression tests against a
    reference solution.
-2. **Write tests meant to fail** and run them. Add them under the project's test paths (`lab_state` lists
-   them as `test_paths`), commit them on your branch and list them in `tests_added`. Run them as trials with `submit_checker_trial`: give the
+2. **Write tests meant to fail** and run them. Add them under the project's test paths (your assignment in
+   `lab_state` lists them), commit them on your branch and list them in `tests_added`. Run them as trials with `submit_checker_trial`: give the
    `template`, the `seeds` and any `overrides`, and `branch_tip: true` to run the tip of your branch (the lab fetches it; it must
    descend from the head of your range and may differ from it only in test files). Without `branch_tip` the lab runs the head of your range,
    which runs the tests that already exist. Both run on the review budget, and the lab counts your finished test runs itself.

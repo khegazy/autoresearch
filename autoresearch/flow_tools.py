@@ -1609,7 +1609,8 @@ class FlowTools:
         """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
 
         From phase 2 an acceptance is refused with ``review_failed`` or ``unreviewed`` until every trial commit of the report is covered by a
-        passed review (:meth:`~autoresearch.checkers.Checkers.require`); returning is never refused for it.
+        passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``) or with a report
+        that names no trials (``unreviewed``) an acceptance is refused too. Returning is never refused for review.
         """
         sub = self.sub
         report, body = sub.find(Report, a.report)
@@ -1625,11 +1626,13 @@ class FlowTools:
                 "invalid", f"{report.id} already has the mark {current.value}"
             )
         if (
-            a.accept
-            and sub.checkers is not None
-            and sub.lab.lab.phase >= 2
-            and (commits := [sub.runs[t].commit for t in report.trial_ids])
-        ):  # every trial commit of the report is covered by a passed review, not the report's own review alone (spec Sec. 5.5.3, item 2)
+            a.accept and sub.lab.lab.phase >= 2
+        ):  # fails closed: no checkers, or no trial to tie the result to, is no acceptance
+            if sub.checkers is None:
+                raise Refusal("not_offered", "this lab has no code review, so a report cannot be accepted from phase 2")  # fmt: skip
+            if not (commits := [sub.runs[t].commit for t in report.trial_ids]):
+                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trials")  # fmt: skip
+            # every trial commit of the report is covered by a passed review, not the report's own review alone (spec Sec. 5.5.3, item 2)
             sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"

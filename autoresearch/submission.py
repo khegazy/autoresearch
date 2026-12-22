@@ -1285,6 +1285,33 @@ class Submission:
             "reserved_node_hours": total / 1000,
         }  # fmt: skip
 
+    def check_checker_call(
+        self, agent: Agent, arguments: SubmitCheckerTrial
+    ) -> dict[str, Any]:
+        """Gates 1 and 2 of a checker's ``submit_checker_trial`` (pure checks; :meth:`autoresearch.checkers.Checkers.prepare_trial` runs them before it bundles a clone, then the call runs them again).
+
+        Returns
+        -------
+        dict
+            A reviewer's parsed overrides (empty for a skeptic, whose call is checked against its assignment later).
+
+        Raises
+        ------
+        Refusal
+            ``folder_over``, ``paused``, or ``invalid`` (a reviewer's arguments, template, seeds or overrides).
+        """
+        if reason := self.folder_over(agent.lab_id):
+            raise Refusal("folder_over", reason)
+        if self.agent_state(agent.lab_id) == "paused":
+            raise Refusal("paused", "you are paused; wait for the lab to resume you")
+        if agent.role == "skeptic":
+            return {}
+        if arguments.rerun or arguments.template is None or arguments.seeds is None:
+            raise Refusal("invalid", "a reviewer's submit_checker_trial gives template, seeds and overrides, and no rerun")  # fmt: skip
+        if (template := self.lab.templates.get(arguments.template)) is None:
+            raise Refusal("invalid", f"no template {arguments.template!r}")
+        return self.check_inputs(template, arguments.seeds, arguments.overrides)
+
     def submit_checker_trial(
         self,
         agent: Agent,
@@ -1313,10 +1340,7 @@ class Submission:
             ``folder_over``, ``paused``, ``invalid`` (arguments of the wrong role, a trial that is not the assignment's, a second
             rerun) or ``budget_review``.
         """
-        if reason := self.folder_over(agent.lab_id):
-            raise Refusal("folder_over", reason)
-        if self.agent_state(agent.lab_id) == "paused":
-            raise Refusal("paused", "you are paused; wait for the lab to resume you")
+        overrides = self.check_checker_call(agent, arguments)
         problem, _ = self.find(Problem, assignment.problem)
         own = [(t, r) for t, r in self.runs.items() if r.student == agent.lab_id]
         if agent.role == "skeptic":
@@ -1331,13 +1355,7 @@ class Submission:
             kind, name, seeds, steps, commit, branch, approach = "skeptic_rerun", source.template, [source.seed], source.steps, source.commit, source.branch, source.approach  # fmt: skip
             overrides = dict(parse_override(text) for text in source.overrides)
         else:
-            if arguments.rerun or arguments.template is None or arguments.seeds is None:
-                raise Refusal("invalid", "a reviewer's submit_checker_trial gives template, seeds and overrides, and no rerun")  # fmt: skip
-            if (template := self.lab.templates.get(arguments.template)) is None:
-                raise Refusal("invalid", f"no template {arguments.template!r}")
-            overrides = self.check_inputs(
-                template, arguments.seeds, arguments.overrides
-            )
+            template = self.lab.templates[arguments.template]
             kind, name, seeds, steps, approach = "review_test", arguments.template, arguments.seeds, template.max_steps, None  # fmt: skip
             head, branch = (
                 assignment.target.split("..")[1],
@@ -1365,9 +1383,9 @@ class Submission:
                     )
                 except RuntimeError:
                     raise Refusal("invalid", f"the tip of {branch} does not descend from the head of your range, {head[:12]}: commit on top of it") from None  # fmt: skip
-                names = lab_git(
-                    self.root / "project", "diff", "--name-only", head, commit
-                ).splitlines()
+                # no rename detection: a source file renamed into the test folder still lists its old path
+                changed = lab_git(self.root / "project", "diff", "--no-renames", "--name-only", "-z", head, commit)  # fmt: skip
+                names = [n for n in changed.split("\0") if n]
                 if other := [
                     n
                     for n in names

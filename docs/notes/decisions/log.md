@@ -2702,3 +2702,18 @@ F and G add theirs; (6) the end-to-end test of a refinement nomination at phase 
 candidates are not on this branch, and `require` is called before any refinement logic, so a refinement nomination meets the same
 rule. *Reverse if:* the owner wants a report refused while its code is unreviewed (then `report_review` would refuse), or the failed range
 should be curable by a later pass (then `coverage` would drop the `failed` subtraction).
+
+**D-135. Package C after the security scan (22 Dec 2026; addendum to D-134).** The lead's rulings, each built with a test.
+(1) A passed review covers only its head and the commits of its range with the same tree; an intermediate commit that no reviewer saw as a
+whole never counts, can be nominated only through a review of its own, and a passed recheck covers only its head (Q-TRUST-7). One effect:
+every trial commit of a report must be a reviewed head before `record_verdict` accepts it. (2) A range that holds the head of a failed review
+is that review's recheck (`recheck_of` set, base at the failed head) unless a recheck of it passed; the failed head's tree is refused with
+`invalid`, as is a second recheck; a report in that state is written and names the failed review. The limit moved from `request_review` into
+`Checkers.review_of`, so every trigger meets it. (3) A range whose head is not in `rev-list base..head` is refused with `invalid`, and
+`coverage` matches a pending review by its head as well as its range. (4) `Checkers.prepare_trial` runs `Submission.check_checker_call`
+(`folder_over`, `paused`, template, seeds, overrides: the code `submit_checker_trial` now also uses) before it bundles. (5) The test-only
+check uses `git diff --no-renames --name-only -z`. (6) `run_tests.py` runs the tests in a child that writes a record with the parent's nonce;
+the parent passes only on a genuine record, and a round needs a test that neither skipped nor is an expected failure (the nonce stops
+accidental and naive forgery, not code that reads the child's memory). (7) From phase 2 `record_verdict(accept)` is refused `not_offered`
+without checkers and `unreviewed` for a report with no trials. *Reverse if:* coverage of a whole range by one pass is wanted after all
+(then `coverage` would cover `commits` again, and rule (2) would need another way to see a failed head).

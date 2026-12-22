@@ -12,6 +12,7 @@ import json
 
 import pytest
 from autoresearch import checkers as checkers_module
+from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Approach,
     Candidate,
@@ -47,8 +48,8 @@ def rv(make_rig, monkeypatch):  # noqa: F811
     rig.sub.posted["A-001"] = 10**9  # no summary is owed: these tests are about review
     append_decision(rig.sub.decisions, kind="mark", by="postdoc", target="RP-001", value="returned_by_postdoc", reason="redo", record_sha256="b" * 64)  # the rig's report no longer holds the student or a new report  # fmt: skip
 
-    def commit(name):
-        (rig.project / name).write_text(f"{name}\n")
+    def commit(name, text=None):
+        (rig.project / name).write_text(f"{name}\n" if text is None else text)
         git(rig.project, "add", "-A"), git(rig.project, "commit", "-qm", name)
         sha = git(rig.project, "rev-parse", "HEAD")
         git(rig.project, "push", "-q", rig.mirror, f"{sha}:refs/heads/idea/1")
@@ -228,7 +229,12 @@ def test_record_verdict_needs_every_trial_commit_covered_and_returning_is_never_
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     refused = rv.call(postdoc, "record_verdict", **accept)
     assert refused["code"] == "unreviewed", refused
-    rv.review("pass")  # the report's own review covers the whole change since the start
+    rv.review(
+        "pass"
+    )  # the report's review passes the tip; the earlier commit was never seen as a whole, so it is not covered
+    assert rv.call(postdoc, "record_verdict", **accept)["code"] == "unreviewed"
+    assert rv.call(rv.student, "request_review", commit_range=f"{rv.base}..{rv.head}", purpose="p")["status"] == "started"  # fmt: skip
+    rv.review("pass")
     assert rv.call(postdoc, "record_verdict", **accept)["ok"]
     other = rv.call(
         rv.student,
@@ -252,6 +258,19 @@ def test_record_verdict_refuses_with_review_failed_while_a_trial_commit_is_in_a_
         postdoc, "record_verdict", report=made["report"], accept=True, verdict="good"
     )
     assert refused["code"] == "review_failed" and "RV-001" in refused["reason"], refused
+
+
+def test_record_verdict_fails_closed_without_trials_or_checkers(rv):
+    postdoc = make_agent("postdoc", "postdoc")
+    made = rv.call(rv.student, "submit_report", **REPORT)  # names no trial
+    accept = {"report": made["report"], "accept": True, "verdict": "good"}
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "unreviewed" and "no trials" in refused["reason"], refused
+    rv.sub.checkers = None  # a lab without code review
+    refused = rv.call(postdoc, "record_verdict", **accept)
+    assert refused["code"] == "not_offered", refused
+    other = rv.call(postdoc, "record_verdict", report=made["report"], accept=False, reason="no")  # fmt: skip
+    assert other["ok"]  # returning is never refused
 
 
 # ----------------------------------------------------------------------------- failed ranges
@@ -449,51 +468,153 @@ def test_a_commit_in_a_failed_range_cannot_be_reviewed_again_without_a_recheck(r
     assert got["code"] == "review_failed" and rv.pending() == []
 
 
+def test_only_the_head_of_a_passed_review_or_a_commit_with_its_tree_is_covered(rv):
+    write_case_set(rv.p)
+    first = rv.commit("same", "one\n")
+    middle = rv.commit("same", "two\n")
+    last = rv.commit("same", "one\n")  # the tree of ``first`` again
+    rv.scored(last)
+    assert rv.nominate(last)["code"] == "unreviewed"
+    rv.review("pass")
+    cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
+    assert last in cov.covered and first in cov.covered and middle not in cov.covered
+    got = rv.nominate(last)
+    assert got["ok"], got
+    nominated = rv.nominate(middle)  # an intermediate state no reviewer saw as a whole
+    assert nominated["code"] == "unreviewed" and rv.assignment("reviewer-RV-002").target == f"{rv.base}..{middle}"  # fmt: skip
+    assert rv.sub.state(rv.scored(middle)) == "scored"  # it does not count either
+
+
+def test_a_commit_on_top_of_a_failed_head_is_that_reviews_one_recheck(rv):
+    rv.nominate(rv.head)
+    rv.review("fail")  # RV-001
+    fix = rv.commit("fix")
+    assert rv.nominate(fix)["code"] == "unreviewed"
+    assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == "RV-001"
+    assert (
+        rv.assignment("reviewer-RV-002").target == f"{rv.head}..{fix}"
+    )  # the range starts at the failed head
+    rv.review("fail")
+    again = rv.nominate(rv.commit("fix again"))
+    assert again["code"] == "invalid" and "one recheck" in again["reason"], again
+    assert rv.pending() == []  # no third reviewer
+
+
+def test_the_tree_of_a_failed_head_is_not_a_fix(rv):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    git(rv.project, "commit", "-q", "--allow-empty", "-m", "nothing changed")
+    same = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-q", rv.mirror, f"{same}:refs/heads/idea/1")
+    got = rv.nominate(same)
+    assert got["code"] == "invalid" and "failed head" in got["reason"], got
+    assert rv.pending() == []
+
+
+def test_a_report_above_a_failed_head_with_its_recheck_used_names_the_failed_review(rv):
+    rv.nominate(rv.head)
+    rv.review("fail")
+    rv.nominate(rv.commit("fix"))
+    rv.review("fail")  # RV-002, the recheck, failed too
+    rv.commit("more")
+    made = rv.call(rv.student, "submit_report", **REPORT)
+    assert made["ok"] and rv.pending() == []
+    report = next(
+        r for r in list_records(rv.p.notebook, Report) if r.id == made["report"]
+    )
+    assert report.review in (
+        "RV-001",
+        "RV-002",
+    )  # the report is written and names a failed review, and no third review starts
+
+
+def test_a_range_whose_base_is_not_a_proper_ancestor_of_its_head_starts_no_review(rv):
+    ahead = rv.commit("ahead")
+    approach = rv.sub.find(Approach, "A-001")[0]
+    start = {"kind": "request", "requested_by": "x", "purpose": "p", "base": ahead}
+    with pytest.raises(Refusal, match="nothing to review"):
+        rv.checkers.review_of(approach, [rv.head], start)
+    assert rv.pending() == []
+    rv.checkers.assign(  # a review of an empty range, as a damaged record could hold
+        "reviewer", target=f"{ahead}..{rv.head}", kind="request", inputs=[], problem="P-001",
+        detail={"author": rv.student.lab_id, "approach": "A-001", "purpose": "p", "requested_by": "x", "recheck_of": None},
+    )  # fmt: skip
+    cov = rv.checkers.coverage(approach)
+    assert cov.pending[rv.head] == rv.pending()[0].removeprefix("reviewer-")
+
+
 # ------------------------------------------------------------------------- review_test commits
 
 
-def test_a_review_test_at_the_branch_tip_needs_a_test_only_descendant_of_the_head(
-    rv, tmp_path
-):
+def reviewer_branch(rv):
+    """Nominate the head, and give the pending reviewer a clone with the branch ``review/<RV id>`` at the head; the lab's fetch takes the clone's current tip. Returns ``(reviewer, clone)``."""
     rv.nominate(rv.head)
     agent_id = rv.pending()[0]
-    reviewer = rv.agent(agent_id)
     branch = f"review/{agent_id.removeprefix('reviewer-')}"
-    tests = rv.project.parent / "reviewer-clone"
-    git(rv.project.parent, "clone", "-q", rv.project, tests)
-    git(tests, "checkout", "-q", "-b", branch, rv.head)
-    (tests / "tests").mkdir(exist_ok=True)
-    (tests / "tests" / "test_new.py").write_text("def test_new():\n    assert True\n")
-    git(tests, "add", "-A"), git(tests, "commit", "-qm", "tests")
-    tip = git(tests, "rev-parse", "HEAD")
-    rv.sub.fetch = lambda agent, approach, bundle: (
-        (git(rv.project, "fetch", "-q", str(tests), f"refs/heads/{branch}"), tip)[1]
-        if approach.branch == branch
-        else "x"
-    )  # the lab's fetch of the branch
+    clone = rv.project.parent / "reviewer-clone"
+    git(rv.project.parent, "clone", "-q", rv.project, clone)
+    git(clone, "checkout", "-q", "-b", branch, rv.head)
+
+    def fetch(agent, approach, bundle):  # the lab's fetch of the branch
+        git(rv.project, "fetch", "-q", str(clone), f"refs/heads/{branch}")
+        return git(clone, "rev-parse", "HEAD")
+
+    rv.sub.fetch = fetch
     rv.sub.lab.project.test_paths[:] = ["tests/*.py"]
-    got = rv.call(
-        reviewer, "submit_checker_trial", template="poisson", seeds=[0], branch_tip=True
-    )
+    return rv.agent(agent_id), clone
+
+
+def tip_call(rv, reviewer, template="poisson", seeds=(0,)):
+    return rv.call(reviewer, "submit_checker_trial", template=template, seeds=list(seeds), branch_tip=True)  # fmt: skip
+
+
+def test_a_review_test_at_the_branch_tip_needs_a_test_only_descendant_of_the_head(rv):
+    reviewer, clone = reviewer_branch(rv)
+    (clone / "tests").mkdir(exist_ok=True)
+    (clone / "tests" / "test_new.py").write_text("def test_new():\n    assert True\n")
+    git(clone, "add", "-A"), git(clone, "commit", "-qm", "tests")
+    got = tip_call(rv, reviewer)
     assert got["ok"], got
     run = rv.sub.runs[got["trials"][0]["id"]]
-    assert (run.commit, run.branch, run.kind) == (tip, branch, "review_test")
-    (tests / "feature.py").write_text(
+    assert (run.commit, run.kind) == (git(clone, "rev-parse", "HEAD"), "review_test")
+    assert run.branch.startswith("review/")
+    (clone / "feature.py").write_text(
         "changed\n"
     )  # now the tip also changes code under review
-    git(tests, "add", "-A"), git(tests, "commit", "-qm", "code")
-    tip = git(tests, "rev-parse", "HEAD")
-    bad = rv.call(
-        reviewer, "submit_checker_trial", template="poisson", seeds=[1], branch_tip=True
-    )
+    git(clone, "add", "-A"), git(clone, "commit", "-qm", "code")
+    bad = tip_call(rv, reviewer, seeds=(1,))
     assert bad["code"] == "invalid" and "feature.py" in bad["reason"], bad
     skeptic = rv.skeptic()
     assert (
-        rv.call(
-            rv.agent(skeptic), "submit_checker_trial", rerun=rv.trial, branch_tip=True
-        )["code"]
+        rv.call(rv.agent(skeptic), "submit_checker_trial", rerun=rv.trial, branch_tip=True)["code"]
         == "invalid"
-    )
+    )  # fmt: skip
+
+
+def test_a_source_file_renamed_into_the_test_folder_is_refused(rv):
+    reviewer, clone = reviewer_branch(rv)
+    (clone / "tests").mkdir(exist_ok=True)
+    git(
+        clone, "mv", "feature.py", "tests/feature.py"
+    )  # git sees a rename: the old path must still be listed
+    git(clone, "commit", "-qm", "move the code under review into the tests")
+    bad = tip_call(rv, reviewer)
+    assert bad["code"] == "invalid" and "feature.py" in bad["reason"], bad
+
+
+def test_a_branch_tip_call_is_refused_before_any_clone_is_bundled(rv, monkeypatch):
+    reviewer, _ = reviewer_branch(rv)
+    bundled = []
+    rv.sub.bundle = lambda *args: bundled.append(args)
+    assert tip_call(rv, reviewer, template="no_such_template")["code"] == "invalid"
+    assert tip_call(rv, reviewer, seeds=(0, 0))["code"] == "invalid"  # a seed twice
+    with monkeypatch.context() as patch:
+        patch.setattr(rv.sub, "agent_state", lambda agent_id: "paused")
+        assert tip_call(rv, reviewer)["code"] == "paused"
+    with monkeypatch.context() as patch:
+        patch.setattr(rv.sub, "folder_over", lambda agent_id: "your folder is too big")
+        assert tip_call(rv, reviewer)["code"] == "folder_over"
+    assert bundled == []
 
 
 def test_tests_run_is_counted_from_the_review_test_runs(rv):

@@ -151,10 +151,10 @@ reach it through `Submission.checkers` (set when `Checkers` is made). Nothing be
 | `Checkers.count()` | Every step and at every review record: a `scored` agent trial whose commit is covered moves to `reviewed` and `counted` (the event data `review` names the covering review). |
 | `Checkers.awaited_by(agent)` | Whether a review or audit the lab started for the agent's work is not yet submitted: the student's Stop hook allows a stop (`review.submitted` and `audit.submitted` wake it). |
 
-**Coverage.** Reviews are taken in the order they were submitted. A passed review covers the commits of its range. A failed review's
+**Coverage.** Reviews are taken in the order they were submitted. A passed review covers its head and any commit of its range with the same tree (the reviewer saw only that state as a whole). A failed review's
 *failed range* is only the commits of its range that no earlier passed review covers, so a failure never takes coverage away. A commit is
-covered when it is in a passed range and in no failed range, so a later pass over a failed range does not cure it, and a recheck, whose
-range starts at the failed head, covers only what follows. A review the lab wrote at a checker's limit (originator `lab_manager`, one
+covered when it is covered by a passed review and in no failed range, so a later pass over a failed range does not cure it, and a recheck,
+whose range starts at the failed head, covers only its own head. A review the lab wrote at a checker's limit (originator `lab_manager`, one
 finding "not finished") has no failed range, so the next trigger starts another review. When a failed review's range also holds commits an
 earlier passed review covered, the lab emits `review.submitted` to the postdoc with `data.earlier_reviews`, and uncounts nothing.
 
@@ -164,8 +164,15 @@ review's range starts nothing and is refused with the pending review named, so a
 
 **`review_test` at test-only commits.** `submit_checker_trial(branch_tip=true)` has the lab bundle and fetch the reviewer's branch
 `review/<RV id>` (gate 3, as for a student: `Checkers.prepare_trial` is the container step before the lock) and then checks that the tip
-descends from the head of the range and that `git diff --name-only head tip` lists only files matching `project.test_paths`. The test
+descends from the head of the range and that `git diff --no-renames --name-only -z head tip` lists only files matching `project.test_paths`.
+The same checks as a student's call (`folder_over`, `paused`, the template, seeds and overrides) run first, in `Submission.check_checker_call`, so no clone is
+bundled for a call that would be refused. The test
 template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 10.
+
+**One recheck.** A range that holds the head of a failed review is that review's recheck (`recheck_of` set, starting at the failed head), unless a
+recheck of it already passed; the same tree as the failed head, or a second recheck, is refused with `invalid` (a report names the failed review
+instead). A range whose base is not a proper ancestor of its head is refused, and a pending review is matched by its head too. `record_verdict`
+fails closed from phase 2: no checkers is `not_offered`, a report with no trials is `unreviewed`.
 
 **Settling.** `SETTLED_FROM_2` adds `scored` and `reviewed` to `SETTLED` at phase 2, and `Submission.record_state` settles a batch only on
 a trial's first move into a settled state, so a batch asks for one summary, also after a replay of the journal.
@@ -196,6 +203,8 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 - **Sure for package C** (tests in `tests/test_review.py`, run here): coverage by `rev-list`, failed ranges that a later pass does not
   cure, the recheck range, the three triggers and their refusals, the `scored` to `reviewed` to `counted` move, the first-settle rule,
   the student's Stop rule while a review is pending, and `review_test` at a test-only branch tip.
+- **Sure for the review of package C** (D-135): the six holes of the security scan and the seventh (`record_verdict`) each have a test that fails
+  without the fix, except the nonce, which stops accidental and naive forgery only.
 - **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs
   package L (the refusal comes before any refinement logic, but no test here reaches it); and the template in the real trial image
   (the site test is written and has not been run).

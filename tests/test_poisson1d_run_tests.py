@@ -59,3 +59,19 @@ def test_a_failing_test_in_another_folder_makes_the_exit_code_one(tmp_path):
 def test_a_bad_seed_or_round_count_is_refused(tmp_path, override):
     done = run(tmp_path, override)
     assert done.returncode != 0 and "ValueError" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nsys.exit(0)\n",  # ends the run at import time with a pass
+        "import os\nos._exit(0)\n",  # ends the process without any cleanup
+        "import unittest\n\n@unittest.skip('later')\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+        "import unittest\n\nclass T(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_a(self):\n        self.fail()\n",
+    ],
+    ids=["sys_exit", "os_exit", "all_skipped", "only_expected_failures"],
+)
+def test_code_under_review_cannot_forge_a_pass(tmp_path, source):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "test_forge.py").write_text(source)
+    assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1
