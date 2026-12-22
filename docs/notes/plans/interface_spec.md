@@ -2149,6 +2149,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
      of an `HW-` scoring is killed 15 s before the timeout so the staging fits in the fixed hold.
    - Item 6 (b): planted scoring under a proposal is undefined, so the check is the necessary condition "the planted run's mean log score is more
      than `delta` below the noise baseline's" (my reading).
+   - Item 5: the patch is read by git, not by a text pattern: `scoring.patch_files` takes names from `git apply --numstat -z` and modes from
+     `--summary`; only plain text edits (and files created or deleted with mode 100644 or 100755) inside `project.working_evaluator`'s folder
+     (or its one file) pass; `git apply` runs with `core.symlinks=false` and `--include`/`--exclude`; the staged tree is walked with `lstat` and
+     refused if it holds anything but regular files and folders; the evaluator is copied for the container with `symlinks=True`. The owner's
+     page shows the whole patch (up to `MAX_PATCH_BYTES`, the limit at filing).
    - Item 7: only `full_eval` and `locked_test` runs are copied (not planted); `evaluation.keep_hidden_outputs_gib` is a new setting (default 2).
 
 #### 5.5.8 Board, findings, library and checkpoints (phase2 Sec. 2.9 to 2.15)

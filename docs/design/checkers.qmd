@@ -133,8 +133,11 @@ specification; the choices are D-140, D-141 and D-142.
    `HW` unit only when nothing else is waiting and the scorer is idle. An `HW` unit holds the scorer until exactly `scorer_timeout_minutes`
    after its start (`scorer_hold`) and is killed then ("timed out"). Records go to `state/what_if/<job>/<trial>/<version>.json`, never to
    `state/runs/*/scores`, so no trial's score, grid or verdict changes.
-4. **Staging order.** `scoring.stage_evaluator(..., patch=, private=)`: export the public evaluator at its pinned commit, apply the patch,
-   lay the private `evaluator/` over it (hidden runs only).
+4. **Staging order.** `scoring.stage_evaluator(..., private=, patch=(diff, scope))`: export the public evaluator at its pinned commit, apply
+   the patch, lay the private `evaluator/` over it (hidden runs only). The patch is read by git (`scoring.patch_files`: names from
+   `git apply --numstat -z`, modes from `--summary`), may be only a plain text edit inside `WorkingEvaluator.scope`, is applied with
+   `core.symlinks=false` and `--include`/`--exclude`, and the tree is walked afterwards with `lstat` for anything but regular files and folders
+   (D-141).
 5. **Kept outputs.** `scoring.keep_outputs` copies a hidden run's declared outputs to `state/outputs/<H-id>/` while the total is under
    `evaluation.keep_hidden_outputs_gib`; the patched hidden scorings and the re-scoring after the owner's commit read these copies.
 6. **The owner's page.** `Console.study_html` shows the report, the case, the dissents and (professor only) the owner-only section from

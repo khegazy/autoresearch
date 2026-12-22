@@ -2777,7 +2777,17 @@ deadline, otherwise the child's reason), so the owner's section can list it. `hi
 evaluator the lab's hidden runs were scored with; an approval whose patch file, working commit or tree no longer matches is decided `stale`
 by the lab. After an approved evaluation-class change, once the private repository's newest `evaluator/` tree differs from the pinned one,
 `step` makes one no-patch `HW-` job per scored hidden run under the newer commit (the flip list's re-scoring, Plan L1003). A staging that
-fails removes its folder and archive (`stage_evaluator`), and `rread.score` accepts a `stage` folder to score a copy. Crash cleanup removes
+fails removes its folder and archive (`stage_evaluator`), and `rread.score` accepts a `stage` folder to score a copy.
+A patch is agent-written text that reaches a scorer holding hidden references, so what it may do is checked by git, not by a pattern of mine
+(security review of 22 Dec 2026). `scoring.patch_files` takes the changed names from `git apply --numstat -z` and the modes from `--summary`
+(a header that names one file over file lines that name another is read as git reads it, and a text pattern had missed that), allows only
+plain text edits and creations or deletions of mode 100644 or 100755 (no link, rename, copy, mode change or binary file), and checks every
+name against `WorkingEvaluator.scope` (the evaluator's folder, or its one file). `stage_evaluator` takes the patch as `(diff, scope)`,
+runs `git apply` with `core.symlinks=false` and `--include`/`--exclude` so that no other path is touched, and afterwards walks the tree
+with `lstat`, refusing anything that is not a regular file or a folder (a link already in the public tree passes the archive's `data` filter
+and would be followed on the host). `score_trial` copies the evaluator with `symlinks=True`, so a link is copied, never followed. One
+`patch_files` serves the filing (`report_fault`), the staging and the owner's overlaid-files list. `git apply` must run outside any git work
+tree (inside one it skips paths outside the current folder), so the callers pass the staging folder or the scratch root. Crash cleanup removes
 `trials/HW-*` and unfinished `state/outputs/*.tmp`. *Reverse if:* the owner wants the hold to be a second slot instead of a padded wait,
 or the pin to be `HEAD`.
 
@@ -2788,5 +2798,7 @@ the new setting). A run past the cap, with a changed file, or with no outputs is
 usable result); the total kept shows on the professor console's key figures only. The planted-fault answer of the section (spec item 6 (b))
 is, by my reading and flagged as such, a necessary-condition check: whether a planted run's mean log score is more than the proposal's
 `delta` below the noise baseline's, because the specification does not define how a planted run is scored under a proposal. The section is
-computed at every render of the owner's console and stored nowhere. *Reverse if:* the owner defines planted scoring, or wants the section
+computed at every render of the owner's console and stored nowhere. The patch on the approval page is cut at `MAX_PATCH_BYTES`, the same
+limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
+page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
 cached.
