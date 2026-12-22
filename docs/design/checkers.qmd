@@ -158,26 +158,37 @@ All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `subm
      candidate is owed an audit until an `Audit` whose `target` is its id exists. `start_audits` starts one for each, once, when its skeptic has
      no session record (`resume.json`). So an `assignment.json` left by a crash inside the clone does not count as a start, and a failed start
      (for example a clone that fails) is logged and tried again at the next step. A report of an approach with no branch is audited from the
-     problem's baseline commit, and the assignment says so (`detail.clone_from`). `start_audits` runs at every step; its cost is one listing of
+     problem's baseline commit, and the assignment says so (`detail.clone_from`), but only when git confirms the branch is absent and the report
+     names no trials. With trials, or with no baseline commit, the start is refused, the postdoc is told once (`audit.refused`), and the report stays owed.
+     Any other git error is retried at the next step. `start_audits` runs at every step; its cost is one listing of
      the audits and of the candidates.
 3. **The checks at `submit_report`.**
    - *Number check:* `typed_digits` (unchanged) also runs on `claim` and `summary`; a digit outside a placeholder is refused as `invalid`.
    - *Config check* on the keys the author lists in `report.swept` (de-duplicated, at most 20, else `invalid`). The values are the overrides
-     the lab recorded for each evidence trial, plus the template's seed and step keys, each in one canonical form (a bool stays a bool, an int or
-     a float becomes a float), so `1` and `1.0` are one value. A trial that leaves the key unset has the value `null`.
+     the lab recorded for each evidence trial, plus the template's seed and step keys, each in one canonical form (a bool stays a bool, an int stays an exact int,
+     a finite float with an integral value becomes that int, any other float stays a float), so `1` and `1.0` are one value, and integers
+     above 2**53 stay distinct. A trial that leaves the key unset has the value `null`.
      - `not_varied`: fewer than two distinct recorded values.
      - `no_effect`: two trials of the same commit, template and other values, with different values of the key, have the same
        declared output files (the hashes in `result.json`'s `outputs`). It can flag but never clear a claim, and no other part of `result.json` is read.
-     - `config_mismatch`: the key's value in `state/runs/<id>/config_reported.yaml` differs from the recorded value, or the file is absent.
-   - *The files come from `serve`.* When it reads a trial's `exit` file, `Submission.read_reported` reads the trial's `out/.hydra/config.yaml`
-     (at most 1 MiB) and hashes the files that match the template's `outputs.files`, both in the R-READ child (modes `text` and `digest` of
-     `rread`). It keeps the configuration as `config_reported.yaml` and fills `config_reported_sha256` and `outputs`. A configuration that
-     is absent, a link, too large or not text is not kept, so the check finds it absent.
+     - `config_mismatch`: the key's value in `state/runs/<id>/config_reported.yaml` differs from the recorded value, or the file is absent or
+       refused by R-READ. Any error in reading a value is a mismatch, and each file is parsed once.
+     - `config_unread`: the lab has no reading of the trial's configuration yet, or failed to read it three times (the lab's fault, said apart).
+     - `outputs_unread`: a trial has no recorded output hashes, so `no_effect` cannot be checked for it (fail closed).
+   - *The files come from `serve`.* At the end of each `follow`, `Submission.read_reported` reads the agent trials that ended and are not yet read
+     (at most 8 a step), after their `exit` is recorded. One child reads the configurations (`out/.hydra/config.yaml`, at most 1 MiB, with an
+     output cap of six times that, the worst case of JSON escaping), and one child per template hashes the files that match its `outputs.files`
+     (refusing before it reads if the folder's listed sizes pass `outputs.max_bytes`, in 1 MiB chunks, names as the scorer's). The configuration is
+     kept as `config_reported.yaml`; `config_reported_sha256`, `outputs` and `reported` go in `result.json`. A stall or an I/O error is read again at
+     a later step, three attempts in all (the count is in `result.json`), then `reported: unread`; it never counts in `io_stalls`. A configuration that is absent, a link, too large or not text is a fact about
+     the trial: `reported: read` with no file.
    - `checks` is `failed` if there is any finding and `passed` otherwise; the findings are in `check_findings` and in the tool's return.
 4. **At `record_verdict`.** An acceptance is refused with `checks_failed` while `checks` is `failed`, then with `audit_pending` while the audit of
    the report, or of a released gap-flagged candidate it names, is not written. A return is never refused. If the audit of the report or of one of
    its candidates has verdict `fail`, the `report.accepted_by_postdoc` event carries `audit_failed: true` and is urgent. A `fail` audit of a
-   candidate that lands after the postdoc accepted the report emits the event again.
+   candidate that lands after the postdoc accepted or the professor approved the report emits the event again. The gate is one function,
+   `FlowTools.audit_block`, which the console's `/mark` approve also calls (409), and the approve button is hidden while an audit is owed.
+   Acceptance is not refused for a candidate the report names that is not yet released: the re-ping covers that gap (see D-136, item 9).
 5. **`/needs`** orders reports by their worst audit (fail, then concerns, then the rest, in notebook order) and shows each audit's
    verdict and `method_vs_code` beside the report, with the lab's checks.
 6. **Test problem.** The working evaluator also returns `residual_rel_l2` and `boundary_error` under `checks` (see

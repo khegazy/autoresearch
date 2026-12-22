@@ -2790,6 +2790,31 @@ of the logarithm). `evaluation.overfit_gap` was in the spec and the console's te
 are left to the skeptic, and every report is audited anyway. *Reverse if:* the first audits show the skeptic does not catch them.
 (8) *Evaluator checks* (D-137). Not done: the full evaluator in the private repository needs the same call to `extra_checks`; no site test of
 a `skeptic_rerun` was written (SP-det covers the signal, and the rerun path is package K's). Spec Section 5.5.2.
+(9) *Second review (re-review items 1 to 7 and the security scan, 22 Dec 2026).*
+- *Canonical form (R1).* A bool stays a bool, an int stays an exact int, a finite float with an integral value becomes that int, any other float
+  stays a float. The first form (every int a float) overflowed on a 400-digit integer in a trial's configuration and merged integers above 2**53.
+  Any `ValueError`, `OverflowError`, `TypeError` or `KeyError` while reading a reported value is a `config_mismatch`; each trial's file is parsed once.
+- *The read after the exit (R2, R3).* `Submission.read_reported` now runs at the end of `follow`, after every `exit` of the step is recorded, so a
+  failed read never loses a trial's end. The configurations are read in one child of their own (output cap `CONFIG_LINE_BYTES` = 6 x `CONFIG_BYTES` + 4096 per
+  trial, the worst case of `json.dumps`), the digests in one child per template, each with its own deadline; at most 8 trials a step (`REPORTED_BATCH`),
+  the rest at the next step. A stall or an I/O error is the lab's: the trial is read again, at most 3 times in all (`RunResult.reported_attempts`,
+  kept in `result.json`), then `reported: unread`; the stall does not count in `io_stalls`. A file R-READ refuses, or an absent file, is a fact about
+  the trial (`reported: read`, no file: `config_mismatch`). The check gives `config_unread` (the lab has no reading, not yet or never) apart from
+  `config_mismatch`. The digest mode refuses before reading when the listed sizes of the folder exceed `outputs.max_bytes`, hashes in 1 MiB chunks,
+  and refuses a name the scorer's `_OUTPUT_NAME` refuses. Only `agent` trials are read, because only they enter a report.
+- *Fail closed (R4).* A report's trial with no recorded output hashes gives `outputs_unread` for each swept key, and fails the checks like a mismatch.
+  A legitimate report that sweeps a key over a trial that failed will fail the checks: the postdoc returns it or the student drops the trial.
+- *The gate (R5).* `FlowTools.audit_block(report)` is the one gate for `record_verdict` and the console's `/mark` approve (409; the button is hidden while an audit is owed).
+  A failed candidate audit pings the professor again whenever the report holds an accepted mark (`accepted_by_postdoc` or `approved_by_professor`).
+  **Not built:** the ruling that acceptance is refused while a candidate the report names is not yet released. It contradicts the re-reviewer's test
+  `test_a_failed_candidate_audit_after_the_professor_approved_the_report_still_reaches_the_professor`, which accepts a report that names an unreleased
+  candidate, and with both rules the re-ping could never fire. The gap stays closed by the re-ping, not by refusing the acceptance. To add the refusal, add the
+  unreleased ids to `audit_block` and change that test's setup.
+- *The audit's start (R6).* The baseline fallback applies only when `git for-each-ref` succeeds with no output for the branch and the report names no trials;
+  every other git error propagates and the start is retried. A report that names trials on an approach with no branch, or whose problem has no
+  baseline commit, is refused (`AuditRefusedError`); the postdoc is told once by the journal event `audit.refused`, the report stays owed, and only a
+  return ends it. The first review's test `test_a_report_on_an_approach_without_a_branch_still_gets_its_audit` now sets a baseline commit first (the
+  fallback refuses without one).
 
 **D-137. The test problem's residual and boundary checks (package D, 22 Dec 2026).**
 The working evaluator's `checks` gain `residual_rel_l2` and `boundary_error` (`examples/poisson1d/problem.py: extra_checks`; they are in

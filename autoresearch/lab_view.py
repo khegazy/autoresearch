@@ -98,6 +98,7 @@ ADDRESSED = frozenset(
         "budget.allocated",
         "verdict.released",
         "checker.limit_reached",
+        "audit.refused",
         "audit.submitted",
         "review.submitted",
         "investigation.submitted",

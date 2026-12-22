@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import autoresearch.checkers as checkers_module
 import pytest
-from autoresearch.records import Audit, list_records
+from autoresearch.records import Audit, Problem, find_record, list_records, write_record
 
 from test_checkers import audit_fields, git, make_rig  # noqa: F401  (the fixture)
 from test_skeptic_triggers import (  # noqa: F401  (the fixture)
@@ -79,6 +79,12 @@ def test_a_report_on_an_approach_without_a_branch_still_gets_its_audit(rig):  # 
     repository. ``Checkers.audit`` then fails at ``git rev-parse refs/heads/<branch>`` at every step (logged every few seconds), the audit
     never starts, and the report can never be accepted."""
     git(rig.project, "branch", "-D", "idea/1")
+    problem, text = find_record(
+        rig.p.notebook, Problem, "P-001"
+    )  # the fallback needs a baseline commit (second review, ruling R6)
+    write_record(
+        rig.p.notebook, problem.model_copy(update={"baseline_commit": rig.base}), text
+    )
     got = report(rig, [], proposed_verdict="bad")
     assert got["ok"], got
     rig.checkers.step(), rig.checkers.step()

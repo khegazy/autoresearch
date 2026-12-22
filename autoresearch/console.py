@@ -91,7 +91,6 @@ from autoresearch.flow_tools import (
     FlowTools,
     RaiseAlert,
     audits_of,
-    unaudited,
 )
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
@@ -857,11 +856,13 @@ class Console:
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
-                if owed := [x.id for x in unaudited(sub.notebook, [r], self.flow.trials.released_candidates()) if x.id == r.id or x.id in r.candidates]:  # fmt: skip
-                    beside += f"<p>Audit not written yet for {t(', '.join(owed))}: you cannot accept this report until it is.</p>"
+                if (
+                    blocked := self.flow.audit_block(r)
+                ):  # the approve button waits for the audit; reject and send back do not
+                    beside += f"<p>{t(blocked)}</p>"
                 if r.checks != "placeholder":
                     beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1790,6 +1791,10 @@ class Console:
                 )
             if button not in MARKS:
                 raise Refused(400, "approve, reject or send_back")
+            if button == "approve" and (
+                why := self.flow.audit_block(report)
+            ):  # the gate of ``record_verdict``, for the professor's button too
+                raise Refused(409, why)
             append_decision(sub.decisions, kind="mark", by=who, target=report.id, value=MARKS[button], reason=reason, record_sha256=record_sha256(report, body))  # fmt: skip
             emit(sub.events, "report.marked", report.id, f"{report.id} was marked {MARKS[button]}", data={"agent": report.originator})  # fmt: skip
             return f"{report.id}: {MARKS[button]}"

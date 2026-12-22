@@ -29,6 +29,7 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import json
+import math
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -462,13 +463,20 @@ SWEPT_MAX = 20  # the most keys a report may list in ``swept``
 
 
 def canonical(value: object) -> str:
-    """Return one text for every spelling of a recorded value: a bool stays a bool, an int or a float becomes a float, anything else is as it is (spec Sec. 5.5.2, item 4.3).
+    """Return one text for every spelling of a recorded value: a bool stays a bool, an int stays an exact int, a finite float with an integral value becomes that int, any other float stays a float (spec Sec. 5.5.2, item 4.3).
 
-    ``1`` and ``1.0`` are one value, and ``False`` is not ``0``, so the config check's three comparisons (varied, differing, matching the
-    reported configuration) cannot disagree on what counts as the same.
+    ``1`` and ``1.0`` are one value, ``False`` is not ``0``, and integers above 2**53 that differ stay different, so the config check's three
+    comparisons (varied, differing, matching the reported configuration) cannot disagree on what counts as the same. No float is converted
+    to a float and no int to a float, so nothing overflows.
+
+    Raises
+    ------
+    ValueError
+        For an integer of more than Python's limit of digits (4300), which only a trial's own configuration can show.
     """
-    number = isinstance(value, (int, float)) and not isinstance(value, bool)
-    return json.dumps(float(value) if number else value, sort_keys=True)
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        value = int(value)
+    return json.dumps(value, sort_keys=True)
 
 
 def read_reported_config(
@@ -1564,8 +1572,11 @@ class FlowTools:
            trial ended; never the rest of ``result.json``, which holds timings). Evidence only: different outputs prove nothing and no
            finding clears a claim.
         3. ``config_mismatch``: a trial whose ``state/runs/<id>/config_reported.yaml`` (untrusted; no alias, at most :data:`CONFIG_BYTES`)
-           does not show the value the lab recorded for the key, or has none (the trial's ``out/.hydra/config.yaml`` was absent or unreadable
-           when it ended: :meth:`Submission.read_reported`).
+           does not show the value the lab recorded for the key, or has none (the trial's ``out/.hydra/config.yaml`` was absent, refused by
+           R-READ or not YAML). Any error in reading a value is a mismatch, never a crash. Each file is parsed once.
+        4. ``config_unread``: the lab has no reading of the trial's configuration (``result.json`` ``reported`` is not ``read``: not yet, or
+           the lab failed to read it :data:`~autoresearch.records.REPORTED_ATTEMPTS` times). The lab's fault, said apart from a mismatch.
+        5. ``outputs_unread``: a trial has no recorded output hashes, so ``no_effect`` cannot be checked for it (fail closed).
 
         Parameters
         ----------
@@ -1587,25 +1598,37 @@ class FlowTools:
                 raise Refusal("invalid", f"{t} ran template {run.template!r}, which is not in lab.yaml any more, so the config check cannot read its seed and step keys")  # fmt: skip
             recorded = {k.removeprefix("+"): v for k, v in map(parse_override, run.overrides)}  # fmt: skip
             values[t] = {k: canonical(v) for k, v in {**recorded, template.seed_key: run.seed, template.steps_key: run.steps}.items()}  # fmt: skip
-        outputs = {t: {o.path: o.sha256 for o in r.outputs} if (r := sub.results.get(t)) else {} for t in values}  # fmt: skip
+        runs = {t: sub.results.get(t) for t in values}
+        outputs = {t: {o.path: o.sha256 for o in r.outputs} if r else {} for t, r in runs.items()}  # fmt: skip
+        reported = {t: read_reported_config(sub.state_dir / "runs" / t / "config_reported.yaml") for t in values} if swept else {}  # each file parsed once, whatever the number of keys  # fmt: skip
         for key in swept:
             if len({v.get(key, "null") for v in values.values()}) < 2:
                 findings.append(CheckFinding(check="not_varied", key=key, detail=f"no two of the report's trials differ in {key} among the values the lab recorded"))  # fmt: skip
             groups = defaultdict(list)  # trials that match in everything but the key
             for t, v in values.items():
                 groups[sub.runs[t].commit, sub.runs[t].template, json.dumps({k: x for k, x in v.items() if k != key}, sort_keys=True)].append(t)  # fmt: skip
+            if unread := [
+                t for t in values if not outputs[t]
+            ]:  # fail closed: a trial with no hashes cannot show that it differs
+                findings.append(CheckFinding(check="outputs_unread", key=key, detail=f"the lab has no hashes of the declared output files of {', '.join(unread)} (it could not read them, or the trial wrote none), so it cannot tell whether {key} had an effect"))  # fmt: skip
             if any(outputs[x] and outputs[x] == outputs[y] and values[x].get(key, "null") != values[y].get(key, "null") for g in groups.values() for x, y in itertools.combinations(g, 2)):  # fmt: skip
                 findings.append(CheckFinding(check="no_effect", key=key, detail=f"two trials that differ only in {key} wrote identical output files: the key may have had no effect"))  # fmt: skip
             for t, v in values.items():
                 if key not in v:
                     continue
-                path = sub.state_dir / "runs" / t / "config_reported.yaml"
+                if (
+                    runs[t] is None or runs[t].reported != "read"
+                ):  # the lab has not read the file, or could not (``Submission.read_reported``): its fault, not a mismatch
+                    findings.append(CheckFinding(check="config_unread", key=key, detail=f"the lab has not read the reported configuration of {t} (it could not, or not yet): the value of {key} is not checked for it"))  # fmt: skip
+                    continue
                 try:
-                    shown = canonical(reduce(lambda node, part: node[part], key.split("."), read_reported_config(path)))  # fmt: skip
+                    shown = canonical(reduce(lambda node, part: node[part], key.split("."), reported[t]))  # fmt: skip
                 except (
-                    KeyError,
+                    ValueError,
+                    OverflowError,
                     TypeError,
-                ):  # the key is not there, or the file is absent or unreadable
+                    KeyError,
+                ):  # the key is not there, the file is absent or unreadable, or the value is not one the lab compares
                     shown = None
                 if shown != v[key]:
                     findings.append(CheckFinding(check="config_mismatch", key=key, detail=f"the reported configuration of {t} is absent or does not show the value the lab recorded for {key}"))  # fmt: skip
@@ -1738,6 +1761,18 @@ class FlowTools:
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
         return {"report": number, "request": request.id, **({"checks": record.checks, "check_findings": [f.model_dump() for f in record.check_findings]} if record.checks != "placeholder" else {})}  # fmt: skip
 
+    def audit_block(self, report: Report) -> str | None:
+        """Return why a report cannot be accepted or approved yet because a skeptic's audit is owed, or ``None`` (spec Sec. 5.5.2, item 5).
+
+        From phase 2, the report's own audit and the audit of each released gap-flagged candidate it names must be written (:func:`unaudited`).
+        This is the one gate, of the postdoc's :meth:`record_verdict` and of the console's ``/mark`` approve button.
+        """
+        sub = self.sub
+        if sub.lab.lab.phase < 2:
+            return None
+        owed = [t.id for t in unaudited(sub.notebook, [report], self.trials.released_candidates()) if t.id == report.id or t.id in report.candidates]  # fmt: skip
+        return f"the skeptic's audit of {', '.join(owed)} is not written yet: wait for audit.submitted, or return the report" if owed else None  # fmt: skip
+
     def record_verdict(self, agent: Agent, a: RecordVerdict) -> dict[str, Any]:
         """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
 
@@ -1763,14 +1798,8 @@ class FlowTools:
         ):  # what blocks acceptance (owner, Q-TRUST-1 (c); spec Sec. 5.5.2, item 5); returning is never refused
             if report.checks == "failed":
                 raise Refusal("checks_failed", f"the lab's checks of {report.id} failed ({'; '.join(f'{f.check} of {f.key}' for f in report.check_findings)}): return it with the reason, so the student can correct it")  # fmt: skip
-            if owed := [
-                t.id
-                for t in unaudited(
-                    sub.notebook, [report], self.trials.released_candidates()
-                )
-                if t.id == report.id or t.id in report.candidates
-            ]:  # a flagged candidate's audit too (security scan of D-136)
-                raise Refusal("audit_pending", f"the skeptic's audit of {', '.join(owed)} is not written yet: wait for audit.submitted, or return the report")  # fmt: skip
+            if why := self.audit_block(report):
+                raise Refusal("audit_pending", why)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip

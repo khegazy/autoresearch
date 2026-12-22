@@ -462,10 +462,18 @@ class CheckFinding(Strict):
 
     ``check`` is ``not_varied`` (no two trials differ in ``key`` among the lab-recorded overrides), ``no_effect`` (two trials that
     differ only in ``key`` wrote identical declared output files) or ``config_mismatch`` (a trial's ``config_reported.yaml`` does not
-    show the value the lab recorded for ``key``); ``detail`` is a sentence written by the lab.
+    show the value the lab recorded for ``key``, or is absent). ``config_unread`` and ``outputs_unread`` say the lab could not read the
+    trial's configuration, or has no hashes of its declared outputs, so the check could not run for it (they fail the checks, like a mismatch,
+    and tell the skeptic and the student that the fault may be the lab's). ``detail`` is a sentence written by the lab.
     """
 
-    check: Literal["not_varied", "no_effect", "config_mismatch"]
+    check: Literal[
+        "not_varied",
+        "no_effect",
+        "config_mismatch",
+        "config_unread",
+        "outputs_unread",
+    ]
     key: SweptKey
     detail: str
 
@@ -1458,13 +1466,18 @@ class Output(Strict):
     bytes: int = Field(ge=0)
 
 
+REPORTED_ATTEMPTS = 3  # reads of a finished trial's configuration and outputs before the lab gives up (``RunResult.reported``)
+
+
 class RunResult(Strict):
     """``state/runs/<id>/result.json``: facts only, no state, rewritten as facts arrive (spec Sec. 3.4).
 
     ``charge_node_hours`` is the trial's reserved size until the job's accounting arrives
     (``charge_source`` ``reserved``), then its share of the job's charge (``sacct``); both are
     whole milli-node-hours written as node-hours. ``config_reported_sha256`` and ``outputs``
-    are filled by the scorer's side, not by the submission code.
+    are read by ``serve`` after the trial's end (``Submission.read_reported``): ``reported`` is ``pending`` until a read has come back
+    (``read``: the file may still be absent) and ``unread`` after ``reported_attempts`` reached
+    :data:`REPORTED_ATTEMPTS` failed reads (a stall or a file system error), when the lab could not read them.
     """
 
     server: Literal["visible", "hidden"]
@@ -1477,6 +1490,8 @@ class RunResult(Strict):
     charge_source: Literal["reserved", "sacct"] = "reserved"
     config_reported_sha256: Sha256 | None = None
     outputs: list[Output] = []
+    reported: Literal["pending", "read", "unread"] = "pending"
+    reported_attempts: int = Field(0, ge=0)
 
 
 class SeedRerun(Strict):
