@@ -2827,3 +2827,46 @@ no formula). Hand-computed test: a prediction `u + eps sin(2 pi x)` gives `eps l
 `lam_k = 4 sin^2(pi k h)`, 1.603e-4 for eps = 0.01. A change of the evaluator is a new evaluator version, so saved outputs are scored
 again under it. *Reverse if:* the stand-in prefers a residual from the network itself (autograd at fresh points), which the evaluator cannot do
 from a saved prediction.
+
+**D-138. Key findings: the held claim, the routes and the lab's own finding (package E of the Phase 2 build, 22 Dec 2026).**
+Built to spec Section 5.5.8 and Plan L339-405. Where the plan or spec left a choice:
+(1) *The claim is held outside the notebook.* The notebook is mounted read-only into every agent, so a held claim cannot sit in the finding's record. The record
+holds a placeholder and empty `not_yet_done`, `affects` and `references`; the author's text waits in `state/held_findings/<F-id>.json` (mode 0600) and moves
+into the record at the release, in this order so that a crash repeats what is left: the sealed file, the event `key_finding.released` (the claim in `data.text`,
+which the news line labels as the named student's words; never in the summary, which pings carry), the record, then the deletion of the held file. The thread's
+first message says only that it exists. The skeptic reads the claim in `lab_state` (`assignment.finding`) and nowhere else. *Reverse if:* agents are given
+a view of the notebook that the lab filters, so the record may hold the claim.
+(2) *`key` and `route` are two things.* `key` is the author's request, `route` is what the lab did: `none`, `author`, `postdoc` or `automatic`. A key finding at
+zero allowance is posted as ordinary (`route` none, claim released) with `key` kept, so the postdoc's cross-check list (`LabView.cross_check`: key, `warranted`
+unset, not retracted) shows it; `promote_finding` with `warranted` true opens its thread and pushes it.
+(3) *The skeptic starts from the record.* `flow_tools.unaudited` owes a quick check to a key finding of route `author` or `postdoc` whose claim is held;
+`Checkers.start_audits` calls `Checkers.audit(finding)`. The spec said package E calls `audit` itself; D-136's rule (records, not calls) makes a crash between the
+write and the call harmless, so the spec line was changed. A `pass` pushes the claim; `concerns` and `fail` keep it held and tell the postdoc, who may push it.
+(4) *The allowance* (C-17) is `allowances.unwarranted_key_findings` (3) minus the author's key findings the postdoc judged unwarranted, least over the problems
+named. The brief said "the third unwarranted key finding is posted as ordinary"; I read it as the one after three were judged unwarranted. *Reverse if:*
+the owner means the third one posted, not the third one judged: then count all key findings with `warranted` not true.
+(5) *The automatic route* flags a candidate at the release time (`Candidate.key_finding`, set in `TrialTools.step` from released rounded scores only, so no hidden value is
+read) when it beats the best released accepted candidate before it by more than max(`delta`, `key_finding_se_multiple` x the baseline's noise sd x sqrt(2/k)), k =
+`acceptance.seeds` (C-48). The first accepted candidate is never flagged, because nothing is better than it yet; without noise runs the margin is `delta`. The lab's
+finding has the lab as originator, no thread, no skeptic and an expected list without the candidate's student. *Reverse if:* the first candidate should count as a key finding
+against the baseline.
+(6) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); a number check on a finding's claim (a claim is
+text of at most 240 characters; the plan names a check only for report text); the lab's own retraction when its evidence is retracted (no such event exists).
+
+**D-139. Key findings: the sealed code, gate 5, questions, the Stop rule and delivery (package E, 22 Dec 2026).**
+(1) *`autoresearch/sealed.py` is written once.* `Sealed`/`Entry` with `read_sealed`, `write_sealed`, `seal_entry` and `unseal` over `state/sealed/<id>.json`. Every function reads and
+writes the file, so a restart keeps entries sealed and the deadline. An entry has a `value` beside `text` and `at` (the response kind of a finding; the spec had `{text, at}`).
+`unseal` opens the file when every expected agent has an entry or the deadline has come; the finding's tool and `step_findings` then copy the entries to the record and write one
+`key_finding.finalized` with the tally. A response after the unsealing goes straight to the record. *Reverse if:* Phase 3 meetings need a different sealing rule.
+(2) *Gate 5* is in `Submission.check_call` after gate 1 and before `require_summary`, from phase 2: `gate_key_finding` while `owed_responses` is not empty, i.e. a pushed key finding
+(route other than `none`, claim released) whose sealed file expects the student, with no response of the student and no unanswered question of the student to its author. A replaced student owes
+nothing. Gate 6 stays the settled-batch rule (Q-TRUST-3 (a)); nothing was built for it.
+(3) *Retraction* is final. It removes the responses `use`, `test` and `stop` (not `no_effect` or `disagree`) from the record or the sealed file and rewrites the file with `round`
++ 1 and a new deadline, so each student that relied on the finding owes a new response and gate 5 applies again.
+(4) *Questions.* At most `allowances.questions_per_finding` per student per finding. The text is stored with the answer on the finding. Your own finding, a lab-written one, a held one and one of a
+replaced author are refused. `msg_id` is the lab's own counter (`Q1`...), not a the_lab.api message id. Question and answer reach the other side as news (`finding.asked`,
+`finding.answered`, text as data), as `request.replied` does (D-105).
+(5) *The Stop rule* (Plan L401): a student at phase 2 is blocked at Stop while a question on its own finding is unanswered, under the usual bound of blocks in a row.
+(6) *Delivery* uses the PostToolUse path that exists (at-least-once through the ack, 8 KiB, oldest first, a line saying how many wait). New: the originator of an item is never told it
+(`data.skip`); the compaction text lists the findings a student owes, claims as data; the digest has a "Key findings" section of ids, authors, categories and counts, no claim.
+(7) *A `stop` response* has no mechanical effect: the tool returns a note that it takes effect only for a replicated or postdoc-agreed finding. *Reverse if:* the owner wants the lab to pause the student.

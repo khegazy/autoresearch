@@ -93,7 +93,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "planted.failed": ("owner", True, "hidden"),
     "pings.channel_failed": ("owner", True, "operations"),
     "key_finding.posted": ("professor", False, "research"),
-    "key_finding.finalized": ("professor", False, "research"),
+    "key_finding.finalized": ("professor", False, "research"),  # the responses to a key finding were unsealed (all in, or the deadline passed): the tally only (``FlowTools.settle_finding``; phase 2)
+    "key_finding.released": ("journal", False, "research"),  # a key finding's claim was released to every student and the postdoc: the claim rides in ``data.text``, never in the summary, which pings carry (``FlowTools.release_finding``)
+    "key_finding.held": ("journal", False, "research"),  # the skeptic's quick check of a key finding did not pass: news for the postdoc (``data.agent``), which cross-checks it (``promote_finding``)
+    "finding.retracted": ("journal", False, "research"),  # the postdoc retracted a pushed finding: news for everyone, and the responses that relied on it are open again (``set_finding_status``)
+    "finding.asked": ("journal", False, "research"),  # a question on a finding reached its author (``data.agent``; ``ask_finding_author``); wakes an idle author
+    "finding.answered": ("journal", False, "research"),  # the author's answer reached the asker (``data.agent``; ``answer_finding_question``)
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
@@ -154,6 +159,10 @@ AGENT_TEXT = {
     "agent.no_progress": "Its last message",
     "agent.idle": "Its last message",
     "intent.notice": "The peer's words",
+    "key_finding.released": "The claim",
+    "finding.retracted": "The postdoc's reason",
+    "finding.asked": "The question",
+    "finding.answered": "The answer",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 

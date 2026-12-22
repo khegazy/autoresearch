@@ -33,7 +33,7 @@ from typing import Any
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, unaudited
+from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, finding_text, unaudited
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -337,7 +337,7 @@ class Checkers:
         return self.assign("skeptic", target=target.id, kind=kind, inputs=[target.id, *trials], problem=problem, detail={"author": author, "commit": commit, **source})  # fmt: skip
 
     def start_audits(self) -> None:
-        """Start the audit of every report and every gap-flagged released candidate whose audit is owed (:func:`~autoresearch.flow_tools.unaudited`), once each.
+        """Start the audit of every report, every gap-flagged released candidate and every key finding (its quick check, package E) whose audit is owed (:func:`~autoresearch.flow_tools.unaudited`), once each.
 
         The triggers are records, not calls: ``FlowTools.submit_report`` writes a report with ``audit`` ``None`` and ``TrialTools.step`` writes
         ``gap_flag`` at the release time, so a crash or a failed clone between the record and the start loses nothing. A target is started when
@@ -346,7 +346,7 @@ class Checkers:
         step, once per target per step (the cost is one listing of the audits and of the candidates).
         """
         sub = self.sub
-        for target in unaudited(sub.notebook, list_records(sub.notebook, Report), self.trials.released_candidates()):  # fmt: skip
+        for target in unaudited(sub.notebook, list_records(sub.notebook, Report), self.trials.released_candidates(), list_records(sub.notebook, Finding)):  # fmt: skip
             if not (self.folder(f"skeptic-{target.id}") / "resume.json").exists():
                 try:
                     self.audit(target)
@@ -812,6 +812,15 @@ class Checkers:
             out["may_still_run"]["rerun_left"] = not any(
                 sub.runs[t].kind == "skeptic_rerun" for t in runs
             )
+            if a.target.startswith(
+                "F-"
+            ):  # the quick check: the one view of a held claim (spec Sec. 5.5.8), written by the author and shown as such
+                f = find_record(sub.notebook, Finding, a.target)[0]
+                text = finding_text(sub, f)
+                out["finding"] = {
+                    "from": f.originator, "category": f.category, "evidence": f.evidence, "evidence_trials": f.evidence_trial_ids,
+                    "claim": show(text["claim"], "text"), "not_yet_done": show(text["not_yet_done"], "text"), "affects": text["affects"], "references": text["references"],
+                }  # fmt: skip
             if a.target.startswith("C-P-"):
                 row = next(
                     (

@@ -91,6 +91,13 @@ talk to students and the professor). The project's files take precedence on codi
   `reply_request`, and settle who continues. Use `preflight` to read an intent's matches and answers or to search
   free text, `similar_idea_notes` before you write a note with `post_idea_note`, and `comment_idea_note` to add to
   a note. *Why:* the board is how duplicate work is found before a budget is spent on it.
+- **Key findings (from phase 2).** A student's key finding is pushed to everyone after a skeptic's quick check; the
+  lab also writes one itself when a candidate beats the best verdict by more than the seed noise. `lab_state` lists the key
+  findings to cross-check: judge each with `promote_finding` (`warranted` true pushes it, even when the quick
+  check raised concerns; false counts against its author's allowance of three). Retract a finding that is wrong, or
+  that its evidence no longer supports, with `set_finding_status` (`retracted` is final and reopens the responses of
+  students who relied on it); `replicated` marks one confirmed. *Why:* students stop their own work for a key
+  finding, so a wrong one costs every student's budget.
 - **When a student writes its handoff.** A student writes its handoff note only after a closing report of its
   approach was approved by the professor, or a report of it was rejected. Until then tell it to finish the approach,
   and do not tell it to write the handoff while its candidate is under hidden evaluation: the lab wakes it with the

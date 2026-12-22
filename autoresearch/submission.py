@@ -90,6 +90,7 @@ from autoresearch.records import (
     ApprovalRequest,
     Assignment,
     Commit,
+    Finding,
     PoolExtension,
     Problem,
     Record,
@@ -115,6 +116,7 @@ from autoresearch.records import (
     write_state_json,
 )
 from autoresearch.scoring import create_run
+from autoresearch.sealed import read_sealed
 from autoresearch.trial import (
     RUN_PREFIX,
     build_script,
@@ -305,6 +307,19 @@ class Communication(Keys):
     handoff_max_chars: int = Field(
         12000, ge=1
     )  # PROPOSED (spec R5-31, D-050): all fields of a problem's handoff note together
+    claim_max_chars: int = Field(
+        240, ge=1
+    )  # from phase 2: a key finding's claim (spec Sec. 2.3)
+    key_finding_response_hours: float = Field(
+        24, gt=0, allow_inf_nan=False
+    )  # from phase 2: the seal deadline of the responses to a key finding
+
+
+class Allowances(Keys):
+    """``allowances`` (Sec. 2.3), the two of phase 2: per student and problem, the key findings the postdoc may judge unwarranted before a new one is posted as ordinary (C-17); per student and key finding, the questions it may ask."""
+
+    unwarranted_key_findings: int = Field(3, ge=0)
+    questions_per_finding: int = Field(2, ge=1)
 
 
 class PrimaryScore(Keys):
@@ -325,6 +340,9 @@ class Acceptance(Keys):
     delta: float | None = Field(None, ge=DELTA_MIN)
     alpha: float = Field(0.05, gt=0, lt=1)
     seeds: int = Field(10, ge=2)
+    key_finding_se_multiple: float = Field(
+        2, gt=0, allow_inf_nan=False
+    )  # from phase 2: the automatic key finding's margin is max(delta, this x the standard error of the difference of two k-seed means), log units (C-48)
 
 
 class Ranking(Keys):
@@ -442,6 +460,7 @@ class Settings(Keys):
     jobs: Limits = Limits()
     project: ProjectKeys
     communication: Communication = Communication()
+    allowances: Allowances = Allowances()
     checkers: CheckersConfig = CheckersConfig()
     acceptance: Acceptance
     ranking: Ranking = Ranking()
@@ -1213,7 +1232,11 @@ class Submission:
     def check_call(
         self, agent: Agent, arguments: SubmitTrial
     ) -> tuple[Approach, Template, dict[str, Any]]:
-        """Gates 1 and 2 of Sec. 5.3: the approach, the template, the seeds and the overrides (pure checks, run twice per call).
+        """Gates 1, 2 and 5 of Sec. 5.3: the approach, the key findings owed, the template, the seeds and the overrides (pure checks, run twice per call).
+
+        From phase 2, gate 5 refuses while a pushed key finding of another student awaits this student's response (:meth:`owed_responses`); an open
+        question of the student to the finding's author lifts it for that finding until the author answers. Gate 6 (:meth:`require_summary`) is the
+        settled-batch rule and is unchanged (Q-TRUST-3 (a)).
 
         An agent whose folders are over the limits (``folder_over``) is refused first, so that no
         bundle is made of a clone that is too large: it must delete files before it submits.
@@ -1226,7 +1249,7 @@ class Submission:
         Raises
         ------
         Refusal
-            ``folder_over``, ``not_found``, ``approach_not_agreed`` or ``invalid``.
+            ``folder_over``, ``not_found``, ``approach_not_agreed``, ``gate_key_finding`` or ``invalid``.
         """
         if reason := self.folder_over(agent.lab_id):
             raise Refusal("folder_over", reason)
@@ -1241,6 +1264,10 @@ class Submission:
                 "approach_not_agreed",
                 f"{approach.id} is {approach.status}; the postdoc has to agree to it first",
             )
+        if self.lab.lab.phase >= 2 and (
+            owed := self.owed_responses(agent.lab_id)
+        ):  # gate 5 (spec Sec. 5.3): before gate 6
+            raise Refusal("gate_key_finding", f"{', '.join(f.id for f in owed)} {'is a key finding that asks' if len(owed) == 1 else 'are key findings that ask'} for your response: call respond_key_finding (use, test, stop, no_effect or disagree), or ask its author with ask_finding_author, then try again")  # fmt: skip
         self.require_summary(agent, approach.id)
         template = self.lab.templates.get(arguments.template)
         if template is None or arguments.template != approach.template:
@@ -1954,6 +1981,27 @@ class Submission:
         if record.status not in ("agreed", "student_choice_stands") or ended or self.agent_state(record.student) == "replaced":  # fmt: skip
             return None
         return {"batch": settled[0], "seq": settled[1]}
+
+    def owed_responses(self, student: str) -> list[Finding]:
+        """Return the key findings whose response ``student`` owes: gate 5 of spec Sec. 5.3, the one place that says so.
+
+        Owed: a pushed key finding (``route`` not ``none``, claim released) whose sealed file (``state/sealed/<F-id>.json``, :mod:`autoresearch.sealed`)
+        expects ``student``, who has no response (sealed or unsealed) and no unanswered question to its author: the open question satisfies the
+        gate until it is answered (Plan L370). A replaced student owes nothing. A retraction opens the file again with the students whose
+        response relied on the finding, so they owe it again (:meth:`~autoresearch.flow_tools.FlowTools.set_finding_status`).
+        """
+        if self.agent_state(student) == "replaced":
+            return []
+        owed = []
+        for f in list_records(self.notebook, Finding):
+            sealed = (
+                read_sealed(self.state_dir, f.id)
+                if f.route != "none" and f.claim_released
+                else None
+            )
+            if sealed and student in sealed.expected and student not in sealed.entries and student not in f.responses and not any(q.by == student and not q.answered for q in f.questions):  # fmt: skip
+                owed.append(f)
+        return owed
 
     def require_summary(self, agent: Agent, approach: str) -> None:
         """Refuse with ``gate_checkpoint`` while ``agent`` owes a summary of ``approach``; the text names only a ``B-`` batch of its own trials.

@@ -56,7 +56,8 @@ whole design, including parts that later phases add. The list is checked against
   [Lab tools and hooks](../design/lab_tools.qmd) and [Submitting trials](../design/submission.qmd).
 - **Built for Phase 2 (package A, 22 December 2026, review pending):** the board, described under "The board (Phase 2)"
   below. It is offered only when `lab.phase` is 2 or more.
-- **Not built (Phases 2 and 3):** the skeptic, the code reviewer and the investigator; key findings,
+- **Built for Phase 2 (package E, 22 December 2026, review pending):** key findings, described under "Key findings (Phase 2)" below.
+- **Not built (Phases 2 and 3):** the skeptic, the code reviewer and the investigator;
   the library, checkpoints and meetings; the
   deadline for a screening report (D-047) and the count of *Engineer* verdicts (D-046);
   refinement and ablation (D-039, D-052, D-053); the closing checks; a student moving to
@@ -567,6 +568,37 @@ labeller (the build agent) and are not an independent judgment. The rule that `m
 must overlap (added after review) leaves every figure at 0.4 and above unchanged and raises the precision at 0.3 from
 0.29 to 0.32. The labels and the script are kept outside the
 repository, because the notes are the owner's private research; no note text is in the repository.
+
+## Key findings (Phase 2)
+
+From `lab.phase: 2` a result that other students should not miss can be pushed to all of them at once, without waiting for a report
+(spec Sections 5.5.8, 3.4 and 5.4; decisions D-138 and D-139). At phase 1 none of these tools is offered and nothing else changes.
+
+1. **Posting.** `post_finding` takes the problems, a claim of at most 240 characters (`communication.claim_max_chars`), a category, the scored trials it
+   rests on, what it affects and what is not yet done, and `key`. The lab fills in the seeds, the cases and the working scores from its score
+   records; no agent types them. Every reference goes through `Library.require`. An ordinary finding (`key` false) is on the board at once.
+2. **The claim is held.** A key finding is written with a placeholder for the claim; the claim itself waits in `state/held_findings/<F-id>.json`,
+   outside the notebook that agents can read. Everyone is told only that a key finding exists, its category and the lab's evidence. The skeptic is started
+   from the record (`unaudited`, then `Checkers.start_audits`), reads the claim in `lab_state`, and writes an audit. A `pass` releases the
+   claim (`key_finding.released`); `concerns` or `fail` keeps it held and tells the postdoc, who may release it with `promote_finding`. In the hook text the claim is
+   labelled as data from the named student, with no authority over the reader, and it is not told to its own author.
+3. **Responses stay sealed.** Each student that was a student at the release owes `respond_key_finding` (`use`, `test`, `stop`, `no_effect`,
+   `disagree`, with a reason). The answers are kept in `state/sealed/<F-id>.json` (`autoresearch/sealed.py`, written once so that
+   Phase 3 meetings can use it) and nobody reads them until all are in or the deadline (`communication.key_finding_response_hours`, 24) passes. The lab then copies them into the finding and says
+   how many answered. A restart reads the file again and loses nothing.
+4. **Gate 5.** `submit_trial` is refused (`gate_key_finding`) while a pushed key finding awaits the student's response. An open question to the author lifts
+   the gate for that finding until the author answers. Gate 6 stays the settled-batch rule (Q-TRUST-3 (a)).
+5. **Questions.** `ask_finding_author` posts the question in the finding's thread and tells the author as news; the earlier questions and answers come back with the
+   reply. `answer_finding_question` tells the asker. An author may not stop while a question on its own finding is unanswered.
+6. **Retraction.** `set_finding_status` with `retracted` (final) tells everyone, removes the responses that relied on the finding (`use`, `test`, `stop`) and opens them again
+   with a new deadline.
+7. **The lab's own finding.** When a candidate's verdict is released and its rounded score beats the best released one before it by more than
+   max(`delta`, 2 x the baseline's seed-noise sd x sqrt(2/k)) (k is `acceptance.seeds`), the lab writes a key finding itself and pushes it at once: it holds no agent text and
+   no hidden value, so it needs no quick check. Its student is not asked to respond.
+8. **The allowance.** Three key findings of a student that the postdoc judged unwarranted use up its allowance; the next is posted as ordinary and waits in the postdoc's cross-check list.
+9. **Digest.** From phase 2 the digest counts the period's new key findings, those still held, those with an open question and those retracted, by id and never with a claim.
+
+Delivery needs no new mechanism: the hook text already carries at most 8 KiB of the oldest undelivered items with a line saying how many wait, and only the ack moves the cursor.
 
 ## Confidence
 

@@ -413,11 +413,13 @@ class Response(Strict):
 
 
 class FindingQuestion(Strict):
-    """A question about a finding."""
+    """A question about a finding, and its answer once there is one. ``msg_id`` is the lab's own number of it (``Q1``, ``Q2``, ...); the text is kept so that ``ask_finding_author`` can show it to the next asker (spec Sec. 5.5.8)."""
 
     by: Agent
     msg_id: str
     answered: bool
+    question: str = ""
+    answer: str | None = None
 
 
 class Finding(Record):
@@ -1551,6 +1553,9 @@ class Candidate(Strict):
     )
     gap_flag: bool | None = (
         None  # Phase 2, set at the verdict's release: its rounded full score is above ``evaluation.overfit_gap`` log units worse than its working scores (spec Sec. 5.5.2, item 2); the one place the flag is stored
+    )
+    key_finding: bool | None = (
+        None  # Phase 2, set at the verdict's release of an accepted candidate: its rounded full score beats the previous accepted candidate's by more than the key-finding margin (spec Sec. 5.5.8); ``FlowTools.step`` writes the finding
     )
 
     @model_validator(mode="after")

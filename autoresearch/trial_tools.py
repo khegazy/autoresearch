@@ -662,7 +662,9 @@ class TrialTools:
            score ``working_mean(trials, log=True)``, above ``evaluation.overfit_gap``; never while that is null), then append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
            (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
            the reservation up (:meth:`Submission.release`); a verdict already in the log has its reservation given
-           up again, which does nothing if it was (a crash between the two writes).
+           up again, which does nothing if it was (a crash between the two writes). From phase 2 an accepted candidate also gets ``key_finding``
+           (spec Sec. 5.5.8, *mine*): true if its rounded score beats the best released accepted one before it by more than
+           max(``delta``, ``acceptance.key_finding_se_multiple`` x the baseline's seed-noise sd x sqrt(2 / ``acceptance.seeds``)) (C-48); ``FlowTools.step_findings`` then writes the lab's finding.
         """
         sub = self.sub
         known = {c.id for c in self.candidates()}
@@ -711,6 +713,34 @@ class TrialTools:
                     and (w := self.working_mean(c.trials, log=True)) is not None
                 ):  # the gap flag (spec Sec. 5.5.2, item 2): released values only, g = full_rounded - w; ``Checkers.step`` starts the audit
                     c.gap_flag = c.rounded_full_score - w > gap
+                    write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
+                if (
+                    sub.lab.lab.phase >= 2
+                    and c.verdict == "accepted"
+                    and c.kind == "candidate"
+                    and c.rounded_full_score is not None
+                    and (delta := sub.lab.acceptance.delta) is not None
+                ):  # the automatic key finding (spec Sec. 5.5.8): released values only, at the release time, never when the hidden runs end
+                    try:
+                        spread = self.noise_spread(c.problem)[1]
+                    except (
+                        ValueError
+                    ):  # too few scored noise runs: the margin is delta alone
+                        logger.warning(
+                            "%s: no noise spread, so the key-finding margin is delta",
+                            c.problem,
+                        )
+                        spread = 0.0
+                    margin = max(
+                        delta,
+                        sub.lab.acceptance.key_finding_se_multiple
+                        * spread
+                        * math.sqrt(2 / sub.lab.acceptance.seeds),
+                    )  # C-48: the standard error of the difference of two k-seed means
+                    earlier = [x.rounded_full_score for x in self.candidates(c.problem) if x.kind == "candidate" and x.id in given and x.verdict == "accepted" and x.number < c.number]  # fmt: skip
+                    c.key_finding = (
+                        bool(earlier) and min(earlier) - c.rounded_full_score > margin
+                    )
                     write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
                 given.add(c.id)

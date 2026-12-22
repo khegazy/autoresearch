@@ -187,6 +187,7 @@ SPEC_EVENTS = {
     "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released", "intent.notice", "citation.flagged", "problem.ready",  # the journal-only events (never a ping)
     "checker.limit_reached", "audit.submitted", "review.submitted", "investigation.submitted",  # checker sessions (phase 2, spec Sec. 5.5.1)
     "audit.refused",  # a report's audit cannot start (package D, D-136; spec Sec. 8)
+    "key_finding.released", "key_finding.held", "finding.retracted", "finding.asked", "finding.answered",  # key findings (package E, D-138; spec Sec. 8)
 }  # fmt: skip
 
 
