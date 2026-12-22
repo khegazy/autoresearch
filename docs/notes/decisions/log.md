@@ -2473,3 +2473,12 @@ decisions, and what would reverse each.
   test waited 30 s needlessly.
 - **Cost.** A fetch or scorer container whose `podman run` times out is killed by `subprocess.run` before `rm`, which
   probably leaves its mount (not measured; one per time-out). Ending an agent whose client does not exit waits 30 s.
+
+**D-118. The submission site tests find their own job (site tests, 21 Dec 2026).**
+- **Why.** `test_cancelling_every_trial_of_a_running_job_lets_the_job_end_by_itself_and_charges_it` failed on 21 Dec,
+  on this branch and on the 19 Dec commit it had passed on. It named its job `B-000002`, but the lab had numbered
+  another run's batch `B-000002` first, so the test read one job's `sacct` row and another job's charges. Two probe
+  runs showed the lab right: the cancelled trials' own job carried `slurm_elapsed_s` and `slurm_nodes`, and both
+  trials were charged from them (`charge_source` `sacct`).
+- **What is changed.** The three tests that named their batch (`B-000001`, `B-000002`) take it from their first
+  trial (`Submission.runs[...].batch`). Test code only. The file passes on Perlmutter: 4 passed.
