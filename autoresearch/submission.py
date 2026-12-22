@@ -1817,6 +1817,10 @@ class Submission:
         ]
         return [(request, decided.get(request.id)) for request in found]
 
+    def hidden_requests(self) -> set[str]:
+        """Return the ids of the approval requests whose subject is hidden (:attr:`Subject.hidden`): the one list that every view of approvals, events and decisions to the postdoc, a student or the stand-in leaves out. The owner's console and the request's own investigator are shown them."""
+        return {r.id for r, _ in self.approvals() if r.subject.hidden}
+
     def subject(self, approach_id: str, trials: list[str]) -> Subject:
         """Build a gate-9 ``large_compute`` subject from the pending trials (Sec. 3.4): the one function for issuing and for checking.
 
