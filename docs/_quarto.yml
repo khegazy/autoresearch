@@ -58,6 +58,8 @@ website:
             href: design/submission.qmd
           - text: "Lab tools and hooks"
             href: design/lab_tools.qmd
+          - text: "The reference library"
+            href: design/library.qmd
           - text: "Backup and restore"
             href: design/backup.qmd
           - text: "The test lab"

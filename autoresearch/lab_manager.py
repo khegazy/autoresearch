@@ -76,6 +76,7 @@ from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
+from autoresearch.library import Library
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
 from autoresearch.records import (
@@ -759,6 +760,7 @@ async def serve(
                 events=events, decisions=decisions,
                 clients={"visible": api, "hidden": hidden_api}, agent_state=lambda agent: sessions.read_record(agent).state,
                 folder_over=lambda agent: sessions.folder_over.get(agent), fetch=fetch, provenance=provenance(settings, private, lab.paths.site_file), bundle=bundle,
+                library=Library(lab.paths.library, events, contact=settings.library.contact),
             )  # fmt: skip
             submission.configure_servers()
         after_step(7)
@@ -1245,7 +1247,13 @@ def _lab_tools(
         flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
         gets, posts = view.routes(lock)
         hooks |= gets
-        tools = [*submission.tools(), *trials.tools(), *view.tools(), *flow.tools()]
+        tools = [
+            *submission.tools(),
+            *trials.tools(),
+            *view.tools(),
+            *flow.tools(),
+            *(submission.library.tools() if submission.library else []),
+        ]
         steps, threads, candidates = (
             [submission.step, trials.step, flow.step],
             flow.lab_threads,

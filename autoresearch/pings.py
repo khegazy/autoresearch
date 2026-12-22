@@ -111,6 +111,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a student was replaced, that its open requests were closed, and that the successor needs a share (D-081) (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
+    "citation.flagged": ("journal", False, "research"),  # a fetched commit cites a key the library lacks or has not verified in a ``# Ref:`` comment: news for its author and, as a second event, the postdoc (``Library.flag_citations``; ``lab_view.ADDRESSED``)
     "relay.sent": ("journal", False, "research"),
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip

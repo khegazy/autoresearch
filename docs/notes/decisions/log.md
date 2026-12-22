@@ -2572,3 +2572,22 @@ owner-only section is computed when the owner's page is rendered, as the Hidden 
 given tools: dissents through `reply_request(dissent)`, the postdoc's case and withdrawal through `propose_change`, and a
 declined proposal refused at `report_fault` without a new evidence id. Spec Section 5.5.7. *Reverse if:* the owner wants
 patched hidden runs never to execute agent-written code, which would return the tool to Q-TRUST-6 (b).
+
+**D-127. The library and the citation check (package B, Phase 2, 22 Dec 2026).**
+`autoresearch/library.py` holds the four library tools (`library_add`, `library_verify`, `add_evidence_card`,
+`library_search`; phase 2, every role), the arXiv and Crossref lookups with a cache in `lookups.json`, the citation check
+(`Library.unverified` and `require`: `submit_report` and `post_idea_note`, refusal `unverified_reference`) and the `# Ref:`
+scan at each fetch (`citation.flagged`, two journal events, never a refusal). Choices the spec left open: (1) BibTeX is read
+with `pybtex` 0.26.1 and written by the lab's own five-line writer, because `pybtex`'s writer doubles LaTeX escapes on every
+rewrite; arXiv's XML is read with `defusedxml`. (2) A reference passes when the title ratio is at least 0.9 (SP-lookup) and
+the first author's surname matches, as the spike measured; every other author named must also be among the source's (the spec
+says "surnames"), which the spike did not measure. (3) Lookups run in the tool's `prepare` step, outside the lab's lock, and
+send only the identifier with the client name `lab-reference-check/1.0`; a new optional key `library.contact` adds an address
+for Crossref only. (4) `library_verify` also returns `state`, with `could_not_verify` for a network failure, so an outage is
+never a pass and is not cached. (5) `library_add` without `bibtex` writes the entry from the source's record (still
+`verified: false` until `library_verify`); a plain URL needs `bibtex` and is verified only by the professor's (or the
+stand-in's) console button. (6) A library key in an idea note must be verified, as in a report. (7) The `# Ref:` range is the
+lines added since the approach's previous agent-run commit (the main branch for the first), flagged once per commit and key
+while `serve` runs. (8) `lab_git` decodes with `errors="replace"` so an agent's non-UTF-8 file cannot skip the scan. Spec
+Sections 2.3, 3.3, 5.2, 5.5.2, 5.5.8; design page `docs/design/library.qmd`. *Reverse if:* the owner wants the first author
+only (drop the co-author loop in `compare`), or wants a flag to refuse the fetch (it then moves into `fetch_commit`).

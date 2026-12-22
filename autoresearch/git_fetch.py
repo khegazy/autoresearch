@@ -126,6 +126,7 @@ def lab_git(repo: Path, *args: str) -> str:
         [*command, *args],
         capture_output=True,
         text=True,
+        errors="replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
         env=env,
         check=False,
         timeout=600,

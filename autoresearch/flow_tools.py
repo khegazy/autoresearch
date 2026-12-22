@@ -39,6 +39,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.lab_view import LabView, has_work
+from autoresearch.library import KEY
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -566,10 +567,23 @@ class FlowTools:
         Refusal
             ``not_found`` for an id that names nothing an author may cite (a hidden run included), ``invalid`` for a
             text over the caps (``records.IdeaNote``), a leading lab voice, more than 8 ``prompted_by`` entries, or an
-            originator the record's ``Originator`` type refuses. Library keys in ``prompted_by`` (spec Sec. 3.3) are
-            refused until the library tools exist: only lab ids are checked.
+            originator the record's ``Originator`` type refuses. From phase 2 a ``prompted_by`` entry that is not a lab id
+            may be a library key (spec Sec. 3.3), which must be verified (``unverified_reference``); at phase 1 it is
+            ``not_found`` like any other text.
         """
-        for cited in [*prompted_by, *([] if belongs_to == "outside" else [belongs_to])]:
+        keys = [
+            c
+            for c in prompted_by
+            if self.sub.library is not None
+            and self.sub.lab.lab.phase >= 2
+            and KEY.match(c)
+        ]  # a lab id has a hyphen, a key none
+        if keys:
+            self.sub.library.require(keys, "the idea note")
+        for cited in [
+            *(c for c in prompted_by if c not in keys),
+            *([] if belongs_to == "outside" else [belongs_to]),
+        ]:
             if not LAB_ID.fullmatch(cited) or not self.names(cited):  # an id, never a path or a glob pattern: ``names`` globs the notebook with it  # fmt: skip
                 raise Refusal("not_found", f"no {cited}")
         record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to, professor_words=professor_words)  # fmt: skip
@@ -1124,6 +1138,10 @@ class FlowTools:
                 "invalid",
                 "a table cell is a placeholder such as {{T-000123:rel_l2}} or the id of an existing record, with no other digit",
             )
+        if (
+            sub.library is not None and sub.lab.lab.phase >= 2
+        ):  # the citation check (Plan L550; spec Sec. 5.5.2 item 4.2)
+            sub.library.require(a.references, "the report")
         decisions = read_decisions(sub.decisions.path)
         returned = ("returned_by_postdoc", "sent_back_by_professor")
         own = [
