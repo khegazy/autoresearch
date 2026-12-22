@@ -685,12 +685,17 @@ def test_gate_1_gives_each_role_its_own_arguments(rig):
         )
     assert rig.call(rig.p.agent, "submit_checker_trial", rerun=rig.trial)["code"] == "role"  # fmt: skip
     assert rig.call(skeptic, "submit_trial", template="poisson", seeds=[0], approach="A-001")["code"] == "role"  # fmt: skip
-    assert {n: f.is_required() for n, f in SubmitTrial.model_fields.items()} == {
-        "template": True,
-        "overrides": False,
-        "seeds": True,
-        "approach": True,
-    }  # phase 1's schema
+    assert (
+        {n: f.is_required() for n, f in SubmitTrial.model_fields.items()}
+        == {
+            "template": True,
+            "overrides": False,
+            "seeds": True,
+            "approach": True,
+            "commit": False,
+            "comparison": False,
+        }
+    )  # the student's schema (package L's optional phase-2 commit and comparison); no checker argument in it
     made = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)
     run = rig.sub.runs[made["trials"][0]["id"]]
     source = rig.sub.runs[rig.trial]

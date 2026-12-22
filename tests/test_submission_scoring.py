@@ -265,7 +265,10 @@ def test_hidden_kinds_are_scored_but_never_reviewed_and_a_phase_two_lab_waits_fo
     )  # scored with the private evaluator, never reviewed or counted
     two = make_submission(
         tmp_path / "two",
-        lab_changes={"lab": {"instance": "test-lab", "site": "test", "phase": 2}},
+        lab_changes={
+            "lab": {"instance": "test-lab", "site": "test", "phase": 2},
+            "evaluation": {"noise_run": {"template": "poisson", "steps": 100}},
+        },
     )
     [t] = finish(two)
     settle_scoring(two, until="scored", trials=[t])

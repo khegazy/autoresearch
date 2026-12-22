@@ -236,7 +236,13 @@ def test_a_message_over_the_limit_or_past_the_write_counter_writes_nothing(tmp_p
 
 
 def test_from_phase_two_an_approach_names_its_intent(tmp_path):
-    lab = lab_with(tmp_path, lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}})
+    lab = lab_with(
+        tmp_path,
+        lab_changes={
+            "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
+            "evaluation": {"noise_run": {"template": "poisson", "steps": 100}},
+        },
+    )
     assert "intent" in refused(
         lab, lab.agent, "write_approach_note", "invalid", **APPROACH
     )

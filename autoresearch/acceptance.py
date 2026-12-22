@@ -232,3 +232,35 @@ def _check_grid(scores: np.ndarray, name: str) -> np.ndarray:
             f"{name} must be finite and > 0 (scores are compared on a log scale)"
         )
     return grid
+
+
+def seed_spread(scores: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return the seed-to-seed spread of one arm: the sample standard deviation of the log score over seeds, per case and overall.
+
+    The numbers the lab takes from a problem's ``noise`` runs (C-47; spec Sec. 5.5.5), for the automatic
+    key-finding margin and the boundary rates of ``what_if``. With ``S[c, s]`` the score of case ``c`` under
+    seed ``s`` and ``n`` seeds,
+
+        sd_c = sqrt( sum_s (log S[c, s] - mean_s log S[c, s])^2 / (n - 1) ),
+        sd   = sqrt( sum_s (m_s - mean_s m_s)^2 / (n - 1) ),  m_s = mean_c log S[c, s].
+
+    ``m_s`` is the per-seed score of the Welch test in :func:`acceptance_test` (Eq. (1) averaged over cases),
+    so ``sd`` is the spread that test's per-seed values have. Divisor ``n - 1`` as in the Welch test.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Positive scores, lower is better, shape ``(cases, seeds)`` with at least 2 seeds.
+
+    Returns
+    -------
+    tuple of (np.ndarray, float)
+        ``(sd_c with shape (cases,), sd)``, in natural-log units.
+
+    Raises
+    ------
+    ValueError
+        If the scores are masked, not finite, not positive, or have fewer than 2 seeds.
+    """
+    log = np.log(_check_grid(scores, "scores"))
+    return log.std(axis=1, ddof=1), float(log.mean(axis=0).std(ddof=1))

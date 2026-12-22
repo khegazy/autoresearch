@@ -127,9 +127,19 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
-def own(owner: str, default: object = PydanticUndefined, **kwargs: object) -> object:
-    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3)."""
-    return Field(default, json_schema_extra={"owner": owner}, **kwargs)
+def own(
+    owner: str,
+    default: object = PydanticUndefined,
+    *,
+    late: bool = False,
+    **kwargs: object,
+) -> object:
+    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3).
+
+    ``late`` marks an author field added after Phase 1: :func:`record_sha256` hashes it only when it is set, so a record
+    written before the field existed keeps its hash (an open approval of Phase 1 does not go stale at the upgrade).
+    """
+    return Field(default, json_schema_extra={"owner": owner, "late": late}, **kwargs)
 
 
 class Tags(Strict):
@@ -348,6 +358,9 @@ class Approach(Record):
     component_changed: str = own("A")
     data_used: str = own("A")
     builds_on: list[str] = own("A")
+    refines: Literal["baseline"] | None = own(
+        "A", None, late=True
+    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4)
     template: str = own("A")
     trial_steps: int = own("A", ge=1)
     status: Literal["proposed", "agreed", "abandoned", "student_choice_stands"] = own(
@@ -797,7 +810,7 @@ def record_sha256(record: Record, body: str) -> str:
     """Hash a record's author fields and body (spec Sec. 3.2, "Approval marks").
 
     Fields the lab or the postdoc fill later (labels ``L``, ``P``, ``PL``) are not in the
-    hash, so they never change it. ``tables`` hold placeholders, so filled numbers are not
+    hash, so they never change it. An author field added after Phase 1 (``late``, :func:`own`) is in it only when set. ``tables`` hold placeholders, so filled numbers are not
     in it either.
 
     Parameters
@@ -812,14 +825,16 @@ def record_sha256(record: Record, body: str) -> str:
     str
         64 hex digits.
     """
-    author = {
+    fields = type(record).model_fields
+    author = {n for n, f in fields.items() if "A" in f.json_schema_extra["owner"]}
+    dumped = record.model_dump(mode="json", include=author)
+    for name in [
         n
-        for n, f in type(record).model_fields.items()
-        if "A" in f.json_schema_extra["owner"]
-    }
-    return canonical_sha256(
-        {"author": record.model_dump(mode="json", include=author), "body": body}
-    )
+        for n in dumped
+        if fields[n].json_schema_extra.get("late") and dumped[n] is None
+    ]:
+        del dumped[name]  # a late field that is not set is not in the hash
+    return canonical_sha256({"author": dumped, "body": body})
 
 
 # ---------------------------------------------------------------------------------------
@@ -1170,6 +1185,7 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
     "config_reload": {"owner", "stand_in"},
+    "reference_change": {"lab_manager"},
 }
 
 
@@ -1188,7 +1204,7 @@ class Decision(Strict):
         "approval", "mark", "direction_decision", "method_disagreement",
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
-        "config_reload", "capability_rejected", "takeover",
+        "config_reload", "capability_rejected", "takeover", "reference_change",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1231,9 +1247,22 @@ class Decision(Strict):
                 "accepted",
                 "rejected",
                 "not_judged",
+                "adopted",  # a refinement's verdicts (spec Sec. 5.5.4)
+                "not_adopted",
             ):
                 problems.append(
                     "acceptance value is {verdict, rounded_full_score} only"
+                )
+        elif (
+            self.kind == "reference_change"
+        ):  # spec Sec. 3.4: {commit, source: C-id|PR-<n>}, target the problem
+            ok = isinstance(self.value, dict) and set(self.value) == {
+                "commit",
+                "source",
+            }
+            if not ok or not re.fullmatch(r"[0-9a-f]{40}", str(self.value["commit"])) or not re.fullmatch(r"C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)|PR-[0-9]+", str(self.value["source"])):  # fmt: skip
+                problems.append(
+                    "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
         elif self.kind == "alert_cleared" and not self.reason:
             problems.append("alert_cleared needs a reason")
@@ -1316,6 +1345,13 @@ class ConfigCommits(Strict):
     site_file: Commit
 
 
+class Comparison(Strict):
+    """``comparison`` of a run record: which round of a refinement's comparison, and which arm."""
+
+    round: int = Field(ge=1)
+    arm: Literal["chosen", "reference"]
+
+
 class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
@@ -1365,6 +1401,9 @@ class RunRecord(Strict):
     review_required: bool
     submitted_at: Time
     retry_of: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")] | None
+    comparison: Comparison | None = (
+        None  # from Phase 2: set only on the two batches of a refinement's comparison (spec Sec. 5.5.4)
+    )
 
     @model_validator(mode="after")
     def _id_letter_follows_kind(self) -> "RunRecord":
@@ -1424,13 +1463,26 @@ class Candidate(Strict):
     ``challenger_runs`` and ``best_runs`` (the ``H-`` ids of the two arms) are this package's
     addition: the specification lists ``seed_reruns`` but no field that names the runs. The
     outcome fields stay ``None`` until the acceptance test has run.
+
+    From Phase 2 a candidate is ``kind`` ``candidate`` (id ``C-<P>-<nn>``, with ``number`` and
+    ``level``) or ``refinement`` (the baseline's final hidden evaluation: id ``C-<P>-R<k>``, ``number``
+    and ``level`` ``None``, no acceptance test, verdict ``adopted`` or ``not_adopted``; spec Sec. 5.5.4).
     """
 
-    id: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
+    id: Annotated[
+        str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)$")
+    ]
+    kind: Literal["candidate", "refinement"] = "candidate"
     problem: ident("P")
-    number: int = Field(ge=1)
+    number: int | None = Field(None, ge=1)
     nominated_at: Time
-    level: float = Field(gt=0, lt=1)
+    level: float | None = Field(None, gt=0, lt=1)
+    compared_with: str | None = (
+        None  # source of the reference the current-best arm ran: a C-id, ``PR-<n>`` or ``baseline`` (Phase 2)
+    )
+    gap_flag: bool | None = (
+        None  # set at the verdict's release, the one place it is stored (Phase 2; package K writes it)
+    )
     commit: Commit
     approach: ident("A")
     trials: list[ident("T")]
@@ -1439,7 +1491,9 @@ class Candidate(Strict):
     challenger_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
     best_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
     seed_reruns: list[SeedRerun] = []
-    verdict: Literal["accepted", "rejected", "not_judged"] | None = None
+    verdict: (
+        Literal["accepted", "rejected", "not_judged", "adopted", "not_adopted"] | None
+    ) = None
     not_judged_reason: str | None = None
     statistic: float | None = None
     bound: float | None = None
@@ -1451,6 +1505,17 @@ class Candidate(Strict):
     evaluated_at: Time | None = (
         None  # when the lab reached the verdict; the decision is released at the first release time after it
     )
+
+    @model_validator(mode="after")
+    def _id_number_and_level_follow_kind(self) -> "Candidate":
+        refinement = self.kind == "refinement"
+        if refinement != bool(re.fullmatch(r"C-P-[0-9]{3,}-R[1-9][0-9]*", self.id)) or (self.number is None) != refinement or (self.level is None) != refinement:  # fmt: skip
+            raise ValueError(f"{self.id}: a candidate has a numeric id, number and level; a refinement has an R id and neither")  # fmt: skip
+        if self.verdict is not None and (self.verdict in ("adopted", "not_adopted")) != refinement and self.verdict != "not_judged":  # fmt: skip
+            raise ValueError(
+                f"{self.id}: verdict {self.verdict} does not fit kind {self.kind}"
+            )
+        return self
 
     def effective_runs(self) -> dict[str, list[str]]:
         """Return each arm's runs with every failed run replaced by its rerun: ``{"challenger": [...], "best": [...]}``, the runs whose scores are tested (Sec. 4, "Failed seeds in a candidate")."""

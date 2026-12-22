@@ -1011,7 +1011,7 @@ RUN = {
     "overrides": ["model.width=128"], "seed": 3, "steps": 2000, "commit": COMMIT, "branch": "idea/12",
     "pending_capabilities": [], "evaluator": {"working_commit": COMMIT, "private_commit": COMMIT, "case_set": "sel-v1"},
     "config_commits": {"lab_yaml": COMMIT, "site_file": COMMIT}, "template_sha256": "a" * 64, "data_sha256": {}, "reserved_node_hours": 0.0625, "observed_s": None,
-    "review_required": True, "submitted_at": "2026-12-14T10:00:00Z", "retry_of": None,
+    "review_required": True, "submitted_at": "2026-12-14T10:00:00Z", "retry_of": None, "comparison": None,
 }  # fmt: skip
 
 

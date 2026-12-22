@@ -111,7 +111,7 @@ PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9-]+):([A-Za-z0-9_]+)\}\}")
 # A lab id (``T-000123``, ``C-P-001-01``, ``D-2026-12-14``): the only digits allowed outside a placeholder.
 LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
-    r"|C-P-[0-9]{3}-[0-9]{2}|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
+    r"|C-P-[0-9]{3}-(?:[0-9]{2}|R[1-9][0-9]*)|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
 )
 # The pre-flight matcher (spec Sec. 5.5.8, phase2 Sec. 2.13). One threshold for everything the matcher decides: a record is a match when the
 # mean word overlap of the three structured fields is at least this, and an intent is "the same approach" as one when each of the three is.
@@ -1154,6 +1154,7 @@ class FlowTools:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
         if len(a.claim) > 200 or a.claim.splitlines() != [a.claim]:
             raise Refusal("invalid", "the claim is one line of at most 200 characters (the console shows it as the approach's one-line summary)")  # fmt: skip
+        approaches = list_records(sub.notebook, Approach)
         if sub.lab.lab.phase >= 2:
             if a.intent is None:
                 raise Refusal(
@@ -1170,13 +1171,20 @@ class FlowTools:
             if not intent.preflight_answered_at:
                 raise Refusal("gate_preflight", f"the pre-flight of {intent.id} is not answered: call answer_preflight with an answer to each of its matches and each other open problem (preflight shows them)")  # fmt: skip
             # a revision replaces the still-proposed note of the same intent (D-111), so it keeps the intent; an approach past that has used it
-            if used := [x.id for x in list_records(sub.notebook, Approach) if x.intent == intent.id and x.status not in ("proposed", "abandoned")]:  # fmt: skip
+            if used := [x.id for x in approaches if x.intent == intent.id and x.status not in ("proposed", "abandoned")]:  # fmt: skip
                 raise Refusal("gate_preflight", f"{intent.id} opened {used[0]} already: an intent and its pre-flight come before each approach, so post a new intent")  # fmt: skip
+        replaced = [old for old in approaches if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
+        if (
+            a.refines is not None
+        ):  # the baseline's start refinement (spec Sec. 5.5.4, item 1): from phase 2, one per problem, before its first accepted candidate
+            if sub.lab.lab.phase < 2:
+                raise Refusal("invalid", "refines belongs to phase 2")
+            if any(c.problem == problem.id and c.verdict == "accepted" for c in self.trials.released_candidates()) or any(o.problem == problem.id and o.refines and o.status != "abandoned" and o not in replaced for o in approaches):  # fmt: skip
+                raise Refusal("invalid", f"{problem.id} has an accepted candidate or an approach that refines its baseline already")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
         }
-        replaced = [old for old in list_records(sub.notebook, Approach) if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
         ids = [old.id for old in replaced]
         record = self.make(
             Approach, id=number, originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id,
@@ -1721,6 +1729,13 @@ class FlowTools:
 
         Run when an allocation is filed and again when an approved one is applied.
         """
+        if (
+            self.sub.lab.lab.phase >= 2 and problem.id not in self.sub.ready
+        ):  # the opening runs (spec Sec. 5.5.5)
+            raise Refusal(
+                "invalid",
+                "the problem's opening runs are not finished; you will be told",
+            )
         pool, shares = self.sub.pool(problem), self.sub.allocations(problem.id)
         others = {s: v for s, v in shares.items() if s != student}
         try:  # every student of the lab has a resume record from the lab's start (``lab_manager.start``)
