@@ -2154,6 +2154,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
      (or its one file) pass; `git apply` runs with `core.symlinks=false` and `--include`/`--exclude`; the staged tree is walked with `lstat` and
      refused if it holds anything but regular files and folders; the evaluator is copied for the container with `symlinks=True`. The owner's
      page shows the whole patch (up to `MAX_PATCH_BYTES`, the limit at filing).
+   - Item 5.2 (review round 2): the request is invisible to every agent but its investigator and to the stand-in (`Subject.hidden`); an `HW-` job stores
+     and stages from the `working_commit` the owner approved; an `HW-` scoring runs once (a `started` file before its container; after a restart a unit with it
+     and no record ends as a `lab_io` failure, the owner told by a hidden `scorer.failed`); `what_if(run)` refuses when the working commit changed since the run.
    - Item 7: only `full_eval` and `locked_test` runs are copied (not planted); `evaluation.keep_hidden_outputs_gib` is a new setting (default 2).
 
 #### 5.5.8 Board, findings, library and checkpoints (phase2 Sec. 2.9 to 2.15)
