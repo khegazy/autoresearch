@@ -84,7 +84,15 @@ from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
+from autoresearch.flow_tools import (
+    AUDIT_RANK,
+    BODY_MAX_CHARS,
+    ClearAlert,
+    FlowTools,
+    RaiseAlert,
+    audits_of,
+    unaudited,
+)
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
@@ -94,6 +102,7 @@ from autoresearch.records import (
     WIDTH,
     Alert,
     Approach,
+    Audit,
     Candidate,
     Checkpoint,
     Digest,
@@ -847,7 +856,12 @@ class Console:
             phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
+                if owed := [x.id for x in unaudited(sub.notebook, [r], self.flow.trials.released_candidates()) if x.id == r.id or x.id in r.candidates]:  # fmt: skip
+                    beside += f"<p>Audit not written yet for {t(', '.join(owed))}: you cannot accept this report until it is.</p>"
+                if r.checks != "placeholder":
+                    beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1173,7 +1187,7 @@ class Console:
         )
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark, and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
+        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
@@ -1181,7 +1195,10 @@ class Console:
             "approvals": [r for r, d in self.sub.approvals() if d is None],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
-            "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
+            "reports": sorted(
+                (r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"),
+                key=lambda r: min((AUDIT_RANK[a.verdict] for a in audits_of(r, rec(Audit))), default=AUDIT_RANK["pass"]),
+            ),  # a failed audit first, then ``concerns``, then the rest, each group in notebook order (spec Sec. 5.5.2, item 5)
             "checkers": [(role, stopped, waiting[role]) for role in CHECKER_ROLES if waiting[role] and (stopped := [a for a in held[role] if (records[a].state, records[a].stop_reason) == ("stopped", "owner_stop")])],
         }  # fmt: skip
 

@@ -19,9 +19,11 @@ from poisson1d.problem import (  # noqa: E402
     EVAL_POINTS,
     Poisson1D,
     eval_grid,
+    extra_checks,
     relative_l2,
     score_run,
 )
+from poisson1d.score import evaluate  # noqa: E402
 from poisson1d.train import train  # noqa: E402
 
 EXAMPLE_DIR = Path(__file__).parent.parent / "examples"
@@ -78,6 +80,72 @@ def test_scorer_is_exact_on_truth_and_on_known_perturbations():
     c = 0.1
     expected = c * EVAL_POINTS**0.5 / float(torch.linalg.vector_norm(u))
     assert relative_l2(u + c, PAPER) == pytest.approx(expected, rel=1e-12)
+
+
+def test_the_residual_and_boundary_checks_are_zero_at_the_exact_solution():
+    u = PAPER.u(eval_grid())
+    assert extra_checks(u, PAPER) == {"residual_rel_l2": 0.0, "boundary_error": 0.0}
+
+
+def test_the_residual_check_equals_the_hand_computed_value_for_one_wave_added_to_the_solution():
+    """Hand computation. The second difference of ``sin(2 pi k x)`` on the grid ``x_i = i/(N-1)`` is ``-lam_k sin(2 pi k x_i)``,
+    ``lam_k = 4 sin^2(pi k/(N-1))``, and the sines of different ``k`` are orthogonal on the interior points with the same sum of squares
+    ``(N-1)/2``. With ``u_pred = u + eps sin(2 pi k_slow x)`` the error's second difference is ``-eps lam_s sin(...)`` and ``u``'s is
+    ``-(a_s lam_s sin(...) + a_f lam_f sin(...))``, so the check is ``eps lam_s / sqrt((a_s lam_s)^2 + (a_f lam_f)^2)``."""
+    eps, h = 0.01, 1 / (EVAL_POINTS - 1)
+    lam = lambda k: 4 * np.sin(np.pi * k * h) ** 2  # noqa: E731
+    expected = eps * lam(1) / np.hypot(1.0 * lam(1), 0.1 * lam(25))
+    got = extra_checks(
+        PAPER.u(eval_grid()) + eps * torch.sin(2 * np.pi * eval_grid()), PAPER
+    )
+    assert got["residual_rel_l2"] == pytest.approx(expected, rel=1e-9)
+    # By hand: lam_s = 4 pi^2 h^2 = 3.9478e-5, lam_f = 4 sin^2(0.0785398) = 2.4623e-2, so the denominator is
+    # sqrt((3.9478e-5)^2 + (2.4623e-3)^2) = 2.4627e-3 and the check is 0.01 * 3.9478e-5 / 2.4627e-3 = 1.603e-4.
+    assert expected == pytest.approx(1.603e-4, rel=1e-3)
+    assert got["boundary_error"] == pytest.approx(
+        0.0, abs=1e-12
+    )  # sin(2 pi x) vanishes at both ends
+
+
+def test_the_boundary_check_is_the_larger_end_error_in_the_units_of_u_and_a_constant_has_no_residual():
+    u = PAPER.u(eval_grid())
+    got = extra_checks(u + 0.1, PAPER)
+    assert got["boundary_error"] == pytest.approx(0.1, rel=1e-12)
+    assert got["residual_rel_l2"] == pytest.approx(
+        0.0, abs=1e-12
+    )  # a constant has no second difference
+    bent = u.clone()
+    bent[0] += 0.3
+    bent[-1] -= 0.5
+    assert extra_checks(bent, PAPER)["boundary_error"] == pytest.approx(0.5, rel=1e-12)
+    only_start = u.clone()
+    only_start[0] += (
+        0.3  # the first interior second difference sees the end value once: ||D e|| = 0.3
+    )
+    d2u = u[:-2] - 2 * u[1:-1] + u[2:]
+    assert extra_checks(only_start, PAPER)["residual_rel_l2"] == pytest.approx(
+        0.3 / float(torch.linalg.vector_norm(d2u)), rel=1e-9
+    )
+
+
+def test_the_evaluator_returns_the_checks_beside_the_one_score():
+    u = PAPER.u(eval_grid())
+    exact = evaluate({"prediction.npy": u.numpy()}, {"overrides": {}})
+    assert exact == {
+        "cases": {"problem": {"rel_l2": 0.0}},
+        "checks": {"residual_rel_l2": 0.0, "boundary_error": 0.0},
+    }
+    shifted = evaluate({"prediction.npy": (u + 0.1).numpy()}, {"overrides": {}})
+    assert set(shifted["cases"]["problem"]) == {
+        "rel_l2"
+    }  # the acceptance score is still the one number
+    assert shifted["checks"] == extra_checks(u + 0.1, PAPER) and shifted["checks"][
+        "boundary_error"
+    ] == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="shape"):
+        evaluate(
+            {"prediction.npy": np.zeros(5)}, {"overrides": {}}
+        )  # a bad prediction is refused before any check runs
 
 
 @pytest.mark.parametrize(
