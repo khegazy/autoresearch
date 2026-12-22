@@ -589,7 +589,7 @@ repository, because the notes are the owner's private research; no note text is 
   words (for example "input feature scale" and "frequency band"), and `data_used` is nearly the same text
   in every note of the test problem, so it adds little. The precision and recall above rest on one labeller's
   judgment of 46 notes of one problem. "Completion summary" and "tags match" are the build agent's reading of
-  the spec (decision log, D-127).
+  the spec (decision log, D-128).
 
 ## Connections
 
