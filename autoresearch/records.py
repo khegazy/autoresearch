@@ -1563,7 +1563,9 @@ class WhatIfJob(Strict):
     with the fault report's patch (``patch_sha256``) and no hidden mount, for the investigator ``study``. ``HW-<n>`` is one hidden run
     (``trials`` holds its one ``H-`` id) scored with the private evaluator of ``private_commit`` over the public evaluator, patched
     (``patch_sha256``, approved by the ``hidden_patch_run`` request ``approval``) or, with no patch, re-scored under the owner's newer
-    evaluator after an approved change (``approval`` is that change). Each unit's score record is ``<id>/<trial id>/<version>.json``.
+    evaluator after an approved change (``approval`` is that change). ``working_commit`` is the public evaluator's commit the job stages from: the
+    one the owner approved (an ``HW-`` patch) or the lab's at the time the job was made, never the lab's current one. Each unit's score record is
+    ``<id>/<trial id>/<version>.json``.
     """
 
     id: Annotated[str, StringConstraints(pattern=r"^(?:WI-[0-9]{4,}|HW-[0-9]{6,})$")]
@@ -1573,6 +1575,7 @@ class WhatIfJob(Strict):
         Field(min_length=1)
     )
     patch_sha256: Sha256 | None
+    working_commit: Commit
     study: Agent | None = None
     approval: ident("AR") | None = None
     private_commit: Commit | None = None
@@ -1644,6 +1647,16 @@ class Subject(Strict):
     ]
     base: Sha256
     change: dict[str, Any]
+
+    @property
+    def hidden(self) -> bool:
+        """Whether the request concerns hidden cases: its ``approval.needed`` is class ``hidden`` and no agent but its own investigator, and not the stand-in, may see it (spec Sec. 8)."""
+        return self.type == "hidden_patch_run"
+
+    @property
+    def studied(self) -> bool:
+        """Whether an investigation goes with the request (a proposal of ``propose_change``, or a ``hidden_patch_run``): the owner's page then has an owner-only section."""
+        return self.hidden or "study" in self.change
 
     @model_validator(mode="after")
     def _change_has_the_keys_of_its_type(self) -> "Subject":

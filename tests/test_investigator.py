@@ -1264,7 +1264,9 @@ def test_the_open_hidden_patch_page_states_the_timing_channel_the_hold_the_patch
     )  # the patch, and the file the private evaluator replaces
     assert "hidden_patch_run" in html and approval in html
     seen = standin.get("/needs").text
-    assert approval in seen and "(not shown to the stand-in)" in seen
+    assert (
+        approval not in seen and "hidden_patch_run" not in seen
+    )  # the request does not exist for the stand-in
     for text in (
         "Timing channel",
         "return 2 * x",
@@ -1274,7 +1276,7 @@ def test_the_open_hidden_patch_page_states_the_timing_channel_the_hold_the_patch
     ):
         assert text not in seen, text
     sha = re.search(
-        rf"{approval}.*?request hash <code>([0-9a-f]{{64}})", seen, re.S
+        rf"{approval}.*?request hash <code>([0-9a-f]{{64}})", html, re.S
     ).group(1)
     assert (
         standin.act(
@@ -1420,3 +1422,78 @@ def test_the_owner_sees_the_whole_patch_up_to_the_one_size_limit(lab, tmp_path):
     hidden_request(lab, agent)
     html = owner.get("/needs").text
     assert "LAST-LINE-OF-THE-PATCH" in html and "filler line 00649" in html and "…" not in html.split("<h4>Patch</h4>")[1].split("</pre>")[0]  # fmt: skip
+
+
+def test_the_digest_leaves_out_a_hidden_patch_request(lab):
+    """The one predicate (``Subject.hidden``) that marks ``approval.needed`` hidden also keeps the request out of the digest's open requests."""
+    from datetime import UTC, datetime, timedelta
+
+    from autoresearch.digest import write_digest
+
+    private_repo(lab)
+    agent, _ = patched_study(lab)
+    approval = hidden_request(lab, agent)
+    (request,) = [r for r, _ in lab.sub.approvals() if r.id == approval]
+    assert request.subject.hidden and request.subject.studied
+    (needed,) = lab.events("approval.needed")
+    assert needed["data"]["hidden"] is True
+    digest = write_digest(lab.sub, lambda: [], datetime.now(UTC) + timedelta(hours=1))
+    assert approval not in "".join(
+        p.read_text() for p in (lab.sub.notebook / "digests").glob(f"{digest}*")
+    )
+
+
+def test_a_what_if_result_is_refused_with_a_message_when_the_working_commit_changed(
+    lab, clock
+):
+    agent, _ = patched_study(lab)
+    arm = arm_runs(lab)
+    run = lab.call(agent, "what_if", trials=arm, patch=True)["run"]
+    settle(lab, lambda: not lab.sub.what_if_units("WI"), "the units end")
+    clock.now += 3600
+    lab.investigator.step()
+    assert lab.call(agent, "what_if", run=run)["status"] == "done"
+    (job,) = lab.sub.what_if_jobs("WI")
+    assert (
+        job.working_commit == lab.working_commit
+    )  # the job keeps the commit it was scored against
+    lab.sub.lab = lab.sub.lab.model_copy(update={"project": lab.sub.lab.project.model_copy(update={"working_evaluator": WorkingEvaluator(path="evaluator/evaluate.py", commit=lab.head)})})  # fmt: skip
+    refused = lab.call(agent, "what_if", run=run)
+    assert (
+        refused["ok"] is False
+        and refused["code"] == "invalid"
+        and "changed after" in refused["reason"]
+    )
+
+
+@pytest.mark.parametrize("lab", [TIMED], indirect=True)
+def test_an_hw_unit_cut_by_a_restart_is_ended_as_a_lab_fault_and_the_owner_alone_is_told(
+    lab, clock
+):
+    _, _, (first,) = approved_hidden(lab, runs=1)
+    (job,) = lab.sub.what_if_jobs("HW")
+    (lab.sub.state_dir / "outputs" / first / "fake_score").write_text("hang")
+    settle(lab, lambda: lab.sub.scorer is not None, "the HW- scoring starts")
+    assert (
+        lab.sub.state_dir / "what_if" / job.id / "started"
+    ).is_file()  # written before the container
+    lab.sub.close()
+    lab.sub.scorer_hold = None
+    lab.sub.step()
+    (record,) = (lab.sub.state_dir / "what_if" / job.id / first).glob("*.json")
+    assert json.loads(record.read_text())[
+        "failure"
+    ] == "lab_io" and not lab.sub.what_if_units("HW")
+    (failed,) = [e for e in lab.events("scorer.failed") if job.id in e["summary"]]
+    from autoresearch.pings import Event, event_class
+
+    assert event_class(Event(**failed)) == "hidden"
+
+
+def test_a_staged_patched_copy_is_named_by_the_whole_hash_of_the_patch(lab):
+    """A shorter name could take the staged copy of another patch: the folder carries all 64 digits, the record's version 12."""
+    private_repo(lab)
+    agent, _ = patched_study(lab)
+    lab.call(agent, "what_if", trials=arm_runs(lab), patch=True)
+    (job,) = lab.sub.what_if_jobs("WI")
+    assert job.patch_sha256 in lab.sub.what_if_version(job, full=True) and job.patch_sha256 not in lab.sub.what_if_version(job)  # fmt: skip

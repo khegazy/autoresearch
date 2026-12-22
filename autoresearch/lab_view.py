@@ -529,7 +529,7 @@ class LabView:
                 "approaches_to_agree": [{"approach": a.id, "student": a.student, "objections": len(a.objections)} for a in list_records(sub.notebook, Approach) if a.status == "proposed"],
                 "questions": [{"question": q.id, "status": q.status} for q in list_records(sub.notebook, Question) if q.status == "open"],
                 "waiting_for_professor": {
-                    "approvals": [r.id for r, d in sub.approvals() if d is None],
+                    "approvals": [r.id for r, d in sub.approvals() if d is None and not r.subject.hidden],
                     "reports": [r.id for r in reports if (m := current_mark(decisions, r.id)) is not None and m.value == "accepted_by_postdoc"],
                 },
                 "direction": direction and {"direction": direction.id, "title": show(direction.title, "text"), "goal": show(direction.goal, "text")},  # the newest one

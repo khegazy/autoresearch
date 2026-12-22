@@ -85,7 +85,12 @@ from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
-from autoresearch.investigator import HIDDEN_KINDS, MAX_PATCH_BYTES, owner_section
+from autoresearch.investigator import (
+    HIDDEN_KINDS,
+    MAX_PATCH_BYTES,
+    owner_section,
+    section_numbers,
+)
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
@@ -1188,9 +1193,7 @@ class Console:
         (:func:`~autoresearch.investigator.owner_section`), computed now and stored nowhere. The stand-in's console never has any of it.
         """
         sub, t, s = self.sub, self.t, request.subject
-        if s.type not in STANDIN_HIDDEN_PROPOSALS or not (
-            "study" in s.change or s.type == "hidden_patch_run"
-        ):
+        if not s.studied:
             return ""
         study = s.target if s.type == "hidden_patch_run" else s.change["study"]
         folder = sub.state_dir / "agents" / f"investigator-{study}"
@@ -1242,7 +1245,7 @@ class Console:
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
         return {
-            "approvals": [r for r, d in self.sub.approvals() if d is None],
+            "approvals": [r for r, d in self.sub.approvals() if d is None and not (self.standin and r.subject.hidden)],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
@@ -1746,6 +1749,12 @@ class Console:
             d = self.hidden(c)
             cases |= {o for r in d["runs"] for o in self.sub.runs[r[3]].overrides}
             values += [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]
+        for (
+            request,
+            decision,
+        ) in self.sub.approvals():  # the numbers of an open request's owner-only section, from the function that builds it
+            if decision is None and request.subject.studied:
+                values += section_numbers(owner_section(self.flow.trials, request))
         forms = shown_forms(values)
         for field, text in texts.items():
             text = re.sub(

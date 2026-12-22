@@ -409,7 +409,7 @@ class Investigator:
                     "WI",
                     [p.name for p in folder.glob("WI-*")] if folder.exists() else [],
                 )
-                write_state_json(folder / number / "job.json", WhatIfJob(id=number, created_at=utc_now(), problem=problem, trials=a.trials, patch_sha256=sha, study=agent.lab_id))  # fmt: skip
+                write_state_json(folder / number / "job.json", WhatIfJob(id=number, created_at=utc_now(), problem=problem, trials=a.trials, patch_sha256=sha, working_commit=sub.lab.project.working_evaluator.commit, study=agent.lab_id))  # fmt: skip
                 out["run"] = number
             if a.hidden:
                 private = sub.provenance["evaluator"]["private_commit"]
@@ -439,6 +439,8 @@ class Investigator:
             raise Refusal("not_found", f"no trial {run}")
         if not (sub.state_dir / "what_if" / run / "done").exists():
             return {"run": run, "status": "under_evaluation"}
+        if job.working_commit != sub.lab.project.working_evaluator.commit:
+            raise Refusal("invalid", f"the working evaluator changed after {run} was scored, so its patched results no longer describe the lab's evaluator; run the what-if again")  # fmt: skip
         version, results = sub.what_if_version(job), []
         for t in job.trials:
             patched = json.loads(
@@ -499,11 +501,14 @@ class Investigator:
                 continue
             if subject.type == "hidden_patch_run":
                 tree = change["evaluator_tree"]
-                marker, problem, patch, commit = (
+                marker, problem, patch, commit, working = (
                     folder / f"{request.id}-{tree[:12]}.json",
                     change["problem"],
                     change["patch_sha256"],
                     private,
+                    change[
+                        "working_commit"
+                    ],  # what the owner approved: the jobs stage from it, not from the lab's later commit
                 )
                 patch_file = sub.state_dir / "patches" / f"{patch}.diff"
                 if not marker.exists() and not (patch_file.is_file() and hashlib.sha256(patch_file.read_bytes()).hexdigest() == patch and change["working_commit"] == sub.lab.project.working_evaluator.commit and self.rev(f"{private}:evaluator") == tree):  # fmt: skip
@@ -512,10 +517,11 @@ class Investigator:
             elif subject.type in EVALUATION_CHANGES and "study" in change:
                 commit = self.rev("HEAD")
                 tree = self.rev("HEAD:evaluator")
-                marker, problem, patch = (
+                marker, problem, patch, working = (
                     folder / f"{request.id}-{tree[:12]}.json",
                     sub.find(Request, subject.target)[0].problem,
                     None,
+                    sub.lab.project.working_evaluator.commit,
                 )
                 if tree == self.rev(f"{private}:evaluator"):
                     continue  # the owner has not yet committed a different evaluator
@@ -543,7 +549,7 @@ class Investigator:
                     "HW",
                     [p.name for p in folder.glob("HW-*")] if folder.exists() else [],
                 )
-                write_state_json(folder / number / "job.json", WhatIfJob(id=number, created_at=utc_now(), problem=problem, trials=[run], patch_sha256=patch, approval=request.id, private_commit=commit))  # fmt: skip
+                write_state_json(folder / number / "job.json", WhatIfJob(id=number, created_at=utc_now(), problem=problem, trials=[run], patch_sha256=patch, working_commit=working, approval=request.id, private_commit=commit))  # fmt: skip
                 made.append(number)
             write_durable(marker, json.dumps({"jobs": made}))
         tagged, kept = self.trials.under_review(), folder / "under_review.json"
@@ -563,6 +569,15 @@ class Investigator:
                 )
             held.discard(t)
             write_durable(kept, json.dumps(sorted(held)))
+
+
+def section_numbers(section: object) -> list[float]:
+    """Return every float in an :func:`owner_section` result (nested lists and dicts): the numbers the page shows, for the guard on the owner's text boxes (``Console.refuse_hidden_numbers``)."""
+    if isinstance(section, dict):
+        section = list(section.values())
+    if isinstance(section, (list, tuple)):
+        return [x for v in section for x in section_numbers(v)]
+    return [section] if isinstance(section, float) else []
 
 
 def owner_section(trials: TrialTools, request: ApprovalRequest) -> dict[str, Any]:
