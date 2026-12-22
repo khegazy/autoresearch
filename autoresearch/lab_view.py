@@ -484,7 +484,10 @@ class LabView:
         return [
             f
             for f in list_records(self.sub.notebook, Finding)
-            if f.key and f.warranted is None and f.status != "retracted"
+            if f.key
+            and f.warranted is None
+            and f.status != "retracted"
+            and f.originator != "postdoc"
         ]
 
     def lab_state(self, agent: Agent, arguments: NoArguments) -> dict[str, Any]:

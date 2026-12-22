@@ -296,7 +296,7 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         # key findings: ids, who wrote them and the category; never a claim (a held claim stays held)
         facts["findings"] = {
             "new_key_findings": {r.id: f"{r.originator} on {', '.join(r.problems)}, {r.category}" for r in records if isinstance(r, Finding) and r.key and in_period(r.created_at)},
-            "claims_held": [r.id for r in records if isinstance(r, Finding) and r.key and not r.claim_released],
+            "claims_held": [r.id for r in records if isinstance(r, Finding) and r.key and not r.claim_released and r.status != "retracted"],
             "open_questions": {r.id: sum(q.answer is None for q in r.questions) for r in records if isinstance(r, Finding) and any(q.answer is None for q in r.questions)},
             "retracted": sorted({e.subject for e in events if e.event == "finding.retracted" and in_period(e.at)}),
         }  # fmt: skip

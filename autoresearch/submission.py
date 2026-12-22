@@ -1987,19 +1987,19 @@ class Submission:
 
         Owed: a pushed key finding (``route`` not ``none``, claim released) whose sealed file (``state/sealed/<F-id>.json``, :mod:`autoresearch.sealed`)
         expects ``student``, who has no response (sealed or unsealed) and no unanswered question to its author: the open question satisfies the
-        gate until it is answered (Plan L370). A replaced student owes nothing. A retraction opens the file again with the students whose
+        gate until it is answered (Plan L370), but only while the finding is not retracted and the response deadline has not passed (so a question to an author that never answers, or was replaced, holds the gate no longer than that). A replaced student owes nothing. A retraction opens the file again with the students whose
         response relied on the finding, so they owe it again (:meth:`~autoresearch.flow_tools.FlowTools.set_finding_status`).
         """
         if self.agent_state(student) == "replaced":
             return []
-        owed = []
+        owed, now = [], utc_now(self.clock().timestamp())
         for f in list_records(self.notebook, Finding):
             sealed = (
                 read_sealed(self.state_dir, f.id)
                 if f.route != "none" and f.claim_released
                 else None
             )
-            if sealed and student in sealed.expected and student not in sealed.entries and student not in f.responses and not any(q.by == student and not q.answered for q in f.questions):  # fmt: skip
+            if sealed and student in sealed.expected and student not in sealed.entries and student not in f.responses and not any(q.by == student and not q.answered and f.status != "retracted" and now < sealed.deadline for q in f.questions):  # fmt: skip
                 owed.append(f)
         return owed
 

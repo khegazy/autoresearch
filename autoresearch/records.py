@@ -427,7 +427,9 @@ class Finding(Record):
 
     KIND, PREFIX, PATH = "finding", "F", "findings/{id}.md"
     problems: list[ident("P")] = own("A")
-    claim: str = own("A")
+    claim: Line = own(
+        "A"
+    )  # one line, never in the lab's voice; ``claim_max_chars`` may only lower its 240
     category: Literal[
         "method_works", "method_fails", "shared_code_trap", "setting_matters",
         "data_issue", "evaluator_issue", "other",

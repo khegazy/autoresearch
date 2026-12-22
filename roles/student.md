@@ -156,7 +156,8 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
 6. **Idea notes.** Before you write a note with `post_idea_note`, call `similar_idea_notes` with its text. Add to an
    existing note with `comment_idea_note` (at most 300 characters, and a `link` to the record it rests on).
 7. **Findings.** Write a result others may need with `post_finding`: the `problems`, a `claim` of at most 240
-   characters, a `category`, the scored `evidence_trial_ids`, and what it `affects`. Set `key` only when a student
+   characters on one line, a `category`, the scored `evidence_trial_ids`, and what it `affects` (at most 8 entries of
+   80 characters each in each list, as also for `references`; `not_yet_done` at most 400). Set `key` only when a student
    working elsewhere would waste a budget by not knowing it. The lab fills in the seeds, cases and scores itself. A key
    finding is held back until a skeptic's quick check passes. At most three of your key findings may be judged
    unwarranted by the postdoc; after that a key finding is posted as an ordinary one and waits for the postdoc.

@@ -96,7 +96,9 @@ talk to students and the professor). The project's files take precedence on codi
   findings to cross-check: judge each with `promote_finding` (`warranted` true pushes it, even when the quick
   check raised concerns; false counts against its author's allowance of three). Retract a finding that is wrong, or
   that its evidence no longer supports, with `set_finding_status` (`retracted` is final and reopens the responses of
-  students who relied on it); `replicated` marks one confirmed. *Why:* students stop their own work for a key
+  students who relied on it); `replicated` marks one confirmed. You may not judge a finding you wrote: only a passing
+  quick check pushes it. For another student's held finding you may push it over a `concerns` or `fail` verdict, never before the
+  skeptic has given one. *Why:* students stop their own work for a key
   finding, so a wrong one costs every student's budget.
 - **When a student writes its handoff.** A student writes its handoff note only after a closing report of its
   approach was approved by the professor, or a report of it was rejected. Until then tell it to finish the approach,

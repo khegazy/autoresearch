@@ -33,7 +33,7 @@ from typing import Any
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, finding_text, unaudited
+from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, finding_view, unaudited
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -816,11 +816,7 @@ class Checkers:
                 "F-"
             ):  # the quick check: the one view of a held claim (spec Sec. 5.5.8), written by the author and shown as such
                 f = find_record(sub.notebook, Finding, a.target)[0]
-                text = finding_text(sub, f)
-                out["finding"] = {
-                    "from": f.originator, "category": f.category, "evidence": f.evidence, "evidence_trials": f.evidence_trial_ids,
-                    "claim": show(text["claim"], "text"), "not_yet_done": show(text["not_yet_done"], "text"), "affects": text["affects"], "references": text["references"],
-                }  # fmt: skip
+                out["finding"] = finding_view(sub, f)
             if a.target.startswith("C-P-"):
                 row = next(
                     (

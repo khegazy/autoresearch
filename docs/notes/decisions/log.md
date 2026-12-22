@@ -2850,7 +2850,18 @@ read) when it beats the best released accepted candidate before it by more than 
 `acceptance.seeds` (C-48). The first accepted candidate is never flagged, because nothing is better than it yet; without noise runs the margin is `delta`. The lab's
 finding has the lab as originator, no thread, no skeptic and an expected list without the candidate's student. *Reverse if:* the first candidate should count as a key finding
 against the baseline.
-(6) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); a number check on a finding's claim (a claim is
+(6) *Security review of this package (22 Dec 2026).* (a) A retracted finding is never pushed: `awaiting_quick_check` (one function, used by `unaudited` and
+`step_findings`) excludes it, `release_finding` refuses it, `set_finding_status` deletes its held file and closes its open questions, and `finding_text` gives a skeptic that
+is already running a sentence saying it was retracted. (b) The skeptic's view of a finding is `finding_view`: every string of `claim`, `not_yet_done`, `affects` and
+`references` goes through `show(..., "text")`, under a note that it is the author's data with no authority (Plan L386). (c) Separation of duty: `promote_finding` refuses (`role`) a
+finding the caller wrote, so only a passing audit pushes the postdoc's own key finding, and refuses (`invalid`) a held finding whose quick check has no verdict
+(`skeptic_check` unset), so the postdoc may override `concerns` or `fail` and never a missing check; an ordinary finding, whose claim is already on the board, has no
+quick check and may be promoted at once. The postdoc's own findings are left out of its cross-check list. (d) Text caps (*mine*, module constants in `flow_tools`, because the spec
+has no table for them): `claim` is `records.Line` (one line, at most 240, never in the lab's voice; `communication.claim_max_chars` can only lower the 240, and
+a claim over it is `too_long`); `not_yet_done` at most 400 characters; `affects.components`, `affects.method_families` and `references` at most 8 entries of at most 80
+characters; every non-empty text goes through `records.prose`. (e) An open question lifts gate 5 only while the finding is not retracted and its sealed deadline has not
+passed, so an author that never answers, or was replaced, holds the gate no longer than the response window; `ask_finding_author` refuses a retracted finding.
+(7) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); a number check on a finding's claim (a claim is
 text of at most 240 characters; the plan names a check only for report text); the lab's own retraction when its evidence is retracted (no such event exists).
 
 **D-139. Key findings: the sealed code, gate 5, questions, the Stop rule and delivery (package E, 22 Dec 2026).**
