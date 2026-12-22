@@ -11,9 +11,9 @@ ends them (`autoresearch/checkers.py` and the small parts of `sessions.py`, `con
 decision is D-130 in the build log. Everything here is offered only at `lab.phase` 2 or later; at phase 1 no tool, view or rule
 changes.
 
-What this page covers beyond the checkers themselves: the skeptic's triggers and the lab's checks of a report (Section 8, package D).
-What it does not cover: the other triggers that make an assignment (a nomination, a pull request, a study request; packages C and G
-call `Checkers.assign`), and the `what_if` tool.
+What this page covers beyond the checkers themselves: the skeptic's triggers and the lab's checks of a report (Section 8, package D),
+and the investigator's own tools (Section 7, package G). What it does not cover: the other triggers that make an assignment (a
+nomination and a pull request; package C calls `Checkers.assign`).
 
 ## 1. The pieces
 
@@ -116,7 +116,41 @@ the role file. No hidden case, reference, private repository or `state/` folder 
 ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results already pass R-VIEW; the checker's own additions to
 `lab_state` use only released verdicts, rounded scores and lab-written ids.
 
-## 7. Where this page departs from the specification, or fills a gap
+## 7. The investigator's tools and the patched scorings (package G)
+
+The code is `autoresearch/investigator.py` (class `Investigator`, offered at phase 2), with small parts in `records.py`, `submission.py`,
+`scoring.py`, `rread.py`, `trial_tools.py`, `flow_tools.py`, `checkers.py` and `console.py`. The rules are Section 5.5.7 of the interface
+specification; the choices are D-140, D-141 and D-142.
+
+1. **Tools.** `report_fault` (student or postdoc; the optional `patch` is checked by applying it to an export of the working evaluator,
+   then kept as `state/patches/<sha256>.diff`), `request_study` (postdoc; starts the investigator through `Checkers.assign`),
+   `propose_change` (postdoc; files the approval with the report attached, or withdraws), `what_if` (investigator) and, in
+   `flow_tools.py`, `reply_request(dissent: true)`.
+2. **`what_if`.** For visible trials it returns what R-VIEW allows: scores, the outcome under the given rule parameters, and the boundary
+   rate of the current and the proposed rule (`acceptance.boundary_rate`, from the problem's noise runs). For candidates it returns only
+   `owner_only: n`, the number of existing candidate ids in that call. `patch: true` makes a `WI-<n>` job (`state/what_if/WI-<n>/job.json`);
+   `hidden: true` files a `hidden_patch_run` approval that only the owner decides. `run: WI-<n>` alone returns the results once released.
+3. **Scorer units.** `Submission.score` takes its next job in this order: finished visible trials, `WI` units, finished hidden trials, and an
+   `HW` unit only when nothing else is waiting and the scorer is idle. An `HW` unit holds the scorer until exactly `scorer_timeout_minutes`
+   after its start (`scorer_hold`) and is killed then ("timed out"). Records go to `state/what_if/<job>/<trial>/<version>.json`, never to
+   `state/runs/*/scores`, so no trial's score, grid or verdict changes.
+4. **Staging order.** `scoring.stage_evaluator(..., private=, patch=(diff, scope))`: export the public evaluator at its pinned commit, apply
+   the patch, lay the private `evaluator/` over it (hidden runs only). The patch is read by git (`scoring.patch_files`: names from
+   `git apply --numstat -z`, modes from `--summary`), may be only a plain text edit inside `WorkingEvaluator.scope`, is applied with
+   `core.symlinks=false` and `--include`/`--exclude`, and the tree is walked afterwards with `lstat` for anything but regular files and folders
+   (D-141).
+5. **Kept outputs.** `scoring.keep_outputs` copies a hidden run's declared outputs to `state/outputs/<H-id>/` while the total is under
+   `evaluation.keep_hidden_outputs_gib`; the patched hidden scorings and the re-scoring after the owner's commit read these copies.
+6. **The owner's page.** `Console.study_html` shows the report, the case, the dissents and (professor only) the owner-only section from
+   `investigator.owner_section`, the timing-channel text, the hold time, the patch and the overlaid files. The stand-in sees none of these
+   and cannot decide an evaluation-class or `hidden_patch_run` request.
+7. **What no agent sees.** Tool results, `lab_state`, hook news and notebook files hold no hidden score, hidden id (`H-`, `HB-`, `L-`, `HW-`) or
+   timing; `tests/test_investigator.py` scans them. The approval's outcome reaches the investigator (`approval.decided`), as the
+   specification says.
+
+How to test it: `uv run pytest tests/test_investigator.py tests/scorer/test_investigator_scoring.py -m "not site"`.
+
+## 8. Where this page departs from the specification, or fills a gap
 
 1. `assignment.json` has two keys beyond the spec's four (`problem`, `detail`), because the spec has no other place for them.
 2. `Investigation.fault` is new and required (the fault request id). The existing sample of `tests/test_records.py` gained it.

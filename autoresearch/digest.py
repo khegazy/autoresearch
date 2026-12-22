@@ -389,7 +389,7 @@ def write_digest(
         events=[Event.model_validate(e) for e in read_jsonl(sub.events.path)],
         decisions=read_decisions(sub.decisions.path),
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
-        approval_requests=[request for request, _ in sub.approvals()],
+        approval_requests=[request for request, _ in sub.approvals() if not request.subject.hidden],
         runs=list(sub.runs.values()),
         charges={t: c / 1000 for trial_ids in sub.batches().values() for t, c in sub.charges(trial_ids).items()},
         pools=pools,

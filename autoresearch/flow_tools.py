@@ -62,6 +62,7 @@ from autoresearch.records import (
     Comment,
     Digest,
     Direction,
+    Dissent,
     Finding,
     Handoff,
     IdeaCard,
@@ -169,6 +170,7 @@ class ReplyRequest(Strict):
     hold: bool | None = Field(None, description="Postdoc only: true makes the student wait on you (give in summary what it waits for); it stays held through your replies until one gives false.")  # fmt: skip
     extend_reason: str | None = None
     summary: str | None = None
+    dissent: bool = Field(False, description="On a fault request: store `text` (at most 600 characters, no typed digit) as your dissent, which the owner reads beside the investigation and the postdoc's case. The postdoc, or a student of the request's problem.")  # fmt: skip
 
 
 class PostCheckpoint(tool_input(Checkpoint, "A")):  # type: ignore[misc]
@@ -1103,7 +1105,10 @@ class FlowTools:
                 raise Refusal("not_found", f"no request {link}")
         number = next_id(self.sub.notebook, Request)
         thread = self.messenger.send(
-            agent, text, members=["postdoc"], title=f"{reason} {number}"
+            agent,
+            text,
+            members=[] if agent.role == "postdoc" else ["postdoc"],
+            title=f"{reason} {number}",
         )
         record = self.make(
             Request, id=number, originator=agent.lab_id, created_at=utc_now(), reason=reason, problem=problem, fields=fields,
@@ -1461,6 +1466,33 @@ class FlowTools:
         The postdoc's ``summary`` is required to close a request, to reopen a closed one (it replaces the closing summary the student and the console read) and to answer a ``blocked`` or ``more_budget`` one; a request closed because its student was replaced is not reopened; it is
         stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
         """
+        if a.dissent:  # a dissent (Plan L984, L1001; spec Sec. 5.5.7, item 1): any student of the problem may write one, not only the request's own
+            request = self.sub.find(Request, a.request)[0]
+            if (
+                request.reason != "fault"
+                or request.status == "closed"
+                or (
+                    agent.role == "student"
+                    and agent.lab_id != request.student
+                    and agent.lab_id not in self.sub.allocations(request.problem)
+                )
+            ):  # one text for a request that is not there for the caller (R-VIEW)
+                raise Refusal(
+                    "not_found",
+                    f"no fault request {a.request} that you may dissent from",
+                )
+            if a.mark or a.close or a.hold is not None or a.extend_reason or a.summary:
+                raise Refusal(
+                    "invalid",
+                    "a dissent only stores the text; it marks, closes or holds nothing",
+                )
+            if not 1 <= len(a.text) <= 600:
+                raise Refusal("too_long", "a dissent is 1 to 600 characters")
+            if digits := self.typed_digits(a.text):
+                raise Refusal("invalid", f"write results in a dissent as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
+            self.rewrite(self.make(Request, **{**request.model_dump(), "dissents": [*request.dissents, Dissent(by=agent.lab_id, at=utc_now(), text=" ".join(a.text.split()))]}))  # fmt: skip
+            emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} added a dissent to {request.id}", data={"agent": "postdoc" if agent.role != "postdoc" else request.student, "by": agent.lab_id})  # fmt: skip
+            return {"request": request.id, "dissents": len(request.dissents) + 1}
         request = self.mine(agent, Request, a.request)
         # The postdoc may post in a closed request too, which reopens it as ``answered``: it is the one way the postdoc reaches a
         # student that the lab wakes for and the student reads. On the live run of 19 Dec 2026 the postdoc closed a request, then

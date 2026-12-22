@@ -2160,6 +2160,27 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    another reason). The console's storage line shows the total kept. The copy is never mounted into
    a container an agent runs in; it feeds the patched scorings of item 5 and the flip list of item
    6 (d).
+8. **As built (package G, D-140 to D-142).**
+   - `report_fault` has no `problem` argument: the problem is derived from the ids in `affected_results`, which must all belong to one problem.
+   - A proposal's `parameters` are stored in the approval's `change` as JSON text (`canonical_sha256` forbids floats).
+   - A declined proposal (item 2) is an approval decided `reject` or `send_back`; a withdrawn one and a `stale` decision are not.
+   - The outcome of `what_if` for visible trials (item 4) treats at least 2 trials as one arm against the first `acceptance.seeds` noise runs, at
+     candidate level 1. `what_if(patch)` takes at most 20 trials.
+   - Item 3: `Investigator.step` moves the named `counted` trials to `reviewed` while the request is open and back after, and the console refuses to
+     approve a closing report that names one (409). Package C's review code does not yet read the tag.
+   - Item 5.2: `hidden_patch_run` pins the tree of the private `evaluator/` at the lab's recorded `private_commit`, not at `HEAD`; the container
+     of an `HW-` scoring is killed 15 s before the timeout so the staging fits in the fixed hold.
+   - Item 6 (b): planted scoring under a proposal is undefined, so the check is the necessary condition "the planted run's mean log score is more
+     than `delta` below the noise baseline's" (my reading).
+   - Item 5: the patch is read by git, not by a text pattern: `scoring.patch_files` takes names from `git apply --numstat -z` and modes from
+     `--summary`; only plain text edits (and files created or deleted with mode 100644 or 100755) inside `project.working_evaluator`'s folder
+     (or its one file) pass; `git apply` runs with `core.symlinks=false` and `--include`/`--exclude`; the staged tree is walked with `lstat` and
+     refused if it holds anything but regular files and folders; the evaluator is copied for the container with `symlinks=True`. The owner's
+     page shows the whole patch (up to `MAX_PATCH_BYTES`, the limit at filing).
+   - Item 5.2 (review round 2): the request is invisible to every agent but its investigator and to the stand-in (`Subject.hidden`); an `HW-` job stores
+     and stages from the `working_commit` the owner approved; an `HW-` scoring runs once (a `started` file before its container; after a restart a unit with it
+     and no record ends as a `lab_io` failure, the owner told by a hidden `scorer.failed`); `what_if(run)` refuses when the working commit changed since the run.
+   - Item 7: only `full_eval` and `locked_test` runs are copied (not planted); `evaluation.keep_hidden_outputs_gib` is a new setting (default 2).
 
 #### 5.5.8 Board, findings, library and checkpoints (phase2 Sec. 2.9 to 2.15)
 

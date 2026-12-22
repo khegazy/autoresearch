@@ -2827,3 +2827,67 @@ no formula). Hand-computed test: a prediction `u + eps sin(2 pi x)` gives `eps l
 `lam_k = 4 sin^2(pi k h)`, 1.603e-4 for eps = 0.01. A change of the evaluator is a new evaluator version, so saved outputs are scored
 again under it. *Reverse if:* the stand-in prefers a residual from the network itself (autograd at fresh points), which the evaluator cannot do
 from a saved prediction.
+
+**D-140. The investigator's tools: what I chose where the specification is silent (package G, 22 Dec 2026).**
+(1) `report_fault` has no `problem` argument in the specification, so the problem is read from `affected_results` (all ids must belong to
+one problem; an id of a candidate or report is expanded to its trials). (2) A change proposal's `parameters` are kept as JSON text in the
+approval's `change`, because `canonical_sha256` refuses floats; the owner's page shows them parsed. (3) "Declined" (Sec. 5.5.7, item 2) means
+an approval decided `reject` or `send_back`; a withdrawn proposal and a `stale` decision are not declines. (4) The outcome of `what_if` for a
+set of visible trials is the acceptance test with those trials (at least 2) as one arm against the first `acceptance.seeds` noise runs as
+the other, at candidate level 1; the boundary rates use `acceptance.boundary_rate` (all ordered pairs of disjoint seed groups when there are
+few, else 400 pairs drawn with `default_rng(0)`). (5) At most 20 trials per `what_if(patch)` call, because every trial is one scorer unit that
+may take `scorer_timeout_minutes`. (6) `owner_only` counts the existing candidate ids named in that call; the study's cumulative set is
+kept in `state/agents/<id>/named_candidates.json` and gives `owner_only_candidates`. (7) The `under_review` tag is not a stored status:
+`Investigator.step` moves the named trials `counted` to `reviewed` while a change request is open and back after it is decided (the open set
+is derived each time, kept in `state/what_if/under_review.json` only to know which ones it moved), and the console refuses to approve a
+closing report that names one (409). The Phase 2 review machinery that would also use the tag does not exist yet. (8) A dissent is allowed
+only on `fault` requests, by the postdoc, a student with an allocation on the problem, or the request's own student.
+(9) A `hidden_patch_run` request is invisible to every agent but its own investigator, and to the stand-in (adversarial review, G1): one
+predicate, `Subject.hidden`, makes its `approval.needed` hidden class and keeps it out of the postdoc's `lab_state`
+(`waiting_for_professor.approvals`), the digest's `approval_requests` and the stand-in's `/needs` page and counts. The postdoc would
+otherwise learn when the owner decides it, which is when patched hidden scorings and their holds begin. `Subject.studied` (hidden, or a
+`study` in `change`) is the one test for "this page has an investigation and an owner-only section". *Reverse if:* the owner wants `problem` as an argument, floats allowed in approval changes, or `under_review` as a status the review code owns, or the postdoc is to see hidden requests.
+
+**D-141. Patched scorings in the one scorer and how they are timed (package G, 22 Dec 2026).**
+A what-if scoring of visible trials (`WI-`) is a scorer unit queued after every visible scoring and before every hidden one; it uses the
+trial's own saved outputs and writes only to `state/what_if/WI-<n>/<trial>/`. A patched hidden scoring (`HW-`) starts only when nothing else is
+queued or running, runs once (no second attempt), and holds the scorer until exactly `evaluation.scorer_timeout_minutes` after its start
+(`Submission.scorer_hold`, a monotonic time); its container is killed `HW_STAGING_S` (15 s) sooner so that the copies and the staging fit inside
+the time, and the child's own deadline is the full timeout. A unit that ends without a record gets a failed record ("timed out" at the
+deadline, otherwise the child's reason), so the owner's section can list it. `hidden_patch_run` pins the tree hash of the private repository's
+`evaluator/` at the lab's recorded `private_commit` (`provenance.evaluator.private_commit`), not literally `HEAD`, because that is the
+evaluator the lab's hidden runs were scored with; an approval whose patch file, working commit or tree no longer matches is decided `stale`
+by the lab. After an approved evaluation-class change, once the private repository's newest `evaluator/` tree differs from the pinned one,
+`step` makes one no-patch `HW-` job per scored hidden run under the newer commit (the flip list's re-scoring, Plan L1003). A staging that
+fails removes its folder and archive (`stage_evaluator`), and `rread.score` accepts a `stage` folder to score a copy.
+A patch is agent-written text that reaches a scorer holding hidden references, so what it may do is checked by git, not by a pattern of mine
+(security review of 22 Dec 2026). `scoring.patch_files` takes the changed names from `git apply --numstat -z` and the modes from `--summary`
+(a header that names one file over file lines that name another is read as git reads it, and a text pattern had missed that), allows only
+plain text edits and creations or deletions of mode 100644 or 100755 (no link, rename, copy, mode change or binary file), and checks every
+name against `WorkingEvaluator.scope` (the evaluator's folder, or its one file). `stage_evaluator` takes the patch as `(diff, scope)`,
+runs `git apply` with `core.symlinks=false` and `--include`/`--exclude` so that no other path is touched, and afterwards walks the tree
+with `lstat`, refusing anything that is not a regular file or a folder (a link already in the public tree passes the archive's `data` filter
+and would be followed on the host). `score_trial` copies the evaluator with `symlinks=True`, so a link is copied, never followed. One
+`patch_files` serves the filing (`report_fault`), the staging and the owner's overlaid-files list. `git apply` must run outside any git work
+tree (inside one it skips paths outside the current folder), so the callers pass the staging folder or the scratch root. Crash cleanup removes
+`trials/HW-*` and unfinished `state/outputs/*.tmp`. *Reverse if:* the owner wants the hold to be a second slot instead of a padded wait,
+or the pin to be `HEAD`. Review round 2: every job stores the `working_commit` it stages from (an `HW-` patch job: the one the owner approved; a re-score job and a
+`WI-` job: the lab's at its making), and `Submission.score` and `what_if_version` read it, never the current `lab.yaml` (G2); `collect` refuses with a message when the
+lab's commit has since changed, since the patched results then describe an evaluator the lab no longer uses. An `HW-` scoring runs at most once (G3): a `started` file is
+written durably under `state/what_if/HW-<n>/` before its container, and after a restart a unit with that file and no record is ended as a `lab_io` failure
+(a lab fault) and the owner alone is told (`scorer.failed`, hidden class); the hold length is unchanged, and the in-memory hold is not rebuilt. The staged copy is named by the whole
+sha256 of the patch (`what_if_version(job, full=True)`), the record's version by 12 digits (a version is limited to 128 characters). Cost left as it is: the
+`rev-parse` calls of `Investigator.step` (three git calls per step) run every step; they are cheap beside the scorer's work. *Reverse if:* a step is slow with many approvals.
+
+**D-142. The owner-only section and the kept outputs (package G, 22 Dec 2026).**
+Hidden outputs are copied to `state/outputs/<H-id>/` (declared files only, sha256 checked, written to a `.tmp` folder and renamed) for
+`full_eval` and `locked_test` runs, not planted ones, and only while the total stays under `evaluation.keep_hidden_outputs_gib` (default 2,
+the new setting). A run past the cap, with a changed file, or with no outputs is listed as "not kept" (or "not scored" when it has no
+usable result); the total kept shows on the professor console's key figures only. The planted-fault answer of the section (spec item 6 (b))
+is, by my reading and flagged as such, a necessary-condition check: whether a planted run's mean log score is more than the proposal's
+`delta` below the noise baseline's, because the specification does not define how a planted run is scored under a proposal. The section is
+computed at every render of the owner's console and stored nowhere, and `Console.refuse_hidden_numbers` reads the numbers of every open request's section from the
+same function (`owner_section`, through `section_numbers`), so a typed number that the page shows is refused in a reason that `approval.decided` carries to the investigator (G4). The patch on the approval page is cut at `MAX_PATCH_BYTES`, the same
+limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
+page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
+cached.

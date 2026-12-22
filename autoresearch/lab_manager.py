@@ -75,6 +75,7 @@ from autoresearch.digest import run_digests
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import FlowTools, Messenger
 from autoresearch.git_fetch import bundle_branch, fetch_commit, lab_git
+from autoresearch.investigator import Investigator
 from autoresearch.lab_tools import make_handler, run_locked
 from autoresearch.lab_view import LabView
 from autoresearch.library import Library
@@ -1253,6 +1254,7 @@ def _lab_tools(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
+        investigator = Investigator(flow, checkers)
         gets, posts = view.routes(lock)
         hooks |= gets
         tools = [
@@ -1261,10 +1263,11 @@ def _lab_tools(
             *view.tools(),
             *flow.tools(),
             *checkers.tools(),
+            *investigator.tools(),
             *(submission.library.tools() if submission.library else []),
         ]
         steps, threads, candidates = (
-            [submission.step, trials.step, flow.step, checkers.step],
+            [submission.step, trials.step, flow.step, checkers.step, investigator.step],
             flow.lab_threads,
             trials.candidates,
         )
