@@ -185,8 +185,7 @@ def test_a_usage_pause_ends_through_the_probe_command_of_the_lab_yaml(
 ):
     """``Control`` hands ``usage.probe_command`` to the reading: a reading below ``pause_at`` ends the pause."""
     _, home, command = scripted_probe
-    lab.token_file.write_text(REHEARSAL)
-    rig = make_control(lab, S1, usage={"lab_reading": "probe_session", "probe_command": command}, config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, agent_command=SCRIPTED))  # fmt: skip
+    rig = make_control(lab, S1, usage={"lab_reading": "probe_session", "probe_command": command}, agent_command=SCRIPTED)  # fmt: skip
     rig.write_usage(S1, 96.0, 10)
     rig.control.usage_cycle()
     assert control_module.read_pause(rig.sessions.state).cause == "usage"

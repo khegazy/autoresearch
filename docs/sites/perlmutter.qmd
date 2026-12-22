@@ -41,6 +41,11 @@ container tool on Perlmutter that hides the shared filesystems; Shifter does not
   every podman-hpc call** to the lab's own folder, e.g.
   `env SCRATCH=$AUTORESEARCH_SCRATCH/podman podman-hpc pull <image>`, so nothing is written
   elsewhere.
+- *Measured* (21 Dec 2026, D-117): podman-hpc mounts each squashed layer with `squashfuse_ll` inside the rootless
+  namespace, and the `podman run` client unmounts it as it exits. A client killed first (its tmux session killed)
+  leaves the mount and its process for good; 752 of them made every file read on that login node slow. To check:
+  `podman-hpc unshare grep -c squashfuse /proc/self/mounts` (0 with no container running); to clear them with no
+  container running, `umount` each inside `podman-hpc unshare`.
 
 ## 3. The agent container
 

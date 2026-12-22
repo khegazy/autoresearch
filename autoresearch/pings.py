@@ -95,9 +95,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
+    "agent.tool_refused": ("professor", False, "research"),  # Claude Code's auto-mode check refused an agent's lab tool call; the student also asks the postdoc (``Control.watchdog_cycle``; Q-PERM-1, D-108)
+    "agent.idle": ("professor", True, "research"),  # a running student had no turn for ``student_idle_hours``: news for the postdoc, which checks on it (``Control.idle``; Q-FLOW-3)
+    "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3)
     "digest.ready": ("professor", False, "research"),
     "agent.permission_prompt_restart": ("professor", False, "research"),
-    "agent.stop_gate_exhausted": ("professor", False, "research"),
+    "agent.stop_gate_exhausted": ("journal", False, "research"),  # news for the agent let go, which wakes it; the professor hears of a stuck agent from ``agent.no_progress`` (D-095)
     "pr.opened": ("professor", False, "research"),
     "pr.conflict": ("professor", False, "research"),
     # Journal only, never a ping (audience "journal"; Pinger.route returns None). The console writes them
@@ -111,6 +114,9 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "relay.sent": ("journal", False, "research"),
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
+# Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
+# lab or student (Q-FLOW-3, 19 Dec 2026). In a lab without a stand-in the owner is the professor.
+ALSO_TO_OWNER = frozenset({"agent.idle", "lab.idle"})
 OWNER_CLASSES = {
     "usage",
     "allocation",
@@ -131,6 +137,14 @@ MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); 
 _HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
+
+
+REPLY_CHARS = 1500  # the most of an event's agent text one news line carries (D-105)
+AGENT_TEXT = {
+    "request.replied": "The reply",
+    "agent.no_progress": "Its last message",
+    "agent.idle": "Its last message",
+}  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 
 class Event(Strict):
@@ -579,11 +593,9 @@ class Pinger:
                 1,
                 [event.seq],
             )
-            keys = [
-                f"{routing.audience}/{c}"
-                for c in routing.channels
-                if (event.seq or 0) > self._cursor.get(f"{routing.audience}/{c}", 0)
-            ]
+            # not for a grouped event (a ``pings.routes`` override to the owner): a group sends on one audience's channels
+            also = [f"owner/{c}" for c in self._config.audiences["owner"].urgent] if self._standin and event.event in ALSO_TO_OWNER and not routing.owner_event else []  # fmt: skip
+            keys = [k for k in dict.fromkeys([*(f"{routing.audience}/{c}" for c in routing.channels), *also]) if (event.seq or 0) > self._cursor.get(k, 0)]  # fmt: skip
             if not keys:
                 continue  # already delivered before the last stop
             for key in keys:

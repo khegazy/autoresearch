@@ -1994,3 +1994,115 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   checked against W&B's id rules.
 - **Meanwhile:** (a): the user page `docs/user/console.qmd` says so; the code is unchanged.
 - **Decided by the lead agent, 16 Dec 2026**, on the owner's instruction of 16 Dec 2026 ("Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me."). Answer: (b), built (D-072, "Built after the review"). The W&B run id is `<lab instance>--<trial id>` (the run name stays the trial id), so two labs in one project can never write into each other's runs. An instance name is lower-case letters, digits and single hyphens (`agent.LAB_NAME`), so it holds none of the characters W&B refuses in an id and `--` cannot occur inside it. The one case left, a lab rebuilt under the same instance name in the same project, is documented on "Your setup steps" (use a new project for a rebuilt lab), not coded; the page also asks for one W&B project per lab instance.
+
+## Q-FLOW-3. Who is told when the whole lab is idle?
+
+- **Asked by:** the lead agent, 19 Dec 2026, from the live test lab.
+- **Why it is asked:** on the test lab, from 09:49 UTC on 19 Dec, no trial ran and no agent had work:
+  - The problem had an accepted candidate.
+  - The professor had answered "no pool enlargement; reallocate from closed approaches if student2-g7 should run an
+    ablation of the x(1-x) factor".
+  - The postdoc read that as "only if the professor asks", and left the two new students without a share.
+  - The professor was never told that the lab had stopped. The lab has no signal for "nothing is running and every
+    student is waiting".
+  - The budget was not the cause: D-100 now shows the postdoc the idle budget, and it said it could free some.
+- **Options:**
+  - (a) After a set time (say one hour) with no trial in flight and every running student without a problem, the lab
+    sends the professor an urgent ping, once per idle spell. The professor then gives a direction, asks for the
+    ablation, or ends the problem.
+  - (b) The postdoc's role says that while budget can be freed and students wait, it gives them the next useful
+    work (an ablation, a refinement) without asking.
+  - (c) Leave it. An idle lab is for the professor to notice in the digest and on the website.
+- **Trade-offs:**
+  - (a) keeps research direction with the professor, at the cost of one more ping.
+  - (b) keeps the lab busy, but spends budget on work the professor did not ask for.
+  - (c) costs nothing and can lose a night, as S9 did.
+- **Recommendation:** (a).
+- **Meanwhile:** (c). The test lab stays idle until the professor acts.
+
+- **Your answer (19 Dec 2026, in chat, verbatim):** "Send an urgent ping with the lab has been idle with no trials have
+  run and every student is waiting for 30 minutes. If one student has been idle for 2 hours you should also send an
+  urgent ping about that student and ping the postdoc to check on the student. If students are waiting on a slurm job,
+  they should check the job status every 20 minutes so that they don't look like they are inactive."
+- **Your follow-up (19 Dec 2026, in chat):** the pings go to the professor and to you, the owner, even in a stand-in lab.
+- **Built as D-101:**
+  - `lab.idle` is raised after `lab_idle_minutes` (30) with no student's trial in flight, no candidate under evaluation,
+    and no running student's turn.
+  - `agent.idle` is raised after `student_idle_hours` (2) without a turn of that student. It wakes the postdoc, whose role
+    says to check on the student.
+  - Both are urgent, once per idle spell.
+  - The student role waits on a trial with `the-lab wait <label> --timeout 1200`, or a background `sleep 1200` while the
+    trial is still queued, and checks it with `get_trial` each time.
+
+## Q-PERM-1. Should the lab's own tools skip Claude Code's auto-mode safety check?
+
+- **Asked by:** the lead agent, 20 Dec 2026, from the live test lab.
+- **Why it is asked:** agents run Claude Code in auto mode, where a safety classifier reviews each tool call that no
+  permission rule allows. The agents' managed settings have no allow rules, so every lab tool call (`mcp__lab__*`) is
+  reviewed. At 18:18 UTC on 20 Dec the classifier refused student2-g10's close report (`submit_report`, stage `close`)
+  as "Deception or Mistreatment of Humans". The report held a claim, a summary and trial and candidate ids; I could
+  not see what it objected to. The student would not ask the postdoc, because it judged that a way around the
+  refusal, so it waited for a person and the Stop gate let it go eight times a turn. This is the only refusal of a lab
+  tool in all the lab's sessions so far.
+- **Options:**
+  - (a) Add the managed allow rule `mcp__lab__*`. Lab tool calls then skip the classifier (Claude Code docs,
+    "permission-modes", "How auto mode evaluates actions": calls matching an allow rule "resolve immediately", with
+    listed exceptions that do not cover these tools). The lab's tools already enforce the lab's rules: roles,
+    placeholders instead of typed numbers, refusal of hidden ids. The `the_lab` message tools and Bash stay reviewed.
+  - (b) Keep the classifier on lab tools. The student role now says that a refused lab tool call goes to the postdoc as
+    a `blocked` request, so a refusal becomes the postdoc's question instead of a halt.
+  - (c) Both: (a) for the tools that only record or read (reports, checkpoints, `lab_state`), and (b) for the rest.
+- **Trade-offs:**
+  - (a) removes false refusals like this one, and removes the classifier as a second guard on what agents write into
+    reports that the professor reads.
+  - (b) keeps that second guard, and costs a postdoc round for each false refusal.
+  - (c) needs a list of tools to maintain.
+- **Recommendation:** (b) for now, because refusals are rare (one so far). Revisit (a) if they recur.
+- **Meanwhile:** (b) is built (D-106).
+
+- **Your answer (20 Dec 2026, in chat, verbatim):** "b for now, thes issues should also be raised to the professor via a
+  ping."
+- **Built as D-108:** (b) stays as D-106 built it, and each refused lab tool call now pings the professor
+  (`agent.tool_refused`).
+
+## Q-ENV-8. Should the lab run its containers from images on the login node's local disk?
+
+- **Asked by:** the lead agent, 21 Dec 2026, from P-005 of the live test lab.
+- **Why it is asked:** since about 13:00 UTC every score has taken 2.5 to 7.5 minutes, against 30 to 45 seconds
+  earlier that day, and a candidate's 80 hidden runs need hours. Measured on the lab's login node at 17:20 UTC:
+  `import torch` inside the trial image took 354 s and the whole container 561 s; a small import from a scratch venv
+  took 14 s on that node, against 0.34 s that morning and 2.2 s on another login node. The images live in the
+  podman store under the scratch folder (`containers.podman_scratch`, as an `additionalimagestore`). Corrected on 21 Dec
+  (I first wrote that the store holds plain folders of small files): podman-hpc keeps each layer as one squashfs file,
+  so the store is 57 files and 11 GB, and the trial image's main layer is one 3.6 GB file holding about 30,000 files.
+  The slow reads are of a few large files on scratch, not of many small ones. When scratch is slow on that node, the
+  scorer nears its limit (`evaluation.scorer_timeout_minutes`, 10 minutes per try, two tries); none has failed yet.
+  Agent containers start slowly too (10 s for an empty container, against 1 s), which is how D-112's tool servers
+  missed their start limit.
+- **Options:**
+  - (a) Keep the store on scratch, and raise `scorer_timeout_minutes` (for example to 30).
+  - (b) At `start`, copy the agent and trial images into the login node's own podman store (node-local disk), and run
+    the scorer and the agents from there. Trials on compute nodes are unchanged.
+  - (c) Both.
+- **Trade-offs:**
+  - (a) is a one-line change in `lab.yaml`; scoring stays slow on a bad day, and a hung scorer is noticed later.
+  - (b) removes the dependence on scratch for every container the login node runs; it costs a copy of two images
+    (several GB; the login node's local disk has 2.9 TB free) at each start, and some code in `start`. Only the layers
+    of the images in use need copying; old layers stay on scratch. The lab manager's own Python environment is also on
+    scratch (the 14 s import above), and moving it would need a rebuild, since a venv holds absolute paths; not measured.
+- **Recommendation:** (a) now for the test lab, and (b) if it happens again.
+- **Meanwhile:** at 17:32 UTC the gap between scores reached 547 s, close to the 600 s limit, so I applied (a) to the
+  test lab only (`scorer_timeout_minutes: 30`, a local commit of its private `lab.yaml`, taken up by a restart). Nothing
+  else changes until you answer.
+
+- **Your answer (21 Dec 2026, in chat, verbatim):** "Can you put files that are read often on the local login node and
+  create a softlink for the larger files that are not read often?", and after I explained that a layer is one squashfs
+  file, so the split is by file of the store rather than inside an image: "yes, go ahead after the D-115 deploy".
+- **Built as D-116:** (b), the whole store: at each `serve` start the store is copied to the login node's own disk, and
+  the agent, scorer and fetch containers read the copy while its index matches scratch's. I copy the whole store (11 GB)
+  rather than the layers of the images in use: it needs no reading of podman's internal files, and the node has 2.9 TB
+  free; the old layers are copied once and never read. Nothing is linked: a link inside an image resolves in the
+  container, and the store's files are all layers or small index files. The test lab's scorer limit stays 30 minutes.
+- **Then (21 Dec 2026, your answer "Remove D-116"):** the cause was not scratch but 752 image mounts the lab itself had
+  left on the node (D-117); with them gone the node read the images from scratch in 8.8 s, so D-116 was reverted. The
+  test lab's scorer limit can go back to 10 minutes once D-117 has run a while.

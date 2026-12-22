@@ -39,7 +39,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.lab_view import LabView, has_work
-from autoresearch.pings import emit
+from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import (
@@ -78,7 +78,7 @@ from autoresearch.records import (
 )
 from autoresearch.scoring import VISIBLE_KINDS
 from autoresearch.show import show
-from autoresearch.submission import CANCELLABLE, Submission, milli
+from autoresearch.submission import IN_FLIGHT, Submission, milli
 from autoresearch.trial import utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
@@ -119,16 +119,19 @@ class RequestPostdoc(tool_input(Request, "A")):  # type: ignore[misc]
 
 
 class ReplyRequest(Strict):
-    """A reply in a request's thread; ``mark``, ``close``, ``extend_reason`` and ``summary`` are the postdoc's.
+    """A reply in a request's thread; ``mark``, ``close``, ``hold``, ``extend_reason`` and ``summary`` are the postdoc's.
 
     ``summary`` (one paragraph, at most 600 characters) is what the discussion settled: required to close a request and
-    to answer a ``blocked`` or ``more_budget`` one, so that the console's meetings page has more than a header.
+    to answer a ``blocked`` or ``more_budget`` one, so that the console's meetings page has more than a header. ``hold``
+    true sets the request ``held``: the student waits on the postdoc, the lab lets it stop and the summary says what it
+    waits for (also required). A held request stays held through every reply until the postdoc gives ``hold`` false (D-109).
     """
 
     request: ident("R")
     text: str
     mark: Literal["warranted", "unwarranted"] | None = None
     close: bool = False
+    hold: bool | None = Field(None, description="Postdoc only: true makes the student wait on you (give in summary what it waits for); it stays held through your replies until one gives false.")  # fmt: skip
     extend_reason: str | None = None
     summary: str | None = None
 
@@ -705,7 +708,8 @@ class FlowTools:
                 and (key is None or request.fields.get(key) == value)
                 and request.status != "closed"
             ):
-                self.rewrite(request.model_copy(update={"status": status, "closing_summary": request.closing_summary or summary}))  # fmt: skip
+                # a held request's summary says what the student waited for, not what was settled (D-109)
+                self.rewrite(request.model_copy(update={"status": status, "closing_summary": (request.status != "held" and request.closing_summary) or summary}))  # fmt: skip
                 closed.append(request.id)
         return closed
 
@@ -742,7 +746,13 @@ class FlowTools:
     # ------------------------------------------------------------------------ approaches
 
     def write_approach_note(self, agent: Agent, a: WriteApproachNote) -> dict[str, Any]:
-        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters."""
+        """Write an approach note and ask the postdoc to agree to it (an ``approach_note`` request, not judged); the ``claim`` is one line of at most 200 characters.
+
+        The note replaces every approach of the caller's on the same problem that is still ``proposed``: each becomes
+        ``abandoned`` and its request is closed, so its objection window never ends as a ``method_disagreement`` the
+        student did not choose (live runs of 21 Dec 2026, D-111). Their objections carry over to the new note, and its
+        request names them: an objection stands until the postdoc agrees, and is not erased by a reworded note.
+        """
         sub = self.sub
         # the marker of write_handoff: the successor proposes the next approach (D-084)
         if (sub.state_dir / "agents" / agent.lab_id / "handoff").exists():
@@ -761,27 +771,47 @@ class FlowTools:
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
         }
+        replaced = [old for old in list_records(sub.notebook, Approach) if old.student == agent.lab_id and old.problem == problem.id and old.status == "proposed"]  # fmt: skip
+        ids = [old.id for old in replaced]
         record = self.make(
             Approach, id=number, originator=agent.lab_id, created_at=utc_now(), student=agent.lab_id,
-            branch=f"idea/{int(number.split('-')[1])}", **fields,
+            branch=f"idea/{int(number.split('-')[1])}", objections=[o for old in replaced for o in old.objections], **fields,
         )  # fmt: skip
+        objected = [old.id for old in replaced if old.objections]
         request = self.open_request(
             agent,
             "approach_note",
             problem.id,
             {"approach": number},
             [],
-            f"New approach on {problem.id}: {a.claim}",
-        )
+            f"New approach on {problem.id}"
+            + (f" (replaces {', '.join(ids)}" + (f"; you objected to {', '.join(objected)}" if objected else "") + ")" if ids else "")
+            + f": {a.claim}",
+        )  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Plan"))
         emit(
             sub.events,
             "approach.proposed",
             number,
-            f"{agent.lab_id} proposed {number}",
+            f"{agent.lab_id} proposed {number}"
+            + (f", replacing {', '.join(ids)}" if ids else ""),
             data={"agent": agent.lab_id},
-        )
-        return {"approach": number, "request": request.id, "status": record.status}
+        )  # before the replaced notes are closed: the new note's objection window starts from this event
+        for old in replaced:
+            self.rewrite(old.model_copy(update={"status": "abandoned"}))
+            self.close_request(
+                agent.lab_id,
+                "approach_note",
+                "approach",
+                old.id,
+                summary=f"Replaced by {number}.",
+            )
+        return {
+            "approach": number,
+            "request": request.id,
+            "status": record.status,
+            "replaces": ids,
+        }
 
     def write_handoff(self, agent: Agent, a: WriteHandoff) -> dict[str, Any]:
         """Rewrite the problem's one running handoff note at the end of the caller's approach (G30, spec Sec. 3.3 ``handoff``; R5-31, D-050).
@@ -941,21 +971,32 @@ class FlowTools:
         return {"request": record.id, "status": record.status, "allowance_left": None}
 
     def reply_request(self, agent: Agent, a: ReplyRequest) -> dict[str, Any]:
-        """Post in a request's thread: a student in its own, the postdoc in any; the postdoc may mark it, close it and give its ``summary``.
+        """Post in a request's thread: a student in its own while it is not closed, the postdoc in any, closed ones too; the postdoc may mark it, close it, hold or release it and give its ``summary``.
 
-        The postdoc's ``summary`` is required to close a request and to answer a ``blocked`` or ``more_budget`` one; it is
+        The postdoc's ``summary`` is required to close a request, to reopen a closed one (it replaces the closing summary the student and the console read) and to answer a ``blocked`` or ``more_budget`` one; a request closed because its student was replaced is not reopened; it is
         stored as ``Request.closing_summary`` (console plan R9). Results in it are placeholders only (:meth:`typed_digits`).
         """
         request = self.mine(agent, Request, a.request)
-        if request.status == "closed":
+        # The postdoc may post in a closed request too, which reopens it as ``answered``: it is the one way the postdoc reaches a
+        # student that the lab wakes for and the student reads. On the live run of 19 Dec 2026 the postdoc closed a request, then
+        # learnt something that changed its answer and sent it as a the_lab message, which the idle student never saw (D-093).
+        if request.status == "closed" and agent.role != "postdoc":
             raise Refusal("invalid", f"{request.id} is closed")
+        # A request closed because its student was replaced stays closed: a reply there wakes nobody (``close_replaced`` closes it once).
+        if (
+            request.status == "closed"
+            and self.sub.agent_state(request.student) == "replaced"
+        ):
+            raise Refusal("invalid", f"{request.id} is closed and its student {request.student} was replaced; its successor opens its own requests, answer it there")  # fmt: skip
         if agent.role != "postdoc" and (
-            a.mark or a.close or a.extend_reason or a.summary
+            a.mark or a.close or a.hold is not None or a.extend_reason or a.summary
         ):
             raise Refusal(
                 "role",
-                "only the postdoc marks, extends, closes or summarizes a request",
+                "only the postdoc marks, extends, closes, holds or summarizes a request",
             )
+        if a.hold and a.close:
+            raise Refusal("invalid", "a request is either held or closed: a held one waits on you, a closed one is settled")  # fmt: skip
         if a.extend_reason:
             raise Refusal(
                 "not_offered",
@@ -968,14 +1009,23 @@ class FlowTools:
         if (
             agent.role == "postdoc"
             and a.summary is None
-            and (a.close or request.reason in ("blocked", "more_budget"))
+            and (
+                a.close
+                or a.hold
+                or request.status == "closed"
+                or request.reason in ("blocked", "more_budget")
+            )
         ):
-            raise Refusal("invalid", "closing a request, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled")  # fmt: skip
+            raise Refusal("invalid", "closing a request, holding it, reopening a closed one, or answering a blocked or more_budget one, needs a summary: one paragraph on what was settled, or for a hold on what the student waits for")  # fmt: skip
         if a.summary and (digits := self.typed_digits(a.summary)):
             raise Refusal("invalid", f"write results in the summary as placeholders such as {{{{T-000123:rel_l2}}}}; {digits[0]!r} is a digit outside one")  # fmt: skip
-        status = (
-            "closed" if a.close else ("answered" if agent.role == "postdoc" else "open")
-        )
+        # A student's reply in a held request leaves it held: only the postdoc releases it (D-109).
+        if a.close:
+            status = "closed"
+        elif a.hold or (a.hold is None and request.status == "held"):
+            status = "held"  # only the postdoc's ``hold`` false releases it: a reply that only answers the student keeps it (D-109)
+        else:
+            status = "answered" if agent.role == "postdoc" else "open"
         update = {"status": status, "mark": a.mark or request.mark, "closing_summary": request.closing_summary if a.summary is None else a.summary}  # fmt: skip
         updated = self.make(
             Request, **{**request.model_dump(), **update}
@@ -984,7 +1034,10 @@ class FlowTools:
         self.rewrite(updated)
         # The wake-up of the other side (D-078): the postdoc's reply, of the student that asked; a student's reply, of the postdoc.
         to = request.student if agent.role == "postdoc" else "postdoc"
-        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id})  # fmt: skip
+        # The reply's text rides in the event, so the news line carries it (``LabView.items``): on the live run of 20 Dec 2026 a
+        # student never opened the thread and waited 20 minutes at its terminal for a go-ahead the postdoc had given (D-105).
+        # Masked as ``mark_reasons`` is: typed text that looks like a hidden id would make the whole event hidden, and drop the news.
+        emit(self.sub.events, "request.replied", request.id, f"{agent.lab_id} replied in {request.id}, now {status}", data={"agent": to, "by": agent.lab_id, "text": _HIDDEN_ID.sub("<hidden>", a.text)})  # fmt: skip
         return {"request": request.id, "status": status, "rounds_left": None}
 
     # ----------------------------------------------------------------------------- reports
@@ -1024,7 +1077,7 @@ class FlowTools:
         """Write a report and ask the postdoc for its verdict (a ``report_verdict`` request, not judged).
 
         Checks, in order: the approach is the caller's and agreed; the trials are its own approach's; a closing report
-        waits until no trial of the approach is in flight (:data:`~autoresearch.submission.CANCELLABLE`); the
+        waits until no trial of the approach is in flight (:data:`~autoresearch.submission.IN_FLIGHT`); the
         candidates are the approach's; every placeholder resolves; no table cell is a typed number (:meth:`typed_digits`);
         ``revises`` names a report of the caller's on this approach that was returned or sent back.
         """
@@ -1046,7 +1099,7 @@ class FlowTools:
             raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
         # A closing report ends the approach and the student is replaced after it (D-050): every trial must be done first (Q-FLOW-2, D-073).
         if a.stage == "close" and (
-            unsettled := [t for t in ours if sub.state(t) in CANCELLABLE]
+            unsettled := [t for t in ours if sub.state(t) in IN_FLIGHT]
         ):
             raise Refusal("invalid", f"{unsettled[0]} of {approach.id} is still {sub.state(unsettled[0])} ({len(unsettled)} trials are not done): wait for it to end or cancel it, then send the closing report")  # fmt: skip
         theirs = {
@@ -1089,18 +1142,30 @@ class FlowTools:
                     "invalid",
                     f"revises must name a report of {approach.id} that was returned or sent back",
                 )
-        if any(
-            (r.revises == a.revises if a.revises else r.stage == a.stage)
+            # A revision keeps the stage of the report it revises: a changed stage would stand beside the report that holds it (D-097).
+            if (revised := next(r for r in own if r.id == a.revises)).stage != a.stage:
+                raise Refusal("invalid", f"a revision keeps the stage of {revised.id}: {revised.stage}")  # fmt: skip
+        # The refusal names the report and the rule: on the live run of 19 Dec 2026 a student whose full report was approved
+        # (verdict refine) sent a second full report after its refined candidate was accepted, and could not tell why it was refused (D-097).
+        if held := [
+            r.id
+            for r in own
+            if (r.revises == a.revises if a.revises else r.stage == a.stage)
             and (
                 (m := current_mark(decisions, r.id)) is None or m.value not in returned
             )
-            for r in own
-        ):
+        ]:
+            # What the held report's mark says is what the student can do next; ``None`` and ``accepted_by_postdoc`` still wait for a ruling.
+            mark = current_mark(decisions, held[0])
+            outcome = {
+                "approved_by_professor": "was approved; an approach has one report per stage (screen, full, ablation, close), so send a later stage",
+                "rejected_by_professor": f"was rejected, so {approach.id} has ended",
+            }.get(mark.value if mark else None, "is waiting for its verdict; wait for it before you send another report of that stage")  # fmt: skip
             raise Refusal(
                 "duplicate_open",
-                f"a {a.stage} report of {approach.id} is already waiting or was accepted"
+                f"{held[0]}, a {a.stage} report of {approach.id}, {outcome}"
                 if not a.revises
-                else f"{a.revises} already has a revision that is waiting or was accepted",
+                else f"{a.revises} already has a revision that is waiting or was accepted ({held[0]})",
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
@@ -1233,11 +1298,23 @@ class FlowTools:
     def check_shares(
         self, problem: Problem, student: str, change: dict[str, Any]
     ) -> None:
-        """Refuse (``budget_problem``) a share that, with the other students' shares, is more than the problem's pool; run when an allocation is filed and again when an approved one is applied."""
-        pool, others = (
-            self.sub.pool(problem),
-            {s: v for s, v in self.sub.allocations(problem.id).items() if s != student},
-        )
+        """Refuse a share beyond the pool (``budget_problem``) or raising a replaced student's share (``invalid``).
+
+        Run when an allocation is filed and again when an approved one is applied.
+        """
+        pool, shares = self.sub.pool(problem), self.sub.allocations(problem.id)
+        others = {s: v for s, v in shares.items() if s != student}
+        try:  # every student of the lab has a resume record from the lab's start (``lab_manager.start``)
+            state = self.sub.agent_state(student)
+        except RuntimeError:  # sessions.ResumeRecordError
+            raise Refusal(
+                "invalid", f"{student} is not a student of this lab"
+            ) from None
+        # A replaced student keeps its share only for the trials that run on (``replace``): it may be lowered, never raised. On the live
+        # run of 19 Dec 2026 the postdoc gave a share to a student replaced twelve minutes before, which nobody could use (D-099).
+        old = shares.get(student, {"node_hours_milli": 0, "trials": 0})
+        if state == "replaced" and (change["node_hours_milli"] > old["node_hours_milli"] or change["trials"] > old["trials"]):  # fmt: skip
+            raise Refusal("invalid", f"{student} was replaced; its share may only be lowered, so give the share to its successor")  # fmt: skip
         if change["node_hours_milli"] + sum(v["node_hours_milli"] for v in others.values()) > pool.node_hours or change["trials"] + sum(v["trials"] for v in others.values()) > pool.trials:  # fmt: skip
             raise Refusal("budget_problem", f"the shares of {problem.id} would be more than its pool of {pool.node_hours / 1000:g} node-hours and {pool.trials} trials")  # fmt: skip
 
@@ -1264,7 +1341,7 @@ class FlowTools:
                 value=change,
             )
             if has_work(change):
-                emit(sub.events, "budget.allocated", problem.id, f"the postdoc gave {a.student} a share of {problem.id}", data={"agent": a.student})  # fmt: skip
+                emit(sub.events, "budget.allocated", problem.id, f"the postdoc set {a.student}'s share of {problem.id} to {a.node_hours} node-hours and {a.trials} trials", data={"agent": a.student})  # fmt: skip
             return {"allocation": {**change, "node_hours": a.node_hours}}
         return self.ask_approval(
             agent,

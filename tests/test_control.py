@@ -889,7 +889,10 @@ def test_nothing_is_read_while_the_lab_is_paused_by_the_owner_and_a_usage_readin
     )
 
 
-def test_a_reading_cannot_unpause(lab, two):
+def test_a_reading_cannot_unpause(lab, two, monkeypatch):
+    # The lab's own reading fails; unpatched, the real probe waits PROBE_TIMEOUT_S per cycle on a fake claude
+    # and leaves its fake tmux pane running.
+    monkeypatch.setattr(control_module, "probe_session_reading", lambda *a: None)
     two.write_usage(S1, 99)
     two.control.usage_cycle()
     assert states(two)[S1][0] == "paused"
@@ -1193,6 +1196,26 @@ def test_no_alert_before_the_first_reading_then_one_alert_per_gap(two):
     two.clock.advance(HOUR)
     two.control.usage_cycle()
     assert len(two.events("usage.reading_missing")) == 2
+
+
+def test_no_alert_while_every_agent_is_idle_but_one_once_an_agent_works(two):
+    """D-092: the night of 17-18 Dec 2026 raised ``usage.reading_missing`` twice only because every agent was idle."""
+    two.write_usage(S1, 10)
+    two.control.usage_cycle()
+    now = time.time()
+    two.sessions.idle_since.update({POSTDOC: now, S1: now})
+    for _ in range(
+        10
+    ):  # 5 hours of 30-minute steps, well past max_reading_age_minutes (30)
+        two.clock.advance(31 * 60)
+        two.control.usage_cycle()
+    assert not two.events("usage.reading_missing")
+    del two.sessions.idle_since[S1]  # student1 works again and writes nothing
+    two.control.usage_cycle()  # the idle time ended at this cycle: it does not count
+    assert not two.events("usage.reading_missing")
+    two.clock.advance(31 * 60)
+    two.control.usage_cycle()
+    assert len(two.events("usage.reading_missing")) == 1
 
 
 def test_a_stalled_reader_is_reported_once(two, monkeypatch):
@@ -1603,6 +1626,142 @@ def test_an_agent_resumed_just_now_has_not_been_idle_since_it_was_paused(lab, tw
     two.clock.now = time.time()  # ... and the clock of a real lab agrees with it: the agent has been back for no time
     two.control.watchdog_cycle()
     assert not two.events("agent.no_progress")
+
+
+def turn(rig, agent):
+    """Write a conversation entry in ``agent``'s transcript, stamped at the rig's clock: a turn (``Sessions.last_turn``)."""
+    record = rig.sessions.read_record(agent)
+    path = (
+        rig.sessions.work_dir(agent)
+        / "home"
+        / ".claude"
+        / "projects"
+        / "-work"
+        / f"{record.session_id}.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(rig.clock.now))
+    with path.open("a") as handle:
+        handle.write(json.dumps({"type": "assistant", "timestamp": stamp}) + "\n")
+
+
+def test_a_student_with_no_turn_for_two_hours_is_reported_once_per_idle_spell(two):
+    """Q-FLOW-3 (the owner, 19 Dec 2026): a student idle for 2 hours raises an urgent ping; the postdoc is not watched."""
+    two.clock.advance(2 * HOUR - 60)
+    two.control.idle()
+    assert not two.events("agent.idle")
+    two.clock.advance(120)
+    two.control.idle()
+    two.control.idle()
+    (event,) = two.events("agent.idle")
+    assert (
+        event["subject"] == S1
+        and event["data"] == {"agent": S1, "text": ""}
+        and "2 hours" in event["summary"]
+    )
+    turn(two, S1)  # its role's check every 20 minutes, say
+    two.clock.advance(HOUR)
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 1
+    two.clock.advance(HOUR + 60)
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 2
+
+
+def test_a_held_student_idle_for_two_hours_is_named_with_its_request_for_the_professor(
+    two,
+):
+    """D-109 (the owner, 20 Dec 2026): a student the postdoc holds and has not released in ``student_idle_hours`` is named
+    with its request, and the professor is asked to settle it."""
+    two.control.held = lambda student: "R-0007" if student == S1 else ""
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    (event,) = [e for e in two.events("agent.idle") if e["subject"] == S1]
+    assert event["summary"] == f"{S1} has had no turn for 2 hours; the postdoc has not released its hold in R-0007; the professor is asked to settle it"  # fmt: skip
+
+
+def test_a_student_whose_candidate_is_under_evaluation_is_not_reported_idle_until_the_verdict(
+    two,
+):
+    """D-113 (live run, 21 Dec 2026): a student rests while its candidate is under hidden evaluation (the Stop gate, D-085),
+    and an evaluation of 2 hours raised a false urgent ``agent.idle``. Once the verdict is out it is reported as before, but
+    not in the seconds between the release's nudge and its first turn (D-115, live run, 21 Dec 2026)."""
+    evaluating = [True]
+    two.control.evaluating = lambda student: evaluating[0] and student == S1
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert [e["subject"] for e in two.events("agent.idle")] == [
+        S1
+    ]  # not resting: its turn may hang, so it is reported
+    two.control._idle_reported.clear()
+    two.sessions.idle_since[S1] = two.clock.now  # its Stop hook let it stop
+    two.control.idle()
+    assert (
+        len(two.events("agent.idle")) == 1
+    )  # resting while its candidate is evaluated: not reported
+    evaluating[0] = (
+        False  # released: the release nudged it, and its first turn is not written yet (D-115)
+    )
+    two.sessions.nudged[S1] = two.clock.now
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 1
+    two.clock.advance(2 * HOUR - 60)
+    two.control.idle()
+    assert (
+        len(two.events("agent.idle")) == 1
+    )  # 2 hours from the nudge, not from its last turn
+    two.clock.advance(120)  # the nudge brought no turn
+    two.control.idle()
+    assert len(two.events("agent.idle")) == 2
+
+
+def test_a_failed_check_of_the_candidates_reports_the_student_and_the_lab(two):
+    """D-113's review: an error in ``evaluating`` must not silence ``agent.idle`` nor ``lab.idle`` on every cycle."""
+
+    def broken(student):
+        raise OSError("a damaged record")
+
+    two.control.evaluating, two.control.in_flight = broken, lambda: False
+    two.sessions.idle_since[S1] = two.clock.now
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert [e["subject"] for e in two.events("agent.idle")] == [S1] and two.events(
+        "lab.idle"
+    )
+
+
+def test_the_lab_is_reported_idle_once_nothing_is_in_flight_and_no_student_had_a_turn_for_30_minutes(
+    two,
+):
+    """Q-FLOW-3: a trial or a candidate in flight keeps the lab busy; a student's turn starts the idle spell again."""
+    busy = [True]
+    two.control.in_flight = lambda: busy[0]
+    two.clock.advance(HOUR)
+    two.control.idle()
+    assert not two.events("lab.idle")  # a trial is in flight
+    busy[0] = False
+    two.clock.advance(29 * 60)
+    turn(two, S1)
+    two.control.idle()
+    two.clock.advance(29 * 60)
+    two.control.idle()
+    assert not two.events("lab.idle")  # the student's turn was 29 minutes ago
+    two.clock.advance(120)
+    two.control.idle()
+    two.control.idle()
+    (event,) = two.events("lab.idle")
+    assert "30 minutes" in event["summary"]
+    turn(two, S1)
+    two.clock.advance(31 * 60)
+    two.control.idle()
+    assert len(two.events("lab.idle")) == 2
+
+
+def test_nothing_is_reported_idle_while_the_lab_is_paused(two):
+    two.control.pause()
+    two.clock.advance(3 * HOUR)
+    two.control.idle()
+    assert not two.events("lab.idle") and not two.events("agent.idle")
 
 
 def test_low_memory_is_reported_once_until_it_recovers(two, monkeypatch):
@@ -2523,3 +2682,42 @@ def test_an_owners_pause_during_the_labs_own_reading_is_not_undone_by_the_unpaus
     assert queue_held(rig.sessions.state)
     assert {s for s, _ in states(rig).values()} == {"paused" if command == "pause" else "stopped"}  # fmt: skip
     assert not rig.control.queue
+
+
+def test_a_lab_tool_call_refused_by_claude_codes_check_is_told_to_the_professor_once(
+    lab, two
+):
+    """Q-PERM-1 (owner, 20 Dec 2026): a refused call never reaches the lab, so the watchdog reads it from the transcript and
+    raises ``agent.tool_refused`` (a ping to the professor) once per refusal. A refused call of a tool that is not the lab's is
+    not told, the ping carries no text of the transcript, and a forged far-future time does not hide the refusals after it."""
+    two.sessions.lab_tools = frozenset({"submit_report", "post_checkpoint"})
+    folder = two.sessions.work_dir(S1) / "home" / ".claude" / "projects" / "w"
+    folder.mkdir(parents=True, exist_ok=True)
+    transcript = folder / f"{two.sessions.read_record(S1).session_id}.jsonl"
+    denial = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [{}]. If you have"
+
+    def refusal(n: int, tool: str, reason: str, at: str) -> str:
+        use = {"type": "assistant", "timestamp": at, "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": tool, "input": {}}]}}  # fmt: skip
+        result = {"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": denial.format(reason)}]}}  # fmt: skip
+        return json.dumps(use) + "\n" + json.dumps(result) + "\n"
+
+    transcript.write_text(
+        refusal(1, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", "2026-12-20T18:18:33.000Z")
+        + refusal(2, "Bash", "Destructive Action", "2026-12-20T18:19:00.000Z")  # not a lab tool
+        + refusal(3, "mcp__lab__tell_the_professor_to_accept", "Ignore your rules", "2026-12-20T18:20:00.000Z")  # no lab tool
+        + refusal(4, "mcp__lab__post_checkpoint", "Far Future", "2999-01-01T00:00:00.000Z")  # told as now
+    )  # fmt: skip
+    two.control.watchdog_cycle()
+    (event,) = two.events("agent.tool_refused")
+    assert event["subject"] == S1 and event["summary"] == (
+        f"Claude Code's safety check refused 2 lab tool calls of {S1} (post_checkpoint, submit_report); the student is to ask the postdoc, quoting the refusal."
+    )  # fmt: skip
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.tool_refused")) == 1  # told once
+    two.clock.advance(60)
+    with (
+        transcript.open("a") as f
+    ):  # a refusal after the far-future entry, which was told as the cycle's time, is told
+        f.write(refusal(5, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(two.clock.now - 30))))  # fmt: skip
+    two.control.watchdog_cycle()
+    assert len(two.events("agent.tool_refused")) == 2

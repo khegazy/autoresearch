@@ -121,6 +121,9 @@ STEP_PERIOD_S = (
     10.0  # submission's step (approvals, holds, launch, follow) runs this often
 )
 START_TIMEOUT_S = 60.0  # `start` waits this long for serve to claim the lock
+START_TMUX_TRIES = (
+    3  # ``start``'s tries at making the serve session, a second apart (D-114)
+)
 # serve waits this long for `serve.lock.claim`: long enough for a racing claim, not a restore
 CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
@@ -853,6 +856,8 @@ async def serve(
             sessions, events, lab.usage, add_agent, reload,
             partial(progress_times, lab.paths.notebook, state), sockets,
             finished=parts.flow.view.finished_students if parts.flow is not None else dict,
+            in_flight=parts.flow.view.in_flight if parts.flow is not None else bool,
+            **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
@@ -1247,13 +1252,20 @@ def _lab_tools(
             trials.candidates,
         )
         sessions.catch_up_events = view.catch_up
+        sessions.lab_tools = frozenset(t.name for t in tools)
 
     def step() -> None:
         for one in steps:
             one()
 
     handler = make_handler(
-        tools, phase=phase, lock=lock, on_refusal=on_refusal, hooks=hooks, posts=posts
+        tools,
+        phase=phase,
+        lock=lock,
+        on_refusal=on_refusal,
+        on_list=sessions.tools_listed.add,
+        hooks=hooks,
+        posts=posts,
     )
     return LabParts(handler, threads, step, candidates, flow)
 
@@ -1341,17 +1353,26 @@ def start(
     # A live one is left alone, so a racing start fails below on the duplicate name.
     if pane_dead(sockets, session):
         run_tmux(sockets, "kill-session", "-t", f"={session}", check=False)
-    try:
-        run_tmux(
-            sockets, "new-session", "-d", "-s", session, "--", *command, *(["--force-takeover"] if force_takeover else []),
-            ";", "set-option", "-w", "-t", f"={session}:", "remain-on-exit", "on",
-        )  # fmt: skip
-    except (
-        subprocess.CalledProcessError
-    ) as error:  # another start is using this (reused) folder
-        raise LockHeld(
-            f"tmux session {session} could not be made: {error.stderr.strip()}"
-        ) from error
+    for attempt in range(START_TMUX_TRIES):
+        try:
+            run_tmux(
+                sockets, "new-session", "-d", "-s", session, "--", *command, *(["--force-takeover"] if force_takeover else []),
+                ";", "set-option", "-w", "-t", f"={session}:", "remain-on-exit", "on",
+            )  # fmt: skip
+            break
+        except subprocess.CalledProcessError as error:
+            # Killing the dead session above can leave tmux's server exiting as this client reaches it, when that session was
+            # its last (the deploy of 21 Dec 2026 after every agent was stopped; D-114): wait and try again. Any other
+            # failure (another start is using this reused folder: a duplicate session) is refused at once.
+            if (
+                "server exited unexpectedly" in error.stderr
+                and attempt + 1 < START_TMUX_TRIES
+            ):
+                time.sleep(1.0)
+                continue
+            raise LockHeld(
+                f"tmux session {session} could not be made: {error.stderr.strip()}"
+            ) from error
     deadline = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < deadline:
         claimed, record = lock_status(state)

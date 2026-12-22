@@ -638,6 +638,29 @@ def test_start_after_serve_was_killed_in_its_tmux_session(lab):
     stop_serve(lab)
 
 
+def test_start_tries_again_when_tmux_server_exits_under_it(lab, monkeypatch):
+    """D-114 (deploy of 21 Dec 2026): killing serve's dead session, the server's last, left tmux's server exiting as
+    ``new-session`` reached it ("server exited unexpectedly"), and ``start`` gave up. It now tries again; a duplicate does not."""
+    import autoresearch.lab_manager as lab_manager
+
+    make_lab(lab, "postdoc")
+    real, failures = lab_manager.run_tmux, ["server exited unexpectedly"]
+
+    def flaky(sockets, *args, **kwargs):
+        if args[0] == "new-session" and failures:
+            raise subprocess.CalledProcessError(1, "tmux", stderr=failures.pop())
+        return real(sockets, *args, **kwargs)
+
+    monkeypatch.setattr(lab_manager, "run_tmux", flaky)
+    lab.sockets = start(lab.private, base=lab.holder)
+    running_ok(lab, "postdoc")
+    stop_serve(lab)
+    failures.append("duplicate session: test-lab--serve")
+    with pytest.raises(LockHeld, match="duplicate session"):
+        start(lab.private, base=lab.holder)
+    assert not failures  # tried once
+
+
 def test_a_leftover_env_file_is_removed_by_the_cold_start(lab):
     """A crash between writing an env file and deleting it leaves both secrets in /tmp."""
     make_lab(lab, "postdoc")

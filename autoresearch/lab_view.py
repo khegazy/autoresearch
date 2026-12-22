@@ -32,7 +32,14 @@ from typing import Any
 from autoresearch.control import queue_held
 from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import NoArguments, Refusal, Tool, run_locked
-from autoresearch.pings import _HIDDEN_ID, Event, emit, event_class
+from autoresearch.pings import (
+    _HIDDEN_ID,
+    AGENT_TEXT,
+    REPLY_CHARS,
+    Event,
+    emit,
+    event_class,
+)
 from autoresearch.proxy import Agent, Json
 from autoresearch.records import (
     Alert,
@@ -54,7 +61,7 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import Sessions, role_of
 from autoresearch.show import show
-from autoresearch.submission import CANCELLABLE, POOLED, Submission
+from autoresearch.submission import IN_FLIGHT, POOLED, Submission
 from autoresearch.trial import write_durable
 from autoresearch.trial_tools import ALL_ROLES, TrialTools
 
@@ -85,7 +92,7 @@ ADDRESSED = frozenset(
         "budget.allocated",
         "verdict.released",
     }
-)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078)
+)  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
 
 def has_work(share: dict[str, Any]) -> bool:
@@ -115,9 +122,10 @@ CANDIDATE_STATUS = {
     "rejected": "candidate rejected", "not_judged": "candidate not judged",
 }  # fmt: skip
 STUDENT_BLOCK = (
-    "No trial is running, no request is open and no report is submitted. Continue your approach, "
-    "or call request_postdoc with reason blocked if you are stuck."
-)
+    "No trial is running, no request is open and no report is submitted. No person reads this terminal, so nothing "
+    "asked here is answered: take your approach's next step yourself, or call request_postdoc with reason blocked if "
+    "you are stuck."
+)  # the terminal sentence: a student of the live run of 20 Dec 2026 asked its terminal for a go-ahead through 8 blocks a turn (D-105)
 
 
 class LabView:
@@ -201,14 +209,26 @@ class LabView:
                 and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )
+            # A student that makes no progress is news for the postdoc, its first supervisor, not for the student (nudged no more):
+            # on the live run of 19 Dec 2026 a student held for hours on an instruction the postdoc thought it had lifted (D-096).
+            # A prefix test, not ``role_of``: a malformed id in one journal entry must not break the postdoc's news.
+            stuck = event.event in ("agent.no_progress", "agent.idle") and role_of(agent_id) == "postdoc" and str(event.data.get("agent")).startswith("student")  # fmt: skip
             if event_class(event) == "hidden" or not (
-                news or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
+                news or stuck or event.event in BROADCAST or (event.event in ADDRESSED and event.data.get("agent") == agent_id)
             ):  # fmt: skip
                 continue
             if event.seq <= after:
                 count += 1
             else:
-                found.append((count + len(found) + 1, event.seq, f"[{event.at}] {event.event} {event.subject}: {show(event.summary, 'text')}"))  # fmt: skip
+                # Agent text that an event carries follows its summary on the same line: a reply in a request (D-105), or a stuck
+                # student's last message, for the postdoc (D-107). One line, as ``emit`` makes a summary, so a line break in agent
+                # text cannot start a line that looks lab-written; cut to REPLY_CHARS, so a few long texts still fit the 8 KiB of
+                # one delivery or catch-up.
+                said, text = AGENT_TEXT.get(event.event), event.data.get("text")
+                if said and isinstance(text, str):
+                    text = " ".join(text.split())
+                    text = text if len(text) <= REPLY_CHARS else text[:REPLY_CHARS] + "..." + (f" (the rest is in the thread of {event.subject})" if event.event == "request.replied" else "")  # fmt: skip
+                found.append((count + len(found) + 1, event.seq, f"[{event.at}] {event.event} {event.subject}: {show(event.summary, 'text')}" + (f". {said}: {show(text, 'text')}" if said and isinstance(text, str) else "")))  # fmt: skip
         self.counted[agent_id] = (after, count)
         return count, found, scanned
 
@@ -280,14 +300,41 @@ class LabView:
             if e["event"] == "postdoc.turn" and e["seq"] > since_seq
         )
 
+    def in_flight(self) -> bool:
+        """Return whether a student's trial is in flight (:data:`~autoresearch.submission.IN_FLIGHT`: queued, running or waiting for the scorer), or a candidate is under evaluation, as the agents see them.
+
+        Hidden runs carry no student, and a candidate shows ``under_evaluation`` until its verdict's release time, so the
+        answer says nothing an agent may not know of the hidden evaluation (``Control.idle``'s ``lab.idle``, D-101).
+        """
+        sub = self.sub
+        # a candidate is ``under_evaluation`` until its verdict is released (``TrialTools.ranked``); released ones are a subset
+        return any(r.student and sub.state(t) in IN_FLIGHT for t, r in sub.runs.items()) or len(self.trials.released_candidates()) < len(self.trials.candidates())  # fmt: skip
+
     def finished_students(self) -> dict[str, str]:
         """Return ``{student: notebook path of its handoff note}`` for every student that wrote one and has no agent trial in flight (``state/agents/<id>/handoff``; the lab replaces it, :meth:`~autoresearch.control.Control.retire`).
 
-        A student with a trial still ``pending`` to ``running`` (:data:`~autoresearch.submission.CANCELLABLE`), of any approach (a report the professor
+        A student with a trial still ``pending`` to ``finished`` (:data:`~autoresearch.submission.IN_FLIGHT`), of any approach (a report the professor
         rejected while trials still run), is left out until they end: the automatic replacement waits (Q-FLOW-2, D-073).
         """
-        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in CANCELLABLE}  # fmt: skip
+        busy = {r.student for t, r in self.sub.runs.items() if r.kind == "agent" and self.sub.state(t) in IN_FLIGHT}  # fmt: skip
         return {p.parent.name: p.read_text() for p in sorted((self.sub.state_dir / "agents").glob("*/handoff")) if p.parent.name not in busy}  # fmt: skip
+
+    def held(self, student: str) -> str:
+        """Return the id of the first request in which the postdoc holds ``student`` (``reply_request`` with ``hold``), or ``""``.
+
+        ``Control.idle`` names it when the held student has been idle for ``student_idle_hours``: the postdoc has not
+        released it, so the professor is asked to settle it (the owner's rule, 20 Dec 2026; D-109). Only the id: the
+        postdoc's summary is on the console's meetings page, labelled as the postdoc's, not inside the lab's sentence.
+        """
+        return next((r.id for r in list_records(self.sub.notebook, Request) if r.student == student and r.status == "held"), "")  # fmt: skip
+
+    def evaluating(self, student: str) -> bool:
+        """Say whether a candidate of ``student`` is under hidden evaluation, as the agents see it (until its verdict's release time).
+
+        The student may rest meanwhile (the Stop gate, D-085), and no person need act, so ``Control.idle`` does not report it
+        idle: in P-005 an evaluation of 2 hours raised a false urgent ``agent.idle`` (live run, 21 Dec 2026; D-113).
+        """
+        return any(c["status"] == "under_evaluation" and self.sub.find(Approach, c["approach"])[0].student == student for p in self.problems_of(student) for c in self.trials.ranked(p.id))  # fmt: skip
 
     def blocks_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/stop_blocks``, the agent's count of Stop blocks in a row, kept in the lab's state so that a restart of ``serve`` does not reset it (G26)."""
@@ -297,8 +344,9 @@ class LabView:
         """Answer the ``Stop`` hook (spec Sec. 5.4, rule table): ``{decision: allow|block, reason}``.
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
-        ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial is
-        in flight, a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
+        ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial of its own is in
+        flight (:data:`~autoresearch.submission.IN_FLIGHT`, also while it waits for the scorer: the live run of 20 Dec 2026
+        blocked a student whose trial had finished, and it polled until the score came), a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
         queue is held (:func:`autoresearch.control.queue_held`; spec Sec. 5.4 Stop rule: "budget exhausted
         with an extension requested ... usage pause, an approval pending, queue held"), it sees no problem (:meth:`problems_of`; the first
@@ -327,14 +375,13 @@ class LabView:
             )
 
         holds = (
-            any(sub.state(t) in CANCELLABLE for t, r in sub.runs.items() if r.student == me)
+            any(sub.state(t) in IN_FLIGHT for t, r in sub.runs.items() if r.student == me)
             or any(r.student == me and r.status in ("open", "held") for r in list_records(sub.notebook, Request))
             or any(r.requested_by == me and d is None for r, d in sub.approvals())
             or any(waiting(r, current_mark(decisions, r.id)) for r in reports)
             or queue_held(sub.state_dir)
             or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
-            # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
-            or any(c["status"] == "under_evaluation" and sub.find(Approach, c["approach"])[0].student == me for p in self.problems_of(me) for c in self.trials.ranked(p.id))
+            or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
         )  # fmt: skip
         counter = self.blocks_file(me)
         try:
@@ -397,6 +444,28 @@ class LabView:
                 }
             )
             reports = list_records(sub.notebook, Report)
+
+            def budget(student: str, problem: str) -> dict[str, Any]:
+                """Return ``student``'s share of ``problem`` and what it spent, in node-hours and trials.
+
+                Share less spent is budget it holds unused: on the live run of 19 Dec 2026 replaced students held the
+                whole pool while their successors had none (D-100).
+                """
+                share = sub.allocations(problem).get(
+                    student, {"node_hours_milli": 0, "trials": 0}
+                )
+                used, count = sub.spent(
+                    student=student, problem=problem
+                )  # the counter of the student's own allocation_left
+                return {"share": {"node_hours": share["node_hours_milli"] / 1000, "trials": share["trials"]}, "spent": {"node_hours": used / 1000, "trials": count}}  # fmt: skip
+
+            rows = [{
+                "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in IN_FLIGHT),
+                "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
+                "state": (state := sub.agent_state(s)), "paused": state == "paused",
+                "replaced": state == "replaced",  # its share may only be lowered (D-099)
+                "problems": {p.id: budget(s, p.id) for p in self.problems_of(s)},  # empty: it waits for a share (allocate_budget)
+            } for s in students]  # fmt: skip
             direction = max(
                 list_records(sub.notebook, Direction),
                 key=lambda d: int(d.id.split("-")[1]),
@@ -404,6 +473,11 @@ class LabView:
             )  # by number: DIR-100 sorts before DIR-99 as text
             out |= {
                 "requests": [{"request": r.id, "student": r.student, "reason": r.reason, "judged": r.judged, "status": r.status} for r in requests if r.status in ("open", "held")],
+                # a successor with no share rests until it gets one: listed apart, since the table below grows with every replaced
+                # student and on the live run of 21 Dec 2026 the postdoc missed one there (D-110)
+                # running only, with no problem at all (``problems_of``: no share and no approach of its own); one whose share was
+                # taken back while it owns an approach still lists that problem, and is not waiting
+                "waiting_for_share": [r["student"] for r in rows if r["state"] == "running" and not r["problems"]],
                 "approaches_to_agree": [{"approach": a.id, "student": a.student, "objections": len(a.objections)} for a in list_records(sub.notebook, Approach) if a.status == "proposed"],
                 "questions": [{"question": q.id, "status": q.status} for q in list_records(sub.notebook, Question) if q.status == "open"],
                 "waiting_for_professor": {
@@ -415,12 +489,7 @@ class LabView:
                 "latest_digest": latest,
                 # the newest digest, until the postdoc has commented on it (write_digest_commentary; optional)
                 "digest_due": latest if latest and not (sub.notebook / "digests" / f"{latest}.commentary.md").exists() else None,
-                "students": [{
-                    "student": s, "trials_in_flight": sum(1 for t, r in sub.runs.items() if r.student == s and sub.state(t) in CANCELLABLE),
-                    "approaches": {a.id: a.status for a in list_records(sub.notebook, Approach) if a.student == s},
-                    "paused": sub.agent_state(s) == "paused",
-                    "problems": [p.id for p in self.problems_of(s)],  # empty: it waits for a share (allocate_budget)
-                } for s in students],
+                "students": [{k: v for k, v in r.items() if k != "state"} for r in rows],
             }  # fmt: skip
         else:
             out["assignment"] = (
@@ -525,7 +594,7 @@ class LabView:
         flying = [
             t
             for t in sub.approach_trials(approach.id, frozenset({"agent"}))
-            if sub.state(t) in CANCELLABLE
+            if sub.state(t) in IN_FLIGHT
         ]
         waiting = next(
             (r for r in reversed(mine) if value(r) in (None, "accepted_by_postdoc")),
@@ -595,7 +664,7 @@ class LabView:
         ``trials_in_flight``, and from :meth:`flow` ``flow_status`` and ``task``; ``summary_due`` is ``{"batch": "B-..."}``
         or ``None`` (:meth:`~autoresearch.submission.Submission.summary_due` without its journal position, which
         moves with every hidden event); ``one_line`` is the claim cut to its first line and 200 characters),
-        ``requests`` (open or held), ``approvals_waiting``, ``report_marks``, ``mark_reasons`` (the reason of each current mark that has
+        ``requests`` (open, held, or answered: the postdoc replied and the student is to act), ``approvals_waiting``, ``report_marks``, ``mark_reasons`` (the reason of each current mark that has
         one: the changes the professor or postdoc asked for) and the open ``ideas`` of its problems.
         """
         sub = self.sub
@@ -622,7 +691,7 @@ class LabView:
             owed, line = sub.summary_due(a.id), (a.claim.splitlines() or [""])[0]
             entries.append({
                 "approach": a.id, "problem": a.problem, "status": a.status, "objections": len(a.objections),
-                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in CANCELLABLE],
+                "trials_in_flight": [{"trial": t, "state": sub.state(t), "waiting_for": sub.last[t]["waiting_for"]} for t in sub.approach_trials(a.id, frozenset({"agent"})) if sub.state(t) in IN_FLIGHT],
                 "flow_status": status, "task": task, "summary_due": owed and {"batch": owed["batch"]},
                 "one_line": show(line if len(line) <= 200 else line[:199] + "…", "text"),
             })  # fmt: skip
@@ -630,7 +699,7 @@ class LabView:
         return {
             "problems": [self.problem_view(p, student) for p in problems],
             "approaches": entries,
-            "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held")],
+            "requests": [{"request": r.id, "reason": r.reason, "status": r.status} for r in requests if r.status in ("open", "held", "answered")],  # answered: the postdoc replied, the student acts (D-105)
             "approvals_waiting": [r.id for r in approvals],
             "report_marks": {r: m and m.value for r, m in marks.items()},
             # What the marker asked for: a report sent back or returned is revised from it (spec Sec. 3.2, ``reason``; D-082).

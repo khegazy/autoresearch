@@ -24,6 +24,7 @@ import re
 import threading
 import unicodedata
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -66,7 +67,9 @@ SESSION_AGENT_RE = (
 )
 AGENT_RE = f"{SESSION_AGENT_RE}|standin"
 TIME_RE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"  # spec Sec. 0: UTC, seconds, Z
-Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$")]
+# A date that cannot exist (month 13) matches the pattern but fails later: an agent's usage reading with one stopped the
+# whole usage rule (adversarial review, 20 Dec 2026), so the date itself is checked here.
+Time = Annotated[str, StringConstraints(pattern=f"^{TIME_RE}$"), AfterValidator(lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ") and s)]  # fmt: skip
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Commit = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Agent = Annotated[str, StringConstraints(pattern=f"^(?:{AGENT_RE})$")]

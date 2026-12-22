@@ -178,7 +178,7 @@ SPEC_EVENTS = {
     "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "claude_token.expiring",
     "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted",
     "planted.failed", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
-    "budget.80_percent", "agent.no_progress", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
+    "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
@@ -204,7 +204,7 @@ def test_the_event_table_has_exactly_the_events_of_section_8_and_the_watchdogs()
         ("claude_token.expiring", "owner", True, "usage"), ("agent.paused", "owner", True, "security"),
         ("agent.died", "owner", True, "operations"), ("lab.memory_pressure", "owner", True, "operations"),
         ("agent.folder_limit", "owner", False, "operations"), ("backup.failed", "owner", True, "operations"),
-        ("wandb.failed", "owner", False, "operations"),
+        ("wandb.failed", "owner", False, "operations"), ("agent.tool_refused", "professor", False, "research"),
     ],
 )  # fmt: skip
 def test_table_rows(name, audience, urgent, klass):
@@ -920,6 +920,34 @@ def test_in_a_stand_in_lab_the_backlog_summary_goes_to_the_inbox_and_hides_hidde
         and "H-000001" not in json.dumps(files)
     )
     assert any("1 x scorer.failed" in t for t in env.texts())  # the owner gets it
+
+
+def test_an_idle_lab_reaches_the_stand_in_and_the_owner_in_a_stand_in_lab(env):
+    """Q-FLOW-3 (the owner, 19 Dec 2026): the owner hears of an idle lab too, although the professor is the stand-in."""
+    env.ev("lab.idle", "lab", "the lab has been idle for 30 minutes")
+    env.pinger(env.standin_config(), standin=True).step()
+    assert [f["event"] for f in env.inbox_files()] == ["lab.idle"]
+    assert (
+        len(env.texts()) == 1 and "idle for 30 minutes" in env.texts()[0]
+    )  # the owner's urgent channels
+    assert len(env.mails()) == 1
+
+
+def test_an_idle_student_goes_once_to_the_professor_in_a_lab_without_a_stand_in(env):
+    env.ev(
+        "agent.idle",
+        "student1-g1",
+        "student1-g1 has had no turn for 2 hours",
+        data={"agent": "student1-g1"},
+    )
+    env.pinger().step()
+    assert (
+        len(env.texts()) == 1 and len(env.mails()) == 1
+    )  # the professor's urgent channels, not the owner's as well
+    assert (
+        env.cursor().keys() >= {"professor/slack", "professor/email"}
+        and "owner/slack" not in env.cursor()
+    )
 
 
 def test_events_not_yet_a_day_old_are_delivered_individually_even_at_a_cold_start(env):

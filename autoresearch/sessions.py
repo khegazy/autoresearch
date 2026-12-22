@@ -56,6 +56,8 @@ from autoresearch.agent import (
     LAB_NAME,
     READ_DIRS,
     STANDIN_DESK,
+    STANDIN_STOP_HOOK,
+    STANDIN_STOPPED,
     WORK_DIR,
     agent_run_command,
     check_private,
@@ -67,6 +69,7 @@ from autoresearch.agent import (
 )
 from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
+from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE
 from autoresearch.trial import _IMAGE, utc_now, write_durable
@@ -104,6 +107,7 @@ TRANSITIONS: dict[str | None, set[str]] = {
 # stop nor the transcript's last write is younger than this: longer than one long model reply, which writes
 # nothing to the transcript until it ends (my reasoning, to be measured in S2; PROVISIONAL).
 IDLE_SECONDS = 300.0
+FUTURE_SKEW_S = 300.0  # an agent-written time (usage reading, transcript entry) further ahead than this is not believed
 # Spec Sec. 3.2 (``professor_present``, C-12 (d), R5-35): how recent the professor's typing must be, and how much of the end of the
 # postdoc's transcript or of the event journal is read to find it (a bound: older text is not looked at).
 PROFESSOR_WINDOW_S = 30 * 60
@@ -111,11 +115,19 @@ PROFESSOR_TAIL_BYTES = 8 * 1024 * 1024
 TRANSCRIPT_TAIL_BYTES = (
     1024 * 1024
 )  # how much of the end of a transcript ``Sessions.nudge`` reads for its newest entry
+# Keys that mark an entry Claude Code wrote itself (a prompt it added, a compaction's summary, a note for the transcript's reader), not a
+# message of the user or the model: such an entry is not a turn (``Sessions.nudge``, D-098) and not the professor's typing (``professor_typed``).
+CLAUDE_OWN_ENTRY = ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
+# Claude Code's refusal of a tool call in auto mode, as its transcript holds it (2.1.336; ``Sessions.refusals``, Q-PERM-1)
+REFUSED = "denied by the Claude Code auto mode classifier"
 TERM_SECONDS = 10  # SIGTERM to SIGKILL when a container is ended (podman's own default)
 # Tries at a container start (Perlmutter's pasta start failure, see below), and how long a
 # container that is neither up nor dead is waited for.
 START_ATTEMPTS, START_TIMEOUT_S = 3, 120.0
 START_POLL_S = 0.5
+# How long ``end`` waits for the ``podman run`` client to exit after ``rm``: the client unmounts the image's layers as it
+# exits, and killing its tmux session first left one layer mounted per container (752 on one login node, D-117)
+CLIENT_EXIT_S = 30.0
 ADMISSION_POLL_S = 30.0  # how often a delayed start looks at free memory again
 _RECORD_MAX_BYTES = 64 * 1024  # a record is a few hundred bytes
 _TIME = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
@@ -149,6 +161,12 @@ class LabManagerConfig(BaseModel):
         Minutes between the watchdog's checks inside ``serve`` (:mod:`autoresearch.control`).
     no_progress_hours : int
         Hours without progress before a ping (:mod:`autoresearch.control`).
+    student_idle_hours : float
+        Hours a running student may go without a turn before ``agent.idle`` (urgent) asks the postdoc to check on it
+        (``Control.idle``). The owner's rule (Q-FLOW-3, 19 Dec 2026): 2 hours.
+    lab_idle_minutes : float
+        Minutes with no trial in flight and no running student's turn before ``lab.idle`` (urgent) (``Control.idle``).
+        The owner's rule (Q-FLOW-3, 19 Dec 2026): 30 minutes.
     stop_grace_minutes : float
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
@@ -161,9 +179,10 @@ class LabManagerConfig(BaseModel):
         default; git alone keeps up to about 6 700 loose objects before it packs them).
     nudge_min_minutes : float
         Least minutes between two nudges of one agent (:meth:`Sessions.nudge`), so that events cannot make
-        a restart storm. PROVISIONAL, 15: an agent that ignores a nudge costs at most 4 container restarts
-        an hour, and one that answers it has the news delivered at its first tool call, so no second nudge
-        follows (my reasoning; Q-WAKE-1 (a)).
+        a restart storm. PROVISIONAL, 5, as long as the idle time a nudge already needs (:data:`IDLE_SECONDS`): an agent
+        that ignores its nudges is stopped by ``Control.wake``'s bound (``NUDGES_WITHOUT_PROGRESS``), not by this. It was
+        15 until the live run of 20 Dec 2026, where every student request that came after the postdoc's turn waited
+        14 minutes for it, though the postdoc answered each nudge at once (D-104).
     agent_command : list of str or None
         Replaces ``claude`` (the command and its arguments) in every agent container, for a rehearsal without a
         token (G40) and the site tests; ``None`` runs the real ``claude``. PRIVATE REPOSITORY ONLY: a command
@@ -176,11 +195,13 @@ class LabManagerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     watchdog_minutes: int = 30
     no_progress_hours: int = 6
+    student_idle_hours: float = Field(2, gt=0)
+    lab_idle_minutes: float = Field(30, gt=0)
     stop_grace_minutes: float = Field(10, gt=0)
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)
     agent_folder_max_files: int = Field(200_000, ge=1)
-    nudge_min_minutes: float = Field(15, gt=0)
+    nudge_min_minutes: float = Field(5, gt=0)
     agent_command: list[str] | None = None
 
 
@@ -486,10 +507,16 @@ class Sessions:
     folder_over: dict[str, str] = field(default_factory=dict)
     idle_since: dict[str, float] = field(default_factory=dict)
     nudged: dict[str, float] = field(default_factory=dict)
+    # agents whose lab tool server listed its tools since their last start (``lab_tools.make_handler``'s ``on_list``): one
+    # that is idle and not here ran its turn without lab tools, and ``Control.wake`` starts it again (D-112)
+    tools_listed: set[str] = field(default_factory=set)
     winding_down: dict[str, threading.Event] = field(default_factory=dict)
     # Wired by ``lab_manager.serve`` (WP10, R-VIEW): lines of ``state/events.jsonl`` after ``last_event_seq`` that the
     # catch-up message adds; ``(agent id, last_event_seq) -> lines``.
     catch_up_events: Callable[[str, int], Sequence[str]] = lambda *_: ()
+    lab_tools: frozenset[str] = (
+        frozenset()
+    )  # wired by ``lab_manager.serve``: the lab tools' names (``refusals``)
     podman: str = field(init=False)
     _locks: dict[str, threading.RLock] = field(default_factory=dict, repr=False)
 
@@ -755,7 +782,7 @@ class Sessions:
             typed = [
                 m["content"] for e in (tail_jsonl(transcript, PROFESSOR_TAIL_BYTES) if transcript else [])
                 if e.get("type") == "user" and e.get("origin") == {"kind": "human"} and recent(e.get("timestamp"))
-                and not any(e.get(k) for k in ("isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"))
+                and not any(e.get(k) for k in CLAUDE_OWN_ENTRY)
                 and isinstance(m := e.get("message"), dict) and isinstance(m.get("content"), str)
             ]  # fmt: skip
             return [
@@ -900,10 +927,14 @@ class Sessions:
                         dirs = user.setdefault("permissions", {}).setdefault(
                             "additionalDirectories", []
                         )
-                        if missing := [
-                            d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs
-                        ]:
+                        stops = user.setdefault("hooks", {}).setdefault("Stop", [])
+                        hook = {
+                            "hooks": [STANDIN_STOP_HOOK]
+                        }  # the stand-in's stop time (D-091)
+                        missing = [d for d in (*READ_DIRS, AGENT_HOME) if d not in dirs]
+                        if missing or hook not in stops:
                             dirs += missing
+                            stops += [hook] if hook not in stops else []
                             temporary = f".settings.json.{secrets.token_hex(4)}"
                             with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=home_fd), "w") as handle:  # fmt: skip
                                 json.dump(user, handle, indent=2)
@@ -957,6 +988,7 @@ class Sessions:
                 # End a session or container left by a crashed lab manager, then launch. On
                 # failure the record must not claim a session that is not there.
                 self.idle_since.pop(agent_id, None)
+                self.tools_listed.discard(agent_id)
                 try:
                     self.end(agent_id)
                     self._launch(name, argv)
@@ -1001,7 +1033,9 @@ class Sessions:
                     text = run_tmux(self.sockets, "capture-pane", "-p", "-t", f"={name}:", check=False).stdout.strip()  # fmt: skip
                     break
                 time.sleep(START_POLL_S)
-            run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
+            self._end_session(
+                name
+            )  # a client still mounting the image after START_TIMEOUT_S is ended like any other (D-117)
             if _TRANSIENT not in text or attempt == START_ATTEMPTS:
                 raise SessionStartError(
                     f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
@@ -1011,9 +1045,21 @@ class Sessions:
             )
 
     def end(self, agent_id: str) -> None:
-        """End the agent's container (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`) and its tmux session; both may be absent."""
-        name = self.session_name(agent_id)
+        """End the agent's container and its tmux session (:meth:`_end_session`); both may be absent."""
+        self._end_session(self.session_name(agent_id))
+
+    def _end_session(self, name: str) -> None:
+        """End container ``name`` (SIGTERM, then SIGKILL after :data:`TERM_SECONDS`) and the tmux session that runs it.
+
+        The session is killed only once its ``podman run`` client has exited (its pane is dead or gone), or after
+        :data:`CLIENT_EXIT_S`: the client unmounts the image's layers (podman-hpc's ``squashfuse_ll`` mounts) as it exits, and a
+        session killed at once left them mounted. On one login node 752 such mounts made every file read slow, a score
+        took up to 9 minutes and a Python import 14 s against 0.5 s (live run, 21 Dec 2026; D-117).
+        """
         self._podman("rm", "--force", "--time", str(TERM_SECONDS), "--ignore", name)
+        deadline = time.monotonic() + CLIENT_EXIT_S
+        while pane_dead(self.sockets, name) is False and time.monotonic() < deadline:
+            time.sleep(START_POLL_S)
         run_tmux(self.sockets, "kill-session", "-t", f"={name}", check=False)
 
     def revive(self, agent_id: str) -> str | None:
@@ -1049,20 +1095,121 @@ class Sessions:
                 else "the tmux session was missing"
             )
 
+    def last_turn(
+        self, agent_id: str, session_id: str | None, now: float
+    ) -> float | None:
+        """Return the time of the agent's newest conversation entry (a message of the user or the model), or ``None`` without one.
+
+        A transcript's last write is the time of its newest conversation entry, not the file's time: on the live run of
+        18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089); and Claude Code's
+        compaction while idle writes a boundary, a summary, attachments and a note, all stamped an hour after the turn, which on
+        the run of 19 Dec 2026 kept the postdoc from every nudge (D-098). A tail with entries but no conversation entry among
+        them adds nothing for the file (its last one is older than the whole tail); the file's time stands in only when the tail
+        holds no timestamp at all, or a malformed one. Used by :meth:`nudge` and by the idle checks (``Control.idle``, D-101).
+        A time later than ``now`` (the caller's clock, seconds) and :data:`FUTURE_SKEW_S` is not believed: the home is the agent's to write, and a far-future
+        entry (or file time, ``touch -d``) would make it look active for good and silence ``agent.idle`` and ``lab.idle``
+        (adversarial review, 20 Dec 2026).
+        """
+        written, limit = [], now + FUTURE_SKEW_S
+        for p in (self.work_dir(agent_id) / "home").glob(
+            f".claude/projects/*/{session_id}.jsonl"
+        ):
+            try:
+                stamped = [
+                    e
+                    for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+                    if isinstance(e.get("timestamp"), str)
+                ]
+                turns = [t for e in stamped if e.get("type") in ("user", "assistant") and not any(e.get(k) for k in CLAUDE_OWN_ENTRY) for t in [datetime.fromisoformat(e["timestamp"]).timestamp()] if t <= limit]  # fmt: skip
+                if turns or not stamped:
+                    written.append(max(turns) if turns else p.lstat().st_mtime)
+            except (OSError, ValueError):  # a malformed timestamp or an unreadable file
+                written.append(p.lstat().st_mtime)
+        return max((w for w in written if w <= limit), default=None)
+
+    def last_words(self, agent_id: str, session_id: str | None) -> str:
+        """Return the text of the agent's newest model message in its transcript, whitespace collapsed, or ``""`` without one.
+
+        Said to the postdoc with ``agent.no_progress`` (D-107): on the live run of 20 Dec 2026 a student held at the nudge bound
+        was asking its terminal, which no person reads, for a decision, and the postdoc, told only that it made no progress,
+        took the silence for a finished approach. Messages Claude Code writes itself (model ``<synthetic>``, such as "No response
+        requested." after an interrupt) are skipped. Hidden-looking ids are masked, as in a reply (D-105); the text is cut one
+        character past ``REPLY_CHARS``, so ``LabView.items`` still shows that it was cut.
+        """
+        for p in (self.work_dir(agent_id) / "home").glob(f".claude/projects/*/{session_id}.jsonl"):  # fmt: skip
+            try:
+                entries = tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+            except OSError:
+                continue
+            for e in reversed(entries):
+                message = e.get("message")
+                content = message.get("content") if e.get("type") == "assistant" and isinstance(message, dict) and message.get("model") != "<synthetic>" else None  # fmt: skip
+                texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)] if isinstance(content, list) else []  # fmt: skip
+                if texts:
+                    return _HIDDEN_ID.sub(
+                        "<hidden>", " ".join(" ".join(texts).split())
+                    )[: REPLY_CHARS + 1]
+        return ""
+
+    def refusals(
+        self, agent_id: str, session_id: str | None, now: float
+    ) -> list[tuple[float, str]]:
+        """Return ``(time, tool)`` for each lab tool call that Claude Code's auto-mode check refused, oldest first.
+
+        Read from the end of the agent's transcript (:data:`TRANSCRIPT_TAIL_BYTES`): a ``tool_result`` holding
+        :data:`REFUSED`, for a ``tool_use`` of ``mcp__lab__<name>`` with ``<name>`` in :attr:`lab_tools`. The refused call
+        never reaches the lab, so this is the only place it shows (Q-PERM-1, owner, 20 Dec 2026: the professor is pinged).
+        The transcript is the agent's to write, so only a known tool name is returned (no text of the entry, and the
+        refusal's reason reaches the postdoc in the student's own request), and a time later than ``now`` is ``now``:
+        a forged future entry cannot hide the refusals after it. A call whose ``tool_use`` lies before the tail is missed.
+        """
+        found: list[tuple[float, str]] = []
+        for p in (self.work_dir(agent_id) / "home").glob(f".claude/projects/*/{session_id}.jsonl"):  # fmt: skip
+            try:
+                entries = tail_jsonl(p, TRANSCRIPT_TAIL_BYTES)
+            except OSError:
+                continue
+            tools: dict[str, str] = {}
+            for e in entries:
+                message = e.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for b in content if isinstance(content, list) else []:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "tool_use" and isinstance(b.get("id"), str) and isinstance(b.get("name"), str):  # fmt: skip
+                        tools[b["id"]] = b["name"]
+                    elif b.get("type") == "tool_result" and (tool := tools.get(str(b.get("tool_use_id")), "")).startswith("mcp__lab__") and tool[10:] in self.lab_tools:  # fmt: skip
+                        text = b.get("content")
+                        text = text if isinstance(text, str) else " ".join(str(x.get("text", "")) for x in text if isinstance(x, dict)) if isinstance(text, list) else ""  # fmt: skip
+                        try:
+                            at = datetime.fromisoformat(
+                                str(e.get("timestamp"))
+                            ).timestamp()
+                        except ValueError:
+                            continue
+                        if REFUSED in text:
+                            found.append((min(at, now), tool[10:]))
+        return sorted(found)
+
     def nudge(self, agent_id: str, text: str, *, wind_down: bool = False) -> bool:
         """End an idle agent's session and resume it by session id with ``text`` as its first message (G24, Q-WAKE-1 (a)).
 
         Returns ``False``, changing nothing, unless every one of these holds: the record says ``running`` and
         the session is alive (not paused, stopped or replaced); no wind-down of the agent is under way (a
         ``stop`` holds its lock); the agent is *idle*, which is all the lab can observe of a turn that has
-        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no transcript entry has followed, and both
-        that stop and the transcript's newest entry are at least :data:`IDLE_SECONDS` old (a turn in progress
-        writes a timestamped entry as each message ends; the file's own time is used only when its last
-        :data:`TRANSCRIPT_TAIL_BYTES` hold no timestamp); and the last nudge is at least
+        ended: its Stop hook last allowed a stop (:attr:`idle_since`), no tool call and no conversation entry (a message of
+        the user or the model; not the entries Claude Code writes itself, :data:`CLAUDE_OWN_ENTRY`, such as a compaction's)
+        has followed, and both that stop and the newest conversation entry are at least :data:`IDLE_SECONDS` old (a turn in
+        progress writes a timestamped entry as each message ends; the file's own time is used only when the last
+        :data:`TRANSCRIPT_TAIL_BYTES` hold no timestamp at all); and the last nudge is at least
         ``nudge_min_minutes`` old. Ending an idle session loses no work: Claude saves the conversation as it
         goes, and ``start`` resumes it with ``--resume``. The record stays ``running`` throughout, so a crash
         in between is resumed by the next cold start like any other. UNVERIFIED with a real session (S2, S12):
         that the Stop hook marks the end of a turn that a background ``the-lab wait`` can wake.
+
+        **The stand-in** has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file its own
+        Stop hook touches (``agent.STANDIN_STOPPED`` in its home), and it is never nudged before that file exists. The rest
+        is unchanged. Whether it has news (a ping newer than its last nudge) is :meth:`~autoresearch.control.Control.wake`'s test (D-091).
 
         **With ``wind_down``** (the one nudge of :meth:`~autoresearch.control.Control.wind_down`, called by the thread
         of :meth:`stop`, which holds the lock): the agent must be the one that ``stop`` is winding down, which is what
@@ -1089,19 +1236,20 @@ class Sessions:
             if not self.is_running(agent_id):
                 return False
             now, home = time.time(), self.work_dir(agent_id) / "home"
-            # A transcript's last write is its newest timestamped entry, not the file's time: on the live run of
-            # 18 Dec 2026 a transcript's file time moved an hour after its turn ended with no entry added (D-089), and
-            # that agent was never woken again. The file time stands in when the tail holds no timestamp.
-            written = []
-            for p in home.glob(f".claude/projects/*/{record.session_id}.jsonl"):
-                try:
-                    written.append(datetime.fromisoformat(max(e["timestamp"] for e in tail_jsonl(p, TRANSCRIPT_TAIL_BYTES) if isinstance(e.get("timestamp"), str))).timestamp())  # fmt: skip
-                except (
-                    OSError,
-                    ValueError,
-                ):  # no timestamp in the tail, a malformed one, or an unreadable file
-                    written.append(p.lstat().st_mtime)
+            written = [
+                w
+                for w in [self.last_turn(agent_id, record.session_id, now)]
+                if w is not None
+            ]
+            # The stand-in has no lab socket, so no Stop hook reaches the lab: its stop time is the time of the file that its own Stop
+            # hook touches (``agent.STANDIN_STOP_HOOK``); no file, no nudge. Only here does the stand-in differ from the other agents;
+            # its news (a ping newer than the last nudge) is judged by ``Control.wake`` before this runs (D-091).
             stopped = self.idle_since.get(agent_id)
+            if role_of(agent_id) == "standin":
+                try:
+                    stopped = (home / STANDIN_STOPPED).lstat().st_mtime
+                except OSError:
+                    stopped = None
             # A transcript write later than the Stop hook could have returned is a turn that began since (a background
             # task ended, or the owner typed) and has made no tool call yet; it may be in a long one (my reasoning; S2).
             if stopped is None or any(w > stopped + HOOK_SECONDS for w in written) or now - max([stopped, *written]) < IDLE_SECONDS or (not wind_down and now - self.nudged.get(agent_id, 0.0) < self.config.nudge_min_minutes * 60):  # fmt: skip

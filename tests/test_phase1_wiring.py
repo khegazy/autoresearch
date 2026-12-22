@@ -44,7 +44,12 @@ class Sessions:
     """What ``_lab_tools`` asks of ``Sessions``: ids (an agent's and the lab manager's), the catch-up text, the event cursor, and the idle and wind-down marks."""
 
     def __init__(self):
-        self.cursor, self.idle_since, self.winding_down = {}, {}, {}
+        self.cursor, self.idle_since, self.winding_down, self.tools_listed = (
+            {},
+            {},
+            {},
+            set(),
+        )
 
     def catch_up_text(self, agent_id):
         return f"hello {agent_id}"
@@ -81,9 +86,13 @@ def wired(tmp_path, **kwargs):
 @pytest.mark.parametrize(("role", "expected"), [("student", STUDENT_TOOLS), ("postdoc", POSTDOC_TOOLS), ("skeptic", OTHERS), ("reviewer", OTHERS), ("investigator", OTHERS)])  # fmt: skip
 def test_each_role_is_offered_exactly_its_phase_one_tools(tmp_path, role, expected):
     lab = wired(tmp_path)
+    assert lab.sessions.tools_listed == set()
     status, body = lab.call(PROXY_AGENTS[role], "GET", "/lab/v1/tools")
     assert status == 200 and {t["name"] for t in body["tools"]} == expected
     assert len(body["tools"]) == len(expected)
+    assert lab.sessions.tools_listed == {
+        PROXY_AGENTS[role].lab_id
+    }  # its tool server started (D-112)
 
 
 def test_every_hook_the_scripts_call_is_served(tmp_path):

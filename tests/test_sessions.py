@@ -1669,3 +1669,37 @@ def test_the_agent_folder_limits_are_settings_with_checked_values():
     for bad in ({"agent_folder_max_gib": 0}, {"agent_folder_max_files": 0}, {"agent_folder_max_files": 1.5}):  # fmt: skip
         with pytest.raises(ValueError):
             sessions_module.LabManagerConfig(**bad)
+
+
+def test_end_kills_the_session_only_once_the_container_client_has_exited(
+    lab, monkeypatch
+):
+    """D-117 (live run, 21 Dec 2026): the ``podman run`` client unmounts the image's layers as it exits, and killing its
+    tmux session at once left one ``squashfuse_ll`` mount per container. ``end`` waits for the dead pane, at most
+    ``CLIENT_EXIT_S``."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    start(lab, sessions, STUDENT)
+    seen, answers = [], [False, False, True]
+    real_tmux = sessions_module.run_tmux
+
+    def dying(sockets, name):
+        seen.append("dead?")
+        return answers.pop(0) if answers else True
+
+    def tmux(sockets, *args, **kwargs):
+        if args[0] == "kill-session":
+            seen.append("kill")
+        return real_tmux(sockets, *args, **kwargs)
+
+    monkeypatch.setattr(sessions_module, "pane_dead", dying)
+    monkeypatch.setattr(sessions_module, "run_tmux", tmux)
+    sessions.end(STUDENT)
+    assert seen == ["dead?", "dead?", "dead?", "kill"]
+    answers[:] = [
+        False
+    ] * 100_000  # a client that never exits (the start's own checks see it alive too)
+    monkeypatch.setattr(sessions_module, "CLIENT_EXIT_S", 1.0)
+    start(lab, sessions, STUDENT)
+    sessions.end(STUDENT)
+    assert seen[-1] == "kill" and not lab.tmux_sessions()

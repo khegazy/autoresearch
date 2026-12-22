@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from autoresearch import scorer, scoring, trial
 
 from helpers import run_record
@@ -506,14 +507,16 @@ def test_a_hidden_run_is_launched_scored_with_references_and_cleaned(box):
     reason="set AUTORESEARCH_PRIVATE_TEST_LAB to the test lab's private repository",
 )
 def test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator(box):
-    """The private ``testlab.full_eval.evaluate`` in the real container, with references staged.
+    """The test lab's private ``evaluator/full_eval.py`` in the real container, with references staged.
 
     The private files are *copied* into the evaluator folder (the private repository is never
-    mounted, spec Sec. 1.3). The hidden-case file is the placeholder's ranges made real in a
-    temporary copy, because the placeholder itself is refused.
+    mounted, spec Sec. 1.3). The case is drawn from the placeholder's ranges made real in a
+    temporary copy, because the placeholder itself is refused, and staged as ``refs/case1/problem.yaml``,
+    the layout of the lab's case sets (``scripts/make_case_set.py`` of the test lab).
     """
     private = Path(os.environ["AUTORESEARCH_PRIVATE_TEST_LAB"])
     sys.path[:0] = [str(REPO / "examples"), str(private)]
+    from evaluator.full_eval import PROBLEM_KEYS
     from omegaconf import OmegaConf
     from testlab.full_eval import hidden_cases
 
@@ -525,8 +528,8 @@ def test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator(box):
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     shutil.copytree(
-        private / "testlab",
-        box / "eval_private" / "testlab",
+        private / "evaluator",
+        box / "eval_private" / "evaluator",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     refs = box / "refs_private"
@@ -536,11 +539,16 @@ def test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator(box):
         False  # real ranges are the stand-in's to set; the tests use these
     )
     OmegaConf.save(config, refs / "hidden_cases.yaml")
-    problem = hidden_cases(refs / "hidden_cases.yaml")[1]
-    overrides = {
-        f"problem.{k}": getattr(problem, k)
-        for k in ("k_slow", "k_fast", "a_slow", "a_fast")
-    }
+    other, problem = hidden_cases(refs / "hidden_cases.yaml")[:2]
+    for name, each in (
+        ("case0", other),
+        ("case1", problem),
+    ):  # two cases: the evaluator must find the run's one
+        (refs / name).mkdir()
+        (refs / name / "problem.yaml").write_text(
+            yaml.safe_dump({k: getattr(each, k) for k in PROBLEM_KEYS})
+        )
+    overrides = {f"problem.{k}": getattr(problem, k) for k in PROBLEM_KEYS}
     hidden = scoring.create_run(
         box / "state", box / "trials", "full_eval", record=run_record(), template="poisson", image=IMAGE,
         entry=[PYTHON, "-m", "poisson1d.train"], seed_key="seed", seed=0, steps_key="train.steps", steps=1,
@@ -551,7 +559,7 @@ def test_a_hidden_run_is_scored_by_the_test_labs_private_evaluator(box):
     )
     record = scoring.score_trial(
         box / "trials" / hidden, box / "state" / "runs" / hidden / "scores", eval_src=box / "eval_private",
-        evaluator="testlab/full_eval.py", version="private-1", refs_src=refs, lab="wp8site",
+        evaluator="evaluator/full_eval.py", version="private-1", refs_src=refs, lab="wp8site",
         podman_scratch=PODMAN_SCRATCH, flags=FLAGS, timeout_s=300,
     )  # fmt: skip
     assert record["status"] == "ok", record

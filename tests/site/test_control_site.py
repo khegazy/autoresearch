@@ -50,7 +50,7 @@ def test_the_walk_reads_the_real_cgroup_files_of_this_process():
 
 def test_the_tmux_session_and_the_container_carry_the_lab_prefix_and_two_hyphens(site):  # noqa: F811
     """One real agent: the tmux session and the podman container are ``<lab>--<id>``, and a lookalike lab's names do not match."""
-    rig = make_control(site, "student1-g1", command=["sleep", "600"])
+    rig = make_control(site, "student1-g1", agent_command=["sleep", "600"])
     name = "test-lab--student1-g1"
     assert podman("container", "exists", name).returncode == 0
     sockets = rig.sessions.sockets

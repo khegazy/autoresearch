@@ -8,6 +8,7 @@ is ``wise_owl``, the students ``calm_fox`` (``student1-g1``) and ``keen_gecko``
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -103,9 +104,15 @@ def test_idle_connections_beyond_the_cap_are_closed_and_others_still_served(
     try:
         for _ in range(proxy_module.MAX_CONNECTIONS + 5):
             conn = socket.socket(socket.AF_UNIX)
+            held.append(
+                conn
+            )  # before any send, so ``finally`` closes it whatever happens
             conn.connect(str(stack.path("student1-g1")))
-            conn.sendall(b"GET /api/v1/ideas HTTP/1.1\r\n")  # headers never finished
-            held.append(conn)
+            # The server may close a connection over the cap before this send: a closed one, counted below (CI, Python 3.12)
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                conn.sendall(
+                    b"GET /api/v1/ideas HTTP/1.1\r\n"
+                )  # headers never finished
 
         # Which connections the server closes does not depend on how fast it accepts them, only
         # that exactly five are: poll every one without blocking, up to a generous deadline.

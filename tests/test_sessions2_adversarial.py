@@ -76,6 +76,34 @@ def test_a_nudge_reads_the_newest_entry_not_the_file_time(lab, one, monkeypatch,
         wait_for(lambda: run_calls(lab) == before + 1, "the resumed container")
 
 
+@pytest.mark.parametrize("real", [False, True])
+def test_a_compaction_while_idle_is_not_a_turn(lab, one, monkeypatch, real):  # noqa: F811
+    """The live run of 19 Dec 2026 (D-098): Claude Code compacted the idle postdoc's context an hour after its turn
+    ended, writing a boundary, a summary, attachments and a note, and the lab took it for a turn and never woke it again.
+    Those entries are not a turn; a message of the user or the model after the stop still is."""
+    monkeypatch.setattr(sessions_module, "IDLE_SECONDS", 300.0)
+    idle(one, S1, seconds=2000.0)
+    (transcript,) = (one.sessions.work_dir(S1) / "home").glob(
+        ".claude/projects/*/*.jsonl"
+    )
+    entries = [
+        {"type": "assistant", "timestamp": _stamp(2001)},
+        {"type": "system", "subtype": "compact_boundary", "isMeta": False, "timestamp": _stamp(600)},
+        {"type": "user", "isCompactSummary": True, "timestamp": _stamp(600)},
+        {"type": "attachment", "timestamp": _stamp(600)},
+        {"type": "system", "subtype": "informational", "isMeta": False, "timestamp": _stamp(600)},
+        *([{"type": "user", "timestamp": _stamp(600)}] if real else []),
+    ]  # fmt: skip
+    with transcript.open("a") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in entries))
+    before = run_calls(lab)
+    assert one.sessions.nudge(S1, "Wake up.") is (not real)
+    if real:
+        assert run_calls(lab) == before
+    else:
+        wait_for(lambda: run_calls(lab) == before + 1, "the resumed container")
+
+
 # ------------------------------------------------------------------------------------ the probe session
 
 

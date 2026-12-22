@@ -160,7 +160,9 @@ def test_a_whole_node_batch_gets_the_flags_the_lab_expects_and_is_charged_what_s
 ):
     ids = [t["id"] for t in lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[0, 1, 2, 3], approach="A-001"))["trials"]]  # fmt: skip
     lab.sub.step()
-    label = lab.sub.experiment["B-000001"]["label"]
+    # The test's own batch: the lab may number another run's batch first (21 Dec: B-000002 was not this test's job).
+    batch = lab.sub.runs[ids[0]].batch
+    label = lab.sub.experiment[batch]["label"]
     poll(lab, lambda: all(lab.sub.state(t) in ("queued", "running", "finished", "scored", "counted") for t in ids), "the job id")  # fmt: skip
     job_id = (
         lab.api_clients["visible"]
@@ -168,7 +170,7 @@ def test_a_whole_node_batch_gets_the_flags_the_lab_expects_and_is_charged_what_s
         .json()["meta"]["slurm_job_id"]
     )
     flags = wrapper_lines(lab, label)
-    poll(lab, lambda: lab.sub.experiment["B-000001"]["ended"], "the end of the job")
+    poll(lab, lambda: lab.sub.experiment[batch]["ended"], "the end of the job")
     row = sacct(job_id)
     shown, sources = charges(lab, ids)
     elapsed_s, nodes = int(row["ElapsedRaw"]), int(row["NNodes"])
@@ -180,13 +182,10 @@ def test_a_whole_node_batch_gets_the_flags_the_lab_expects_and_is_charged_what_s
     assert sources == {"sacct"} and job_milli <= sum(shown) <= job_milli + len(
         ids
     )  # the lab's charge is sacct's elapsed x nodes, rounded up
-    assert {lab.sub.state(t) for t in ids} <= {
-        "finished",
-        "scored",
-        "reviewed",
-        "counted",
-    }
-    assert lab.sub.experiment["B-000001"]["qos"] == "debug"
+    # Each trial's own run ended with exit 0. Not its state: that also holds this test lab's scoring, which fails on
+    # its made-up evaluator commit (as in the S5 test below).
+    assert all(lab.sub.results[t].exit_code == 0 for t in ids)
+    assert lab.sub.experiment[batch]["qos"] == "debug"
 
 
 def test_cancelling_every_trial_of_a_running_job_lets_the_job_end_by_itself_and_charges_it(
@@ -196,7 +195,8 @@ def test_cancelling_every_trial_of_a_running_job_lets_the_job_end_by_itself_and_
     # when it fails); the job script ends the trials' steps and the job ends. This is the measurement that backs it.
     ids = [t["id"] for t in lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[10, 11], approach="A-001"))["trials"]]  # fmt: skip
     lab.sub.step()
-    label = lab.sub.experiment["B-000002"]["label"]
+    batch = lab.sub.runs[ids[0]].batch  # the test's own batch, as above
+    label = lab.sub.experiment[batch]["label"]
     poll(
         lab,
         lambda: all(lab.sub.state(t) == "running" for t in ids),
@@ -207,9 +207,7 @@ def test_cancelling_every_trial_of_a_running_job_lets_the_job_end_by_itself_and_
     meta = lab.api_clients["visible"].get(f"/api/v1/experiments/{label}").json()["meta"]
     job_id = meta["slurm_job_id"]
     flags = wrapper_lines(lab, label)
-    poll(
-        lab, lambda: lab.sub.experiment["B-000002"]["ended"], "the job to end by itself"
-    )
+    poll(lab, lambda: lab.sub.experiment[batch]["ended"], "the job to end by itself")
     status = (
         lab.api_clients["visible"].get(f"/api/v1/experiments/{label}").json()["status"]
     )
@@ -260,11 +258,12 @@ def test_s5_a_batch_of_two_in_the_shared_qos_gets_the_memory_its_steps_ask_and_i
     lab = shared_lab
     ids = [t["id"] for t in lab.sub.submit_trial(lab.agent, SubmitTrial(template="poisson", seeds=[0, 1], approach="A-001"))["trials"]]  # fmt: skip
     lab.sub.step()
-    batch = lab.sub.experiment["B-000001"]
+    batch_id = lab.sub.runs[ids[0]].batch  # the test's own batch, as above
+    batch = lab.sub.experiment[batch_id]
     poll(lab, lambda: all(lab.sub.state(t) in ("queued", "running", "finished", "scored", "counted") for t in ids), "the job id")  # fmt: skip
     job_id = lab.api_clients["visible"].get(f"/api/v1/experiments/{batch['label']}").json()["meta"]["slurm_job_id"]  # fmt: skip
     flags = wrapper_lines(lab, batch["label"])
-    poll(lab, lambda: lab.sub.experiment["B-000001"]["ended"], "the end of the job")
+    poll(lab, lambda: lab.sub.experiment[batch_id]["ended"], "the end of the job")
     row = sacct(job_id)
     steps = subprocess.run(["sacct", "-j", job_id, "-P", "-n", "-o", "JobID,ReqMem,AllocTRES,State,ExitCode"], capture_output=True, text=True, check=True).stdout  # fmt: skip
     shown, sources = charges(lab, ids)
