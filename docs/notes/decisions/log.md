@@ -2572,3 +2572,17 @@ owner-only section is computed when the owner's page is rendered, as the Hidden 
 given tools: dissents through `reply_request(dissent)`, the postdoc's case and withdrawal through `propose_change`, and a
 declined proposal refused at `report_fault` without a new evidence id. Spec Section 5.5.7. *Reverse if:* the owner wants
 patched hidden runs never to execute agent-written code, which would return the tool to Q-TRUST-6 (b).
+
+**D-127. The board: intents, pre-flight and the matcher (spec revision 6, package A agent, 22 Dec 2026).**
+The matcher compares the three structured fields by the overlap coefficient (shared words over the shorter list, as
+the_lab.api's `find_similar_ideas` does), after lower-casing, dropping its stop words and one-letter words and a plural
+`s`; a match needs a mean overlap of 0.4 (`MATCH_THRESHOLD`), chosen on 46 hand-labelled past approach notes (1035
+pairs): precision 0.44, recall 0.74 for same or related, 0.93 for same; 0.5 gives 0.53 and 0.50. "Same approach"
+needs each field at 0.4 and the other approach active. Where the spec was silent: a *completion summary* is a closing
+report the professor approved, by another agent; its tags *match* a student when a problem or, at the threshold, a
+component or method family overlaps; *open problem* is every other problem that existed when the intent was posted
+(`waits_on` is a Phase 3 field); the owner of an overlapped approach is told by a new event, `intent.notice`, and
+records its side with `request_postdoc` reason `overlap`; from phase 2 `write_approach_note` must name an answered
+intent. The_lab.api's idea search is wired as a second source but maps to nothing yet, because nothing sets an
+approach's `lab_api_idea_id`. Spec Section 5.5.8. *Reverse if:* the owner wants a stricter or looser match (one
+constant), or a reading of "completion summary" that includes approved reports of other stages.

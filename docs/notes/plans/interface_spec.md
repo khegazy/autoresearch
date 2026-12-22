@@ -1926,9 +1926,17 @@ container (Section 1.3) for one assignment, which ends when its record is submit
   overlap of the three structured fields (`method_family`, `component_changed`, `data_used`), after
   normalization, is above a threshold, with the_lab.api's `GET /ideas/search` on the text as a
   second source; it is "same approach" when all three fields match and the other approach is
-  active. The threshold is one constant in `flow_tools`, set by measuring the matcher on the test
-  lab's 44 hand-labelled past approach notes; package A records the measured precision and recall
-  in its design page.
+  active. The threshold is one constant in `flow_tools` (`MATCH_THRESHOLD`, 0.4), set by measuring
+  the matcher on the test lab's 46 hand-labelled past approach notes; the measured precision and
+  recall are in `docs/design/research_flow.qmd`. As built (package A, D-127): the overlap is the
+  overlap coefficient (shared words over the shorter list); the pre-flight lists at most 8
+  matches (`MATCH_LIMIT`); a student answers every match and every other open problem of the
+  project once (`answer_preflight`), and `write_approach_note` is refused (`gate_preflight`) until
+  then; the owner of a same-approach match, or the postdoc and the students on a problem answered
+  `addresses` or `informs`, are told by the event `intent.notice`; a closing report must tag the
+  problems its intent answered so; a "completion summary" is a closing report the professor
+  approved, and its tags "match" a student when its problems intersect the student's or its
+  components or method families overlap (at the threshold) the student's.
 - **Key findings** (phase2 Sec. 2.14, *mine*). The automatic route fires at a candidate's release
   time from its released verdict and rounded score, never when its hidden runs end; questions and
   answers on a finding reach the other side as news text, as `request.replied` does (D-105); the
@@ -2220,6 +2228,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `budget.allocated` | journal only, never a ping; addressed to the student given the share (`data.agent`) | no | none | `FlowTools.allocate_budget`, and `FlowTools.apply_approved` for an approved `large_compute` share: the summary names only the student and the problem id; wakes the idle student, who may stop while it sees no problem (D-081) |
 | `verdict.released` | professor; addressed to the student of the candidate's approach (`data.agent`), which wakes it | no | research | `TrialTools.step`, at the verdict's release time, with the `acceptance` entry: the summary names the candidate and its verdict only, no score (D-085). The one event naming a candidate that is not `hidden`: it says nothing the released entry does not |
 | `request.replied` | journal only, never a ping; addressed to the other side of the thread (`data.agent`): the student who asked, or the postdoc | no | none | `FlowTools.reply_request` and `FlowTools.agree_approach` (subject the approach): the summary names only who replied, the request or approach id and its new status; `data.by` is who acted (the postdoc's are its progress, `control.progress_times`); wakes the idle student, or the idle postdoc for a student's follow-up (D-078) |
+| `intent.notice` | journal only, never a ping; addressed to the receiver (`data.agent`): the owner of a still-active approach that an intent repeats, or the postdoc and the students on a problem the intent answered `addresses` or `informs` | no | research | `FlowTools.answer_preflight` (phase 2): the summary names the intent and its author and gives the author's words marked as the peer's, with hidden-id look-alikes masked; wakes the idle receiver |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 | `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record) | owner | no | operations | Section 5.5.1 (revision 6) |

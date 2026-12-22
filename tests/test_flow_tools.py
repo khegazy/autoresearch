@@ -1891,6 +1891,33 @@ def test_a_handoff_before_the_approach_has_ended_is_refused_and_nothing_is_writt
     assert not list_records(lab.notebook, Handoff)
 
 
+def test_a_handoff_refusal_names_the_candidate_under_evaluation_and_says_its_verdict_wakes_the_student(
+    tmp_path,
+):
+    """Phase 2 plan Sec. 3: the handoff has to tell the verdict truthfully, so the refusal says what the student waits for."""
+    lab = lab_with(tmp_path)
+    ended(
+        lab, "approved_by_professor", "full"
+    )  # a full report was approved: the approach goes on
+    plain = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert (
+        "candidate" not in plain
+        and "closing report was approved by the professor" in plain
+    )
+    candidate(lab)
+    reason = refused(
+        lab, lab.agent, "write_handoff", "invalid", approach="A-001", **NOTE
+    )
+    assert (
+        "C-P-001-01" in reason
+        and "under hidden evaluation" in reason
+        and "wakes you when the verdict is released" in reason
+    )
+    assert not list_records(lab.notebook, Handoff)
+
+
 def test_a_handoff_of_a_peers_or_an_unknown_approach_is_not_found_and_a_long_one_is_too_long(
     tmp_path,
 ):

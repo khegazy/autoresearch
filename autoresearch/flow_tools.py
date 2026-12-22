@@ -30,7 +30,7 @@ import fnmatch
 import json
 import re
 from collections.abc import Callable, Collection, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import Field, ValidationError
@@ -49,12 +49,19 @@ from autoresearch.records import (
     Amendment,
     Approach,
     Checkpoint,
+    Comment,
     Digest,
     Direction,
+    Finding,
     Handoff,
+    IdeaCard,
     IdeaNote,
+    Intent,
     Objection,
+    PreflightAnswer,
     Problem,
+    ProblemAnswer,
+    Prose,
     Question,
     Report,
     Request,
@@ -97,6 +104,16 @@ LAB_ID = re.compile(
     rf"(?<![\w-])(?:{'|'.join(f'{prefix}-[0-9]{{{width},}}' for prefix, width in WIDTH.items())}"
     r"|C-P-[0-9]{3}-[0-9]{2}|D-[0-9]{4}-[0-9]{2}-[0-9]{2})(?![\w-])"
 )
+# The pre-flight matcher (spec Sec. 5.5.8, phase2 Sec. 2.13). One threshold for everything the matcher decides: a record is a match when the
+# mean word overlap of the three structured fields is at least this, and an intent is "the same approach" as one when each of the three is.
+# Measured on the test lab's 46 past approach notes labelled by hand (docs/design/research_flow.qmd, "The board": precision and recall).
+MATCH_THRESHOLD = 0.4
+MATCH_LIMIT = 8  # the most matches one intent must answer, best first
+FIELDS = ("method_family", "component_changed", "data_used")
+STOP_WORDS = frozenset(
+    "the a an is are was were be been being have has had do does did will would could should may might can shall to of in for on with at by "
+    "from as into through during before after and but or nor not so yet this that these those it its we our vs use using try test run add new".split()
+)  # the_lab.api's list (``Store.find_similar_ideas``), so ``similar_idea_notes`` starts from its word-overlap check (Plan L477)
 UNRESOLVED = "the placeholder {{{{{id}:{metric}}}}} does not name a scored trial of this report or a released candidate of its approach"
 
 
@@ -159,6 +176,52 @@ class SetIdeaNoteStatus(Strict):
     note: ident("N")
     status: Literal["open", "promoted", "parked", "dropped"]
     reason: str | None = None
+
+
+class PostIntent(
+    tool_input(
+        Intent,
+        "A",
+        ("problem", "text", "method_family", "component_changed", "data_used", "links"),
+    )
+):  # type: ignore[misc]
+    """The A fields of an intent that a student states before an approach; the pre-flight answers come with ``answer_preflight``."""
+
+
+class AnswerPreflight(Strict):
+    """An answer to each match of an intent's pre-flight (by match id) and to each other open problem of the project (by problem id)."""
+
+    intent: ident("IN")
+    answers: dict[str, PreflightAnswer] = Field(default_factory=dict)
+    other_problems: dict[ident("P"), ProblemAnswer] = Field(default_factory=dict)
+
+
+class Preflight(Strict):
+    """The pre-flight of a posted ``intent`` (its matches and your answers), or a search for free ``query`` text."""
+
+    intent: ident("IN") | None = None
+    query: str | None = Field(None, min_length=1, max_length=600)
+
+
+class AcknowledgeSummary(Strict):
+    """Say whether a completion summary (a closing report the professor approved) affects your work."""
+
+    report: ident("RP")
+    value: Literal["affects_me", "no_effect"]
+
+
+class CommentIdeaNote(Strict):
+    """A comment on an idea note: at most 300 characters, and one record (``link``) it rests on."""
+
+    note: ident("N")
+    text: Annotated[Prose, Field(min_length=1, max_length=300)]
+    link: str | None = None
+
+
+class SimilarIdeaNotes(Strict):
+    """Free text whose near neighbours among the open idea notes you want to see before you write a new note."""
+
+    text: str = Field(min_length=1, max_length=600)
 
 
 class AgreeApproach(Strict):
@@ -346,6 +409,25 @@ class Messenger:
         return reply.json()["thread"]["id"] if thread is None else thread
 
 
+def words(text: str) -> frozenset[str]:
+    """Return the significant words of ``text``: lower case, letters and digits, no stop word or one-letter word, a plural "s" cut off."""
+    found = (
+        w
+        for w in re.findall(r"[a-z0-9]+", text.lower())
+        if len(w) > 1 and w not in STOP_WORDS
+    )
+    return frozenset(
+        w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+        for w in found
+    )
+
+
+def overlap(a: str, b: str) -> float:
+    """Return the word overlap ``|A & B| / min(|A|, |B|)`` of two texts (the_lab.api's ``Store.find_similar_ideas``), 0 if either has no word."""
+    wa, wb = words(a), words(b)
+    return len(wa & wb) / min(len(wa), len(wb)) if wa and wb else 0.0
+
+
 def leaves(value: object) -> list[object]:
     """Return the leaf values of nested lists and dicts."""
     if isinstance(value, dict):
@@ -401,6 +483,12 @@ class FlowTools:
             Tool("extend_pool", p, 1, ExtendPool, self.extend_pool),
             Tool("write_problem_statement", p, 1, WriteProblemStatement, self.write_problem_statement),
             Tool("write_digest_commentary", p, 1, WriteDigestCommentary, self.write_digest_commentary),
+            Tool("post_intent", s, 2, PostIntent, self.post_intent),
+            Tool("answer_preflight", s, 2, AnswerPreflight, self.answer_preflight),
+            Tool("preflight", s | p, 2, Preflight, self.preflight),
+            Tool("acknowledge_summary", s, 2, AcknowledgeSummary, self.acknowledge_summary),
+            Tool("comment_idea_note", s | p, 2, CommentIdeaNote, self.comment_idea_note),
+            Tool("similar_idea_notes", s | p, 2, SimilarIdeaNotes, self.similar_idea_notes),
         ]  # fmt: skip
 
     def lab_threads(self) -> set[int]:
@@ -591,6 +679,300 @@ class FlowTools:
         )
         return {"note": note.id, "status": a.status}
 
+    # ------------------------------------------------------------------- the board (phase 2)
+
+    def board(self) -> list[dict[str, Any]]:
+        """Return what the pre-flight searches, one dict per record: ``id``, ``kind``, ``owner``, ``problem``, ``fields`` (the structured fields it has), ``text``, ``api`` (its the_lab.api idea id), ``active`` and ``mark``.
+
+        An intent and an approach carry the three structured fields (an approach that names an intent is represented by the intent); a report
+        or a finding only those its tags fit (``components`` as ``component_changed``, ``method_families`` as ``method_family``); an idea
+        note or an idea card only text. A report is searched once the postdoc marked it other than returned, a finding shows its claim only once released.
+        An intent or an approach is ``active`` while its approach is neither abandoned nor ended (:func:`approach_ended`); an intent whose approach
+        is not written yet, while it is its author's newest. ``mark`` is the report's current mark or the record's status.
+        """
+        sub = self.sub
+        decisions = read_decisions(sub.decisions.path)
+        reports = [
+            (r, current_mark(decisions, r.id))
+            for r in list_records(sub.notebook, Report)
+        ]
+        ended = {r.approach for r, m in reports if m and approach_ended(r, m)}
+        approaches, intents = (
+            list_records(sub.notebook, Approach),
+            list_records(sub.notebook, Intent),
+        )
+        number = lambda ident_: int(ident_.split("-")[1])  # noqa: E731
+        newest = {
+            i.author: max((j.id for j in intents if j.author == i.author), key=number)
+            for i in intents
+        }
+        live = lambda a: a.status != "abandoned" and a.id not in ended  # noqa: E731
+
+        def item(
+            id: str,
+            kind: str,
+            owner: str,
+            problem: str,
+            text: str,
+            mark: str | None,
+            fields: dict[str, str] | None = None,
+            active: bool = False,
+            api: str | None = None,
+        ) -> dict[str, Any]:
+            return {"id": id, "kind": kind, "owner": owner, "problem": problem, "text": text, "mark": mark, "active": active, "api": api, "fields": {f: v for f, v in (fields or {}).items() if v}}  # fmt: skip
+
+        tagged = lambda t: {  # noqa: E731
+            "method_family": " ".join(t.method_families),
+            "component_changed": " ".join(t.components),
+        }
+        found = [item(i.id, "intent", i.author, i.problem, i.text, None, {f: getattr(i, f) for f in FIELDS}, any(map(live, used)) if (used := [a for a in approaches if a.intent == i.id]) else newest[i.author] == i.id) for i in intents]  # fmt: skip
+        found += [item(a.id, "approach", a.student, a.problem, a.claim, a.status, {f: getattr(a, f) for f in FIELDS}, live(a), a.lab_api_idea_id) for a in approaches if a.intent is None]  # fmt: skip
+        found += [item(r.id, "report", r.originator, r.problem, r.claim, m.value, tagged(r.tags)) for r, m in reports if m and m.value != "returned_by_postdoc"]  # fmt: skip
+        found += [item(f.id, "finding", f.originator, ",".join(f.problems), f.claim if f.claim_released else f.category, f.status, tagged(f.affects)) for f in list_records(sub.notebook, Finding)]  # fmt: skip
+        found += [item(n.id, "idea_note", n.originator, n.belongs_to, n.idea, n.status) for n in list_records(sub.notebook, IdeaNote) if n.status == "open"]  # fmt: skip
+        found += [item(c.id, "idea_card", c.originator, c.problem or "", f"{c.title} {c.claim}", c.status, api=c.lab_api_idea_id) for c in list_records(sub.notebook, IdeaCard) if c.status != "dropped"]  # fmt: skip
+        return found
+
+    @staticmethod
+    def compare(query: dict[str, Any], other: dict[str, Any]) -> tuple[float, bool]:
+        """Return ``(score, same_approach)`` of a query (``fields`` and ``text``) and a :meth:`board` item (spec Sec. 5.5.8, phase2 Sec. 2.13).
+
+        The score is the mean word overlap (:func:`overlap`) of the structured fields both have, or the overlap of the query's text with the other's text and fields when they share none. ``same_approach``
+        holds when both have all three, each overlaps at least :data:`MATCH_THRESHOLD`, and the other is active.
+        """
+        scores = [
+            overlap(query["fields"][f], other["fields"][f])
+            for f in FIELDS
+            if f in query["fields"] and f in other["fields"]
+        ]
+        score = (
+            sum(scores) / len(scores)
+            if scores
+            else overlap(
+                query["text"], " ".join([other["text"], *other["fields"].values()])
+            )
+        )
+        return score, len(scores) == len(FIELDS) and min(
+            scores
+        ) >= MATCH_THRESHOLD and other["active"]
+
+    def describe(
+        self, item: dict[str, Any], score: float, same: bool
+    ) -> dict[str, Any]:
+        """Return a board item as a match an agent reads: its text, written by an agent, has any hidden-run id it names masked (as ``mark_reasons`` is), its placeholders filled in (:meth:`fill`, R-VIEW) and is shown inert (R-SHOW)."""
+        return {**{k: item[k] for k in ("id", "kind", "owner", "problem", "active", "mark")}, "score": round(score, 2), "same_approach": same, "text": show(self.fill(_HIDDEN_ID.sub("<hidden>", item["text"])), "text")}  # fmt: skip
+
+    def find_matches(
+        self, query: dict[str, Any], me: str
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return the matches of ``query`` among the other agents' records, best first, at most :data:`MATCH_LIMIT`, and whether the second source answered.
+
+        A record matches when :meth:`compare` scores it at least :data:`MATCH_THRESHOLD`. The second source is the_lab.api's ``GET /ideas/search`` on the
+        query's words (asked only for ``id`` and ``relevance``, so no metric reaches the lab's answer): a record whose ``lab_api_idea_id`` it names is scored by
+        the larger of the two. If the server does not answer, the first source stands and the second result is ``False``.
+        """
+        hits, answered = {}, True
+        if keywords := sorted(words(query["text"]))[:20]:
+            try:
+                reply = self.messenger.client.get(
+                    "/api/v1/ideas/search",
+                    params={"q": ",".join(keywords), "fields": "id,relevance"},
+                )
+                reply.raise_for_status()
+                hits = {str(h["id"]): float(h["relevance"]) for h in reply.json()}
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                answered = False
+        found = []
+        for other in self.board():
+            score, same = self.compare(query, other)
+            score = max(score, hits.get(str(other["api"]), 0.0))
+            if other["owner"] != me and score >= MATCH_THRESHOLD:
+                found.append(self.describe(other, score, same))
+        return sorted(found, key=lambda m: -m["score"])[:MATCH_LIMIT], answered
+
+    @staticmethod
+    def query_of(intent: Intent) -> dict[str, Any]:
+        """Return an intent as the query of :meth:`compare`: its three fields, and its text with them as the words for the text-only records."""
+        fields = {f: getattr(intent, f) for f in FIELDS}
+        return {"fields": fields, "text": " ".join([intent.text, *fields.values()])}
+
+    def preflight_due(self, intent: Intent) -> tuple[set[str], set[str]]:
+        """Return the ids an intent's pre-flight must answer: its stored matches, and every other problem that existed when it was posted (no tool closes a problem before Phase 3)."""
+        others = {
+            p.id
+            for p in list_records(self.sub.notebook, Problem)
+            if p.id != intent.problem and p.created_at <= intent.created_at
+        }
+        return {m["id"] for m in intent.preflight_matches}, others
+
+    def owed_summaries(self, student: str, new: Intent | None = None) -> list[str]:
+        """Return the ids of the completion summaries ``student`` has not acknowledged: closing reports of other agents that the professor approved, whose tags match its own.
+
+        The reading of "tags match" (Plan L403; spec Sec. 5.2, ``acknowledge_summary``; *mine*, the spec leaves it open): a report's problems (its own and
+        ``tags.problems``) include a problem of the student (the ones it works on and those of its intents, ``new`` too), or one of the report's
+        ``components`` or ``method_families`` overlaps (:data:`MATCH_THRESHOLD`) a ``component_changed`` or ``method_family`` of the student's approaches and intents.
+        """
+        sub = self.sub
+        mine = [*(a for a in list_records(sub.notebook, Approach) if a.student == student), *(i for i in list_records(sub.notebook, Intent) if i.author == student), *([new] if new else [])]  # fmt: skip
+        problems = {p.id for p in self.view.problems_of(student)} | {
+            x.problem for x in mine
+        }
+        similar = lambda tags, field: any(  # noqa: E731
+            overlap(t, getattr(x, field)) >= MATCH_THRESHOLD for t in tags for x in mine
+        )
+        decisions = read_decisions(sub.decisions.path)
+        return [
+            r.id for r in list_records(sub.notebook, Report)
+            if r.stage == "close" and r.originator != student and student not in r.acks
+            and (m := current_mark(decisions, r.id)) is not None and m.value == "approved_by_professor"
+            and ({r.problem, *r.tags.problems} & problems or similar(r.tags.components, "component_changed") or similar(r.tags.method_families, "method_family"))
+        ]  # fmt: skip
+
+    def post_intent(self, agent: Agent, a: PostIntent) -> dict[str, Any]:
+        """State what you will try next, in one line, before the approach note; the lab runs the pre-flight and returns its matches and the other open problems, each to be answered with ``answer_preflight``.
+
+        Refused with ``gate_summary_ack`` while a completion summary whose tags match yours is not acknowledged (:meth:`owed_summaries`; ``acknowledge_summary``), with
+        ``invalid`` for a problem you do not work on, and with ``not_found`` for a link that names no idea note or idea card. The writes of all agents run one at
+        a time (spec Sec. 5.1), so of two intents posted together the second finds the first on the board.
+        """
+        sub, me = self.sub, agent.lab_id
+        problem, _ = sub.find(Problem, a.problem)
+        if problem.id not in {p.id for p in self.view.problems_of(me)}:
+            raise Refusal("invalid", f"{problem.id} is not a problem you work on")
+        for link in a.links:
+            if not re.fullmatch(r"(?:N|I)-[0-9]{4,}", link) or not self.names(link):
+                raise Refusal("not_found", f"no {link}")
+        record = self.make(
+            Intent,
+            id=next_id(sub.notebook, Intent),
+            originator=me,
+            created_at=utc_now(),
+            author=me,
+            **a.model_dump(),
+        )
+        if owed := self.owed_summaries(me, record):
+            raise Refusal("gate_summary_ack", f"the completion summaries {', '.join(owed)} match your tags and you have not acknowledged them: read each in the notebook, call acknowledge_summary (affects_me or no_effect), then post the intent again")  # fmt: skip
+        matches, answered = self.find_matches(self.query_of(record), me)
+        write_record(sub.notebook, record.model_copy(update={"preflight_run_at": utc_now(), "preflight_matches": [{"id": m["id"], "score": m["score"]} for m in matches]}))  # fmt: skip
+        other = [{"problem": p.id, "question": show(p.question, "text"), "current_best": self.view.problem_view(p, None)["current_best"], "blocked": [r.id for r in list_records(sub.notebook, Request) if r.problem == p.id and r.reason == "blocked" and r.status in ("open", "held")]} for p in list_records(sub.notebook, Problem) if p.id != problem.id]  # fmt: skip
+        return {
+            "intent": record.id,
+            "matches": matches,
+            "other_problems": other,
+            "idea_search_answered": answered,
+        }
+
+    def answer_preflight(self, agent: Agent, a: AnswerPreflight) -> dict[str, Any]:
+        """Answer every match and every other open problem of your intent's pre-flight (``use``, ``extend``, ``disagree`` or ``unrelated`` for a match; ``addresses``, ``informs`` or ``unrelated`` for a problem), each with a reason, once.
+
+        The owner of a match that is the same approach as the intent (:meth:`compare`, and still active) is told, whatever the answer; for an ``addresses`` or ``informs`` answer
+        the postdoc and the students on that problem are told (the event ``intent.notice``, which wakes them). The approach note is refused (``gate_preflight``) until this is complete.
+        """
+        sub, me = self.sub, agent.lab_id
+        intent, _ = sub.find(Intent, a.intent)
+        if intent.author != me:
+            raise Refusal("not_found", f"no intent {a.intent}")
+        if intent.preflight_answers or intent.other_problems:
+            raise Refusal(
+                "invalid",
+                f"{intent.id} is answered already; post a new intent to change course",
+            )
+        matches, others = self.preflight_due(intent)
+        for given, wanted, what in (
+            (set(a.answers), matches, "match"),
+            (set(a.other_problems), others, "other problem"),
+        ):
+            if given != wanted:
+                raise Refusal(
+                    "invalid",
+                    f"answer every {what} and no other: missing {sorted(wanted - given) or 'none'}, not asked {sorted(given - wanted) or 'none'}",
+                )
+        self.rewrite(
+            self.make(
+                Intent,
+                **{
+                    **intent.model_dump(),
+                    "preflight_answers": a.answers,
+                    "other_problems": a.other_problems,
+                },
+            )
+        )
+        board, query = {i["id"]: i for i in self.board()}, self.query_of(intent)
+        notices = [(board[m]["owner"], f"{me}'s {intent.id} on {intent.problem} is the same approach as your {m}", intent.text) for m in matches if m in board and board[m]["owner"] != me and self.compare(query, board[m])[1]]  # fmt: skip
+        notices += [(who, f"{me} says {intent.id} {v.answer} {p}", v.reason) for p, v in a.other_problems.items() if v.answer != "unrelated" for who in {"postdoc", *self.view.students_on(p)} - {me}]  # fmt: skip
+        for who, summary, text in notices:
+            emit(
+                sub.events,
+                "intent.notice",
+                intent.id,
+                summary,
+                data={"agent": who, "text": _HIDDEN_ID.sub("<hidden>", text)},
+            )
+        return {"intent": intent.id, "notified": sorted({who for who, *_ in notices})}
+
+    def preflight(self, agent: Agent, a: Preflight) -> dict[str, Any]:
+        """Show the pre-flight of a posted intent (its matches as stored, with the answers given), or search the board for free text; matches are intents, approaches, reports, findings, idea notes and idea cards, with their marks."""
+        if (a.intent is None) == (a.query is None):
+            raise Refusal(
+                "invalid", "give an intent or a query, not both and not neither"
+            )
+        if a.query is not None:
+            matches, answered = self.find_matches(
+                {"fields": {}, "text": a.query}, agent.lab_id
+            )
+            return {"matches": matches, "idea_search_answered": answered}
+        intent, _ = self.sub.find(Intent, a.intent)
+        board, query = {i["id"]: i for i in self.board()}, self.query_of(intent)
+        return {"intent": intent.id, "matches": [{**self.describe(board[m["id"]], m["score"], self.compare(query, board[m["id"]])[1]), "answer": a.model_dump() if (a := intent.preflight_answers.get(m["id"])) else None} for m in intent.preflight_matches if m["id"] in board], "other_problems": {p: v.model_dump() for p, v in intent.other_problems.items()}}  # fmt: skip
+
+    def acknowledge_summary(
+        self, agent: Agent, a: AcknowledgeSummary
+    ) -> dict[str, Any]:
+        """Say whether a completion summary affects your work; only a summary whose tags match yours and that you have not acknowledged yet (:meth:`owed_summaries`), one sentence for every other case."""
+        if a.report not in self.owed_summaries(agent.lab_id):
+            raise Refusal("invalid", f"{a.report} is not a completion summary that you owe an answer to: an approved closing report of another agent, with tags that match yours, that you have not acknowledged")  # fmt: skip
+        report, _ = self.sub.find(Report, a.report)
+        self.rewrite(
+            report.model_copy(update={"acks": {**report.acks, agent.lab_id: a.value}})
+        )
+        return {
+            "report": report.id,
+            "value": a.value,
+            "still_owed": self.owed_summaries(agent.lab_id),
+        }
+
+    def comment_idea_note(self, agent: Agent, a: CommentIdeaNote) -> dict[str, Any]:
+        """Add a comment (at most 300 characters, and one record it rests on) to an idea note, instead of writing a second note about the same idea."""
+        note, _ = self.sub.find(IdeaNote, a.note)
+        if a.link is not None and (
+            not LAB_ID.fullmatch(a.link) or not self.names(a.link)
+        ):
+            raise Refusal("not_found", f"no {a.link}")
+        comment = Comment(by=agent.lab_id, at=utc_now(), text=a.text, link=a.link)
+        self.rewrite(
+            self.make(
+                IdeaNote, **{**note.model_dump(), "comments": [*note.comments, comment]}
+            )
+        )
+        return {"note": note.id, "comments": len(note.comments) + 1}
+
+    def similar_idea_notes(self, agent: Agent, a: SimilarIdeaNotes) -> dict[str, Any]:
+        """List the open idea notes that read like ``text`` (word overlap, as the_lab.api's check, Plan L477), best first, so that you comment on one instead of writing another; a student sees the notes of its problems, the postdoc all."""
+        mine = (
+            None
+            if agent.role == "postdoc"
+            else {p.id for p in self.view.problems_of(agent.lab_id)}
+        )
+        scored = sorted(
+            ((overlap(a.text, n["idea"]), n) for n in self.view.ideas(mine)),
+            key=lambda x: -x[0],
+        )
+        return {
+            "notes": [
+                {**n, "score": round(s, 2)} for s, n in scored if s >= MATCH_THRESHOLD
+            ][:MATCH_LIMIT]
+        }
+
     def write_direction(self, originator: str, title: str, goal: str) -> str:
         """Write a new ``direction`` for ``originator`` (``professor`` or ``stand_in``) and return its ``DIR-`` id; the console's form calls it.
 
@@ -763,10 +1145,24 @@ class FlowTools:
             raise Refusal("invalid", f"template {a.template!r} is not one of the lab's, or {a.trial_steps} steps are more than its maximum")  # fmt: skip
         if len(a.claim) > 200 or a.claim.splitlines() != [a.claim]:
             raise Refusal("invalid", "the claim is one line of at most 200 characters (the console shows it as the approach's one-line summary)")  # fmt: skip
-        if sub.lab.lab.phase >= 2 and a.intent is None:
-            raise Refusal(
-                "invalid", "from phase 2 an approach names the intent it follows"
-            )
+        if sub.lab.lab.phase >= 2:
+            if a.intent is None:
+                raise Refusal(
+                    "invalid", "from phase 2 an approach names the intent it follows"
+                )
+            intent, _ = sub.find(Intent, a.intent)
+            if intent.author != agent.lab_id:
+                raise Refusal("not_found", f"no intent {a.intent}")
+            if intent.problem != problem.id:
+                raise Refusal(
+                    "invalid",
+                    f"{intent.id} is an intent on {intent.problem}, not {problem.id}",
+                )
+            if (
+                set(intent.preflight_answers),
+                set(intent.other_problems),
+            ) != self.preflight_due(intent):
+                raise Refusal("gate_preflight", f"the pre-flight of {intent.id} is not answered: call answer_preflight with an answer to each of its matches and each other open problem (preflight shows them)")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {
             n: getattr(a, n) for n in WriteApproachNote.model_fields if n != "body"
@@ -826,7 +1222,9 @@ class FlowTools:
         decisions = read_decisions(sub.decisions.path)
         ended = any(r.approach == approach.id and (m := current_mark(decisions, r.id)) is not None and approach_ended(r, m) for r in list_records(sub.notebook, Report) if r.originator == agent.lab_id)  # fmt: skip
         if not ended:
-            raise Refusal("invalid", f"{approach.id} has not ended: write the handoff after a report of it was rejected by the professor, or a closing report was approved")  # fmt: skip
+            evaluating = [c["candidate"] for c in self.trials.ranked(approach.problem) if c["approach"] == approach.id and c["status"] == "under_evaluation"]  # fmt: skip
+            why = f"its candidate {evaluating[0]} is under hidden evaluation: the lab wakes you when the verdict is released, and the handoff has to tell that verdict truthfully, so finish the approach first. " if evaluating else ""  # fmt: skip
+            raise Refusal("invalid", f"{approach.id} has not ended: {why}write the handoff after a report of it was rejected by the professor, or a closing report was approved by the professor")  # fmt: skip
         fields = {
             n: getattr(a, n) for n in WriteHandoff.model_fields if n != "approach"
         }
@@ -1094,6 +1492,14 @@ class FlowTools:
                 "invalid",
                 f"{approach.id} belongs to {approach.problem}, not {a.problem}",
             )
+        if sub.lab.lab.phase >= 2 and a.stage == "close" and approach.intent:
+            intent, _ = sub.find(Intent, approach.intent)
+            if untagged := sorted(
+                p
+                for p, v in intent.other_problems.items()
+                if v.answer != "unrelated" and p not in a.tags.problems
+            ):
+                raise Refusal("invalid", f"a closing report tags every problem its intent {intent.id} said it addresses or informs: add {', '.join(untagged)} to tags.problems")  # fmt: skip
         ours = sub.approach_trials(approach.id, frozenset({"agent"}))
         if missing := [t for t in a.trial_ids if t not in ours]:
             raise Refusal("invalid", f"{missing[0]} is not a trial of {approach.id}")
