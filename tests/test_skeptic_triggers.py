@@ -90,7 +90,7 @@ def report(rig, trials, stage="screen", **change):
 @pytest.fixture
 def rig(make_rig):  # noqa: F811
     """A phase 2 lab with checkers, a branch for the approach, no report yet, and ``evaluation.overfit_gap`` 0.7."""
-    rig = make_rig(evaluation={"overfit_gap": 0.7})
+    rig = make_rig(evaluation={**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.7})
     [path] = glob_records(rig.p.notebook, Report)
     path.unlink()  # the rig's own RP-001: these tests make their own reports
     git(rig.project, "branch", "idea/1")
@@ -763,7 +763,7 @@ def test_a_failed_audit_of_a_candidate_that_lands_after_the_postdoc_accepted_the
 
 
 def test_the_needs_page_shows_the_audit_still_owed_beside_the_report(tmp_path):
-    lab = make_phase1(tmp_path, lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}, "evaluation": {"overfit_gap": 0.7}})  # fmt: skip
+    lab = make_phase1(tmp_path, lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}, "evaluation": {**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.7}})  # fmt: skip
     lab.write_report(
         "RP-001", candidates=["C-P-001-01"], audit=None, checks="passed", claim="claim"
     )
@@ -872,7 +872,7 @@ def gap_lab(tmp_path):
         tmp_path,
         lab_changes={
             "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
-            "evaluation": {"overfit_gap": 0.7},
+            "evaluation": {**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.7},
         },
     )
 
@@ -923,7 +923,7 @@ def test_the_flag_fires_above_overfit_gap_and_not_below(tmp_path, gap, expected)
         tmp_path,
         lab_changes={
             "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
-            "evaluation": {"overfit_gap": gap},
+            "evaluation": {**SUBMISSION_LAB["evaluation"], "overfit_gap": gap},
         },
     )
     gap_candidate(lab, [{"c1": 0.2, "c2": 0.4}, {"c1": 0.1}])
@@ -943,13 +943,18 @@ def test_no_flag_while_the_setting_is_null_at_phase_one_or_without_a_rounded_sco
         tmp_path / "a", lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}}
     )
     gap_candidate(null, cases), null.tools.step()
-    one = make_phase1(tmp_path / "b", lab_changes={"evaluation": {"overfit_gap": 0.0}})
+    one = make_phase1(
+        tmp_path / "b",
+        lab_changes={
+            "evaluation": {**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.0}
+        },
+    )
     gap_candidate(one, cases), one.tools.step()
     unjudged = make_phase1(
         tmp_path / "c",
         lab_changes={
             "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
-            "evaluation": {"overfit_gap": 0.0},
+            "evaluation": {**SUBMISSION_LAB["evaluation"], "overfit_gap": 0.0},
         },
     )
     (
