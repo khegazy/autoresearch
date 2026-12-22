@@ -147,12 +147,12 @@ reach it through `Submission.checkers` (set when `Checkers` is made). Nothing be
 | `Checkers.review_of(approach, commits, start)` | The first commit that is not covered, with its status (`failed`, `pending`, `uncovered`), or the last one with `covered`. With `start` an uncovered commit starts a reviewer through `assign` and the status is `started`. |
 | `Checkers.require(approach, commits, start)` | `review_of`, then a refusal: `review_failed` (names the failed review) or `unreviewed` (names the review that is pending or was just started). Used by `nominate_candidate`, by `record_verdict` (no `start`: it starts nothing) and by package F's `open_pull_request`. |
 | `Checkers.report_review(approach, report)` | At `submit_report`: the whole change since the baseline commit, over the approach's branch as published on the mirror. A report is never refused for review; its `review` is the covering, pending, failed or new review (or `placeholder` if no trial has published the branch). |
-| `Checkers.request_review` | The tool. A recheck starts at the failed review's head and is allowed once per failed review; otherwise `base` is the baseline commit or the head of a passed review of the approach. It names the review that covers or holds the head instead of starting a second. |
+| `Checkers.request_review` | The tool. A recheck starts at the failed review's head and is allowed once per failed review; otherwise `base` is the baseline commit or the head of a passed review of the problem. It names the review that covers or holds the head instead of starting a second. |
 | `Checkers.count()` | Every step and at every review record: a `scored` agent trial whose commit is covered moves to `reviewed` and `counted` (the event data `review` names the covering review). |
 | `Checkers.awaited_by(agent)` | Whether a review or audit the lab started for the agent's work is not yet submitted: the student's Stop hook allows a stop (`review.submitted` and `audit.submitted` wake it). |
 
 **Coverage.** Reviews are taken in the order they were submitted. A passed review covers its head and any commit of its range with the same tree (the reviewer saw only that state as a whole). A failed review's
-*failed range* is only the commits of its range that no earlier passed review covers, so a failure never takes coverage away. A commit is
+*failed range* is the commits of its range that no pass (of any approach of the problem) covered when it was requested, so a failure never takes away coverage of change judged before it was requested; a pass whose range holds a failed commit is dropped, in either order of the two reviews. A new review starts at the covered head of the problem that leaves the smallest range. A commit is
 covered when it is covered by a passed review and in no failed range, so a later pass over a failed range does not cure it, and a recheck,
 whose range starts at the failed head, covers only its own head. A review the lab wrote at a checker's limit (originator `lab_manager`, one
 finding "not finished") has no failed range, so the next trigger starts another review. When a failed review's range also holds commits an
@@ -191,7 +191,7 @@ needs a cited candidate and every cited candidate's `review` `passed`, else `unr
 
 **Order, failure everywhere, pending.** Reviews are taken in the order they were written (the journal position of the
 `review.submitted` event, the one source; a review with no such event sorts as the earliest if it failed and covers nothing if it passed), not by `created_at`. A commit in a failed range, or with the tree of one, is failed under every approach of the problem
-(`Coverage.failed`, `failed_trees`); the recheck count and the passes taken off a failed range stay per approach. A pending review is named only for
+(`Coverage.failed`, `failed_trees`; a tree that a commit covered at the request also has is not a failed tree: a revert to approved content is harmless); the recheck count stays per approach, and a sibling whose head descends from the failed head gets one recheck of its own. A pending review is named only for
 its head and commits with its tree. A failed review whose head is an ancestor of an earlier passed head sends the postdoc the overlap news.
 `Checkers.count` leaves alone a `reviewed` trial that was `counted` once (`Submission.counted`), so a move back holds. Ancestry uses
 `git merge-base --is-ancestor`, and only `base..head` ranges are cached (`rev_range`, at most 256).

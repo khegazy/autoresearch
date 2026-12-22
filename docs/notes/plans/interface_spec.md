@@ -1844,9 +1844,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    not yet a result.
 2. **Coverage** (C-31; finding 11, ruling of the lead agent). A review's range is the commits of
    `git rev-list base..head`, computed with `lab_git` in the lab's clone. A failed review never
-   takes away coverage that an earlier passed review gave: its *failed range* is only the commits of
-   its range that no earlier passed review of the same approach covers (ruling of the lead agent,
-   22 Dec 2026). A commit is *covered* when it lies in the range of a passed review and in no
+   takes away coverage of change judged before it was requested, except a commit that it itself
+   failed: its *failed range* is the commits of its range that no pass covered when it was
+   requested, whichever approach of the problem the pass belongs to (ruling of the lead agent,
+   22 Dec 2026; D-135, seventh addendum). A pass whose range holds a failed commit is not covered,
+   whatever the order of the two reviews: the failure wins. A commit is *covered* when it lies in the range of a passed review and in no
    failed range (a review the lab wrote at a checker's limit, Section 5.5.1, item 3, has no failed
    range). A passed review covers the commit it passed (its head) and any commit of its range
    with the same tree (`git rev-parse <c>^{tree}`); the other commits of the range were never seen
@@ -1865,12 +1867,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    *Ruling D-135 (further).* Reviews are taken in the order they were written (the journal
    position of their `review.submitted` event), never by `created_at`. A commit in a failed range, or
    with the tree of one, fails under every approach of the problem (`review_failed` from `require`
-   whichever approach names it); "of the same approach" governs only which earlier passes are taken
-   off a failed review's range and the recheck count. A failed review whose head is an ancestor of
+   whichever approach names it); "of the same approach" governs only the recheck count (a sibling approach whose head descends from a
+   failed head of another approach gets one recheck of that failure, counted in its own approach). A failed review whose head is an ancestor of
    the head of an earlier passed review sends the postdoc the same news as an overlap. A report that
    names no trial and no candidate is refused with `unreviewed`; the commits of the cited candidates count with the trial commits and each must be covered
-   (a stored `review` stamp is not trusted). A pass covers no commit below an unresolved failed head of any approach of the problem unless it is that failure's recheck (reviews are taken in one pass in journal order, and a pass counts only while its base is the baseline commit, a covered head or the failed head it rechecks; a commit above a failed head that nothing can recheck is `review_failed` under every approach), and a passed head that has
-   failed since is no base for a later review.
+   (a stored `review` stamp is not trusted). A pass counts only while its base is the baseline commit, a covered head or the failed head it rechecks, and its range holds no failed commit (computed again until nothing changes, so a merge of a failed change and everything built on it fall together in either order of the two reviews); a commit above a failed head that nothing can recheck is `review_failed` under every approach. A review's base is the covered head of the whole problem (or the baseline commit) that leaves the smallest range, so no review judges a commit that was covered when it was requested.
 3. **Counting.** In Phase 2 the placeholder pass of Section 4.3 is off (as built: it runs only at
    phase 1). A `scored` `agent` trial moves to `reviewed` when its commit becomes covered, whenever
    that review is submitted, then to `counted` by Section 4's rule. A trial that was `counted` once and moved back stays back until the tag logic of packages F and G lifts it (`Checkers.count` leaves it alone). Its batch settled at its first

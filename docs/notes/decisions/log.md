@@ -2763,3 +2763,22 @@ of an empty range is named by its head only when its base is sound.
 **D-135, sixth addendum: a recheck is only as sound as the review it rechecks (22 Dec 2026).** (G) `coverage` keeps `(base, recheck_of)` for the failed reviews of
 the approach as well as the passed ones, and `sound` recurses: a recheck's base must be the failed head, and the failed review's own base must itself be sound.
 So a chain of pass, fail, and a passed recheck built on a commit that later fails under a sibling approach loses all its cover.
+
+**D-135, seventh addendum: a review judges only change not yet covered (22 Dec 2026).** The lead's rulings after the focused re-review. (C1) A new review
+without an explicit `base` starts at the covered head of the whole problem (every approach), or the baseline commit, that is an ancestor of the commit and
+leaves the smallest `base..head` range (ties go to the earliest journal position), so it never re-judges a commit that was covered when it was requested;
+the base is recorded on the review as before. This revises addendum (B), which took only heads of the same approach. An explicit base (a report's whole
+change, the author's `request_review`) must be the baseline commit, a covered head of the problem, or a failed head for a recheck. (C2) A failed review's
+failed range is its range minus what a pass covered when it was requested (`detail["requested_at"]`, the journal position when the lab assigned it; a
+commit judged together with a covered head that lies in the range is not failed either); a failure with no journal position, or an assignment with no
+`requested_at`, counts nothing as covered. A pass whose range holds a failed commit is dropped, and `coverage` repeats until nothing changes, so a merge
+of a failed change and all that rests on it fall together in either order of the two reviews, and when two reviews disagree on a change the failure
+wins. A review whose range would hold a failed commit is not started (`review_failed`). An approach whose head descends from a failed head of another
+approach gets one recheck of that failure, counted in its own approach (this replaces (3) of the further addendum and (D) above, where nothing could
+cover it); a failed recheck ends it as before. `Coverage.covered`, `heads` and `overlap` are the problem's, `rechecks` and `unresolved` the asking
+approach's. `store` sends the overlap news to the postdoc naming the passes of every approach whose range shares a commit with the failed range. (C3) A
+failed commit's tree is a failed tree unless it is the tree of a head covered when the failed review was requested: reverting to approved content
+is harmless. *Revised:* item 2 of Sec. 5.5.3 now reads "a failed review never takes away coverage of change judged before it was requested, except a
+commit that it itself failed"; the pass-time gating of (C) and (D) is replaced by the range rule. *Costs:* a commit above a failed commit that is not the
+failed head of its review (a race between two approaches) can no longer be covered; a trial at a commit covered by another approach's pass counts.
+*Reverse if:* that dead end is seen in practice (then a recheck would need a base other than the failed head).
