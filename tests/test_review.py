@@ -923,6 +923,29 @@ def test_failed_content_below_a_commit_but_outside_its_range_is_found_too(rv):  
     assert c2 not in rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0]).covered
 
 
+def test_a_stale_unsound_pass_does_not_count_as_having_judged_a_head_before_a_later_request(
+    rv,
+):  # S6
+    c2 = rv.commit("two")
+    stray = side_branch(rv, rv.base)  # not an ancestor of c2, not covered
+    rv.checkers.assign(  # a pass whose base is not covered: unsound from the start, over the whole of base..c2
+        "reviewer", target=f"{stray}..{c2}", kind="request", inputs=[], problem="P-001",
+        detail={"author": rv.student.lab_id, "approach": "A-001", "purpose": "p", "requested_by": "lab_manager", "recheck_of": []},
+    )  # fmt: skip
+    rv.review("pass")  # RV-001, stale
+    rv.scored(c2)  # a trial of A-001 at c2, for its nomination
+    assert (
+        second_approach(rv, c2)()["code"] == "unreviewed"
+    )  # RV-002, A-002: base..c2, requested after RV-001 was written
+    assert (
+        rv.nominate(c2)["code"] == "unreviewed"
+    )  # RV-003, A-001: base..c2, a sound pass written after the request
+    rv.review("pass", "reviewer-RV-003")
+    rv.review("fail", "reviewer-RV-002")  # the concurrent failure of the same head
+    for x in ("A-001", "A-002"):
+        assert c2 not in rv.checkers.coverage(rv.sub.find(Approach, x)[0]).covered, x
+
+
 def test_ancestry_fails_closed_on_a_git_error_and_a_missing_commit_is_checked_explicitly(
     rv,
 ):

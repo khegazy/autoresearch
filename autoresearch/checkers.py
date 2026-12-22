@@ -399,7 +399,7 @@ class Checkers:
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
         tree is the tree of a commit covered at the request: reverting to approved content is harmless), fails under every approach of the
-        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is sound if its base is the baseline commit, a covered head, or the failed head of a failure that it rechecks and that is itself sound (the fixed point over bases and rechecks, found again from "every commit covered" until nothing changes). The failure wins when two reviews disagree on a change (C2). A
+        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered head, or the failed head of a failure that it rechecks and that is itself sound (the fixed point over bases and rechecks, found again from "every commit covered" until nothing changes). The failure wins when two reviews disagree on a change (C2). A
         review the lab wrote at a checker's limit (originator ``lab_manager``, one finding "not finished") has no failed range and uses no
         recheck. ``covered`` (passed and in no failed range; the problem's baseline commit is covered as the owner's own code), ``failed``,
         ``failed_trees``, ``heads`` and ``overlap`` are the problem's, so a review never judges again what any approach has covered (C1);
@@ -436,7 +436,9 @@ class Checkers:
         # range with the head's tree) and no failed commit or failed tree is c, or an ancestor of c above the baseline commit, unless that
         # failure is settled in p's chain. "Sound": the base of p is the baseline commit, a covered head, or the failed head of a failure
         # that p rechecks (itself sound). "Settled in p's chain": p rechecks it, or a pass or recheck that p builds on does. The failed
-        # reviews and the covered commits depend on each other, so both are found again, starting from every commit covered, until nothing changes.
+        # "Valid": sound, and its own head passes the test; only valid passes count as having judged a commit before a failed review was
+        # requested (S6). The failed reviews, the valid passes and the covered commits depend on each other, so all are found again, starting
+        # from every pass valid and every commit covered, until nothing changes.
         def sound(base: str, rechecked: list[str]) -> bool:
             return base == baseline or base in covered or any(base == head[f] and sound(*bases[f]) for f in rechecked)  # fmt: skip
 
@@ -451,6 +453,16 @@ class Checkers:
         ):  # in the order written: the first pass that covers a commit names it
             for c in cover[p]:
                 covered.setdefault(c, p)
+        valid = set(
+            passes
+        )  # the passes that are sound and whose own head holds no failed content; only shrinks
+
+        def clean(c: str, p: str) -> bool:
+            below = rev_range(
+                repo, f"{baseline}..{c}" if baseline else c
+            )  # c and its ancestors above the baseline commit
+            return all(g in settled(p) or (fcommits[g].keys().isdisjoint(below) and ftrees[g].isdisjoint(below.values())) for g in fails)  # fmt: skip
+
         while True:
             fcommits: dict[
                 str, dict[str, str]
@@ -458,8 +470,8 @@ class Checkers:
             ftrees: dict[str, set[str]] = {}  # failed review -> its failed trees
             for f in fails:
                 done = [
-                    p for p in passes if order[p] <= asked[f] and head[p] in covered
-                ]  # covered when f was requested
+                    p for p in passes if order[p] <= asked[f] and p in valid
+                ]  # judged before f was requested, by a valid pass
                 judged = set().union(*(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
                 approved = {
                     span[p][head[p]] for p in done
@@ -470,21 +482,18 @@ class Checkers:
                 c: f for f in reversed(fails) for c in fcommits[f]
             }  # the first failure names a commit
             failed_trees = {t: f for f in reversed(fails) for t in ftrees[f]}
+            ok = {p for p in valid if sound(*bases[p]) and clean(head[p], p)}
             found: dict[str, str] = {}
             for p in passes:
-                for c in cover[p] if sound(*bases[p]) else ():
-                    below = rev_range(
-                        repo, f"{baseline}..{c}" if baseline else c
-                    )  # c and its ancestors above the baseline commit
-                    if c in covered and all(g in settled(p) or (fcommits[g].keys().isdisjoint(below) and ftrees[g].isdisjoint(below.values())) for g in fails):  # fmt: skip
+                for c in cover[p] if p in ok else ():
+                    if c in covered and clean(c, p):
                         found.setdefault(c, p)
-            if found == covered:
+            if ok == valid and found == covered:
                 break
-            covered = found
+            valid, covered = ok, found
         chain = {
             r: settled(r) for r in (*passes, *fails)
         }  # the failures each review has behind it
-
         heads = {head[p]: covered[head[p]] for p in passes if head[p] in covered}
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
         rechecks = {f: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and rid in bases for f in r.recheck_of}  # fmt: skip
