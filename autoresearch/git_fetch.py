@@ -106,7 +106,7 @@ def lab_git(repo: Path, *args: str) -> str:
     Raises
     ------
     RuntimeError
-        If git exits with a non-zero status; the message holds its standard error.
+        If git exits with a non-zero status; the message holds its standard error, and ``returncode`` is the exit code.
     """
     git = shutil.which("git")
     if git is None:
@@ -132,9 +132,11 @@ def lab_git(repo: Path, *args: str) -> str:
         timeout=600,
     )
     if done.returncode != 0:
-        raise RuntimeError(
+        error = RuntimeError(
             f"git {args[0]} failed (rc={done.returncode}): {done.stderr.strip()}"
         )
+        error.returncode = done.returncode  # type: ignore[attr-defined]  # a caller that asks yes or no (``merge-base --is-ancestor``) reads exit code 1 as "no"
+        raise error
     return done.stdout.rstrip("\n")
 
 

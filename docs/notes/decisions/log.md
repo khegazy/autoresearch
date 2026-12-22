@@ -2720,3 +2720,46 @@ without checkers and `unreviewed` for a report with no trials. *Residual risk:* 
 process that does not run the code under test. Later ruling: a range that holds more than one unresolved failed review is refused with `invalid`
 naming them (a report names the newest), and a `recheck_of` the caller gave is never replaced. *Reverse if also:* coverage of a whole range by one pass is wanted after all
 (then `coverage` would cover `commits` again, and rule (2) would need another way to see a failed head).
+
+**D-135, further addendum: the rulings on the adversarial review of package C (22 Dec 2026).** (1) A failed review that is itself a recheck, or whose
+one recheck failed, ends the chain: any new review of the approach is refused with `review_failed`, and `store` tells the postdoc (`review.submitted`,
+`data.recheck_of`), who returns or abandons the approach. (2) While an approach has an unresolved failed review, any new review is that review's
+recheck and its commit must descend from the failed head, else `review_failed` (this closes the force-push route); a pending recheck refuses a further
+review with `invalid`. (3) A commit in a failed range, or with the tree of one, fails under every approach of the problem; `require` refuses it with
+`review_failed` whichever approach names it. "Of the same approach" governs only the recheck count and which earlier passes are taken off a failed
+review's range. This replaces D-135 (2)'s `invalid` for the failed head's tree. (4) Reviews are ordered by write order (the journal
+position of the review's `review.submitted` event, the one source), not by `created_at`; a review with no such event (a crash between the record and the
+event) fails closed: a failure sorts as the earliest, a pass covers nothing. (5) A review the lab
+wrote at a limit is left out of `rechecks`. (6) A pending review is matched only by its head and commits with its tree. (7) `Checkers.count` moves
+`reviewed` to `counted` only for a trial never counted (`Submission.counted`, set by `record_state`, so a replay finds it): a move back holds until
+packages F and G add the tag logic. (8) A failed review whose head is an ancestor of an earlier passed review's head sends the postdoc the overlap news.
+(9) Ancestry uses `git merge-base --is-ancestor`; only `base..head` ranges are cached, in an `lru_cache` of 256. (10) A report with no trial ids is accepted
+only if it cites a candidate and every cited candidate's `review` is `passed`. (11) `roles/student.md` says each distinct commit a report cites needs its
+own passed review. *Costs:* a nomination of an intermediate commit starts a review of its own, so a student can start one review per commit; a trial
+commit of a report that is not a reviewed head blocks the acceptance. *Reverse if:* review load per student becomes a problem (then a cap on open reviews).
+
+**D-135, third addendum: three more holes (22 Dec 2026).** (A) `record_verdict` no longer trusts the stored `Candidate.review`: it resolves each
+cited candidate to its commit (an unknown candidate is `invalid`), joins them with the trial commits, and passes the lot to `Checkers.require`; an empty
+list is `unreviewed`. A phase 1 candidate is then simply uncovered. This replaces ruling 10's field check. (B) `Coverage.heads` keeps only passed heads that
+are still covered, so a head that failed since, directly or through its tree, is no base: the range falls back far enough to include the failed code.
+(C) In `coverage`, while an approach has an unresolved failed review, a pass covers a commit that descends from the failed head only if that pass is the
+failure's recheck (so a review started before a failure cannot pass after it and cover the failed head's descendants). The start-time refusal in
+`review_of` relies on this: the commit stays uncovered and the recheck rule applies.
+
+**D-135, fourth addendum: the problem-wide pass and the fail-closed ancestry (22 Dec 2026).** (D) `coverage` takes the problem's reviews in one pass in journal
+order. While any approach of the problem has an unresolved failed review, a pass covers a commit that descends from that failed head only if the pass is that
+failure's recheck; once the recheck has failed, or the failure belongs to another approach, nothing covers such a commit, and `review_of` refuses it with
+`review_failed` whichever approach names it (`Coverage.unresolved`). (E) `lab_git` puts the exit code on its `RuntimeError` (`returncode`); `Checkers.git_ok`
+answers yes or no only for exit codes 0 and 1 and raises otherwise, so `ancestor` and `has` (the explicit "the lab has this commit" check) fail closed, and
+`count()`'s per-approach catch turns a git error into no counting. (The journal order, not a file, is the review order: a review with no `review.submitted`
+event sorts as the earliest failure, and a pass without one covers nothing.)
+
+**D-135, fifth addendum: a pass is only as good as its base (22 Dec 2026).** (F) In `coverage`, a pass of the approach covers only if its base is the problem's
+baseline commit, a head that is still covered, or the failed head of the review it rechecks; passes that fail this are dropped and the test repeats until
+nothing changes, so a chain of incremental passes falls together when the first base fails (directly, through its tree, or under ruling D). A pending review
+whose base fails the same test is not reported as able to cover a commit, so a new review from a valid base can start. One consequence for the tests: a review
+of an empty range is named by its head only when its base is sound.
+
+**D-135, sixth addendum: a recheck is only as sound as the review it rechecks (22 Dec 2026).** (G) `coverage` keeps `(base, recheck_of)` for the failed reviews of
+the approach as well as the passed ones, and `sound` recurses: a recheck's base must be the failed head, and the failed review's own base must itself be sound.
+So a chain of pass, fail, and a passed recheck built on a commit that later fails under a sibling approach loses all its cover.

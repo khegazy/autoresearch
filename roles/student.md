@@ -81,7 +81,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    (its first decisive test), `full` (a result ready for judgment, with the candidates that support it), `ablation` (which
    of its parts matter, after refinement) and `close` (it ends). An approach has one report per stage, so after an approved
    `full` report the next is `close`: an ablation of your approach is run by another agent, not by you, so that you do not
-   confirm your own result. A revision keeps the stage of the report it revises. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
+   confirm your own result. Run the trials a report rests on at the commit you will have reviewed, because each distinct commit a report cites needs its own passed review. A revision keeps the stage of the report it revises. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.

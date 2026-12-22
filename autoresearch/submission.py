@@ -720,6 +720,9 @@ class Submission:
         self.last: dict[
             str, dict[str, Any]
         ] = {}  # trial -> data of its last trial.state event
+        self.counted: set[str] = (
+            set()
+        )  # trials that have been ``counted`` once (set by record_state, so a replay of the journal finds it): a move back from ``counted`` is not undone by the next count (Checkers.count)
         self.settled: dict[
             str, tuple[str, int]
         ] = {}  # approach -> (its newest settled batch, journal position of the event that settled it)
@@ -795,7 +798,7 @@ class Submission:
             set(),
             set(),
         )
-        self.settled, self.posted, self.uploaded = {}, {}, set()
+        self.settled, self.posted, self.uploaded, self.counted = {}, {}, set(), set()
         self.reservations, self.reserved_batch = {}, {}
         for entry in read_jsonl(self.events.path):
             kind, subject, data = (
@@ -887,6 +890,8 @@ class Submission:
         """
         before, run = self.last.get(trial, {}).get("state"), self.runs.get(trial)
         self.last[trial] = data
+        if data["state"] == "counted":
+            self.counted.add(trial)
         settled_in = SETTLED_FROM_2 if self.lab.lab.phase >= 2 else SETTLED
         if before == data["state"] or data["state"] not in settled_in or run is None or run.kind != "agent" or run.approach is None:  # fmt: skip
             return

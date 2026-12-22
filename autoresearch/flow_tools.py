@@ -1609,8 +1609,8 @@ class FlowTools:
         """Mark a report ``accepted_by_postdoc`` with a verdict, or ``returned_by_postdoc`` with a reason (spec Sec. 3.2); the student is told, and an accepted report goes to the professor.
 
         From phase 2 an acceptance is refused with ``review_failed`` or ``unreviewed`` until every trial commit of the report is covered by a
-        passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``) or with a report
-        that names no trials (``unreviewed``) an acceptance is refused too. Returning is never refused for review.
+        passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
+        that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused for review.
         """
         sub = self.sub
         report, body = sub.find(Report, a.report)
@@ -1630,9 +1630,15 @@ class FlowTools:
         ):  # fails closed: no checkers, or no trial to tie the result to, is no acceptance
             if sub.checkers is None:
                 raise Refusal("not_offered", "this lab has no code review, so a report cannot be accepted from phase 2")  # fmt: skip
-            if not (commits := [sub.runs[t].commit for t in report.trial_ids]):
-                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trials")  # fmt: skip
-            # every trial commit of the report is covered by a passed review, not the report's own review alone (spec Sec. 5.5.3, item 2)
+            known = {c.id: c for c in self.trials.candidates(report.problem)}
+            if missing := [c for c in report.candidates if c not in known]:
+                raise Refusal(
+                    "invalid", f"{missing[0]} is not a candidate the lab knows"
+                )
+            # every commit the report rests on, the trials' and the candidates', is covered by a passed review, not the report's own review alone
+            # (spec Sec. 5.5.3, item 2); a stored ``Candidate.review`` is not trusted
+            if not (commits := [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]):  # fmt: skip
+                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate")  # fmt: skip
             sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"

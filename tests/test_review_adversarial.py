@@ -47,9 +47,9 @@ def test_a_failed_recheck_cannot_itself_be_rechecked(rv):  # noqa: F811
     rv.review("fail")  # RV-002, the one recheck, failed
     fix2 = rv.commit("fix2")
     got = rv.call(rv.student, "request_review", commit_range=f"{fix1}..{fix2}", purpose="p", recheck_of="RV-002")  # fmt: skip
-    assert got.get("code") == "invalid", (
+    assert got.get("code") == "review_failed", (
         got
-    )  # built: a third review starts, and the chain can go on for ever
+    )  # D-135 (a): a failed recheck ends the chain, and the code is review_failed
     assert rv.pending() == []
 
 

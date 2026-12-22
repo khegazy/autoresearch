@@ -1861,9 +1861,19 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    `under_review`, Section 5.5.7, item 3). Nothing is uncounted automatically.
    `record_verdict` accepts a report only when every trial commit of the report is covered; it
    does not look at the report's own review alone.
+
+   *Ruling D-135 (further).* Reviews are taken in the order they were written (the journal
+   position of their `review.submitted` event), never by `created_at`. A commit in a failed range, or
+   with the tree of one, fails under every approach of the problem (`review_failed` from `require`
+   whichever approach names it); "of the same approach" governs only which earlier passes are taken
+   off a failed review's range and the recheck count. A failed review whose head is an ancestor of
+   the head of an earlier passed review sends the postdoc the same news as an overlap. A report that
+   names no trial and no candidate is refused with `unreviewed`; the commits of the cited candidates count with the trial commits and each must be covered
+   (a stored `review` stamp is not trusted). A pass covers no commit below an unresolved failed head of any approach of the problem unless it is that failure's recheck (reviews are taken in one pass in journal order, and a pass counts only while its base is the baseline commit, a covered head or the failed head it rechecks; a commit above a failed head that nothing can recheck is `review_failed` under every approach), and a passed head that has
+   failed since is no base for a later review.
 3. **Counting.** In Phase 2 the placeholder pass of Section 4.3 is off (as built: it runs only at
    phase 1). A `scored` `agent` trial moves to `reviewed` when its commit becomes covered, whenever
-   that review is submitted, then to `counted` by Section 4's rule. Its batch settled at its first
+   that review is submitted, then to `counted` by Section 4's rule. A trial that was `counted` once and moved back stays back until the tag logic of packages F and G lifts it (`Checkers.count` leaves it alone). Its batch settled at its first
    settled state (Section 4, rule 9), so the later moves ask for no second summary.
 4. **What a review must deliver** (Plan L947, L951: "tests that run, not opinions"; finding 9).
    The reviewer's `review_test` runs at the range's head, or at a commit of `review/<RV id>` that
@@ -1883,13 +1893,18 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 5. **Recheck.** After a failed review, the author's fix is rechecked once (Plan L948): the author's
    `request_review` with `recheck_of`, over the failed review's head to the fixed head, starts a
    fresh reviewer that receives the failed record; a second recheck of the same review is refused.
-   The limit holds whatever the author commits: a range that holds the head of a failed review (a
-   nomination or pull request above it, or a `request_review` from the baseline) is made that
-   review's recheck, starting at the failed head, unless a recheck of it already passed; if the
-   head's tree equals the failed head's tree the call is refused with `invalid` (no fix), and so is
-   a second recheck, or a range that holds more than one unresolved failed review, which is refused naming them, because each is rechecked on its own (a report names the failed review instead, as in item 1). A range whose
-   head is not in `rev-list base..head` (the base is not a proper ancestor) is refused with `invalid`,
-   and a pending review is matched by its head as well as by its range (D-135).
+   The limit holds whatever the author commits (D-135): while an approach has an unresolved failed
+   review (no passed recheck of it), any new review of that approach is that review's recheck. Its
+   commit must descend from the failed head, and the range then starts there with `recheck_of` set;
+   a commit that does not (a force-pushed history) is refused with `review_failed`, and so is any
+   review once the failed review is itself a recheck, or its one recheck failed (the approach cannot
+   be rechecked again: the postdoc is told with `review.submitted`, `data.recheck_of`, and returns or
+   abandons it). A recheck still pending refuses a further review with `invalid`, a `recheck_of` that
+   is not the review awaiting its recheck is `invalid`, and a report in these states is written and
+   names the failed (or the pending) review, as in item 1. A review the lab wrote at a limit uses
+   no recheck. A range whose head is not in `rev-list base..head` (the base is not a proper
+   ancestor) is refused with `invalid`. A pending review is named only for its head and the commits
+   with its tree, the commits it can cover.
 6. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
 
 #### 5.5.4 The baseline's start refinement and round counting (Q-TRUST-5 (a); phase2 Sec. 2.2; D-124)

@@ -143,7 +143,7 @@ reach it through `Submission.checkers` (set when `Checkers` is made). Nothing be
 
 | Piece | What it does |
 | --- | --- |
-| `Checkers.coverage(approach)` | Reads the approach's reviews (those whose assignment names it, in the order submitted) and `git rev-list base..head` for each, and returns `covered`, `failed`, `pending`, the heads of passed reviews and, for each failed review, the earlier passed reviews that cover part of its range. |
+| `Checkers.coverage(approach)` | Reads the reviews of the approach's problem (those whose assignment names an approach of it, in the order written) and `git log base..head` for each, and returns `covered`, `failed` and `failed_trees` (all approaches), `pending`, the heads of this approach's passed reviews, for each of its failed reviews the earlier passed reviews that cover part of its range, and its rechecks. |
 | `Checkers.review_of(approach, commits, start)` | The first commit that is not covered, with its status (`failed`, `pending`, `uncovered`), or the last one with `covered`. With `start` an uncovered commit starts a reviewer through `assign` and the status is `started`. |
 | `Checkers.require(approach, commits, start)` | `review_of`, then a refusal: `review_failed` (names the failed review) or `unreviewed` (names the review that is pending or was just started). Used by `nominate_candidate`, by `record_verdict` (no `start`: it starts nothing) and by package F's `open_pull_request`. |
 | `Checkers.report_review(approach, report)` | At `submit_report`: the whole change since the baseline commit, over the approach's branch as published on the mirror. A report is never refused for review; its `review` is the covering, pending, failed or new review (or `placeholder` if no trial has published the branch). |
@@ -169,10 +169,32 @@ The same checks as a student's call (`folder_over`, `paused`, the template, seed
 bundled for a call that would be refused. The test
 template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 10.
 
-**One recheck.** A range that holds the head of a failed review is that review's recheck (`recheck_of` set, starting at the failed head), unless a
-recheck of it already passed; the same tree as the failed head, or a second recheck, is refused with `invalid` (a report names the failed review
-instead). A range whose base is not a proper ancestor of its head is refused, and a pending review is matched by its head too. `record_verdict`
-fails closed from phase 2: no checkers is `not_offered`, a report with no trials is `unreviewed`.
+**A pass is only as good as its base (D-135).** `coverage` keeps a pass only if its base is the baseline commit, a head that is still covered, or the failed head of the
+review it rechecks (whose own base must then be sound too, recursively), and repeats until nothing changes, so a chain of incremental passes falls together when its first base fails. A pending review whose base is no
+longer sound is not reported as able to cover a commit.
+
+**Problem-wide pass and fail-closed git (D-135).** `coverage` takes the problem's reviews in one pass, in journal order. While any approach of the problem has an
+unresolved failed review, a pass covers nothing below its head unless it is that failure's recheck, and `review_of` refuses a commit above a failed head that
+nothing can recheck with `review_failed`, whichever approach names it. `Checkers.git_ok` returns false only for git's exit code 1 (`lab_git` puts the code on its
+`RuntimeError`); any other git error raises, so coverage fails closed.
+
+**Three more rules (D-135).** `record_verdict` resolves cited candidates to their commits and requires those and the trial commits to be covered (a stored
+`Candidate.review` is not trusted). `Coverage.heads` holds only heads that are still covered, so a failed head is no base. In `coverage`, a pass covers a commit
+below an unresolved failed head only if it is that failure's recheck, so a review started before a failure cannot cover its descendants after it.
+
+**One recheck.** While an approach has an unresolved failed review (no passed recheck), any new review of it is that review's recheck: the commit
+must descend from the failed head (the range starts there, `recheck_of` set) or the call is refused with `review_failed`, which also ends the
+chain when the failed review is itself a recheck or its recheck failed (the postdoc is told with `review.submitted`). A pending recheck, a wrong
+`recheck_of` or a base that is not a proper ancestor is `invalid`; a report names the failed or pending review instead of being refused. A
+review the lab wrote at a limit uses no recheck. `record_verdict` fails closed from phase 2: no checkers is `not_offered`; a report with no trials
+needs a cited candidate and every cited candidate's `review` `passed`, else `unreviewed`.
+
+**Order, failure everywhere, pending.** Reviews are taken in the order they were written (the journal position of the
+`review.submitted` event, the one source; a review with no such event sorts as the earliest if it failed and covers nothing if it passed), not by `created_at`. A commit in a failed range, or with the tree of one, is failed under every approach of the problem
+(`Coverage.failed`, `failed_trees`); the recheck count and the passes taken off a failed range stay per approach. A pending review is named only for
+its head and commits with its tree. A failed review whose head is an ancestor of an earlier passed head sends the postdoc the overlap news.
+`Checkers.count` leaves alone a `reviewed` trial that was `counted` once (`Submission.counted`), so a move back holds. Ancestry uses
+`git merge-base --is-ancestor`, and only `base..head` ranges are cached (`rev_range`, at most 256).
 
 **Settling.** `SETTLED_FROM_2` adds `scored` and `reviewed` to `SETTLED` at phase 2, and `Submission.record_state` settles a batch only on
 a trial's first move into a settled state, so a batch asks for one summary, also after a replay of the journal.

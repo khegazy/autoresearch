@@ -12,6 +12,7 @@ import json
 
 import pytest
 from autoresearch import checkers as checkers_module
+from autoresearch.durable import read_jsonl
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import (
     Approach,
@@ -21,6 +22,7 @@ from autoresearch.records import (
     RunResult,
     append_decision,
     list_records,
+    write_record,
     write_state_json,
 )
 from autoresearch.submission import SETTLED, SETTLED_FROM_2, CancelTrial, SubmitTrial
@@ -265,7 +267,7 @@ def test_record_verdict_fails_closed_without_trials_or_checkers(rv):
     made = rv.call(rv.student, "submit_report", **REPORT)  # names no trial
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     refused = rv.call(postdoc, "record_verdict", **accept)
-    assert refused["code"] == "unreviewed" and "no trials" in refused["reason"], refused
+    assert refused["code"] == "unreviewed" and "no trial" in refused["reason"], refused
     rv.sub.checkers = None  # a lab without code review
     refused = rv.call(postdoc, "record_verdict", **accept)
     assert refused["code"] == "not_offered", refused
@@ -496,10 +498,9 @@ def test_a_commit_on_top_of_a_failed_head_is_that_reviews_one_recheck(rv):
     )  # the range starts at the failed head
     rv.review("fail")
     again = rv.nominate(rv.commit("fix again"))
-    assert again["code"] == "invalid", (
+    assert again["code"] == "review_failed" and "RV-002" in again["reason"], (
         again
-    )  # RV-001 and its failed recheck RV-002 are both in the range
-    assert "RV-001" in again["reason"] and "RV-002" in again["reason"], again
+    )  # a failed recheck ends the chain
     assert rv.pending() == []  # no third reviewer
 
 
@@ -525,7 +526,9 @@ def test_a_range_holding_a_failed_head_whose_recheck_is_pending_is_refused_and_a
         purpose="p",
         recheck_of="RV-001",
     )  # the range also holds RV-002's failed head: the caller's recheck_of is neither kept alone nor replaced
-    assert explicit["code"] == "invalid" and "RV-002" in explicit["reason"], explicit
+    assert explicit["code"] == "review_failed" and "RV-002" in explicit["reason"], (
+        explicit
+    )
     assert rv.pending() == []
 
 
@@ -536,7 +539,9 @@ def test_the_tree_of_a_failed_head_is_not_a_fix(rv):
     same = git(rv.project, "rev-parse", "HEAD")
     git(rv.project, "push", "-q", rv.mirror, f"{same}:refs/heads/idea/1")
     got = rv.nominate(same)
-    assert got["code"] == "invalid" and "failed head" in got["reason"], got
+    assert got["code"] == "review_failed" and "RV-001" in got["reason"], (
+        got
+    )  # the same tree as a failed commit fails
     assert rv.pending() == []
 
 
@@ -565,11 +570,269 @@ def test_a_range_whose_base_is_not_a_proper_ancestor_of_its_head_starts_no_revie
         rv.checkers.review_of(approach, [rv.head], start)
     assert rv.pending() == []
     rv.checkers.assign(  # a review of an empty range, as a damaged record could hold
-        "reviewer", target=f"{ahead}..{rv.head}", kind="request", inputs=[], problem="P-001",
+        "reviewer", target=f"{rv.base}..{rv.base}", kind="request", inputs=[], problem="P-001",
         detail={"author": rv.student.lab_id, "approach": "A-001", "purpose": "p", "requested_by": "x", "recheck_of": None},
     )  # fmt: skip
     cov = rv.checkers.coverage(approach)
-    assert cov.pending[rv.head] == rv.pending()[0].removeprefix("reviewer-")
+    assert cov.pending[rv.base] == rv.pending()[0].removeprefix(
+        "reviewer-"
+    )  # named by its head, though its range is empty
+
+
+def test_a_failed_recheck_tells_the_postdoc_and_a_fault_under_a_passed_head_does_too(
+    rv,
+):
+    def news():
+        return [
+            e
+            for e in read_jsonl(rv.sub.events.path)
+            if e["event"] == "review.submitted" and e["data"].get("agent") == "postdoc"
+        ]
+
+    first, second = rv.commit("one"), rv.commit("two")
+    rv.nominate(second)  # RV-001: base..second
+    rv.nominate(first)  # RV-002: base..first (pending reviews cover only what they can)
+    assert [
+        rv.assignment(f"reviewer-RV-00{n}").target.split("..")[1] for n in (1, 2)
+    ] == [second, first]
+    rv.review("pass", "reviewer-RV-001")
+    assert news() == []
+    rv.review(
+        "fail", "reviewer-RV-002"
+    )  # the fault is in a commit under the passed head
+    (found,) = news()
+    assert found["data"]["earlier_reviews"] == ["RV-001"]
+    fix = rv.commit("fix")
+    rv.nominate(fix)
+    rv.review("fail")  # RV-003, the recheck, failed
+    assert any(e["data"].get("recheck_of") == "RV-002" for e in news()[1:]), news()  # the postdoc is told to return or abandon the approach  # fmt: skip
+
+
+def test_a_trial_that_was_counted_once_is_not_counted_again_after_a_replay_of_the_journal(
+    rv,
+):
+    trial = rv.scored(rv.head)
+    rv.nominate(rv.head)
+    rv.review("pass")
+    assert trial in rv.sub.counted
+    rv.sub.move([trial], "reviewed")
+    replay = rv.p.reopen()
+    replay.load()
+    assert trial in replay.counted and replay.state(trial) == "reviewed"
+
+
+def test_record_verdict_with_no_trials_is_decided_by_the_commits_of_the_cited_candidates(
+    rv,
+):
+    write_case_set(rv.p)
+    postdoc = make_agent("postdoc", "postdoc")
+    rv.scored(rv.head)
+    rv.nominate(rv.head)
+    rv.review("pass")
+    assert rv.nominate(rv.head)["ok"]
+    path = next(rv.p.tools.candidate_dir.glob("*/*.json"))
+    candidate = Candidate.model_validate_json(path.read_bytes())
+    made = rv.call(rv.student, "submit_report", **{**REPORT, "candidates": [candidate.id]})  # fmt: skip
+    assert made["ok"], made
+    accept = {"report": made["report"], "accept": True, "verdict": "good"}
+    elsewhere = candidate.model_copy(
+        update={"commit": rv.commit("unreviewed")}
+    )  # the stored review field is not what counts
+    path.write_text(elsewhere.model_dump_json())
+    assert rv.call(postdoc, "record_verdict", **accept)["code"] == "unreviewed"
+    path.unlink()  # a candidate the lab does not know
+    assert rv.call(postdoc, "record_verdict", **accept)["code"] == "invalid"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        candidate.model_copy(update={"review": "placeholder"}).model_dump_json()
+    )  # a phase 1 stamp on a covered commit
+    assert rv.call(postdoc, "record_verdict", **accept)["ok"]
+
+
+def second_approach(rv, commit):
+    """Add approach A-002 of the same student and problem, whose branch ``idea/2`` holds ``commit``, with one trial at it."""
+    first = rv.sub.find(Approach, "A-001")[0]
+    write_record(rv.p.notebook, first.model_copy(update={"id": "A-002", "branch": "idea/2"}))  # fmt: skip
+    git(rv.project, "push", "-q", rv.mirror, f"{commit}:refs/heads/idea/2")
+    rv.sub.fetch = lambda agent, approach, bundle: commit
+    rv.sub.submit_trial(rv.student, SubmitTrial(template="poisson", seeds=[1], approach="A-002"))  # fmt: skip
+    return lambda: rv.call(rv.student, "nominate_candidate", approach="A-002", commit=commit)  # fmt: skip
+
+
+def test_a_passed_head_that_failed_since_is_no_base_for_a_later_review(rv):
+    c1 = rv.head
+    rv.nominate(c1)
+    rv.review("pass")  # RV-001 passes c1 for A-001
+    first = rv.sub.find(Approach, "A-001")[0]
+    git(rv.project, "checkout", "-q", "--detach", c1)
+    (rv.project / "side.py").write_text("side\n")
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "side")
+    side = git(rv.project, "rev-parse", "HEAD")  # a side branch of A-002 from c1
+    second_approach(rv, side)()  # RV-002 over base..side of A-002
+    rv.review("fail")  # c1 and side now fail under every approach
+    assert c1 not in rv.checkers.coverage(first).heads
+    git(rv.project, "checkout", "-q", "--detach", c1)
+    c3 = rv.commit("three")  # above c1, not above the failed head
+    assert rv.nominate(c3)["code"] == "unreviewed"
+    assert (
+        rv.assignment("reviewer-RV-003").target == f"{rv.base}..{c3}"
+    )  # not c1..c3: the range holds the failed code
+
+
+def side_branch(rv, commit):
+    """Commit ``side.py`` on top of ``commit`` (detached), leave the work tree there, and return the new commit; the caller goes back with ``checkout --detach``."""
+    git(rv.project, "checkout", "-q", "--detach", commit)
+    (rv.project / "side.py").write_text("side\n")
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "side")
+    return git(rv.project, "rev-parse", "HEAD")
+
+
+def test_a_pass_whose_base_failed_before_it_was_submitted_covers_nothing(rv):
+    c1 = rv.head
+    rv.nominate(c1)
+    rv.review("pass")  # RV-001: base..c1
+    git(rv.project, "checkout", "-q", "--detach", c1)
+    c3 = rv.commit("three")
+    rv.nominate(c3)  # RV-002: c1..c3, assigned while c1 is still covered
+    side = side_branch(rv, c1)
+    assert (
+        second_approach(rv, side)()["code"] == "unreviewed"
+    )  # RV-003, A-002: base..side, which holds c1
+    rv.review("fail", "reviewer-RV-003")  # c1 fails under every approach
+    rv.review("pass", "reviewer-RV-002")  # its base c1 is no longer sound
+    first = rv.sub.find(Approach, "A-001")[0]
+    cov = rv.checkers.coverage(first)
+    assert c1 not in cov.covered and c3 not in cov.covered and c3 not in cov.heads, cov.covered  # fmt: skip
+
+
+def test_a_chain_of_incremental_passes_falls_together_when_the_first_base_fails(rv):
+    c1 = rv.head
+    c2, c3 = rv.commit("two"), rv.commit("three")
+    for commit in (c1, c2, c3):
+        rv.nominate(
+            commit
+        )  # each review starts at the newest covered head, once the one before has passed
+        rv.review("pass")
+    assert [rv.assignment(f"reviewer-RV-00{n}").target for n in (1, 2, 3)] == [f"{rv.base}..{c1}", f"{c1}..{c2}", f"{c2}..{c3}"]  # fmt: skip
+    first = rv.sub.find(Approach, "A-001")[0]
+    assert {c1, c2, c3} <= set(rv.checkers.coverage(first).covered)
+    side = side_branch(rv, c1)
+    second_approach(rv, side)()  # RV-004: A-002 over base..side, which holds c1
+    rv.review("fail")
+    cov = rv.checkers.coverage(first)
+    assert not {c1, c2, c3} & set(cov.covered) and cov.heads == {}, cov.covered
+
+
+def test_a_passed_recheck_is_only_as_sound_as_the_review_it_rechecks(rv):
+    c1 = rv.head
+    c2 = rv.commit("two")
+    rv.nominate(c1)
+    rv.review("pass")  # RV-001: base..c1
+    rv.nominate(c2)
+    rv.review("fail")  # RV-002: c1..c2
+    c3 = rv.commit("three")
+    rv.nominate(c3)
+    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == "RV-002"
+    rv.review("pass")  # RV-003: the recheck, c2..c3
+    first = rv.sub.find(Approach, "A-001")[0]
+    assert c3 in rv.checkers.coverage(first).covered
+    side = side_branch(rv, c1)
+    second_approach(rv, side)()  # RV-004: A-002 over base..side, which holds c1
+    rv.review("fail")  # c1 fails under a sibling approach
+    cov = rv.checkers.coverage(first)
+    assert not {c1, c2, c3} & set(cov.covered) and cov.heads == {}, (
+        cov.covered
+    )  # RV-002's base is gone, so its recheck's is
+
+
+def test_a_failure_of_one_approach_blocks_the_commits_above_its_head_in_every_approach(
+    rv,
+):
+    c1 = rv.head
+    c2 = rv.commit("two")
+    nominate_two = second_approach(rv, c2)
+    rv.nominate(c1)  # RV-001, A-001: base..c1
+    assert (
+        nominate_two()["code"] == "unreviewed"
+    )  # RV-002, A-002: base..c2, started before RV-001 fails
+    rv.review("fail", "reviewer-RV-001")
+    rv.review(
+        "pass", "reviewer-RV-002"
+    )  # a pass over code above the failed head of another approach covers nothing
+    second = rv.sub.find(Approach, "A-002")[0]
+    assert c2 not in rv.checkers.coverage(second).covered
+    got = nominate_two()
+    assert got["code"] == "review_failed" and "RV-001" in got["reason"], got
+    assert rv.pending() == []  # no review starts for a commit that nothing can cover
+
+
+def test_ancestry_fails_closed_on_a_git_error_and_a_missing_commit_is_checked_explicitly(
+    rv,
+):
+    assert rv.checkers.ancestor(rv.base, rv.head) and not rv.checkers.ancestor(
+        rv.head, rv.base
+    )
+    missing = "0" * 40
+    assert rv.checkers.has(rv.head) and not rv.checkers.has(missing)
+    with pytest.raises(RuntimeError):
+        rv.checkers.ancestor(
+            missing, rv.head
+        )  # git exits 128, not 1: no answer is not "no"
+    rv.sub.root.joinpath("project", ".git", "HEAD").write_text(
+        "garbage\n"
+    )  # a broken repository
+    with pytest.raises(RuntimeError):
+        rv.checkers.ancestor(rv.base, rv.head)
+
+
+def test_a_review_started_before_a_failure_covers_nothing_above_the_failed_head_unless_it_is_the_recheck(
+    rv,
+):
+    first = rv.commit("one")
+    second = rv.commit("two")
+    rv.nominate(first)  # RV-001: base..first
+    rv.nominate(second)  # RV-002: base..second, started before RV-001 failed
+    rv.review("fail", "reviewer-RV-001")
+    rv.review(
+        "pass", "reviewer-RV-002"
+    )  # passes after the failure, over code that descends from the failed head
+    cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
+    assert second not in cov.covered and first not in cov.covered
+    assert (
+        rv.nominate(second)["code"] == "unreviewed"
+    )  # the recheck starts at the failed head
+    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == "RV-001"
+    rv.review("pass")
+    cov = rv.checkers.coverage(rv.sub.find(Approach, "A-001")[0])
+    assert second in cov.covered and first not in cov.covered
+
+
+def test_a_pass_with_no_journal_position_covers_nothing(rv):
+    rv.nominate(rv.head)
+    rv.review("pass")
+    approach = rv.sub.find(Approach, "A-001")[0]
+    assert rv.head in rv.checkers.coverage(approach).covered
+    del rv.checkers.order["RV-001"]  # a crash between the record and its event
+    cov = rv.checkers.coverage(approach)
+    assert rv.head not in cov.covered and rv.head not in cov.heads
+
+
+def test_a_failure_with_no_journal_position_counts_as_the_earliest(rv):
+    rv.nominate(rv.head)  # RV-001: base..head
+    rv.commit("second")
+    rv.call(
+        rv.student, "submit_report", **REPORT
+    )  # RV-002: base..second, which holds head
+    rv.review("pass", "reviewer-RV-001")
+    rv.review(
+        "fail", "reviewer-RV-002"
+    )  # written last: head, passed before, stays covered
+    approach = rv.sub.find(Approach, "A-001")[0]
+    assert rv.head in rv.checkers.coverage(approach).covered
+    del rv.checkers.order[
+        "RV-002"
+    ]  # its event is missing: the failure is taken first, so it holds head
+    assert rv.head not in rv.checkers.coverage(approach).covered
 
 
 # ------------------------------------------------------------------------- review_test commits
