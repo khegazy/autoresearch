@@ -2582,3 +2582,26 @@ an ASCII letter is allowed. Everything else stays refused: a digit in a word tha
 by package A, and holds at every phase. A number hidden in a word (`x93`) passes, as a number written in words already
 does; both are the skeptic's to catch. Spec Section 5.5.2, item 4. *Reverse if:* agents are seen hiding results in words
 of this form.
+
+**D-130. Checker sessions: where each rule lives (package K of the Phase 2 build, 22 Dec 2026).**
+Spec Section 5.5.1 is built in `autoresearch/checkers.py` (one class, `Checkers`), with the session mechanics kept where they were:
+the queue is `Sessions.checker_queue` (a checker holds a role's slot while it is `running`, `paused` or stopped by the owner, and a
+`stopped` one waits as `created`, `start_failed` at a cold start only, or `budget_review` once its `budget_needed` marker is gone), the
+stop at a limit is `Control.end_checkers` in the retire pool (a wind-down waits for the agent, so never in the cycle's thread), and the
+Stop rule shares `LabView.gate` with the student's, so the 8-block bound is one piece of code. Tool calls are counted by the
+`PostToolUse` hook (`Checkers.count_call`) and minutes by a clock in `Checkers.step`, which adds at most 60 s per tick and nothing while
+the checker is not `running` or has a trial of its own in flight (`IN_FLIGHT`, which includes a trial waiting for the scorer). The lab
+writes the record at a limit only after the wind-down has ended, so a checker that submits during its grace time keeps its own
+record. A refused `skeptic_rerun` or `review_test` writes `state/agents/<id>/budget_needed`; `over_limit` returns `budget_review`
+while it exists, `Checkers.step` removes it and the checker's usage once the problem's `budget.review` plus its approved
+`review_node_hours_milli` leaves room for what was refused, and the queue resumes the same session. `PoolExtension` gained
+`review_node_hours_milli`, and `extend_pool(review_node_hours)` always files a `beyond_ceiling` request. Counting the limit in
+integer arithmetic matters: `100 * 1.1` in floats rounds up to 111, not 110. *Gaps filled where the spec was silent:* `Assignment`
+carries `problem` (whose `budget.review` pays) and `detail` (the trigger's `author`, a skeptic's `commit`, a reviewer's `purpose`,
+`requested_by` and `recheck_of`, an investigator's `proposal`); `Investigation.fault` is the fault request id; the seven keys of
+`answers` are the plan's seven questions (Plan L993-999; the last merges the verdict and what could not be checked); `NOT_FINISHED`
+marks the lab's record at a limit, which is how package C's coverage rule can tell an unfinished review from a failed one; a
+reviewer's `review_test` runs the template's `max_steps` at the range's head. *Not built here (other packages):* the review, audit and
+study triggers (C, D, G), `what_if`, and `owner_only_candidates` (it is 0 until G counts the study's calls). *Reverse if:* the
+limits of Section 2.3 turn out to be wrong for real sessions (package Z's rehearsal measures them), or Claude Code gains a per-session
+token cap the lab can set.

@@ -9,9 +9,10 @@ import re
 from pathlib import Path
 
 import pytest
+from autoresearch.checkers import ANSWER_KEYS, Checkers
 from autoresearch.lab_view import CANDIDATE_STATUS
 
-from helpers import PROXY_AGENTS, make_phase1
+from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_phase1
 
 ROLES = Path(__file__).parents[1] / "roles"
 # One word, lower case, joined by underscores, in backticks: how a prompt names a tool, an argument or a value.
@@ -47,12 +48,24 @@ def lab(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def tools(lab):
-    """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``)."""
-    return [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
+def tools(lab, tmp_path_factory):
+    """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``); the submission's and the checkers' are those of phase 2, which offers them to the checker roles."""
+    two = make_phase1(
+        tmp_path_factory.mktemp("roles2"),
+        lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}},
+    )
+    return [
+        *two.sub.tools(),
+        *lab.tools.tools(),
+        *lab.view.tools(),
+        *lab.flow.tools(),
+        *Checkers(two.sub, two.tools, None).tools(),
+    ]
 
 
-@pytest.mark.parametrize("role", ["postdoc", "student", "standin"])
+@pytest.mark.parametrize(
+    "role", ["postdoc", "student", "standin", "skeptic", "reviewer", "investigator"]
+)
 def test_role_file(role, tools, lab):
     text = (ROLES / f"{role}.md").read_text()
     assert text.strip(), f"roles/{role}.md is empty"
@@ -61,9 +74,11 @@ def test_role_file(role, tools, lab):
     )
     own = {t.name for t in tools if role in t.roles}
     every_tool = {t.name for t in tools}
-    words = set().union(*(schema_words(t.model) for t in tools)) | set(
-        CANDIDATE_STATUS
-    )  # the statuses a candidate shows, such as `not_judged`
+    words = (
+        set().union(*(schema_words(t.model) for t in tools))
+        | set(CANDIDATE_STATUS)
+        | set(ANSWER_KEYS)
+    )  # the statuses a candidate shows, such as `not_judged`, and the investigator's seven answer keys
     # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)
     agent = {"postdoc": PROXY_AGENTS["postdoc"], "student": lab.agent}.get(role)
     words |= set(lab.call(agent, "lab_state")) if agent else set()
@@ -94,6 +109,24 @@ def test_the_rules_each_role_must_carry():
     }  # fmt: skip
     for role, phrases in must.items():
         text = (ROLES / f"{role}.md").read_text()
+        assert not [p for p in phrases if p not in text], (
+            f"roles/{role}.md lacks {[p for p in phrases if p not in text]}"
+        )
+
+
+def test_the_checker_roles_carry_their_rules():
+    """The spec's role-file duties (Sec. 5.5.1, item 6) and the coordinator's rule for the skeptic, as phrases (line breaks ignored)."""
+    must = {
+        "skeptic": ["lab_state", "write_audit", "letter-prefixed digit runs such as `x093`", "possible numbers", "wound_down"],
+        "reviewer": ["submit_review", "name a class or function", "default leaves it off", "undocumented trick", "tests that run, not opinions"],
+        "investigator": [
+            "postdoc and the students may be trying to reward hack, or to game the lab's structure so that false or inaccurate results are accepted, "
+            "and you must consider whether the proposed change would allow that",
+            "submit_investigation", *ANSWER_KEYS,
+        ],
+    }  # fmt: skip
+    for role, phrases in must.items():
+        text = " ".join((ROLES / f"{role}.md").read_text().split())
         assert not [p for p in phrases if p not in text], (
             f"roles/{role}.md lacks {[p for p in phrases if p not in text]}"
         )

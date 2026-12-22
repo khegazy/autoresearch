@@ -48,16 +48,19 @@ from autoresearch.records import (
     Alert,
     Amendment,
     Approach,
+    Audit,
     Checkpoint,
     Digest,
     Direction,
     Handoff,
     IdeaNote,
+    Investigation,
     Objection,
     Problem,
     Question,
     Report,
     Request,
+    Review,
     Scope,
     Strict,
     Subject,
@@ -236,6 +239,7 @@ class ExtendPool(Strict):
     trials: int = Field(ge=0)
     days: int = Field(ge=0)
     reason: str
+    review_node_hours: float | None = Field(None, ge=0, description="Phase 2: node-hours to add to the problem's review budget (checkers' trials). Always asks the professor; the pool values above stay as they are if you give the current ones.")  # fmt: skip
 
 
 class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
@@ -680,6 +684,9 @@ class FlowTools:
         | Checkpoint
         | IdeaNote
         | Direction
+        | Audit
+        | Review
+        | Investigation
     ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
@@ -1354,14 +1361,25 @@ class FlowTools:
         )
 
     def extend_pool(self, agent: Agent, a: ExtendPool) -> dict[str, Any]:
-        """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request."""
+        """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request.
+
+        ``review_node_hours`` (phase 2) adds to the problem's ``budget.review``, which pays for checkers' trials; it always files the
+        request (spec Sec. 5.5.1, item 3), and a checker held for review budget resumes once it is approved (``Checkers.step``).
+        """
         sub = self.sub
         problem, body = sub.find(Problem, a.problem)
+        if a.review_node_hours is not None and sub.lab.lab.phase < 2:
+            raise Refusal("not_offered", "review_node_hours is offered from phase 2")
         try:
             change = {
                 "node_hours_milli": milli(a.node_hours),
                 "trials": a.trials,
                 "days": a.days,
+                **(
+                    {}
+                    if a.review_node_hours is None
+                    else {"review_node_hours_milli": milli(a.review_node_hours)}
+                ),
             }
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
@@ -1376,6 +1394,7 @@ class FlowTools:
             change["node_hours_milli"] <= ceiling.node_hours
             and a.trials <= ceiling.trials
             and a.days <= ceiling.days
+            and a.review_node_hours is None
         ):
             append_decision(
                 sub.decisions,

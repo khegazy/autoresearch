@@ -61,6 +61,7 @@ from autoresearch.backup import (
     restore,
     run_backups,
 )
+from autoresearch.checkers import Checkers
 from autoresearch.console import TEST_KEYS, draw_standin_password, serve_console
 from autoresearch.control import (
     Control,
@@ -86,6 +87,7 @@ from autoresearch.records import (
     recover_notebook,
 )
 from autoresearch.sessions import (
+    CHECKER_DONE,
     MIRROR_MOUNT,
     AgentsConfig,
     LabManagerConfig,
@@ -817,7 +819,11 @@ async def serve(
         live = [
             sessions.proxy_agent(a)
             for a, r in records.items()
-            if r.state != "replaced" and role_of(a) != "standin"  # no proxy socket
+            if r.state != "replaced"
+            and role_of(a) != "standin"  # no proxy socket
+            and not (
+                r.state == "stopped" and r.stop_reason in CHECKER_DONE
+            )  # a checker that is over has no socket (spec Sec. 5.5.1, item 4)
         ]
         # A Proxy needs an agent; later agents need a proxy that can grow
         # (docs/notes/issues/replaced_student_has_no_proxy_socket.md).
@@ -857,7 +863,7 @@ async def serve(
             partial(progress_times, lab.paths.notebook, state), sockets,
             finished=parts.flow.view.finished_students if parts.flow is not None else dict,
             in_flight=parts.flow.view.in_flight if parts.flow is not None else bool,
-            **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating} if parts.flow is not None else {}),
+            **({"held": parts.flow.view.held, "evaluating": parts.flow.view.evaluating, "over_limit": parts.flow.view.checkers.over_limit} if parts.flow is not None else {}),
             **({"abandon": lambda old, new: call_locked(loop, lock, partial(parts.flow.close_replaced, old, new), RELOAD_WAIT_S)} if parts.flow is not None else {}),
         )  # fmt: skip
         control_socket = asyncio.create_task(serve_control(control, sockets))
@@ -1238,16 +1244,23 @@ def _lab_tools(
     )
     if submission is not None:
         trials = TrialTools(submission)
-        view = LabView(submission, trials, sessions)
+        checkers = Checkers(submission, trials, sessions)
+        view = LabView(submission, trials, sessions, checkers)
         messenger = Messenger(
             submission.clients["visible"], lambda agent_id: sessions.lab_manager_api_id() if agent_id == "lab_manager" else sessions.read_record(agent_id).lab_api_agent_id, rules, charge,
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
         gets, posts = view.routes(lock)
         hooks |= gets
-        tools = [*submission.tools(), *trials.tools(), *view.tools(), *flow.tools()]
+        tools = [
+            *submission.tools(),
+            *trials.tools(),
+            *view.tools(),
+            *flow.tools(),
+            *checkers.tools(),
+        ]
         steps, threads, candidates = (
-            [submission.step, trials.step, flow.step],
+            [submission.step, trials.step, flow.step, checkers.step],
             flow.lab_threads,
             trials.candidates,
         )
