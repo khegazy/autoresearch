@@ -2137,6 +2137,19 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    another reason). The console's storage line shows the total kept. The copy is never mounted into
    a container an agent runs in; it feeds the patched scorings of item 5 and the flip list of item
    6 (d).
+8. **As built (package G, D-140 to D-142).**
+   - `report_fault` has no `problem` argument: the problem is derived from the ids in `affected_results`, which must all belong to one problem.
+   - A proposal's `parameters` are stored in the approval's `change` as JSON text (`canonical_sha256` forbids floats).
+   - A declined proposal (item 2) is an approval decided `reject` or `send_back`; a withdrawn one and a `stale` decision are not.
+   - The outcome of `what_if` for visible trials (item 4) treats at least 2 trials as one arm against the first `acceptance.seeds` noise runs, at
+     candidate level 1. `what_if(patch)` takes at most 20 trials.
+   - Item 3: `Investigator.step` moves the named `counted` trials to `reviewed` while the request is open and back after, and the console refuses to
+     approve a closing report that names one (409). Package C's review code does not yet read the tag.
+   - Item 5.2: `hidden_patch_run` pins the tree of the private `evaluator/` at the lab's recorded `private_commit`, not at `HEAD`; the container
+     of an `HW-` scoring is killed 15 s before the timeout so the staging fits in the fixed hold.
+   - Item 6 (b): planted scoring under a proposal is undefined, so the check is the necessary condition "the planted run's mean log score is more
+     than `delta` below the noise baseline's" (my reading).
+   - Item 7: only `full_eval` and `locked_test` runs are copied (not planted); `evaluation.keep_hidden_outputs_gib` is a new setting (default 2).
 
 #### 5.5.8 Board, findings, library and checkpoints (phase2 Sec. 2.9 to 2.15)
 
