@@ -2482,3 +2482,7 @@ decisions, and what would reverse each.
   trials were charged from them (`charge_source` `sacct`).
 - **What is changed.** The three tests that named their batch (`B-000001`, `B-000002`) take it from their first
   trial (`Submission.runs[...].batch`). Test code only. The file passes on Perlmutter: 4 passed.
+- **Review (adversarial, Opus, medium).** Nothing to fix: a trial's batch is set when it is submitted and never
+  changes (a retry is a new trial). Left as known, both in the tests only: a test's trials could join a lab retry held
+  in `pending` (unlikely: `promote` runs in the same step as the retry), and a test reads its job's label once, so a
+  resubmission after a Slurm limit would leave it stale (older than this change).
