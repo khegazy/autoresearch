@@ -528,12 +528,15 @@ of these tools is offered and nothing else changes.
    both records have, after the words are lower-cased, stripped of stop words and of a plural `s`; the overlap is
    the number of shared words divided by the length of the shorter list (the overlap coefficient the_lab.api uses
    too). The intent is "the same approach" as a match when each of the three fields overlaps by at least the threshold and the
-   match is still active. The_lab.api's `GET /ideas/search` is a second source; if it fails, only the first source is used and the
-   answer says so. Today it adds nothing, because no record yet carries the id of a the_lab.api idea.
+   match is still active and its owner is not replaced. A pair must also share at least one word of `method_family` or
+   `component_changed`, so that a generic `data_used` cannot carry a match. The_lab.api's `GET /ideas/search` is not asked
+   yet: it could only score a record that carries the id of a the_lab.api idea, and nothing sets that id.
 3. **Answers.** `answer_preflight` answers every match (`use`, `extend`, `disagree`, `unrelated`) and every other
-   problem of the project (`addresses`, `informs`, `unrelated`), once, with a reason each. `write_approach_note` is
-   refused (`gate_preflight`) until it is complete. The owner of a same-approach match is told whatever the answer
-   was; for `addresses` or `informs` the postdoc and the students on that problem are told. The event for this is
+   problem of the project (`addresses`, `informs`, `unrelated`), once, with a reason each (the call is needed even when
+   there is nothing to answer). `write_approach_note` is refused (`gate_preflight`) until it is done, and for an intent
+   that already opened an approach. The owner of a same-approach match is told whatever the answer was; the postdoc is
+   told of every answered pre-flight that had a match, with the answers; for `addresses` or `informs` the postdoc and the
+   students on that problem are told. The event for this is
    `intent.notice`, news with the intent's words marked as the peer's. A student who is told of an overlap asks the postdoc
    with `request_postdoc` and reason `overlap`.
 4. **Summaries.** A closing report the professor approved is a completion summary. A student whose problems or methods
@@ -551,7 +554,7 @@ and 866 *unrelated*. The table gives, per threshold, the precision and recall of
 
 | Threshold | Precision | Recall (same or related) | Recall (same) |
 | --- | --- | --- | --- |
-| 0.3 | 0.29 | 0.92 | 0.98 |
+| 0.3 | 0.32 | 0.92 | 0.98 |
 | 0.4 | 0.44 | 0.74 | 0.93 |
 | 0.5 | 0.53 | 0.50 | 0.65 |
 | 0.6 | 0.66 | 0.28 | 0.44 |
@@ -560,7 +563,9 @@ The lab uses **0.4** (`MATCH_THRESHOLD`), because a pre-flight that misses a dup
 match costs a sentence. In the realistic order (each note searched against the notes before it, best 8 kept) it gives a precision of
 0.48 and a recall of 0.62 for *same or related* (0.74 for *same*). The rule for "the same approach" (all three fields at
 least 0.4) is stricter: precision 0.33 for *same* and 0.67 for *same or related*, recall of *same* 0.35. The labels were written by one
-labeller (the build agent) and are not an independent judgment. The labels and the script are kept outside the
+labeller (the build agent) and are not an independent judgment. The rule that `method_family` or `component_changed`
+must overlap (added after review) leaves every figure at 0.4 and above unchanged and raises the precision at 0.3 from
+0.29 to 0.32. The labels and the script are kept outside the
 repository, because the notes are the owner's private research; no note text is in the repository.
 
 ## Confidence

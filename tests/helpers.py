@@ -427,7 +427,6 @@ class FakeLabApi:
             tuple[str, str, dict]
         ] = []  # messages and threads the lab tools posted: (path, X-Agent-Id, body)
         self.fail_next: int | None = None
-        self.idea_search = None  # ``(request) -> list of {id, relevance}``: the answer of ``GET /api/v1/ideas/search``; None: the server fails
         self.client = httpx.Client(
             transport=httpx.MockTransport(self._route), base_url="http://thelab"
         )
@@ -459,10 +458,6 @@ class FakeLabApi:
                     "count": len(self.experiments),
                 },
             )
-        if method == "GET" and path == "/api/v1/ideas/search":
-            if self.idea_search is None:
-                return httpx.Response(500, json={"detail": "search is down"})
-            return httpx.Response(200, json=list(self.idea_search(request)))
         if method == "GET" and path == "/api/v1/humans":
             return httpx.Response(200, json={"humans": self.humans})
         if method == "POST" and path in ("/api/v1/threads", "/api/v1/messages"):

@@ -135,20 +135,32 @@ def test_digits_after_a_non_ascii_or_invisible_character_are_still_typed(
     assert make_phase1(tmp_path).flow.typed_digits(text)
 
 
-def test_digits_inside_a_letter_word_pass_as_d127_accepts(tmp_path):
-    """The hole D-127 accepts, pinned so that a later narrowing is a conscious change: a decimal number spelled as one
-    ASCII word passes the number check (``x0_93``, ``v0p93``, ``e9e3``)."""
+@pytest.mark.parametrize("text", ["x0_93", "v0p93", "e9e3", "rel_l2_0_0123", "x_1"])
+def test_a_number_spelled_as_one_ascii_word_is_refused(tmp_path, text):
+    """The hole D-127 first accepted, closed by the lead's ruling: a word with a second run of digits, or a digit after ``_``, is typed."""
     from helpers import make_phase1
 
-    typed = make_phase1(tmp_path).flow.typed_digits
-    assert typed("x0_93 v0p93 e9e3 rel_l2_0_0123") == []
+    assert make_phase1(tmp_path).flow.typed_digits(text)
 
 
-def test_same_fields_with_a_shared_generic_data_field_reach_the_threshold(tmp_path):
-    """The mean over the three fields lets one generic field (``data_used: none``) carry a match: pinned for the record."""
+@pytest.mark.parametrize(
+    "text", ["L2", "poisson1d", "float32", "bf16", "A100", "rel_l2"]
+)
+def test_a_name_with_one_run_of_digits_after_a_letter_passes(tmp_path, text):
+    from helpers import make_phase1
+
+    assert make_phase1(tmp_path).flow.typed_digits(text) == []
+
+
+def test_a_shared_generic_data_field_cannot_carry_a_match(tmp_path):
+    """Ruling 7: a pair matches only if ``method_family`` or ``component_changed`` overlaps, besides the mean reaching the threshold."""
     from autoresearch.flow_tools import MATCH_THRESHOLD, FlowTools
 
     query = {"fields": {"method_family": "fourier neural operator", "component_changed": "spectral layer width", "data_used": "none"}, "text": ""}  # fmt: skip
     other = {"fields": {"method_family": "pinn", "component_changed": "loss layer weights", "data_used": "none"}, "text": "", "active": True}  # fmt: skip
     score, same = FlowTools.compare(query, other)
-    assert score >= MATCH_THRESHOLD and not same
+    assert (
+        score >= MATCH_THRESHOLD and not same
+    )  # "layer" is shared, so this pair still matches
+    other["fields"]["component_changed"] = "loss weights"
+    assert FlowTools.compare(query, other) == (0.0, False)  # only data_used is shared

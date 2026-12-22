@@ -1759,14 +1759,16 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 4. **The lab's checks at `submit_report`**, in this order:
    1. *Number check* (Plan L551; phase2 Sec. 2.8). No typed digit in a table cell, and from Phase 2
       none in `claim` or `summary` either (`FlowTools.typed_digits`); a typed digit refuses the call
-      (`invalid`). **Digits in words** (revision 6 review, finding 21; D-127): a *word* is a maximal
-      run of ASCII letters, ASCII digits and `_`, and an ASCII digit inside a word whose first
-      character is an ASCII letter (`L2`, `poisson1d`, `float32`, `x_1`) is not a typed digit. Every
-      other numeric character (`str.isnumeric`) still is: a digit in a word that starts with a digit
-      or `_` (`1D`, which is written "one-dimensional"; `2nd`; `_1`), a digit outside a word (the
-      `93` of `x0.93`), and any non-ASCII numeric character (`²`, `½`, `٣`). This is a Phase 1 fix:
-      it holds at every phase and in every text `typed_digits` checks. A number hidden in a word
-      (`x93`) or written in words, or a placeholder under a wrong label, is the skeptic's to catch.
+      (`invalid`). **Digits in names** (revision 6 review, finding 21; D-127): a *word* is a maximal
+      run of ASCII letters, ASCII digits and `_`. A digit is allowed only in a word that starts with an
+      ASCII letter and holds exactly one maximal run of ASCII digits, immediately preceded by an ASCII
+      letter: `L2`, `poisson1d`, `float32`, `bf16`, `A100` and `rel_l2` pass. Every other numeric
+      character (`str.isnumeric`) is a typed digit: a digit in a word that starts with a digit or `_`
+      (`1D`, which is written "one-dimensional"; `2nd`; `_1`), a digit after `_` (`x_1`), a second run of
+      digits in a word (`x0_93`, `v0p93`, `e9e3`, `rel_l2_0_0123`), a digit outside a word (the `93` of
+      `x0.93`), and any non-ASCII numeric character (`²`, `½`, `٣`). This is a Phase 1 fix: it holds at
+      every phase and in every text `typed_digits` checks. A number hidden in a name that has one run
+      of digits (`x093`) or written in words, or a placeholder under a wrong label, is the skeptic's to catch.
    2. *Citation check* (Plan L550; Section 10, item 6). Every key in `references` must be in the
       library and verified, or the call is refused with `unverified_reference`.
    3. *Config check* (Plan L552; phase2 Sec. 2.7). It does not refuse; it writes `checks` and
@@ -2091,16 +2093,21 @@ container (Section 1.3) for one assignment, which ends when its record is submit
   comments live in the note's `comments` (phase2 Sec. 2.12). This closes Section 12's open point.
 - **Duplicate check** (phase2 Sec. 2.13, *mine*). A pre-flight match is reported when the word
   overlap of the three structured fields (`method_family`, `component_changed`, `data_used`), after
-  normalization, is above a threshold, with the_lab.api's `GET /ideas/search` on the text as a
-  second source; it is "same approach" when all three fields match and the other approach is
-  active. The threshold is one constant in `flow_tools` (`MATCH_THRESHOLD`, 0.4), set by measuring
+  normalization, is above a threshold, and `method_family` or `component_changed` overlaps at all,
+  so that a generic `data_used` cannot carry a match; it is "same approach" when all three fields
+  match and the other approach is active (and its owner is not replaced). The_lab.api's
+  `GET /ideas/search` is not asked until something sets a record's `lab_api_idea_id`: it could
+  score nothing else, and the call would hold the lab's lock for nothing (D-128). The threshold is one constant in `flow_tools` (`MATCH_THRESHOLD`, 0.4), set by measuring
   the matcher on the test lab's 46 hand-labelled past approach notes; the measured precision and
   recall are in `docs/design/research_flow.qmd`. As built (package A, D-128): the overlap is the
   overlap coefficient (shared words over the shorter list); the pre-flight lists at most 8
   matches (`MATCH_LIMIT`); a student answers every match and every other open problem of the
-  project once (`answer_preflight`), and `write_approach_note` is refused (`gate_preflight`) until
-  then; the owner of a same-approach match, or the postdoc and the students on a problem answered
-  `addresses` or `informs`, are told by the event `intent.notice`; a closing report must tag the
+  project once (`answer_preflight`, called even when there is nothing to answer; it sets the
+  intent's `preflight_answered_at`), and `write_approach_note` is refused (`gate_preflight`) until
+  then, and for an intent that already opened an approach; the owner of a same-approach match, the
+  postdoc (for every answered pre-flight that had a match, with the answers; plan Sec. 2.13), and
+  the postdoc and students on a problem answered `addresses` or `informs`, are told by the event
+  `intent.notice`; a closing report must tag the
   problems its intent answered so; a "completion summary" is a closing report the professor
   approved, and its tags "match" a student when its problems intersect the student's or its
   components or method families overlap (at the threshold) the student's.

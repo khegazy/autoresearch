@@ -272,9 +272,6 @@ def test_every_kind_of_record_can_match_and_a_report_shows_its_mark(tmp_path):
     assert "secret claim" not in str(
         got
     )  # a finding's claim is held back until it is released
-    assert (
-        got["idea_search_answered"] is False
-    )  # the in-memory server has no ideas/search: the first source stands
 
 
 def test_an_unmarked_or_returned_report_is_not_searched(tmp_path):
@@ -289,37 +286,6 @@ def test_an_unmarked_or_returned_report_is_not_searched(tmp_path):
     assert "RP-001" not in {
         m["id"] for m in lab.call(POSTDOC, "preflight", query="loss pinn")["matches"]
     }
-
-
-def test_the_second_source_scores_a_record_by_its_the_lab_api_idea_and_a_failing_server_leaves_the_first(
-    tmp_path,
-):
-    lab = lab2(
-        tmp_path,
-        approach={
-            "lab_api_idea_id": "7",
-            "method_family": "zzz",
-            "component_changed": "yyy",
-            "data_used": "xxx",
-        },
-    )
-    sent = []
-
-    def search(request):
-        sent.append(dict(request.url.params))
-        return {"id": 7, "relevance": 0.9}, {"id": 8, "relevance": 1.0}
-
-    lab.api.idea_search = search
-    got = intent(lab, PEER)
-    assert [(m["id"], m["score"]) for m in got["matches"]] == [
-        ("A-001", 0.9)
-    ]  # idea 8 names no record of the lab; 0.9 is above the threshold
-    assert got["idea_search_answered"] is True
-    assert (
-        sent[0]["fields"] == "id,relevance" and "boundary" in sent[0]["q"]
-    )  # no metric is asked for
-    lab.api.idea_search = None
-    assert intent(lab, PEER)["idea_search_answered"] is False
 
 
 def test_at_most_the_match_limit_matches_are_returned_best_first(tmp_path):
@@ -506,27 +472,33 @@ def test_a_peers_intent_or_an_unknown_one_is_not_found_with_one_sentence(tmp_pat
     assert len(sentences) == 1
 
 
-def test_a_same_approach_match_notifies_its_owner_whatever_the_answer_and_nobody_else(
+def test_a_same_approach_match_notifies_its_owner_whatever_the_answer_and_the_postdoc_once(
     tmp_path,
 ):
     lab = lab2(tmp_path)
     posted = intent(lab, PEER)  # same fields as A-001 of student1
     assert [m["same_approach"] for m in posted["matches"]] == [True]
     got = lab.call(PEER, "answer_preflight", **answers(posted, answer="unrelated"))
-    assert got["notified"] == ["student1-g1"]
+    assert got["notified"] == ["postdoc", "student1-g1"]
     [(said, text)] = notices(lab, lab.agent)
     assert (
         "student2-g1's IN-0001 on P-001 is the same approach as your A-001" in said
         and text == SAME["text"]
     )
-    assert not notices(lab, PEER) and not notices(lab, POSTDOC)
+    assert not notices(lab, PEER)
+    [(said, text)] = notices(
+        lab, POSTDOC
+    )  # plan Sec. 2.13: the flagged pair, with the answer, goes to the postdoc
+    assert "answered the pre-flight of IN-0001 on P-001: 1 match(es)" in said and text.startswith("A-001 unrelated: ")  # fmt: skip
     assert "intent.notice" in news(lab, lab.agent) and "The peer's words" in news(
         lab, lab.agent
     )
     assert "intent.notice" not in news(lab, PEER)
 
 
-def test_a_match_that_is_not_the_same_approach_notifies_nobody(tmp_path):
+def test_a_match_that_is_not_the_same_approach_notifies_only_the_postdoc_and_no_match_nobody(
+    tmp_path,
+):
     lab = lab2(tmp_path)
     posted = intent(
         lab,
@@ -538,7 +510,16 @@ def test_a_match_that_is_not_the_same_approach_notifies_nobody(tmp_path):
     assert (
         posted["matches"] and not posted["matches"][0]["same_approach"]
     )  # the data field is below the threshold
-    assert lab.call(PEER, "answer_preflight", **answers(posted))["notified"] == []
+    assert lab.call(PEER, "answer_preflight", **answers(posted))["notified"] == [
+        "postdoc"
+    ]
+    assert not notices(lab, lab.agent)
+    lab = lab2(
+        tmp_path / "none"
+    )  # no match, only an unrelated other problem: nobody is told
+    posted = intent(lab, **OTHER)
+    assert posted["matches"] == []
+    assert lab.call(lab.agent, "answer_preflight", **answers(posted))["notified"] == []
 
 
 def test_an_addresses_or_informs_answer_notifies_the_postdoc_and_the_students_on_that_problem_and_unrelated_nobody(

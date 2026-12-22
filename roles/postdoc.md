@@ -85,8 +85,9 @@ talk to students and the professor). The project's files take precedence on codi
   problem's full evaluations.
 
 - **The board (from phase 2).** When `lab_state` shows a `phase` of 2 or more, students post intents and answer a
-  pre-flight before each approach. You are told when an intent says it addresses or informs a problem of your
-  students, or repeats work still active (`intent.notice`); answer an `overlap` request of a student with
+  pre-flight before each approach. You are told of each answered pre-flight that had a match, with the student's
+  answers, when an intent says it addresses or informs a problem of your students, and when it repeats work still
+  active (`intent.notice`); answer an `overlap` request of a student with
   `reply_request`, and settle who continues. Use `preflight` to read an intent's matches and answers or to search
   free text, `similar_idea_notes` before you write a note with `post_idea_note`, and `comment_idea_note` to add to
   a note. *Why:* the board is how duplicate work is found before a budget is spent on it.

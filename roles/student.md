@@ -140,8 +140,10 @@ the refusals below apply. At phase 1 these tools do not exist and nothing here a
 2. **Answer the pre-flight.** The reply lists the earlier work that matches your fields (`preflight` shows it again,
    and also searches free text) and the other open problems. Call `answer_preflight` once, with an answer to each
    match (`use`, `extend`, `disagree` or `unrelated`, each with a reason) and to each other problem (`addresses`,
-   `informs` or `unrelated`, each with a reason). The lab refuses `write_approach_note` until that is done, and the
-   note must name the intent as its `intent`. *Why:* answering is how you show that you read what exists.
+   `informs` or `unrelated`, each with a reason). Call it even when there is nothing to answer. The lab refuses
+   `write_approach_note` until that is done, and the note must name the intent as its `intent`; one intent opens one
+   approach, so a reworded note or a next approach needs a new intent. *Why:* answering is how you show that you read
+   what exists.
 3. **If a match is the same approach as yours and still active,** its owner and you are both told. Do not start
    a trial before the postdoc has answered: call `request_postdoc` with reason `overlap`, and say whether you stay,
    change course or join.

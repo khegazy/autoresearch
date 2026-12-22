@@ -292,6 +292,9 @@ class Intent(Record):
     other_problems: dict[ident("P"), ProblemAnswer] = own("A", {})
     author: Agent = own("L")
     preflight_run_at: Time | None = own("L", None)
+    preflight_answered_at: Time | None = own(
+        "L", None
+    )  # set once by ``answer_preflight``; ``write_approach_note`` needs it
     preflight_matches: list[dict[str, Any]] = own("L", [])
 
 
