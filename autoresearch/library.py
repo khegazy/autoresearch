@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -78,8 +79,10 @@ ARXIV_ID = re.compile(
     r"^(?:arxiv:)?([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7})(?:v[0-9]+)?$",
     re.I,
 )
-DOI = re.compile(r"^10\.[0-9]{4,9}/\S{1,200}$")
-URL = re.compile(r"^https?://[^\s<>\"']{4,500}$")
+DOI = re.compile(
+    r'^10\.[0-9]{4,9}/[^\s{}\\"]{1,200}$'
+)  # no brace, backslash, quote or space: BibTeX's own characters
+URL = re.compile(r"^https?://[^\s<>\"'{}\\]{4,500}$")
 ATOM = "{http://www.w3.org/2005/Atom}"
 KEPT_FIELDS = (
     "title",
@@ -91,6 +94,10 @@ KEPT_FIELDS = (
     "pages",
     "publisher",
 )  # of an agent's BibTeX; the rest is dropped
+SUFFIXES = frozenset(
+    {"jr", "sr", "ii", "iii", "iv"}
+)  # a generational suffix is not a surname
+DEADLINE_S = 60.0  # the whole of one lookup, whatever the source does
 SOURCE = {"arxiv": "arxiv", "doi": "crossref"}  # who verifies an identifier kind
 
 
@@ -141,13 +148,10 @@ class LibrarySearch(Strict):
 
 
 def norm(text: str) -> str:
-    """Return ``text`` lower-cased, without markup, accents or punctuation, words separated by single spaces (SP-lookup's rule)."""
-    text = (
-        unicodedata.normalize("NFKD", re.sub(r"<[^>]+>", " ", text))
-        .encode("ascii", "ignore")
-        .decode()
-    )
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    """Return ``text`` case-folded, without markup, accents or punctuation, words separated by single spaces (SP-lookup's rule; letters of any script are kept)."""
+    text = unicodedata.normalize("NFKD", re.sub(r"<[^>]+>", " ", text))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", " ", text.casefold()).strip()
 
 
 def parse_identifier(text: str) -> tuple[str, str]:
@@ -179,6 +183,8 @@ def parse_identifier(text: str) -> tuple[str, str]:
     if kind in (None, "arxiv") and (m := ARXIV_ID.match(text)):
         return "arxiv", m[1].lower()
     if kind in (None, "doi") and DOI.match(text):
+        if {".", ".."} & set(text.split("/")):  # httpx would resolve it out of /works/
+            raise Refusal("invalid", "a DOI has no '.' or '..' path segment")
         return "doi", text.lower()
     if kind is None and URL.match(text):
         return "url", text
@@ -200,9 +206,29 @@ def identity(entry: Entry) -> tuple[str, str]:
     )
 
 
+def trim(name: str) -> str:
+    """Return a normalised name without trailing generational suffixes (``jr``, ``iii``), keeping at least one word."""
+    words = name.split()
+    while len(words) > 1 and words[-1] in SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
 def surnames(entry: Entry) -> list[str]:
-    """Return the normalised last names of an entry's authors, without ``others``."""
-    return [norm(Text.from_latex(" ".join(p.last_names)).render_as("text")) for p in entry.persons.get("author", []) if p.last_names != ["others"]]  # fmt: skip
+    """Return the normalised last names of an entry's authors, without ``others`` and without suffixes.
+
+    ``Martin Luther King Jr.`` parses with the last name ``Jr.``; the word before it is then the surname.
+    """
+    out = []
+    for p in entry.persons.get("author", []):
+        if p.last_names == ["others"]:
+            continue
+        last = norm(Text.from_latex(" ".join(p.last_names)).render_as("text"))
+        parts = [*p.first_names, *p.middle_names]
+        if last in SUFFIXES and parts:
+            last = norm(Text.from_latex(parts[-1]).render_as("text"))
+        out.append(trim(last))
+    return out
 
 
 def compare(entry: Entry, record: dict[str, Any]) -> str | None:
@@ -210,13 +236,13 @@ def compare(entry: Entry, record: dict[str, Any]) -> str | None:
 
     The title must be at least :data:`TITLE_RATIO` similar after :func:`norm`, the first author's surname must end the source's
     first author's name, and every other author named must end the name of some author of the source. A title or surname with
-    nothing comparable after :func:`norm` (no Latin letter or digit) never matches.
+    nothing comparable after :func:`norm` (no letter or digit of any script) never matches. A generational suffix (``Jr.``, ``III``) is ignored on both sides.
     """
     title = norm(Text.from_latex(entry.fields["title"]).render_as("text"))
     ratio = difflib.SequenceMatcher(None, title, norm(record["title"])).ratio()
     if not title or ratio < TITLE_RATIO:
         return f"the title does not match the source's ({record['title']!r}; similarity {ratio:.2f}, at least {TITLE_RATIO} needed)"
-    names = [norm(a) for a in record["authors"]]
+    names = [trim(norm(a)) for a in record["authors"]]
     for place, surname in enumerate(surnames(entry)):
         if not surname or not any(
             f" {name}".endswith(f" {surname}")
@@ -226,8 +252,48 @@ def compare(entry: Entry, record: dict[str, Any]) -> str | None:
     return None if surnames(entry) else "the entry names no author"
 
 
+def ascii_word(text: str) -> str:
+    """Return the lower-case ASCII letters and digits of ``text`` (accents folded, other scripts dropped), for a key."""
+    return re.sub(
+        r"[^a-z0-9]",
+        "",
+        unicodedata.normalize("NFKD", text.casefold())
+        .encode("ascii", "ignore")
+        .decode(),
+    )
+
+
+def check_braces(values: Iterable[str]) -> None:
+    """Refuse a value whose braces do not nest (``}`` before its ``{``, or a ``{`` left open): the one brace rule of the library.
+
+    The library writes every value as ``{value}``, so an unmatched ``}`` would end the field and the rest of the value
+    would be a field of its own (``lab_verified``, for one). :func:`bibtex_text` applies it to every value it writes, and
+    :meth:`Library.add` to an agent's BibTeX first, for a clearer answer.
+
+    Raises
+    ------
+    Refusal
+        ``invalid`` for the first value that does not nest.
+    """
+    for value in values:
+        depth = 0
+        for char in value:
+            depth += (char == "{") - (char == "}")
+            if depth < 0:
+                break
+        if depth != 0:
+            raise Refusal("invalid", f"the braces of {value[:40]!r} do not nest")
+
+
 def bibtex_text(key: str, entry: Entry) -> str:
-    """Return an entry as BibTeX source, its values written as they were read (the library's own writer, see :meth:`Library.save`)."""
+    """Return an entry as BibTeX source, its values written as they were read (the library's own writer, see :meth:`Library.save`).
+
+    Raises
+    ------
+    Refusal
+        ``invalid`` if a value's braces do not nest (:func:`check_braces`).
+    """
+    check_braces([*entry.fields.values(), *map(str, entry.persons.get("author", []))])
     authors = (
         [("author", " and ".join(map(str, entry.persons["author"])))]
         if "author" in entry.persons
@@ -238,6 +304,11 @@ def bibtex_text(key: str, entry: Entry) -> str:
         + ",\n".join(f"  {f} = {{{v}}}" for f, v in [*entry.fields.items(), *authors])
         + "\n}\n\n"
     )
+
+
+def fingerprint(described: dict[str, Any]) -> str:
+    """Return a hash of what :func:`describe` shows of an entry, so the console can tell if the entry changed after its page was drawn."""
+    return hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
 
 
 def describe(key: str, entry: Entry) -> dict[str, Any]:
@@ -273,7 +344,9 @@ class Library:
     ) -> None:  # fmt: skip
         self.root, self.events, self.contact = root, events, contact
         self.bib, self.lookups = root / "references.bib", root / "lookups.json"
-        self.client = client or httpx.Client(timeout=30, follow_redirects=False)
+        self.client = client or httpx.Client(
+            timeout=30, follow_redirects=False, trust_env=False
+        )
         self.clock, self.sleep = clock, sleep
         self.spacing, self.last_arxiv = (
             threading.Lock(),
@@ -349,7 +422,7 @@ class Library:
         """
         if (record := self.cached().get(f"{kind}:{ident}")) is not None:
             return Looked(kind, ident, record, None, False)
-        arxiv = kind == "arxiv"
+        arxiv, deadline = kind == "arxiv", self.clock() + DEADLINE_S
         url = "https://export.arxiv.org/api/query?id_list=" + urllib.parse.quote(ident) if arxiv else "https://api.crossref.org/works/" + urllib.parse.quote(ident, safe="/")  # fmt: skip
         agent = (
             f"{CLIENT_NAME} (mailto:{self.contact})"
@@ -372,11 +445,17 @@ class Library:
                             )
                         if answer.status_code != 200:
                             raise Unreachable(f"HTTP {answer.status_code}")
+                        if urllib.parse.unquote(answer.url.path) != ("/api/query" if arxiv else f"/works/{ident}"):  # a DOI of ``..`` segments would be resolved out of /works/  # fmt: skip
+                            raise Unreachable("the request was not the one asked for")
                         body = b""
                         for chunk in answer.iter_bytes():
                             body += chunk
                             if len(body) > MAX_ANSWER_BYTES:
                                 raise Unreachable("the answer is too large")
+                            if self.clock() > deadline:
+                                raise Unreachable(
+                                    f"no complete answer in {DEADLINE_S:.0f} s"
+                                )
                 finally:
                     if arxiv:
                         self.last_arxiv = self.clock()
@@ -387,7 +466,7 @@ class Library:
                     if entry is not None
                     else ""
                 )
-                if not title or entry.findtext(f"{ATOM}id", "").endswith("api/errors"):
+                if not title or not re.match(r"https?://arxiv\.org/abs/", entry.findtext(f"{ATOM}id", "")):  # an error is an entry with an ``/api/errors#...`` id  # fmt: skip
                     raise NotFound(f"arXiv has no record {ident}")
                 record = {"title": title, "authors": [a.findtext(f"{ATOM}name", "") for a in entry.findall(f"{ATOM}author")], "year": entry.findtext(f"{ATOM}published", "")[:4]}  # fmt: skip
             else:
@@ -458,7 +537,7 @@ class Library:
             a source that could not be asked; ``not_found`` if the source has no such record.
         """
         kind, ident = parse_identifier(a.identifier)
-        self.clean(a.bibtex)
+        self.clean(a.identifier, a.bibtex)
         data, lookups = self.entries(), self.cached()
         if a.bibtex is not None:
             try:
@@ -475,13 +554,10 @@ class Library:
                 given.persons["author"],
                 given.type,
             )
-            if any(
-                v.count("{") != v.count("}")
-                for v in [*fields.values(), *map(str, people)]
-            ):
-                raise Refusal(
-                    "invalid", "bibtex: the braces of a field are not balanced"
-                )
+            check_braces([*fields.values(), *map(str, people)])
+            self.clean(
+                *fields.values(), *map(str, people)
+            )  # what is stored, not the raw text: ``"H-" # "000123"``
         elif looked is None:
             raise Refusal(
                 "invalid",
@@ -493,13 +569,23 @@ class Library:
             record = {k: re.sub(r"[{}\\]", "", v) if isinstance(v, str) else [re.sub(r"[{}\\]", "", n) for n in v] for k, v in looked.record.items()}  # braces and backslashes are BibTeX's own; the source's text has none in the file  # fmt: skip
             lookups[f"{kind}:{ident}"] = looked.record
             people = [Person(n) for n in record["authors"][:AUTHORS_KEPT]] + ([Person("others")] if len(record["authors"]) > AUTHORS_KEPT else [])  # fmt: skip
-            first = norm(record["authors"][0]).split()[-1:] if record["authors"] else []
+            first = ascii_word(norm(record["authors"][0]).split()[-1]) if record["authors"] and norm(record["authors"][0]) else ""  # fmt: skip
             word = next(
-                (w for w in norm(record["title"]).split() if len(w) >= 4), "ref"
+                (
+                    ascii_word(w)
+                    for w in norm(record["title"]).split()
+                    if len(ascii_word(w)) >= 4
+                ),
+                "ref",
             )
-            base = "".join([*first, record["year"], word])[:60] or "ref"
+            base = f"{first}{ascii_word(record['year'])}{word}"[:60]
+            base = (
+                base if base[:1].isalpha() else f"ref{base}"
+            )  # KEY starts with a letter
             taken = {k.lower(): e for k, e in data.entries.items()}
-            key = next(k for s in ("", *string.ascii_lowercase) if (k := f"{base}{s}").lower() not in taken or identity(taken[k.lower()]) == (kind, ident))  # fmt: skip
+            key = next((k for s in ("", *string.ascii_lowercase) if (k := f"{base}{s}").lower() not in taken or identity(taken[k.lower()]) == (kind, ident)), None)  # fmt: skip
+            if key is None:
+                raise Refusal("invalid", f"the library already holds 27 keys like {base}; give the entry's BibTeX with a key of your own")  # fmt: skip
             fields, kind_of = {"title": record["title"], "year": record["year"]}, "misc"
         identifying = (
             {"eprint": ident, "archiveprefix": "arXiv"}
@@ -553,13 +639,19 @@ class Library:
         self.save(data, lookups, f"library verify {key}")
         return {"key": key, "verified": mismatch is None, "state": "verified" if mismatch is None else "mismatch", "mismatch": mismatch}  # fmt: skip
 
-    def verify_url(self, key: str, by: str) -> str:
+    def verify_url(self, key: str, by: str, shown: str) -> str:
         """Mark a plain-URL entry verified by ``by`` (``professor`` or ``stand_in``), who opened the link and read its title and authors; the console's form calls it.
+
+        Parameters
+        ----------
+        shown : str
+            :func:`fingerprint` of :func:`describe` of the entry as the page showed it. The verification covers only that.
 
         Raises
         ------
         Refusal
-            ``not_found`` for an unknown key; ``invalid`` for an entry that has an arXiv id or a DOI (the lab verifies those).
+            ``not_found`` for an unknown key; ``invalid`` for an entry that has an arXiv id or a DOI (the lab verifies those),
+            or one that changed after the page was drawn.
         """
         data = self.entries()
         key, entry = self.find(data, key)
@@ -567,6 +659,11 @@ class Library:
             raise Refusal(
                 "invalid",
                 f"{key} has an arXiv id or a DOI, which the lab verifies itself (library_verify)",
+            )
+        if fingerprint(describe(key, entry)) != shown:
+            raise Refusal(
+                "invalid",
+                f"{key} changed after the page was drawn; reload the page and look again",
             )
         entry.fields["lab_verified"] = f"{by} {utc_now()}"
         self.save(data, self.cached(), f"library verify {key} by {by}")
@@ -624,7 +721,7 @@ class Library:
     ) -> list[str]:
         """Raise ``citation.flagged`` for the keys that the lines added from ``base`` to ``commit`` cite as ``# Ref: <key>, <place>`` and the library lacks or has not verified.
 
-        Never refuses and never raises: a fetched commit is still fetched, and a diff that git cannot make is logged.
+        Never refuses and never raises (any failure is logged): a fetched commit is still fetched.
         The event goes to the commit's author and, as a second event, to the postdoc (journal only, never a ping). Its summary
         names only keys of the form :data:`KEY`, so no agent text but a key reaches a news line. A key is flagged once per
         commit.
@@ -643,25 +740,18 @@ class Library:
         list of str
             The tokens cited and flagged (any text), for the caller's tests and logs.
         """
-        try:  # -G keeps git from printing files that have no such line; no external diff program, no text conversion
+        try:  # nothing here may refuse or break a fetch: whatever fails is logged and the fetch stands
+            # -G keeps git from printing files that have no such line; no external diff program, no text conversion
             diff = lab_git(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-G#[[:space:]]*Ref:", base, commit, "--")  # fmt: skip
-        except RuntimeError as error:
-            logger.warning("the # Ref: scan of %s could not run: %s", commit, error)
+            cited = dict.fromkeys(m[1] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++") and (m := REF_COMMENT.search(line)))  # fmt: skip
+            bad = [k for k in self.unverified(cited) if (commit, k) not in self.flagged]
+            self.flagged |= {(commit, k) for k in bad}
+            if bad:
+                named = [k for k in bad if KEY.match(k)]
+                what = f"{len(bad)} key(s) that the library lacks or has not verified" + (f": {', '.join(named)}" if named else "")  # fmt: skip
+                for who, text in ((author, f"commit {commit[:12]} cites {what}"), ("postdoc", f"commit {commit[:12]} of {author} cites {what}")):  # fmt: skip
+                    emit(self.events, "citation.flagged", commit, text, data={"agent": who, "keys": named, "commit": commit})  # fmt: skip
+        except Exception:
+            logger.exception("the # Ref: scan of %s failed; the fetch stands", commit)
             return []
-        cited = dict.fromkeys(m[1] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++") and (m := REF_COMMENT.search(line)))  # fmt: skip
-        bad = [k for k in self.unverified(cited) if (commit, k) not in self.flagged]
-        self.flagged |= {(commit, k) for k in bad}
-        if bad:
-            named = [k for k in bad if KEY.match(k)]
-            what = f"{len(bad)} key(s) that the library lacks or has not verified" + (
-                f": {', '.join(named)}" if named else ""
-            )
-            for who, text in ((author, f"commit {commit[:12]} cites {what}"), ("postdoc", f"commit {commit[:12]} of {author} cites {what}")):  # fmt: skip
-                emit(
-                    self.events,
-                    "citation.flagged",
-                    commit,
-                    text,
-                    data={"agent": who, "keys": named, "commit": commit},
-                )
         return bad

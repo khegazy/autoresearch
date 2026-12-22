@@ -86,7 +86,7 @@ from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
-from autoresearch.library import describe, identity
+from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -1306,7 +1306,7 @@ class Console:
         ):  # references the lab cannot look up: only you can verify a plain URL (spec Sec. 5.2, library_verify)
             urls = [s for k, e in sub.library.entries().entries.items() if identity(e)[0] == "url" and not (s := describe(k, e))["verified"]]  # fmt: skip
             out.append("<h2>References to check</h2><p>Open each link yourself. Verify only if the title and authors below are what the page says.</p><ul>")  # fmt: skip
-            out += [f'<li><span class="agent">{t(s["key"])}: {t(s["title"])}, {t("; ".join(s["authors"]))} ({t(s["year"])}), {t(s["identifier"].removeprefix("url:"))}</span> <span class="by">written by an agent, not checked by the lab</span> {form("/verify_url", {"key": s["key"]}, "", ("verify",))}</li>' for s in urls] or ["<li>none</li>"]  # fmt: skip
+            out += [f'<li><span class="agent">{t(s["key"])}: {t(s["title"])}, {t("; ".join(s["authors"]))} ({t(s["year"])}), {t(s["identifier"].removeprefix("url:"))}</span> <span class="by">written by an agent, not checked by the lab</span> {form("/verify_url", {"key": s["key"], "shown": fingerprint(s)}, "", ("verify",))}</li>' for s in urls] or ["<li>none</li>"]  # fmt: skip
             out.append("</ul>")
         out.append(
             f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
@@ -1808,7 +1808,7 @@ class Console:
         if path == "/verify_url":  # the one writer is Library.verify_url
             if sub.library is None or sub.lab.lab.phase < 2:
                 raise Refused(404, "no such page")
-            return f"{sub.library.verify_url(need('key'), who)} verified by you"
+            return f"{sub.library.verify_url(need('key'), who, need('shown'))} verified by you"
         if path == "/agent":
             if button not in ("pause", "stop", "resume", "replace"):
                 raise Refusal(

@@ -6,7 +6,8 @@ Each test names the defect it exposes. They reuse the mocked sources of ``test_l
 from __future__ import annotations
 
 import pytest
-from autoresearch.library import compare, describe
+from autoresearch.lab_tools import Refusal
+from autoresearch.library import compare, describe, fingerprint
 from pybtex.database import parse_string
 
 import test_library
@@ -27,10 +28,21 @@ def test_an_identifier_cannot_forge_lab_verified_through_the_labs_writer(
 ):
     """Defect: ``bibtex_text`` writes the identifier inside ``{...}`` unescaped, so ``}`` closes the field and the rest is a new field."""
     lab = library_lab(tmp_path)
-    key = add(lab, identifier, bibtex("forged2020", "Nothing Real", "Nobody, A."))[
-        "key"
-    ]
-    assert lab.lib.unverified([key]) == {key: "not verified"}
+    got = lab.call(
+        lab.agent,
+        "library_add",
+        identifier=identifier,
+        bibtex=bibtex("forged2020", "Nothing Real", "Nobody, A."),
+    )
+    # refused (the pattern excludes braces); had it been added, it must not be verified
+    assert got["ok"] is False or lab.lib.unverified([got["key"]]) == {
+        got["key"]: "not verified"
+    }
+    assert "lab_verified" not in (
+        (lab.lib.root / "references.bib").read_text()
+        if (lab.lib.root / "references.bib").exists()
+        else ""
+    )
 
 
 def test_an_arxiv_error_entry_is_not_a_record_that_can_be_verified(tmp_path):
@@ -94,7 +106,8 @@ def test_the_console_verifies_only_what_the_professor_was_shown(tmp_path):
         key, lab.lib.entries().entries[key]
     )  # what the console's dashboard lists
     add(lab, url, bibtex("blog2025", "A Claim The Page Never Made", "Einstein, Albert"))
-    lab.lib.verify_url(key, "professor")
+    with pytest.raises(Refusal, match="changed"):
+        lab.lib.verify_url(key, "professor", fingerprint(shown))  # the page's hash
     entry = lab.lib.entries().entries[key]
     assert (
         "lab_verified" not in entry.fields

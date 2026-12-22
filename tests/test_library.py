@@ -17,8 +17,16 @@ import httpx
 import pytest
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal
-from autoresearch.library import Library, compare, parse_identifier
+from autoresearch.library import (
+    Library,
+    bibtex_text,
+    compare,
+    describe,
+    fingerprint,
+    parse_identifier,
+)
 from autoresearch.records import IdeaNote, find_record
+from pybtex.database import Entry, parse_string
 
 from helpers import (
     GIT_IDENTITY,
@@ -163,6 +171,11 @@ def add(lab, identifier, text=None):
         **({"bibtex": text} if text else {}),
     )
     return {k: v for k, v in got.items() if k != "ok"}
+
+
+def shown(lab, key):
+    """What the console's form carries for an entry: the fingerprint of the entry as listed."""
+    return fingerprint(describe(key, lab.lib.entries().entries[key]))
 
 
 def verify(lab, key):
@@ -550,12 +563,14 @@ def test_a_plain_url_is_never_opened_and_only_the_professor_verifies_it(tmp_path
         place="p. 1",
         claim="x",
     )
-    assert lab.lib.verify_url(key, "professor") == key  # what the console's form calls
+    assert (
+        lab.lib.verify_url(key, "professor", shown(lab, key)) == key
+    )  # what the console's form calls
     assert verify(lab, key)["state"] == "verified" and lab.lib.unverified([key]) == {}
     with pytest.raises(Refusal, match="verifies itself"):
-        lab.lib.verify_url(verified_key(lab), "professor")
+        lab.lib.verify_url(verified_key(lab), "professor", "x")
     with pytest.raises(Refusal, match="no key"):
-        lab.lib.verify_url("nokey", "professor")
+        lab.lib.verify_url("nokey", "professor", "x")
 
 
 def test_special_characters_survive_every_rewrite_of_the_file(tmp_path):
@@ -862,7 +877,7 @@ def test_the_console_lists_unverified_plain_urls_and_its_form_verifies_one(tmp_p
         and 'href="https://example.org' not in page
     )  # plain text, never a live link
     assert rig.post("/verify_url", {"key": url}).status_code == 403  # no CSRF token
-    got = rig.act("/verify_url", key=url, button="verify")
+    got = rig.act("/verify_url", key=url, shown=shown(lab, url), button="verify")
     assert (
         got.status_code == 200
         and f"{url} verified by you" in got.text
@@ -872,7 +887,7 @@ def test_the_console_lists_unverified_plain_urls_and_its_form_verifies_one(tmp_p
         lab.lib.unverified([url]) == {}
         and "professor" in lab.lib.entries().entries[url].fields["lab_verified"]
     )
-    got = rig.act("/verify_url", key=done)
+    got = rig.act("/verify_url", key=done, shown="x")
     assert got.status_code == 409 and "verifies itself" in got.text
 
 
@@ -883,13 +898,13 @@ def test_the_stand_in_verifies_as_stand_in_and_phase_one_has_no_form(tmp_path):
     )["key"]
     rig = Rig(tmp_path / "s", "stand_in", lab=lab)
     assert rig.login().status_code == 303
-    rig.act("/verify_url", key=url)
+    rig.act("/verify_url", key=url, shown=shown(lab, url))
     assert lab.lib.entries().entries[url].fields["lab_verified"].startswith("stand_in ")
     one = Rig(tmp_path / "one", lab=library_lab(tmp_path / "one", phase=1))
     assert one.login().status_code == 303
     assert (
         "References to check" not in one.get("/").text
-        and one.act("/verify_url", key="x").status_code == 404
+        and one.act("/verify_url", key="x", shown="x").status_code == 404
     )
 
 
@@ -1013,3 +1028,84 @@ def test_real_lookups_verify_real_references_and_refuse_an_altered_one(tmp_path)
     finally:
         lib.client.close()  # an open socket is a ResourceWarning, which this suite turns into an error
     assert results == ["verified"] * 5 + ["mismatch"] * 2
+
+
+def test_a_surname_with_a_suffix_passes_in_either_form_and_a_wrong_one_does_not():
+    """The reviewer's case, and the form ``First Last Jr.`` (pybtex parses its last name as ``Jr.``)."""
+    record = {"title": "Letter", "authors": ["Martin Luther King Jr."]}
+    for author in (
+        "King, Jr., Martin Luther",
+        "Martin Luther King Jr.",
+        "King, Martin",
+    ):
+        entry = parse_string(
+            f"@article{{k1963, title={{Letter}}, author={{{author}}}}}", "bibtex"
+        ).entries["k1963"]
+        assert compare(entry, record) is None, author
+    entry = parse_string(
+        "@article{k1963, title={Letter}, author={Jr., Martin}}", "bibtex"
+    ).entries["k1963"]
+    assert compare(entry, record) is not None
+
+
+def test_nested_braces_are_the_rule_not_equal_counts():
+    """``}{`` has equal counts and does not nest; the writer refuses it however it got there."""
+    with pytest.raises(Refusal, match="do not nest"):
+        bibtex_text("k2020", Entry("misc", fields={"title": "a}{b"}))
+    assert "{a {b} c}" in bibtex_text(
+        "k2020", Entry("misc", fields={"title": "a {b} c"})
+    )
+
+
+def test_a_lookup_that_never_ends_is_cut_at_the_deadline(tmp_path):
+    lab = library_lab(tmp_path)
+    key = add(lab, "1412.6980", bibtex())["key"]
+
+    def slow(request):
+        lab.net.now += 40  # each chunk of the answer takes 40 s of the lab's clock
+        return httpx.Response(200, stream=Slow(lab.net))
+
+    class Slow(httpx.SyncByteStream):
+        def __init__(self, net):
+            self.net = net
+
+        def __iter__(self):
+            for _ in range(5):
+                self.net.now += 40
+                yield b"x"
+
+    lab.lib.client = httpx.Client(transport=httpx.MockTransport(slow))
+    got = verify(lab, key)
+    assert (
+        got["state"] == "could_not_verify" and "no complete answer" in got["mismatch"]
+    )
+
+
+def test_the_scan_never_raises_whatever_fails(tmp_path, monkeypatch):
+    lab = library_lab(tmp_path)
+    monkeypatch.setattr(lab.lib, "unverified", lambda keys: 1 / 0)
+    repo = lab.root / "project"
+    init_project(lab, {"train.py": "x\n"})
+    head = commit_lines(repo, "a", b"# Ref: ghost2020, p. 1\n")
+    assert lab.lib.flag_citations(repo, "refs/heads/main", head, "student1-g1") == []
+
+
+def test_the_client_ignores_the_environment_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    lib = Library(tmp_path, None)
+    try:
+        assert lib.client.trust_env is False and not lib.client._mounts
+    finally:
+        lib.client.close()
+
+
+def test_a_lab_key_is_refused_clearly_when_all_its_suffixes_are_taken(tmp_path):
+    lab = library_lab(tmp_path)
+    for i, suffix in enumerate(["", *"abcdefghijklmnopqrstuvwxyz"]):
+        add(
+            lab,
+            f"https://example.org/p{i}",
+            bibtex(f"kingma2014adam{suffix}", f"T{i}", "A, B."),
+        )
+    reason = refused(lab, lab.agent, "library_add", "invalid", identifier="1412.6980")
+    assert "27 keys" in reason

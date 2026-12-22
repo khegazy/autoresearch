@@ -20,10 +20,14 @@ The library is a git repository like the notebook (`paths.library`; `serve` is i
 | `lookups.json` | What arXiv or Crossref answered for each identifier (title, authors, year, time), so an identifier is looked up once. |
 | `evidence/<key>/<n>.md` | Evidence cards: a verified key, the place in the paper, and the claim, written as a quoted block (R-SHOW). |
 
-A key is 3 to 64 letters, digits and underscores starting with a letter. It has no hyphen, so a key is never mistaken for a lab
+A key is 3 to 64 letters, digits and underscores starting with a letter (a key the lab makes from a source's record gets the
+prefix `ref` if it would start otherwise, and a letter suffix `a` to `z` if it is taken; after that the call is refused). It has no hyphen, so a key is never mistaken for a lab
 id (`T-000123`, `C-P-001-01`). An agent's BibTeX is reduced to the fields `title`, `author`, `year`, `journal`, `booktitle`,
 `volume`, `number`, `pages` and `publisher`; the identifier fields and `lab_verified` are the lab's, so an agent cannot write
-"verified" into its own entry (tested).
+"verified" into its own entry (tested). The library writes every value as `{value}`, so the one brace rule (`check_braces`,
+in the writer and on an agent's BibTeX) is that braces must nest, and a DOI or URL with a brace, backslash, quote or space is
+refused. Agent text stored in the library (identifier, BibTeX values, evidence text) may not name a hidden run id, checked on
+the parsed values, so `"H-" # "000123"` is caught.
 
 ## 2. The four tools
 
@@ -45,9 +49,10 @@ ones were refused):
 
 1. **Fetch.** By arXiv id from `https://export.arxiv.org/api/query?id_list=<id>`, by DOI from `https://api.crossref.org/works/<doi>`.
 2. **Title.** The normalised titles' `difflib.SequenceMatcher` ratio must be at least 0.9. Normalising drops markup, accents and
-   punctuation and lower-cases. A title with nothing comparable after that (no Latin letter or digit) never matches, because two
-   empty strings would score 1.0.
-3. **First author.** The entry's first author's surname must end the source's first author's name, on whole words.
+   punctuation and case-folds; letters of any script are kept. A title with nothing comparable after that (no letter or digit)
+   never matches, because two empty strings would score 1.0.
+3. **First author.** The entry's first author's surname must end the source's first author's name, on whole words. A trailing
+   `Jr`, `Sr`, `II`, `III` or `IV` is ignored on both sides (`Martin Luther King Jr.` and `King, Jr., Martin Luther` agree).
 4. **Other authors.** Every other author the entry names must end the name of some author of the source (`others` is skipped).
    This goes one step beyond the spike, which matched the first author only; the spec says "author surnames". It catches an
    invented co-author. It is one of the limits listed in Section 8.
@@ -60,7 +65,11 @@ Where the lookup runs and what it sends:
   or project name is sent. If `library.contact` of `lab.yaml` holds an address, it is added to the client name for Crossref only
   (Crossref's "polite" pool; arXiv is not sent it).
 - arXiv requests are at least 3 s apart across all callers (arXiv's user manual); Crossref requests are not delayed.
-- Redirects are not followed and an answer over 1 MB is refused.
+- Redirects are not followed, the environment's proxy settings are ignored (`trust_env=False`), an answer over 1 MB is refused,
+  one lookup ends after 60 s in all, and the request the client made must be the one asked for (a DOI with a `.` or `..`
+  path segment is refused at the door, and the answer's path is checked to be `/works/<doi>`).
+- An arXiv answer is a record only if its entry's id starts with `arxiv.org/abs/`; an error is an entry whose id is
+  `/api/errors#...` and is `not_found`.
 - arXiv's Atom reply is parsed with `defusedxml` and `forbid_dtd=True`; a reply with a DTD or an entity is `could_not_verify`.
 - A plain URL is never opened. Only the professor verifies it (Section 5).
 
@@ -79,7 +88,8 @@ network. Three callers use it:
 
 On the dashboard, from phase 2, a section "References to check" lists each entry whose identifier is a plain URL and that is not
 verified: key, title, authors, year and the URL, all as plain text (never a live link, R-SHOW). Its button calls
-`Library.verify_url(key, who)`, which writes `lab_verified = {professor <time>}` (`stand_in` on the stand-in's console). The form
+`Library.verify_url(key, who, shown)`; the form carries a hash of the entry as listed, and the call is refused if the entry has
+changed since, so a verification covers only what the owner saw. It writes `lab_verified = {professor <time>}` (`stand_in` on the stand-in's console). The form
 carries only the key, so no text of the owner reaches an agent through it. The owner is told to open the link and verify only
 if the title and authors are those of the page.
 
@@ -120,9 +130,9 @@ raise, and the `# Ref:` scan would be skipped for exactly that file. The scan al
   free text of a report is the skeptic's to catch.
 - The match is on titles and surnames, not on years or venues. A real paper cited with the right title and authors but a wrong
   claim about it passes: what a paper says is the skeptic's to check.
-- Surnames are compared on the Latin letters and digits left after dropping accents. A name in another script cannot be
-  verified and is refused, never passed.
-- The flag's dedup set is in memory: after a restart of `serve` a commit that is fetched again may be flagged again.
+- Names are compared as the letters of any script left after dropping accents and case; there is no transliteration, so a
+  name the source prints in one script and the entry in another is refused, never passed.
+- The flag's dedup set is in memory: after a restart of `serve` a commit that is fetched again may be flagged again (D-129).
 - The verified state is one field in the entry. If the owner edits `references.bib` by hand, the lab trusts the edit.
 
 ## 9. Tests
