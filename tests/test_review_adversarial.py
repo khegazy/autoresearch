@@ -43,7 +43,7 @@ def test_a_failed_recheck_cannot_itself_be_rechecked(rv):  # noqa: F811
     rv.review("fail")  # RV-001
     fix1 = rv.commit("fix1")
     rv.nominate(fix1)
-    assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == "RV-001"
+    assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == ["RV-001"]
     rv.review("fail")  # RV-002, the one recheck, failed
     fix2 = rv.commit("fix2")
     got = rv.call(rv.student, "request_review", commit_range=f"{fix1}..{fix2}", purpose="p", recheck_of="RV-002")  # fmt: skip
@@ -79,7 +79,7 @@ def test_a_recheck_the_lab_wrote_at_a_limit_does_not_use_up_the_one_recheck(rv):
     assert got["code"] == "unreviewed" and "RV-003" in got["reason"], (
         got
     )  # built: ``invalid``, "RV-001 has had its one recheck"
-    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == "RV-001"
+    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-001"]
 
 
 # ------------------------------------------------------------------------------------ coverage

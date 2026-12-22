@@ -271,7 +271,7 @@ class Checkers:
             The problem whose ``budget.review`` pays for the checker's trials.
         detail : dict, optional
             ``author`` (the agent whose work is checked; it is told when the record is submitted), and per role: a skeptic's
-            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (the lab adds ``diff_lines`` and ``requested_at``);
+            ``commit`` (its clone is at it); a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` (a list of review ids; the lab adds ``diff_lines`` and ``requested_at``);
             an investigator's ``proposal`` and ``parameters``.
 
         Raises
@@ -327,6 +327,9 @@ class Checkers:
             detail["requested_at"] = (
                 sub.events.seq
             )  # the journal position: coverage counts only what passed before it
+            detail["recheck_of"] = (
+                detail.get("recheck_of") or []
+            )  # the failed reviews it rechecks
         else:
             agent_id, checkout = (
                 f"investigator-{next_state_id('IV', [*notebook, *taken])}",
@@ -428,18 +431,32 @@ class Checkers:
         fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
         bases = {rid: (by[rid].commit_range.split("..")[0], by[rid].recheck_of) for rid in (*passes, *fails)}  # fmt: skip
 
-        # A pass is only as good as its base: the baseline commit, a head that is still covered, or the failed head of the review it rechecks.
-        def sound(base: str, rechecked: str | None) -> bool:
+        # A pass is only as good as its base: the baseline commit, a head that is still covered, or the failed head of a review it rechecks.
+        def sound(base: str, rechecked: list[str]) -> bool:
             if base == baseline or base in covered:
                 return True
-            return rechecked in fails and base == head[rechecked] and sound(*bases[rechecked])  # a recheck is as sound as the review it rechecks  # fmt: skip
+            return any(f in fails and base == head[f] and sound(*bases[f]) for f in rechecked)  # a recheck is as sound as the review it rechecks  # fmt: skip
 
-        # Passes that fail either test (or whose range holds a failed commit) are dropped, and the failed ranges and the covered commits found
-        # again, until nothing changes: a merge of a failed change, and a chain of passes built on it, fall together in any order.
+        # The failed reviews that a review builds on have been rechecked: by the passes below it (its base is a covered head, or the failed
+        # head of a review it rechecks) and, for a pass, by itself (S1, S2).
+        def settled(r: str) -> set[str]:
+            base, rechecked = bases[r]
+            if base == baseline:
+                below: set[str] = set()
+            else:
+                below = settled(covered[base] if base in covered else next(f for f in rechecked if f in fails and base == head[f]))  # fmt: skip
+            return {*below, *(f for f in rechecked if r in passes)}
+
+        # A pass is dropped if its base is unsound, if its range holds failed content (a commit, or a tree, of a failed range) of a failure it
+        # does not recheck, or if its head descends from a failed head that no pass of its own chain has rechecked; then the failed ranges and
+        # the covered commits are found again, until nothing changes: a merge of a failed change, and a chain of passes built on it, fall
+        # together in any order.
         valid = set(passes)
         while True:
-            failed: dict[str, str] = {}
-            failed_trees: dict[str, str] = {}
+            fcommits: dict[
+                str, dict[str, str]
+            ] = {}  # failed review -> its failed commits and their trees
+            ftrees: dict[str, set[str]] = {}  # failed review -> its failed trees
             for f in fails:
                 done = [
                     p for p in valid if order[p] <= asked[f]
@@ -448,11 +465,12 @@ class Checkers:
                 approved = {
                     span[p][head[p]] for p in done
                 }  # trees of the covered heads
-                for c, tree in span[f].items():
-                    if c not in judged:
-                        failed.setdefault(c, f)
-                        if tree not in approved:
-                            failed_trees.setdefault(tree, f)
+                fcommits[f] = {c: t for c, t in span[f].items() if c not in judged}
+                ftrees[f] = set(fcommits[f].values()) - approved
+            failed = {
+                c: f for f in reversed(fails) for c in fcommits[f]
+            }  # the first failure names a commit
+            failed_trees = {t: f for f in reversed(fails) for t in ftrees[f]}
             covered: dict[str, str] = {}
             for p in (
                 passes
@@ -460,23 +478,32 @@ class Checkers:
                 for c in cover[p] if p in valid else ():
                     if c not in failed and span[p][c] not in failed_trees:
                         covered.setdefault(c, p)
-            if not (dropped := {p for p in valid if not sound(*bases[p]) or not failed.keys().isdisjoint(span[p])}):  # fmt: skip
+            dropped = set()
+            for p in valid:
+                trees, mine = set(span[p].values()), set(by[p].recheck_of)
+                if not sound(*bases[p]) or any(
+                    (g not in mine and not (fcommits[g].keys().isdisjoint(span[p]) and ftrees[g].isdisjoint(trees)))
+                    or (head[g] in rev_range(repo, head[p]) and g not in settled(p))
+                    for g in fails
+                ):  # fmt: skip
+                    dropped.add(p)
+            if not dropped:
                 break
             valid -= dropped
 
         heads = {head[p]: covered[head[p]] for p in passes if head[p] in covered}
         overlap = {f: sorted(p for p in passes if order[p] < order.get(f, -1) and not span[p].keys().isdisjoint(span[f])) for f in fails}  # fmt: skip
-        rechecks = {r.recheck_of: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and r.recheck_of and rid in bases}  # fmt: skip
+        rechecks = {f: (rid, r.verdict) for rid, r in by.items() if x_of[rid] == approach.id and rid in bases for f in r.recheck_of}  # fmt: skip
         # dead: nothing can cover a commit above the failed head (the failure is a recheck itself, or this approach's one recheck of it failed)
         unresolved = {f: (x_of[f], head[f], bool(by[f].recheck_of) or rechecks.get(f, (None, None))[1] == "fail") for f in fails if rechecks.get(f, (None, None))[1] != "pass"}  # fmt: skip
         pending: dict[str, str] = {}
         for rid, a in assigned.items():
             if a is not None and a.detail.get("approach") == approach.id and self.written(f"reviewer-{rid}") is None:  # fmt: skip
-                if a.detail.get("recheck_of"):
-                    rechecks.setdefault(a.detail["recheck_of"], (rid, None))
+                for f in a.detail["recheck_of"]:
+                    rechecks.setdefault(f, (rid, None))
                 target, rhead = rev_range(repo, a.target), a.target.split("..")[1]
                 if sound(
-                    a.target.split("..")[0], a.detail.get("recheck_of")
+                    a.target.split("..")[0], a.detail["recheck_of"]
                 ):  # a review whose base failed since can cover nothing
                     for c in [rhead, *(c for c, tree in target.items() if tree == target.get(rhead))]:  # fmt: skip
                         pending.setdefault(c, rid)
@@ -550,41 +577,48 @@ class Checkers:
             raise Refusal("invalid", f"{approach.problem} has no baseline commit to review from")  # fmt: skip
         if head not in rev_range(repo, f"{base}..{head}"):
             raise Refusal("invalid", f"{base[:12]} is not a proper ancestor of {head[:12]}: there is nothing to review between them")  # fmt: skip
-        # A fault found in a failed head is rechecked once (Plan L948), and nothing else is reviewed until it is: a new review is that recheck.
-        own = [(rid, fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if x == approach.id or self.ancestor(fh, head)]  # fmt: skip
+        # A fault found in a failed head is rechecked once (Plan L948), and nothing else is reviewed until it is: a new review is the recheck of
+        # every unresolved failure of the approach and of every failure of another approach whose head lies below the commit (S1).
+        owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if x == approach.id or self.ancestor(fh, head)}  # fmt: skip
         want = start.get("recheck_of")
-        if own:
-            rid, fh, dead = own[-1]
-            again = cov.rechecks.get(rid, (None, None))[0]
-            if dead or not self.ancestor(fh, head):
+        if owed:
+            lost = {
+                rid: fh
+                for rid, (fh, dead) in owed.items()
+                if dead or not self.ancestor(fh, head)
+            }
+            pending = {
+                rid: cov.rechecks[rid][0] for rid in owed if rid in cov.rechecks
+            }  # failures with their one recheck not yet submitted
+            if lost:
+                rid, fh = next(reversed(lost.items()))
                 if start["kind"] == "report":
                     return (
                         head,
                         rid,
                         "failed",
                     )  # a report is never refused for review: it names the failed review
-                raise Refusal("review_failed", f"{rid} failed" + (" as a recheck, or its one recheck failed: the approach cannot be rechecked again, and the postdoc is told to return or abandon it" if dead else f", and {head[:12]} does not descend from its head {fh[:12]}: until its recheck passes, a new review of {approach.id} is that recheck"))  # fmt: skip
-            if again:
+                raise Refusal("review_failed", f"{rid} failed" + (" as a recheck, or its one recheck failed: the approach cannot be rechecked again, and the postdoc is told to return or abandon it" if owed[rid][1] else f", and {head[:12]} does not descend from its head {fh[:12]}: until its recheck passes, a new review of {approach.id} is that recheck"))  # fmt: skip
+            if pending:
+                rid, again = next(reversed(pending.items()))
                 if start["kind"] == "report":
                     return head, again, "pending"
                 raise Refusal("invalid", f"{rid} has had its one recheck, {again}, which has not been submitted yet")  # fmt: skip
-            if want not in (None, rid):
-                raise Refusal("invalid", f"{want} is not the failed review of {approach.id} that awaits its recheck ({rid})")  # fmt: skip
-            base, start = fh, {**start, "recheck_of": rid}
+            if want not in (None, *owed):
+                raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
+            base = owed[want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))][0]  # fmt: skip
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
-        if bad := next(
-            (
-                cov.failed[c]
-                for c in rev_range(repo, f"{base}..{head}")
-                if c in cov.failed
-            ),
-            None,
-        ):  # a pass of this range would be dropped: it holds a failed commit
-            return head, bad, "failed"  # fmt: skip
+        rechecked = list(owed)  # S1: every unresolved failure below the commit
+        if bad := next((f for c, tree in rev_range(repo, f"{base}..{head}").items() if (f := cov.failed.get(c) or cov.failed_trees.get(tree)) and f not in rechecked), None):  # fmt: skip
+            return (
+                head,
+                bad,
+                "failed",
+            )  # a pass of this range would be dropped: it holds failed content that this review does not recheck
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
-            detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": start.get("recheck_of")},
+            detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked},
         )  # fmt: skip
         return head, agent_id.removeprefix("reviewer-"), "started"
 
@@ -940,7 +974,7 @@ class Checkers:
             if earlier:
                 emit(self.sub.events, "review.submitted", record.id, f"review {record.id} failed over code that {', '.join(earlier)} passed: the fault may lie there", data={"agent": "postdoc", "target": assignment.target, "earlier_reviews": earlier})  # fmt: skip
             if record.recheck_of and record.id in cov.overlap:
-                emit(self.sub.events, "review.submitted", record.id, f"the recheck {record.id} of {record.recheck_of} failed: {detail['approach']} cannot be rechecked again, so return or abandon it", data={"agent": "postdoc", "target": assignment.target, "recheck_of": record.recheck_of})  # fmt: skip
+                emit(self.sub.events, "review.submitted", record.id, f"the recheck {record.id} of {', '.join(record.recheck_of)} failed: {detail['approach']} cannot be rechecked again, so return or abandon it", data={"agent": "postdoc", "target": assignment.target, "recheck_of": record.recheck_of})  # fmt: skip
             self.count()
 
     def finish(self, agent: Agent) -> Future[None]:
@@ -1054,7 +1088,7 @@ class Checkers:
         fields = {n: getattr(a, n) for n in SubmitReview.model_fields if n != "body"}
         record = self.make(
             Review, agent.lab_id, originator=agent.lab_id, tests_run=tests, commit_range=assignment.target,
-            purpose=detail["purpose"], requested_by=detail["requested_by"], reviewer=agent.lab_id, recheck_of=detail.get("recheck_of"), **fields,
+            purpose=detail["purpose"], requested_by=detail["requested_by"], reviewer=agent.lab_id, recheck_of=detail["recheck_of"], **fields,
         )  # fmt: skip
         self.store(record, show(a.body, "notebook", heading="Review"), assignment)
         self.finish(agent)
@@ -1116,7 +1150,7 @@ class Checkers:
             )
             record = self.make(
                 Review, agent_id, originator="lab_manager", verdict="fail", findings=[finding], tests_run=self.own_test_runs(agent_id)[0],
-                commit_range=assignment.target, purpose=detail["purpose"], requested_by=detail["requested_by"], reviewer=agent_id, recheck_of=detail.get("recheck_of"),
+                commit_range=assignment.target, purpose=detail["purpose"], requested_by=detail["requested_by"], reviewer=agent_id, recheck_of=detail["recheck_of"],
             )  # fmt: skip
         else:
             record = self.make(Investigation, agent_id, originator="lab_manager", answers={}, verdict="not_finished", not_checked="the study did not finish", proposal=detail["proposal"], fault=assignment.target)  # fmt: skip
@@ -1196,9 +1230,7 @@ class Checkers:
                 "citations_flagged": [{"commit": e["data"]["commit"], "keys": [show(str(k), "text") for k in e["data"].get("keys", [])]} for e in read_jsonl(sub.events.path) if e["event"] == "citation.flagged" and e["data"].get("commit") in commits],
                 "test_runs": self.own_test_runs(me)[0],
             }  # fmt: skip
-            if detail.get("recheck_of"):
-                earlier = find_record(sub.notebook, Review, detail["recheck_of"])[0]
-                out["review"]["recheck_of"] = {"review": earlier.id, "path": self.where(earlier.id), "verdict": earlier.verdict, "findings": [{k: show(v, "text") for k, v in f.model_dump().items()} for f in earlier.findings]}  # fmt: skip
+            out["review"]["recheck_of"] = [{"review": e.id, "path": self.where(e.id), "verdict": e.verdict, "findings": [{k: show(v, "text") for k, v in f.model_dump().items()} for f in e.findings]} for e in (find_record(sub.notebook, Review, rid)[0] for rid in detail["recheck_of"])]  # fmt: skip
         else:
             request = find_record(sub.notebook, Request, a.target)[0]
             out["study"] = {

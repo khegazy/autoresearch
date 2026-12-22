@@ -89,7 +89,7 @@ def test_a_revert_to_a_passed_tree_in_a_failed_range_does_not_take_away_the_pass
     rv.review("fail")  # RV-002: H..R
     g = rv.commit("fix.py")
     rv.nominate(g)
-    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == "RV-002"
+    assert rv.assignment("reviewer-RV-003").detail["recheck_of"] == ["RV-002"]
     rv.review("pass")  # RV-003, the recheck: R..G
     cov = covered(rv)
     assert rv.head in cov and g in cov, (rv.head in cov, g in cov)

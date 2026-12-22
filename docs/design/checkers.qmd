@@ -182,8 +182,9 @@ nothing can recheck with `review_failed`, whichever approach names it. `Checkers
 `Candidate.review` is not trusted). `Coverage.heads` holds only heads that are still covered, so a failed head is no base. In `coverage`, a pass covers a commit
 below an unresolved failed head only if it is that failure's recheck, so a review started before a failure cannot cover its descendants after it.
 
-**One recheck.** While an approach has an unresolved failed review (no passed recheck), any new review of it is that review's recheck: the commit
-must descend from the failed head (the range starts there, `recheck_of` set) or the call is refused with `review_failed`, which also ends the
+**One recheck.** While an approach has an unresolved failed review (no passed recheck), any new review of it is the recheck of every unresolved failed
+review of the approach and of every other approach's failure whose head lies below the commit (`recheck_of` is a list; the reviewer sees the findings of all):
+the commit must descend from the failed heads (the range starts at one of them) or the call is refused with `review_failed`, which also ends the
 chain when the failed review is itself a recheck or its recheck failed (the postdoc is told with `review.submitted`). A pending recheck, a wrong
 `recheck_of` or a base that is not a proper ancestor is `invalid`; a report names the failed or pending review instead of being refused. A
 review the lab wrote at a limit uses no recheck. `record_verdict` fails closed from phase 2: no checkers is `not_offered`; a report with no trials

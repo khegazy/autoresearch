@@ -1102,7 +1102,7 @@ def test_a_reviewers_lab_state_has_the_range_tests_citations_and_the_earlier_rev
     write_record(rig.p.notebook, earlier)
     emit(rig.sub.events, "citation.flagged", rig.head, "a citation was flagged", data={"agent": "student1-g1", "keys": ["smith2020"], "commit": rig.head})  # fmt: skip
     emit(rig.sub.events, "citation.flagged", "f" * 40, "another commit", data={"agent": "student1-g1", "keys": ["other"], "commit": "f" * 40})  # fmt: skip
-    agent_id = rig.reviewer(purpose="add ‮ feature", recheck_of="RV-007")
+    agent_id = rig.reviewer(purpose="add ‮ feature", recheck_of=["RV-007"])
     state = rig.view.lab_state(rig.agent(agent_id), SimpleNamespace())["assignment"][
         "review"
     ]
@@ -1115,8 +1115,8 @@ def test_a_reviewers_lab_state_has_the_range_tests_citations_and_the_earlier_rev
     ]
     assert state["citations_flagged"] == [{"commit": rig.head, "keys": ["smith2020"]}]
     assert (
-        state["recheck_of"]["review"] == "RV-007"
-        and "<U+202E>" in state["recheck_of"]["findings"][0]["description"]
+        state["recheck_of"][0]["review"] == "RV-007"
+        and "<U+202E>" in state["recheck_of"][0]["findings"][0]["description"]
     )
 
 

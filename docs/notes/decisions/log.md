@@ -2779,6 +2779,13 @@ cover it); a failed recheck ends it as before. `Coverage.covered`, `heads` and `
 approach's. `store` sends the overlap news to the postdoc naming the passes of every approach whose range shares a commit with the failed range. (C3) A
 failed commit's tree is a failed tree unless it is the tree of a head covered when the failed review was requested: reverting to approved content
 is harmless. *Revised:* item 2 of Sec. 5.5.3 now reads "a failed review never takes away coverage of change judged before it was requested, except a
-commit that it itself failed"; the pass-time gating of (C) and (D) is replaced by the range rule. *Costs:* a commit above a failed commit that is not the
+commit that it itself failed"; the pass-time gating of (C) and (D) is replaced by the range rule. (S1) `Review.recheck_of` and the assignment's `recheck_of` are lists: a new review names every unresolved failure whose head is an ancestor of the new
+head (the author's `request_review` still names one, which must be among them), the reviewer's bundle shows the findings of all, `coverage` counts each named
+failure as resolved by that pass, and a failure already rechecked once is not named again (a pending recheck blocks a further review). The record field is
+package L's (`own("L")`), so a merge with package L must take the list. (S2) A pass is dropped if its head descends from any failed head that its own chain (the pass,
+and the passes or failed head it builds on) has not rechecked, in the same repetition. (S3) The range guard of `review_of` and the drop rule of `coverage` also
+refuse content by tree: a commit of the range whose tree is a failed tree (with the C3 exception) counts like a failed commit, unless the review rechecks that
+failure. Mutations: a recheck naming only the last failure fails the S1 test, dropping the descent rule fails the S1/S2 test, and dropping either tree test
+fails the S3 test. *Costs:* a commit above a failed commit that is not the
 failed head of its review (a race between two approaches) can no longer be covered; a trial at a commit covered by another approach's pass counts.
 *Reverse if:* that dead end is seen in practice (then a recheck would need a base other than the failed head).

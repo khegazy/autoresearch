@@ -1734,7 +1734,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    paths), what it may still run (the rerun left, `budget.review` left), and the tool calls and
    minutes left. A reviewer also gets the range, the purpose, the paths of the existing tests at the
    head, the `citation.flagged` events of commits in the range (Section 5.5.2) and, for a recheck,
-   the earlier review; an investigator gets the fault request, the proposal and its parameters, and
+   the earlier reviews it rechecks; an investigator gets the fault request, the proposal and its parameters, and
    the discussion's thread id. Every value passes R-VIEW: a skeptic sees a candidate only as its
    released verdict and rounded score.
 
@@ -1871,7 +1871,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    failed head of another approach gets one recheck of that failure, counted in its own approach). A failed review whose head is an ancestor of
    the head of an earlier passed review sends the postdoc the same news as an overlap. A report that
    names no trial and no candidate is refused with `unreviewed`; the commits of the cited candidates count with the trial commits and each must be covered
-   (a stored `review` stamp is not trusted). A pass counts only while its base is the baseline commit, a covered head or the failed head it rechecks, and its range holds no failed commit (computed again until nothing changes, so a merge of a failed change and everything built on it fall together in either order of the two reviews); a commit above a failed head that nothing can recheck is `review_failed` under every approach. A review's base is the covered head of the whole problem (or the baseline commit) that leaves the smallest range, so no review judges a commit that was covered when it was requested.
+   (a stored `review` stamp is not trusted). A pass counts only while its base is the baseline commit, a covered head or the failed head it rechecks, its range holds no failed content (a commit, or a tree, of a failure that it does not recheck), and its head descends from no failed head that its own chain of passes has not rechecked (a new review rechecks every unresolved failure below its commit; computed again until nothing changes, so a merge of a failed change and everything built on it fall together in either order of the two reviews); a commit above a failed head that nothing can recheck is `review_failed` under every approach. A review's base is the covered head of the whole problem (or the baseline commit) that leaves the smallest range, so no review judges a commit that was covered when it was requested.
 3. **Counting.** In Phase 2 the placeholder pass of Section 4.3 is off (as built: it runs only at
    phase 1). A `scored` `agent` trial moves to `reviewed` when its commit becomes covered, whenever
    that review is submitted, then to `counted` by Section 4's rule. A trial that was `counted` once and moved back stays back until the tag logic of packages F and G lifts it (`Checkers.count` leaves it alone). Its batch settled at its first

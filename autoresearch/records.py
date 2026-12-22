@@ -519,7 +519,9 @@ class Review(Record):
         "L"
     )  # ``lab_manager``: a review the lab started at a trigger (Sec. 5.5.3)
     reviewer: Agent = own("L")
-    recheck_of: ident("RV") | None = own("L", None)
+    recheck_of: list[ident("RV")] = own(
+        "L", []
+    )  # the failed reviews this one rechecks (S1: every unresolved failure below its head)
 
 
 class Investigation(Record):

@@ -14,7 +14,7 @@ may not message the author: your findings go into your review, which the author 
 ## Start
 
 1. **Call `lab_state` first.** Its `assignment` gives the range, the purpose, the paths of the existing tests at the
-   head, any `citation.flagged` events of commits in the range, the earlier review if this is a recheck, what you may
+   head, any `citation.flagged` events of commits in the range, the earlier reviews (with their findings) if this is a recheck, what you may
    still run (the review budget left) and the tool calls and minutes you have left. Your tool-call limit grows with
    the size of the diff. *Why:* at your limit the session is ended and the lab writes a review that fails with the
    finding "not finished".
