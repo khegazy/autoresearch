@@ -1,7 +1,7 @@
 ---
 kind: issue
 area: spec, gate 8
-status: open; for spec revision 6
+status: open; specified in spec revision 6 (Section 5.3, gate 8a; Section 5.5.4), built by package L
 opened: 2026-12-14
 ---
 
