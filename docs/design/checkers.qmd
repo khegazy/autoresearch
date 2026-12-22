@@ -78,7 +78,8 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
    after a `budget_review` stop is made `submitted` (by `finish`, which meets the stopped session, or by `Checkers.step`, which finds a
    record beside a `budget_review` stop), its marker is removed, and it is never resumed. The wind-down text for a `budget_review`
    stop says: "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is
-   approved."
+   approved." If a checker's record is written but its session still runs (the stop failed, or `serve` restarted), `Checkers.step` calls
+   `finish` again, unless a stop is pending.
 
 ## 5. Trials, tools and views
 
@@ -94,8 +95,10 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
   assignment), emits `audit.submitted`, `review.submitted` or `investigation.submitted` (journal only; addressed to the author of the
   checked work, the requester of a review, or the postdoc), and ends the session as `stopped` with reason `submitted` in a worker
   thread. A review needs a finished `review_test` run of the reviewer's own, its `tests_run` is counted by the lab from those runs, and a
-  `pass` is refused while any `review_test` run of the reviewer is in flight or any counted run of its newest batch (the batch of
-  the highest trial id) exited nonzero. A run that a lab fault ended is neither passed nor failed. An investigation's `answers` has exactly the seven keys of Plan
+  `pass` is refused while any `review_test` run of the reviewer is in flight, and unless every seed of its newest batch exited 0. Runs
+  are judged by state (`failed` or `invalid` with a failure that is not a lab fault, or a nonzero exit code, is failed, so a timeout
+  counts). A retry stands for the run it retries, the newest batch is that of the highest root trial id, and a lab-faulted run with no
+  retry yet has not passed; a lab fault is neither passed nor failed in `tests_run`. An investigation's `answers` has exactly the seven keys of Plan
   L993-999, and its `verdict` may not be `not_finished`.
 - **`lab_state`.** The `assignment` key gives the target, the inputs (ids and notebook paths), what may still run, and the tool calls
   and minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score. A reviewer also gets the

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
@@ -204,16 +205,18 @@ def finish_test_run(
 ):
     """End a ``review_test`` run of the checker (default: its newest) with ``exit_code``, as the lab would: its result and its state.
 
-    The run leaves flight as ``scored``, or as ``failed`` (``failure`` ``nonzero_exit`` unless a lab fault is given) for a nonzero exit.
+    The run leaves flight as ``scored``, or as ``failed`` (``failure`` ``nonzero_exit`` unless another is given) for a nonzero exit. With
+    ``exit_code=None`` no result is written, as for a run that a timeout or an out-of-memory kill ended.
     """
     trial = trial or max(
         t
         for t, r in rig.sub.runs.items()
         if r.student == agent_id and r.kind == "review_test"
     )  # the newest: ids count up
-    rig.sub.results[trial] = RunResult(
-        server="visible", started_at=at, finished_at=at, exit_code=exit_code
-    )
+    if exit_code is not None:
+        rig.sub.results[trial] = RunResult(
+            server="visible", started_at=at, finished_at=at, exit_code=exit_code
+        )
     failed = exit_code != 0 or failure
     path = ["pending", "approved", "queued", "running", *(["failed"] if failed else ["finished", "scored"])]  # fmt: skip
     for state in path[path.index(rig.sub.state(trial)) + 1 :]:
@@ -860,7 +863,7 @@ def test_a_passing_review_with_a_passing_newest_test(rig):
 
 
 def test_a_pass_judges_the_newest_batch_and_a_lab_fault_is_not_a_failed_test(rig):
-    """Spec Sec. 5.5.3, item 4: every counted run of the newest batch must pass; a run that a lab fault ended is neither passed nor failed."""
+    """Spec Sec. 5.5.3, item 4: every seed of the newest batch must pass; a run that a lab fault ended is neither passed nor failed, and its retry stands for it."""
     agent_id = rig.reviewer()
     reviewer = rig.agent(agent_id)
     first = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0, 1])
@@ -870,16 +873,98 @@ def test_a_pass_judges_the_newest_batch_and_a_lab_fault_is_not_a_failed_test(rig
         rig, agent_id, 0, trial=b
     )  # the newest id passed, its batch-mate did not
     refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
-    assert refused["code"] == "invalid" and "nonzero" in refused["reason"]
+    assert refused["code"] == "invalid" and a in refused["reason"]
     second = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[2])["trials"][0]["id"]  # fmt: skip
     finish_test_run(rig, agent_id, 0, trial=second)
     third = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[3])["trials"][0]["id"]  # fmt: skip
     finish_test_run(
         rig, agent_id, -1, trial=third, failure="node_fault"
     )  # a lab fault: not counted
-    assert rig.checkers.own_test_runs(agent_id) == ({"passed": 2, "failed": 1}, None)
+    tests, why = rig.checkers.own_test_runs(agent_id)
+    assert (
+        tests == {"passed": 2, "failed": 1} and third in why
+    )  # no retry yet: not passed
+    rig.sub.retry_lab_faults()
+    (retry,) = (t for t, r in rig.sub.runs.items() if r.retry_of == third)
+    finish_test_run(rig, agent_id, 0, trial=retry)
+    assert rig.checkers.own_test_runs(agent_id) == ({"passed": 3, "failed": 1}, None)
     assert rig.call(reviewer, "submit_review", verdict="pass", body="ok")["ok"]
     rig.checkers.pool.shutdown(wait=True)
+
+
+def test_a_run_that_failed_without_an_exit_code_is_a_failed_test(rig):
+    """A timeout or an out-of-memory kill leaves a ``failed`` run with no exit code and no ``finished_at``: it is judged by its state."""
+    agent_id = rig.reviewer()
+    reviewer = rig.agent(agent_id)
+    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
+    finish_test_run(rig, agent_id, None, failure="timeout")
+    assert rig.checkers.own_test_runs(agent_id)[0] == {"passed": 0, "failed": 1}
+    refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
+    assert refused["code"] == "invalid", refused
+    assert rig.call(reviewer, "submit_review", **review_fields())[
+        "ok"
+    ]  # a failing review may be submitted
+    rig.checkers.pool.shutdown(wait=True)
+
+
+def test_a_retry_does_not_hide_a_real_failure_of_its_batch(rig):
+    """Seeds 0 and 1 run as one batch: 0 fails for real, 1 is lost to a lab fault and its retry passes. The batch has not passed."""
+    agent_id = rig.reviewer()
+    reviewer = rig.agent(agent_id)
+    first = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0, 1])
+    real, lost = (t["id"] for t in first["trials"])
+    finish_test_run(rig, agent_id, 1, trial=real)
+    finish_test_run(rig, agent_id, None, trial=lost, failure="node_fault")
+    rig.sub.retry_lab_faults()
+    (retry,) = (t for t, r in rig.sub.runs.items() if r.retry_of == lost)
+    finish_test_run(rig, agent_id, 0, trial=retry)
+    assert rig.checkers.own_test_runs(agent_id) == ({"passed": 1, "failed": 1}, rig.checkers.own_test_runs(agent_id)[1])  # fmt: skip
+    refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
+    assert refused["code"] == "invalid" and real in refused["reason"], refused
+
+
+def test_a_late_retry_of_an_older_batch_does_not_make_it_the_newest(rig):
+    """Batch 1 is lost to a lab fault; batch 2 fails; the retry of batch 1 (a higher trial id than batch 2's run) passes. Batch 2 is still the newest."""
+    agent_id = rig.reviewer()
+    reviewer = rig.agent(agent_id)
+    one = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])["trials"][0]["id"]  # fmt: skip
+    finish_test_run(rig, agent_id, None, trial=one, failure="node_fault")
+    two = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[1])["trials"][0]["id"]  # fmt: skip
+    finish_test_run(rig, agent_id, 1, trial=two)
+    rig.sub.retry_lab_faults()
+    (retry,) = (t for t, r in rig.sub.runs.items() if r.retry_of == one)
+    assert retry > two
+    finish_test_run(rig, agent_id, 0, trial=retry)
+    refused = rig.call(reviewer, "submit_review", verdict="pass", body="ok")
+    assert refused["code"] == "invalid" and two in refused["reason"], refused
+    third = rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[2])["trials"][0]["id"]  # fmt: skip
+    finish_test_run(rig, agent_id, 0, trial=third)  # a new batch that passes
+    assert rig.call(reviewer, "submit_review", verdict="pass", body="ok")["ok"]
+    rig.checkers.pool.shutdown(wait=True)
+
+
+def test_a_checker_with_its_record_written_and_its_session_still_running_is_ended_by_the_step(
+    rig,
+):
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    agent = rig.agent(agent_id)
+    ended = rig.checkers.finish
+    rig.checkers.finish = lambda agent: None  # the stop of ``finish`` never ran
+    assert rig.call(agent, "write_audit", **audit_fields())["ok"]
+    del rig.checkers.finish
+    assert rig.sessions.read_record(agent_id).state == "running"
+    pending = rig.checkers.ending[agent_id] = (
+        Future()
+    )  # a stop under way: the step leaves it alone
+    rig.checkers.step()
+    assert rig.sessions.read_record(agent_id).state == "running"
+    pending.set_result(None)
+    rig.checkers.step()
+    rig.checkers.pool.shutdown(wait=True)
+    record = rig.sessions.read_record(agent_id)
+    assert (record.state, record.stop_reason) == ("stopped", "submitted")
+    assert ended.__func__ is type(rig.checkers).finish
 
 
 def test_a_retried_lab_fault_of_a_skeptic_does_not_use_up_its_one_rerun(rig):

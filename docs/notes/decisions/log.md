@@ -2665,6 +2665,12 @@ role files say "If your record is complete, submit it now; otherwise stop. The l
 approved." An approved `beyond_ceiling` extension writes the larger of the requested and the current pool values; the console's
 "Needs you" page names a checker role whose queue a checker stopped by the owner blocks.
 
+*Security-scan fixes (same day).* A `review_test` run is judged by its state: `failed` or `invalid` with a failure outside `LAB_FAULTS`, or a
+nonzero exit code, is failed, even with no exit code (timeout, out-of-memory kill). A retry stands for its root run (`retry_of or trial`),
+the newest batch is that of the highest root trial id, and every seed of it (a lab-faulted run replaced by its retry) must have exited 0
+for a `pass`. A checker whose record is written but whose session still runs is ended again by `Checkers.step` through `finish`, unless
+a stop is pending (`Checkers.ending`).
+
 *Where package K departs from the specification or fills a gap* (the same twelve items as Section 7 of `docs/design/checkers.qmd`):
 (1) `assignment.json` has two keys beyond the spec's four, `problem` and `detail`; (2) `Investigation.fault` is new and required;
 (3) the seven answer keys are `fault_real`, `results_changed`, `acceptance_easier`, `planted_faults`, `narrower_change`,
