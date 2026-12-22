@@ -34,6 +34,7 @@ def test_one_answered_intent_does_not_open_a_second_approach_and_skip_the_summar
     assert lab.call(
         lab.agent, "write_approach_note", **APPROACH, intent=posted["intent"]
     )["ok"]
+    assert lab.call(POSTDOC, "agree_approach", approach="A-002", decision="agreed")["ok"]  # an approach that has gone on  # fmt: skip
     summary(lab)  # a completion summary that student1 now owes an answer to
     assert intent(lab)["code"] == "gate_summary_ack"  # a new intent is refused ...
     got = lab.call(

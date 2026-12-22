@@ -2600,7 +2600,8 @@ component or method family overlaps; *open problem* is every other problem that 
 (`waits_on` is a Phase 3 field); the owner of an overlapped approach is told by a new event, `intent.notice`, and
 records its side with `request_postdoc` reason `overlap`; from phase 2 `write_approach_note` must name an answered
 answered intent, once per intent (`preflight_answered_at`, set by `answer_preflight` even when there is nothing to
-answer), and an intent that already opened an approach is refused. The postdoc gets one `intent.notice` per answered
+answer), and an intent whose approach was agreed to or has gone on is refused (a revised note replaces the still-proposed one
+under D-111, so it keeps its intent and pre-flight). The postdoc gets one `intent.notice` per answered
 pre-flight that had a match, with the answers (plan Sec. 2.13), besides the owner notices. Comments on parked or dropped
 idea notes stay allowed. The_lab.api's idea search is not asked: it could score only a record whose `lab_api_idea_id`
 is set, nothing sets it, and the call would hold the lab's lock for up to 60 seconds; it waits until something sets

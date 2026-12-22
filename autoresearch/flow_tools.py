@@ -1148,11 +1148,8 @@ class FlowTools:
                 )
             if not intent.preflight_answered_at:
                 raise Refusal("gate_preflight", f"the pre-flight of {intent.id} is not answered: call answer_preflight with an answer to each of its matches and each other open problem (preflight shows them)")  # fmt: skip
-            if used := [
-                x.id
-                for x in list_records(sub.notebook, Approach)
-                if x.intent == intent.id
-            ]:
+            # a revision replaces the still-proposed note of the same intent (D-111), so it keeps the intent; an approach past that has used it
+            if used := [x.id for x in list_records(sub.notebook, Approach) if x.intent == intent.id and x.status not in ("proposed", "abandoned")]:  # fmt: skip
                 raise Refusal("gate_preflight", f"{intent.id} opened {used[0]} already: an intent and its pre-flight come before each approach, so post a new intent")  # fmt: skip
         number = next_id(sub.notebook, Approach)
         fields = {

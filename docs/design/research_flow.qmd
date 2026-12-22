@@ -534,7 +534,7 @@ of these tools is offered and nothing else changes.
 3. **Answers.** `answer_preflight` answers every match (`use`, `extend`, `disagree`, `unrelated`) and every other
    problem of the project (`addresses`, `informs`, `unrelated`), once, with a reason each (the call is needed even when
    there is nothing to answer). `write_approach_note` is refused (`gate_preflight`) until it is done, and for an intent
-   that already opened an approach. The owner of a same-approach match is told whatever the answer was; the postdoc is
+   whose approach the postdoc agreed to or that has gone on; a revised note that replaces the still-proposed one keeps its intent. The owner of a same-approach match is told whatever the answer was; the postdoc is
    told of every answered pre-flight that had a match, with the answers; for `addresses` or `informs` the postdoc and the
    students on that problem are told. The event for this is
    `intent.notice`, news with the intent's words marked as the peer's. A student who is told of an overlap asks the postdoc

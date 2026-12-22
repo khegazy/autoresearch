@@ -579,6 +579,30 @@ APPROACH = {
 }  # fmt: skip
 
 
+def test_a_revised_note_keeps_its_intent_but_a_second_approach_after_an_agreed_one_needs_a_new_intent(
+    tmp_path,
+):
+    """D-111: a revision replaces the caller's still-proposed note, so it reuses the intent; an agreed approach has used it."""
+    lab = lab2(tmp_path)
+    posted = intent(lab, **OTHER)
+    assert lab.call(lab.agent, "answer_preflight", **answers(posted))["ok"]
+    assert lab.call(lab.agent, "write_approach_note", **APPROACH, intent=posted["intent"])["ok"]  # fmt: skip
+    assert lab.call(POSTDOC, "agree_approach", approach="A-002", decision="object", reason="vague")["ok"]  # fmt: skip
+    revised = {**APPROACH, "claim": "a better loss, with a sharper test"}
+    assert lab.call(lab.agent, "write_approach_note", **revised, intent=posted["intent"])["ok"]  # fmt: skip
+    old, new = (
+        a for a in list_records(lab.notebook, Approach) if a.id in ("A-002", "A-003")
+    )
+    assert (old.status, new.status, new.intent) == (
+        "abandoned",
+        "proposed",
+        posted["intent"],
+    )
+    assert lab.call(POSTDOC, "agree_approach", approach="A-003", decision="agreed")["ok"]  # fmt: skip
+    again = {**APPROACH, "claim": "a second idea"}
+    assert "post a new intent" in refused(lab, lab.agent, "write_approach_note", "gate_preflight", **again, intent=posted["intent"])  # fmt: skip
+
+
 def test_an_approach_note_waits_for_an_answered_pre_flight_of_the_callers_own_intent_on_its_problem(
     tmp_path,
 ):

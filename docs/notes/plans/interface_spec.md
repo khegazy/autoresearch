@@ -2104,7 +2104,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
   matches (`MATCH_LIMIT`); a student answers every match and every other open problem of the
   project once (`answer_preflight`, called even when there is nothing to answer; it sets the
   intent's `preflight_answered_at`), and `write_approach_note` is refused (`gate_preflight`) until
-  then, and for an intent that already opened an approach; the owner of a same-approach match, the
+  then, and for an intent whose approach was agreed to or has gone on (a revision of the still-proposed note keeps its intent, D-111); the owner of a same-approach match, the
   postdoc (for every answered pre-flight that had a match, with the answers; plan Sec. 2.13), and
   the postdoc and students on a problem answered `addresses` or `informs`, are told by the event
   `intent.notice`; a closing report must tag the
