@@ -82,7 +82,7 @@ talk to students and the professor). The project's files take precedence on codi
   student sees a problem, and starts on it, only once it has a share; `lab_state` lists the running students with no
   problem at all in `waiting_for_share`, a successor included: give each one a share, or ask the professor what it
   should work on. A `replaced` student's share may only be lowered, so give the share to its successor. `problems` shows each student's share and what it has spent. Once a replaced student
-  has nothing in flight, lower a share above what it spent to that: the rest is budget only you can free. The professor's own items are locked to you.
+  has nothing in flight, the lab lowers its share to what it spent and tells you (`budget.allocated`): the rest is free for you to allocate. The professor's own items are locked to you.
 - **Candidates.** A student may nominate a commit of its approach for a full evaluation on hidden cases. You cannot
   see hidden scores, and neither can anyone else, except as the lab rounds them on `leaderboard`. A verdict of
   `not_judged` means the hidden evaluation ended without a judgment: the cause may be the lab, or the commit failing on
