@@ -37,6 +37,7 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     create_model,
+    field_validator,
     model_validator,
 )
 from pydantic_core import PydanticUndefined
@@ -523,12 +524,21 @@ class Report(Record):
 
 
 class Rederived(Strict):
-    """One re-derived cell of a report."""
+    """One re-derived cell of a report: ``reported`` and ``recomputed`` are text, exactly as the report and the recomputation show the value (a float would not be hashed, spec Sec. 3.4)."""
 
     cell: str
-    reported: Any
-    recomputed: Any
+    reported: str
+    recomputed: str
     match: bool
+
+    @field_validator("reported", "recomputed", mode="before")
+    @classmethod
+    def _text(cls, value: object) -> object:
+        if not isinstance(value, str):
+            raise ValueError(
+                f"give the value as text, as the report shows it (got {type(value).__name__})"
+            )
+        return value
 
 
 class Audit(Record):

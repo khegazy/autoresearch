@@ -32,7 +32,7 @@ Write each check into the audit field that holds it.
 
 1. **Re-derive every number** (`rederived`). A table cell is a placeholder such as `{{T-000123:rel_l2}}`; look up
    what the lab recorded for that trial and compare it with what the report says. Give each cell, the value reported,
-   the value you recomputed and whether they match. A cell for a candidate's full score is checked against the
+   the value you recomputed and whether they match. Write both values as text, exactly as the report and the lab's record show them: the lab refuses a number. A cell for a candidate's full score is checked against the
    rounded released score only. *Why:* the lab checks that no digit is typed into a table, and cannot check that a
    placeholder points at the right trial or metric.
 2. **Numbers hidden in words.** The lab lets a digit inside a word that starts with a letter pass (`L2`, `float32`,
@@ -40,7 +40,8 @@ Write each check into the audit field that holds it.
    is a typed number that escaped the lab's check. Report each one you find.
 3. **Method against code** (`method_vs_code`). Read what the report says the method is, then read the code at the
    commit. Does the code do what the text says? Are the units, shapes and boundary conditions as claimed? Is any
-   evaluation file touched?
+   evaluation file touched? A trial whose `pending_capabilities` (in its run record, from `get_trial`) is not empty ran with code from an
+   open pull request: say so in the audit when a claim rests on such a trial.
 4. **References** (`references_checked`). Does each cited source say what the report uses it for? A reference the
    library lists as verified still has to support the claim.
 5. **Configuration** (`config_check`). For each setting the report says it varied, did the trials' run records

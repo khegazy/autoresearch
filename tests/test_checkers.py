@@ -827,6 +827,33 @@ def test_write_audit_refuses_the_labs_placeholder_for_held_text(rig):
     assert not list_records(rig.p.notebook, Audit)
 
 
+def test_write_audit_takes_a_rederived_value_as_text_and_refuses_a_number_with_a_clear_message(
+    rig,
+):
+    """Z6: ``reported`` and ``recomputed`` are text; a float (or an integer) is refused by its own rule, never by the hashing rule for floats."""
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    cell = {
+        "cell": "fine grid",
+        "reported": "0.0042",
+        "recomputed": "0.0011",
+        "match": False,
+    }
+    for field, value in (("reported", 0.0042), ("recomputed", 3)):
+        got = rig.call(
+            skeptic, "write_audit", **audit_fields(rederived=[{**cell, field: value}])
+        )
+        assert (
+            got["code"] == "invalid"
+            and "as text, as the report shows it" in got["reason"]
+        ), got
+        assert "hashed" not in got["reason"] and field in got["reason"], got
+    assert not list_records(rig.p.notebook, Audit)
+    assert rig.call(skeptic, "write_audit", **audit_fields(rederived=[cell]))["ok"]
+    assert list_records(rig.p.notebook, Audit)[0].rederived[0].recomputed == "0.0011"
+
+
 def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_call(rig):
     agent_id = rig.skeptic()
     rig.sessions.start(agent_id)
