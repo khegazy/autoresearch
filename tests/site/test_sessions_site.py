@@ -18,9 +18,9 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
-from autoresearch.agent import podman_env
 from autoresearch.lab_manager import lock_status, start
 from autoresearch.sessions import SessionStartError, run_tmux
+from autoresearch.trial import podman_env
 
 from helpers import (
     ADMIN,

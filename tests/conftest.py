@@ -11,6 +11,7 @@ in-process fake. Everything it started is killed at the end of the test.
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import os
 import shutil
@@ -21,12 +22,27 @@ import tempfile
 from pathlib import Path
 
 import autoresearch.rread as rread
+import autoresearch.scoring as scoring
 import autoresearch.sessions as sessions_module
 import httpx
 import pytest
 from autoresearch.lab_manager import start_server
 
-from helpers import ADMIN, FAKES, GIT_IDENTITY, THE_LAB_PYTHON, build_lab
+from helpers import (
+    ADMIN,
+    FAKES,
+    GIT_IDENTITY,
+    THE_LAB_PYTHON,
+    build_lab,
+    processes_under,
+)
+
+
+@pytest.fixture(autouse=True)
+def collect_garbage_after_each_test():
+    """Collect garbage at the end of every test, so that a ``ResourceWarning`` (an unclosed socket; the suite turns warnings into errors) fails the test that leaked, not a later one that happened to run when the collector did."""
+    yield
+    gc.collect()
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +67,50 @@ def fake_rread_child(request, monkeypatch):
         child.close()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_process_outlives_the_tests(tmp_path_factory):
+    """Fail the run (this worker's, under xdist) if a process that a test started is still alive at the end; kill it first.
+
+    Such a process is found by ``processes_under`` this run's temporary folder. The ``lab`` fixture
+    ends its own fakes after each test, so what is left here is a test's helper that nothing ended.
+    """
+    yield
+    left = processes_under(tmp_path_factory.getbasetemp())
+    for pid, _ in left:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:200]}" for pid, line in left)  # fmt: skip
+
+
+def write_fake(folder: Path, name: str, source: str) -> None:
+    """Write ``tests/fakes/<source>.py`` as the program ``folder/name``, with the test interpreter's shebang."""
+    program = folder / name
+    program.write_text(f"#!{sys.executable}\n" + (FAKES / f"{source}.py").read_text())
+    program.chmod(0o755)
+
+
+@pytest.fixture(autouse=True)
+def fake_host_podman(request, tmp_path_factory, monkeypatch):
+    """Put the fake ``podman-hpc`` on the cleaned ``PATH`` that the lab's own ``podman-hpc`` calls use (``scoring.HOST_PATH``), so that no test other than a ``site`` test runs the host's real one (it fails on a compute node, where ``USER`` is not set). A test that sets ``HOST_PATH`` itself overrides this."""
+    if request.node.get_closest_marker("site"):
+        return
+    folder = tmp_path_factory.getbasetemp() / "host_bin"
+    if not folder.exists():  # one per worker
+        folder.mkdir()
+        write_fake(folder, "podman-hpc", "podman_hpc")
+    monkeypatch.setattr(scoring, "HOST_PATH", f"{folder}:/usr/bin:/bin")
+    # The processes that a test starts (``serve`` in a tmux pane, ``serve_driver.py``) get the same value from ``tests/host_podman/sitecustomize.py``.
+    monkeypatch.setenv("AUTORESEARCH_TEST_HOST_PATH", scoring.HOST_PATH)
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(
+            filter(
+                None, [str(FAKES.parent / "host_podman"), os.environ.get("PYTHONPATH")]
+            )
+        ),
+    )
+
+
 @pytest.fixture
 def fakebin(tmp_path, monkeypatch):
     """Put the fake tmux, podman-hpc, claude and the_lab Python first on ``PATH``; return their folder."""
@@ -62,11 +122,7 @@ def fakebin(tmp_path, monkeypatch):
         ("claude", "claude"),
         ("the_lab_python", "the_lab_python"),
     ):
-        program = folder / name
-        program.write_text(
-            f"#!{sys.executable}\n" + (FAKES / f"{source}.py").read_text()
-        )
-        program.chmod(0o755)
+        write_fake(folder, name, source)
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
     return folder
 

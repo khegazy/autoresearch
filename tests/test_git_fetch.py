@@ -533,3 +533,21 @@ def test_a_system_lfs_filter_does_not_run_when_the_lab_checks_out_agent_files(
     )
     assert (world["tmp"] / "hardened" / "hello.txt").exists()
     assert fired(world) == set()
+
+
+def test_lab_git_adds_env_to_its_fresh_environment_and_inherits_none(
+    tmp_path, monkeypatch
+):
+    """``env`` (spec Sec. 5.5.6, item 2) reaches the command, so a credential helper can read a token from it, while nothing else of the caller's environment does."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    lab_git(repo, "init", "-q")
+    monkeypatch.setenv("LAB_INHERITED", "leak")
+    out = lab_git(
+        repo,
+        "-c",
+        "alias.show-env=!echo [$LAB_GITHUB_TOKEN][$LAB_INHERITED][$LANG]",
+        "show-env",
+        env={"LAB_GITHUB_TOKEN": "tok", "LANG": "C"},
+    )
+    assert out == "[tok][][C]"

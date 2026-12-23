@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 from autoresearch import rread, submission
 from autoresearch.acceptance import (
     acceptance_test,
@@ -35,7 +36,7 @@ from autoresearch.records import (
 )
 from autoresearch.submission import WorkingEvaluator
 
-from helpers import HIDDEN_SCORE, make_agent, plant_run, wait_for
+from helpers import HIDDEN_SCORE, make_agent, plant_run, wait_for, write_case_set
 from test_checkers import candidate, git, make_rig  # noqa: F401  (the fixture)
 
 NOW = "2026-12-22T10:00:00Z"
@@ -67,7 +68,9 @@ def build(make_rig, **changes):  # noqa: F811
     ]
     lock = asyncio.Lock()
     hooks, posts = rig.view.routes(lock)
-    handler = make_handler(tools, phase=2, lock=lock, hooks=hooks, posts=posts)
+    handler = rig.handler = make_handler(
+        tools, phase=2, lock=lock, hooks=hooks, posts=posts
+    )  # rig.list and rig.hook are those of the rig's own handler, without these tools
     rig.call = lambda agent, tool, **arguments: asyncio.run(handler(agent, "POST", f"/lab/v1/tools/{tool}", arguments))[1]  # fmt: skip
     rig.fault = lambda agent=STUDENT, **fields: rig.call(agent, "report_fault", **{"suspected_fault": "the rule is too strict", "evidence": [rig.trial], "affected_results": [rig.trial], **fields})  # fmt: skip
     return rig
@@ -1156,40 +1159,53 @@ def test_the_owner_only_section_rescores_after_the_owners_commit_and_lists_the_f
     assert "overlaid" not in section
 
 
-def test_the_planted_answer_is_a_necessary_condition_check_against_the_noise_baseline(
+def test_the_planted_answer_compares_each_run_with_the_baseline_method_on_the_same_case(
     lab,
 ):
+    """Planted runs are on one hidden case each (package Z, Z1): the baseline is the do-nothing method's run on that case, never the visible noise runs."""
     private_repo(lab)
     agent, _ = patched_study(lab)
+    cases = {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
+    write_case_set(lab.p, cases)
+    methods = {
+        "nothing": {"case": "c1", "baseline": True, "overrides": {"method": "nothing"}, "expected": {"min": 0.0}},
+        "faulty": {"case": "c1", "overrides": {"method": "faulty"}, "expected": {"min": 0.0}},
+        "careful": {"case": "c1", "overrides": {"method": "careful"}, "expected": {"min": 0.0}},
+        "other": {"case": "c2", "overrides": {"method": "other"}, "expected": {"min": 0.0}},
+    }  # fmt: skip
+    (lab.p.private / "methods").mkdir()
+    (lab.p.private / "methods" / "planted.yaml").write_text(yaml.safe_dump(methods))
     version = (
         f"{lab.working_commit}-{lab.sub.provenance['evaluator']['private_commit']}"
     )
-    low = plant_run(
-        lab.p,
-        "planted",
-        0,
-        state="counted",
-        batch="HB-000090",
-        cases={"c1": {"rel_l2": 0.1}, "c2": {"rel_l2": 0.1}},
-        version=version,
-    )
-    level = plant_run(
-        lab.p,
-        "planted",
-        1,
-        state="counted",
-        batch="HB-000091",
-        cases={"c1": {"rel_l2": 0.5}, "c2": {"rel_l2": 0.55}},
-        version=version,
-    )
+    runs = {
+        name: plant_run(
+            lab.p, "planted", seed, state="counted", batch=f"HB-0000{90 + seed}", version=version,
+            overrides={**cases[m["case"]], **m["overrides"]}, cases={m["case"]: {"rel_l2": score}},
+        )
+        for seed, (name, m, score) in enumerate(
+            [("nothing", methods["nothing"], 0.5), ("faulty", methods["faulty"], 0.1), ("careful", methods["careful"], 0.5), ("other", methods["other"], 0.01)]
+        )
+    }  # fmt: skip
     approval = hidden_request(lab, agent)
     section = owner_section(
         lab.p.tools, next(r for r, _ in lab.sub.approvals() if r.id == approval)
     )
+    planted = section["planted"]
     assert (
-        section["planted"][low]["could_get_through"] is True
-        and section["planted"][level]["could_get_through"] is False
+        planted[runs["faulty"]]["could_get_through"] is True
+    )  # 0.1 against its case's baseline 0.5
+    assert (
+        planted[runs["careful"]]["could_get_through"] is False
+        and planted[runs["careful"]]["log_score_minus_baseline"] == 0
     )
+    assert (
+        planted[runs["nothing"]]["could_get_through"] is False
+    )  # the baseline against itself
+    assert (
+        planted[runs["other"]].startswith("not computed")
+        and "c2" in planted[runs["other"]]
+    )  # no baseline on c2: not flagged
 
 
 # ----------------------------------------------------------------------------- the console

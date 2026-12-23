@@ -97,7 +97,7 @@ podman-hpc run --rm --replace --interactive --name <lab>--scorer-<id> --network=
   <trial image> <entry[0]> -I -B /opt/lab/scorer.py
 ```
 
-with the environment of `autoresearch.agent.podman_env` only (`PATH`, `HOME`, `SCRATCH`).
+with the environment of `autoresearch.trial.podman_env` only (`PATH`, `HOME`, `SCRATCH`, `USER`).
 `--replace` removes a container of the same name that a crashed `serve`, or a timeout kill
 that came before the container existed, left behind; without it `run` fails at once with
 "name already in use" and every attempt fails (measured on Perlmutter, review of WP8, F8).

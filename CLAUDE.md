@@ -49,7 +49,8 @@ the reason is in `docs/notes/decisions/`.
 
 ## Workflow
 
-- `uv run pytest` runs the tests; `uv run pre-commit run --all-files` runs ruff and the
+- `uv run pytest -n auto --dist loadfile` runs the tests in parallel (pytest-xdist; `-n 16` at
+  most on a shared login node); `uv run pre-commit run --all-files` runs ruff and the
   hygiene hooks (they also run at every commit and in CI). Tests that need a real site are
   marked `site` and skipped in CI.
 - Work on a branch, commit with a descriptive message, and open a pull request. The lead

@@ -439,10 +439,13 @@ def test_a_refused_wind_down_message_ends_the_agent_at_once(lab, two, monkeypatc
         else real_post(url, **k)
     )
     monkeypatch.setattr(two.sessions.api, "post", refuse)
+    monkeypatch.setattr(
+        two.sessions.config, "stop_grace_minutes", 5
+    )  # so that "at once" is far from a wait for the grace, even on a loaded machine
     started = time.monotonic()
     assert two.control.command("stop", {"agent": S1})["ok"] is True
     assert (
-        time.monotonic() - started < 1.0 and state_of(two, S1).stopped_mid_turn is True
+        time.monotonic() - started < 30.0 and state_of(two, S1).stopped_mid_turn is True
     )
 
 

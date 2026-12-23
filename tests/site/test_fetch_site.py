@@ -13,8 +13,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from autoresearch.agent import AGENT_UID, CONTAINER_LIMITS, podman_env
+from autoresearch.agent import AGENT_UID, CONTAINER_LIMITS
 from autoresearch.git_fetch import FetchRefused, bundle_branch, fetch_commit
+from autoresearch.trial import podman_env
 from test_sessions_site import (  # noqa: F401 (image is a fixture: the one check of the agent image)
     IMAGE,
     image,

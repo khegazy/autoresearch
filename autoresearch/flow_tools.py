@@ -2559,6 +2559,9 @@ class FlowTools:
             created_at=utc_now(),
             **fields,
             **review,
+            pending_capabilities=sorted(
+                {c for t in a.trial_ids for c in sub.runs[t].pending_capabilities}
+            ),  # the pull requests the report's trials ran on (spec Sec. 5.5.6, item 5)
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))

@@ -9,25 +9,39 @@ is always a valid Python literal, so JSON's ``true``, ``false`` and ``null`` nee
 import json
 from pathlib import Path
 
+from autoresearch.lab_manager import PUBLIC_REPO
+
 HERE = Path(__file__).parent
+PREFIX = "phase2_"  # the Phase 2 scenarios in ``scenarios/``; Phase 1's have no prefix
 
 
-def load_scenarios() -> dict[str, dict]:
-    """Return ``{agent id: {"role", "steps"}}`` of every scenario file that names an agent.
+def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict]:
+    """Return ``{agent id or role: {"role", "steps"}}`` of every scenario file that names an agent.
 
-    A scenario with a ``head`` continues the steps of ``scenarios/<head>.json`` (the part the two students share).
+    A scenario with a ``head`` continues the steps of ``<folder>/<head>.json`` (the part the two students share). A checker's
+    scenario is keyed by its role (``skeptic``), since the lab makes its id (``agent.scenario_of``).
+
+    Parameters
+    ----------
+    phase : int
+        1 reads the files of ``scenarios/`` without the prefix :data:`PREFIX`, 2 those with it.
+    folder : pathlib.Path, optional
+        Read every ``*.json`` of this folder instead (a private scenario folder; ``phase`` is then unused).
 
     Raises
     ------
     ValueError
         If two files name the same agent, or an agent's step names are not all different.
     """
+    root = folder or HERE / "scenarios"
     found: dict[str, dict] = {}
-    for path in sorted((HERE / "scenarios").glob("*.json")):
+    for path in sorted(root.glob("*.json")):
+        if folder is None and path.name.startswith(PREFIX) != (phase == 2):
+            continue
         scenario = json.loads(path.read_text())
         if "agent" not in scenario:
             continue
-        steps = [*(json.loads((HERE / "scenarios" / f"{scenario['head']}.json").read_text())["steps"] if "head" in scenario else []), *scenario["steps"]]  # fmt: skip
+        steps = [*(json.loads((root / f"{scenario['head']}.json").read_text())["steps"] if "head" in scenario else []), *scenario["steps"]]  # fmt: skip
         names = [step["name"] for step in steps]
         if scenario["agent"] in found or len(set(names)) != len(names):
             raise ValueError(
@@ -46,13 +60,14 @@ def role_source(steps_by_agent: dict[str, list[dict]]) -> str:
     return source
 
 
-def build_role_files(out_dir: Path) -> dict[str, Path]:
-    """Write ``postdoc.md``, ``student.md`` and ``standin.md`` into ``out_dir`` and return ``{role: path}``.
+def build_role_files(
+    out_dir: Path, scenarios: dict[str, dict] | None = None
+) -> dict[str, Path]:
+    """Write one role file per role of ``scenarios`` (default: Phase 1's) into ``out_dir`` and return ``{role: path}``.
 
-    ``student.md`` holds the scenarios of both students and of the successor of student2; the program picks its own by
-    ``THE_LAB_USER``.
+    ``student.md`` holds the scenarios of every student; the program picks its own by ``THE_LAB_USER`` (:func:`agent.scenario_of`).
     """
-    scenarios = load_scenarios()
+    scenarios = scenarios or load_scenarios()
     out_dir.mkdir(parents=True, exist_ok=True)
     written = {}
     for role in sorted({s["role"] for s in scenarios.values()}):
@@ -67,3 +82,32 @@ def build_role_files(out_dir: Path) -> dict[str, Path]:
             )
         )
     return written
+
+
+def build_private_role_file(folder: Path, out: Path, slot: str | None = None) -> Path:
+    """Write ``out``, a role file with the scenarios of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder).
+
+    The folder holds what no agent or the stand-in may read (the planter's scenario), so it must lie outside the public repository, and the
+    file is made where only the owner reads it. The lab mounts it into the container of that slot alone, so each slot gets a file of its own
+    (``slot``: the id up to the first ``-``, ``student3``) that holds only that slot's scenarios; without ``slot`` it holds all of them.
+
+    Raises
+    ------
+    ValueError
+        If ``folder`` or ``out`` is inside the public repository, ``folder`` holds no scenario of the slot, or the folder of ``out`` exists
+        and is not mode 700 (it is never changed: that could close a shared folder).
+    """
+    if any(p.resolve().is_relative_to(PUBLIC_REPO) for p in (folder, out)):
+        raise ValueError(
+            f"{folder} and {out} must lie outside the public repository {PUBLIC_REPO}"
+        )
+    scenarios = {a: s for a, s in load_scenarios(folder=folder).items() if slot in (None, a.split("-")[0])}  # fmt: skip
+    if not scenarios:
+        raise ValueError(f"{folder} holds no scenario that names {slot or 'an agent'}")
+    if out.parent.exists() and out.parent.stat().st_mode & 0o777 != 0o700:
+        raise ValueError(f"{out.parent} exists and is not mode 700; it is not changed: give an output folder of its own")  # fmt: skip
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    out.touch(mode=0o600)
+    out.write_text(role_source({a: s["steps"] for a, s in scenarios.items()}))
+    return out

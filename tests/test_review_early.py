@@ -209,6 +209,40 @@ def test_vouching_is_checked_at_submit_review(rv):
     assert rv.call(reviewer, "submit_review", **review_fields(verdict="pass", vouched=[c1], **base))["ok"]  # fmt: skip
 
 
+def test_a_pass_rests_on_the_runs_at_the_head_not_on_a_newer_run_at_another_commit(rv):
+    """Security scan: a failed run at the head followed by a passing run at another commit to vouch for let a pass through."""
+    (c1, _, _), _, _ = three_commit_report(rv)
+    reviewer, base = rv.agent("reviewer-RV-001"), {"findings": [], "tests_added": []}
+    rv.call(
+        reviewer, "submit_checker_trial", template="poisson", seeds=[0]
+    )  # at the head
+    finish_test_run(rv, "reviewer-RV-001", 1)
+    rv.call(
+        reviewer, "submit_checker_trial", template="poisson", seeds=[0], commit=c1
+    )  # newer, at c1
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    refused = rv.call(
+        reviewer, "submit_review", **review_fields(verdict="pass", vouched=[c1], **base)
+    )
+    assert refused["code"] == "invalid" and "has not passed" in refused["reason"]
+    rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    assert rv.call(reviewer, "submit_review", **review_fields(verdict="pass", vouched=[c1], **base))["ok"]  # fmt: skip
+
+
+def test_a_pass_with_runs_only_at_other_commits_is_refused(rv):
+    (c1, _, _), _, _ = three_commit_report(rv)
+    reviewer = rv.agent("reviewer-RV-001")
+    rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0], commit=c1)
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    refused = rv.call(
+        reviewer,
+        "submit_review",
+        **review_fields(verdict="pass", vouched=[c1], findings=[], tests_added=[]),
+    )
+    assert refused["code"] == "invalid" and "head of your range" in refused["reason"]
+
+
 # ------------------------------------------------------------------------------------------------ severity
 
 

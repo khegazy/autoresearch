@@ -89,11 +89,21 @@ def test_after_three_nudges_without_progress_the_lab_nudges_no_more_and_the_exis
     if watchdog_told:
         rig.control._no_progress.add(S1)
     before = run_calls(lab)
+    run_file = rig.sessions.work_dir(S1) / "home" / "claude_run.json"
+    nudged = [0]
 
     def cycle() -> int:
         idle(rig, S1)
+        stamp = run_file.stat().st_mtime_ns
         rig.control.wake()
-        return run_calls(lab) - before
+        if (
+            (count := run_calls(lab) - before) > nudged[0]
+        ):  # the nudged fake claude writes its transcript, which would end the idleness that ``idle`` made, and then ``claude_run.json``
+            wait_for(
+                lambda: run_file.stat().st_mtime_ns > stamp, "the nudged fake claude"
+            )
+            nudged[0] = count
+        return count
 
     assert [cycle() for _ in range(NUDGES_WITHOUT_PROGRESS)] == [1, 2, 3]
     assert [cycle() for _ in range(3)] == [3, 3, 3]  # no fourth nudge
@@ -599,6 +609,36 @@ def test_a_module_beside_a_protected_package_is_refused_and_an_unprotected_packa
     git(fx.clone, "reset", "-q", "--hard", "HEAD~1")
     commit_files(fx, **{"model/__init__.py": "x = 1\n"})  # model.py is not protected
     assert fx.fetch() == git(fx.clone, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evaluate.cpython-312-x86_64-linux-gnu.so",
+        "evaluate.pyc",
+        "evaluate/__init__.abi3.so",
+        "__pycache__/evaluate.cpython-312.pyc",
+        "src/__pycache__/x.pyc",
+    ],
+)
+def test_a_compiled_file_that_python_would_import_first_is_refused(fx, path):  # noqa: F811
+    """Python finds a compiled module before its source, and runs an unchecked-hash ``.pyc`` in ``__pycache__`` without
+    reading the source (PEP 552): either would replace the protected ``evaluate.py``."""
+    commit_files(fx, **{path: "not really compiled\n"})
+    with pytest.raises(FetchRefused, match=r"would shadow|no branch may have"):
+        fx.fetch()
+
+
+def test_a_link_that_main_does_not_have_is_refused(fx):  # noqa: F811
+    """Security scan: a link ``evaluate`` to a folder with an ``__init__.py`` is a package Python imports before the protected
+    ``evaluate.py``, and a link has no suffix for the shadow check to see."""
+    (fx.clone / "other").mkdir()
+    (fx.clone / "other" / "__init__.py").write_text("x = 1\n")
+    (fx.clone / "evaluate").symlink_to("other")
+    git(fx.clone, "add", "-A")
+    git(fx.clone, "commit", "-qm", "work")
+    with pytest.raises(FetchRefused, match="symbolic link"):
+        fx.fetch()
 
 
 # ------------------------------------------------------------------------------------ 9: the fake scorer child

@@ -23,9 +23,9 @@ from autoresearch import scorer, scoring, trial
 from autoresearch.agent import (
     CONTAINER_LIMITS,
     agent_run_command,
-    podman_env,
     write_env_file,
 )
+from autoresearch.trial import podman_env
 from scorer_helpers import (
     EVALUATOR,
     FLAGS,

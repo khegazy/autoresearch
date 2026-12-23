@@ -180,6 +180,7 @@ SPEC_EVENTS = {
     "planted.failed", "problem.opening_waits", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
     "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
+    "github.failed", "pr.rejection_lifted", "pr.merged", "pr.closed", "capability.rejected",  # pull requests and their polling (package F, D-143; spec Section 8)
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
     "backup.failed",  # run_backups: the nightly backup failed (spec Section 8 gains it with C1)
@@ -208,6 +209,8 @@ def test_the_event_table_has_exactly_the_events_of_section_8_and_the_watchdogs()
         ("agent.died", "owner", True, "operations"), ("lab.memory_pressure", "owner", True, "operations"),
         ("agent.folder_limit", "owner", False, "operations"), ("backup.failed", "owner", True, "operations"),
         ("wandb.failed", "owner", False, "operations"), ("agent.tool_refused", "professor", False, "research"),
+        ("github.failed", "owner", False, "operations"), ("pr.rejection_lifted", "owner", False, "research"), ("pr.merged", "journal", False, "research"),
+        ("capability.rejected", "journal", False, "research"),
     ],
 )  # fmt: skip
 def test_table_rows(name, audience, urgent, klass):

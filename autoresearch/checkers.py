@@ -287,8 +287,14 @@ def not_covered(head: str, review: str | None, status: str) -> Refusal:
     """Return the refusal for a commit that :meth:`Checkers.review_of` did not find ``covered`` (``failed``: ``review_failed``; else ``unreviewed``)."""
     if status == "failed":
         return Refusal("review_failed", f"commit {head[:12]} lies in the range of review {review}, which failed (or has the tree of a commit in it, or lies above a failed head that nothing can recheck): the commits of a failed range never count. After you fix the faults, ask for a recheck of {review} with request_review (recheck_of), or commit past its head and use that commit")  # fmt: skip
-    which = {"started": f"the lab started review {review} of it", "pending": f"review {review} of it has not been submitted yet"}.get(status, "no review of it has passed")  # fmt: skip
-    return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+    if status in ("started", "pending"):
+        which = (
+            f"the lab started review {review} of it"
+            if status == "started"
+            else f"review {review} of it has not been submitted yet"
+        )
+        return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+    return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: no review of it has passed and none is named for it. Ask for one with request_review")  # fmt: skip
 
 
 class AuditRefusedError(ValueError):
@@ -1001,8 +1007,8 @@ class Checkers:
         """Move each ``scored`` ``agent`` trial whose commit is covered to ``reviewed`` and then ``counted`` (phase 2; spec Sec. 4; Sec. 5.5.3, item 3).
 
         Run at every step and when a review is submitted, so a trial scored after its review also counts, and a restart finds the same moves.
-        The blocking tags of Sec. 4 (``capability_rejected``, ``refinement_reversed``, ``under_review``, ``alert_hold``) are other packages'
-        (F, G): they decide the ``counted`` move here. A ``reviewed`` trial that was ``counted`` once is left alone (``Submission.counted``), so a move
+        The blocking tags of Sec. 4 (``refinement_reversed``, ``under_review``, ``alert_hold``) are other packages'
+        (G): they decide the ``counted`` move here; ``capability_rejected`` is read from :meth:`~autoresearch.pulls.Pulls.blocked`: such a trial stays ``scored`` or ``reviewed``. A ``reviewed`` trial that was ``counted`` once is left alone (``Submission.counted``), so a move
         back from ``counted`` is not undone at the next step. Hidden runs and checkers' runs never move: they stay ``scored``.
         """
         sub, waiting = self.sub, {}
@@ -1014,13 +1020,25 @@ class Checkers:
                 and sub.state(t) in ("scored", "reviewed")
             ):
                 waiting.setdefault(run.approach, []).append(t)
+        blocked = (
+            sub.pulls.blocked(
+                {sub.runs[t].commit for ts in waiting.values() for t in ts}
+            )
+            if sub.pulls
+            else set()
+        )  # the capability_rejected tag (spec Sec. 5.5.6, item 4)
         for approach_id, trials in waiting.items():
             try:
                 covered = self.coverage(
                     sub.find(Approach, approach_id)[0],
                     {sub.runs[t].commit for t in trials},
                 ).covered
-                for t in (t for t in trials if sub.runs[t].commit in covered):
+                for t in (
+                    t
+                    for t in trials
+                    if sub.runs[t].commit in covered
+                    and sub.runs[t].commit not in blocked
+                ):
                     if sub.state(t) == "scored":
                         sub.move([t], "reviewed", review=covered[sub.runs[t].commit])
                     elif t in sub.counted:
@@ -1311,7 +1329,7 @@ class Checkers:
         return assignment
 
     def store(self, record: Record, body: str, assignment: Assignment) -> None:
-        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation.
+        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the postdoc (who waits for it, ``audit_pending`` and ``unreviewed``) and, for an audit or a review, the author of the checked work (and a review's requester).
 
         A failed audit of a candidate that a report names, which the postdoc accepted already (or the professor approved), emits
         ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.
@@ -1334,6 +1352,7 @@ class Checkers:
             else [
                 detail.get("author"),
                 *([detail.get("requested_by")] if record.KIND == "review" else []),
+                "postdoc",
             ]
         )
         seqs, minor = (
@@ -1426,20 +1445,25 @@ class Checkers:
         return {"audit": record.id}
 
     def own_test_runs(
-        self, agent_id: str, commit: str | None = None
+        self,
+        agent_id: str,
+        commit: str | None = None,
+        exclude: frozenset[str] = frozenset(),
     ) -> tuple[dict[str, int], str | None]:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
         A run is judged by its state, not by whether an exit code exists: *in flight* (:data:`~autoresearch.submission.IN_FLIGHT`); a
-        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed`` or ``invalid``, or a nonzero
-        exit code, so a timeout or an out-of-memory kill counts); *passed* (exit code ``0``); or none of these (cancelled), which is neither.
+        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed``, or a nonzero exit code,
+        so a timeout or an out-of-memory kill counts); *passed* (a finished run with exit code ``0``, whatever its state: the test template
+        writes no ``prediction.npy``, so the scorer ends every such run ``invalid``, see ``docs/design/test_lab.qmd``, "The trial ends invalid"); or none of these
+        (cancelled, or ended with no exit code), which is neither.
         ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
         newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
         highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
-        has not passed. With ``commit`` only the runs at that commit count.
+        has not passed. With ``commit`` only the runs at that commit count; runs at a commit of ``exclude`` never count.
         """
         sub = self.sub
-        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test" and commit in (None, r.commit)}  # fmt: skip
+        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test" and commit in (None, r.commit) and r.commit not in exclude}  # fmt: skip
 
         def outcome(t: str) -> str:
             x, state = sub.results.get(t), sub.state(t)
@@ -1447,7 +1471,7 @@ class Checkers:
                 return "open"
             if sub.last[t].get("failure") in LAB_FAULTS:
                 return "fault"
-            if state in ("failed", "invalid") or (x and x.finished_at and x.exit_code):
+            if state == "failed" or (x and x.finished_at and x.exit_code):
                 return "failed"
             return "passed" if x and x.finished_at and x.exit_code == 0 else "fault"
 
@@ -1487,14 +1511,16 @@ class Checkers:
         )
 
     def submit_review(self, agent: Agent, a: SubmitReview) -> dict[str, Any]:
-        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch to have passed (:meth:`own_test_runs`). Ends the session.
+        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch at the head of its range (or its branch tip) to have passed (:meth:`own_test_runs`). Ends the session.
 
         A ``fail`` carries at least one ``blocker`` or ``major`` finding and a ``pass`` none (``minor`` findings go to the author as news). Only a
         ``pass`` vouches: each commit in ``vouched`` lies in the range and in the assignment's ``commits``, and unless it is the head a ``review_test``
         of the reviewer at that commit has passed (Q-REVIEW-1).
         """
         assignment = self.open_assignment(agent)
-        tests, why = self.own_test_runs(agent.lab_id)
+        tests = self.own_test_runs(agent.lab_id)[
+            0
+        ]  # every run of the review counts in tests_run
         serious = [f for f in a.findings if f.severity != "minor"]
         if a.verdict == "fail" and not serious:
             raise Refusal("invalid", "a fail needs at least one finding of severity blocker or major: minor findings alone do not fail a review (they reach the author with a pass)")  # fmt: skip
@@ -1518,8 +1544,13 @@ class Checkers:
                 "invalid",
                 "a review needs one finished review_test run of yours: run the tests with submit_checker_trial first",
             )
-        if a.verdict == "pass" and why:
-            raise Refusal("invalid", f"the review cannot pass: {why}")
+        # A pass rests on the runs at the head or at the tip of the review branch: a run at another commit to vouch for tests other code.
+        at_head, why = self.own_test_runs(
+            agent.lab_id,
+            exclude=frozenset(assignment.detail.get("commits", [])) - {head},
+        )
+        if a.verdict == "pass" and (why or not at_head["passed"]):
+            raise Refusal("invalid", f"the review cannot pass: {why or 'no review_test of yours at the head of your range (or your branch tip) has passed'}")  # fmt: skip
         detail = assignment.detail
         fields = {n: getattr(a, n) for n in SubmitReview.model_fields if n != "body"}
         record = self.make(

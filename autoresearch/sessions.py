@@ -58,11 +58,12 @@ from autoresearch.agent import (
     STANDIN_DESK,
     STANDIN_STOP_HOOK,
     STANDIN_STOPPED,
+    UNMOUNTABLE,
     WORK_DIR,
+    AbsPath,
     agent_run_command,
     check_private,
     lab_name,
-    podman_env,
     read_claude_token,
     write_env_file,
     write_first_run_state,
@@ -72,7 +73,7 @@ from autoresearch.git_fetch import lab_git
 from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
-from autoresearch.trial import _IMAGE, utc_now, write_durable
+from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,80 @@ class SessionStartError(RuntimeError):
     """The container did not start (after the retries of :data:`START_ATTEMPTS`)."""
 
 
+NOT_UP = "the container did not appear in time"  # what a start that never showed a container reports
+
+
+def start_failure(name: str, attempt: int, text: str) -> SessionStartError:
+    """Return the error of a container that did not come up: the one text every start failure has, whoever raises it."""
+    return SessionStartError(
+        f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
+    )
+
+
+class ScriptedAgent(BaseModel):
+    """One ``lab_manager.scripted`` entry: the command that replaces ``claude`` for a slot, and the role file it gets.
+
+    PRIVATE REPOSITORY ONLY, and only in a test lab (``lab.professor: stand_in``; ``LabYaml`` checks both).
+    The role file is mounted at :data:`~autoresearch.agent.ROLE_FILE` of that slot's containers alone, so it may hold
+    material no other agent may see (the planter's scenario, phase 2 Section 4 item 7).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    command: list[str] = Field(min_length=1)
+    role_file: AbsPath
+
+    @field_validator("role_file")
+    @classmethod
+    def _mountable(cls, path: Path) -> Path:
+        if UNMOUNTABLE.search(str(path)):
+            raise ValueError(
+                f"{path}: a colon, comma or space cannot be in a path that podman-hpc mounts"
+            )
+        return path
+
+    def check_role_file(self, refused: Sequence[Path]) -> Path:
+        """Return the role file if only this slot's container can read it.
+
+        Every container runs as the owner's user id, so file modes keep no agent out of a file another agent's mount
+        shows it: the mounts alone decide. The file must be mode 600 in a mode-700 folder of yours, neither a link
+        (:func:`check_private`), and must not lie in any of ``refused`` (:func:`agent_reachable_paths`).
+
+        Raises
+        ------
+        ValueError
+            If it fails any of these. The text names the file: it is for the owner, never for an event.
+        """
+        check_private(self.role_file.parent, folder=True)
+        check_private(self.role_file)
+        real = self.role_file.resolve()
+        if hit := next((r for r in refused if real.is_relative_to(r.resolve())), None):
+            raise ValueError(
+                f"{self.role_file} lies in {hit}, which an agent's container mounts or which holds a lab secret"
+            )
+        return self.role_file
+
+
+def agent_reachable_paths(
+    root: Path,
+    sockets: Path,
+    mounts: Mapping[str, Path],
+    claude_token: Path,
+    state: Path,
+    also_refused: Sequence[Path] = (),
+) -> list[Path]:
+    """Return the host folders a scripted role file may not lie in: what some agent's container mounts, and the lab's secrets.
+
+    The mounts are those of :meth:`Sessions.start`: ``mounts`` (notebook, library, hooks, mirror, site hook), the agents' clones and
+    homes and the stand-in's folder, the sockets folder and the managed settings. The secrets are the folder of the Claude token
+    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. ``also_refused`` are the
+    other places whose contents reach a container or that hold a lab secret: the stand-in's materials (copied into its home), each
+    template's ``data`` (mounted into the trials) and the folder of the W&B key (never in a container), named by ``serve``, the
+    one place that knows them. The private repository as a whole is not
+    refused: mounting one file of it shows nothing else.
+    """
+    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets", *also_refused]  # fmt: skip
+
+
 class LabManagerConfig(BaseModel):
     """The ``lab_manager`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults.
 
@@ -205,6 +280,12 @@ class LabManagerConfig(BaseModel):
         ``lab.yaml`` and by nothing an agent can write. With the token file holding
         :data:`~autoresearch.agent.REHEARSAL_TOKEN`, a real ``claude`` is refused
         (:func:`~autoresearch.agent.read_claude_token`).
+    scripted : dict of str to ScriptedAgent
+        Test labs only: a command and role file for single agent slots, while every other agent runs the real
+        ``claude`` with the real token. The key is a student slot (``student3``, which its successors ``student3-g2``
+        keep) or a role (``postdoc``, ``skeptic``, ...); a slot key wins over a role key, and ``agent_command`` is
+        what an agent without an entry gets. A scripted launch is handed the placeholder token whatever the token file
+        holds (:func:`~autoresearch.agent.read_claude_token`, ``slot_scripted``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -218,6 +299,20 @@ class LabManagerConfig(BaseModel):
     agent_folder_max_files: int = Field(200_000, ge=1)
     nudge_min_minutes: float = Field(5, gt=0)
     agent_command: list[str] | None = None
+    scripted: dict[str, ScriptedAgent] = {}
+
+    @field_validator("scripted")
+    @classmethod
+    def _slots(cls, scripted: dict[str, ScriptedAgent]) -> dict[str, ScriptedAgent]:
+        if bad := [
+            k
+            for k in scripted
+            if not re.fullmatch(rf"(?:{'|'.join(ADMISSION_RANK)})|student[1-8]", k)
+        ]:
+            raise ValueError(
+                f"scripted keys are a role or a student slot (student1 to student8), not {bad}"
+            )
+        return scripted
 
 
 class ModelEffort(BaseModel):
@@ -477,7 +572,7 @@ class Sessions:
     sockets : pathlib.Path
         The sockets folder: ``tmux.sock``, ``env/`` and ``agents/<id>/`` (spec Section 1.2).
     podman_scratch : pathlib.Path
-        ``containers.podman_scratch``; see :func:`autoresearch.agent.podman_env`.
+        ``containers.podman_scratch``; see :func:`autoresearch.trial.podman_env`.
     agents : AgentsConfig
     config : LabManagerConfig
     agent_flags : Sequence[str]
@@ -517,6 +612,9 @@ class Sessions:
     role_dir: Path
     mounts: Mapping[str, Path]
     api: httpx.Client
+    also_refused: Sequence[
+        Path
+    ] = ()  # further host paths a scripted role file may not lie in (``agent_reachable_paths``)
     standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
@@ -893,8 +991,23 @@ class Sessions:
                 (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
             )
             env_file = self.sockets / "env" / f"{agent_id}.env"
+            script = self.config.scripted.get(
+                agent_id.split("-")[0]
+            ) or self.config.scripted.get(role_of(agent_id))  # the slot, else the role
+            command = script.command if script else self.config.agent_command
+            role_file, refused = self.role_dir / f"{role_of(agent_id)}.md", None
+            if script:
+                try:
+                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state, self.also_refused))  # fmt: skip
+                except (
+                    OSError,
+                    ValueError,
+                ) as error:  # carried out below, where a container that does not come up fails
+                    refused = error
             token = read_claude_token(
-                self.claude_token, real_claude=self.config.agent_command is None
+                self.claude_token,
+                real_claude=command is None,
+                slot_scripted=script is not None,
             )
             env_file.parent.mkdir(mode=0o700, exist_ok=True)
             env_file.unlink(missing_ok=True)
@@ -988,8 +1101,8 @@ class Sessions:
                     clone=None if standin else work / "clone",
                     socket_dir=None if standin else self.sockets / "agents" / agent_id,
                     managed_dir=None if standin else self.root / "claude-code",
-                    role_file=self.role_dir / f"{role_of(agent_id)}.md",
-                    read_only_mounts=mounts, command=self.config.agent_command,
+                    role_file=role_file,
+                    read_only_mounts=mounts, command=command,
                 )  # fmt: skip
                 if not keep_record:
                     # A record that says ``running`` is a session the lab manager lost (a crash):
@@ -1012,6 +1125,13 @@ class Sessions:
                 self.tools_listed.discard(agent_id)
                 try:
                     self.end(agent_id)
+                    if refused:  # fails like any container that did not come up: the owner's log has the reason, an event must not say that this slot is scripted
+                        logger.error(
+                            "%s: its scripted role file is refused: %s",
+                            agent_id,
+                            refused,
+                        )
+                        raise start_failure(name, 1, NOT_UP) from refused
                     self._launch(name, argv)
                 except Exception:
                     if not keep_record:
@@ -1041,7 +1161,7 @@ class Sessions:
                 ";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "on",
             )  # fmt: skip
             deadline = time.monotonic() + START_TIMEOUT_S
-            text = "the container did not appear in time"
+            text = NOT_UP
             while time.monotonic() < deadline:
                 # "running", not merely existing: a start that fails in the network helper
                 # creates the container first ("created", then removed by --rm; measured). `ps`, not
@@ -1058,9 +1178,7 @@ class Sessions:
                 name
             )  # a client still mounting the image after START_TIMEOUT_S is ended like any other (D-117)
             if _TRANSIENT not in text or attempt == START_ATTEMPTS:
-                raise SessionStartError(
-                    f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
-                )
+                raise start_failure(name, attempt, text)
             logger.warning(
                 "%s: transient start failure, trying again: %s", name, text[-200:]
             )

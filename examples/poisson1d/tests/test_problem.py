@@ -1,6 +1,6 @@
 """Tests of the Poisson problem family that a review of a change to ``poisson1d`` runs (``project.test_paths``).
 
-Plain ``unittest`` tests: the trial image has no test framework (``poisson1d.run_tests``). A reviewer adds its own ``test_*.py``
+Plain ``unittest`` tests: the trial image has no test framework (``poisson1d/run_tests.py``). A reviewer adds its own ``test_*.py``
 files beside this one.
 """
 

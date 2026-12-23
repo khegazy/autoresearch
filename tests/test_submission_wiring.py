@@ -23,6 +23,7 @@ from helpers import (
     make_lab,
     make_submission,
     run_serve,
+    serving,
     stop_serve,
     wait_for,
 )
@@ -233,7 +234,7 @@ def test_serve_with_templates_offers_the_tools_and_writes_the_lab_files(lab):
         git(folder, "commit", "-qm", "x")
     lab.sockets = start(lab.private, base=lab.holder)
     wait_for(
-        lambda: (lab.sockets / "agents" / "student1-g1" / "proxy.sock").is_socket(),
+        lambda: serving(lab.sockets / "agents" / "student1-g1" / "proxy.sock"),
         "the proxy",
     )
     token = (lab.state / "agents" / "student1-g1" / "proxy_token").read_text().strip()
@@ -271,7 +272,7 @@ def test_serve_logs_an_error_when_lab_yaml_has_no_templates_and_still_starts_wit
     process = run_serve(lab)
     try:
         wait_for(
-            lambda: (lab.sockets / "agents" / "student1-g1" / "proxy.sock").is_socket(),
+            lambda: serving(lab.sockets / "agents" / "student1-g1" / "proxy.sock"),
             "the proxy",
         )
         assert "has no `templates`" in (lab.root / "driver.err").read_text()

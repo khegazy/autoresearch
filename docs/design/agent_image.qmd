@@ -54,7 +54,7 @@ the container.
 ## 3. Starting an agent
 
 `agent_run_command(...)` returns the argument list of one `podman-hpc run`; the lab manager
-runs it with `env=podman_env(scratch)`, an environment of `PATH`, `HOME` and `SCRATCH` only
+runs it with `env=podman_env(scratch)`, an environment of `PATH`, `HOME`, `SCRATCH` and `USER` only (`trial.podman_env`)
 (podman-hpc otherwise turns on host mounts from `MOUNT_*` and `ENABLE_*` variables and writes
 `$SCRATCH/storage`). Unit tests (`tests/test_agent.py`) fix the exact list; the site tests
 start containers with it.

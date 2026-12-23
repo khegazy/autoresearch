@@ -64,11 +64,16 @@ agents:
   image: localhost/autoresearch-agent@sha256:<agent-digest>
   # Required. The profile in use; its roles name the model and effort each agent gets.
   profile: main
-  # Required. A profile needs the roles `postdoc` and `student`. `effort` is low, medium, high, xhigh or max.
+  # Required. A profile needs the roles `postdoc` and `student`, and from lab.phase 2 also `skeptic`, `reviewer` and
+  # `investigator`. `effort` is low, medium, high, xhigh or max.
   profiles:
     main:
       postdoc: {model: claude-sonnet-5-5, effort: medium}
       student: {model: claude-sonnet-5-5, effort: medium}
+      # From lab.phase 2 also the checkers (refused otherwise).
+      skeptic: {model: claude-sonnet-5-5, effort: medium}
+      reviewer: {model: claude-sonnet-5-5, effort: medium}
+      investigator: {model: claude-sonnet-5-5, effort: medium}
 
 # Required. Spending limits in node-hours (one node for one hour).
 budget:

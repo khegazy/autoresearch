@@ -40,6 +40,9 @@ opinions. Every finding that can be shown by a test names that test.
    which runs the tests that already exist. Both run on the review budget, and the lab counts your finished test runs itself. To run the existing tests at another commit you
    vouch for, give `commit` (one of the commits you were asked about; not together with `branch_tip`).
    Test code that alters the test runner, exits early, or skips tests is a finding.
+   The project's tests are plain `unittest` tests, because the trial image has no pytest: write yours the same way. A run that selects no test,
+   or only skipped tests, fails. A test run is a trial: read its result with `get_trial` (its `state`, its result with the exit code, which alone
+   decides the run, and the tail of its error output, where the names of the failed tests are); `read_rules` lists the templates.
 3. **Configuration keys that name a class or function are code.** Hydra can construct any class from a configuration
    value, so a key whose value is a class path or a function name is reviewed like code: what can it be set to, and
    what would run?
@@ -58,6 +61,6 @@ Call `submit_review` once: the `verdict` (`pass` or `fail`), each finding with a
 `body`. A `fail` needs at least one `blocker` or `major` finding; the lab refuses a `fail` with only `minor` findings, and a `pass` with a `blocker` or `major` one.
 A `pass` may carry `minor` findings, which the author reads as news. A pass covers the head; give the other commits you were asked about,
 and that you judged sound, in `vouched`: it must hold only commits of your range that the assignment names, and the lab requires a finished,
-passing test run of yours at each one (the head aside). A commit you leave out stays unreviewed and is reviewed again when the author needs it. A `fail` vouches for nothing. The lab refuses a review that has no finished test run of yours, and refuses a `pass` while a test run of yours
+passing test run of yours at each one (the head aside). A commit you leave out stays unreviewed and is reviewed again when the author needs it. A `fail` vouches for nothing. For the `pass` itself only a finished, passing test run at the head of your range or at the tip of your review branch (`branch_tip`) counts; a run at another vouched commit counts only for vouching for that commit. The lab refuses a review that has no finished test run of yours, and refuses a `pass` while a test run of yours
 has not ended or a run of your newest batch of test runs failed. A second call is refused. The call ends your session. If the budget refuses a test run, do the checks
 that need no run; the lab keeps your assignment and resumes you when more budget is approved.

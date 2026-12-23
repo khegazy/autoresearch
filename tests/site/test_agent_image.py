@@ -25,10 +25,10 @@ from autoresearch.agent import (
     CONTAINERFILE_DIR,
     agent_run_command,
     build_image,
-    podman_env,
     write_env_file,
     write_managed_settings,
 )
+from autoresearch.trial import podman_env
 
 pytestmark = [
     pytest.mark.site,

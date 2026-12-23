@@ -37,7 +37,6 @@ import time
 from pathlib import Path
 
 import pytest
-from autoresearch.agent import podman_env
 from autoresearch.records import (
     Problem,
     RunResult,
@@ -46,6 +45,7 @@ from autoresearch.records import (
     write_record,
 )
 from autoresearch.submission import CancelTrial, SubmitTrial, WorkingEvaluator
+from autoresearch.trial import podman_env
 from autoresearch.trial_tools import NominateCandidate, TrialTools
 
 from helpers import (

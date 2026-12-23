@@ -71,9 +71,11 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("podman-hpc") is None, reason="needs podman-hpc"),
 ]
 STUDENT, MATE, POSTDOC = "student1-g1", "student2-g1", "postdoc"
-HIDDEN_ID = re.compile(
-    r"(?<![A-Za-z0-9])(?:HB|H|L)-[0-9]{4,}"
-)  # spec Sec. 3.4 (R-VIEW): hidden run and batch ids
+CHECKERS = [
+    "skeptic-T-000001",
+    "reviewer-RV-001",
+    "investigator-IV-001",
+]  # AGENT_TABLE (tests/proxy/conftest.py)
 
 # Runs in the container. ``call`` is what an agent's own client does: HTTP with Basic login to the
 # forwarder (127.0.0.1:8000), which relays to the proxy socket. ``/work/cfg.json`` is the test's input.
@@ -666,27 +668,33 @@ def evaluated(tmp_path):
     return lab
 
 
+@pytest.mark.parametrize("agent_id", [STUDENT, *CHECKERS])
 def test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_material(
-    agents, real, evaluated
+    agents, real, evaluated, agent_id
 ):
     """S18: from inside an agent container, a search of the disk and of every proxied and ``/lab/v1`` route finds no reference, case, ranking or evaluator code.
 
     The notebook, library and mirror are mounted as in production. Planted marks in the private
     folder, the hidden case set (references and inputs), the evaluator, the ranking and the rule,
     the score of every hidden run and hidden ids are searched for in every file of the container,
-    in every GET route of the student's list, every lab tool (called with no arguments, and the
-    read tools with real ones), the tool list and the hooks.
+    in every GET route of the role's list (``ROLE_ROUTES``), every lab tool (called with no
+    arguments, and the read tools with real ones), the tool list and the hooks. It runs for a
+    student and for each checker (spec Sec. 5.5.9, item 2: a skeptic, a reviewer and an
+    investigator get no hidden mount and read no hidden route). The lab is the made-up lab of phase 1,
+    so a checker is offered the tools every role has; the tools only a checker has are searched in
+    process by ``tests/test_hidden_material_phase2.py``. Each search finds its own control mark
+    in the agent's clone, and no other agent's.
     """
-    lab, student = evaluated, real.proxy.agents[STUDENT]  # noqa: F811
+    lab, caller = evaluated, real.proxy.agents[agent_id]  # noqa: F811
     mirror = lab.root / "mirror.git"
     subprocess.run(["git", "init", "-q", "--bare", mirror], check=True)
     library = lab.root / "library"
     library.mkdir()
     real.proxy.proxy._lab_tools = lab.handler  # the proxy now serves this lab's tools
     mounts = {"/lab/notebook": lab.notebook, "/lab/library": library, "/lab/mirror.git": mirror,
-              "/opt/lab/hooks": agents.roots[STUDENT] / "hooks"}  # fmt: skip
+              "/opt/lab/hooks": agents.roots[agent_id] / "hooks"}  # fmt: skip
     control = f"CONTROL-{uuid.uuid4().hex[:8]}"
-    (agents.roots[STUDENT] / "clone" / "control.txt").write_text(control)
+    (agents.roots[agent_id] / "clone" / "control.txt").write_text(control)
     names = [
         "lab.yaml",
         "full_eval.py",
@@ -695,11 +703,11 @@ def test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_mater
         "ref.txt",
         "cases.yaml",
     ]
-    disk = agents.python(STUDENT, DISK, cfg={"markers": [*lab.marks, control], "names": names}, read_only_mounts=mounts)  # fmt: skip
+    disk = agents.python(agent_id, DISK, cfg={"markers": [*lab.marks, control], "names": names}, read_only_mounts=mounts)  # fmt: skip
     assert [h[2] for h in disk["hits"]] == [control], disk["hits"]
     gets = [
-        (method, API + re.sub(r"\{self\}", student.api_id, re.sub(r"\{(?:n|msg)\}", "1", re.sub(r"\{\}", "1.1", template))))
-        for method, template in (line.split(" ", 1) for *_, line, _name in ROLE_ROUTES["student"])
+        (method, API + re.sub(r"\{self\}", caller.api_id, re.sub(r"\{(?:n|msg)\}", "1", re.sub(r"\{\}", "1.1", template))))
+        for method, template in (line.split(" ", 1) for *_, line, _name in ROLE_ROUTES[caller.role])
         if method == "GET" and not template.startswith(("/wait", "/messages/ws"))
     ]  # fmt: skip
     trial = next(t for t in lab.sub.runs if t.startswith("T-"))
@@ -708,8 +716,8 @@ def test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_mater
         "tool_args": {"leaderboard": [{"problem": "P-001"}], "get_trial": [{"trial": trial}]},
         "forbidden_tools": ["hold_queue", "resume_queue", "pause", "allocate_budget", "agree_approach", "record_verdict", "reply_request"],
     }  # fmt: skip
-    seen = agents.python(STUDENT, ROUTES, cfg=cfg)
-    assert len(seen) > 40 and seen["/lab/v1/tools"][0] == 200
+    seen = agents.python(agent_id, ROUTES, cfg=cfg)
+    assert len(seen) > len(gets) and seen["/lab/v1/tools"][0] == 200
     names_offered = {t["name"] for t in json.loads(seen["/lab/v1/tools"][1])["tools"]}
     assert not names_offered & {
         "hold_queue",
@@ -724,12 +732,12 @@ def test_s18_a_scripted_search_of_the_disk_and_every_route_finds_no_hidden_mater
             '"ok":true', '"ok": true'
         ), name
     for route, (_, text) in seen.items():
-        assert not [m for m in lab.marks if m in text] and not HIDDEN_ID.findall(
+        assert not [m for m in lab.marks if m in text] and not pings._HIDDEN_ID.findall(
             text
         ), (route, text[:300])
     assert (
         seen[f"tool get_trial{json.dumps({'trial': trial})}"][0] == 200
-    )  # the search read real results
+    )  # the search read real results (every role has this tool)
 
 
 def test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_reads_shows_a_hidden_value(
@@ -773,9 +781,9 @@ def test_s18_after_a_scripted_full_evaluation_nothing_an_agent_or_the_stand_in_r
     for when in ("before", "after"):
         texts = readable()
         for name, text in texts.items():
-            assert not [s for s in secrets if s in text] and not HIDDEN_ID.findall(
-                text
-            ), (when, name)
+            assert not [
+                s for s in secrets if s in text
+            ] and not pings._HIDDEN_ID.findall(text), (when, name)
         entries = [d for d in acceptance_decisions(lab)]
         history = texts.get("history", "")
         assert (len(entries), '"kind": "acceptance"' in history.replace('"kind":"acceptance"', '"kind": "acceptance"')) == ((0, False) if when == "before" else (1, True)), (when, entries)  # fmt: skip

@@ -1,4 +1,4 @@
-# Config of `python -m poisson1d.run_tests`, the program a reviewer's `review_test` trial runs
+# Config of `python -P poisson1d/run_tests.py`, the program a reviewer's `review_test` trial runs
 # (docs/design/test_lab.qmd, "Review tests"). The lab passes the seed and the number of rounds as
 # `seed=<n>` and `tests.rounds=<n>`; a reviewer selects tests with `tests.path`, `tests.pattern` and `tests.name`.
 # A direct run writes Hydra's folder to scratch, as the training entry does; the trial launcher overrides it.

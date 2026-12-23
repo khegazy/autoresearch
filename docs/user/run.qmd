@@ -244,8 +244,9 @@ After a login-node reboot, a crash, or an update of the code, you start the lab 
 
 ### 10. Run the self-check {#self-check}
 
-The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, and the attack tests
-that prove the walls around the agents hold.
+The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, from phase 2 the
+hidden case set and the planted methods file (it prints counts, never their content), and the attack tests that prove
+the walls around the agents hold.
 
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. Wait until the lab has written its first nightly backup (after `backup.time`, by default 03:00). The check
@@ -254,7 +255,10 @@ that prove the walls around the agents hold.
    ```bash
    uv run autoresearch self-check ~/projects/autoresearch/private/<lab>
    ```
-   It prints one line per check (`PASS`, `FAIL` or `MISSING`) and exits with 0 only if every check passed.
+   It prints one line per check (`PASS`, `FAIL`, `MISSING` or `NOTE`) and exits with 0 only if every line is `PASS` or
+   `NOTE`. A `NOTE` is for something you may want to know that is not a fault, for example a phase 2 lab with no planted
+   methods file; it does not change the exit code. A failing line names the file and the kind of fault (a line number, or
+   the field and its error type), never a word of the file.
 
 How it works: [backup and the self-check](../design/backup.qmd).
 :::

@@ -3153,3 +3153,214 @@ same function (`owner_section`, through `section_numbers`), so a typed number th
 limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
 page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
 cached.
+
+**D-143. Pull requests, polling, the pending branch and the stand-in's buttons (package F of the Phase 2 build, 23 Dec 2026).**
+Built in `autoresearch/pulls.py` (`Pulls`), as spec Section 5.5.6 says unless listed here. Where the spec was silent or unclear I decided as follows.
+(1) *Poll by number, not by list:* each open pull request is read with `GET /pulls/{n}` (GitHub REST API documentation, "Pull requests", API version
+2022-11-28: `state`, `merged`), because the list endpoint returns 30 pull requests a page and would need paging for a repository that keeps old ones;
+the lab has its own record of each pull request it opened (`state/pulls/PR-<n>.json`, `records.PullRequest`) and polls only the open ones. (2) *Opening
+is idempotent:* before it creates, `open_pull_request` lists the open pull requests of the head `<owner>:lab/<A-id>` (`GET /pulls?state=open&head=...`,
+documented "in the format of `user:ref-name`") and adopts one it finds (a crash between the call and the record would otherwise leave a pull request
+the lab does not know and a second create refused with 422); a call with the head the record already has changes nothing (`status: unchanged`). The
+branch is pushed with `+`, because `lab/<A-id>` is the lab's own and an author may rebase. (3) *No working tree for merges:* the spec says "in a
+lab-only worktree"; I use `git merge-tree --write-tree` and `git commit-tree` in the lab's clone (git 2.51; exit status 1 means conflicts), so no file of an
+agent's commit is written to the host, no filter or hook can run, and nothing needs cleaning up. The identity and the dates are fixed, so the same two
+parents give the same commit and a rerun after a crash finds the commit it made. (4) *A new refusal code* `github_unavailable` (spec Sec. 5.1) for a
+push or a call that failed; the call changed nothing and may be repeated. (5) *The `capability_rejected` tag is derived, not stored:* `Pulls.blocked`
+returns the commits that hold the head of a pull request with that decision and are not on `main`; `Checkers.count` skips their trials, and `Pulls.step`
+moves a `counted` one back to `reviewed`. The tag covers `agent` trials (a student's), whatever their state, also those scored after the rejection. The
+decision is written by the lab code only (the owner's close seen by the poll: `by: owner`; the stand-in's button: `by: stand_in`); `records._BY` is
+not tightened, because an earlier test writes it as `lab_manager`. (6) *`pending_capabilities`:* a run's list is the open pull requests whose head is an
+ancestor of its commit, taken when the run record is made (`Submission.add_batch`); a report's is the union of its trials' lists. (7) *Fetching a merge back:*
+GitHub's `main` is fetched into `refs/lab/github-main`, adopted only if the lab's `main` is its ancestor (the lab never goes back), then written to the lab's
+`refs/heads/main` with `update-ref` (`project/`'s working tree is never used: the_lab.api checks out in its own folders), pushed to the mirror as `main` and
+to `project-hidden/` as `refs/lab/main` (a push to its checked-out `main` would be refused). No tree check is made on it: gate 3.4 already held every
+pull request's commits to the protected files, and what the owner merges himself is his. (8) *A conflict stays out until the head changes:* the record's
+`conflict` flag is set when the pull request does not merge into the pending branch and is never cleared except by an update with a new head (a new record).
+(9) *The lab's lock is held during a call:* a call has a 20 s timeout and the poll runs every `github.poll_minutes`; a failed poll is logged, the lab goes
+on, and four failures in a row send the owner one `github.failed` ping (journal and owner, operations class). (10) *Events:* `pr.opened` and `pr.conflict`
+(professor ping; `pr.conflict` is also news for its author, `data.agent`, or for the postdoc when it is a bug fix's conflict with a reference),
+`pr.merged`, `pr.closed` and `capability.rejected` (journal; the last is news for each student whose trials ran on the pull request, once each). (11)
+*The buttons:* the stand-in's console has a "Pull requests" page (`/pulls`, only where `github` is set) listing each open pull request with "merge" and "close"; merge is
+`PUT /pulls/{n}/merge` with `sha` (GitHub refuses it if the head moved) and the merge token, close is `PATCH state=closed` with the ordinary token and writes
+the decision at once, so the next poll does not write it twice. (12) *The token:* read from its file at each call and only then (`Pulls.secret`);
+it is in the `Authorization` header, or in the environment of one git call for the credential helper whose user name is the repository's owner; every
+exception text that could hold it is cleaned (`***`). `check_private` runs on both files at the start, and a `merge_token_file` in a lab whose professor is
+not the stand-in stops the start (`Pulls.__init__`). Tests: `tests/test_pulls.py` (fake GitHub on `httpx.MockTransport`, a local bare repository as the git side) and
+`tests/site/test_pulls_site.py` (the real private repository, on its own throw-away base branch, which it deletes). *Reverse if:* a repository's pull requests
+outgrow polling one by one (use the list with `since` paging), or the owner wants the merge in a real worktree.
+
+*Added after the security scan (23 Dec 2026), three changes to the above.* (13) *A rejection is not walked round:* `PullRequest.heads` keeps every head the pull request has
+had, appended at each update (`head` is the last; one field, no second record), and `Pulls.blocked` tests all of them, so a trial at an older head is tagged too. A run whose
+`pending_capabilities` names a rejected pull request is blocked as well, wherever its commit is (unless it is on `main`). `open_pull_request` refuses (`invalid`) a head that is or
+holds a rejected head, before anything is pushed or called, so closing a pull request and opening it again under a new number does not work. (14) *Coverage is checked at each use:*
+`Pulls.usable(pr)` (no rejected head, and `Checkers.review_of` says `covered` now) gates the pending branch (`rebuild`), the bug-fix merge into a reference and the reruns of a
+`reference_change` (`reference_runs`); there is no second coverage test. (15) *The pending branch follows coverage:* `step` rebuilds it when `covered_open()` (the open, non-conflicting,
+usable pull requests) differs from what the branch holds, so a head whose review fails later drops out at the next step, and one that passes comes in. The cost is one `review_of` per
+open pull request per step.
+
+*Second round of the scan.* (16) *Workflow files:* GitHub runs the workflows of a pushed branch with the repository's secrets, so `open_pull_request` refuses (`invalid`), before any push
+or call, a head with any commit that touches a path under `.github/` (`git rev-list --full-history main..head -- .github`; checked in every commit, so adding and removing a workflow is caught).
+I did this in `pulls.py` and did not make `.github/**` always protected in `check_tree`, because that check sees a fetched tip only, and adding a second rule for the same thing in
+`git_fetch` would give two sources of truth. The token must not have the Workflows permission and no secret may be exposed to `lab/*` branches: setup step 15 and the design page say
+so; the lab cannot enforce them. (17) *Stacked references:* `TrialTools.reference` skips a `reference_change` whose commit is blocked, besides one whose source was rejected, and
+`reference_runs` merges only onto a reference that is not blocked, so the still-usable fixes are made again on the clean reference (the rejected one's `reference_change` stays in the log). (18) *Rejection order:*
+`Pulls.reject` writes the decision first (skipped if one exists), then saves the record as closed; a crash between them is repaired by the next poll. Each step writes the
+decision (by `lab_manager`, or by the actor the record names) for any closed record that has none.
+
+*Third round (adversarial review of package F, 23 Dec 2026).* (19) *The merge button* refuses (`invalid`) a pull request that is not `usable` now (a review that covered the head has failed since, or the head holds a rejected head), and the stand-in's page says so in the row. *Same tree:* `blocked` also takes a commit whose tree is the tree of a rejected head (a recommit of the same files). A cherry-pick of the change onto another base is not caught: it is a new commit with its own review, which sees the change (the lead's ruling). (20) *A failed update:* the new head is pushed and written into `heads` before GitHub is asked to change the title and body, and "unchanged" is decided from GitHub's own head, title and body, so a retry finishes the update; the refusal says when the branch was pushed. (21) *Lost records:* each poll makes one list call and takes up a pull request of a lab branch that has no record. A pull request from a fork is not taken up (its `head.repo` must be this repository). (22) *One merge does not stop the poll:* each pull request is polled in its own `try`; a `fetch_main` that cannot be adopted counts as a failed poll and the others go on. (23) *GitHub's answers are checked:* `call(expect=dict|list)`, `numbered`, `merged is True`, and `KeyError`, `TypeError`, `AttributeError` and `ValueError` are treated as a failed call, as `library.py` does. (24) *Every head stays reachable:* one ref per head, `refs/lab/pulls/PR-<n>-<sha>`; `blocked` skips a head the clone does not hold (git keeps every ancestor, so no commit of the clone holds it). (25) *The actor of a close* is written into the record (`closed_by`) before GitHub is asked, so a poll that repairs a close names the stand-in, not the owner; an update keeps the record's `state`. (26) *Code shape:* `Pulls` no longer copies settings or checkers (read from `sub` at use; the test rig puts `sub.checkers` back while it submits a trial), `FIXED` is the two dates only (the identity is `records.IDENTITY`), the capped read is `library.read_capped`, `holds`, `covered_open` and `open_record` are folded (`holding` and `usable` remain, each used by several callers), the decision log is read again only when its file changed, and `memo` is cleared at `MEMO_MAX` entries.
+
+*Fourth round (second scan of the third round).* (27) *Nothing is read back from GitHub's text:* `open_pull_request` writes `state/pulls/intent-<A-id>.json` (`records.PullIntent`: head, review, `bug_fix`, `finding`) before the push, and the poll's take-up of a pull request with no record uses it (only when its head is the pull request's head), after checking again that the finding exists, is the student's and is not retracted; otherwise `bug_fix` is false. The body is never parsed. Each item of the list is handled in its own `try`. (28) *The attempt is on record before the push; the head is what GitHub has:* a record gets the new head in `heads` before the push (so a failed or cut-off push over-covers at worst) but its `head` stays what GitHub has (a push that failed leaves nothing changed that matters, and the refusal says that nothing reached GitHub). A new pull request has its intent. After every poll the record's `head` is GitHub's validated head sha, and the sha joins `heads` if it is new, *before* the poll handles `merged` or `closed`, so a rejection covers what GitHub shows. The pending branch and the references use `head` only; `heads` is for blocking only. (29) *A tree anywhere in `main..c`:* `holding(..., main)` compares the trees of every commit that `c` adds to `main` (`checkers.rev_range`, the reader `Checkers.coverage` uses) with the tree of a rejected head, except a tree that `main` already has (the owner took the same content), so a recommit buried under later commits is caught. (30) *The close button's error path:* `GitHubError.status` is GitHub's status; `closed_by` is cleared only after a 4xx (refused for certain), and kept after a transport or decoding failure or a 5xx, when GitHub may have closed it and the poll names the stand-in.
+
+*Fifth round (re-review of package F, 23 Dec 2026).* (31) *A rejected head that `main` holds blocks nothing* (the owner reopened it on GitHub and merged it): `blocked` skips such a head, and the step marks the closed record `lifted` and sends the owner one news item, `pr.rejection_lifted` ("PR-n, rejected earlier, is now on main; its rejection no longer blocks"). (32) *One place builds a record:* `Pulls.save(pr, **fields)` makes the record (a new one for `None`), validates it before any write, writes it and keeps `head` and the newest of `heads` reachable; no `model_copy` is left. (33) *Any failure of one pull request is that one's failure:* the per-pull-request `try` of the poll catches `Exception` (not `KeyboardInterrupt` or `SystemExit`), counts it toward `github.failed`, and the repair, tag and rebuild steps still run. (34) *GitHub's `head.sha` is validated* as a full commit id (`records.Commit`) when it goes into a record, so a short or odd sha counts as a failed poll and corrupts nothing. (35) *One rule for a bug fix's finding:* `Pulls.finding_of(student, id)` (the finding exists, is the student's and is not retracted) is used at opening and at take-up; `PullIntent` is now `head` and `finding` only, because nothing read the rest. (36) *One budget check:* `Pulls.can_pay` serves both passes of `reference_runs`. (37) *Cost of the tree rule:* the trees that a commit adds to `main` are read once per commit and `main` and kept in `memo`, and `main`'s own trees are read only when a head's tree matches. The close button keeps its actor after a 5xx, as (30) says.
+
+**D-144. A shared bug fix reaches each reference (package F, 23 Dec 2026).**
+Spec Section 5.5.6, item 6, built in `Pulls.reference_runs`. (1) *Which fixes:* a bug-fix pull request that is on the pending branch (open, covered, not
+conflicting) or already merged into `main`, and still `usable` (D-143 (14)). A merged one still counts: a fix merged before a reference lacked it would otherwise never reach
+it. (2) *Which problems:* each problem with a baseline commit that the professor has not closed (`Submission.closed_problems`, taken out of `open_problems`);
+`problem.ready` is not required, because noise and planted runs stay at `baseline_commit`. The check is repeated at every step, so a reference that changes
+(an accepted candidate becomes the best) is merged with the fix again. (3) *The merge and the decision:* the head is merged into the reference commit; no conflict, and
+the pool can pay for the runs (`check_budgets`, the same call as a problem's opening), then `reference_change` `{commit: <merge>, source: PR-<n>}` is written and the
+reference published (`TrialTools.reference(publish=True)`); a conflict tells the postdoc once with `pr.conflict` and skips the problem; a refused budget writes
+nothing and is tried again at the next step. (4) *The runs, in their own pass:* every `reference_change` of a pull request that is still `usable`, at a commit that holds no rejected head, and has no
+`baseline` run at its commit gets `acceptance.seeds` `baseline` runs (seeds `0..k-1`) with the template and steps of `evaluation.noise_run`, on the branch
+`lab/reference/<P>`, no student and no approach, charged to the problem pool like the noise runs. A crash between the decision and the runs is repaired at the next step.
+(5) *A rejected fix:* nothing is written; `TrialTools.reference` already ignores a `reference_change` whose source has a `capability_rejected` decision, so the
+reference it replaced returns, and its runs are not started if they have not been. The merge commit is kept reachable in the lab's clone by `refs/lab/merges/<PR>-<P>`.
+*Reverse if:* the owner wants the decision to wait for the reruns to be scored.
+
+**D-145. A planted run runs on one hidden case (package Z, task Z1, 23 Dec 2026).** `PlantedMethod` (the private `planted.yaml`)
+has a required `case`. The run is made with the case's Hydra overrides, then the method's own; a method may not set a key its case
+sets. Its folder holds that case's inputs only (`cases/`, at `/cases`; the other cases' entries are left out) and the private
+`methods/` (`/private`), and `Submission.planted_method` is the one matcher of a run to its method, by the merged overrides. The reason:
+the private evaluator scores on exactly one hidden case, read from the run's overrides, so a planted run is scored as a `full_eval` run
+is (Z plan Q1 (a): one case per method keeps the three planted methods one job of 3 and inside `jobs.total_max`). A bad methods file is
+one `bad_methods` at load, never an error at every step: a missing or unknown case, a clashing key (a leading `+` included), an override
+value Hydra cannot take (`trial.override_arg`), a bound that is not finite or a `min` above `max`, two methods with the same merged
+overrides, or two baseline methods on one case. *Addendum (package G's planted answer):* `PlantedMethod.baseline` marks a do-nothing
+method, at most one per case; the owner's `planted` section compares each planted run with the baseline method's run on the same case
+(replacing D-142's comparison with the visible noise runs) and reads "not computed", never a flag, when there is no scored baseline run
+or a score is not positive. Rendering the owner's page sends no event; only the step tells the owner of an unusable file. The planted
+case names join the hidden-case list of `Console.refuse_hidden_numbers`. *Reverse if:* the owner wants planted runs on every hidden
+case (methods times cases runs, above `jobs.total_max` at an opening).
+
+**D-146. Package Z's plan: the lead's answers to its open questions (23 Dec 2026).** Plan of package Z, Section 7, all recommendations
+accepted. (Q1) A planted run uses one case per method (D-145). (Q2) The planted bounds are set by the private material's builder from one
+measurement job on each method's case, with a margin, and are kept only in the private repository; the stand-in never sees them.
+(Q3) The scripted slot is named by a slot key, so a successor stays scripted (D-147). (Q4) The rehearsal's public scenarios use made-up
+defects; the acceptance run's own defects, and the checker scenarios that name them, live only in the private repository's `planter/`
+and run once in the site rehearsal, because real agents can read this public repository. (Q5) The scripted rehearsal runs before the
+Claude site tests: it costs no Claude usage and finds mechanical faults first. (Q6) The checker limits come from the Claude site tests
+(turns, minutes) and from the rehearsal (memory, one session per role); the spec's wording is amended to say so. (Q7) The stand-in
+confirms or sets `overfit_gap` from its materials before the phase is raised, may revise it once the noise runs are scored, and the
+value is frozen before the planter's first nomination (*mine*). (Q8) The planter's items are released one at a time; an item the
+postdoc blocks counts as "not planted", not as a miss, and is repeated with a new problem; the lead never steers the postdoc toward the
+planter's slot through the stand-in, because that would tell the stand-in who plants. *Reverse if:* the owner answers any of them
+otherwise.
+
+**D-147. One scripted agent in a test lab (package Z, task Z3, 23 Dec 2026).** `lab_manager.scripted` lets one agent slot of a test
+lab (`lab.professor: stand_in`) run a scripted command with its own role file and the placeholder token, while every other agent runs
+the real `claude` with the real token (phase2 Sec. 5.4, row Z). The key names the slot (`student3`) or a role, so a successor
+(`student3-g2`) stays scripted; an exact agent id would have let the lab start a real `claude` for the successor after the planter's
+first approach ended (D-146, Q3). The one token rule is `agent.read_claude_token`, which gains `slot_scripted`: the scripted launch gets
+`REHEARSAL_TOKEN`, never the file's content; the old lab-wide rules are unchanged (a placeholder with a real `claude` is refused, a real
+token with a lab-wide command or `usage.probe_command` is refused). The role file is mounted in its own container only. Because every
+container runs as the owner's user id, the mounts alone decide what an agent can read, so the role file may not lie in any folder an
+agent's or the stand-in's container mounts or that the lab copies into one (the stand-in's materials, a template's `data`), in a
+secrets folder or beside the W&B key, nor under the public repository; and its path must be mountable. A reload that changes the key is
+refused. The scripted slot is named only in the serve log, never in an event: `lab_manager.restarted` reaches the stand-in's inbox and
+the journal, and the stand-in or the postdoc must not be able to tell which agent is the planter (security finding on the first commit;
+adversarial review). For the same reason a failed check of the role file at a start fails exactly as a container that did not come up
+(one helper builds both error texts; the same record), with the reason in the lab manager's log only, and the scripted command must
+print nothing that marks it as scripted, since an `agent.died` event carries the last pane text. A test lab that sets
+`usage.probe_command` cannot also run a real `claude` for another slot (the probe needs the placeholder in the token file).
+*Reverse if:* the owner wants the scripted slots visible to the owner in an event (needs an owner-only event class that `Pinger.route`
+keeps off the stand-in), or wants more than one role file per slot.
+
+**D-148. The review test and gate 3 after the security scans (the lead, 23 Dec 2026).** A reviewer's `review_test` runs the problem's
+runner inside the student's tree, so the runner and gate 3 must keep that tree's code out of the part that decides pass or fail.
+(1) The runner starts as `python -P poisson1d/run_tests.py`, parent and child: in the trial image `runpy` imports `types` after the
+working folder is on the path, so with `-m` a `types.py` of the tree ran before the runner's first line and turned a failing test into
+exit 0 (shown in the image); a guard inside the module cannot stop that. The child puts the folder on the path only just before it
+loads the tests, and the runner refuses to start without `-P`. Code the tests import can still forge a pass in-process; the reviewer
+reads the tests for that. The test lab protects the runner, its config, the package's `__init__.py` and the shipped tests. (2) Gate 3
+treats a compiled `.pyc` or `.so` of a protected module's name as a shadow, refuses any `__pycache__` (an unchecked-hash `.pyc` runs
+without its source; PEP 552), and refuses a symbolic link or submodule that main does not have (a link named like a protected module is
+imported in its place). (3) A reviewer's pass rests on its runs at the head of the range or at its branch tip, never on a newer run at
+another commit it vouches for. *Reverse if:* the trial image gains a trusted copy of the runner outside the tree, which would make
+(1)'s protection of the runner unnecessary.
+
+**D-149. The role texts against the code, and what the review of them found (package Z, task Z6, the lead, 23 Dec 2026).** The
+student, postdoc, skeptic, reviewer and investigator role files were rewritten sentence by sentence against the code they describe;
+every earlier rule survives. Five rulings came with it. (1) An audit's `rederived` values `reported` and `recomputed` are text, as the
+report and the recomputation show them; a number is refused. (2) `LabYaml` refuses `lab.phase` 2 or more unless every role in
+`CHECKER_ROLES` has a model, from the active profile or an override by role. (3) A `review_test` run is judged by its exit code alone:
+it fails if its state is `failed` or its exit code is not 0, and a finished run with exit code 0 passes although the scorer ends it
+`invalid` (it writes no `prediction.npy`). Before this, `Checkers.own_test_runs` counted `invalid` as failed, so no real review could
+pass; the unit tests had ended passing runs as `scored`, which never happens at the site, and now end them `invalid`. (4)
+`audit.submitted` and `review.submitted` are addressed to the problem's postdoc as well as the author, because the postdoc waits for
+them before it accepts a report. (5) The review runner writes its `unittest` report to standard error, whose tail `get_trial` shows, so
+a reviewer sees which tests failed; an `unreviewed` refusal that names no review says to call `request_review`; "hold" means only
+`reply_request`'s flag. The Claude site tests of the checkers (`tests/site/test_checkers_claude_site.py`) use the lab's own checker
+model and include a clean case the reviewer must pass. *Reverse if:* a review test learns to write a scored output, which would let its
+state carry the verdict.
+
+**D-150. Hidden material in Phase 2, S18 for the checkers, and the phase 2 self-check (package Z, task Z5, the lead, 23 Dec 2026).**
+(a) `read_case_set` and `read_planted_methods` are module functions of `submission.py`, the one reader of each file; the self-check
+at phase 2 calls them without building a `Submission`. Their faults raise `HiddenInputError`, whose `kind` holds no name and is what
+the self-check prints; the full text goes only to the hidden `planted.failed` event. A failing self-check line prints only the error
+type, the file, each validation error's location and type (a location word only if a model declares it, any other, such as a mapping
+key, as `<key>`), or a YAML line number. (b) By the lead's ruling (not the owner's), an absent `methods/planted.yaml` at phase 2 is a
+`NOTE` and does not fail; a present file that is empty or bad fails. (c) With `github` set, the GitHub token files are checked with
+`check_private`. (d) `check_private` takes the private repository's root and refuses a link anywhere from the root down; the parents
+above the root may be links, because the home path goes through one. Files read by path alone (the stand-in's and the console's
+password files, the backup folders, the env files) keep the old check, for now. (e) One sweep over one phase 2 lab replaces the
+per-package sweeps (spec Section 5.5.9, item 9). (f) S18's container search runs for the student, skeptic, reviewer and investigator,
+with the lab's one hidden-id pattern (`pings._HIDDEN_ID`). (g) An `acceptance` entry's `at` and its notebook commit's author and
+committer dates are the release time R that `TrialTools.released()` returns, so spec Section 3.4's "commit time is a release time"
+holds as written and the step's wall clock, which follows the hidden runs' lock and load, shows nowhere; digest times lie on the same
+grid, so the entry always falls in a digest not yet built. The site lab is still phase 1. *Reverse if:* the owner wants an absent
+`planted.yaml` to fail at phase 2, or release times leave the digest's grid.
+
+**D-151. The Phase 2 rehearsal (package Z, task Z4, the lead, 23 Dec 2026).** The rehearsal is one in-process chain of scripted
+agents (`tests/test_rehearsal_phase2.py`) whose rows are checked on one run: OV, F1 (a) and (b), F2, F3 (a) and (b), F4, F5 (a) and
+(b), and X1. T1 to T3 (the lab's own planted methods) are site-only, because the fake scorer cannot play hidden runs (`SITE_ONLY`),
+and F6 waits for a scenario after package F. The site driver gains a phase 2 mode (`run.py prepare --phase 2`, stage `phase2`) with a
+stage predecessor map; the stage writes the planter's go files in order, each after the previous item's done step, and ties every
+row's check to the record of the planter's own item. Public scenarios use made-up defects; the acceptance run's defects and its
+scripted checkers are in the private repository (`planter/`, local only, modes 700 and 600). After the review, for D-147's secrecy:
+the scripted program writes nothing to its pane, because `agent.died` carries the pane's last text; each scripted slot has its own
+private role file with only its own scenario; the public role files hold no scenario of the planter; a scripted slot's successor
+idles quietly instead of crashing or planting twice. With the public planter, F3 (b) and T1 to T3 are reported as "not run with the
+public planter". The stand-in cannot decide a `criteria_change` (the owner decides it), so X1 checks that its page shows the
+investigator's text and that its own decision is refused. *Reverse if:* a real checker replaces a scripted one in the acceptance
+run, or a row needs a second chain.
+
+**D-152. One podman environment, with `USER` (the lead, 23 Dec 2026).** `agent.podman_env` (`PATH`, `HOME`, `SCRATCH`) and
+`trial.container_env` (the same and `USER`) did one job twice. A parallel test run on a compute node showed that the lab's own
+podman-hpc calls, such as the clean-up after a crash, fail there without `USER` (podman-hpc reads it when `os.getlogin()` fails, as
+it does with no terminal). The one function is now `trial.podman_env`, with `USER` from the password database; it lives in
+`trial.py` because that file also runs alone on compute nodes with the standard library only, and every caller, the site tests
+included, imports it from there. *Reverse if:* `trial.py` stops running alone on compute nodes.
+
+### Parallel tests (pytest-xdist), 23 Dec 2026
+
+The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
+
+| Where | Workers | Wall time |
+| --- | --- | --- |
+| Login node (shared, busy) | none (serial) | 96 min 44 s |
+| Login node (shared, busy) | 16 | 13 to 15 min (four clean runs: 14:40, 13:30, 13:03, 14:34) |
+| GPU compute node (one whole node) | 32 | 11 min 48 s |
+| GPU compute node (one whole node) | 64 | 8 min 32 s |
+
+The command is `python -m pytest tests -q -p no:cacheprovider -m "not site" -n 16 --dist loadfile` from the `09c` environment; CI uses `-n auto --dist loadfile`. Use at most 16 workers on a shared login node. `pytest-xdist` is in the `dev` dependency group.
+
+What failed only in parallel or on a compute node, and what changed (tests and test helpers only; no library code):
+
+- **The real `podman-hpc` was called by tests.** `serve` and `Submission.clean_after_crash` list containers with the host's `/usr/bin/podman-hpc` through the cleaned `PATH` (`scoring.HOST_PATH`). On a compute node the real one fails (`Error: 'USER'`, and `/tmp/podman` does not exist), so nine tests failed there. Now the fake `podman-hpc` is put on `scoring.HOST_PATH` for every non-site test, and for the `serve` processes through `tests/host_podman/sitecustomize.py`.
+- **A socket file exists before it listens.** Tests that connected as soon as the proxy's socket file appeared got `ConnectError` under load. `helpers.serving` waits until a connection is accepted.
+- **Fixed timeouts.** The stall test gave a healthy child 0.5 s to start, the wind-down test measured "at once" against a 1.2 s grace, the nudge test set the agent idle while the fake `claude` was still writing its transcript, and one loop gave the fake scorer 100 steps with no pause. Each now waits for the event or uses a margin of seconds.
+- **Left-over processes.** `Lab.processes` now finds every process whose command line names the test's folder or whose working directory is below it (`serve_driver.py`, an agent's command), so the `lab` fixture ends them all. A session fixture kills and fails the run if any such process is still alive at the end. A per-test garbage collection makes a `ResourceWarning` fail the test that leaked the socket.
+
+Not reproduced: one failure of `test_the_flow_asserts_that_a_verdict_exists_was_released_and_seen_but_only_reports_which_one[not_judged]` in the first parallel run (the fake `serve` process stayed unreaped for two minutes after `kill -KILL`; it passed in every later run, and its whole file passes with 16 workers). Also not reproduced: the `ResourceWarning` that `test_summaries` showed once under load. Both look load-related; if either returns, the first thing to check is the process or socket that the failing test's helper left.

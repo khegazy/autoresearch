@@ -21,8 +21,11 @@ import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Annotated
 
-from autoresearch.trial import WEAKENING_FLAG
+from pydantic import AfterValidator
+
+from autoresearch.trial import WEAKENING_FLAG, podman_env
 
 CONTAINERFILE_DIR = Path(__file__).resolve().parents[1] / "containers" / "agent"
 IMAGE_NAME = "localhost/autoresearch-agent"
@@ -117,6 +120,22 @@ REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token 
 HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call mcp__lab__lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+UNMOUNTABLE = re.compile(
+    r"[:,\s]"
+)  # in a ``-v host:target:mode`` path of podman-hpc run: ``agent_run_command`` refuses it, and so does a scripted role file at load
+
+
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError(
+            f"{path}: paths in configuration are absolute (spec Section 0)"
+        )
+    return path
+
+
+AbsPath = Annotated[
+    Path, AfterValidator(_absolute)
+]  # the type of every path in ``lab.yaml`` and the site file
 # ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single
 # hyphens, so ``--`` never occurs in a lab name and ``<lab>--<suffix>`` names are unique.
 LAB_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -143,27 +162,6 @@ def lab_name(lab: str, suffix: str) -> str:
             f"name suffix {suffix!r} must start with a letter and hold no '--'"
         )
     return f"{lab}--{suffix}"
-
-
-def podman_env(scratch: Path) -> dict[str, str]:
-    """Return the cleaned environment every podman-hpc call must run with.
-
-    podman-hpc turns on host mounts from environment variables (``MOUNT_HOME``,
-    ``ENABLE_GPU``, ...) and writes ``$SCRATCH/storage``; a short, explicit environment
-    closes both (measured, ``docs/sites/perlmutter.qmd`` section 3). Pass the result as
-    ``env=`` to ``subprocess``; never extend it.
-
-    Parameters
-    ----------
-    scratch : Path
-        The lab's podman folder (``<scratch>/podman``). Used for ``HOME`` and ``SCRATCH``.
-
-    Returns
-    -------
-    dict[str, str]
-        ``PATH``, ``HOME`` and ``SCRATCH`` only.
-    """
-    return {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
 
 
 def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
@@ -219,18 +217,21 @@ def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
     return image
 
 
-def check_private(path: Path, folder: bool = False) -> Path:
+def check_private(path: Path, folder: bool = False, root: Path | None = None) -> Path:
     """Return ``path`` if it is a regular file (or, with ``folder``, a folder) of yours that only you can open.
 
     Checked with ``lstat``, so a link is refused rather than followed. Used for every secret
     file the lab reads or writes (the Claude token, the admin login, env files) and the
-    folder an env file is made in.
+    folder an env file is made in. With ``root`` (a lab's private repository, ``<pa>/private/<lab>``, or ``<pa>/private`` for the Claude token),
+    every folder from ``root`` down to ``path`` must be a real folder too: a ``secrets`` folder that is a link
+    to a folder anyone can list would otherwise pass. The parents above ``root`` may be links (the home path of a site goes through one).
 
     Raises
     ------
     ValueError
         If the path is a link or of another kind, belongs to another user, or has any group
-        or other permission bit (mode 600 for a file, 700 for a folder).
+        or other permission bit (mode 600 for a file, 700 for a folder); or, with ``root``, if it is not
+        under ``root`` or a folder between ``root`` and it (``root`` included) is a link or not a folder.
     FileNotFoundError
         If it does not exist.
     """
@@ -240,11 +241,21 @@ def check_private(path: Path, folder: bool = False) -> Path:
         raise ValueError(
             f"{path} must be a {'folder' if folder else 'regular file'} of yours with mode {mode}"
         )
+    if root is not None:
+        if root not in path.parents:
+            raise ValueError(f"{path} is not inside the private repository {root}")
+        for parent in (p for p in path.parents if root in (p, *p.parents)):
+            if not stat.S_ISDIR(parent.lstat().st_mode):
+                raise ValueError(f"{parent} must be a real folder, not a link")
     return path
 
 
 def read_claude_token(
-    path: Path, *, real_claude: bool = True, probe_command: list[str] | None = None
+    path: Path,
+    *,
+    real_claude: bool = True,
+    probe_command: list[str] | None = None,
+    slot_scripted: bool = False,
 ) -> str:
     """Return the Claude token in the private file ``path``; the placeholder goes with a scripted command only, a real token with ``claude`` only (G40).
 
@@ -254,6 +265,10 @@ def read_claude_token(
     here, so that no real ``claude`` is ever started with the placeholder, and no scripted command, which runs with
     the agents' mounts, ever receives a real token.
 
+    A test lab may script one agent slot (``lab_manager.scripted``) while every other agent runs the real ``claude``:
+    its token file then holds the real token, and the scripted slot's launch (``slot_scripted``) is handed the
+    placeholder instead, whatever the file holds.
+
     Parameters
     ----------
     path : Path
@@ -262,17 +277,26 @@ def read_claude_token(
         False if the launch is of a scripted command (``agent_command``, or ``probe_command`` for the usage reading).
     probe_command : list of str or None
         ``usage.probe_command``, for ``serve``'s start, which checks both settings against the token in one call.
+    slot_scripted : bool
+        True for the launch of an agent slot of ``lab_manager.scripted`` (with ``real_claude`` false): the real token
+        in the file is allowed and is not returned; the placeholder is.
 
     Raises
     ------
     ValueError
         If the file is not private (:func:`check_private`), holds the placeholder and ``real_claude`` is true, or
-        holds anything else and ``real_claude`` is false or ``probe_command`` is set.
+        holds anything else and ``real_claude`` is false (unless ``slot_scripted``) or ``probe_command`` is set.
     """
-    token = check_private(path).read_text().strip()
+    token = (
+        check_private(path, root=path.parent.parent).read_text().strip()
+    )  # the token is <private repository>/secrets/claude_token (lab_manager.serve)
     if real_claude and token == REHEARSAL_TOKEN:
         raise ValueError(
-            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (usage.probe_command for the usage reading) or put a real token there"
+            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (lab_manager.scripted for one slot, usage.probe_command for the usage reading) or put a real token there"
+        )
+    if slot_scripted and not real_claude and probe_command is None:
+        return (
+            REHEARSAL_TOKEN  # the file's real token is for the agents that run claude
         )
     if (not real_claude or probe_command is not None) and token != REHEARSAL_TOKEN:
         raise ValueError(
@@ -579,7 +603,7 @@ def agent_run_command(
     ]
     volume_flags = []
     for host, target, mode in mounts:
-        if re.search(r"[:,\s]", f"{host}{target}") or not Path(host).exists():
+        if UNMOUNTABLE.search(f"{host}{target}") or not Path(host).exists():
             raise ValueError(f"bad or missing mount {host} -> {target}")
         volume_flags += ["-v", f"{host}:{target}:{mode}"]
 

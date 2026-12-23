@@ -74,7 +74,7 @@ from pydantic import (
 )
 
 from autoresearch import rread, scoring
-from autoresearch.agent import check_private, podman_env
+from autoresearch.agent import AbsPath, check_private
 from autoresearch.backup import _zone
 from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
@@ -124,6 +124,7 @@ from autoresearch.trial import (
     check_overrides,
     override_arg,
     parse_override,
+    podman_env,
     utc_now,
     write_durable,
 )
@@ -133,6 +134,7 @@ if (
 ):  # ``library`` and ``checkers`` import ``trial_tools``, which imports this module
     from autoresearch.checkers import Checkers
     from autoresearch.library import Library
+    from autoresearch.pulls import Pulls
 
 logger = logging.getLogger(__name__)
 
@@ -160,17 +162,6 @@ def milli(node_hours: float | str) -> int:
 
 
 Milli = Annotated[int, BeforeValidator(milli)]
-
-
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError(
-            f"{path}: paths in configuration are absolute (spec Section 0)"
-        )
-    return path
-
-
-AbsPath = Annotated[Path, AfterValidator(_absolute)]
 
 
 class Keys(BaseModel):
@@ -434,6 +425,29 @@ class DigestConfig(Keys):
         return value
 
 
+SecretFile = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+    ),
+]  # a path below the private repository (``wandb.key_file``, ``github.token_file``): no ``..``, no leading slash
+
+
+class GitHub(Keys):
+    """``github`` of ``lab.yaml`` (Sec. 2.3, 5.5.6; D-143): the project's GitHub repository, from phase 2. ``null`` (the default of ``Settings.github``) means no pull requests.
+
+    ``repo`` is ``<owner>/<name>`` on github.com. ``token_file`` (``secrets/github_token``) and ``merge_token_file`` (``secrets/github_merge_token``, test labs only; the
+    start refuses it unless ``lab.professor`` is ``stand_in``) are relative to the private repository and must be regular files of the owner with mode 600
+    (:func:`autoresearch.agent.check_private`); the lab reads one only at the moment of a call. ``poll_minutes`` spaces the lab's reads of its open pull requests.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    repo: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")]  # fmt: skip
+    token_file: SecretFile
+    merge_token_file: SecretFile | None = None
+    poll_minutes: int = Field(5, ge=1)
+
+
 WANDB_APP = "https://wandb.ai"  # where a run's page is; it redirects to the vendor's current host (checked 16 Dec 2026, D-072)
 _WANDB_NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"  # an entity or project, in a link and in ``wandb.init``: narrower than W&B's own names (a space is refused), and never one of ``/ \ # ? % :``
 
@@ -449,12 +463,7 @@ class Wandb(Keys):
     model_config = ConfigDict(extra="forbid", frozen=True)
     entity: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
     project: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
-    key_file: Annotated[
-        str,
-        StringConstraints(
-            pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
-        ),
-    ]
+    key_file: SecretFile
     every_minutes: int = Field(60, ge=1)
 
     def url(self, run_id: str) -> str:
@@ -489,7 +498,17 @@ class Settings(Keys):
     digest: DigestConfig = DigestConfig()
     refinement: RefinementLimits = RefinementLimits()
     wandb: Wandb | None = None
+    github: GitHub | None = None
     library: LibraryKeys = LibraryKeys()
+
+    @model_validator(mode="after")
+    def _github_from_phase_2(self) -> Settings:
+        """``github`` is a phase 2 key (spec Sec. 2.3); the lab has no pull requests before it."""
+        if self.github is not None and self.lab.phase < 2:
+            raise ValueError(
+                "github is a phase 2 setting: set lab.phase to 2 or more, or remove it"
+            )
+        return self
 
     @model_validator(mode="after")
     def _phase2_noise_runs(self) -> Settings:
@@ -708,15 +727,111 @@ def reserved_milli(seconds: int, trials: int, share: Fraction = Fraction(1)) -> 
 class PlantedMethod(Keys):
     """One entry of ``<private>/methods/planted.yaml`` (spec Sec. 5.5.5, D-019).
 
-    ``overrides`` are the Hydra overrides that make the baseline commit load the method (its module sits beside
-    ``planted.yaml`` and is mounted at ``/private``); ``expected`` bounds the run's mean over cases of
-    ``acceptance.primary_score``: ``min`` and ``max``, inclusive, at least one.
+    ``case`` names the one hidden case the method runs on (a key of ``hidden/<project.case_set>/cases.yaml``: the private evaluator
+    scores a run on exactly one case, and the planted run carries that case's overrides and inputs). ``overrides`` are the Hydra
+    overrides that make the baseline commit load the method (its module sits beside ``planted.yaml`` and is mounted at
+    ``/private``); they may not set a key the case sets. ``baseline`` marks a do-nothing method: its score on a case is the
+    like-for-like baseline of that case (the owner's evaluation-change page compares each planted score with it; at most one
+    baseline method for each case, and a method repeated on several cases is a separate entry for each). ``expected`` bounds the run's score on the case
+    (``acceptance.primary_score``): ``min`` and ``max``, inclusive, at least one.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    case: str
+    baseline: bool = False
     overrides: dict[str, bool | int | float | str]
-    expected: dict[Literal["min", "max"], float] = Field(min_length=1)
+    expected: dict[
+        Literal["min", "max"], Annotated[float, Field(allow_inf_nan=False)]
+    ] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_values(self) -> PlantedMethod:
+        """Refuse an override value Hydra cannot take (:func:`autoresearch.trial.override_arg`, so a run is never refused later) and bounds with ``min`` above ``max``."""
+        for key, value in self.overrides.items():
+            override_arg(key, value)
+        if self.expected.get("min", -math.inf) > self.expected.get("max", math.inf):
+            raise ValueError("expected.min is above expected.max")
+        return self
+
+
+class HiddenInputError(ValueError):
+    """A hidden input (the case set, ``planted.yaml``) that is wrong; ``str(error)`` may name methods and cases (the owner's hidden ``planted.failed`` event), ``kind`` never does.
+
+    ``autoresearch self-check`` prints ``kind`` only, so that no name or value of a private file reaches a terminal or a log.
+    """
+
+    def __init__(self, kind: str, detail: str = "") -> None:
+        super().__init__(f"{detail}: {kind}" if detail else kind)
+        self.kind = kind
+
+
+def read_case_set(case_dir: Path) -> dict[str, dict[str, bool | int | float | str]]:
+    """Return the hidden case set's cases, a case name to its Hydra overrides (the one reader, for a nomination, the planted runs and ``autoresearch self-check``).
+
+    Parameters
+    ----------
+    case_dir : pathlib.Path
+        ``<private>/hidden/<project.case_set>``: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4); the folder's name is the case set's.
+
+    Raises
+    ------
+    HiddenInputError
+        If the set is not complete: ``cases.yaml`` must map each case name to its overrides, the overrides distinct for each case
+        (a run's case is its overrides, ``grid``) and each a value Hydra can take (:func:`autoresearch.trial.override_arg`, the rule
+        a nomination's runs are made with), and ``inputs/`` and ``refs/`` must exist.
+    """
+    try:
+        cases = yaml.safe_load((case_dir / "cases.yaml").read_text())
+        complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+        complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # fmt: skip
+        complete = complete and all(override_arg(k, v) for o in cases.values() for k, v in o.items())  # fmt: skip
+    except (OSError, yaml.YAMLError, ValueError):
+        complete = False
+    if not (complete and (case_dir / "inputs").is_dir() and (case_dir / "refs").is_dir()):  # fmt: skip
+        raise HiddenInputError(f"the case set {case_dir.name} is not complete: it needs cases.yaml (case name to overrides, distinct for each case, each a value Hydra can take), inputs/ and refs/")  # fmt: skip
+    return cases
+
+
+def read_planted_methods(private: Path, case_set: str) -> dict[str, PlantedMethod]:
+    """Read ``<private>/methods/planted.yaml`` (none if the file is absent) into its methods by name (the one loader, for :meth:`Submission.planted_methods` and ``autoresearch self-check``).
+
+    Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
+    matched to its method by, one tuple (:meth:`Submission.open_problems`, :meth:`Submission.check_planted`).
+
+    Parameters
+    ----------
+    private : pathlib.Path
+        ``<pa>/private/<lab>``.
+    case_set : str
+        ``project.case_set``: the folder of ``<private>/hidden`` that holds the cases (:func:`read_case_set`).
+
+    Raises
+    ------
+    OSError, yaml.YAMLError, AttributeError, ValueError
+        (:class:`HiddenInputError` for a fault found by the lab's own checks, whose ``kind`` holds no name.) If the file cannot be read, is malformed (a file that is not a mapping gives ``AttributeError``; a pydantic ``ValidationError``
+        is a ``ValueError``), names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets,
+        gives two methods the same merged overrides, or two baseline methods the same case. A value Hydra cannot take
+        (:func:`autoresearch.trial.override_arg`) or bounds with ``min`` above ``max`` or not finite are such an error too
+        (:class:`PlantedMethod`).
+    """
+    path = private / "methods" / "planted.yaml"
+    found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
+    cases = read_case_set(private / "hidden" / case_set) if found else {}
+    for name, method in found.items():
+        if method.case not in cases:
+            raise HiddenInputError("a method names a case that is not in the case set", f"method {name}, case {method.case}")  # fmt: skip
+        if clash := sorted({k.removeprefix("+") for k in cases[method.case]} & {k.removeprefix("+") for k in method.overrides}):  # a ``+`` makes no other key  # fmt: skip
+            raise HiddenInputError("a method's overrides are keys of its case", f"method {name}, keys {clash}")  # fmt: skip
+        found[name] = PlantedMethod.model_validate({**method.model_dump(), "overrides": {**cases[method.case], **method.overrides}})  # fmt: skip
+    if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(found):
+        raise HiddenInputError(
+            "two planted methods have the same overrides on the same case"
+        )
+    baselines = [m.case for m in found.values() if m.baseline]
+    if len(set(baselines)) != len(baselines):
+        raise HiddenInputError("two baseline planted methods are on the same case")
+    return found
 
 
 class SubmitTrial(Strict):
@@ -821,6 +936,9 @@ class Submission:
         self.checkers: Checkers | None = (
             None  # set by ``Checkers.__init__``: the tools that start a review at a trigger (phase 2, spec Sec. 5.5.3) reach it here
         )
+        self.pulls: Pulls | None = (
+            None  # set by ``Pulls.__init__`` (phase 2, spec Sec. 5.5.6): a run record names the pull requests its commit holds
+        )
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
             str, dict[str, Any]
@@ -893,7 +1011,9 @@ class Submission:
             str, int
         ] = {}  # trial -> passes it was the first without a line in (not kept over a restart)
         self.wandb_key = (
-            check_private(private / lab.wandb.key_file) if lab.wandb else None
+            check_private(private / lab.wandb.key_file, root=private)
+            if lab.wandb
+            else None
         )  # refused at the start, not at the first pass; checked again, and read, at each pass
         self.load()
 
@@ -1812,7 +1932,7 @@ class Submission:
     def add_batch(
         self, kind: str, *, template: str, overrides: dict[str, bool | int | float | str] | list[dict[str, bool | int | float | str]], seeds: list[int],
         steps: int, commit: str, branch: str, problem: str | None = None, approach: str | None = None,
-        student: str | None = None, retry_of: list[str] | None = None, src: Path | None = None,
+        student: str | None = None, retry_of: list[str] | None = None, src: Path | dict[str, Any] | list[Path | dict[str, Any]] | None = None,
         pack: bool = False, reservation: str | None = None, observed_s: float | None = None,
         comparison: dict[str, Any] | None = None,
     ) -> list[str]:  # fmt: skip
@@ -1847,8 +1967,9 @@ class Submission:
         retry_of : list of str, optional
             For each seed the run it repeats (same id letter): :meth:`retry_lab_faults`, and a
             candidate's failed hidden seed.
-        src : pathlib.Path, optional
-            Folder of hidden cases or planted methods (:func:`autoresearch.scoring.create_run`).
+        src : pathlib.Path or dict or list, optional
+            Folder of hidden cases or planted methods, or a planted run's dict (:func:`autoresearch.scoring.create_run`); a list
+            gives one per seed, in the order of ``seeds`` (the planted runs, each with its own case's inputs).
         pack : bool
             Join a batch of the same commit and template that is still waiting for company
             (``submit_trial`` does, unless its call needs approval).
@@ -1889,12 +2010,16 @@ class Submission:
                 raise ValueError(
                     f"{reservation} has no room for {len(lanes)} more batches"
                 )
+        pending = (
+            self.pulls.pending(commit) if self.pulls else []
+        )  # the open pull requests the commit holds (spec Sec. 5.5.6, item 5)
         repeats = iter(
             retry_of or [None] * len(seeds)
         )  # the lanes keep the order of the seeds
         cases = iter(
             overrides if isinstance(overrides, list) else [overrides] * len(seeds)
         )
+        sources = iter(src if isinstance(src, list) else [src] * len(seeds))
         for batch, before, new in lanes:
             if batch is None:
                 batch = next_state_id(
@@ -1905,7 +2030,7 @@ class Submission:
                 record = {
                     "batch": batch, "lab": self.lab.lab.instance, "site": self.site.site, "problem": problem,
                     "approach": approach, "student": student, "commit": commit, "branch": branch,
-                    "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
+                    "pending_capabilities": pending, "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
                     "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json", include=SCORED_TEMPLATE_KEYS), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
                     "observed_s": observed_s,
@@ -1913,7 +2038,7 @@ class Submission:
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats), "comparison": comparison,
                 }  # fmt: skip
                 trial = create_run(
-                    self.state_dir, self.root / "trials", kind, record=record, src=src, template=template,
+                    self.state_dir, self.root / "trials", kind, record=record, src=next(sources), template=template,
                     image=tpl.image, entry=tpl.entry, seed_key=tpl.seed_key, seed=seed, steps_key=tpl.steps_key,
                     steps=steps, outputs=tpl.outputs, overrides=next(cases),
                     overridable=tpl.overridable if kind == "agent" else None,
@@ -3152,7 +3277,7 @@ class Submission:
             "scores_dir": str(self.state_dir / "runs" / trial / "scores" if job is None else self.state_dir / "what_if" / job.id / trial),
             "eval_src": str(self.root / "evaluator" / (version if job is None else self.what_if_version(job, full=True))), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
             "version": version, "case_set": self.lab.project.case_set,
-            "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
+            "refs_src": str(self.case_dir / "refs") if hidden else None,
             "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
             "flags": self.site.containers.scorer_flags, "timeout_s": timeout - HW_STAGING_S if hw else timeout, "attempts": 1 if hw else SCORER_ATTEMPTS,
         }  # fmt: skip
@@ -3394,33 +3519,44 @@ class Submission:
         )
         return self.lab.project.working_evaluator.commit + private
 
-    def planted_methods(self) -> dict[str, PlantedMethod] | None:
-        """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name; read once a step.
+    @property
+    def case_dir(self) -> Path:
+        """The hidden case set's folder: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4)."""
+        return self.state_dir.parent / "hidden" / self.lab.project.case_set
 
-        A file that cannot be read, is malformed or gives two methods the same overrides (a run is matched to its method by them)
-        does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each distinct error) and
-        ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not need the file.
+    def planted_methods(self, report: bool = True) -> dict[str, PlantedMethod] | None:
+        """Return the problem's planted methods (:func:`read_planted_methods`), by name; read once a step.
+
+        A file that cannot be used (the errors :func:`read_planted_methods` lists) does not stop the step: the owner gets one hidden
+        ``planted.failed`` (``bad_methods``, once for each distinct error) and ``None`` is returned, so planted runs are neither made
+        nor checked until it is fixed. Noise runs do not need the file. A reader that only looks (the owner's page) passes
+        ``report=False``: it gets the same result and sends no event.
         """
-        path = self.state_dir.parent / "methods" / "planted.yaml"
         try:
-            found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
-            if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
-                found
-            ):
-                raise ValueError("two planted methods have the same overrides")
+            return read_planted_methods(
+                self.state_dir.parent, self.lab.project.case_set
+            )
         except (
             OSError,
             ValueError,
             AttributeError,
             yaml.YAMLError,
         ) as error:  # a pydantic ValidationError is a ValueError; a file that is not a mapping gives AttributeError
-            detail = " ".join(f"{path.name}: {error}".split())[:300]
-            if ("planted", "-", detail) not in self.warned:
+            detail = " ".join(f"planted.yaml: {error}".split())[:300]
+            if report and ("planted", "-", detail) not in self.warned:
                 self.warned.add(("planted", "-", detail))
                 logger.error("the planted methods are unusable: %s", detail)
-                emit(self.events, "planted.failed", path.name, "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
+                emit(self.events, "planted.failed", "planted.yaml", "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
             return None
-        return found
+
+    def planted_method(
+        self, trial: str, methods: dict[str, PlantedMethod]
+    ) -> str | None:
+        """Return the name of the planted method a run belongs to, or ``None``: the one whose overrides (the case's and the method's) are the run's.
+
+        The one matching rule, for :meth:`check_planted` and the owner's page (:func:`autoresearch.investigator.owner_section`).
+        """
+        return next((n for n, m in methods.items() if [override_arg(k, v) for k, v in m.overrides.items()] == self.runs[trial].overrides), None)  # fmt: skip
 
     def warn_opening(self, kind: str, problem: str, cause: str, need: str) -> None:
         """Tell, once for each ``(kind, problem, cause)`` (also after a restart: :meth:`load` rebuilds ``warned``), that the opening runs of a problem wait.
@@ -3438,6 +3574,11 @@ class Submission:
         else:
             emit(self.events, "problem.opening_waits", problem, f"the opening runs of {problem} wait for {need}", data={"agent": "postdoc", "cause": cause})  # fmt: skip
 
+    def closed_problems(self) -> set[str]:
+        """Return the problems the professor closed: those with an ``approved_by_professor`` closing report."""
+        marks = read_decisions(self.decisions.path)
+        return {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
+
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).
 
@@ -3446,8 +3587,10 @@ class Submission:
 
         1. **Noise runs:** ``evaluation.noise_seeds`` visible ``noise`` runs of the baseline, the template and steps of
            ``evaluation.noise_run``, charged to the problem pool, packed ``gpus_per_node`` to a job.
-        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable), in one job
-           (the hidden server cannot share a job with the visible one), charged to ``budget.lab_checks``.
+        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable) on the method's
+           case: its overrides are the case's and the method's (:meth:`planted_methods`), its folders its own case's inputs
+           (``cases/``: the case set's ``inputs/`` less the entries named after the other cases) and ``methods/``. One job (the hidden server cannot share a job with the visible one), charged to
+           ``budget.lab_checks``.
         3. **Waiting:** a refusal (budget, days, or no ``baseline_commit``) is told once for each cause (:meth:`warn_opening`)
            and the opening is tried again at every pass.
         4. **Ready:** once every noise run has ended, and no failed one still waits for its retry, at the last end plus one noise
@@ -3458,12 +3601,14 @@ class Submission:
         if self.lab.lab.phase < 2:
             return
         run, have = self.lab.evaluation.noise_run, {(r.kind, r.problem) for r in self.runs.values() if r.kind in ("noise", "planted")}  # fmt: skip
+        names = (
+            set(read_case_set(self.case_dir)) if methods else set()
+        )  # the case set is complete: planted_methods read it in this pass
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
-            ("planted", [m.overrides for m in (methods or {}).values()], self.state_dir.parent / "methods"),
+            ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.state_dir.parent / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
-        marks = read_decisions(self.decisions.path)
-        closed = {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
+        closed = self.closed_problems()
         for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
             todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None
@@ -3506,7 +3651,7 @@ class Submission:
         """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` to the owner only (spec Sec. 5.5.5, item 3).
 
         A run is checked once it is scored or in a terminal state (a ``finished`` one is waiting for the scorer). It is matched to its
-        method by its overrides. Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
+        method by its overrides, the case's and the method's (:meth:`planted_methods`). Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
         evaluator versions (:meth:`record_name`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
         with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. The event is hidden class: its
         subject is the run, its data hold the method, the score and the bounds, and nothing of it reaches an agent
@@ -3516,13 +3661,9 @@ class Submission:
         if not todo or methods is None:
             return
         name = self.lab.acceptance.primary_score.name
-        by_overrides = {
-            tuple(override_arg(k, v) for k, v in m.overrides.items()): n
-            for n, m in methods.items()
-        }
         for trial in todo:
             self.checked.add(trial)
-            method = by_overrides.get(tuple(self.runs[trial].overrides))
+            method = self.planted_method(trial, methods)
             path = (
                 self.state_dir
                 / "runs"

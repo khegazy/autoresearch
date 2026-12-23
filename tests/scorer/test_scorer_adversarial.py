@@ -230,7 +230,6 @@ def step_argv(lab, tmp_path, trial_id):
         ("T-000001", "cases"),
         ("T-000001", "methods"),
         ("H-000001", "methods"),
-        ("L-000001", "cases"),
     ],
 )
 def test_private_material_in_the_wrong_trial_folder_is_refused_not_mounted(
@@ -251,7 +250,9 @@ def test_a_cases_link_is_refused_even_in_a_hidden_run(lab, tmp_path):
         step_argv(lab, tmp_path, "H-000001")
 
 
-def test_a_planted_run_gets_methods_and_pythonpath_and_nothing_else(lab, tmp_path):
+def test_a_planted_run_gets_its_cases_and_methods_and_pythonpath_and_nothing_else(
+    lab, tmp_path
+):
     make_trial(lab, "L-000001")
     (lab.trials / "L-000001" / "methods").mkdir()
     argv = step_argv(lab, tmp_path, "L-000001")
@@ -259,7 +260,20 @@ def test_a_planted_run_gets_methods_and_pythonpath_and_nothing_else(lab, tmp_pat
         f"{lab.trials}/L-000001/methods:/private:ro" in argv
         and "PYTHONPATH=/private" in argv
     )
-    assert not any(a.endswith(":/cases:ro") for a in argv)
+    assert not any(a.endswith(":/cases:ro") for a in argv)  # no cases/ folder, no mount
+    # a planted run is on one hidden case (Z1)
+    (lab.trials / "L-000001" / "cases").mkdir()
+    argv = step_argv(lab, tmp_path, "L-000001")
+    assert f"{lab.trials}/L-000001/cases:/cases:ro" in argv
+    assert not any("/refs" in a or "/score" in a for a in argv)
+
+
+def test_a_cases_link_is_refused_in_a_planted_run_too(lab, tmp_path):
+    make_trial(lab, "L-000001")
+    (tmp_path / "elsewhere").mkdir()
+    (lab.trials / "L-000001" / "cases").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(ValueError, match="only for a real folder"):
+        step_argv(lab, tmp_path, "L-000001")
 
 
 # --- F8: a leftover scorer container of the same name ---------------------------------------

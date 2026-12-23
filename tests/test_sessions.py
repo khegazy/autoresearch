@@ -872,18 +872,17 @@ def test_start_runs_the_container_in_a_tmux_session_with_a_cleaned_environment(
     sessions.create(STUDENT)
     start(lab, sessions, STUDENT)
     runs = [c for c in lab.podman_calls() if c["argv"][0] == "run"]
-    assert len(runs) == 1 and set(runs[0]["env"]) <= {
+    allowed = {
         "PATH",
         "HOME",
         "SCRATCH",
+        "USER",
         "LC_CTYPE",
         "LANG",
-    }
-    assert {"PATH", "HOME", "SCRATCH"} <= set(runs[0]["env"])
-    assert all(
-        set(c["env"]) <= {"PATH", "HOME", "SCRATCH", "LC_CTYPE", "LANG"}
-        for c in lab.podman_calls()
-    )
+    }  # trial.podman_env, and the locale Python adds
+    assert len(runs) == 1 and set(runs[0]["env"]) <= allowed
+    assert {"PATH", "HOME", "SCRATCH", "USER"} <= set(runs[0]["env"])
+    assert all(set(c["env"]) <= allowed for c in lab.podman_calls())
     tmux_new = next(c for c in spy if "new-session" in c)
     assert tmux_new[tmux_new.index("--") + 1 :][:2] == [
         "/usr/bin/env",

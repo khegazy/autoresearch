@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,9 +68,46 @@ def wait_for(condition, what, timeout=30.0):
     return found
 
 
+def serving(path: Path) -> bool:
+    """Whether something listens on the Unix socket ``path`` (the file exists from ``bind`` on, a moment before ``listen``)."""
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(str(path))
+        except OSError:
+            return False
+    return True
+
+
 def gone(pid: int) -> bool:
     """Whether process ``pid`` has ended (a zombie counts as ended), as the lab manager judges it."""
     return process_start(pid) is None
+
+
+def processes_under(folder: Path) -> list[tuple[int, str]]:
+    """``(pid, command line)`` of every live process, but this one, that names ``folder`` in a command line word or runs in a folder below it.
+
+    This is how a test's helpers are found, wherever they were started from: a fake program (its
+    command line holds the test's ``bin``), ``tests/serve_driver.py`` (it holds the private repository), and
+    an agent's command (it runs in the agent's clone). A zombie has neither and does not count.
+    """
+    key, found = (
+        os.fsencode(folder) + b"/",
+        [],
+    )  # the slash: ``popen-gw1`` is not ``popen-gw13``
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            words = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        try:
+            cwd = os.fsencode(os.readlink(entry / "cwd"))
+        except OSError:  # another user's process, or one that has just ended
+            cwd = b""
+        if int(entry.name) != os.getpid() and (
+            any(key in word for word in words) or (cwd + b"/").startswith(key)
+        ):
+            found.append((int(entry.name), b" ".join(words).decode(errors="replace")))
+    return found
 
 
 def run_hook(url, stdin, name="session_start", user="postdoc", timeout=30, **env):
@@ -184,16 +222,8 @@ class Lab:
         return self.private.parent / "secrets" / "claude_token"
 
     def processes(self) -> list[int]:
-        """Pids of every process of this test's fakes (the fake the_lab.api servers, panes, containers)."""
-        found = []
-        for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
-            try:
-                words = cmdline.read_bytes().split(b"\0")
-            except OSError:
-                continue
-            if any(str(self.bin).encode() in word for word in words):
-                found.append(int(cmdline.parent.name))
-        return found
+        """Pids of every process of this test's fakes (the fake the_lab.api servers, panes, containers, ``serve``, an agent's command)."""
+        return [pid for pid, _ in processes_under(self.root)]
 
     def sync_registry(self) -> None:
         """Copy the registrations of ``sessions()`` (in-process fake) to the fake server's file, as the real one would keep them."""

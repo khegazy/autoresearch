@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers
 from autoresearch.investigator import Investigator
+from autoresearch.lab_tools import CODES
 from autoresearch.lab_view import CANDIDATE_STATUS
+from autoresearch.pulls import Pulls
+from autoresearch.records import _MARKS, RunRecord
 
 from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_phase1
 
@@ -53,8 +56,14 @@ def tools(lab, tmp_path_factory):
     """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``); the submission's and the checkers' are those of phase 2, which offers them to the checker roles."""
     two = make_phase1(
         tmp_path_factory.mktemp("roles2"),
-        lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}},
+        lab_changes={
+            "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
+            "github": {"repo": "owner/test-lab", "token_file": "secrets/github_token"},
+        },
     )
+    (two.private / "secrets").mkdir(mode=0o700, exist_ok=True)
+    (two.private / "secrets" / "github_token").write_text("fake\n")
+    (two.private / "secrets" / "github_token").chmod(0o600)
     checkers = Checkers(two.sub, two.tools, None)
     return [
         *two.sub.tools(),
@@ -63,6 +72,7 @@ def tools(lab, tmp_path_factory):
         *lab.flow.tools(),
         *checkers.tools(),
         *Investigator(lab.flow, checkers).tools(),
+        *Pulls(two.sub, two.tools).tools(),
     ]
 
 
@@ -81,7 +91,10 @@ def test_role_file(role, tools, lab):
         set().union(*(schema_words(t.model) for t in tools))
         | set(CANDIDATE_STATUS)
         | set(ANSWER_KEYS)
-    )  # the statuses a candidate shows, such as `not_judged`, and the investigator's seven answer keys
+        | CODES
+        | set(RunRecord.model_fields)
+        | set(_MARKS)
+    )  # the statuses a candidate shows, such as `not_judged`, the investigator's seven answer keys, the refusal codes (spec Sec. 5.1), the fields of a run record, such as `pending_capabilities`, and the marks of the decision log, such as `rejected_by_professor`
     # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)
     agent = {"postdoc": PROXY_AGENTS["postdoc"], "student": lab.agent}.get(role)
     words |= set(lab.call(agent, "lab_state")) if agent else set()
