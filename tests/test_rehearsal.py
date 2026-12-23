@@ -191,12 +191,11 @@ def test_the_built_file_run_as_the_container_runs_it_exits_non_zero_naming_the_s
     role.write_text(build_roles.role_source(steps))
     done = subprocess.run([sys.executable, "-I", str(role)], capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]}, timeout=60, check=False)  # fmt: skip
     assert (
-        done.returncode == 1
-        and "FAILED standin step 01-wrong: nothing is missing, expected 1"
-        in done.stderr
-    )
+        done.returncode == 1 and not done.stdout and not done.stderr
+    )  # the pane shows nothing
     failed = json.loads((tmp_path / ".rehearsal" / "FAILED").read_text())
     assert failed["step"]["name"] == "01-wrong" and "01-wrong" in failed["line"]
+    assert "nothing is missing, expected 1" in failed["line"]
 
 
 def test_lab_hook_can_be_imported_without_running_a_hook_and_still_runs_as_one(
@@ -315,13 +314,12 @@ def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and
     with pytest.raises(Killed):
         agent.main(ctx, steps)  # killed during the call that may have been done
     ctx, log2 = fake_context(tmp_path, {**QUIET, "submit_report": {"ok": True}})
-    with pytest.raises(
-        SystemExit, match=r"FAILED postdoc step b: an earlier run began this step"
-    ):
+    with pytest.raises(SystemExit):
         agent.main(ctx, steps)
     assert (
         "submit_report" not in [name for name, _ in log2]
-        and (tmp_path / "home" / "FAILED").exists()
+        and "FAILED postdoc step b: an earlier run began this step"
+        in (tmp_path / "home" / "FAILED").read_text()
     )
     ctx, log3 = fake_context(
         tmp_path, {}
@@ -361,10 +359,9 @@ def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_t
     shutil.copytree(tmp_path / "home", other / "home")
     (other / "home" / "steps.jsonl").write_text("".join(line + "\n" for line in (tmp_path / "home" / "steps.jsonl").read_text().splitlines() if '"13b-nudged"' not in line and '"resume"' not in line))  # fmt: skip
     ctx, _ = fake_context(other, QUIET, hooks={"session_start": "no news"})
-    with pytest.raises(
-        SystemExit, match="step 13b-nudged"
-    ):  # a restart that brings no nudge fails the step
+    with pytest.raises(SystemExit):  # a restart that brings no nudge fails the step
         agent.main(ctx, steps)
+    assert "step 13b-nudged" in (other / "home" / "FAILED").read_text()
 
 
 @pytest.mark.parametrize("text", [control.WIND_DOWN_TEXT, control.REPLACE_TEXT])
@@ -585,36 +582,7 @@ class Chain:
             0,
             {},
         )
-        step = {
-            **SUBMISSION_LAB["templates"]["poisson"],
-            "max_steps": 40000,
-            "seconds_per_step": 0.0035,
-        }
-        budget = {
-            **SUBMISSION_LAB["budget"],
-            "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10},
-        }
-        self.lab = lab = make_phase1(tmp_path / "lab", site_changes=ROOMY, lab_changes={"templates": {"poisson_pinn": step}, "budget": budget, "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2}})  # fmt: skip
-        shutil.rmtree(
-            lab.notebook / "problems" / "P-001"
-        )  # the lab starts empty: the postdoc writes the problem and the students their approaches
-        lab.decisions.path.write_text("")
-        write_case_set(
-            lab, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
-        )
-        init_project(
-            lab,
-            {
-                "poisson1d/train.py": "print('train')\n",
-                "evaluate.py": "print('evaluate')\n",
-            },
-        )
-        (lab.private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
-        for args in (["init", "-q", "-b", "main"], ["add", "lab.yaml"], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "base"]):  # fmt: skip
-            subprocess.run(["git", "-C", lab.private, *args], check=True)
-        Rig(
-            tmp_path / "rig", "stand_in", lab=lab
-        )  # writes the console's key and password hashes
+        self.lab = lab = self.make_lab(tmp_path)
         inbox = tmp_path / "inbox"
         owner, professor = (
             Channels(normal=[], urgent=[]),
@@ -638,6 +606,44 @@ class Chain:
             None,
             False,
         )
+
+    def make_lab(self, tmp_path):
+        """The lab of the chain (a subclass builds another): empty, with its case set, a one-file project and the stand-in's console files."""
+        step = {
+            **SUBMISSION_LAB["templates"]["poisson"],
+            "max_steps": 40000,
+            "seconds_per_step": 0.0035,
+        }
+        budget = {
+            **SUBMISSION_LAB["budget"],
+            "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10},
+        }
+        lab = make_phase1(tmp_path / "lab", site_changes=ROOMY, lab_changes={"templates": {"poisson_pinn": step}, "budget": budget, "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2}})  # fmt: skip
+        shutil.rmtree(
+            lab.notebook / "problems" / "P-001"
+        )  # the lab starts empty: the postdoc writes the problem and the students their approaches
+        lab.decisions.path.write_text("")
+        write_case_set(
+            lab, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
+        )
+        init_project(
+            lab,
+            {
+                "poisson1d/train.py": "print('train')\n",
+                "evaluate.py": "print('evaluate')\n",
+            },
+        )
+        (lab.private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
+        for args in (["init", "-q", "-b", "main"], ["add", "lab.yaml"], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "base"]):  # fmt: skip
+            subprocess.run(["git", "-C", lab.private, *args], check=True)
+        Rig(
+            tmp_path / "rig", "stand_in", lab=lab
+        )  # writes the console's key and password hashes
+        return lab
+
+    def workdir(self, who):
+        """The folder the agent works in (a subclass has the clones of the lab's own ``Sessions``)."""
+        return self.tmp / who / "work"
 
     def request_for(self, who):
         proxy = {"postdoc": PROXY_AGENTS["postdoc"]}.get(who) or make_agent(who)
@@ -668,7 +674,7 @@ class Chain:
     def add(self, who, steps, role):
         """Start agent ``who`` (a student gets a clone of a one-file project) with ``steps``; it waits for its first turn."""
         home = self.tmp / who
-        work = home / "work"
+        work = self.workdir(who)
         (work / "poisson1d").mkdir(parents=True, exist_ok=True)
         if role == "student" and not (work / ".git").exists():
             (work / "poisson1d" / "train.py").write_text("print('train')\n")

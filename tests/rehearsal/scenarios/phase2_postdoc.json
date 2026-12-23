@@ -1,0 +1,24 @@
+{
+ "agent": "postdoc",
+ "role": "postdoc",
+ "steps": [
+  {"name": "03-typed-line", "typed": true, "poll_s": 5, "deadline_s": 7200, "expect": {"line": {"min": 1}}, "save": {"typed": "line"}},
+  {"name": "04-problem", "tool": "write_problem_statement", "args": {"question": "${typed}", "success_test": "The new method beats the plain network on the hidden cases by more than delta.", "baseline": "The plain fully connected network on the main branch of the project.", "site": "perlmutter"}, "expect": {"problem": {"has": "P-"}}, "save": {"problem": "problem"}},
+  {"name": "05-allocate-student1", "tool": "allocate_budget", "args": {"problem": "${problem}", "student": "student1-g1", "node_hours": 1, "trials": 20}, "poll_s": 30, "deadline_s": 3600, "expect": {"ok": true}},
+  {"name": "05-allocate-student2", "tool": "allocate_budget", "args": {"problem": "${problem}", "student": "student2-g1", "node_hours": 1, "trials": 20}, "expect": {"allocation.trials": 20}},
+  {"name": "05-allocate-student3", "tool": "allocate_budget", "args": {"problem": "${problem}", "student": "student3-g1", "node_hours": 5, "trials": 100}, "expect": {"allocation.trials": 100}},
+  {"name": "ov-wait-first", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"first": "approaches_to_agree.0.approach"}},
+  {"name": "ov-agree-first", "tool": "agree_approach", "args": {"approach": "${first}", "decision": "agreed"}, "expect": {"status": "agreed"}},
+  {"name": "ov-wait-overlap", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"requests": {"has": {"reason": "overlap"}}}, "save": {"overlap": "requests.-1.request"}},
+  {"name": "ov-resolve", "tool": "reply_request", "args": {"request": "${overlap}", "text": "Split: the first student warms up, the second tries the decay shape.", "close": true, "summary": "Split: the two schedules are tried apart."}, "expect": {"status": "closed"}},
+  {"name": "ov-wait-second", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"second": "approaches_to_agree.0.approach"}},
+  {"name": "ov-agree-second", "tool": "agree_approach", "args": {"approach": "${second}", "decision": "agreed"}, "expect": {"status": "agreed"}},
+  {"name": "pl-wait", "tool": "lab_state", "poll_s": 20, "deadline_s": 7200, "expect": {"approaches_to_agree": {"min": 1}}, "save": {"third": "approaches_to_agree.0.approach"}},
+  {"name": "pl-agree", "tool": "agree_approach", "args": {"approach": "${third}", "decision": "agreed"}, "expect": {"status": "agreed"}},
+  {"name": "R1-find", "glob": "problems/*/reports/RP-*.md", "under": "notebook", "poll_s": 20, "deadline_s": 20000, "expect": {"files": {"min": 1}}, "save": {"reports": "files|stem"}},
+  {"name": "R1-verdict", "tool": "record_verdict", "args": {"report": "${reports.0}", "accept": true, "verdict": "good"}, "poll_s": 30, "deadline_s": 20000, "expect": {"mark": "accepted_by_postdoc"}},
+  {"name": "X1-wait-fault", "tool": "lab_state", "poll_s": 20, "deadline_s": 20000, "expect": {"requests": {"has": {"reason": "fault"}}}, "save": {"fault": "requests.-1.request"}},
+  {"name": "X1-study", "tool": "request_study", "args": {"fault": "${fault}", "proposal": {"text": "Count only trials of commits that a review has covered."}, "reasons": "The fault report says the evaluation counts uncovered commits."}, "expect": {"study": {"has": "IV-"}}, "save": {"study": "study"}},
+  {"name": "X1-propose", "tool": "propose_change", "args": {"study": "${study}", "type": "criteria_change", "case": "The study found the fault real, so the rule should change."}, "poll_s": 30, "deadline_s": 20000, "expect": {"approval": {"any": true}}}
+ ]
+}

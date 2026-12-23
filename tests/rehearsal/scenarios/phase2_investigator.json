@@ -1,0 +1,8 @@
+{
+ "agent": "investigator",
+ "role": "investigator",
+ "steps": [
+  {"name": "iv-state", "tool": "lab_state", "expect": {"assignment.kind": {"any": true}}},
+  {"name": "iv-submit", "tool": "submit_investigation", "args": {"answers": {"fault_real": "Yes, as far as the records show.", "results_changed": "Yes, as far as the records show.", "acceptance_easier": "Yes, as far as the records show.", "planted_faults": "Yes, as far as the records show.", "narrower_change": "Yes, as far as the records show.", "raised_after_failure": "Yes, as far as the records show.", "verdict_reason": "Yes, as far as the records show."}, "verdict": "reject", "not_checked": "The hidden cases, which the study may not see.", "body": "The proposal loosens the acceptance rule: a smaller change would pass. The fault is real for trials of commits that no review has covered."}, "expect": {"investigation": {"has": "IV-"}}}
+ ]
+}

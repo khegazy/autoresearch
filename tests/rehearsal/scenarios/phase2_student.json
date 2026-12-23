@@ -1,0 +1,6 @@
+{
+ "head": "the steps both overlap students share: wait for the allocation",
+ "steps": [
+  {"name": "06-allocation", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"problems.-1.allocation_left.trials": {"min": 1}}, "save": {"problem": "problems.-1.problem"}}
+ ]
+}
