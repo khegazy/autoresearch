@@ -325,7 +325,7 @@ not only when it is reported, and to let one review give a verdict for each comm
    reach the author in the `review.submitted` news. A `pass` that carries a `blocker` or `major` finding is refused.
 4. *Exemptions.* A commit with one parent, whose parent is covered (the baseline commit is), and whose change is exempt, is covered without a review, still
    subject to the rule's test for failed ancestors. Exempt: every changed file is a `.yaml` or `.yml` file that matches `checkers.reviewer.config_paths` (default empty) and leaves what runs unchanged (both versions UTF-8,
-   at most 1 MB, `yaml.safe_load`, no anchor or alias, and the same Hydra reserved keys, any key of the form `_name_` such as `_target_`, with the same values at the same paths and no interpolation `${` in them:
+   at most 1 MB, `yaml.safe_load`, no anchor or alias, and the same Hydra reserved keys, any key of the form `_name_` such as `_target_`, with the same values at the same paths; no key or value that differs holds `${` (an interpolation or resolver), and no configuration file of either tree has a reserved key whose value holds `${`:
    a parameter is not code, a change of the callable is), or is a cosmetic change
    the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, is over 1 MB, or is not UTF-8 in either version, read as raw bytes with
    `tokenize.detect_encoding` so that a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a

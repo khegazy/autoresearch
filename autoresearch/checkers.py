@@ -191,9 +191,25 @@ def rev_parents(repo: Path, commit: str) -> tuple[str, ...]:
 
 @lru_cache(maxsize=4096)
 def numstat(repo: Path, base: str, head: str) -> dict[str, int | None]:
-    """Return ``{path: added + deleted lines}`` of ``git diff --numstat -z --no-renames base head``, ``None`` for a binary file (cached)."""
-    changes = (r.split("\t", 2) for r in lab_git(repo, "diff", "--numstat", "-z", "--no-renames", base, head).split("\0") if r)  # fmt: skip
-    return {path: None if added == "-" else int(added) + int(deleted) for added, deleted, path in changes}  # fmt: skip
+    """Return ``{path: added + deleted lines}`` of ``git diff --numstat -z --no-renames base head``, ``None`` for a binary file (cached).
+
+    The output is read as bytes. A path that is not valid UTF-8, or that is listed twice, also counts as ``None`` (it fails any cap, and the paths
+    stay distinct keys: they are decoded with ``surrogateescape``, not replaced).
+    """
+    stats: dict[str, int | None] = {}
+    for entry in lab_git(repo, "diff", "--numstat", "-z", "--no-renames", base, head, raw=True).split(b"\0"):  # fmt: skip
+        if entry:
+            added, deleted, raw_path = entry.split(b"\t", 2)
+            path = raw_path.decode("utf-8", "surrogateescape")
+            invalid = any(
+                "\udc80" <= char <= "\udcff" for char in path
+            )  # a byte that is not UTF-8 became one of these
+            stats[path] = (
+                None
+                if added == b"-" or invalid or path in stats
+                else int(added) + int(deleted)
+            )
+    return stats
 
 
 def is_config(path: str, config: Iterable[str]) -> bool:
@@ -201,17 +217,74 @@ def is_config(path: str, config: Iterable[str]) -> bool:
     return path.endswith((".yaml", ".yml")) and any(fnmatch.fnmatch(path, glob) for glob in config)  # fmt: skip
 
 
+def read_blob(repo: Path, rev: str, path: str) -> bytes:
+    """Return the bytes of ``rev:path``; raise ``ValueError`` if the file is larger than :data:`MAX_EXEMPT_BYTES`."""
+    if int(lab_git(repo, "cat-file", "-s", f"{rev}:{path}")) > MAX_EXEMPT_BYTES:
+        raise ValueError(f"{path} is too large to compare")
+    return lab_git(repo, "show", f"{rev}:{path}", raw=True)
+
+
+def load_yaml(repo: Path, rev: str, path: str) -> object:
+    """Return ``yaml.safe_load`` of ``rev:path`` (UTF-8, at most :data:`MAX_EXEMPT_BYTES`); raise ``ValueError`` if it uses an anchor or alias (a bomb)."""
+    text = read_blob(repo, rev, path).decode("utf-8-sig")
+    if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
+        raise ValueError(f"{path} uses an anchor or alias")
+    return yaml.safe_load(text)
+
+
+def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
+    """Return ``{path: value}`` of every mapping key of the form ``_name_`` (Hydra's reserved keys) in a loaded YAML document."""
+    found: dict[tuple, object] = {}
+    for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
+        if isinstance(key, str) and len(key) > 2 and key[0] == key[-1] == "_" and isinstance(node, dict):  # fmt: skip
+            found[(*path, key)] = value
+        found |= reserved(value, (*path, key))
+    return found
+
+
+def leaves(node: object, path: tuple = ()) -> set[tuple]:
+    """Return ``{(path, item, is_key)}`` for every mapping key and every scalar value of a loaded YAML document."""
+    out: set[tuple] = set()
+    for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
+        out |= ({(path, key, True)} if isinstance(node, dict) else set()) | leaves(
+            value, (*path, key)
+        )
+    return out | (
+        {(path, node, False)} if not isinstance(node, (dict, list)) else set()
+    )
+
+
+def interpolates(node: object) -> bool:
+    """Say whether any key or string value at any depth of a loaded YAML document holds ``${`` (an OmegaConf interpolation or resolver)."""
+    if isinstance(node, dict):
+        node = [*node.keys(), *node.values()]
+    return "${" in node if isinstance(node, str) else any(interpolates(x) for x in node) if isinstance(node, list) else False  # fmt: skip
+
+
+@lru_cache(maxsize=256)
+def steers(repo: Path, tree: str, config: tuple[str, ...]) -> bool:
+    """Say whether any configuration file of ``tree`` has a reserved key whose value holds ``${`` (cached per tree hash).
+
+    Such a key (``_target_: ${model.cls}``) can be steered by a change of another key in another file, so no configuration change is exempt
+    next to it. A file that cannot be read or parsed raises, which :func:`exempt` takes as not exempt.
+    """
+    names = lab_git(repo, "ls-tree", "-r", "-z", "--name-only", tree, raw=True).decode().split("\0")  # fmt: skip
+    return any(interpolates(v) for name in names if is_config(name, config) for v in reserved(load_yaml(repo, tree, name)).values())  # fmt: skip
+
+
 @lru_cache(maxsize=4096)
 def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> bool:
     """Say whether the change from ``parent`` to ``commit`` needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
 
     Every changed path must be a regular file (mode 100644 or 100755, the same on both sides when it exists on both: no symlink, submodule,
-    type change or executable bit flipped) and either a configuration file or a cosmetic change the lab proves.
+    type change or executable bit flipped), decoded strictly as UTF-8 and listed once, and either a configuration file or a cosmetic change the lab proves.
 
     * A **configuration file** (:func:`is_config`: a ``.yaml`` or ``.yml`` file that matches ``config_paths``) is exempt if both versions are UTF-8
       and at most :data:`MAX_EXEMPT_BYTES`, parse with ``yaml.safe_load``, use no anchor or alias (a bomb), and hold the same Hydra reserved keys
       (any key of the form ``_name_``, such as ``_target_`` or ``_args_``) with the same values at the same paths: a parameter is not code, but a
-      change of what runs is. A version that does not exist (an added or deleted file) holds none.
+      change of what runs is. No key or value that differs between the versions may hold ``${`` (an interpolation or a resolver, such as
+      ``${oc.create:...}``, also in ``defaults``), and no configuration file of either tree may have a reserved key whose value holds ``${`` (:func:`steers`:
+      another file's change could steer it). A version that does not exist (an added or deleted file) holds nothing.
     * A **cosmetic change** is a modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before
       and after (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
       compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab
@@ -219,11 +292,6 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
 
     Any failure, of git, of the parser or of memory, means not exempt (fail closed).
     """
-
-    def read(rev: str, path: str) -> bytes:
-        if int(lab_git(repo, "cat-file", "-s", f"{rev}:{path}")) > MAX_EXEMPT_BYTES:
-            raise ValueError(f"{path} is too large to compare")
-        return lab_git(repo, "show", f"{rev}:{path}", raw=True)
 
     def tree(source: bytes) -> str:
         module = ast.parse(source)
@@ -234,41 +302,27 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
                 node.body = node.body[1:]
         return ast.dump(module)
 
-    def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
-        """``{path: value}`` of every mapping key of the form ``_name_`` in a loaded YAML document."""
-        found: dict[tuple, object] = {}
-        for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
-            if isinstance(key, str) and len(key) > 2 and key[0] == key[-1] == "_" and isinstance(node, dict):  # fmt: skip
-                found[(*path, key)] = value
-            found |= reserved(value, (*path, key))
-        return found
-
-    def interpolated(node: object) -> bool:
-        """Say whether a loaded YAML value holds an interpolation (``${...}``) at any depth."""
-        if isinstance(node, dict):
-            node = [*node.keys(), *node.values()]
-        return "${" in node if isinstance(node, str) else any(interpolated(x) for x in node) if isinstance(node, list) else False  # fmt: skip
-
     try:
         fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", parent, commit, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
-        for meta, path in zip(fields[0::2], fields[1::2], strict=False):
+        if len(paths := fields[1::2]) != len(set(paths)):
+            return False
+        checked = False  # the scan of both trees for reserved keys that interpolate, once per call
+        for meta, path in zip(fields[0::2], paths, strict=False):
             old, new, _, _, status = meta.removeprefix(":").split()
             if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
                 return False
             if is_config(path, config):
-                docs = []
-                for rev, mode in ((parent, old), (commit, new)):
-                    text = "" if mode == "000000" else read(rev, path).decode("utf-8-sig")  # fmt: skip
-                    if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
-                        return False
-                    docs.append(reserved(yaml.safe_load(text)))
-                if docs[0] != docs[1] or any(interpolated(v) for d in docs for v in d.values()):  # fmt: skip
+                before, after = (None if mode == "000000" else load_yaml(repo, rev, path) for rev, mode in ((parent, old), (commit, new)))  # fmt: skip
+                if reserved(before) != reserved(after) or any(isinstance(item, str) and "${" in item for _, item, _ in leaves(before) ^ leaves(after)):  # fmt: skip
                     return False
+                if not checked and any(steers(repo, lab_git(repo, "rev-parse", f"{rev}^{{tree}}"), config) for rev in (parent, commit)):  # fmt: skip
+                    return False
+                checked = True
                 continue
             if status != "M" or not path.endswith((".py", ".md", ".rst")):
                 return False
             if path.endswith(".py"):
-                before, after = (read(rev, path) for rev in (parent, commit))
+                before, after = (read_blob(repo, rev, path) for rev in (parent, commit))
                 if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
                     return False
     except (RuntimeError, SyntaxError, ValueError, RecursionError, MemoryError, yaml.YAMLError):  # fmt: skip

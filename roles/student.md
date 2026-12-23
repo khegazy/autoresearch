@@ -64,7 +64,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `pass` may come with `minor` findings: they reach you as news, so read them. You need no commit and no review to change a Hydra override of a
    template (it is a trial argument, not code). A commit that changes only configuration files (`.yaml` or `.yml` files that match the paths in `checkers.reviewer.config_paths`,
    with no change to a Hydra reserved key such as `_target_` or `_args_`: changing which function runs is a change of code, so it is reviewed;
-   no anchors or aliases; at most 1 MB), or changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file), counts as reviewed when
+   no anchors or aliases; no `${` interpolation or resolver in what you change, and none in a Hydra reserved key anywhere in the configuration; at most 1 MB), or changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file), counts as reviewed when
    its parent is: submit it as it is.
    *The `minor` flag.* For a small change you may give `minor: true` to `submit_trial`: the batch then runs without the early review and without
    the hold, if the lines changed (added plus deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the

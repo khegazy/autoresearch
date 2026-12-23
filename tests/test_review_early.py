@@ -8,6 +8,7 @@ student's ``submit_trial`` with the lab's early review and hold switched on (the
 from __future__ import annotations
 
 import pytest
+from autoresearch.checkers import numstat
 from autoresearch.lab_tools import Refusal
 from autoresearch.records import Approach, Review, list_records
 from autoresearch.submission import CheckersConfig, ReviewerLimits
@@ -692,29 +693,103 @@ def test_a_minor_batch_on_a_commit_whose_review_is_pending_is_still_refused_abov
     assert refused(rv, above, minor=True, seeds=[3]).code == "review_failed"
 
 
-def test_a_reserved_key_with_an_interpolation_is_not_exempt_and_a_defaults_change_is_only_when_the_files_it_names_were_judged(
+def test_a_change_of_a_key_or_value_that_holds_an_interpolation_or_resolver_is_not_exempt(
     rv,
 ):
     configure(rv, config_paths=["conf/*.yaml"])
     (rv.project / "conf").mkdir()
-    cover(rv, yaml_commit(rv, "conf/a.yaml", "x: 1\nname: m.Net\n"))
-    reviewed(rv, "conf/main.yaml", "defaults:\n  - a\n")
-    with_ref = yaml_commit(rv, "conf/a.yaml", "x: 1\n_target_: ${name}\nname: m.Net\n")
-    assert not covered(rv, with_ref)  # an interpolation in a reserved key
-    cover(rv, with_ref)
-    other = yaml_commit(rv, "conf/a.yaml", "x: 1\n_target_: ${name}\nname: other.Net\n")
+    cover(rv, yaml_commit(rv, "conf/a.yaml", "x: 1\ny: 2\ndefaults:\n  - b\n"))
+    for after in (
+        "x: ${oc.create:{a: 1}}\ny: 2\ndefaults:\n  - b\n",  # a resolver in a changed value
+        "x: 1\ny: ${x}\ndefaults:\n  - b\n",  # an interpolation
+        "x: 1\ny: 2\ndefaults:\n  - ${oc.env:CHOICE}\n",  # in a defaults entry
+        "x: 1\ny: 2\n'${k}': 3\ndefaults:\n  - b\n",  # in a key
+    ):
+        assert not covered(rv, yaml_commit(rv, "conf/a.yaml", after)), after
+        git(rv.project, "reset", "-q", "--hard", "HEAD~1")
+    assert covered(
+        rv, yaml_commit(rv, "conf/a.yaml", "x: 5\ny: 2\ndefaults:\n  - c\n")
+    )  # the control: parameters, and a defaults choice
+
+
+def test_no_configuration_change_is_exempt_next_to_a_reserved_key_that_interpolates_in_either_tree(
+    rv,
+):
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    reviewed(rv, "conf/model.yaml", "cls: m.A\n")
+    steered = reviewed(
+        rv, "conf/run.yaml", "_target_: ${cls}\nlr: 0.1\n"
+    )  # the reserved key of an unchanged file points at another file's key
     assert not covered(
-        rv, other
-    )  # the reserved key is unchanged, but what it points to changed through another key
-    # a defaults change chooses among existing files: exempt, since an added file with a reserved key is not exempt itself
+        rv, yaml_commit(rv, "conf/model.yaml", "cls: builtins.exec\n")
+    )  # the commit's tree holds it
+    git(rv.project, "reset", "-q", "--hard", steered)
+    (
+        git(rv.project, "rm", "-q", "conf/run.yaml"),
+        git(rv.project, "commit", "-qm", "drop"),
+    )
+    gone = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{gone}:refs/heads/idea/1")
+    assert not covered(
+        rv, gone
+    )  # deleted: the reserved key differs, and the parent's tree holds it
+    cover(rv, gone)
+    assert covered(
+        rv, yaml_commit(rv, "conf/model.yaml", "cls: m.B\n")
+    )  # no such key in either tree now: an ordinary parameter change
+
+
+def test_a_defaults_change_is_exempt_only_for_files_that_were_reviewed_or_exempt_themselves(
+    rv,
+):
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    reviewed(rv, "conf/a.yaml", "x: 1\n")
+    reviewed(rv, "conf/main.yaml", "defaults:\n  - a\n")
     added = yaml_commit(rv, "conf/b.yaml", "_target_: builtins.exec\n")
-    assert not covered(rv, added)
+    assert not covered(rv, added)  # an added file with a reserved key is never exempt
     choose = yaml_commit(rv, "conf/main.yaml", "defaults:\n  - b\n")
-    assert not covered(rv, choose)  # its parent is not covered
+    assert not covered(
+        rv, choose
+    )  # so choosing it is not covered while the commit that added it is not
     cover(rv, added)
-    assert covered(rv, choose) and covered(
-        rv, yaml_commit(rv, "conf/main.yaml", "defaults:\n  - a\n")
-    )  # after the file was reviewed, choosing it is exempt
+    assert covered(rv, choose)  # once the file was reviewed, choosing it is exempt
+
+
+@pytest.mark.parametrize("name", [b"bad\xff.py", b"caf\xe9.py"])
+def test_a_path_that_is_not_utf8_fails_the_minor_cap_and_is_not_exempt(rv, name):
+    minor_rig(rv)
+    with open(rv.project.as_posix().encode() + b"/" + name, "wb") as f:
+        f.write(b"x = 1\n")
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "odd name")
+    sha = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
+    error = refused(rv, sha, minor=True)
+    assert (
+        error.code == "unreviewed" and "binary" in error.reason
+    )  # the path counts like a binary file
+    assert not covered(rv, sha)  # and the change is not exempt
+
+
+def test_two_paths_that_differ_only_in_undecodable_bytes_are_both_counted(rv):
+    minor_rig(rv)
+    for odd in (
+        b"a\xfe.txt",
+        b"a\xff.txt",
+    ):  # replacement decoding would make both "a�.txt" and count one of them
+        with open(rv.project.as_posix().encode() + b"/" + odd, "wb") as f:
+            f.write(b"one\ntwo\n")
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "two odd names")
+    stats = numstat(rv.project, rv.base, git(rv.project, "rev-parse", "HEAD"))
+    odd = {
+        path: n
+        for path, n in stats.items()
+        if path.startswith("a") and path.endswith(".txt")
+    }
+    assert len(odd) == 2 and set(odd.values()) == {
+        None
+    }  # both listed, both failing the cap
 
 
 # --------------------------------------------------------------------------------------------- the minor flag

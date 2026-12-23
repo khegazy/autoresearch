@@ -1899,8 +1899,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    configuration file, a `.yaml` or `.yml` file that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
    exempt unless the lab lists it; a glob never makes code configuration; a Hydra override given to `submit_trial` needs no commit and no review in any case)
    and whose change leaves what runs unchanged: both versions are UTF-8, at most 1 MB, parse with `yaml.safe_load`, use no anchor or alias, and hold the same
-   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths, none of them holding an
-   interpolation (`${`) at any depth in either version (it could change through another key), since changing which
+   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths; no key or value that differs between the two
+   versions holds `${` (an interpolation or a resolver such as `${oc.create:...}`, in `defaults` entries too); and no configuration file in the commit's tree or the parent's
+   has a reserved key whose value holds `${` (it could be steered by a change in another file; scanned once per tree hash); changing which
    function runs is not a parameter (a change of `defaults`, choosing among existing files, stays exempt: those files were reviewed or exempt themselves, and an added file with a reserved key is never exempt); an added or deleted file holds none; or (b) a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
