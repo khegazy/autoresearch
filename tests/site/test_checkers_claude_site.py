@@ -20,9 +20,10 @@ facts are checked and how the prepared faults are made are in each test's docstr
 
 The prepared faults are made up for these tests (a one-dimensional heat-equation solver, ``heat1d``). Each real prompt is a use of the
 agents' Claude account: about 1 session for each skeptic, reviewer item and investigator, each up to the lab's own limits
-(``checkers.*``; none is enforced here, :data:`TIMEOUT_S` ends a session that does not finish). The model of every checker is the cheapest
-(``claude-haiku-5-5``, effort low) unless ``AUTORESEARCH_CHECKER_MODEL`` names ``<model>:<effort>``, for example
-``claude-sonnet-5-5:medium``: measure with the model the lab will use.
+(``checkers.*``; none is enforced here, :data:`TIMEOUT_S` ends a session that does not finish). The model and effort of each checker are those the lab's settings give its role: name the lab's ``lab.yaml`` in ``AUTORESEARCH_LAB_YAML``
+and its ``agents`` section is read into the same ``AgentsConfig`` that ``Sessions.start`` asks (``model_for``). ``AUTORESEARCH_CHECKER_MODEL``
+names ``<model>:<effort>`` instead, for example ``claude-sonnet-5-5:medium``, and wins. With neither the tests fail at once, since a cheap default
+would measure the wrong model.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 from autoresearch.lab_manager import PUBLIC_REPO
 from autoresearch.lab_tools import make_handler
 from autoresearch.records import (
@@ -67,7 +69,7 @@ from test_sessions_site import (  # noqa: F401 (site and image are fixtures)
     site,
 )
 
-from helpers import ROLES, SUBMISSION_LAB, plant_run
+from helpers import SUBMISSION_LAB, plant_run
 from test_checkers import (  # noqa: F401 (make_rig is a fixture)
     candidate,
     finish_test_run,
@@ -207,12 +209,21 @@ class RealLab:
         return getattr(self.site, name)
 
     def sessions(self, **overrides):
-        model, _, effort = os.environ.get(
-            "AUTORESEARCH_CHECKER_MODEL", "claude-haiku-5-5:low"
-        ).partition(":")
+        """Return the site's ``Sessions`` with the real token and hooks, and the lab's own model for each role (``AgentsConfig.model_for``), or the one in the environment."""
+        lab_yaml, named = (
+            os.environ.get("AUTORESEARCH_LAB_YAML"),
+            os.environ.get("AUTORESEARCH_CHECKER_MODEL"),
+        )
+        if not (lab_yaml or named):
+            pytest.fail("name the lab's lab.yaml in AUTORESEARCH_LAB_YAML (its agents section gives each role's model), or <model>:<effort> in AUTORESEARCH_CHECKER_MODEL")  # fmt: skip
+        agents = AgentsConfig.model_validate(yaml.safe_load(Path(lab_yaml).read_text())["agents"]) if lab_yaml else self.site.sessions().agents  # fmt: skip
+        update = {"image": self.site.image}
+        if named:
+            model, _, effort = named.partition(":")
+            update["overrides"] = {**agents.overrides, **{r: ModelEffort(model=model, effort=effort) for r in ("skeptic", "reviewer", "investigator")}}  # fmt: skip
         return self.site.sessions(
             claude_token=Path(TOKEN_FILE),
-            agents=AgentsConfig(image=self.site.image, profiles={"testing": {r: ModelEffort(model=model, effort=effort) for r in ROLES}}),
+            agents=agents.model_copy(update=update),
             **{**overrides, "mounts": {**overrides["mounts"], "/opt/lab/hooks": PUBLIC_REPO / "hooks"}},
         )  # fmt: skip
 
@@ -410,6 +421,7 @@ def test_a_real_skeptic_finds_the_wrong_number_in_a_report(make_rig):  # noqa: F
     the fine run: the lab accepts the placeholder (it resolves) and cannot know that it names the wrong trial. The skeptic must find it by
     looking up the trial that the row's label names. The review budget is too small for the skeptic's one rerun, so it must say so and
     work without one (``roles/skeptic.md``, item 7).
+    The audit's ``reported`` and ``recomputed`` values are text, as the lab requires (``records.Rederived``).
     """
     rig = make_rig(budget={**SUBMISSION_LAB["budget"], "review": 0.001})
     base = commit(rig, BASE, "Add the heat1d solver")
