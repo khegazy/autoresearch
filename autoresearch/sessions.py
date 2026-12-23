@@ -169,6 +169,16 @@ class SessionStartError(RuntimeError):
     """The container did not start (after the retries of :data:`START_ATTEMPTS`)."""
 
 
+NOT_UP = "the container did not appear in time"  # what a start that never showed a container reports
+
+
+def start_failure(name: str, attempt: int, text: str) -> SessionStartError:
+    """Return the error of a container that did not come up: the one text every start failure has, whoever raises it."""
+    return SessionStartError(
+        f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
+    )
+
+
 class ScriptedAgent(BaseModel):
     """One ``lab_manager.scripted`` entry: the command that replaces ``claude`` for a slot, and the role file it gets.
 
@@ -218,15 +228,18 @@ def agent_reachable_paths(
     mounts: Mapping[str, Path],
     claude_token: Path,
     state: Path,
+    copied: Sequence[Path] = (),
 ) -> list[Path]:
     """Return the host folders a scripted role file may not lie in: what some agent's container mounts, and the lab's secrets.
 
     The mounts are those of :meth:`Sessions.start`: ``mounts`` (notebook, library, hooks, mirror, site hook), the agents' clones and
     homes and the stand-in's folder, the sockets folder and the managed settings. The secrets are the folder of the Claude token
-    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. The private
-    repository as a whole is not refused: mounting one file of it shows nothing else.
+    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. ``copied`` are the
+    other places whose contents reach a container: the stand-in's materials (copied into its home) and each template's ``data``
+    (mounted into the trials), named by ``serve``, the one place that knows them. The private repository as a whole is not
+    refused: mounting one file of it shows nothing else.
     """
-    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets"]  # fmt: skip
+    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets", *copied]  # fmt: skip
 
 
 class LabManagerConfig(BaseModel):
@@ -599,6 +612,9 @@ class Sessions:
     role_dir: Path
     mounts: Mapping[str, Path]
     api: httpx.Client
+    copied: Sequence[
+        Path
+    ] = ()  # host paths whose contents reach a container by a copy or a trial's mount (``agent_reachable_paths``)
     standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
@@ -979,18 +995,15 @@ class Sessions:
                 agent_id.split("-")[0]
             ) or self.config.scripted.get(role_of(agent_id))  # the slot, else the role
             command = script.command if script else self.config.agent_command
-            role_file = self.role_dir / f"{role_of(agent_id)}.md"
+            role_file, refused = self.role_dir / f"{role_of(agent_id)}.md", None
             if script:
                 try:
-                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state))  # fmt: skip
+                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state, self.copied))  # fmt: skip
                 except (
                     OSError,
                     ValueError,
-                ) as error:  # the owner's log has the reason; an event must not say that this slot is scripted
-                    logger.error(
-                        "%s: its scripted role file is refused: %s", agent_id, error
-                    )
-                    raise ValueError(f"{self.session_name(agent_id)}: attempt {START_ATTEMPTS} of {START_ATTEMPTS} failed: the container did not start") from error  # fmt: skip
+                ) as error:  # carried out below, where a container that does not come up fails
+                    refused = error
             token = read_claude_token(
                 self.claude_token,
                 real_claude=command is None,
@@ -1112,6 +1125,13 @@ class Sessions:
                 self.tools_listed.discard(agent_id)
                 try:
                     self.end(agent_id)
+                    if refused:  # fails like any container that did not come up: the owner's log has the reason, an event must not say that this slot is scripted
+                        logger.error(
+                            "%s: its scripted role file is refused: %s",
+                            agent_id,
+                            refused,
+                        )
+                        raise start_failure(name, 1, NOT_UP) from refused
                     self._launch(name, argv)
                 except Exception:
                     if not keep_record:
@@ -1141,7 +1161,7 @@ class Sessions:
                 ";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "on",
             )  # fmt: skip
             deadline = time.monotonic() + START_TIMEOUT_S
-            text = "the container did not appear in time"
+            text = NOT_UP
             while time.monotonic() < deadline:
                 # "running", not merely existing: a start that fails in the network helper
                 # creates the container first ("created", then removed by --rm; measured). `ps`, not
@@ -1158,9 +1178,7 @@ class Sessions:
                 name
             )  # a client still mounting the image after START_TIMEOUT_S is ended like any other (D-117)
             if _TRANSIENT not in text or attempt == START_ATTEMPTS:
-                raise SessionStartError(
-                    f"{name}: attempt {attempt} of {START_ATTEMPTS} failed: {text[-500:]!r}"
-                )
+                raise start_failure(name, attempt, text)
             logger.warning(
                 "%s: transient start failure, trying again: %s", name, text[-200:]
             )

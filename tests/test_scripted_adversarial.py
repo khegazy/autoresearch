@@ -10,7 +10,7 @@ import signal
 
 import pytest
 from autoresearch.lab_manager import load_config
-from autoresearch.sessions import LabManagerConfig
+from autoresearch.sessions import LabManagerConfig, SessionStartError
 
 from helpers import make_control, wait_for
 from test_lab_manager import _edit
@@ -65,7 +65,7 @@ def test_a_role_file_another_container_can_reach_or_a_secret_is_refused(lab, whe
     sessions.create(STUDENT3)
     try:
         sessions.start(STUDENT3)
-    except ValueError:
+    except (ValueError, SessionStartError):
         return  # refused: what the test wants
     mounted = lab.container(f"test-lab--{STUDENT3}")["volumes"]["/opt/lab/role.md"]
     assert mounted != str(path), (
@@ -120,7 +120,7 @@ def test_a_linked_role_file_or_folder_starts_nothing_and_writes_no_env_file(
         sessions = scripted_sessions(lab, path)
         if not (lab.state / "agents" / STUDENT3).exists():
             sessions.create(STUDENT3)
-        with pytest.raises(ValueError, match="the container did not start"):
+        with pytest.raises(SessionStartError, match="attempt 1 of 3 failed"):
             sessions.start(STUDENT3)
     assert not list((lab.sockets / "env").glob("*")) and lab.tmux_sessions() == []
 

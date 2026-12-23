@@ -644,8 +644,12 @@ async def serve(
     cold start ends and resumes them.
     """
     lab, site = load_config(private)
+    raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip  # read before the lock, for the check of the scripted role files; the baseline of a reload
     state, root = private / "state", lab.paths.scratch
     standin = lab.lab.get("professor", "professor") == "stand_in"
+    materials = (
+        private / "standin_materials"
+    )  # copied into the stand-in's home at the first start (step 8)
     claude_token = private.parent / "secrets" / "claude_token"
     mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
     if site.site_hook:
@@ -657,8 +661,9 @@ async def serve(
     )  # refuses a scripted command with a real token, and the reverse
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
+    copied = [materials, *(Path(p) for t in (raw.get("templates") or {}).values() for p in t.get("data", []))]  # what a copy or a trial's mount shows a container: the stand-in's materials and every template's data  # fmt: skip
     for slot, script in lab.lab_manager.scripted.items():
-        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state))  # a bad role file stops serve before it holds the lock  # fmt: skip
+        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state, copied))  # a bad role file stops serve before it holds the lock  # fmt: skip
         logger.warning("TEST LAB (owner only, never in an event): lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
@@ -728,7 +733,6 @@ async def serve(
         lab_git(lab.paths.notebook, "config", "core.fsync", "all")
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
-        raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip
         make_lab_folders(private, lab, raw)
         admin = read_admin(private)
         if "templates" not in raw:
@@ -786,7 +790,7 @@ async def serve(
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, copied=copied, api=api,
             standin_password=draw_standin_password(private / "secrets") if standin else None,  # drawn at every start, before the stand-in can start
         )  # fmt: skip
         records, found = sessions.load()
@@ -806,11 +810,11 @@ async def serve(
             # The stand-in's reading, copied once into its home (never a mount, never overwritten: its reports live there).
             # The copy is made beside and moved in item by item; ``materials`` sorts last and is the mark of a finished copy.
             home = sessions.work_dir("standin") / "home"
-            if standin and home.is_dir() and (private / "standin_materials").is_dir() and not (home / "materials").exists():  # fmt: skip
+            if standin and home.is_dir() and materials.is_dir() and not (home / "materials").exists():  # fmt: skip
                 shutil.rmtree(
                     staged := home.parent / "materials.partial", ignore_errors=True
                 )
-                shutil.copytree(private / "standin_materials", staged)
+                shutil.copytree(materials, staged)
                 for item in sorted(staged.iterdir()):
                     if not (home / item.name).exists():
                         item.rename(home / item.name)

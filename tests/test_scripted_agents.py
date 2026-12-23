@@ -6,13 +6,16 @@ token file holds ``DUMMY_TOKEN``, a stand-in for a real token. What a real conta
 
 import asyncio
 import json
+import os
+import signal
 
+import autoresearch.sessions as sessions_module
 import pytest
 import yaml
 from autoresearch import lab_manager
 from autoresearch.agent import REHEARSAL_TOKEN, read_claude_token
 from autoresearch.lab_manager import PUBLIC_REPO, choose_sockets, load_config, start
-from autoresearch.sessions import LabManagerConfig
+from autoresearch.sessions import LabManagerConfig, SessionStartError
 
 from helpers import DUMMY_TOKEN, make_control, running_ok, stop_serve, wait_for
 from test_lab_manager import _edit
@@ -143,7 +146,7 @@ def test_a_role_file_others_can_read_starts_nothing(lab, role_file, caplog):
     for path, mode in ((role_file, 0o644), (role_file.parent, 0o755)):
         old = path.stat().st_mode & 0o777
         path.chmod(mode)
-        with pytest.raises(ValueError, match="the container did not start") as raised:
+        with pytest.raises(SessionStartError, match="attempt 1 of 3 failed") as raised:
             sessions.start(STUDENT3)
         assert (
             str(role_file) not in str(raised.value) and str(role_file) in caplog.text
@@ -249,6 +252,72 @@ def test_serve_refuses_a_role_file_in_a_mounted_folder_or_with_the_secrets_befor
         with pytest.raises(ValueError, match="lies in"):
             asyncio.run(lab_manager.serve(lab.private, sockets))
         assert not (lab.state / "serve.lock").exists() and not lab.containers()
+
+
+def test_serve_refuses_a_role_file_in_the_standin_materials_or_a_templates_data_path_before_the_lock(
+    lab, tmp_path
+):
+    """What a copy (the stand-in's materials) or a trial's mount (a template's ``data``) shows a container is as reachable as a mount."""
+    data = tmp_path / "templatedata"
+    for folder in (lab.private / "standin_materials", data):
+        path = folder / "planter" / "scenario.md"
+        path.parent.mkdir(mode=0o700, parents=True)
+        path.write_text("x\n")
+        path.chmod(0o600)
+        lab.write_config(
+            scripted={"student3": {"command": SCRIPTED, "role_file": str(path)}}
+        )
+        _edit(lab, lambda d: (d["lab"].update(professor="stand_in"), d.update(templates={"t": {"data": [str(data)]}})))  # fmt: skip
+        sockets, _ = choose_sockets(None, lab.holder)
+        with pytest.raises(ValueError, match="lies in"):
+            asyncio.run(lab_manager.serve(lab.private, sockets))
+        assert not (lab.state / "serve.lock").exists() and not lab.containers()
+
+
+def test_a_failed_start_of_the_scripted_slot_leaves_the_same_record_and_event_as_a_container_that_did_not_come_up(lab, role_file, monkeypatch):  # fmt: skip
+    """The role check fails where a launch fails: same exception type and text (apart from the name), same record (state
+    ``stopped``, ``stop_reason`` ``start_failed``), same ``agent.died`` event text and data keys; only the log has the reason."""
+    monkeypatch.setattr(
+        sessions_module, "START_TIMEOUT_S", 0.3
+    )  # the fake podman-hpc sleeps (a control file), so no container appears
+    rig = make_control(lab, STUDENT3, S1, start=False, config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, scripted={"student3": {"command": SCRIPTED, "role_file": role_file}}))  # fmt: skip
+    outcome = {}
+    for agent in (
+        STUDENT3,
+        S1,
+    ):  # S1 is an ordinary agent; its container will not come up, STUDENT3's role file will not pass
+        if agent == STUDENT3:
+            role_file.chmod(0o644)
+        else:
+            lab.control("delay", "30")
+        with pytest.raises(SessionStartError) as raised:
+            rig.sessions.start(agent)
+        record = rig.sessions.read_record(agent).model_dump()
+        outcome[agent] = {k: v for k, v in record.items() if k not in ("session_id", "lab_api_agent_id", "started_at", "stopped_at")} | {"text": str(raised.value).replace(agent, "AGENT")}  # fmt: skip
+        assert record["state"] == "stopped" and record["stop_reason"] == "start_failed"
+    assert (
+        outcome[STUDENT3] == outcome[S1]
+        and "attempt 1 of 3 failed" in outcome[S1]["text"]
+    )
+    assert str(role_file) not in outcome[STUDENT3]["text"]
+    died = {}  # the watchdog's restart of a dead agent puts the same error in agent.died
+    for agent in (STUDENT3, S1):
+        lab.control("delay", "0")
+        role_file.chmod(0o600)
+        rig.sessions.start(agent)
+        os.kill(lab.container(f"test-lab--{agent}")["pid"], signal.SIGKILL)
+        wait_for(lambda a=agent: not rig.sessions.is_running(a), "the container to die")
+        role_file.chmod(0o644) if agent == STUDENT3 else lab.control("delay", "30")
+        rig.control.watchdog_cycle()
+        event = rig.events("agent.died")[-1]
+        died[agent] = {
+            "summary": event["summary"].replace(agent, "AGENT"),
+            "data": sorted(event["data"]),
+        }
+        lab.control("delay", "0")
+    assert (
+        died[STUDENT3] == died[S1] and "could not be restarted" in died[S1]["summary"]
+    )
 
 
 def test_serve_runs_a_stand_in_lab_with_one_scripted_student_and_no_agent_or_page_can_tell(

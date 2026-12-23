@@ -337,9 +337,11 @@ container mounts (the notebook, library, hooks and mirror, the agents' clones an
 managed settings) and the folders of the Claude token and of the private repository's `secrets/` (the GitHub tokens). Every container
 runs as the owner's user id, so the mounts alone decide what an agent can read, not the file modes. The private repository as a
 whole is allowed: mounting one file of it shows nothing else (`ScriptedAgent.check_role_file`, checked by `serve` before it takes
-the lock and by every start). A start that this check refuses writes the reason, with the path, to the lab manager's log only and
-raises the same text as any container that did not come up, so the `agent.died` event of a failed start or restart reads like
-another agent's. `LabYaml` refuses the key unless `lab.professor` is `stand_in`. A `reload`
+the lock and by every start). A start that this check refuses fails as a container that did not come up does: the same `SessionStartError` text
+(`start_failure`, one helper for both, "attempt 1 of 3 failed: 'the container did not appear in time'"), the record written the same way
+(`stopped`, `stop_reason: start_failed`), so the `agent.died` event reads like another agent's; the reason, with the path, goes to the lab
+manager's log only. The places the check refuses also include what `serve` names as `copied`: the stand-in's materials folder (copied into
+its home) and each template's `data` paths (mounted into trials). `LabYaml` refuses the key unless `lab.professor` is `stand_in`. A `reload`
 that changes it is refused, as for `agent_command`. Which slot is scripted is for the owner alone: `serve` names the slots in its own log
 and in no event (an event reaches the stand-in's inbox and the agents' catch-up), and no page, digest or tool shows the setting. One thing the lab cannot hide: the event "died and was started again" carries the last text of the agent's tmux pane, so the
 scripted command must print nothing that marks it as scripted (no word such as "scripted", "scenario" or "planter"; package Z4's script
