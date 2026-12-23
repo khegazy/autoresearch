@@ -224,12 +224,12 @@ def read_blob(repo: Path, rev: str, path: str) -> bytes:
     return lab_git(repo, "show", f"{rev}:{path}", raw=True)
 
 
-def load_yaml(repo: Path, rev: str, path: str) -> object:
-    """Return ``yaml.safe_load`` of ``rev:path`` (UTF-8, at most :data:`MAX_EXEMPT_BYTES`); raise ``ValueError`` if it uses an anchor or alias (a bomb)."""
+def load_yaml(repo: Path, rev: str, path: str) -> tuple[str, object]:
+    """Return ``(text, yaml.safe_load(text))`` of ``rev:path`` (UTF-8, at most :data:`MAX_EXEMPT_BYTES`); raise ``ValueError`` if it uses an anchor or alias (a bomb)."""
     text = read_blob(repo, rev, path).decode("utf-8-sig")
     if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
         raise ValueError(f"{path} uses an anchor or alias")
-    return yaml.safe_load(text)
+    return text, yaml.safe_load(text)
 
 
 def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
@@ -242,18 +242,6 @@ def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
     return found
 
 
-def leaves(node: object, path: tuple = ()) -> set[tuple]:
-    """Return ``{(path, item, is_key)}`` for every mapping key and every scalar value of a loaded YAML document."""
-    out: set[tuple] = set()
-    for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
-        out |= ({(path, key, True)} if isinstance(node, dict) else set()) | leaves(
-            value, (*path, key)
-        )
-    return out | (
-        {(path, node, False)} if not isinstance(node, (dict, list)) else set()
-    )
-
-
 def interpolates(node: object) -> bool:
     """Say whether any key or string value at any depth of a loaded YAML document holds ``${`` (an OmegaConf interpolation or resolver)."""
     if isinstance(node, dict):
@@ -261,15 +249,33 @@ def interpolates(node: object) -> bool:
     return "${" in node if isinstance(node, str) else any(interpolates(x) for x in node) if isinstance(node, list) else False  # fmt: skip
 
 
-@lru_cache(maxsize=256)
-def steers(repo: Path, tree: str, config: tuple[str, ...]) -> bool:
-    """Say whether any configuration file of ``tree`` has a reserved key whose value holds ``${`` (cached per tree hash).
+def flat(node: object, path: tuple = ()) -> dict[tuple, tuple]:
+    """Return ``{path: (kind, what)}`` for every node of a loaded YAML document: ``("dict", keys in order)``, ``("list", length)`` or ``("leaf", value)``."""
+    if isinstance(node, dict):
+        out: dict[tuple, tuple] = {path: ("dict", tuple(node))}
+    elif isinstance(node, list):
+        out = {path: ("list", len(node))}
+    else:
+        return {path: ("leaf", node)}
+    for key, value in node.items() if isinstance(node, dict) else enumerate(node):  # fmt: skip
+        out |= flat(value, (*path, key))
+    return out
 
-    Such a key (``_target_: ${model.cls}``) can be steered by a change of another key in another file, so no configuration change is exempt
-    next to it. A file that cannot be read or parsed raises, which :func:`exempt` takes as not exempt.
+
+@lru_cache(maxsize=256)
+def steers(repo: Path, tree: str) -> bool:
+    """Say whether ``tree`` could steer a configuration change (cached per tree hash).
+
+    Hydra can load any YAML file of the tree, so every ``.yaml`` or ``.yml`` entry is scanned, not only ``config_paths``. The tree steers if one is not a
+    regular file (a symlink or a submodule), or if any reserved key (``_target_`` and kin) of one holds ``${`` at any depth in its value: a change of
+    another key could then change what runs. A file that cannot be read or parsed raises, which :func:`exempt` takes as not exempt.
     """
-    names = lab_git(repo, "ls-tree", "-r", "-z", "--name-only", tree, raw=True).decode().split("\0")  # fmt: skip
-    return any(interpolates(v) for name in names if is_config(name, config) for v in reserved(load_yaml(repo, tree, name)).values())  # fmt: skip
+    for entry in lab_git(repo, "ls-tree", "-r", "-z", tree, raw=True).decode().split("\0"):  # fmt: skip
+        mode, _, rest = entry.partition(" ")
+        path = rest.partition("\t")[2]
+        if path.endswith((".yaml", ".yml")) and (mode not in ("100644", "100755") or any(interpolates(v) for v in reserved(load_yaml(repo, tree, path)[1]).values())):  # fmt: skip
+            return True
+    return False
 
 
 @lru_cache(maxsize=4096)
@@ -279,12 +285,11 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
     Every changed path must be a regular file (mode 100644 or 100755, the same on both sides when it exists on both: no symlink, submodule,
     type change or executable bit flipped), decoded strictly as UTF-8 and listed once, and either a configuration file or a cosmetic change the lab proves.
 
-    * A **configuration file** (:func:`is_config`: a ``.yaml`` or ``.yml`` file that matches ``config_paths``) is exempt if both versions are UTF-8
-      and at most :data:`MAX_EXEMPT_BYTES`, parse with ``yaml.safe_load``, use no anchor or alias (a bomb), and hold the same Hydra reserved keys
-      (any key of the form ``_name_``, such as ``_target_`` or ``_args_``) with the same values at the same paths: a parameter is not code, but a
-      change of what runs is. No key or value that differs between the versions may hold ``${`` (an interpolation or a resolver, such as
-      ``${oc.create:...}``, also in ``defaults``), and no configuration file of either tree may have a reserved key whose value holds ``${`` (:func:`steers`:
-      another file's change could steer it). A version that does not exist (an added or deleted file) holds nothing.
+    * A **configuration file** (:func:`is_config`: a ``.yaml`` or ``.yml`` file that matches ``config_paths``) is exempt only by an allowlist. (1) It exists in
+      both versions, UTF-8, within :data:`MAX_EXEMPT_BYTES`, with no anchor or alias, and parses. (2) Every line that contains ``@package`` (Hydra reads that
+      header) is identical in both. (3) The structure is identical: the same nested keys in the same order and the same list lengths; only leaf values differ.
+      (4) Each differing leaf is an int, a float, a bool, null, or a string without ``${``, in both versions. (5) No differing leaf has ``defaults``, ``hydra``
+      or a reserved ``_name_`` key on its path. (6) Neither tree steers (:func:`steers`).
     * A **cosmetic change** is a modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before
       and after (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
       compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab
@@ -312,10 +317,32 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
             if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
                 return False
             if is_config(path, config):
-                before, after = (None if mode == "000000" else load_yaml(repo, rev, path) for rev, mode in ((parent, old), (commit, new)))  # fmt: skip
-                if reserved(before) != reserved(after) or any(isinstance(item, str) and "${" in item for _, item, _ in leaves(before) ^ leaves(after)):  # fmt: skip
+                if (
+                    status != "M"
+                ):  # an added or deleted configuration file is a new or lost choice of what the configuration says
                     return False
-                if not checked and any(steers(repo, lab_git(repo, "rev-parse", f"{rev}^{{tree}}"), config) for rev in (parent, commit)):  # fmt: skip
+                (text_a, doc_a), (text_b, doc_b) = (
+                    load_yaml(repo, rev, path) for rev in (parent, commit)
+                )
+                lines = [[line for line in text.splitlines() if "@package" in line] for text in (text_a, text_b)]  # fmt: skip
+                fa, fb = flat(doc_a), flat(doc_b)
+                if lines[0] != lines[1] or fa.keys() != fb.keys():
+                    return False
+                for where, (kind, a) in fa.items():
+                    (kind_b, b) = fb[where]
+                    if kind != kind_b or (
+                        kind != "leaf" and a != b
+                    ):  # the structure is the same
+                        return False
+                    if (
+                        kind == "leaf" and (type(a), a) != (type(b), b)
+                    ):  # only a leaf of a plain type, away from the keys Hydra reads, may differ
+                        names = [k for k in where if isinstance(k, str)]
+                        if any(k in ("defaults", "hydra") or (len(k) > 2 and k[0] == k[-1] == "_") for k in names):  # fmt: skip
+                            return False
+                        if any(not isinstance(v, (int, float, bool, type(None))) and not (isinstance(v, str) and "${" not in v) for v in (a, b)):  # fmt: skip
+                            return False
+                if not checked and any(steers(repo, lab_git(repo, "rev-parse", f"{rev}^{{tree}}")) for rev in (parent, commit)):  # fmt: skip
                     return False
                 checked = True
                 continue

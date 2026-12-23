@@ -324,12 +324,13 @@ not only when it is reported, and to let one review give a verdict for each comm
 3. *Severity.* Each finding is `blocker`, `major` or `minor`. A `fail` needs at least one `blocker` or `major` finding; a `pass` may carry `minor` ones, which
    reach the author in the `review.submitted` news. A `pass` that carries a `blocker` or `major` finding is refused.
 4. *Exemptions.* A commit with one parent, whose parent is covered (the baseline commit is), and whose change is exempt, is covered without a review, still
-   subject to the rule's test for failed ancestors. Exempt: every changed file is a `.yaml` or `.yml` file that matches `checkers.reviewer.config_paths` (default empty) and leaves what runs unchanged (both versions UTF-8,
-   at most 1 MB, `yaml.safe_load`, no anchor or alias, and the same Hydra reserved keys, any key of the form `_name_` such as `_target_`, with the same values at the same paths; no key or value that differs holds `${` (an interpolation or resolver), and no configuration file of either tree has a reserved key whose value holds `${`:
-   a parameter is not code, a change of the callable is), or is a cosmetic change
+   subject to the rule's test for failed ancestors. Exempt: every changed file is a `.yaml` or `.yml` file that matches `checkers.reviewer.config_paths` (default empty) and passes an allowlist.
+   The file exists in both versions (regular, same mode, at most 1 MB, UTF-8, no anchor or alias); every line holding `@package` is identical; the keys (in order) and list lengths are identical, so only leaf
+   values differ; each differing leaf is an int, a float, a bool, null or a string without `${`; none has `defaults`, `hydra` or a reserved `_name_` key on its path; and neither tree steers (every YAML entry of the
+   tree is scanned, once per tree hash: a non-regular entry, or a reserved key holding `${`, steers). A parameter is not code; a change of `defaults` or of the callable is reviewed. Anything else, a parse failure included, is not exempt), or is a cosmetic change
    the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, is over 1 MB, or is not UTF-8 in either version, read as raw bytes with
    `tokenize.detect_encoding` so that a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
-   modified `.md` or `.rst` file. An added, deleted or binary file is never cosmetic, and every changed path (configuration files too) must be a regular file with the same mode on both
+   modified `.md` or `.rst` file. An added, deleted or binary file is never exempt, and every changed path (configuration files too) must be a regular file with the same mode on both
    sides: a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure means not exempt. The lab reads `git diff --raw -z` and
    `git show <rev>:<path>` (cached per commit pair). A Hydra override of a trial is no commit and needs no review.
 5. *Base and abandoning.* A review without an explicit base starts at the covered commit that leaves the smallest range (a head, a vouched commit, an exempt

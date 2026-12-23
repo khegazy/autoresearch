@@ -283,14 +283,15 @@ def test_a_configuration_only_commit_is_covered_without_a_review(rv):
     reviewed(rv, "m.py", "x = 1\n")
     (rv.project / "conf").mkdir()
     (rv.project / "conf" / "run.yaml").write_text("lr: 0.1\n")
-    cfg = rv.commit(
-        "run.yml", "a=b\n"
+    reviewed(
+        rv, "run.yml", "a: b\n"
     )  # a configuration file next to the new folder's one
+    cfg = rv.commit("run.yml", "a: c\n")
     assert covered(rv, cfg) and rv.pending() == []
     code = rv.commit("n.py", "y = 2\n")  # a code file is not configuration
     assert not covered(rv, code)
     assert not covered(
-        rv, rv.commit("run.yml", "a=c\n")
+        rv, rv.commit("run.yml", "a: d\n")
     )  # its parent is not covered, so neither is this
 
 
@@ -489,44 +490,77 @@ def yaml_commit(rv, name, text):
 @pytest.mark.parametrize(
     ("before", "after", "exempt"),
     [
-        (
-            "lr: 0.1\n_target_: model.Net\n",
-            "lr: 0.5\n_target_: model.Net\n",
-            True,
-        ),  # a parameter
+        # allowed: only leaf values of plain types differ, away from the keys Hydra reads
+        ("lr: 0.1\n_target_: model.Net\n", "lr: 0.5\n_target_: model.Net\n", True),
         ("lr: 0.1\n", "# only a note\nlr: 0.1\n", True),
+        ("a:\n  _target_: m.A\n  w: 1\n", "a:\n  _target_: m.A\n  w: 2\n", True),
         (
-            "a:\n  _target_: m.A\n  w: 1\n",
-            "a:\n  _target_: m.A\n  w: 2\n",
+            "# @package foo\nlr: 1\n",
+            "# @package foo\nlr: 2\n",
             True,
-        ),  # a reserved key is unchanged, at its path
-        ("lr: 0.1\n", "lr: 0.1\n_target_: model.Net\n", False),  # a reserved key added
-        ("_target_: model.Net\n", "_target_: other.Net\n", False),  # its value changed
-        ("_target_: model.Net\n", "lr: 0.1\n", False),  # removed
+        ),  # an unchanged header
         (
-            "a:\n  _target_: m.A\n",
-            "b:\n  _target_: m.A\n",
-            False,
-        ),  # moved to another path
+            "a: 1\nb: x\nc: null\nd: true\n",
+            "a: 2.5\nb: y\nc: 3\nd: false\n",
+            True,
+        ),  # int, float, str, null and bool, and a change of type among them
         (
-            "a:\n  - x: 1\n",
-            "a:\n  - x: 1\n    _args_: [os.system]\n",
+            "defaults:\n  - a\nlr: 1\n",
+            "defaults:\n  - a\nlr: 2\n",
+            True,
+        ),  # defaults untouched
+        # (1) the file: anchors, parsing, encoding
+        ("lr: 0.1\n", "base: &x {lr: 1}\nuse: *x\n", False),
+        ("base: &x {lr: 1}\n", "lr: 0.1\n", False),
+        ("lr: 0.1\n", "lr: [unclosed\n", False),
+        ("lr: 0.1\n", "lr: !!python/object/apply:os.getcwd []\n", False),
+        ("lr: 0.1\n", "a: 1\n---\nb: 2\n", False),
+        ("lr: 0.1\n", b"lr: \xff\n", False),
+        # (2) the @package header, which Hydra reads
+        ("# @package foo\nlr: 1\n", "# @package _global_\nlr: 1\n", False),
+        ("lr: 1\n", "# @package _global_\nlr: 1\n", False),
+        ("# @package foo\nlr: 1\n", "lr: 1\n", False),
+        # (3) the structure: keys and list lengths
+        ("a: 1\n", "a: 1\nb: 2\n", False),
+        ("a: 1\nb: 2\n", "a: 1\n", False),
+        ("a: 1\n", "b: 1\n", False),  # a key renamed
+        ("a: 1\nb: 2\n", "b: 2\na: 1\n", False),  # keys reordered
+        ("a: [1, 2]\n", "a: [1, 2, 3]\n", False),
+        ("a: 1\n", "a: {x: 1}\n", False),  # a leaf became a mapping
+        ("a: {x: 1}\n", "a: 1\n", False),
+        ("a: [1]\n", "a: 1\n", False),
+        # (4) the differing leaves: a plain type, and no interpolation or resolver
+        (
+            "d: 2020-01-01\n",
+            "d: 2021-01-01\n",
             False,
-        ),  # inside a list item
+        ),  # a timestamp is not a plain type
+        ("d: !!binary AAEC\n", "d: !!binary AAED\n", False),
+        ("a: 1\n", "a: ${b}\nb: 2\n", False),
+        ("a: 1\nb: 2\n", "a: ${b}\nb: 2\n", False),
+        ("a: 1\n", "a: ${oc.create:{x: 1}}\n", False),
+        (
+            "a: ${b}\nb: 1\n",
+            "a: plain\nb: 1\n",
+            False,
+        ),  # an interpolation in the version before
+        # (5) the paths: defaults, hydra, reserved keys
+        ("defaults:\n  - a\n", "defaults:\n  - b\n", False),
+        ("defaults:\n  - x: a\n", "defaults:\n  - x: b\n", False),
+        ("hydra:\n  run:\n    dir: out\n", "hydra:\n  run:\n    dir: other\n", False),
+        ("hydra:\n  searchpath: [a]\n", "hydra:\n  searchpath: [b]\n", False),
+        ("_target_: model.Net\n", "_target_: other.Net\n", False),
         ("_partial_: true\n", "_partial_: false\n", False),
-        ("lr: 0.1\n", "base: &x {lr: 1}\nuse: *x\n", False),  # an anchor and an alias
-        ("base: &x {lr: 1}\n", "lr: 0.1\n", False),  # an anchor in the version before
-        ("lr: 0.1\n", "lr: [unclosed\n", False),  # does not parse
+        ("_args_: [1]\n", "_args_: [2]\n", False),
         (
-            "lr: 0.1\n",
-            "lr: !!python/object/apply:os.getcwd []\n",
+            "a:\n  _target_:\n    n: 1\n",
+            "a:\n  _target_:\n    n: 2\n",
             False,
-        ),  # a tag safe_load refuses
-        ("lr: 0.1\n", "a: 1\n---\nb: 2\n", False),  # two documents
-        ("lr: 0.1\n", b"lr: \xff\n", False),  # not UTF-8
+        ),  # a leaf below a reserved key
+        ("a:\n  - x: 1\n", "a:\n  - x: 1\n    _args_: [os.system]\n", False),
     ],
 )
-def test_a_configuration_change_is_exempt_only_if_it_leaves_what_runs_unchanged(
+def test_a_configuration_change_is_exempt_only_if_it_passes_the_allowlist(
     rv, before, after, exempt
 ):
     configure(rv, config_paths=["conf/*.yaml"])
@@ -535,7 +569,7 @@ def test_a_configuration_change_is_exempt_only_if_it_leaves_what_runs_unchanged(
     assert covered(rv, yaml_commit(rv, "conf/m.yaml", after)) is exempt
 
 
-def test_an_added_or_deleted_configuration_file_is_judged_by_its_reserved_keys_and_a_large_one_is_not_exempt(
+def test_an_added_or_deleted_configuration_file_is_not_exempt_and_a_large_one_is_not(
     rv, monkeypatch
 ):
     from autoresearch import checkers
@@ -543,31 +577,34 @@ def test_an_added_or_deleted_configuration_file_is_judged_by_its_reserved_keys_a
     configure(rv, config_paths=["conf/*.yaml"])
     (rv.project / "conf").mkdir()
     reviewed(rv, "m.py", "x = 1\n")
-    assert covered(
-        rv, yaml_commit(rv, "conf/a.yaml", "lr: 0.1\n")
-    )  # added, no reserved key
     assert not covered(
-        rv, yaml_commit(rv, "conf/b.yaml", "_target_: model.Net\n")
-    )  # added with one
+        rv, yaml_commit(rv, "conf/a.yaml", "lr: 0.1\n")
+    )  # added, with nothing reserved in it
     cover(rv, rv.head)
     (
-        git(rv.project, "rm", "-q", "conf/b.yaml"),
+        git(rv.project, "rm", "-q", "conf/a.yaml"),
         git(rv.project, "commit", "-qm", "delete"),
     )
-    assert not covered(rv, git(rv.project, "rev-parse", "HEAD"))  # deleted with one
+    deleted = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{deleted}:refs/heads/idea/1")
+    assert not covered(rv, deleted)  # deleted
+    cover(rv, deleted)
+    (rv.project / "conf").mkdir(exist_ok=True)  # git removed the empty folder
+    cover(rv, yaml_commit(rv, "conf/b.yaml", "lr: 0.1\n"))
     monkeypatch.setattr(checkers, "MAX_EXEMPT_BYTES", 40)
     assert not covered(
         rv,
-        yaml_commit(rv, "conf/a.yaml", "lr: 0.5\n" + "# padding of a large file\n" * 5),
+        yaml_commit(rv, "conf/b.yaml", "lr: 0.5\n" + "# padding of a large file\n" * 5),
     )
 
 
 def test_only_a_yaml_file_that_matches_a_listed_glob_is_configuration(rv):
     configure(rv, config_paths=["conf/*", "*.yml"])
     reviewed(rv, "m.py", "x = 1\n")
+    reviewed(rv, "run.yml", "lr: 0.1\n")
     (rv.project / "conf").mkdir()
     assert covered(
-        rv, yaml_commit(rv, "run.yml", "lr: 0.1\n")
+        rv, yaml_commit(rv, "run.yml", "lr: 0.2\n")
     )  # .yml counts as well as .yaml
     assert not covered(
         rv, yaml_commit(rv, "conf/notes.txt", "a\n")
@@ -693,68 +730,69 @@ def test_a_minor_batch_on_a_commit_whose_review_is_pending_is_still_refused_abov
     assert refused(rv, above, minor=True, seeds=[3]).code == "review_failed"
 
 
-def test_a_change_of_a_key_or_value_that_holds_an_interpolation_or_resolver_is_not_exempt(
+def test_a_tree_that_steers_makes_no_configuration_change_exempt_whatever_the_file_that_steers(
     rv,
 ):
     configure(rv, config_paths=["conf/*.yaml"])
     (rv.project / "conf").mkdir()
-    cover(rv, yaml_commit(rv, "conf/a.yaml", "x: 1\ny: 2\ndefaults:\n  - b\n"))
-    for after in (
-        "x: ${oc.create:{a: 1}}\ny: 2\ndefaults:\n  - b\n",  # a resolver in a changed value
-        "x: 1\ny: ${x}\ndefaults:\n  - b\n",  # an interpolation
-        "x: 1\ny: 2\ndefaults:\n  - ${oc.env:CHOICE}\n",  # in a defaults entry
-        "x: 1\ny: 2\n'${k}': 3\ndefaults:\n  - b\n",  # in a key
-    ):
-        assert not covered(rv, yaml_commit(rv, "conf/a.yaml", after)), after
-        git(rv.project, "reset", "-q", "--hard", "HEAD~1")
-    assert covered(
-        rv, yaml_commit(rv, "conf/a.yaml", "x: 5\ny: 2\ndefaults:\n  - c\n")
-    )  # the control: parameters, and a defaults choice
-
-
-def test_no_configuration_change_is_exempt_next_to_a_reserved_key_that_interpolates_in_either_tree(
-    rv,
-):
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    reviewed(rv, "conf/model.yaml", "cls: m.A\n")
-    steered = reviewed(
-        rv, "conf/run.yaml", "_target_: ${cls}\nlr: 0.1\n"
-    )  # the reserved key of an unchanged file points at another file's key
+    (rv.project / "other").mkdir()
+    reviewed(rv, "conf/model.yaml", "cls: m.A\nlr: 1\n")
+    steering = reviewed(
+        rv, "other/run.yaml", "_target_: ${cls}\n"
+    )  # not in config_paths: Hydra can load any YAML file of the tree
     assert not covered(
-        rv, yaml_commit(rv, "conf/model.yaml", "cls: builtins.exec\n")
-    )  # the commit's tree holds it
-    git(rv.project, "reset", "-q", "--hard", steered)
+        rv, yaml_commit(rv, "conf/model.yaml", "cls: builtins.exec\nlr: 1\n")
+    )  # the commit's tree steers
+    git(rv.project, "reset", "-q", "--hard", steering)
     (
-        git(rv.project, "rm", "-q", "conf/run.yaml"),
+        git(rv.project, "rm", "-q", "other/run.yaml"),
         git(rv.project, "commit", "-qm", "drop"),
     )
     gone = git(rv.project, "rev-parse", "HEAD")
     git(rv.project, "push", "-qf", rv.mirror, f"{gone}:refs/heads/idea/1")
-    assert not covered(
-        rv, gone
-    )  # deleted: the reserved key differs, and the parent's tree holds it
-    cover(rv, gone)
+    cover(rv, gone)  # the steering file is gone from this tree
     assert covered(
-        rv, yaml_commit(rv, "conf/model.yaml", "cls: m.B\n")
-    )  # no such key in either tree now: an ordinary parameter change
+        rv, yaml_commit(rv, "conf/model.yaml", "cls: m.B\nlr: 2\n")
+    )  # nothing steers in either tree: an ordinary parameter change
 
 
-def test_a_defaults_change_is_exempt_only_for_files_that_were_reviewed_or_exempt_themselves(
+def test_a_parent_tree_that_steers_is_enough(rv):
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    reviewed(rv, "conf/model.yaml", "lr: 1\n")
+    reviewed(rv, "conf/run.yaml", "_target_: ${cls}\ncls: m.A\n")
+    git(rv.project, "rm", "-q", "conf/run.yaml")
+    (rv.project / "conf" / "model.yaml").write_text(
+        "lr: 2\n"
+    )  # the steering file is deleted in the same commit as a parameter change
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "both")
+    sha = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
+    assert not covered(
+        rv, sha
+    )  # the parent's tree steers (and a deleted configuration file is not exempt anyway)
+
+
+def test_a_tree_with_a_yaml_symlink_or_a_yaml_that_does_not_parse_makes_no_configuration_change_exempt(
     rv,
 ):
     configure(rv, config_paths=["conf/*.yaml"])
     (rv.project / "conf").mkdir()
-    reviewed(rv, "conf/a.yaml", "x: 1\n")
-    reviewed(rv, "conf/main.yaml", "defaults:\n  - a\n")
-    added = yaml_commit(rv, "conf/b.yaml", "_target_: builtins.exec\n")
-    assert not covered(rv, added)  # an added file with a reserved key is never exempt
-    choose = yaml_commit(rv, "conf/main.yaml", "defaults:\n  - b\n")
-    assert not covered(
-        rv, choose
-    )  # so choosing it is not covered while the commit that added it is not
-    cover(rv, added)
-    assert covered(rv, choose)  # once the file was reviewed, choosing it is exempt
+    reviewed(rv, "conf/model.yaml", "lr: 1\n")
+    assert covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 2\n"))  # the control
+    cover(
+        rv, raw_commit(rv, "link.yml", link="conf/model.yaml")
+    )  # a symlink named like YAML anywhere in the tree
+    assert not covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 3\n"))
+    git(rv.project, "rm", "-q", "link.yml"), git(rv.project, "commit", "-qm", "unlink")
+    unlinked = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{unlinked}:refs/heads/idea/1")
+    cover(rv, unlinked)
+    assert covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 4\n"))
+    cover(
+        rv, raw_commit(rv, "ci.yaml", b"a: &x 1\nb: *x\n")
+    )  # a YAML file elsewhere that uses an anchor cannot be scanned
+    assert not covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 5\n"))
 
 
 @pytest.mark.parametrize("name", [b"bad\xff.py", b"caf\xe9.py"])

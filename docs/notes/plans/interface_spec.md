@@ -1898,15 +1898,17 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    a review, still subject to the failed-ancestor test of the rule. A change is exempt when every changed file is (a) a
    configuration file, a `.yaml` or `.yml` file that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
    exempt unless the lab lists it; a glob never makes code configuration; a Hydra override given to `submit_trial` needs no commit and no review in any case)
-   and whose change leaves what runs unchanged: both versions are UTF-8, at most 1 MB, parse with `yaml.safe_load`, use no anchor or alias, and hold the same
-   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths; no key or value that differs between the two
-   versions holds `${` (an interpolation or a resolver such as `${oc.create:...}`, in `defaults` entries too); and no configuration file in the commit's tree or the parent's
-   has a reserved key whose value holds `${` (it could be steered by a change in another file; scanned once per tree hash); changing which
-   function runs is not a parameter (a change of `defaults`, choosing among existing files, stays exempt: those files were reviewed or exempt themselves, and an added file with a reserved key is never exempt); an added or deleted file holds none; or (b) a cosmetic change the lab
+   and passes this allowlist (anything else, a parse failure included, is not exempt): (1) the file exists in both versions, as a regular file with the same mode, at most
+   1 MB, UTF-8, with no anchor or alias; (2) every line that contains `@package` (the header Hydra reads) is identical in both versions; (3) the structure is the same: the same nested
+   keys in the same order and the same list lengths, so only leaf values differ; (4) each leaf that differs is an int, a float, a bool, null, or a string without `${`
+   (no interpolation or resolver), in both versions; (5) no differing leaf has `defaults`, `hydra` or a reserved key of the form `_name_` (`_target_`, `_args_`, `_partial_`) on its path
+   from the root, so a change of `defaults` or of what runs is reviewed; and (6) neither the commit's tree nor the parent's steers: the tree is scanned once (cached per tree hash) in every
+   `.yaml` or `.yml` entry, not only `config_paths`, since Hydra can load any of them, and it steers if one is not a regular file or if a reserved key of one holds `${` at any depth;
+   or (b) a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
    `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
-   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is not cosmetic unless it is a configuration file. Every
+   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is never exempt, a configuration file included. Every
    changed path, configuration files included, must be a regular file (mode 100644 or 100755) with the same mode on both sides when it exists on both:
    a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure of git or of the parser means not exempt
    (`git diff --raw -z --no-renames`, `git show <rev>:<path>` as bytes). A recheck's range starts at the failed review's head, so a passed recheck covers only
