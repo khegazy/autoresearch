@@ -23,7 +23,6 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
-import numpy as np
 from pydantic import Field
 
 from autoresearch import scoring
@@ -584,9 +583,10 @@ def owner_section(trials: TrialTools, request: ApprovalRequest) -> dict[str, Any
     """Return the owner-only section of the owner's page for an evaluation-class or ``hidden_patch_run`` request (spec Sec. 5.5.7, item 6): computed now, stored nowhere.
 
     The keys: ``candidates`` (each hidden-backed candidate's verdict now and under the proposal's parameters, from its hidden scores by
-    :func:`~autoresearch.acceptance.acceptance_test`); ``planted`` (for each scored planted run whether its mean score lies a margin below the
-    baseline's, the necessary condition for a planted fault to get through; this reading is mine, not the specification's, because planted
-    scoring is not yet defined: decision D-142); ``patched`` (the hidden runs scored with the patch: ``scored``, ``timed out``, ``not scored``
+    :func:`~autoresearch.acceptance.acceptance_test`); ``planted`` (for each scored planted run whether its score lies a margin below the score of the
+    baseline planted method (``baseline: true`` in ``planted.yaml``) on the same case, the necessary condition for a planted fault to get
+    through; this reading is mine, not the specification's, because planted scoring is not yet defined: decisions D-142 and D-145; a run
+    whose case has no scored baseline method is "not computed", never flagged); ``patched`` (the hidden runs scored with the patch: ``scored``, ``timed out``, ``not scored``
     or ``not kept``, and the candidate verdicts they would give); ``overlaid`` (the patch's files that the private evaluator replaces on
     hidden cases); ``flips`` (verdicts that differ after the re-scoring under the owner's newer evaluator, ``not scored`` for a run without a
     result). No value of it reaches an agent.
@@ -646,24 +646,20 @@ def owner_section(trials: TrialTools, request: ApprovalRequest) -> dict[str, Any
             "under_proposal": verdicts(None, params),
         }
     }
-    try:
-        baseline = float(np.log(trials.noise_grid(problem)[1]).mean())
-    except ValueError as error:
-        baseline = None
-        out["planted"] = f"not computed: {error}"
-    for t, run in sorted(sub.runs.items()) if baseline is not None else ():
+    methods, scored = sub.planted_methods() or {}, {}
+    for t, run in sorted(sub.runs.items()):
         path = sub.state_dir / "runs" / t / "scores" / f"{sub.record_name(t)}.json"
         if run.kind == "planted" and run.problem == problem and path.is_file():
-            values = [
-                m[name]
-                for m in json.loads(path.read_text())["cases"].values()
-                if name in m
-            ]
-            gap = math.log(sum(values) / len(values)) - baseline if values else None
-            out.setdefault("planted", {})[t] = {
-                "log_score_minus_baseline": gap,
-                "could_get_through": gap is not None and gap < -params["delta"],
-            }
+            values = [m[name] for m in json.loads(path.read_text())["cases"].values() if name in m]  # fmt: skip
+            scored[t] = (sub.planted_method(t, methods), sum(values) / len(values) if values else None)  # fmt: skip
+    base = {methods[m].case: v for m, v in scored.values() if m and methods[m].baseline and v}  # a case's like-for-like baseline: its do-nothing method's score  # fmt: skip
+    for t, (method, score) in scored.items():
+        case = methods[method].case if method else None
+        if score and case in base:
+            gap = math.log(score) - math.log(base[case])
+            out.setdefault("planted", {})[t] = {"log_score_minus_baseline": gap, "could_get_through": gap < -params["delta"]}  # fmt: skip
+        else:
+            out.setdefault("planted", {})[t] = f"not computed: no scored baseline method on the case of this run ({case})"  # fmt: skip
     jobs = [j for j in sub.what_if_jobs("HW") if j.approval == request.id]
     for key, wanted in (("patched", True), ("flips", False)):
         group = [j for j in jobs if (j.patch_sha256 is not None) == wanted]

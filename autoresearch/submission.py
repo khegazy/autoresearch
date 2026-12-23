@@ -711,13 +711,16 @@ class PlantedMethod(Keys):
     ``case`` names the one hidden case the method runs on (a key of ``hidden/<project.case_set>/cases.yaml``: the private evaluator
     scores a run on exactly one case, and the planted run carries that case's overrides and inputs). ``overrides`` are the Hydra
     overrides that make the baseline commit load the method (its module sits beside ``planted.yaml`` and is mounted at
-    ``/private``); they may not set a key the case sets. ``expected`` bounds the run's score on the case
+    ``/private``); they may not set a key the case sets. ``baseline`` marks a do-nothing method: its score on a case is the
+    like-for-like baseline of that case (the owner's evaluation-change page compares each planted score with it; at most one
+    baseline method for each case, and a method repeated on several cases is a separate entry for each). ``expected`` bounds the run's score on the case
     (``acceptance.primary_score``): ``min`` and ``max``, inclusive, at least one.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     case: str
+    baseline: bool = False
     overrides: dict[str, bool | int | float | str]
     expected: dict[Literal["min", "max"], float] = Field(min_length=1)
 
@@ -3427,7 +3430,7 @@ class Submission:
         Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
         matched to its method by, one tuple (:meth:`open_problems`, :meth:`check_planted`). A file that cannot be read, is malformed,
         names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets, or gives two methods the
-        same merged overrides does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each
+        same merged overrides, or two baseline methods the same case, does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each
         distinct error) and ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not
         need the file.
         """
@@ -3451,6 +3454,9 @@ class Submission:
                 raise ValueError(
                     "two planted methods have the same overrides on the same case"
                 )
+            baselines = [m.case for m in found.values() if m.baseline]
+            if len(set(baselines)) != len(baselines):
+                raise ValueError("two baseline planted methods are on the same case")
         except (
             OSError,
             ValueError,
@@ -3464,6 +3470,15 @@ class Submission:
                 emit(self.events, "planted.failed", path.name, "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
             return None
         return found
+
+    def planted_method(
+        self, trial: str, methods: dict[str, PlantedMethod]
+    ) -> str | None:
+        """Return the name of the planted method a run belongs to, or ``None``: the one whose overrides (the case's and the method's) are the run's.
+
+        The one matching rule, for :meth:`check_planted` and the owner's page (:func:`autoresearch.investigator.owner_section`).
+        """
+        return next((n for n, m in methods.items() if [override_arg(k, v) for k, v in m.overrides.items()] == self.runs[trial].overrides), None)  # fmt: skip
 
     def warn_opening(self, kind: str, problem: str, cause: str, need: str) -> None:
         """Tell, once for each ``(kind, problem, cause)`` (also after a restart: :meth:`load` rebuilds ``warned``), that the opening runs of a problem wait.
@@ -3561,13 +3576,9 @@ class Submission:
         if not todo or methods is None:
             return
         name = self.lab.acceptance.primary_score.name
-        by_overrides = {
-            tuple(override_arg(k, v) for k, v in m.overrides.items()): n
-            for n, m in methods.items()
-        }
         for trial in todo:
             self.checked.add(trial)
-            method = by_overrides.get(tuple(self.runs[trial].overrides))
+            method = self.planted_method(trial, methods)
             path = (
                 self.state_dir
                 / "runs"

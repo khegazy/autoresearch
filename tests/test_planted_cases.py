@@ -136,6 +136,21 @@ def test_a_source_folder_pair_is_only_for_a_planted_run_with_both_folders(tmp_pa
         ),
         (lambda m: m["leaky"].pop("case"), "case"),
         (
+            lambda m: m.update(
+                nil_a={
+                    **m["leaky"],
+                    "baseline": True,
+                    "overrides": {"method": "nil_a"},
+                },
+                nil_b={
+                    **m["leaky"],
+                    "baseline": True,
+                    "overrides": {"method": "nil_b"},
+                },
+            ),
+            "baseline planted methods are on the same case",
+        ),
+        (
             lambda m: m.update(twin={**m["leaky"], "expected": {"min": 0.1}}),
             "same overrides on the same case",
         ),
@@ -212,6 +227,37 @@ def test_the_planted_check_matches_runs_by_case_and_overrides_so_one_method_may_
     play(lab, grade)
     lab.sub.step()
     assert events_named(lab, "planted.failed") == []
+
+
+def test_a_baseline_method_is_matched_like_any_other_and_may_be_repeated_on_each_case(
+    tmp_path,
+):
+    nil = {"overrides": {"method": "nil"}, "baseline": True, "expected": {"min": 0.5}}
+    lab = make_p2(
+        tmp_path,
+        methods={"nil_c1": {"case": "c1", **nil}, "nil_c2": {"case": "c2", **nil}},
+    )
+    play(
+        lab,
+        lambda lab, t: {
+            "status": "ok",
+            "cases": {
+                "c1": {
+                    "rel_l2": 0.9
+                    if "problem.case=c1" in lab.sub.runs[t].overrides
+                    else 0.1
+                }
+            },
+        },
+    )
+    lab.sub.step()
+    [failed] = events_named(
+        lab, "planted.failed"
+    )  # the baseline on c2 scored outside its bounds: the ordinary check
+    assert (
+        failed["data"]["reason"] == "wrong_answer"
+        and failed["data"]["method"] == "nil_c2"
+    )
 
 
 def test_a_planted_score_outside_the_bounds_of_its_method_is_wrong_answer(tmp_path):
