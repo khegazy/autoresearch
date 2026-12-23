@@ -924,7 +924,7 @@ class Submission:
                 f"lab.site {lab.lab.site!r} differs from the site file's {site.site!r}"
             )
         self.lab, self.site, self.notebook = lab, site, notebook
-        self.state_dir, self.root = private / "state", root
+        self.private, self.state_dir, self.root = private, private / "state", root
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
         self.bundle, self.clock, self.folder_over, self.library = (
@@ -3283,7 +3283,7 @@ class Submission:
         }  # fmt: skip
         if keep:
             kwargs |= {"keep_dir": str(self.state_dir / "outputs" / trial), "keep_room": max(0, int(self.lab.evaluation.keep_hidden_outputs_gib * 2**30) - self.outputs_kept())}  # fmt: skip
-        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": job.working_commit if job else evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.state_dir.parent), job.private_commit if job else private] if hidden else None, "patch": patch and [str(patch), evaluator.scope], "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
+        request = {"op": "score", "kwargs": kwargs, "repo": str(self.root / "project"), "commit": job.working_commit if job else evaluator.commit, "host_path": scoring.HOST_PATH, "private": [str(self.private), job.private_commit if job else private] if hidden else None, "patch": patch and [str(patch), evaluator.scope], "stage": str(self.state_dir / "outputs" / trial) if hw else None}  # fmt: skip
         if hw:
             write_durable(
                 self.state_dir / "what_if" / job.id / "started", utc_now()
@@ -3475,7 +3475,7 @@ class Submission:
                     check_private(
                         folder, folder=True
                     )  # no root: ``folder`` is in the lab's scratch folder, outside the private repository
-                    env = {"WANDB_API_KEY": check_private(self.wandb_key, root=self.state_dir.parent).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
+                    env = {"WANDB_API_KEY": check_private(self.wandb_key, root=self.private).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
                     env |= {
                         f"WANDB_{name}": str(folder)
                         for name in ("DIR", "CONFIG_DIR", "CACHE_DIR", "DATA_DIR")
@@ -3524,7 +3524,7 @@ class Submission:
     @property
     def case_dir(self) -> Path:
         """The hidden case set's folder: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4)."""
-        return self.state_dir.parent / "hidden" / self.lab.project.case_set
+        return self.private / "hidden" / self.lab.project.case_set
 
     def planted_methods(self, report: bool = True) -> dict[str, PlantedMethod] | None:
         """Return the problem's planted methods (:func:`read_planted_methods`), by name; read once a step.
@@ -3535,9 +3535,7 @@ class Submission:
         ``report=False``: it gets the same result and sends no event.
         """
         try:
-            return read_planted_methods(
-                self.state_dir.parent, self.lab.project.case_set
-            )
+            return read_planted_methods(self.private, self.lab.project.case_set)
         except (
             OSError,
             ValueError,
@@ -3608,7 +3606,7 @@ class Submission:
         )  # the case set is complete: planted_methods read it in this pass
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
-            ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.state_dir.parent / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
+            ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.private / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
         closed = self.closed_problems()
         for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):

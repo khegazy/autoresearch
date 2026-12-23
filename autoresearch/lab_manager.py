@@ -1390,7 +1390,7 @@ def start(
         raise BackupError(f"{lab.paths.backup_dir.parent} does not exist: make the parent folder of paths.backup_dir (mode 700) first; `start` makes only the last folder") from error  # fmt: skip
     check_private(
         lab.paths.backup_dir, folder=True
-    )  # no root: the backup folder is in the group's CFS project folder, outside the private repository
+    )  # no root: the backup folder is expected in the group's CFS project folder, outside the private repository (not checked)
     if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (
             "".join(f" --only {name}" for name in lost["scope"])

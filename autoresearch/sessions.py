@@ -1019,6 +1019,7 @@ class Sessions:
                 )  # the console and relay sockets are made here
                 (work / "inbox").mkdir(mode=0o700, exist_ok=True)
                 mounts = {"/lab/notebook": self.mounts["/lab/notebook"], "/run/lab/standin": self.sockets / "standin", "/lab/inbox": work / "inbox"}  # fmt: skip
+                # root: ``Sessions`` holds no private path; the file is ``<private>/secrets/standin_console_password`` (``console.draw_standin_password``), so two parents up is the private repository
                 secret = {"STANDIN_CONSOLE_PASSWORD": check_private(self.standin_password, root=self.standin_password.parent.parent).read_text().strip()}  # fmt: skip
             else:
                 mounts, secret = (
