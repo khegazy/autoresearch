@@ -112,6 +112,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "pr.conflict": ("professor", False, "research"),  # a pull request does not merge into the pending branch (news for its author, ``data.agent``) or a bug fix into a problem's reference (news for the postdoc; ``Pulls``)
     "github.failed": ("owner", False, "operations"),  # four polls of GitHub in a row failed (``Pulls.step``); the lab goes on and polls again
     "pr.merged": ("journal", False, "research"),  # the owner merged a pull request; the lab fetched ``main`` (``Pulls.step``)
+    "pr.rejection_lifted": ("owner", False, "research"),  # a rejected pull request is on ``main`` after all (the owner merged it): its rejection no longer blocks (``Pulls.step``)
     "pr.closed": ("journal", False, "research"),  # a pull request was closed without a merge; ``capability.rejected`` follows for each student
     "capability.rejected": ("journal", False, "research"),  # news for a student whose trials ran on a rejected pull request (``data.agent``; ``lab_view.ADDRESSED``)
     # Journal only, never a ping (audience "journal"; Pinger.route returns None). The console writes them

@@ -741,7 +741,7 @@ def test_a_pull_request_that_holds_a_rejected_head_stays_out_of_the_pending_bran
     monkeypatch.setattr(
         gh.checkers, "review_of", lambda *a, **k: (descendant, "RV-001", "covered")
     )  # a passed review covers it: only the rejected head can keep it out
-    pr = PullRequest(id="PR-9", created_at=NOW, approach="A-001", problem="P-001", author="student1-g1", heads=[descendant], review="RV-001", bug_fix=True, finding="F-0001")  # fmt: skip
+    pr = PullRequest(id="PR-9", created_at=NOW, approach="A-001", problem="P-001", author="student1-g1", head=descendant, heads=[descendant], review="RV-001", bug_fix=True, finding="F-0001")  # fmt: skip
     gh.pulls.save(pr)
     gh.pulls.step()
     assert not gh.pulls.usable(pr) and gh.pulls.blocked([descendant]) == {descendant}
@@ -881,14 +881,14 @@ def test_the_decision_comes_first_and_a_crash_before_the_record_is_saved_is_repa
     gh.fake.close_on_github(7)
     save = gh.pulls.save
 
-    def crash(pr):
-        if pr.state == "closed":
+    def crash(pr, **fields):
+        if fields.get("state") == "closed":
             raise OSError("disk")
-        save(pr)
+        return save(pr, **fields)
 
     monkeypatch.setattr(gh.pulls, "save", crash)
-    with pytest.raises(OSError):
-        gh.pulls.step()
+    gh.pulls.step()  # the failure of this one pull request is counted, not raised (D-143 (33))
+    assert gh.pulls.failures == 1
 
     def decisions():
         return [d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]  # fmt: skip
@@ -1088,7 +1088,7 @@ def test_a_new_pull_request_has_its_intent_on_disk_before_the_push(gh, monkeypat
     with pytest.raises(OSError):
         gh.open()
     intent = read_state_json(gh.p.private / "state" / "pulls" / "intent-A-001.json", PullIntent)  # fmt: skip
-    assert intent.head == gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]) and not intent.bug_fix  # fmt: skip
+    assert intent.head == gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]) and intent.finding is None  # fmt: skip
 
 
 def test_a_head_the_record_lacks_is_added_by_the_poll_before_a_rejection(gh):
@@ -1288,3 +1288,18 @@ def test_a_report_names_the_pull_requests_its_trials_ran_on(gh):
         __import__("autoresearch.records", fromlist=["Report"]).Report, result["report"]
     )[0]
     assert report.pending_capabilities == ["PR-7"]
+
+
+def test_a_rejected_pull_request_that_main_later_holds_is_lifted_once_and_the_owner_is_told(gh):  # fmt: skip
+    """The owner reopens a rejected pull request on GitHub and merges it: its rejection no longer blocks, and the owner hears of it once (D-143 (31))."""
+    rejected = rejected_pull_request(gh)
+    assert gh.pulls.blocked([rejected]) == {rejected}
+    gh.fake.pulls[7]["state"] = "open"
+    gh.fake.merge(7)
+    gh.pulls.fetch_main()
+    for _ in range(2):
+        gh.pulls.next_poll = EPOCH
+        gh.pulls.step()
+    (news,) = gh.events("pr.rejection_lifted")
+    assert news["subject"] == "PR-7" and gh.pulls.records()[0].lifted
+    assert gh.pulls.blocked([rejected, gh.commit("later.py")]) == set()
