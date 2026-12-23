@@ -62,7 +62,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "approval.needed": ("professor", True, "research"),
     "question.for_professor": ("professor", True, "research"),
     "meeting.professor_requested": ("professor", True, "research"),
-    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close"
+    "report.accepted_by_postdoc": ("professor", False, "research"),  # urgent if data.stage is "close", or data.audit_failed (from phase 2: the report's audit failed, owner Q-TRUST-1 (c))
     "alert.raised": ("professor", True, "research"),
     "problem.opened": ("journal", False, "research"),  # the postdoc wrote a problem statement (``FlowTools.write_problem_statement``); no agent's news: a student sees a problem once it has a share
     "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
@@ -116,6 +116,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "citation.flagged": ("journal", False, "research"),  # a fetched commit cites a key the library lacks or has not verified in a ``# Ref:`` comment: news for its author and, as a second event, the postdoc (``Library.flag_citations``; ``lab_view.ADDRESSED``)
     "relay.sent": ("journal", False, "research"),
     "checker.limit_reached": ("owner", False, "operations"),  # a checker reached ``max_tool_calls`` or ``max_minutes`` and the lab wrote its record; with ``data.reason: budget_review`` it wrote none and keeps the assignment open, and ``data.agent: postdoc`` makes it news for the postdoc (``Control.end_checkers``; spec Sec. 5.5.1)
+    "audit.refused": ("journal", False, "research"),  # the skeptic's audit of a report cannot start (``Checkers.start_audits``): news for the postdoc in ``data.agent``, once; ``lab_view.ADDRESSED``
     "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
     "review.submitted": ("journal", False, "research"),
     "investigation.submitted": ("journal", False, "research"),
@@ -540,7 +541,7 @@ class Pinger:
         )
         urgent = urgent or (
             event.event == "report.accepted_by_postdoc"
-            and event.data.get("stage") == "close"
+            and (event.data.get("stage") == "close" or event.data.get("audit_failed"))
         )
         klass = event_class(event)
         if klass == "hidden":

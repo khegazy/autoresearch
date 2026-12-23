@@ -449,6 +449,35 @@ class Finding(Record):
     responses: dict[Agent, Response] = own("L", {})
 
 
+SweptKey = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$", max_length=100
+    ),
+]  # a Hydra key a report says it varies (``Report.swept``), as a plain dotted name
+
+
+class CheckFinding(Strict):
+    """Why a report's ``checks`` is ``failed`` (spec Sec. 5.5.2, item 4.3): one finding of the config check.
+
+    ``check`` is ``not_varied`` (no two trials differ in ``key`` among the lab-recorded overrides), ``no_effect`` (two trials that
+    differ only in ``key`` wrote identical declared output files) or ``config_mismatch`` (a trial's ``config_reported.yaml`` does not
+    show the value the lab recorded for ``key``, or is absent). ``config_unread`` and ``outputs_unread`` say the lab could not read the
+    trial's configuration, or has no hashes of its declared outputs, so the check could not run for it (they fail the checks, like a mismatch,
+    and tell the skeptic and the student that the fault may be the lab's). ``detail`` is a sentence written by the lab.
+    """
+
+    check: Literal[
+        "not_varied",
+        "no_effect",
+        "config_mismatch",
+        "config_unread",
+        "outputs_unread",
+    ]
+    key: SweptKey
+    detail: str
+
+
 class Report(Record):
     """Report (Plan L516, L551, L966). Marks live in the decision log, not here."""
 
@@ -467,10 +496,18 @@ class Report(Record):
     references: list[str] = own("A", [])
     summary: str = own("A", max_length=2000)
     tags: Tags = own("A", Tags())
+    swept: list[SweptKey] = own(
+        "A", []
+    )  # the Hydra keys the report claims to vary (Phase 2; spec Sec. 5.5.2, item 4.3)
     pending_capabilities: list[str] = own("L", [])
     review: ident("RV") | Literal["placeholder"] = own("L", "placeholder")
-    audit: ident("AU") | Literal["placeholder"] = own("L", "placeholder")
+    audit: Literal["placeholder"] | None = own(
+        "L", "placeholder"
+    )  # ``placeholder``: written at Phase 1, no audit owed. ``None`` (Phase 2): an audit is owed, and whether it is written is read from the ``Audit`` whose ``target`` is this report (``flow_tools.unaudited``), so the fact is stored once
     checks: Literal["placeholder", "passed", "failed"] = own("L", "placeholder")
+    check_findings: list[CheckFinding] = own(
+        "L", []
+    )  # why ``checks`` is ``failed`` (Phase 2)
     acks: dict[Agent, Literal["affects_me", "no_effect"]] = own("L", {})
     affects_others: list[str] = own("L", [])
 
@@ -1429,13 +1466,18 @@ class Output(Strict):
     bytes: int = Field(ge=0)
 
 
+REPORTED_ATTEMPTS = 3  # reads of a finished trial's configuration and outputs before the lab gives up (``RunResult.reported``)
+
+
 class RunResult(Strict):
     """``state/runs/<id>/result.json``: facts only, no state, rewritten as facts arrive (spec Sec. 3.4).
 
     ``charge_node_hours`` is the trial's reserved size until the job's accounting arrives
     (``charge_source`` ``reserved``), then its share of the job's charge (``sacct``); both are
     whole milli-node-hours written as node-hours. ``config_reported_sha256`` and ``outputs``
-    are filled by the scorer's side, not by the submission code.
+    are read by ``serve`` after the trial's end (``Submission.read_reported``): ``reported`` is ``pending`` until a read has come back
+    (``read``: the file may still be absent) and ``unread`` after ``reported_attempts`` reached
+    :data:`REPORTED_ATTEMPTS` failed reads (a stall or a file system error), when the lab could not read them.
     """
 
     server: Literal["visible", "hidden"]
@@ -1448,6 +1490,8 @@ class RunResult(Strict):
     charge_source: Literal["reserved", "sacct"] = "reserved"
     config_reported_sha256: Sha256 | None = None
     outputs: list[Output] = []
+    reported: Literal["pending", "read", "unread"] = "pending"
+    reported_attempts: int = Field(0, ge=0)
 
 
 class SeedRerun(Strict):
@@ -1504,6 +1548,9 @@ class Candidate(Strict):
     )
     evaluated_at: Time | None = (
         None  # when the lab reached the verdict; the decision is released at the first release time after it
+    )
+    gap_flag: bool | None = (
+        None  # Phase 2, set at the verdict's release: its rounded full score is above ``evaluation.overfit_gap`` log units worse than its working scores (spec Sec. 5.5.2, item 2); the one place the flag is stored
     )
 
     @model_validator(mode="after")

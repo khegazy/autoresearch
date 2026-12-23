@@ -20,7 +20,7 @@ from hydra import compose, initialize_config_dir
 from hydra.errors import HydraException
 from omegaconf import OmegaConf
 
-from poisson1d.problem import Poisson1D, relative_l2, score_run
+from poisson1d.problem import Poisson1D, extra_checks, relative_l2, score_run
 
 CONF = Path(__file__).parent / "conf"  # the evaluator's own copy of the problem configs
 
@@ -46,8 +46,9 @@ def evaluate(
     Returns
     -------
     dict
-        ``{"cases": {"problem": {"rel_l2": error}}, "checks": {}}``, the dimensionless
-        relative L2 error of ``problem.relative_l2``.
+        ``{"cases": {"problem": {"rel_l2": error}}, "checks": {"residual_rel_l2": r, "boundary_error": b}}``: the dimensionless
+        relative L2 error of ``problem.relative_l2``, and the two checks of ``problem.extra_checks`` (not the acceptance score;
+        evaluator version change: saved outputs are scored again under the new version).
 
     Raises
     ------
@@ -72,10 +73,12 @@ def evaluate(
                 f"the trial's problem overrides do not compose: {error}"
             ) from None
         problem = Poisson1D(**OmegaConf.to_container(config))
-    (array,) = arrays.values()
+    (prediction,) = (torch.tensor(a) for a in arrays.values())
     return {
-        "cases": {"problem": {"rel_l2": relative_l2(torch.tensor(array), problem)}},
-        "checks": {},
+        "cases": {"problem": {"rel_l2": relative_l2(prediction, problem)}},
+        "checks": extra_checks(
+            prediction, problem
+        ),  # after ``relative_l2``, which refuses a bad prediction
     }
 
 

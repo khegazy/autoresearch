@@ -357,6 +357,21 @@ def test_s14_trials_run_a_real_gpu_computation(s14):
     )
 
 
+def test_s14_the_working_evaluators_checks_are_finite_on_a_real_prediction(s14):
+    """Package D (spec Sec. 5.5.2, Sec. 3.4 ``checks``): the residual and boundary checks of ``poisson1d.score.evaluate`` on a baseline's GPU prediction."""
+    code = "import json, sys, numpy as np; from poisson1d.score import evaluate; print(json.dumps(evaluate({'prediction.npy': np.load(sys.argv[1])}, {'overrides': {}})))"  # fmt: skip
+    done = subprocess.run(
+        [SCORER_PYTHON, "-c", code, str(s14["folders"]["T-3"] / "out" / "prediction.npy")], capture_output=True, text=True, check=True,
+        cwd=REPO / "examples", env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "examples")},
+    )  # fmt: skip
+    got = json.loads(done.stdout)
+    assert set(got["checks"]) == {"residual_rel_l2", "boundary_error"}
+    assert all(math.isfinite(v) and v > 0 for v in got["checks"].values()), (
+        got
+    )  # a trained network is not the exact solution
+    print(f"  baseline checks: {got['checks']}")
+
+
 def test_s14_each_trial_sees_only_its_own_gpu(s14):
     """Two steps of one job: one visible GPU each, and they are different devices."""
     reports = [probe_report(s14, t)["gpu"] for t in ("T-1", "T-2")]

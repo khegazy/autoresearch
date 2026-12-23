@@ -84,6 +84,7 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
     BUDGET_NEEDED,
+    REPORTED_ATTEMPTS,
     Alert,
     Approach,
     ApprovalRequest,
@@ -356,7 +357,10 @@ class RefinementLimits(Keys):
 
 
 class Evaluation(Keys):
-    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed) and ``evaluation.verdict_release_minutes`` (Sec. 2.3).
+    """``evaluation.scorer_timeout_minutes`` (a scorer run longer than this is killed), ``evaluation.verdict_release_minutes`` and, from phase 2, ``evaluation.overfit_gap`` (Sec. 2.3).
+
+    ``overfit_gap`` (log units, not negative; ``None``, the default, flags nothing) is the gap between a candidate's released rounded full score
+    and its mean log working score above which the candidate is flagged to the skeptic (:meth:`~autoresearch.trial_tools.TrialTools.step`, Sec. 5.5.2).
 
     ``verdict_release_minutes`` is ``None``, the default, when a candidate's verdict is released
     as soon as its evaluation is complete; then its reserved job slots are freed with the verdict
@@ -369,6 +373,7 @@ class Evaluation(Keys):
         8, ge=2
     )  # from phase 2: seeds of a problem's ``noise`` runs, at least twice ``acceptance.seeds`` (checked by ``Settings``)
     noise_run: NoiseRun | None = None  # required from phase 2 (checked by ``Settings``)
+    overfit_gap: float | None = Field(None, ge=0, allow_inf_nan=False)
 
 
 class DigestConfig(Keys):
@@ -601,6 +606,7 @@ REVIEW_KINDS = {
     "skeptic_rerun",
 }  # pay from ``budget.review`` of the problem, never from a pool or an allocation
 FILE_CAP = 4096  # bytes of a started or exit file
+REPORTED_BATCH = 8  # finished trials whose configuration and outputs are read in one step (:meth:`Submission.read_reported`): the output cap of the configuration child grows with it
 # PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
 # to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
 # trial's nonzero ``exit`` must be written for the trial to be labelled ``walltime`` / ``node_fault``
@@ -2558,6 +2564,10 @@ class Submission:
                     logger.warning(
                         "could not cancel %s: %s", experiment["label"], error
                     )
+        try:
+            self.read_reported()
+        except Exception:  # the extra read must never stop the step, whatever it hits
+            logger.exception("reading the reported files of finished trials failed")
 
     def read_files(
         self,
@@ -2645,6 +2655,69 @@ class Submission:
                 code = code or -1
             self.move([trial], "finished" if code == 0 else "failed", **({} if code == 0 else {"failure": "node_fault" if fault else "nonzero_exit"}))  # fmt: skip
             write_durable(self.state_dir / "runs" / trial / "result.json", self.dump_result(trial, exit_code=code, finished_at=self.time_of(found["exit"])))  # fmt: skip
+
+    def read_reported(self) -> None:
+        """Keep the reported configuration of the agent trials that ended and hash their declared outputs (spec Sec. 3.4; D-136).
+
+        Runs at the end of :meth:`follow`, after every ``exit`` of the step is recorded, so a failed read never loses a trial's end. It takes
+        up to :data:`REPORTED_BATCH` finished agent trials whose ``result.json`` says ``reported: pending``, and reads them in one child
+        for the configurations (its own request, with the output cap of the worst case, :data:`~autoresearch.rread.CONFIG_LINE_BYTES`) and
+        one child for each template's output digests, each child with its own 30 s deadline.
+
+        A trial's ``out/.hydra/config.yaml`` (untrusted: the trial's code wrote it) is read under R-READ (a regular file, no link, at most
+        :data:`~autoresearch.rread.CONFIG_BYTES`) and kept as ``state/runs/<id>/config_reported.yaml``, which the config check of a report
+        reads. The files that match the template's ``outputs.files`` patterns are hashed under R-READ (see
+        :func:`~autoresearch.rread.read_digest`). A file that R-READ refuses or that is absent is a fact about the trial: the read is
+        done (``reported: read``) and the file is absent. A stall or a file system error is the lab's: the trial is read again at a later
+        step, and after :data:`~autoresearch.records.REPORTED_ATTEMPTS` such reads it is ``reported: unread``. A stall here never counts in
+        ``io_stalls``, which only fails trials that are still in a job. An exception (a template without ``outputs.max_bytes`` is not one: the
+        scorer's default applies) is logged and counts as a failed attempt for each trial, so this extra read never stops :meth:`follow`.
+        """
+        todo = [t for t, r in sorted(self.results.items()) if r.exit_code is not None and r.reported == "pending" and self.runs[t].kind == "agent"][:REPORTED_BATCH]  # fmt: skip
+        if not todo:
+            return
+        try:  # this read is an extra: whatever goes wrong, the step goes on and each trial counts a failed attempt
+            config = self.read_files(todo, {"names": {"config": ["out", ".hydra", "config.yaml"]}, "as": {"config": "text"}}, output_cap=rread.CONFIG_LINE_BYTES * len(todo))  # fmt: skip
+            digests: dict[str, dict[str, Any] | None] = {}
+            for name in {self.runs[t].template for t in todo}:
+                group = [t for t in todo if self.runs[t].template == name]
+                outputs = (
+                    self.lab.templates[name].outputs
+                    if name in self.lab.templates
+                    else None
+                )
+                digests |= self.read_files(group, {"names": {f"out:{p}": ["out", p] for p in outputs["files"]}, "as": {f"out:{p}": "digest" for p in outputs["files"]}, "limits": {"digest": {k: v for k, v in outputs.items() if k == "max_bytes"}}}) if outputs else {t: {"io": None, "found": {}, "bad": ["template left lab.yaml"]} for t in group}  # fmt: skip
+        except Exception:
+            logger.exception(
+                "reading the reported configurations and outputs of %s failed", todo
+            )
+            config = digests = {t: None for t in todo}
+        for t in todo:
+            self.io_stalls.pop(t, None)
+            if t not in config or t not in digests:
+                continue  # after a trial a stall interrupted: read at the next step, no attempt used
+            lines = (config[t], digests[t])
+            try:
+                if any(
+                    x is None or x["io"] for x in lines
+                ):  # a stall or a file system error: the lab's fault, try again later
+                    raise OSError("the read stalled or the file system failed")
+                found = lines[0]["found"]
+                facts: dict[str, Any] = {"reported": "read", "outputs": list({o["path"]: o for k, v in lines[1]["found"].items() for o in v["files"]}.values())}  # fmt: skip
+                if "config" in found:
+                    write_durable(self.state_dir / "runs" / t / "config_reported.yaml", found["config"]["text"])  # fmt: skip
+                    facts["config_reported_sha256"] = hashlib.sha256(found["config"]["text"].encode()).hexdigest()  # fmt: skip
+                text = self.dump_result(t, **facts)
+            except Exception:  # an extra read never stops the step: the attempt is counted, and after the last the trial is ``unread``
+                tries = self.results[t].reported_attempts + 1
+                logger.warning(
+                    "%s: its reported files were not read (attempt %d)",
+                    t,
+                    tries,
+                    exc_info=True,
+                )
+                text = self.dump_result(t, reported_attempts=tries, reported="unread" if tries >= REPORTED_ATTEMPTS else "pending")  # fmt: skip
+            write_durable(self.state_dir / "runs" / t / "result.json", text)
 
     @staticmethod
     def time_of(written: dict[str, Any]) -> str:

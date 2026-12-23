@@ -113,6 +113,46 @@ def relative_l2(prediction: torch.Tensor, problem: Poisson1D) -> float:
     return hypot(*error.tolist()) / hypot(*truth.tolist())
 
 
+def extra_checks(prediction: torch.Tensor, problem: Poisson1D) -> dict[str, float]:
+    r"""Two checks that sit beside ``relative_l2`` and are in neither the acceptance rule nor the ranking: the PDE residual and the boundary error.
+
+    The evaluator sees only the prediction on the fixed evaluation grid, so both checks are taken there. The grid points are not the
+    training's random collocation points, so they are fresh to the network. With the error ``e = u_pred - u`` and the second
+    difference ``D v_i = v_{i-1} - 2 v_i + v_{i+1}`` at the ``EVAL_POINTS - 2`` interior points (grid spacing ``h``), the discrete
+    residual of the prediction is ``D u_pred / h^2 - D u / h^2 = D e / h^2``. The truth's own ``D u / h^2`` stands in for ``f``, because
+    ``D u / h^2 - f`` is not zero (the truncation error of ``D``) and the check must be zero for the true solution. The first check is
+
+    .. math:: \text{residual\_rel\_l2} = \|D e\|_2 / \|D u\|_2 ,
+
+    where the factor ``h^{-2}`` cancels. The second is the largest absolute error at the two boundary points,
+    ``boundary_error = max(|e_0|, |e_{N-1}|)``, in the units of ``u``. Both definitions are this project's own, not from the paper.
+
+    Parameters
+    ----------
+    prediction : torch.Tensor
+        Predicted ``u`` on ``eval_grid()``; already accepted by :func:`relative_l2` (shape, dtype, finite).
+    problem : Poisson1D
+        The problem whose true solution is the reference.
+
+    Returns
+    -------
+    dict
+        ``{"residual_rel_l2": float, "boundary_error": float}``; both 0 for the true solution. A prediction whose second differences
+        overflow (entries near 1e307) gives ``inf``, which the scorer refuses as an invalid score.
+    """
+    truth = problem.u(eval_grid())
+    error = prediction.to(torch.float64) - truth
+
+    def second_difference(v: torch.Tensor) -> list[float]:
+        return (v[:-2] - 2 * v[1:-1] + v[2:]).tolist()
+
+    return {
+        "residual_rel_l2": hypot(*second_difference(error))
+        / hypot(*second_difference(truth)),
+        "boundary_error": float(max(error[0].abs(), error[-1].abs())),
+    }
+
+
 def score_run(run_dir: Path) -> float:
     """Score one run folder written by ``train.py`` (the working evaluation).
 

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -355,9 +357,69 @@ def read_series(
     return found
 
 
+CONFIG_BYTES = (
+    1 << 20
+)  # the largest ``config_reported.yaml`` the lab keeps and parses (spec Sec. 3.4)
+CONFIG_LINE_BYTES = (
+    6 * CONFIG_BYTES + 4096
+)  # the longest output line of one trial in ``text`` mode: ``json.dumps`` writes a control character as six bytes (``\u00XX``), the worst case; a caller reading ``n`` trials gives ``output_cap`` ``n`` times this
+DIGEST_CHUNK = 1 << 20  # bytes hashed at a time in ``digest`` mode
+
+
+def read_text(folder: str, parts: list[str]) -> dict[str, Any]:
+    """Mode ``text``: the file below ``folder`` as UTF-8 text, at most :data:`CONFIG_BYTES` (R-READ), for the lab's copy of a trial's reported configuration."""
+    from autoresearch.scorer import read_file
+
+    return {"text": read_file(folder, parts, CONFIG_BYTES).decode()}
+
+
+def read_digest(
+    folder: str, parts: list[str], max_bytes: int | None = None
+) -> dict[str, Any]:
+    """Mode ``digest``: the path, SHA-256 and size of each file below ``folder/parts[:-1]`` that matches the pattern ``parts[-1]`` (an output pattern of a template, matched as the scorer matches it).
+
+    The listing refuses links and special files (R-READ 5). Before any file is read, the listed sizes of the whole folder must add up to at
+    most ``max_bytes`` (the template's ``outputs.max_bytes``, as the scorer checks; default the scorer's), and a matched name must be one the
+    scorer accepts (``scorer._OUTPUT_NAME``). Each file is opened under R-READ and hashed in chunks of :data:`DIGEST_CHUNK`, so no file is held in memory.
+
+    Raises
+    ------
+    ValueError
+        For a refused name, a total over ``max_bytes``, or what R-READ refuses.
+    """
+    from autoresearch.scorer import (
+        _OUTPUT_NAME,
+        DEFAULT_MAX_BYTES,
+        list_tree,
+        open_regular,
+    )
+
+    root, cap = Path(folder, *parts[:-1]), max_bytes or DEFAULT_MAX_BYTES
+    listing = list_tree(root)
+    if sum(listing.values()) > cap:
+        raise ValueError(f"the outputs hold more than {cap} bytes")
+    files = []
+    for name in (n for n in listing if fnmatch.fnmatchcase(n, parts[-1])):
+        if not _OUTPUT_NAME.fullmatch(name):
+            raise ValueError(f"output file name {name!a} is not allowed")
+        fd, digest, size = open_regular(root, name.split("/"), cap), hashlib.sha256(), 0
+        try:
+            while chunk := os.read(fd, DIGEST_CHUNK):
+                digest.update(chunk)
+                size += len(chunk)
+                if size > cap:  # grew after the size check
+                    raise ValueError(f"{name!a} is larger than {cap} bytes")
+        finally:
+            os.close(fd)
+        files.append({"path": name, "sha256": digest.hexdigest(), "bytes": size})
+    return {"files": files}
+
+
 MODES = {
     "tail": read_tail,
     "series": read_series,
+    "text": read_text,
+    "digest": read_digest,
 }  # the modes of ``files`` besides ``json``, which is the default
 
 
@@ -366,9 +428,9 @@ def read_files(request: dict[str, Any]) -> None:
 
     ``request["names"]`` maps a label to the path of a file below the folder (default:
     ``started`` and ``exit``); ``trial`` is the caller's label for the folder (a trial or an
-    agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail`` or
-    ``series`` (:func:`read_tail`, :func:`read_series`); ``request["limits"]`` may map a mode to the keyword arguments
-    its function takes (``{"series": {"measures": 16, "buckets": 1000}}``; the defaults are the console's). ``found`` maps each label to its parsed JSON
+    agent id). ``request["as"]`` maps a label to a mode, ``json`` (the default), ``tail``, ``series``, ``text`` or
+    ``digest`` (:func:`read_tail`, :func:`read_series`, :func:`read_text`, :func:`read_digest`); ``request["limits"]`` may map a mode to the keyword arguments
+    its function takes (``{"series": {"measures": 16, "buckets": 1000}}``, ``{"digest": {"max_bytes": n}}``; the defaults are the console's). ``found`` maps each label to its parsed JSON
     object or the mode's result; ``bad`` lists files that R-READ refused or that are not a JSON object
     (a fact about the file, logged by the caller); ``io`` is set to the message of an ``OSError`` other
     than "not found" (``EIO``, a stale handle: a fault of the file system, not of the trial) and ends
@@ -390,7 +452,9 @@ def read_files(request: dict[str, Any]) -> None:
     limits = request.get("limits", {})
     series = limits.get("series", {})
     if (
-        set(limits) - {"series"}
+        set(limits) - {"series", "digest"}
+        or set(limits.get("digest", {})) - {"max_bytes"}
+        or any(type(v) is not int or v < 1 for v in limits.get("digest", {}).values())
         or set(series) - {"measures", "buckets"}
         or any(type(value) is not int for value in series.values())  # not a bool
         or not 1 <= series.get("measures", SERIES_MEASURES) <= SERIES_KEYS

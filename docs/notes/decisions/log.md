@@ -2749,3 +2749,81 @@ and `comparison` are `not_offered` and `refines` is `invalid`, so Phase 1 behave
 `issues/hidden_run_timing_paths.md` (item 7). `issues/rounds_are_not_counted.md` is deleted: rounds of the baseline's refinement are
 counted (D-132). Ablation rounds are still not counted; the ablation package of Phase 3 inherits that, and its `comparison` flag would
 go the same way. *Reverse if:* a student needs a commit that is not an ancestor of its branch's head.
+**D-136. Skeptic triggers and the lab's checks of a report (package D of the Phase 2 build, 22 Dec 2026; revised after the adversarial review).**
+Built to spec Section 5.5.2 and the owner's answer Q-TRUST-1 (c). What was decided where the spec left a choice or the code did not
+match it:
+(1) *The triggers are records.* `submit_report` writes a report whose `audit` is `null`; `TrialTools.step` writes `Candidate.gap_flag` at the
+release time, before the `acceptance` entry; `Checkers.step` calls `Checkers.start_audits`. `Checkers.audit(target)` is the one call that makes a
+skeptic from a report, a finding or a candidate (package E calls it for a key finding). *Pending is derived, not stored (review ruling 2):*
+`flow_tools.unaudited` says a report (written from phase 2) or a released gap-flagged candidate is owed an audit until an `Audit` with
+`target == its id` exists, as the spec does for `report.review`. `Report.audit` keeps only `placeholder` (a Phase 1 report, which keeps skipping
+the checks and the audit: it was written under the Phase 1 rules) and `null`. `Checkers.store` no longer rewrites the report, so no crash between two
+writes can lift the block. *"Started" is the session record (ruling 1):* `start_audits` starts a target whose skeptic has no `resume.json`, because
+`assign` writes `assignment.json` before the clone and a kill inside the clone left an assignment and no session. `start_audits` runs at every
+step; its cost (one listing of the audits and of the candidates) is accepted. A report of an approach with no branch is audited from the problem's
+baseline commit and `detail.clone_from` says so (ruling 3), in one attempt, with no error repeated every step.
+(2) *`record_verdict`* refuses an acceptance with `checks_failed` while `report.checks` is `failed`, then with `audit_pending` while the report's
+audit, or the audit of a released gap-flagged candidate it names, is not written (ruling 5; the security scan found the second hole); a return
+is never refused. The event `report.accepted_by_postdoc` carries `audit_failed: true` when an audit of the report or of a candidate it names has
+verdict `fail`, and `Checkers.store` emits it again when a `fail` audit of a candidate lands after the postdoc accepted the report (review finding 6).
+`Pinger.route` makes it urgent. `/needs` orders reports failed audit first, then `concerns`, then the rest in notebook order, and shows each audit
+(its verdict, its writer's text under R-SHOW), an audit still owed, and the lab's checks beside the report.
+(3) *The config check reads the lab's records.* Every recorded value is compared in one canonical form (ruling 4: a bool stays a bool, an int or a
+float becomes a float), so `1` and `1.0` are one value and `False` is not `0`; the same form is used in `not_varied`, `no_effect`, the grouping and
+the comparison with the reported configuration. The template's seed and step keys count as recorded values; a trial that leaves the key unset has
+the value `null`. A pair of trials is "differing only in the key" if commit, template and every other recorded value are equal. `swept` is
+de-duplicated and refused above 20 keys; a trial whose template has left `lab.yaml` refuses the report with `invalid` (ruling 7).
+(4) *The writer of `config_reported.yaml` is built (ruling 6; plan Section 2.7 gives it to this package).* When `serve` reads a trial's `exit`
+file, `Submission.read_reported` reads `out/.hydra/config.yaml` (at most 1 MiB) and hashes the files of the template's `outputs.files`, both in
+the R-READ child (new `rread` modes `text` and `digest`), keeps the configuration as `state/runs/<id>/config_reported.yaml` and fills
+`config_reported_sha256` and `outputs` in `result.json`. `no_effect` reads those `outputs` (the earlier reading of the score record is gone: one
+source). An absent configuration (or a link, an oversize file, not text) leaves no file and `config_mismatch` is the finding. Trials that ended before this
+code existed have no file, so a report that sweeps a key over them gets `config_mismatch`. The reader refuses an alias (it can expand a small
+file very far), a file over 1 MiB and anything that is not YAML. *Reverse if:* hashing a large output inside the 30 s read limit stalls
+trials (the digest is then taken from the score record, which the scorer computes anyway, and `bytes` dropped).
+(5) *The gap flag.* `TrialTools.working_mean(trials, log=True)` is w; a trial mean of 0 or less is `-inf`, so the candidate is flagged (the limit
+of the logarithm). `evaluation.overfit_gap` was in the spec and the console's test-settings form but not in `Settings`; it is now (`float >= 0` or
+`None`). Only released values and the candidate's visible working scores are read.
+(6) *Number check.* From phase 2 `typed_digits` (unchanged) also runs on `claim` and `summary`; it refuses with `invalid`. A refinement id such as
+`C-P-001-R1` is refused until `LAB_ID` accepts that form; package L brings the form, and the lead extends `LAB_ID` at the merge (ruling 9).
+(7) *Escapes the check allows by design (ruling 8):* an empty `swept`, a different seed for each swept value, and an unrelated extra override. They
+are left to the skeptic, and every report is audited anyway. *Reverse if:* the first audits show the skeptic does not catch them.
+(8) *Evaluator checks* (D-137). Not done: the full evaluator in the private repository needs the same call to `extra_checks`; no site test of
+a `skeptic_rerun` was written (SP-det covers the signal, and the rerun path is package K's). Spec Section 5.5.2.
+(9) *Second review (re-review items 1 to 7 and the security scan, 22 Dec 2026).*
+- *Canonical form (R1).* A bool stays a bool, an int stays an exact int, a finite float with an integral value becomes that int, any other float
+  stays a float. The first form (every int a float) overflowed on a 400-digit integer in a trial's configuration and merged integers above 2**53.
+  Any `ValueError`, `OverflowError`, `TypeError` or `KeyError` while reading a reported value is a `config_mismatch`; each trial's file is parsed once.
+- *The read after the exit (R2, R3).* `Submission.read_reported` now runs at the end of `follow`, after every `exit` of the step is recorded, so a
+  failed read never loses a trial's end. The configurations are read in one child of their own (output cap `CONFIG_LINE_BYTES` = 6 x `CONFIG_BYTES` + 4096 per
+  trial, the worst case of `json.dumps`), the digests in one child per template, each with its own deadline; at most 8 trials a step (`REPORTED_BATCH`),
+  the rest at the next step. A stall or an I/O error is the lab's: the trial is read again, at most 3 times in all (`RunResult.reported_attempts`,
+  kept in `result.json`), then `reported: unread`; the stall does not count in `io_stalls`. A file R-READ refuses, or an absent file, is a fact about
+  the trial (`reported: read`, no file: `config_mismatch`). The check gives `config_unread` (the lab has no reading, not yet or never) apart from
+  `config_mismatch`. The digest mode refuses before reading when the listed sizes of the folder exceed `outputs.max_bytes`, hashes in 1 MiB chunks,
+  and refuses a name the scorer's `_OUTPUT_NAME` refuses. Only `agent` trials are read, because only they enter a report.
+- *Fail closed (R4).* A report's trial with no recorded output hashes gives `outputs_unread` for each swept key, and fails the checks like a mismatch.
+  A legitimate report that sweeps a key over a trial that failed will fail the checks: the postdoc returns it or the student drops the trial.
+- *The gate (R5).* `FlowTools.audit_block(report)` is the one gate for `record_verdict` and the console's `/mark` approve (409; the button is hidden while an audit is owed).
+  A failed candidate audit pings the professor again whenever the report holds an accepted mark (`accepted_by_postdoc` or `approved_by_professor`).
+  **Not built:** the ruling that acceptance is refused while a candidate the report names is not yet released. It contradicts the re-reviewer's test
+  `test_a_failed_candidate_audit_after_the_professor_approved_the_report_still_reaches_the_professor`, which accepts a report that names an unreleased
+  candidate, and with both rules the re-ping could never fire. The gap stays closed by the re-ping, not by refusing the acceptance. To add the refusal, add the
+  unreleased ids to `audit_block` and change that test's setup.
+- *The audit's start (R6).* The baseline fallback applies only when `git for-each-ref` succeeds with no output for the branch and the report names no trials;
+  every other git error propagates and the start is retried. A report that names trials on an approach with no branch, or whose problem has no
+  baseline commit, is refused (`AuditRefusedError`); the postdoc is told once by the journal event `audit.refused`, the report stays owed, and only a
+  return ends it. The first review's test `test_a_report_on_an_approach_without_a_branch_still_gets_its_audit` now sets a baseline commit first (the
+  fallback refuses without one).
+
+**D-137. The test problem's residual and boundary checks (package D, 22 Dec 2026).**
+The working evaluator's `checks` gain `residual_rel_l2` and `boundary_error` (`examples/poisson1d/problem.py: extra_checks`; they are in
+neither the acceptance score nor the ranking). The evaluator sees only the prediction on the fixed 1001-point grid, so the "fresh-point
+residual" of the plan is taken on that grid (its points are not the training's random collocation points) with the second difference D at the
+interior points: `residual_rel_l2 = ||D(u_pred - u)|| / ||D u||`, the residual of the discrete operator against the same operator applied to the
+truth, which is zero for the true solution at any resolution (`D u / h^2 - f` is not, by the truncation error). `boundary_error` is the
+larger absolute error at x = 0 and x = 1, in the units of `u`. Both definitions are mine, not from the paper (the plan names the checks and
+no formula). Hand-computed test: a prediction `u + eps sin(2 pi x)` gives `eps lam_1 / sqrt((a_1 lam_1)^2 + (a_25 lam_25)^2)` with
+`lam_k = 4 sin^2(pi k h)`, 1.603e-4 for eps = 0.01. A change of the evaluator is a new evaluator version, so saved outputs are scored
+again under it. *Reverse if:* the stand-in prefers a residual from the network itself (autograd at fresh points), which the evaluator cannot do
+from a saved prediction.

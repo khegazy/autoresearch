@@ -97,6 +97,18 @@ define the test. Timing on one A100 (alone): 123 s of wall time for a plain base
 seeds, on the log scale used by the acceptance rule, has a standard deviation of 0.30
 (`paper`), 0.37 (`visible_b`) and 0.63 (`visible_c`).
 
+The working evaluation also returns two checks beside the score, computed from the same prediction array on the fixed 1001-point grid
+(`examples/poisson1d/problem.py`, `extra_checks`; decision D-137). They are not part of the score or the ranking. With $D$ the second
+difference at the interior points and $e = u_\text{pred} - u$:
+
+$$
+\text{residual\_rel\_l2} = \frac{\lVert D e \rVert_2}{\lVert D u \rVert_2}, \qquad
+\text{boundary\_error} = \max(|e_0|, |e_{N-1}|).
+$$ {#eq-extra-checks}
+
+Both are zero for the exact solution; `boundary_error` has the units of $u$. These definitions are the project's own (the plan names the
+checks but gives no formula). The private full evaluator must call `extra_checks` too.
+
 ## 5. Where this page is unsure
 
 - The paper does not state the number of Fourier features, the form of its learning-rate decay,
