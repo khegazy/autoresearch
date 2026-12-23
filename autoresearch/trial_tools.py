@@ -678,16 +678,17 @@ class TrialTools:
                     tagged.add(name)
         return tagged
 
-    def released(self, evaluated_at: str) -> bool:
-        """Whether the verdict reached at ``evaluated_at`` may be shown now (spec Sec. 2.3, ``evaluation.verdict_release_minutes``; Sec. 3.4).
+    def released(self, evaluated_at: str) -> datetime | None:
+        """Return the release time R at which the verdict reached at ``evaluated_at`` is shown now, or ``None`` if it may not be shown yet (spec Sec. 2.3, ``evaluation.verdict_release_minutes``; Sec. 3.4).
 
-        ``None`` (the default): at once. A number ``m``: only once a release time has passed since
+        ``None`` (the default): at once, and R is now. A number ``m``: only once a release time has passed since
         ``evaluated_at``; release times are every ``m`` minutes from ``digest.time`` of ``digest.timezone``
-        (Sec. 2.3), so no moment an agent sees shows when the hidden runs ended.
+        (Sec. 2.3), so no moment an agent sees shows when the hidden runs ended. R is then the latest release
+        time not after now, the time the entry of the decision log is dated with (:meth:`step`).
         """
         minutes = self.sub.lab.evaluation.verdict_release_minutes
         if minutes is None:
-            return True
+            return self.sub.clock()
         digest, now = self.sub.lab.digest, self.sub.clock()
         local = now.astimezone(ZoneInfo(digest.timezone)).replace(hour=digest.time.hour, minute=digest.time.minute, second=0, microsecond=0)  # fmt: skip
         # The grid starts at the latest digest time, so it does not restart at local midnight; the day is
@@ -698,7 +699,7 @@ class TrialTools:
         last = local.astimezone(UTC) + step * (
             (now - local.astimezone(UTC)) // step
         )  # the latest release time not after now
-        return datetime.fromisoformat(evaluated_at) <= last
+        return last if datetime.fromisoformat(evaluated_at) <= last else None
 
     def step(self) -> None:
         """Move every candidate on: judge it, then release its verdict; called under the lab's lock, once a step.
@@ -708,7 +709,7 @@ class TrialTools:
         3. **Release** each verdict that has none in the decision log when its release time has come
            (:meth:`released`): from phase 2, first set the candidate's ``gap_flag`` (g = ``rounded_full_score`` minus the working
            score ``working_mean(trials, log=True)``, above ``evaluation.overfit_gap``; never while that is null), then append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
-           (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
+           (the only place the log learns of it; its ``at`` and its commit's dates are the release time R that :meth:`released` returned, spec Sec. 3.4) and give
            the reservation up (:meth:`Submission.release`); a verdict already in the log has its reservation given
            up again, which does nothing if it was (a crash between the two writes). From phase 2 an accepted candidate also gets ``key_finding``
            (spec Sec. 5.5.8, *mine*): true if its rounded score beats the best released accepted one before it by more than
@@ -752,7 +753,7 @@ class TrialTools:
             if (
                 c.verdict is not None
                 and c.id not in given
-                and self.released(c.evaluated_at)
+                and (release := self.released(c.evaluated_at))
             ):
                 if (
                     sub.lab.lab.phase >= 2
@@ -790,7 +791,7 @@ class TrialTools:
                         bool(earlier) and min(earlier) - c.rounded_full_score > margin
                     )
                     write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
-                append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
+                append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, at=utc_now(release.timestamp()), value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip  # the entry and its commit are dated at the release time, never the wall clock (spec Sec. 3.4)
                 given.add(c.id)
                 # News for the student of the approach, which may have stopped to wait for it (D-085); at the release time, as the entry
                 student = sub.find(Approach, c.approach)[0].student

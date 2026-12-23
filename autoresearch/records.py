@@ -1054,7 +1054,9 @@ def next_state_id(prefix: str, names: Iterable[str]) -> str:
     return f"{prefix}-{max(found, default=0) + 1:0{WIDTH[prefix]}d}"
 
 
-def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
+def notebook_commit(
+    root: Path, paths: list[Path], message: str, date: str | None = None
+) -> None:
     """Commit exactly these files of the notebook (spec Sec. 9, "Notebook commits").
 
     ``git -c core.hooksPath=/dev/null add`` then ``commit --only``: other files that are
@@ -1070,6 +1072,9 @@ def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
         Files inside ``root``.
     message : str
         Commit message (lab-written, never agent text).
+    date : str, optional
+        The author and committer date of the commit (``2026-12-13T05:00:00Z``); default the wall clock. A decision that
+        carries its own time (an ``acceptance`` entry, dated at its release time) is committed with it.
 
     Raises
     ------
@@ -1082,8 +1087,9 @@ def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
         lab_git(root, "add", "--", *rels)
         if lab_git(root, "status", "--porcelain", "--", *rels):
             lab_git(
-                root, *IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
-            )
+                root, *IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels,
+                env={"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else None,
+            )  # fmt: skip
 
 
 def write_record(
@@ -1358,7 +1364,7 @@ def append_decision(log: JsonlLog, **entry: object) -> int:
     log : JsonlLog
         ``<notebook>/decisions.jsonl``; the notebook is its folder.
     **entry : Any
-        The fields of :class:`Decision` except ``seq``.
+        The fields of :class:`Decision` except ``seq``. ``at`` (default now) also dates the commit.
 
     Returns
     -------
@@ -1367,7 +1373,9 @@ def append_decision(log: JsonlLog, **entry: object) -> int:
     """
     decision = Decision(**entry)
     seq = log.append(decision.model_dump(exclude_none=True, exclude={"seq"}))
-    notebook_commit(log.path.parent, [log.path], f"decision {seq} {decision.kind}")
+    notebook_commit(
+        log.path.parent, [log.path], f"decision {seq} {decision.kind}", entry.get("at")
+    )  # a given ``at`` dates the commit too
     return seq
 
 

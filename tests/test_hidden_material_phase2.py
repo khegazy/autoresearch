@@ -26,6 +26,7 @@ import shutil
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
@@ -66,16 +67,15 @@ STUDENT, PEER, POSTDOC = (
     make_agent("student2-g1"),
     PROXY_AGENTS["postdoc"],
 )
-START = datetime(2026, 12, 22, 10, 30, tzinfo=UTC)
 PLANTED_SCORE = {
     "wrong_pde": 0.912345,
     "no_training": 0.823456,
     "leaky": 0.0054321,
 }  # inside the bounds of METHODS; distinct strings to search for
 BASE = {
-    "challenger": 0.30,
-    "best": 0.51,
-}  # the arms of a candidate; each run is these times a distinct factor
+    "challenger": 0.3141,
+    "best": 0.5172,
+}  # the arms of a candidate; each run is these times a distinct factor (four figures that no visible number has)
 
 
 def distinct(count: list[int]) -> float:
@@ -106,7 +106,7 @@ def hidden_candidate(
     record = Candidate(
         id=f"C-P-001-{number:02d}", problem="P-001", number=number, nominated_at=evaluated_at.isoformat().replace("+00:00", "Z"), level=0.05,
         commit=rig.head, approach="A-001", trials=[rig.trial], best_trials=[], review="passed", challenger_runs=runs["challenger"], best_runs=runs["best"],
-        verdict="accepted", statistic=3.14159265 * distinct(count), bound=2.7182818 * distinct(count), rounded_full_score=rounded,
+        verdict="accepted", statistic=-0.41731690 * distinct(count), bound=-0.29615370 * distinct(count), rounded_full_score=rounded,
         evaluated_at=evaluated_at.isoformat().replace("+00:00", "Z"),
     )  # fmt: skip
     path = rig.p.tools.candidate_dir / "P-001" / f"{record.id}.json"
@@ -170,7 +170,16 @@ def world(make_rig, tmp_path):  # noqa: F811
     The second candidate's verdict is evaluated but not released: ``clock`` is half an hour past a release time and the grid is
     hourly, so ``release()`` moves the clock on and the lab steps.
     """
-    clock, count = Clock(START), [0]
+    # The lab's clock starts at a half hour (the release times are on the hour) 6.5 to 7.5 hours ago, so that the release times it reaches are
+    # recent: an acceptance entry is dated at one (spec Sec. 3.4), and the digest's period is the wall clock's.
+    clock, count = (
+        Clock(
+            (datetime.now(UTC) - timedelta(hours=7)).replace(
+                minute=30, second=0, microsecond=0
+            )
+        ),
+        [0],
+    )
     rig = build(make_rig, evaluation={"noise_run": {"template": "poisson", "steps": 100}, "noise_seeds": 4, "verdict_release_minutes": 60, "overfit_gap": 0.01},
                 acceptance={"primary_score": {"name": "rel_l2"}, "delta": 0.05, "alpha": 0.05, "seeds": 2})  # fmt: skip
     rig.sub.clock = clock.now
@@ -363,6 +372,32 @@ def lab_digest(rig, until: datetime, *needed: str) -> Path:
     return path
 
 
+def dated_at_release_times(rig) -> None:
+    """Spec Sec. 3.4: every ``acceptance`` entry's ``at`` and its commit's author and committer dates are a release time, never the wall clock of the step.
+
+    A release time is ``digest.time`` of ``digest.timezone`` plus a whole number of ``evaluation.verdict_release_minutes``. The commits are
+    those of ``decisions.jsonl`` whose message names an ``acceptance``; each must carry the same time as the entry it holds.
+    """
+    digest, minutes = rig.sub.lab.digest, rig.sub.lab.evaluation.verdict_release_minutes
+    zone, notebook = ZoneInfo(digest.timezone), rig.p.notebook
+    commits = git(
+        notebook, "log", "--format=%H %at %ct %s", "--", "decisions.jsonl"
+    ).splitlines()
+    entries = {
+        d.seq: d for d in read_decisions(rig.p.decisions.path) if d.kind == "acceptance"
+    }
+    found = {}
+    for line in commits:
+        _, author, committer, message = line.split(maxsplit=3)
+        if message.endswith(" acceptance"):  # "decision <seq> acceptance"
+            found[int(message.split()[1])] = (author, committer)
+    assert found.keys() == entries.keys() and len(found) >= 2
+    for seq, (author, committer) in found.items():
+        at = datetime.fromisoformat(entries[seq].at)
+        start = datetime.combine(at.astimezone(zone).date(), digest.time, zone)
+        assert author == committer == str(int(at.timestamp())) and (at - start) % timedelta(minutes=minutes) == timedelta(0), (seq, at)  # fmt: skip
+
+
 def test_nothing_an_agent_or_the_stand_in_reads_holds_a_hidden_value_or_id_before_or_after_the_release_time(
     world, tmp_path
 ):
@@ -372,9 +407,8 @@ def test_nothing_an_agent_or_the_stand_in_reads_holds_a_hidden_value_or_id_befor
     ``acceptance`` entry for it, and after it the one entry, which shows the rounded score only. The automatic key finding, the
     gap flag and the candidate's audit are made at the release time, from released values. Each digest must name the lab's own
     intent and verdict (``lab_digest``), so that the digests searched are not empty. Spec Sec. 3.4 also asks that every ``acceptance``
-    entry's commit time is a release time. The lab does not date its commits (they carry the wall clock, a few seconds after the
-    release time at which ``TrialTools.step`` makes them), so what is checked is the entry's presence: absent while no release time has
-    passed since the evaluation, present once one has.
+    entry's commit time is a release time: the entry's own time and its commit's dates are each a release time (``dated_at_release_times``),
+    and the entry is absent while no release time has passed since the evaluation and present once one has.
     """
     assert acceptances(world) == {"C-P-001-01"}
     second = world.candidates[1]
@@ -396,11 +430,15 @@ def test_nothing_an_agent_or_the_stand_in_reads_holds_a_hidden_value_or_id_befor
     assert acceptances(world) == {"C-P-001-01", "C-P-001-02"}
     assert world.p.tools.released(
         second.evaluated_at
-    )  # the entry was made once a release time had passed (the notebook's commit carries the wall clock, not the lab's)
+    )  # the entry was made once a release time had passed
+    dated_at_release_times(world)
     assert (world.p.notebook / "findings").is_dir() and list(
         (world.p.notebook / "findings").glob("*.md")
     )  # the key finding of the release
-    lab_digest(world, datetime.now(UTC) + timedelta(hours=1), "C-P-001-02")
+    key = sorted(f.stem for f in (world.p.notebook / "findings").glob("*.md"))[-1]
+    lab_digest(
+        world, datetime.now(UTC) + timedelta(hours=1), key
+    )  # the digest of what came after the first: the lab's own key finding (the verdict's entry is dated at its release time, before that digest's period)
     after = readable(world, tmp_path / "after")
     assert any(
         " read_held_finding " in place for place in after

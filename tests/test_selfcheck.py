@@ -382,8 +382,18 @@ MARK = "SECRET-MARK"  # a made-up word put into each kind of bad file; the repor
         (
             "methods",
             "m1: {case: c1, overrides: {method: m1}, expected: {min: 1}, SECRET-MARK: 1}\n",
-            "extra_forbidden",
-        ),  # a key no method has
+            "<key> extra_forbidden",
+        ),  # a key no method has: its place in the file is not printed
+        (
+            "methods",
+            "m1: {case: c1, overrides: {SECRET-MARK: [1, 2]}, expected: {min: 1}}\n",
+            "overrides.<key>.<key> bool_type",
+        ),  # a key of a free-form mapping, with a value that is a list
+        (
+            "methods",
+            "m1: {case: c1, overrides: {method: m1}, expected: {min: 1, SECRET-MARK: 1}}\n",
+            "expected.<key>.<key> literal_error",
+        ),  # a key under a declared model
         (
             "methods",
             "SECRET-MARK: {case: c9, overrides: {method: x}, expected: {min: 1}}\n",
@@ -441,3 +451,14 @@ def test_a_private_root_reached_through_a_linked_home_still_passes(
         check_private(
             github.private / "secrets" / "github_token", root=tmp_path / "elsewhere"
         )
+
+
+def test_a_key_of_a_mapping_in_the_settings_is_not_printed_either(phase2, capsys):
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    config["templates"][MARK] = (
+        5  # a template is a mapping: the error's location names this key
+    )
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "templates.<key> " in out and MARK not in out
