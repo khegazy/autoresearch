@@ -1773,8 +1773,9 @@ class Console:
         released (a lab id such as ``T-000123`` is never compared, because an id names a record and cannot be written otherwise).
 
         The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
-        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``) or a planted method's case name, each only
-        as a whole word (a case named ``ab`` does not refuse "about"). Nothing is refused for
+        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``) (a substring test) or a planted method's case name. A case name counts only as a whole word, where ``_`` and a written
+        escape (a backslash and n, t or r, read as a space) separate words: a case named ``ab`` does not refuse "about", but ``ab_seed0`` and a name after
+        such an escape are refused. Nothing is refused for
         the stand-in's console, so no refusal shows it that hidden numbers exist.
 
         Raises
@@ -1808,7 +1809,7 @@ class Console:
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
-            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if re.search(rf"(?<!\w){re.escape(o)}(?!\w)", text)):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
+            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", re.sub(r"\\[ntr]", " ", text)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
