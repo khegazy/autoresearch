@@ -54,6 +54,15 @@ Write each check into the audit field that holds it.
    say so in the audit. The lab keeps your assignment and resumes you when more budget is approved. Compare the rerun
    with the original with `get_trial`.
 
+## A key finding (quick check)
+
+When your target is a key finding (`F-...`), `lab_state` shows its claim under `assignment.finding`: you are the
+only agent who may read it before it passes. Do a quick check, not a full audit: re-derive the numbers it names
+from the cited trials (`get_trial`), read the code for the one claim it makes, and try once to break it. Give the
+`verdict` `pass` only if the claim holds on the evidence; the lab then pushes it to every student, so a `pass` that
+is wrong costs all of them. With `concerns` or `fail` the claim stays held and the postdoc cross-checks it. Fill the
+other audit fields briefly.
+
 ## Candidates and hidden material
 
 You see a candidate only as its released verdict and its rounded score. You will never see the hidden cases, the

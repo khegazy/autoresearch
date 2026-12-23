@@ -943,7 +943,7 @@ from the plan's wording (**Proposed**, review F18).
 | `state/runs/<id>/scores/<evaluator version>.json` | `serve`, from the scorer's file after validating it under R-READ | `trial`, `evaluator_version`, `case_set`, `status: ok\|invalid\|failed`, `invalid_reason`, `failure` and `detail` (for `failed`: why, and the last 400 bytes of the scorer's own output as printable ASCII; for a hidden kind `detail` is hidden material, owner only), `cases: {case: {measure: value}}`, `checks: {measure: value}` (Plan L935), `outputs` (SHA-256 of every file read, so a re-score can show it read the same bytes), `scored_at`. A `failed` record never replaces an `ok` or `invalid` one (D-028; `docs/design/scorer.qmd` Sections 2 and 8) |
 | `state/candidates/<P>/<C-id>.json` | `serve` | `number: i`, `level: alpha·6/(π² i²)`, `commit`, `approach`, `trials`, `best_trials`, `review: passed\|placeholder` (Section 4.3; which review covered the commit is derived from the review records, not stored), `seed_reruns: [{failed, retry}]`, `verdict: accepted\|rejected\|not_judged`, `not_judged_reason`, `statistic`, `bound`, `rule_commit`, `rounded_full_score`. From Phase 2 (Sections 5.5.2, 5.5.4; revision 6 review, finding 6): `kind: candidate\|refinement`. A refinement's final hidden evaluation has its own id form `C-<P>-R<k>` (k = 1 + the problem's earlier refinement candidates), `number` and `level` null (both stay required for kind `candidate`), the verdict `adopted\|not_adopted\|not_judged` and no acceptance test. `number` counts kind `candidate` only, so a refinement never moves a later candidate's level; `budget.problem.full_evals` counts both kinds. Also `compared_with` (the source of the reference its current-best arm ran: a `C-id`, `PR-<n>` or `baseline`; shown on the candidate's leaderboard row, Q-PLAN-2 Q6) and `gap_flag: bool\|null` (set at the verdict's release; the one place the flag is stored) |
 | `state/approvals/AR-<n>.json` | `serve`, once | `id`, `requested_by` (an agent id or `lab_manager`), `created_at`, `subject` (below), `sha256` of `subject`'s canonical encoding (checked again on every read), `note` (the requester's reason, agent text, not hashed, shown under R-SHOW). The type (`large_compute\|beyond_ceiling\|direction_change\|evaluation_change\|criteria_change\|ranking_change\|hidden_patch_run`; decisions on reports are marks, Section 3.2) and the target (the record or agent the request is about) are `subject.type` and `subject.target`, stored once (`records.ApprovalRequest`; D-030). Its outcome is the `approval` decision that closes it (Section 7) |
-| `state/sealed/<M-id or F-id>.json` | `serve` | `target`, `round`, `expected: [agent ids]`, `deadline`, `entries: {agent: {text, at}}`, `unsealed_at: null\|time` |
+| `state/sealed/<M-id or F-id>.json` | `serve` | `target`, `round`, `expected: [agent ids]`, `deadline`, `entries: {agent: {text, at, value}}` (`value`: a finding's response kind, *mine*, null for meetings), `unsealed_at: null\|time` |
 | `state/agents/<agent id>/resume.json` | `serve` | See below |
 | `state/serve.lock` | `serve` | `host`, `pid`, `process_start` (from `/proc/<pid>/stat`), `started_at`, `sockets`, and after a takeover `took_over_from` (the replaced record) (Section 9; D-029) |
 | `<agent home>/.lab/usage.json` | Agent's status-line script (untrusted) | `at`, `five_hour: {used_percentage, resets_at}`, `seven_day: {…}` (field names from PM report T7). Read under R-READ; can only pause (Section 2.3) |
@@ -1431,6 +1431,7 @@ call to it is refused with `not_offered`.
 | `post_checkpoint` (S) | `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step`, `why` | `{checkpoint: CP-id, scores, budget_used, current_best}` (the snapshots) | The approach is the caller's and `agreed` or `student_choice_stands`; the trial ids are its own `agent` trials; every placeholder resolves (an `unresolved_placeholder` for a peer's, a hidden or an unscored trial); the caps and the lab-tag rule of Section 3.3; digits allowed. Nothing is written if a check refuses. Posting ends an owed summary (gate 6) | 1 |
 | `post_finding` (S, P) | The A fields of `finding` | `F-id`, `route`, `allowance_left` | Claim length; references verified. `key: true` at zero allowance: posted as ordinary and queued for the postdoc's cross-check (C-17). Key findings open a lab-managed thread and start the skeptic's quick check | 2 |
 | `promote_finding` (P) | `finding`, `warranted: bool` | ok | Postdoc's cross-check (Plan L377, L391) | 2 |
+| `read_held_finding` (P) | `finding` | the held claim and the audit text, every string through R-SHOW (*mine*, D-138) | Pull-only view of a held finding, 5.5.8 item 1 | 2 |
 | `set_finding_status` (P) | `finding`, `status`, `reason` | ok | `retracted` reopens every response that relied on it (Plan L384) | 2 |
 | `respond_key_finding` (S) | `finding`, `response`, `reason` | ok (sealed until all in or deadline) | One per student per finding; `stop` takes effect only when replicated or postdoc-agreed (Plan L383) | 2 |
 | `ask_finding_author` (S, P) | `finding`, `question` | `msg_id`; the open question satisfies the gate until answered (Plan L370) | Shows existing Q&A first; ≤ `questions_per_finding` | 2 |
@@ -1752,7 +1753,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    Whether an audit is pending is read from the `Audit` records and stored nowhere. The report's clone is at
    its approach branch's head when the audit starts (the problem's baseline commit if the approach has no
    branch, and the assignment's `detail.clone_from` says so), a candidate's at its commit. A key finding
-   calls `Checkers.audit(finding)` itself (package E).
+   is started by `Checkers.start_audits` through `flow_tools.unaudited`, as a report is (package E reads the record, as D-136 does, and does not call `Checkers.audit` itself; D-138).
 2. **Gap flag** (Plan L232; phase2 Sec. 2.3, item 4; revision 6 review, finding 7). At a
    candidate's release time, in `TrialTools.step` where `verdict.released` is emitted, the lab
    computes g = `full_rounded` − w. `full_rounded` is the released rounded mean log score of the
@@ -2210,6 +2211,42 @@ container (Section 1.3) for one assignment, which ends when its record is submit
   time from its released verdict and rounded score, never when its hidden runs end; questions and
   answers on a finding reach the other side as news text, as `request.replied` does (D-105); the
   sealing code (`state/sealed/`) is written once and reused by Phase 3's meetings.
+  As built (package E, D-138, D-139; every item below is *mine* where the plan is silent):
+  1. *The held claim.* A key finding within its author's allowance is written with a placeholder claim and empty
+     `not_yet_done`, `affects` and `references`; the author's own text waits in `state/held_findings/<F-id>.json` (mode 0600,
+     outside the notebook mount) and moves into the record, then the file is deleted, at the release. Before it the
+     events carry the category and the scorer-filled evidence only (`key_finding.posted`), the thread's first message says
+     only that the thread exists, and the skeptic reads the claim in `lab_state` (`assignment.finding`) alone. The claim travels in `data.text`
+     of `key_finding.released`, never in an event summary, which pings carry. *Mine* (review R1): the skeptic's audit of a held finding quotes the claim, and the
+     notebook is read-only to every agent, so while the claim is held `Checkers.store` (and `step_findings`, for an audit written by any other path) keeps only the verdict
+     and the ids in the notebook audit; its text fields and body wait in `state/held_findings/<F-id>.audit.json` (mode 0600) and are written back into the notebook audit at the release.
+     A finding never released keeps them held. An audit is held by its content (an audit equal to its own held form has nothing left to hold), never by the placeholder text alone, and `write_audit`
+     refuses text that contains the placeholder. The release writes the audit text back first, then deletes the held audit file, then writes the finding with `claim_released`, each step repeatable. The postdoc alone has one pull-only way to read the held claim and audit text, `read_held_finding`; no event, news line,
+     hook text or `lab_state` carries them, and students and other checkers never see them.
+  2. *Routes.* `Finding.key` is what the author asked for and `route` what the lab did: `none` (an ordinary finding, or a key one at zero
+     allowance, posted as ordinary with its claim released and queued in the postdoc's cross-check), `author` or `postdoc` (held until the
+     quick check passes), `automatic`. The quick check starts from the record, not from a call in `post_finding`: `flow_tools.unaudited` owes an audit to a key finding of
+     route `author` or `postdoc` whose claim is held, and `Checkers.start_audits` calls `Checkers.audit(finding)` (D-136's rule: records, not calls). A verdict
+     `concerns` or `fail` keeps the claim held, sets `skeptic_check` and tells the postdoc (`key_finding.held`); `promote_finding` with `warranted` true releases it.
+     Promoting an ordinary finding (route `none`) to route `postdoc` holds its claim again and owes it a quick check, as for a posted key finding; it is released only by a passing check or
+     by the postdoc's override after a verdict, never of the postdoc's own finding (review R2, spec item 2).
+  3. *Allowance.* The allowance of a student on a problem is `allowances.unwarranted_key_findings` minus its key findings the postdoc judged unwarranted
+     (`warranted` false); the least over the problems named. At zero the finding is posted as ordinary. *Mine* (review R4): a key finding still awaiting the postdoc's
+     judgement (`warranted` unset, not retracted) counts too, so allowance = `allowances.unwarranted_key_findings` - unwarranted - unjudged (only findings posted as key, `route` other than `none`), and a finding judged warranted gives
+     its unit back. A finding's `claim` and `not_yet_done` carry no typed number (the D-127 rule, `typed_digits`); its numbers come from the scorer-filled evidence only.
+  4. *Automatic route.* At the release of a verdict (`TrialTools.step`) an accepted candidate gets `Candidate.key_finding`: true when its rounded score
+     beats the best accepted released one before it by more than max(`delta`, `acceptance.key_finding_se_multiple` x the baseline's seed-noise sd x sqrt(2/k)),
+     k = `acceptance.seeds` (C-48); the first accepted candidate has nothing to beat and is never flagged. `FlowTools.step_findings` then writes the lab's key
+     finding (originator `lab_manager`, route `automatic`, claim released at once, no thread, no skeptic) and its student is not asked to respond; questions
+     on it are refused (`invalid`: ask the postdoc). A finding's `evaluator_version` is set at post time from the lab's working evaluator. When a `fail` audit lands on the candidate
+     of the lab's own finding, the lab retracts it (`set_finding_status`: responses reopen, retraction news is sent) (review R5, *mine*).
+  5. *Sealed entries.* The sealed file's entry is `{text, at, value}`: `value` (a finding's response kind) is added to the table in Section 3.4 for findings;
+     meetings leave it null. Expected: the students that exist and are not replaced at the release, but not the author. A retraction rewrites the file with `round` one higher
+     and a new deadline, expecting the students whose `use`, `test` or `stop` response relied on the finding. A response after the unsealing is written to the finding directly.
+  6. *Questions.* `FindingQuestion` keeps `question`, `answer` and a `msg_id` that is the lab's own counter (`Q1`, `Q2`), not a the_lab.api id; the text is posted in
+     the finding's thread by the asker and the answerer, and the other side is told by `finding.asked` and `finding.answered`.
+  7. *Not built.* `idea_card.nearest_prior_work` and its `Library.require` (no tool writes idea cards before Phase 3's `write_idea_card`); a number check on a finding's claim; "the lab also
+     sets `retracted` when its evidence is retracted" in general (nothing retracts trials yet; only the failed-audit case of item 4 is built); a mechanical effect of a `stop` response beyond the note it returns.
 - **Library** (phase2 Sec. 2.9, *mine*). A new module `autoresearch/library.py` holds the four
   library tools, the arXiv and Crossref lookups, their cache and the citation check; BibTeX is
   parsed with an established library chosen by package B and recorded in its design page; the
@@ -2499,6 +2536,8 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `planted.failed` (a planted or known-answer run gave the wrong answer, `data.reason: wrong_answer`; from Phase 2 also `not_ended`, a planted run not ended at its problem's release time, `lab_fault`, a planted run the lab lost, and `bad_methods`, an unusable methods file, Section 5.5.5) | owner | yes | hidden | Section 3.4; reviews W17, W25 |
 | `pings.channel_failed` | the same audience, on its other channels | yes | — | Below; review W26 |
 | `key_finding.posted`, `key_finding.finalized` | professor | no | research | Plan L1084 |
+| `key_finding.released` (a key finding's claim is pushed; the claim rides in `data.text`) | every student and the postdoc, not its originator | no | research | Section 5.5.8; D-138 |
+| `key_finding.held` (the quick check did not pass), `finding.asked`, `finding.answered`, `finding.retracted` | the postdoc; the author; the asker; every agent | no | research | Section 5.5.8; D-139 |
 | `method.disagreement` | professor | no | research | Plan L1086 |
 | `budget.80_percent` | professor | no | research | Plan L1087 |
 | `agent.no_progress` | professor | no | research | Plan L1088 |

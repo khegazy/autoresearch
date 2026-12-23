@@ -541,8 +541,8 @@ in Section 6: F1 to F6 the faults, OV the overlap case, T1 to T3 the test proble
 - *Extends:* `LabView.items`, `post_tool`, `stop`; `Submission.check_call`, `require_summary`; `TrialTools.step`.
 - *Tests:* the plan's two-run test (Plan L395) as a rehearsal scenario with two scripted students; no agent's news,
   hook text or `lab_state` holds a key finding's claim before its quick check passes; responses stay
-  sealed until all are in or the deadline passes; delivery is at least once and within 8 KiB; the third unwarranted
-  key finding of a student is posted as ordinary; a lab with hidden runs gives the student the same views as a lab
+  sealed until all are in or the deadline passes; delivery is at least once and within 8 KiB; a key finding of a student
+  at zero allowance is posted as ordinary; a lab with hidden runs gives the student the same views as a lab
   without them, apart from the released verdict (the spec Sec. 3.4 test).
 - *Serves:* the key-finding part of the Phase 2 list.
 
