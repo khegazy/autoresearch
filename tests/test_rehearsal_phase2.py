@@ -37,6 +37,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import _lab_tools
 from autoresearch.library import Library
+from autoresearch.proxy import ROLE_SETS
 from autoresearch.records import (
     Audit,
     Intent,
@@ -46,7 +47,7 @@ from autoresearch.records import (
     Review,
     list_records,
 )
-from autoresearch.sessions import MIRROR_MOUNT
+from autoresearch.sessions import MIRROR_MOUNT, role_of
 
 from helpers import (
     GIT_IDENTITY,
@@ -237,6 +238,8 @@ class Chain2(Chain):
 
         def request(method, path, body=None):
             if path.startswith("/api/v1/messages"):
+                if not any(r.startswith("MESSAGES") for r in ROLE_SETS[role_of(who)]):
+                    raise RuntimeError(f"the lab answered 403: route: GET {path} is not allowed for role {role_of(who)}")  # fmt: skip
                 return {"messages": []}
             status, answer = self.lab.route(proxy, method, path, body)
             if status != 200:

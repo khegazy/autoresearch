@@ -85,6 +85,10 @@ FILTERS = {
 }
 DEFAULT_EXPECT = {"tool": {"ok": True}, "git": {"code": 0}}
 MISSING = object()
+NO_MESSAGES = (
+    "reviewer",
+    "investigator",
+)  # roles whose proxy routes hold no ``MESSAGES`` (``autoresearch.proxy.ROLE_SETS``): a read is a 403
 TICK_S = 30  # between the news, wind-down and usage checks of an agent that is parked or waiting
 RETRY_S, PATIENCE_S = (
     10,
@@ -353,7 +357,8 @@ def tick(ctx: Context) -> None:
     if news:
         say(ctx, f"news: {news}")
     if (
-        ctx.now() - ctx.asked_messages >= TICK_S
+        ctx.agent.split("-")[0] not in NO_MESSAGES
+        and ctx.now() - ctx.asked_messages >= TICK_S
     ):  # the wind-down request is a message from the lab manager
         ctx.asked_messages = ctx.now()
         for message in lab_call(ctx, "GET", "/api/v1/messages?limit=20").get(
