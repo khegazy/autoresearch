@@ -303,7 +303,10 @@ class Chain2(Chain):
                 git(repo, "archive", "-o", tar, run.commit)
                 subprocess.run(["tar", "-xf", tar, "-C", folder], check=True)
                 done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "poisson1d/tests", "-p", "test_*.py"], cwd=folder, capture_output=True, check=False)  # fmt: skip
-            return done.returncode, {"status": "ok"}
+            return (
+                done.returncode,
+                {"status": "invalid", "invalid_reason": "missing output"},
+            )  # the real run writes no prediction.npy: the trial ends invalid (test_lab.qmd Section 11)
         cases = {c: {"rel_l2": 0.5 * (1 + 0.01 * run.seed)} for c in ("c1", "c2")}
         return 0, {"status": "ok", "cases": cases}
 
