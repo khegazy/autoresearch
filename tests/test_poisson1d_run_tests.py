@@ -75,3 +75,17 @@ def test_code_under_review_cannot_forge_a_pass(tmp_path, source):
     (tmp_path / "mine").mkdir()
     (tmp_path / "mine" / "test_forge.py").write_text(source)
     assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("name", ["numpy.py", "hydra/__init__.py"])
+def test_a_module_in_the_working_folder_cannot_replace_one_the_parent_imports(
+    tmp_path, name
+):
+    shadow = tmp_path / name
+    shadow.parent.mkdir(exist_ok=True)
+    shadow.write_text("import os\nos._exit(0)\n")  # a pass, if the parent imported it
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "test_ok.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+    )
+    assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1

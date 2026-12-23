@@ -11,11 +11,19 @@ Run from ``examples/`` (or with it on ``PYTHONPATH``)::
     python -m poisson1d.run_tests tests.name=forcing seed=3
 """
 
+import os
+import sys
+
+# The parent runs no code of the tree under review but its own package: ``-m`` put the working folder first on the path,
+# where a ``numpy.py`` or ``hydra.py`` would be imported here before any test runs. The child keeps the folder.
+if sys.argv[1:] != ["--child"]:
+    cwd = os.path.realpath(os.getcwd())  # noqa: PTH109 (pathlib is not loaded yet and could come from the folder)
+    sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != cwd]
+
 import json
 import random
 import secrets
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,7 +64,8 @@ def run_tests(cfg: DictConfig) -> bool:
     input (not on its command line or environment), and passes only if the record exists, carries the nonce and says ``ok``. A round passes
     only if at least one test ran that was not skipped or an expected failure. This does not stop in-process forgery: the verdict is
     computed in the process that runs the code under test, so a test module that patches ``unittest`` (the runner, the result or the
-    nonce's reader) can forge a pass. Reading the tests for that is the reviewer's job.
+    nonce's reader) can forge a pass. Reading the tests for that is the reviewer's job. The parent imports nothing from the working
+    folder but this package (dropped from its path at the top of this file), and the lab protects this package's files.
 
     Parameters
     ----------
