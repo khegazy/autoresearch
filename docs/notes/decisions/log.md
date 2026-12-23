@@ -3305,6 +3305,23 @@ a reviewer sees which tests failed; an `unreviewed` refusal that names no review
 model and include a clean case the reviewer must pass. *Reverse if:* a review test learns to write a scored output, which would let its
 state carry the verdict.
 
+**D-150. Hidden material in Phase 2, S18 for the checkers, and the phase 2 self-check (package Z, task Z5, the lead, 23 Dec 2026).**
+(a) `read_case_set` and `read_planted_methods` are module functions of `submission.py`, the one reader of each file; the self-check
+at phase 2 calls them without building a `Submission`. Their faults raise `HiddenInputError`, whose `kind` holds no name and is what
+the self-check prints; the full text goes only to the hidden `planted.failed` event. A failing self-check line prints only the error
+type, the file, each validation error's location and type (a location word only if a model declares it, any other, such as a mapping
+key, as `<key>`), or a YAML line number. (b) By the lead's ruling (not the owner's), an absent `methods/planted.yaml` at phase 2 is a
+`NOTE` and does not fail; a present file that is empty or bad fails. (c) With `github` set, the GitHub token files are checked with
+`check_private`. (d) `check_private` takes the private repository's root and refuses a link anywhere from the root down; the parents
+above the root may be links, because the home path goes through one. Files read by path alone (the stand-in's and the console's
+password files, the backup folders, the env files) keep the old check, for now. (e) One sweep over one phase 2 lab replaces the
+per-package sweeps (spec Section 5.5.9, item 9). (f) S18's container search runs for the student, skeptic, reviewer and investigator,
+with the lab's one hidden-id pattern (`pings._HIDDEN_ID`). (g) An `acceptance` entry's `at` and its notebook commit's author and
+committer dates are the release time R that `TrialTools.released()` returns, so spec Section 3.4's "commit time is a release time"
+holds as written and the step's wall clock, which follows the hidden runs' lock and load, shows nowhere; digest times lie on the same
+grid, so the entry always falls in a digest not yet built. The site lab is still phase 1. *Reverse if:* the owner wants an absent
+`planted.yaml` to fail at phase 2, or release times leave the digest's grid.
+
 **D-151. The Phase 2 rehearsal (package Z, task Z4, the lead, 23 Dec 2026).** The rehearsal is one in-process chain of scripted
 agents (`tests/test_rehearsal_phase2.py`) whose rows are checked on one run: OV, F1 (a) and (b), F2, F3 (a) and (b), F4, F5 (a) and
 (b), and X1. T1 to T3 (the lab's own planted methods) are site-only, because the fake scorer cannot play hidden runs (`SITE_ONLY`),
@@ -3318,6 +3335,13 @@ idles quietly instead of crashing or planting twice. With the public planter, F3
 public planter". The stand-in cannot decide a `criteria_change` (the owner decides it), so X1 checks that its page shows the
 investigator's text and that its own decision is refused. *Reverse if:* a real checker replaces a scripted one in the acceptance
 run, or a row needs a second chain.
+
+**D-152. One podman environment, with `USER` (the lead, 23 Dec 2026).** `agent.podman_env` (`PATH`, `HOME`, `SCRATCH`) and
+`trial.container_env` (the same and `USER`) did one job twice. A parallel test run on a compute node showed that the lab's own
+podman-hpc calls, such as the clean-up after a crash, fail there without `USER` (podman-hpc reads it when `os.getlogin()` fails, as
+it does with no terminal). The one function is now `trial.podman_env`, with `USER` from the password database; it lives in
+`trial.py` because that file also runs alone on compute nodes with the standard library only, and every caller, the site tests
+included, imports it from there. *Reverse if:* `trial.py` stops running alone on compute nodes.
 
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 

@@ -1110,7 +1110,9 @@ and every page of the stand-in are the same as in a lab without them (except the
 Test: after a full evaluation in the test lab, search the notebook working tree and its git
 history, the catch-up messages, every tool result and the stand-in's console pages and
 inbox for any per-case, per-seed or unrounded full-evaluation value, and for any `H-` or
-`L-` id; and check that every `acceptance` entry's commit time is a release time.
+`L-` id; and check that every `acceptance` entry's commit time is a release time. The entry's `at` and its notebook commit's author
+and committer dates are the release time R that `TrialTools.released()` returns, not the wall clock of the step that writes it; digest
+times lie on the same grid, so the entry always falls in a digest not yet built (D-150).
 
 ## 4. Trial lifecycle and trial outputs [WP2a]
 
@@ -2395,7 +2397,16 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    parameter sets on a lab with hidden-backed candidates, and returns nothing per candidate and the
    same `owner_only` before, during and after their hidden runs; and an `HW-` scoring whose
    evaluator sleeps a time set by a case value holds the scorer for exactly
-   `scorer_timeout_minutes` either way.
+   `scorer_timeout_minutes` either way. As built (D-150): one sweep over one phase 2 lab (noise, planted runs, two hidden-backed
+   candidates, a review, an audit, a key finding, an intent, a study with dissent, a reference change, a pull request and its
+   `/pulls` page, a digest over the real period) matches numbers with the console's own matcher (`console.shown_forms`,
+   `console.typed_hidden_number`) against every number the owner's `/hidden` page shows, and reads the catch-up text, the stand-in's
+   inbox through the pinger and the read tools with real ids; a control writes a hidden value on 11 kinds of place and requires each
+   to be found. S18's container search runs for the student and each checker role. `autoresearch self-check` at phase 2 reads the
+   case set and the planted methods with the lab's own readers; an absent `methods/planted.yaml` is a `NOTE` (not a failure), and a
+   failing line prints only the error type, the file, each validation location (a word only if a model declares it, else `<key>`) and
+   type, or a YAML line number, never file content. With `github` set, each token file passes `check_private` with the private
+   repository's root: no link anywhere from the root down.
 
 ## 6. Proxy [WP2a]
 
