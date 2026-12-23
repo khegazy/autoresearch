@@ -708,13 +708,16 @@ def reserved_milli(seconds: int, trials: int, share: Fraction = Fraction(1)) -> 
 class PlantedMethod(Keys):
     """One entry of ``<private>/methods/planted.yaml`` (spec Sec. 5.5.5, D-019).
 
-    ``overrides`` are the Hydra overrides that make the baseline commit load the method (its module sits beside
-    ``planted.yaml`` and is mounted at ``/private``); ``expected`` bounds the run's mean over cases of
-    ``acceptance.primary_score``: ``min`` and ``max``, inclusive, at least one.
+    ``case`` names the one hidden case the method runs on (a key of ``hidden/<project.case_set>/cases.yaml``: the private evaluator
+    scores a run on exactly one case, and the planted run carries that case's overrides and inputs). ``overrides`` are the Hydra
+    overrides that make the baseline commit load the method (its module sits beside ``planted.yaml`` and is mounted at
+    ``/private``); they may not set a key the case sets. ``expected`` bounds the run's score on the case
+    (``acceptance.primary_score``): ``min`` and ``max``, inclusive, at least one.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    case: str
     overrides: dict[str, bool | int | float | str]
     expected: dict[Literal["min", "max"], float] = Field(min_length=1)
 
@@ -3152,7 +3155,7 @@ class Submission:
             "scores_dir": str(self.state_dir / "runs" / trial / "scores" if job is None else self.state_dir / "what_if" / job.id / trial),
             "eval_src": str(self.root / "evaluator" / (version if job is None else self.what_if_version(job, full=True))), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
             "version": version, "case_set": self.lab.project.case_set,
-            "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
+            "refs_src": str(self.case_dir / "refs") if hidden else None,
             "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
             "flags": self.site.containers.scorer_flags, "timeout_s": timeout - HW_STAGING_S if hw else timeout, "attempts": 1 if hw else SCORER_ATTEMPTS,
         }  # fmt: skip
@@ -3394,20 +3397,60 @@ class Submission:
         )
         return self.lab.project.working_evaluator.commit + private
 
+    @property
+    def case_dir(self) -> Path:
+        """The hidden case set's folder: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4)."""
+        return self.state_dir.parent / "hidden" / self.lab.project.case_set
+
+    def case_set(self) -> dict[str, dict[str, bool | int | float | str]]:
+        """Return the hidden case set's cases, a case name to its Hydra overrides (the one reader, for a nomination and for the planted runs).
+
+        Raises
+        ------
+        ValueError
+            If the set is not complete: ``cases.yaml`` must map each case name to its overrides, the overrides distinct for each case
+            (a run's case is its overrides, ``grid``), and ``inputs/`` and ``refs/`` must exist.
+        """
+        try:
+            cases = yaml.safe_load((self.case_dir / "cases.yaml").read_text())
+            complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+            complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # fmt: skip
+        except (OSError, yaml.YAMLError):
+            complete = False
+        if not (complete and (self.case_dir / "inputs").is_dir() and (self.case_dir / "refs").is_dir()):  # fmt: skip
+            raise ValueError(f"the case set {self.lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
+        return cases
+
     def planted_methods(self) -> dict[str, PlantedMethod] | None:
         """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name; read once a step.
 
-        A file that cannot be read, is malformed or gives two methods the same overrides (a run is matched to its method by them)
-        does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each distinct error) and
-        ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not need the file.
+        Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
+        matched to its method by, one tuple (:meth:`open_problems`, :meth:`check_planted`). A file that cannot be read, is malformed,
+        names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets, or gives two methods the
+        same merged overrides does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each
+        distinct error) and ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not
+        need the file.
         """
         path = self.state_dir.parent / "methods" / "planted.yaml"
         try:
             found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
+            cases = self.case_set() if found else {}
+            for name, method in found.items():
+                if method.case not in cases:
+                    raise ValueError(
+                        f"method {name}: case {method.case} is not in the case set"
+                    )
+                if clash := sorted(cases[method.case].keys() & method.overrides.keys()):
+                    raise ValueError(
+                        f"method {name}: overrides {clash} are keys of its case"
+                    )
+                found[name] = PlantedMethod.model_validate({**method.model_dump(), "overrides": {**cases[method.case], **method.overrides}})  # fmt: skip
             if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
                 found
             ):
-                raise ValueError("two planted methods have the same overrides")
+                raise ValueError(
+                    "two planted methods have the same overrides on the same case"
+                )
         except (
             OSError,
             ValueError,
@@ -3446,8 +3489,10 @@ class Submission:
 
         1. **Noise runs:** ``evaluation.noise_seeds`` visible ``noise`` runs of the baseline, the template and steps of
            ``evaluation.noise_run``, charged to the problem pool, packed ``gpus_per_node`` to a job.
-        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable), in one job
-           (the hidden server cannot share a job with the visible one), charged to ``budget.lab_checks``.
+        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable) on the method's
+           case: its overrides are the case's and the method's (:meth:`planted_methods`), its folders the case set's ``inputs/``
+           (``cases/``) and ``methods/``. One job (the hidden server cannot share a job with the visible one), charged to
+           ``budget.lab_checks``.
         3. **Waiting:** a refusal (budget, days, or no ``baseline_commit``) is told once for each cause (:meth:`warn_opening`)
            and the opening is tried again at every pass.
         4. **Ready:** once every noise run has ended, and no failed one still waits for its retry, at the last end plus one noise
@@ -3460,7 +3505,7 @@ class Submission:
         run, have = self.lab.evaluation.noise_run, {(r.kind, r.problem) for r in self.runs.values() if r.kind in ("noise", "planted")}  # fmt: skip
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
-            ("planted", [m.overrides for m in (methods or {}).values()], self.state_dir.parent / "methods"),
+            ("planted", [m.overrides for m in (methods or {}).values()], {"cases": self.case_dir / "inputs", "methods": self.state_dir.parent / "methods"}),
         ]  # fmt: skip
         marks = read_decisions(self.decisions.path)
         closed = {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
@@ -3506,7 +3551,7 @@ class Submission:
         """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` to the owner only (spec Sec. 5.5.5, item 3).
 
         A run is checked once it is scored or in a terminal state (a ``finished`` one is waiting for the scorer). It is matched to its
-        method by its overrides. Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
+        method by its overrides, the case's and the method's (:meth:`planted_methods`). Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
         evaluator versions (:meth:`record_name`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
         with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. The event is hidden class: its
         subject is the run, its data hold the method, the score and the bounds, and nothing of it reaches an agent

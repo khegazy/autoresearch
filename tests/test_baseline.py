@@ -71,9 +71,9 @@ BEST = "f" * 40
 PHASE2 = {"instance": "test-lab", "site": "test", "phase": 2}
 CASES = {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
 METHODS = {
-    "wrong_pde": {"overrides": {"method": "wrong_pde"}, "expected": {"min": 0.5}},
-    "no_training": {"overrides": {"method": "no_training"}, "expected": {"min": 0.5}},
-    "leaky": {"overrides": {"method": "leaky"}, "expected": {"max": 0.01}},
+    "wrong_pde": {"case": "c1", "overrides": {"method": "wrong_pde"}, "expected": {"min": 0.5}},
+    "no_training": {"case": "c2", "overrides": {"method": "no_training"}, "expected": {"min": 0.5}},
+    "leaky": {"case": "c1", "overrides": {"method": "leaky"}, "expected": {"max": 0.01}},
 }  # a planted method is caught if its score is out of range: the first two must be bad (high error), the last must be good (low error)  # fmt: skip
 LABELS = (
     "L-0",
@@ -246,7 +246,7 @@ def refused(lab, agent, tool, code, **arguments):
 
 
 def method_of(run):
-    return run.overrides[0].split("=")[1]
+    return next(o for o in run.overrides if o.startswith("method=")).split("=")[1]
 
 
 # ---- settings ------------------------------------------------------------------------------
@@ -1182,8 +1182,8 @@ def test_a_refinement_cannot_be_the_reference_commit_and_an_approach_nominates_o
         ]
         == "C-P-001-R1"
     )
-    lab.sub.fetch = (
-        lambda agent, approach, bundle: "d" * 40
+    lab.sub.fetch = lambda agent, approach, bundle: (
+        "d" * 40
     )  # another commit of the same approach
     lab.sub.submit_trial(
         lab.agent,

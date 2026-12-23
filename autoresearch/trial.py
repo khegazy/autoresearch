@@ -509,7 +509,7 @@ def step_command(
 
     The step takes one GPU of the job. ``--export`` gives ``srun`` and everything below it
     only :func:`container_env`; Slurm still adds its own ``CUDA_VISIBLE_DEVICES``, which
-    ``-e`` passes into the container. The container gets four mounts (plus ``cases/`` or ``methods/`` for an ``H-`` or ``L-`` run, below): the code
+    ``-e`` passes into the container. The container gets four mounts (plus ``cases/`` for an ``H-`` or ``L-`` run and ``methods/`` for an ``L-`` run, below): the code
     (read-only), ``inputs.json`` (read-only), this file as the launcher (read-only) and
     ``out/`` (the only writable path besides a bounded ``/tmp``); no socket, no lab folder.
     :data:`TRIAL_LIMITS` follow the site's flags.
@@ -543,24 +543,29 @@ def step_command(
         (code_dir, WORK, ":ro"), (trial_dir / "inputs.json", INPUTS, ":ro"),
         (Path(__file__).resolve(), LAUNCHER, ":ro"), (trial_dir / "out", OUT, ""),
     ]  # fmt: skip
-    # Lab-launched hidden kinds only (spec. Sec. 1.3, "Trial"): ``cases/`` of an ``H-`` run holds
+    # Lab-launched hidden kinds only (spec. Sec. 1.3, "Trial"): ``cases/`` of an ``H-`` or ``L-`` run holds
     # copies of the hidden case inputs, ``methods/`` of an ``L-`` run the private methods, loaded
     # by _target_. The folder's presence decides the mount, so the id must agree: private
     # material in any other trial's folder (a lab fault) is refused, never mounted.
-    for folder, target, kind in (
-        ("cases", "/cases", "full_eval"),
-        ("methods", "/private", "planted"),
+    for folder, target, kinds in (
+        ("cases", "/cases", ("full_eval", "planted")),
+        ("methods", "/private", ("planted",)),
     ):
         if os.path.lexists(trial_dir / folder):
+            prefixes = tuple(f"{RUN_PREFIX[k]}-" for k in kinds)
             if not (
-                trial_dir.name.startswith(f"{RUN_PREFIX[kind]}-")
+                trial_dir.name.startswith(prefixes)
                 and stat.S_ISDIR(os.lstat(trial_dir / folder).st_mode)
             ):
                 raise ValueError(
-                    f"{trial_dir}/{folder} is only for a real folder of an {RUN_PREFIX[kind]}- run"
+                    f"{trial_dir}/{folder} is only for a real folder of a run whose id starts {' or '.join(prefixes)}"
                 )
             mounts.append((trial_dir / folder, target, ":ro"))
-    private = ["-e", "PYTHONPATH=/private"] if mounts[-1][1] == "/private" else []
+    private = (
+        ["-e", "PYTHONPATH=/private"]
+        if any(dst == "/private" for _, dst, _ in mounts)
+        else []
+    )
     return [
         shutil.which("srun") or "srun", "--ntasks=1", "--nodes=1", "--gpus=1", "--exact", f"--mem={memory_mib}M", f"--export={env}",
         shutil.which("podman-hpc", path=HOST_PATH) or "podman-hpc", "run", "--rm", "--name", name, *flags, *TRIAL_LIMITS,

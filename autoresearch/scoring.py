@@ -464,7 +464,7 @@ def create_run(
     kind: str,
     *,
     record: dict,
-    src: Path | None = None,
+    src: Path | dict[str, Path] | None = None,
     **inputs: object,
 ) -> str:
     """Create the next run of any kind: its run record, its trial folder and the copies it needs.
@@ -477,8 +477,9 @@ def create_run(
     written once; ``trials/<id>/`` with ``inputs.json`` and ``out/`` is made through
     :func:`autoresearch.trial.write_inputs` (a lab-launched run, with no ``overridable``, may
     override any key but the seed, the step count and ``hydra.run.dir``); ``src`` is copied
-    to ``cases/`` (hidden case inputs, never references) or, for ``planted``, to ``methods/``,
-    where :func:`autoresearch.trial.step_command` mounts them at ``/cases`` or ``/private``.
+    to ``cases/`` (hidden case inputs, never references) or, for ``planted``, to ``methods/``
+    (a ``planted`` run takes both, as ``{"cases": ..., "methods": ...}``: its case's inputs and
+    its method), where :func:`autoresearch.trial.step_command` mounts them at ``/cases`` or ``/private``.
 
     Not done here: gates, budgets, the batch's job script and its submission
     (:mod:`autoresearch.submission`), and scoring.
@@ -498,8 +499,9 @@ def create_run(
         ``evaluator``, ``config_commits``, ``data_sha256``, ``reserved_node_hours``,
         ``observed_s``, ``review_required`` and ``retry_of``. ``template``, ``overrides`` (as ``key=value``
         strings), ``seed``, ``steps`` and ``submitted_at`` come from ``inputs`` and the clock.
-    src : pathlib.Path or None
-        Folder copied to ``cases/`` or ``methods/``; only for a hidden kind, and links
+    src : pathlib.Path or dict or None
+        Folder copied to ``cases/`` or ``methods/``, or for a ``planted`` run a dict
+        ``{"cases": folder, "methods": folder}`` (both keys); only for a hidden kind, and links
         inside it are copied as links, so give a plain folder.
     **inputs
         The keyword arguments of :func:`autoresearch.trial.write_inputs` after ``trials_dir``
@@ -516,12 +518,19 @@ def create_run(
     Raises
     ------
     ValueError
-        If the record or ``write_inputs`` refuses a field, or ``src`` is given for a kind
-        that takes none. Nothing is left behind.
+        If the record or ``write_inputs`` refuses a field, ``src`` is given for a kind
+        that takes none, or a dict ``src`` is not ``cases`` and ``methods`` of a ``planted`` run. Nothing is left behind.
     """
     prefix, runs = RUN_PREFIX.get(kind, "T"), state_dir / "runs"
     if src is not None and kind not in RUN_PREFIX:
         raise ValueError(f"only a hidden kind takes a source folder, not {kind!r}")
+    if isinstance(src, dict) and (
+        kind != "planted" or set(src) != {"cases", "methods"}
+    ):
+        raise ValueError(
+            f"a source of {sorted(src)} is only for a planted run, with cases and methods"
+        )
+    folders = src if isinstance(src, dict) else {} if src is None else {"methods" if kind == "planted" else "cases": src}  # fmt: skip
     runs.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_id = next_state_id(prefix, (p.name for p in runs.iterdir()))
     derived = {
@@ -551,12 +560,8 @@ def create_run(
         trial_dir = write_inputs(
             trials_dir, run_id, **inputs
         )  # fails if the folder exists
-        if src is not None:
-            shutil.copytree(
-                src,
-                trial_dir / ("methods" if kind == "planted" else "cases"),
-                symlinks=True,
-            )
+        for folder, path in folders.items():
+            shutil.copytree(path, trial_dir / folder, symlinks=True)
         write_state_json(run_dir / "run.json", run)
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)

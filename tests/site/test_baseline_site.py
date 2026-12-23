@@ -4,7 +4,7 @@ A made-up problem with two cases and ``acceptance.seeds`` 4, so ``evaluation.noi
 
 * the 8 noise runs of the baseline, as **2 visible jobs of 4 trials** (``gpus_per_node``), one turn each;
 * the three planted methods of the private ``methods/`` folder, as **one hidden job of 3 trials**. A planted trial's entry fails unless its
-  method's module is mounted at ``/private`` (what the real planted methods rely on), and the private evaluator gives two of the three
+  method's module is mounted at ``/private`` (what the real planted methods rely on), and each runs on its own hidden case (``case:``; the private evaluator reads the case from the run's overrides and refuses a run not on exactly one). The private evaluator gives two of the three
   methods the score their ``expected`` range asks for and the third (``leaky``) one outside it.
 
 The test follows the path and checks: the job shapes above; that every noise run is scored and its seed-to-seed spread is the one computed by hand
@@ -90,12 +90,27 @@ SCORE = {"wrong_pde": 0.9, "no_training": 0.8, "leaky": 0.5}  # the first two in
 
 
 def evaluate(arrays, trial, refs):
-    return {"cases": {"p": {"rel_l2": SCORE[trial["overrides"]["method"]]}}, "checks": {}}
+    case = trial["overrides"]["problem.case"]  # like the real evaluator: the case is the run's own overrides, and exactly one case is allowed
+    if [p.name for p in refs.iterdir()].count(case) != 1:
+        raise RuntimeError(f"the run is not on exactly one hidden case: {case}")
+    return {"cases": {case: {"rel_l2": SCORE[trial["overrides"]["method"]]}}, "checks": {}}
 """
 METHODS = {
-    "wrong_pde": {"overrides": {"method": "wrong_pde"}, "expected": {"min": 0.5}},
-    "no_training": {"overrides": {"method": "no_training"}, "expected": {"min": 0.5}},
-    "leaky": {"overrides": {"method": "leaky"}, "expected": {"max": 0.01}},
+    "wrong_pde": {
+        "case": "c1",
+        "overrides": {"method": "wrong_pde"},
+        "expected": {"min": 0.5},
+    },
+    "no_training": {
+        "case": "c2",
+        "overrides": {"method": "no_training"},
+        "expected": {"min": 0.5},
+    },
+    "leaky": {
+        "case": "c1",
+        "overrides": {"method": "leaky"},
+        "expected": {"max": 0.01},
+    },
 }
 CASES = {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
 SEEDS = 4  # acceptance.seeds, so noise_seeds is 8
