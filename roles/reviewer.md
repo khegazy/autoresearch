@@ -15,7 +15,7 @@ may not message the author: your findings go into your review, which the author 
 
 1. **Call `lab_state` first.** Its `assignment` gives the range, the purpose, the paths of the existing tests at the
    head, any `citation.flagged` events of commits in the range, the earlier reviews (with their findings) if this is a recheck, what you may
-   still run (the review budget left), the commits you are asked to vouch for in your assignment (for a report, each commit its trials ran at), the batches the student flagged `minor` in your range (commit and lines changed: they were run without an early review, so read them with care) and the tool calls and minutes you have left. Your tool-call limit grows with
+   still run (the review budget left), the commits you are asked to vouch for in your assignment (for a report, each commit its trials ran at), the batches the student flagged `minor` in your range, and the batches that changed only configuration files (commit, lines changed and whether only configuration changed: they were run without an early review, so read them with care) and the tool calls and minutes you have left. Your tool-call limit grows with
    the size of the diff. *Why:* at your limit the session is ended and the lab writes a review that fails with the
    finding "not finished".
 2. **Read the whole diff**: `git diff base..head` in `/work`, then every file it touches in full, then the tests

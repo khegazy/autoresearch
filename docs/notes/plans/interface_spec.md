@@ -562,7 +562,7 @@ measured in package Z's rehearsal.
 | --- | --- | --- | --- |
 | `checkers.skeptic.max_tool_calls`, `.max_minutes` | 150, 60 | An audit or a quick check | 2 |
 | `checkers.reviewer.max_tool_calls`, `.max_minutes` | 200, 90 | A review, its `review_test` runs included | 2 |
-| `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files (only `.yaml` and `.yml` files count, and a change of a Hydra reserved key such as `_target_` is not exempt): a commit that changes only these, and cosmetic changes, is covered without a review (Section 5.5.3, item 2). Nothing is exempt unless listed | 2 |
+| `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files (only `.yaml` and `.yml` files count): a commit that changes only these skips the early review and its hold, like a minor change without the line cap, and the review at a report or hidden evaluation still covers it (Section 5.5.3, item 6). Nothing counts unless listed | 2 |
 | `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files included) that a batch flagged `minor` may add to the covered ancestor with the smallest change; a changed line of more than 200 characters fails the cap as a binary file does (Section 5.5.3, item 6) | 2 |
 | `checkers.investigator.max_tool_calls`, `.max_minutes` | 200, 120 | A study | 2 |
 
@@ -1895,23 +1895,14 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    which lies in the range and in `detail.commits`, and, unless it is the head, has a finished passing `review_test` of the
    reviewer at it (`submit_checker_trial` with `commit`). A commit it leaves out stays uncovered. *Exempt changes:* a
    commit with exactly one parent, whose parent is covered (the baseline commit is), and whose change from that parent is exempt, is covered without
-   a review, still subject to the failed-ancestor test of the rule. A change is exempt when every changed file is (a) a
-   configuration file, a `.yaml` or `.yml` file that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
-   exempt unless the lab lists it; a glob never makes code configuration; a Hydra override given to `submit_trial` needs no commit and no review in any case)
-   and passes this allowlist (anything else, a parse failure included, is not exempt): (1) the file exists in both versions, as a regular file with the same mode, at most
-   1 MB, UTF-8, with no anchor or alias; (2) every line that contains `@package` (the header Hydra reads) is identical in both versions; (3) the structure is the same: the same nested
-   keys in the same order and the same list lengths, so only leaf values differ; (4) each leaf that differs is an int, a float, a bool, null, or a string without `${`
-   (no interpolation or resolver), in both versions; (5) no differing leaf has `defaults`, `hydra` or a reserved key of the form `_name_` (`_target_`, `_args_`, `_partial_`) on its path
-   from the root, so a change of `defaults` or of what runs is reviewed; and (6) neither the commit's tree nor the parent's steers: the tree is scanned once (cached per tree hash) in every
-   `.yaml` or `.yml` entry, not only `config_paths`, since Hydra can load any of them, and it steers if one is not a regular file or if a reserved key of one holds `${` at any depth;
-   or (b) a cosmetic change the lab
+   a review, still subject to the failed-ancestor test of the rule. A change is exempt when it is a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
    `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
-   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is never exempt, a configuration file included. Every
-   changed path, configuration files included, must be a regular file (mode 100644 or 100755) with the same mode on both sides when it exists on both:
+   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is never exempt. Every
+   changed path must be a regular file (mode 100644 or 100755) with the same mode on both sides when it exists on both:
    a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure of git or of the parser means not exempt
-   (`git diff --raw -z --no-renames`, `git show <rev>:<path>` as bytes). A recheck's range starts at the failed review's head, so a passed recheck covers only
+   (`git diff --raw -z --no-renames`, `git show <rev>:<path>` as bytes). A configuration change is not exempt (item 6; owner's ruling of 23 Dec 2026, after a security scan showed that a committed Hydra file can choose which code runs). A recheck's range starts at the failed review's head, so a passed recheck covers only
    its head; the commits of a failed range never count, because trials at them ran the
    faulted code. A trial is covered when its commit is. When a failed review's range also holds
    commits an earlier passed review covered, its fault may lie in code that review passed: the lab
@@ -1980,6 +1971,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    flagged ones (the cap protects the budget: the review at the report still reads the whole commit). Otherwise it is refused with `unreviewed` and the reason. The commit stays uncovered: the
    review at a report or nomination covers it in the same single session, and if that review fails it the trials on it are lost (the student's risk). The flag
    is journaled (`trial.minor`, with the commit and the lines), and a reviewer's `lab_state` lists the flagged batches of its range.
+   *Configuration-only commits:* a batch without the flag skips the early review and the hold in the same way, through the same code and the same test of failed content, with no line cap, if every file changed
+   between some covered ancestor of its commit (not only the nearest) and the commit is a configuration file: a file that matches a glob of `checkers.reviewer.config_paths` (default empty; a glob never makes
+   code configuration), ends in `.yaml` or `.yml`, and is a regular file of unchanged mode in both versions (`git diff --raw -z --no-renames`; an added or deleted file, a symlink or a mode change makes it an ordinary
+   first batch; any failure to read the change means not configuration-only). Such a commit stays uncovered and counts in the cap of a `minor` batch like any other file; the review at a report or nomination covers it in
+   the same session. Its journal event is `trial.minor` with `config_only` true, and the reviewer's `lab_state` marks it in `minor_batches`. A Hydra override given to `submit_trial` needs no commit and no review in any case.
    The number of rechecks stays 1 (item 5): the owner kept it, so there is no recheck setting. *Abandoning failed code:* a student whose early review failed
    may reset its branch to a covered commit and write new code that holds neither a failed commit nor the tree of one; the first batch on it starts a normal early
    review (not a recheck), because a failure whose head the commit does not descend from is abandoned, not owed a recheck. Two abandoned failures of one approach end it
@@ -2636,7 +2632,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 | `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record, or with `data.reason: budget_review` wrote none and keeps the assignment open) | owner; with `budget_review` also news for the postdoc (`data.agent: postdoc`) | no | operations | Section 5.5.1 (revision 6) |
-| `trial.minor` | journal only; a batch was flagged `minor` and ran without an early review (`data`: `commit`, `from` the covered commit it was counted from, `lines`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
+| `trial.minor` | journal only; a batch was flagged `minor`, or changed only configuration files, and ran without an early review (`data`: `commit`, `from` the covered commit it was counted from, `lines`, `config_only`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
 | `audit.submitted`, `audit.refused`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.refused` (D-136, once per report) tells the postdoc that a report's audit cannot start (no branch while the report names trials, or no baseline commit); `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review (and to the postdoc when a failed review's range holds commits an earlier passed review covered, Section 5.5.3, item 2), and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
 | `citation.flagged` (a fetched commit cites an unknown or unverified key in a code comment) | journal only, never a ping; addressed to the commit's author and, as a second event, to the postdoc | no | none | Section 5.5.2; phase2 Sec. 2.10 |
 | `capability.rejected`, `pr.merged`, `pr.closed` | journal only, never a ping; `capability.rejected` is addressed to each student whose trials used the rejected pull request | no | none | Section 5.5.6; Plan L965 |

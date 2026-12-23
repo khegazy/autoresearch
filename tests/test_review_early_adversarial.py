@@ -55,30 +55,32 @@ def test_a_minor_change_is_not_measured_by_its_line_count_alone(rv):
     assert error.code == "unreviewed"
 
 
-def test_a_configuration_glob_that_matches_python_code_does_not_exempt_it(rv):
+def test_a_configuration_glob_that_matches_python_code_does_not_skip_its_review(rv):
     """``is_config`` is ``fnmatch``: ``conf/*`` (the natural glob for a Hydra ``conf/`` folder, which may hold structured configs as ``.py``)
-    also matches ``conf/model.py``, and an exempt commit is covered, so its trials count with no reviewer having read the code."""
+    also matches ``conf/model.py``. A configuration-only commit skips the early review, so code must never count as configuration."""
     configure(rv, config_paths=["conf/*"])
     (rv.project / "conf").mkdir()
     reviewed(rv, "conf/run.yaml", "lr: 0.1\n")
     sha = rv.commit("conf/model.py", "import os\n\nos.environ['ANYTHING'] = '1'\n")
     assert not covered(rv, sha)
+    assert batch(rv, sha)["trials"] and rv.pending() == ["reviewer-RV-002"]
 
 
-def test_a_configuration_change_that_names_the_code_to_run_is_not_exempt(rv):
+def test_a_configuration_change_that_names_the_code_to_run_is_not_covered_and_waits_for_its_review(
+    rv,
+):
     """In a Hydra project a YAML file names callables (``_target_``, ``_args_``), so a configuration-only commit can run any code, for
-    example ``builtins.exec``; it is covered without a review and its trials count. The owner exempted "configuration parameters"."""
+    example ``builtins.exec``. The owner's ruling of 23 Dec 2026: such a commit is never covered without a review; it skips the early
+    review (like a minor change without the cap) and the review before a report covers it."""
     configure(rv, config_paths=["conf/*.yaml"])
     (rv.project / "conf").mkdir()
     reviewed(rv, "conf/model.yaml", "_target_: model.Net\nwidth: 64\n")
-    assert covered(
-        rv, rv.commit("conf/model.yaml", "_target_: model.Net\nwidth: 128\n")
-    )  # the control: a parameter
     sha = rv.commit(
         "conf/model.yaml",
         '_target_: builtins.exec\n_args_:\n  - \'import os; os.environ["X"] = "1"\'\n',
     )
     assert not covered(rv, sha)
+    assert batch(rv, sha)["trials"] and rv.pending() == []  # the owner's ruling
 
 
 def test_a_report_refused_for_its_swept_keys_starts_no_review(rv):

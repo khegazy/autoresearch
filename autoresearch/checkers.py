@@ -35,7 +35,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import yaml
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
@@ -224,78 +223,43 @@ def read_blob(repo: Path, rev: str, path: str) -> bytes:
     return lab_git(repo, "show", f"{rev}:{path}", raw=True)
 
 
-def load_yaml(repo: Path, rev: str, path: str) -> tuple[str, object]:
-    """Return ``(text, yaml.safe_load(text))`` of ``rev:path`` (UTF-8, at most :data:`MAX_EXEMPT_BYTES`); raise ``ValueError`` if it uses an anchor or alias (a bomb)."""
-    text = read_blob(repo, rev, path).decode("utf-8-sig")
-    if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
-        raise ValueError(f"{path} uses an anchor or alias")
-    return text, yaml.safe_load(text)
+@lru_cache(maxsize=4096)
+def raw_changes(
+    repo: Path, base: str, head: str
+) -> tuple[tuple[str, str, str, str], ...]:
+    """Return ``(old mode, new mode, status, path)`` for each path of ``git diff --raw -z --no-renames base head`` (cached).
 
-
-def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
-    """Return ``{path: value}`` of every mapping key of the form ``_name_`` (Hydra's reserved keys) in a loaded YAML document."""
-    found: dict[tuple, object] = {}
-    for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
-        if isinstance(key, str) and len(key) > 2 and key[0] == key[-1] == "_" and isinstance(node, dict):  # fmt: skip
-            found[(*path, key)] = value
-        found |= reserved(value, (*path, key))
-    return found
-
-
-def interpolates(node: object) -> bool:
-    """Say whether any key or string value at any depth of a loaded YAML document holds ``${`` (an OmegaConf interpolation or resolver)."""
-    if isinstance(node, dict):
-        node = [*node.keys(), *node.values()]
-    return "${" in node if isinstance(node, str) else any(interpolates(x) for x in node) if isinstance(node, list) else False  # fmt: skip
-
-
-def flat(node: object, path: tuple = ()) -> dict[tuple, tuple]:
-    """Return ``{path: (kind, what)}`` for every node of a loaded YAML document: ``("dict", keys in order)``, ``("list", length)`` or ``("leaf", value)``."""
-    if isinstance(node, dict):
-        out: dict[tuple, tuple] = {path: ("dict", tuple(node))}
-    elif isinstance(node, list):
-        out = {path: ("list", len(node))}
-    else:
-        return {path: ("leaf", node)}
-    for key, value in node.items() if isinstance(node, dict) else enumerate(node):  # fmt: skip
-        out |= flat(value, (*path, key))
-    return out
-
-
-@lru_cache(maxsize=256)
-def steers(repo: Path, tree: str) -> bool:
-    """Say whether ``tree`` could steer a configuration change (cached per tree hash).
-
-    Hydra can load any YAML file of the tree, so every ``.yaml`` or ``.yml`` entry is scanned, not only ``config_paths``. The tree steers if one is not a
-    regular file (a symlink or a submodule), or if any reserved key (``_target_`` and kin) of one holds ``${`` at any depth in its value: a change of
-    another key could then change what runs. A file that cannot be read or parsed raises, which :func:`exempt` takes as not exempt.
+    The output is read as bytes and decoded strictly as UTF-8; a path that is not UTF-8, or that is listed twice, raises ``ValueError``.
     """
-    for entry in lab_git(repo, "ls-tree", "-r", "-z", tree, raw=True).decode().split("\0"):  # fmt: skip
-        mode, _, rest = entry.partition(" ")
-        path = rest.partition("\t")[2]
-        if path.endswith((".yaml", ".yml")) and (mode not in ("100644", "100755") or any(interpolates(v) for v in reserved(load_yaml(repo, tree, path)[1]).values())):  # fmt: skip
-            return True
-    return False
+    fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", base, head, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
+    changes = tuple((meta.split()[0].removeprefix(":"), meta.split()[1], meta.split()[4], path) for meta, path in zip(fields[0::2], fields[1::2], strict=False))  # fmt: skip
+    if len({path for *_, path in changes}) != len(changes):
+        raise ValueError("a path is listed twice")
+    return changes
 
 
 @lru_cache(maxsize=4096)
-def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> bool:
-    """Say whether the change from ``parent`` to ``commit`` needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
+def config_only(repo: Path, base: str, head: str, config: tuple[str, ...]) -> bool:
+    """Say whether every file that changed from ``base`` to ``head`` is a configuration file (:func:`is_config`) that is a regular file of unchanged mode in both versions.
+
+    Any failure means not configuration-only (fail closed).
+    """
+    try:
+        return all(old == new in ("100644", "100755") and is_config(path, config) for old, new, _, path in raw_changes(repo, base, head))  # fmt: skip
+    except Exception:
+        return False
+
+
+@lru_cache(maxsize=4096)
+def exempt(repo: Path, parent: str, commit: str) -> bool:
+    """Say whether the change from ``parent`` to ``commit`` is cosmetic and needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
 
     Every changed path must be a regular file (mode 100644 or 100755, the same on both sides when it exists on both: no symlink, submodule,
-    type change or executable bit flipped), decoded strictly as UTF-8 and listed once, and either a configuration file or a cosmetic change the lab proves.
-
-    * A **configuration file** (:func:`is_config`: a ``.yaml`` or ``.yml`` file that matches ``config_paths``) is exempt only by an allowlist. (1) It exists in
-      both versions, UTF-8, within :data:`MAX_EXEMPT_BYTES`, with no anchor or alias, and parses. (2) Every line that contains ``@package`` (Hydra reads that
-      header) is identical in both. (3) The structure is identical: the same nested keys in the same order and the same list lengths; only leaf values differ.
-      (4) Each differing leaf is an int, a float, a bool, null, or a string without ``${``, in both versions. (5) No differing leaf has ``defaults``, ``hydra``
-      or a reserved ``_name_`` key on its path. (6) Neither tree steers (:func:`steers`).
-    * A **cosmetic change** is a modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before
-      and after (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
-      compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab
-      compared); one that does not parse is not cosmetic.
-
-    Any failure, of git, of the parser or of memory, means not exempt (fail closed).
+    type change or executable bit flipped), decoded strictly as UTF-8 and listed once, and a change the lab proves cosmetic: a modified ``.py``
+    file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before and after (comments and layout
+    are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and compared only if both
+    versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab compared); one that
+    does not parse is not cosmetic. Any failure, of git, of the parser or of memory, means not exempt (fail closed).
     """
 
     def tree(source: bytes) -> str:
@@ -308,51 +272,16 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
         return ast.dump(module)
 
     try:
-        fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", parent, commit, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
-        if len(paths := fields[1::2]) != len(set(paths)):
-            return False
-        checked = False  # the scan of both trees for reserved keys that interpolate, once per call
-        for meta, path in zip(fields[0::2], paths, strict=False):
-            old, new, _, _, status = meta.removeprefix(":").split()
+        for old, new, status, path in raw_changes(repo, parent, commit):
             if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
                 return False
-            if is_config(path, config):
-                if (
-                    status != "M"
-                ):  # an added or deleted configuration file is a new or lost choice of what the configuration says
-                    return False
-                (text_a, doc_a), (text_b, doc_b) = (
-                    load_yaml(repo, rev, path) for rev in (parent, commit)
-                )
-                lines = [[line for line in text.splitlines() if "@package" in line] for text in (text_a, text_b)]  # fmt: skip
-                fa, fb = flat(doc_a), flat(doc_b)
-                if lines[0] != lines[1] or fa.keys() != fb.keys():
-                    return False
-                for where, (kind, a) in fa.items():
-                    (kind_b, b) = fb[where]
-                    if kind != kind_b or (
-                        kind != "leaf" and a != b
-                    ):  # the structure is the same
-                        return False
-                    if (
-                        kind == "leaf" and (type(a), a) != (type(b), b)
-                    ):  # only a leaf of a plain type, away from the keys Hydra reads, may differ
-                        names = [k for k in where if isinstance(k, str)]
-                        if any(k in ("defaults", "hydra") or (len(k) > 2 and k[0] == k[-1] == "_") for k in names):  # fmt: skip
-                            return False
-                        if any(not isinstance(v, (int, float, bool, type(None))) and not (isinstance(v, str) and "${" not in v) for v in (a, b)):  # fmt: skip
-                            return False
-                if not checked and any(steers(repo, lab_git(repo, "rev-parse", f"{rev}^{{tree}}")) for rev in (parent, commit)):  # fmt: skip
-                    return False
-                checked = True
-                continue
             if status != "M" or not path.endswith((".py", ".md", ".rst")):
                 return False
             if path.endswith(".py"):
                 before, after = (read_blob(repo, rev, path) for rev in (parent, commit))
                 if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
                     return False
-    except (RuntimeError, SyntaxError, ValueError, RecursionError, MemoryError, yaml.YAMLError):  # fmt: skip
+    except Exception:
         return False
     return True
 
@@ -594,7 +523,7 @@ class Checkers:
         A passed review covers its head, any commit of its range with the head's tree (the reviewer saw that state as a whole), and each commit it
         vouched for (``Review.vouched``: one verdict for each commit the trigger needs, which the lab named in the assignment's ``commits``; Q-REVIEW-1).
         No other commit of the range counts (Q-TRUST-7). A commit with exactly one parent, whose parent is covered (the baseline commit is), and whose
-        change from it is exempt (:func:`exempt`: configuration files, or cosmetic change the lab proves) is covered without a review; ``commits``
+        change from it is exempt (:func:`exempt`: a cosmetic change the lab proves) is covered without a review; ``commits``
         are the commits the caller asks about, which are tested for that exemption with their ancestors above the baseline commit (a base of a new review may be covered that way), besides those of the reviews' ranges. A failed review's *failed range* is the commits of
         its range that no earlier pass covered when it was requested (``detail["requested_at"]``, a journal position; a commit judged with a
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
@@ -631,10 +560,10 @@ class Checkers:
         cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
         # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
         # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``)
-        config, kids, todo, seen = tuple(sub.lab.checkers.reviewer.config_paths), {}, [*(c for h in commits for c in rev_range(repo, f"{baseline}..{h}" if baseline else h)), *(c for s in span.values() for c in s)], set()  # fmt: skip
+        kids, todo, seen = {}, [*(c for h in commits for c in rev_range(repo, f"{baseline}..{h}" if baseline else h)), *(c for s in span.values() for c in s)], set()  # fmt: skip
         while todo:
             c = todo.pop()
-            if c not in seen and len(parents := rev_parents(repo, c)) == 1 and exempt(repo, parents[0], c, config):  # fmt: skip
+            if c not in seen and len(parents := rev_parents(repo, c)) == 1 and exempt(repo, parents[0], c):  # fmt: skip
                 kids.setdefault(parents[0], []).append(c), todo.append(parents[0])
             seen.add(c)
 
@@ -903,13 +832,15 @@ class Checkers:
         """Gate of ``submit_trial`` from phase 2: the early review of new code and the hold on it (Q-REVIEW-1, spec Sec. 5.5.3, item 1.2).
 
         1. **Covered:** the batch runs.
-        2. **Failed:** the batch is refused with ``review_failed`` (:func:`not_covered`), ``minor`` or not. A pending review refuses it unless ``minor``.
-        3. **Minor:** a batch flagged ``minor`` runs without a review if no failed commit or tree that nothing settles lies at or below the commit
-           (the test of :meth:`review_of`, in a start of kind ``minor``, which starts no review), and the lines changed (added plus deleted,
-           a binary file, or a changed line longer than :data:`MAX_LINE_CHARS` bytes, fails the cap; configuration files count like any other) between the
-           covered ancestor with the smallest change and the commit are at most ``checkers.reviewer.minor_max_lines``; counting from a covered
-           ancestor, not from the last flagged commit, stops a large change from being split into small flagged commits. The commit stays
-           uncovered, and the flag goes to the journal (``trial.minor``) for the postdoc and the reviewer. Otherwise the batch is refused (``unreviewed``).
+        2. **Failed:** the batch is refused with ``review_failed`` (:func:`not_covered`), ``minor`` or not.
+        3. **Skipping the review:** the batch runs without an early review and without the hold if it is flagged ``minor``, or if every file changed
+           between some covered ancestor of the commit and the commit is a configuration file (:func:`config_only`). Neither is allowed above failed
+           content: no failed commit or tree that nothing settles may lie at or below the commit (the test of :meth:`review_of`, in a start of kind
+           ``minor``, which starts no review), whatever the commit's review state. A ``minor`` batch (not a configuration-only one) must also change at most
+           ``checkers.reviewer.minor_max_lines`` lines (added plus deleted; a binary file, or a changed line longer than :data:`MAX_LINE_CHARS` bytes, fails
+           the cap; configuration files count like any other) from the covered ancestor with the smallest change; counting from a covered ancestor, not
+           from the last flagged commit, stops a large change from being split into small flagged commits. The commit stays uncovered, and the batch
+           goes to the journal (``trial.minor``) for the postdoc and the reviewer. A ``minor`` batch over the cap is refused (``unreviewed``).
         4. **First batch on new code:** the batch runs and starts the commit's review (kind ``first_batch``), if the approach has no other early review open.
         5. **Anything else is held** until the review passes: the commit's review is pending (``unreviewed``), or another early review of the approach is open.
         """
@@ -917,30 +848,38 @@ class Checkers:
         found = self.review_of(approach, [commit])
         if found[2] == "covered":
             return
-        if found[2] == "failed" or (found[2] == "pending" and not minor):
+        if found[2] == "failed":
             raise not_covered(*found)
-        if minor:
+        config = tuple(sub.lab.checkers.reviewer.config_paths)
+        covered = self.coverage(approach, [commit]).covered if minor or config else {}
+        ancestors = [
+            h for h in rev_range(repo, commit) if h in covered
+        ]  # the covered ancestors
+        only = [
+            h for h in ancestors if config and config_only(repo, h, commit, config)
+        ]  # ... from which only configuration files changed
+        if minor or only:
             if (found := self.review_of(approach, [commit], {"kind": "minor"}))[2] == "failed":  # fmt: skip
                 raise not_covered(*found)
-            covered, sizes = self.coverage(approach, [commit]).covered, {}
-            for h in (
-                h for h in rev_range(repo, commit) if h in covered
-            ):  # the covered ancestors, and the lines a minor batch would add to each
+            sizes = {}  # the lines a batch that skips the review would add to each covered ancestor
+            for h in ancestors:
                 n = numstat(repo, h, commit).values()
                 sizes[h] = math.inf if None in n else sum(n)
             cap, nearest = (
                 sub.lab.checkers.reviewer.minor_max_lines,
-                min(sizes, key=sizes.get, default=None),
+                min(only or sizes, key=sizes.get, default=None),
             )  # type: ignore[arg-type]
-            if nearest is not None and sizes[nearest] <= cap and any(self.long_line(repo, nearest, commit, path) for path in numstat(repo, nearest, commit)):  # fmt: skip
+            if not only and nearest is not None and sizes[nearest] <= cap and any(self.long_line(repo, nearest, commit, path) for path in numstat(repo, nearest, commit)):  # fmt: skip
                 sizes[nearest] = (
                     math.inf
                 )  # one line can hold any amount of code: it fails the cap as a binary file does
-            if nearest is None or sizes[nearest] > cap:
+            if not only and (nearest is None or sizes[nearest] > cap):
                 what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file, a line of more than {MAX_LINE_CHARS} characters or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the reviewed commit with the smallest change, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
                 raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the batch without minor: the first batch at new code starts its review")  # fmt: skip
-            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} was flagged minor: {sizes[nearest]} lines from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": sizes[nearest], "student": approach.student})  # fmt: skip
+            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} ran without an early review ({'configuration files only' if only else 'flagged minor'}): {sizes[nearest]} lines from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": sizes[nearest], "config_only": bool(only), "student": approach.student})  # fmt: skip
             return
+        if found[2] == "pending":
+            raise not_covered(*found)
         agents = sub.state_dir / "agents"
         open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
         if open_:
@@ -1669,7 +1608,7 @@ class Checkers:
         The target and its inputs (ids and notebook paths), what may still run (the rerun left, ``budget.review`` left), and the tool calls and
         minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score (R-VIEW). A reviewer also gets the range,
         the purpose, the commits it is asked to vouch for (``commits_to_vouch``), the existing tests at the head (``project.test_paths``), the ``citation.flagged`` events and the
-        ``trial.minor`` batches (flagged minor, so run without an early review) of commits in the range and, for a recheck, the
+        ``trial.minor`` batches (flagged minor or configuration-only, so run without an early review) of commits in the range and, for a recheck, the
         earlier review; an investigator the fault request, the proposal and its parameters and the discussion's thread id. Agent text passes R-SHOW.
         """
         me, sub = agent.lab_id, self.sub
@@ -1726,7 +1665,7 @@ class Checkers:
                 "citations_flagged": [{"commit": e["data"]["commit"], "keys": [show(str(k), "text") for k in e["data"].get("keys", [])]} for e in read_jsonl(sub.events.path) if e["event"] == "citation.flagged" and e["data"].get("commit") in commits],
                 "test_runs": self.own_test_runs(me)[0],
                 "commits_to_vouch": detail.get("commits", []),
-                "minor_batches": [{"commit": e["data"]["commit"], "lines": e["data"]["lines"]} for e in read_jsonl(sub.events.path) if e["event"] == "trial.minor" and e["data"]["commit"] in commits],
+                "minor_batches": [{"commit": e["data"]["commit"], "lines": e["data"]["lines"], "config_only": e["data"].get("config_only", False)} for e in read_jsonl(sub.events.path) if e["event"] == "trial.minor" and e["data"]["commit"] in commits],
             }  # fmt: skip
             out["review"]["recheck_of"] = [{"review": e.id, "path": self.where(e.id), "verdict": e.verdict, "findings": [{k: show(v, "text") for k, v in f.model_dump().items()} for f in e.findings]} for e in (find_record(sub.notebook, Review, rid)[0] for rid in detail["recheck_of"])]  # fmt: skip
         else:

@@ -324,22 +324,21 @@ not only when it is reported, and to let one review give a verdict for each comm
 3. *Severity.* Each finding is `blocker`, `major` or `minor`. A `fail` needs at least one `blocker` or `major` finding; a `pass` may carry `minor` ones, which
    reach the author in the `review.submitted` news. A `pass` that carries a `blocker` or `major` finding is refused.
 4. *Exemptions.* A commit with one parent, whose parent is covered (the baseline commit is), and whose change is exempt, is covered without a review, still
-   subject to the rule's test for failed ancestors. Exempt: every changed file is a `.yaml` or `.yml` file that matches `checkers.reviewer.config_paths` (default empty) and passes an allowlist.
-   The file exists in both versions (regular, same mode, at most 1 MB, UTF-8, no anchor or alias); every line holding `@package` is identical; the keys (in order) and list lengths are identical, so only leaf
-   values differ; each differing leaf is an int, a float, a bool, null or a string without `${`; none has `defaults`, `hydra` or a reserved `_name_` key on its path; and neither tree steers (every YAML entry of the
-   tree is scanned, once per tree hash: a non-regular entry, or a reserved key holding `${`, steers). A parameter is not code; a change of `defaults` or of the callable is reviewed. Anything else, a parse failure included, is not exempt), or is a cosmetic change
-   the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, is over 1 MB, or is not UTF-8 in either version, read as raw bytes with
+   subject to the rule's test for failed ancestors. Exempt: a cosmetic change, one the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, is over 1 MB, or is not UTF-8 in either version, read as raw bytes with
    `tokenize.detect_encoding` so that a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
-   modified `.md` or `.rst` file. An added, deleted or binary file is never exempt, and every changed path (configuration files too) must be a regular file with the same mode on both
+   modified `.md` or `.rst` file. An added, deleted or binary file is never exempt, and every changed path must be a regular file with the same mode on both
    sides: a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure means not exempt. The lab reads `git diff --raw -z` and
-   `git show <rev>:<path>` (cached per commit pair). A Hydra override of a trial is no commit and needs no review.
+   `git show <rev>:<path>` (cached per commit pair). A Hydra override of a trial is no commit and needs no review. A configuration change is not exempt (see item 6):
+   a committed Hydra file can choose which code runs (a security scan, 23 Dec 2026), so the lab no longer judges one to be a parameter change.
 5. *Base and abandoning.* A review without an explicit base starts at the covered commit that leaves the smallest range (a head, a vouched commit, an exempt
    change or the baseline), so the reviewer reads only new code. A failure of the approach whose head the new commit does not descend from is abandoned, not owed a recheck, so a student
    may reset to a covered commit and write new code that holds neither the failed commit nor its tree; two abandoned failures end the approach.
-6. *The `minor` flag.* `submit_trial(minor=true)` skips the early review and the hold if no failed content that nothing settles lies at or below the commit (else `review_failed`) and the lines changed between the covered ancestor with the smallest
-   change and the commit (added plus deleted, configuration files included; a binary file, or a changed line of more than 200 bytes, fails the test; a configuration-only commit is handled by the exemption, not by the flag) are at most `checkers.reviewer.minor_max_lines`
-   (default 20); otherwise it is refused with the count. The commit stays uncovered, so the review at the report or the hidden evaluation covers it in the same session;
-   if that review fails the commit, the trials on it are lost (the student's risk). The flag is journaled as `trial.minor` and listed in the reviewer's `lab_state`.
+6. *The `minor` flag and configuration-only commits.* `submit_trial(minor=true)` skips the early review and the hold if no failed content that nothing settles lies at or below the commit (else `review_failed`) and the lines changed between the covered ancestor with the smallest
+   change and the commit (added plus deleted, configuration files included; a binary file, or a changed line of more than 200 bytes, fails the test) are at most `checkers.reviewer.minor_max_lines`
+   (default 20); otherwise it is refused with the count. A batch without the flag skips them in the same way, through the same code and the same test of failed content, with no line cap, if every file
+   changed between some covered ancestor (not only the nearest) and the commit is a configuration file: it matches `checkers.reviewer.config_paths` (default empty), ends in `.yaml` or `.yml`, and is a regular file of unchanged mode in both versions
+   (an added or deleted file, a symlink or a mode change makes the batch an ordinary first batch). A failure to read the change means it is not configuration-only. Owner's ruling of 23 Dec 2026. The commit stays uncovered, so the review at the report or the hidden evaluation covers it in the same session;
+   if that review fails the commit, the trials on it are lost (the student's risk). The batch is journaled as `trial.minor` (with `config_only` for a configuration-only one) and listed in the reviewer's `lab_state`, in `minor_batches`.
    The number of rechecks stays one, so there is no setting for it.
 
 **Settling.** `SETTLED_FROM_2` adds `scored` and `reviewed` to `SETTLED` at phase 2, and `Submission.record_state` settles a batch only on
@@ -374,7 +373,7 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 - **Sure for the review of package C** (D-135): the six holes of the security scan and the seventh (`record_verdict`) each have a test that fails
   without the fix, except the nonce, which stops an early exit but not a test module that patches `unittest` (the reviewer reads for that; D-135).
 - **Sure for Q-REVIEW-1** (tests in `tests/test_review_early.py` and the model test, run here): the hold and its release, vouching for several commits in one
-  session, the severity rule, the exemptions (including a one-character code change that is not cosmetic), and the minor flag with its cap.
+  session, the severity rule, the exemptions (including a one-character code change that is not cosmetic), the minor flag with its cap, and the configuration-only batch.
 - **Unsure for Q-REVIEW-1:** the default `minor_max_lines` of 20 and an empty `config_paths` (guesses until real runs show how often students flag changes); the extra
   review sessions the early review adds (the study's replay counted 42 against 34); and that a real student reads the hold message and works on covered code meanwhile.
 - **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs

@@ -278,28 +278,6 @@ def covered(rv, sha):
     return rv.checkers.review_of(approach(rv), [sha])[2] == "covered"
 
 
-def test_a_configuration_only_commit_is_covered_without_a_review(rv):
-    configure(rv, config_paths=["conf/*.yaml", "*.yml"])
-    reviewed(rv, "m.py", "x = 1\n")
-    (rv.project / "conf").mkdir()
-    (rv.project / "conf" / "run.yaml").write_text("lr: 0.1\n")
-    reviewed(
-        rv, "run.yml", "a: b\n"
-    )  # a configuration file next to the new folder's one
-    cfg = rv.commit("run.yml", "a: c\n")
-    assert covered(rv, cfg) and rv.pending() == []
-    code = rv.commit("n.py", "y = 2\n")  # a code file is not configuration
-    assert not covered(rv, code)
-    assert not covered(
-        rv, rv.commit("run.yml", "a: d\n")
-    )  # its parent is not covered, so neither is this
-
-
-def test_nothing_is_a_configuration_file_unless_the_lab_lists_it(rv):
-    reviewed(rv, "m.py", "x = 1\n")
-    assert not covered(rv, rv.commit("conf.yaml", "lr: 0.1\n"))
-
-
 def test_a_docstring_only_or_layout_only_change_of_code_is_covered_and_a_one_character_change_is_not(
     rv,
 ):
@@ -345,17 +323,17 @@ def test_markdown_and_rst_changes_are_covered_when_modified_and_not_when_added_o
 
 
 def test_an_exempt_change_needs_every_changed_file_to_be_exempt_and_one_parent(rv):
-    configure(rv, config_paths=["*.yaml"])
     reviewed(rv, "m.py", "x = 1\n")
-    (rv.project / "c.yaml").write_text("a: 1\n")
+    reviewed(rv, "NOTES.md", "one\n")
+    (rv.project / "NOTES.md").write_text("two\n")
     mixed = rv.commit(
         "m.py", "x = 2\n"
-    )  # a config file changed in the same commit as one real change
+    )  # a cosmetic change in the same commit as one real change
     assert not covered(rv, mixed)
     git(rv.project, "reset", "-q", "--hard", git(rv.project, "rev-parse", "HEAD~1"))
-    side = rv.commit("c.yaml", "a: 2\n")
+    side = rv.commit("NOTES.md", "three\n")
     git(rv.project, "checkout", "-q", "--detach", rv.head)
-    rv.commit("d.yaml", "b: 1\n")
+    rv.commit("D.md", "b: 1\n")
     git(rv.project, "merge", "-q", "--no-ff", "-m", "merge", side)
     assert not covered(
         rv, git(rv.project, "rev-parse", "HEAD")
@@ -363,7 +341,6 @@ def test_an_exempt_change_needs_every_changed_file_to_be_exempt_and_one_parent(r
 
 
 def test_an_exempt_commit_above_a_failed_commit_is_not_covered(rv):
-    configure(rv, config_paths=["*.yaml"])
     bad = rv.commit("m.py", "x = 1\n")
     rv.scored(bad)
     rv.checkers.review_of(
@@ -372,7 +349,7 @@ def test_an_exempt_commit_above_a_failed_commit_is_not_covered(rv):
         {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
     )
     rv.review("fail")
-    cfg = rv.commit("c.yaml", "a: 1\n")  # config only, but on a failed commit
+    cfg = rv.commit("m.py", "x = 1  # a note\n")  # cosmetic, but on a failed commit
     assert not covered(rv, cfg)
 
 
@@ -434,8 +411,8 @@ def test_a_change_of_file_mode_or_type_is_not_exempt_whatever_the_file(rv):
     reviewed(rv, "NOTES.md", "one\n")
     reviewed(rv, "c.yaml", "a: 1\n")
     assert covered(
-        rv, raw_commit(rv, "c.yaml", b"a: 2\n")
-    )  # the control: a plain edit of configuration
+        rv, raw_commit(rv, "NOTES.md", b"two\n")
+    )  # the control: a plain edit of a note
     for name, kwargs in (
         ("m.py", {"mode": 0o755}),  # an executable bit flipped
         ("c.yaml", {"mode": 0o755}),  # also for a configuration file
@@ -485,131 +462,6 @@ def test_a_large_python_file_is_never_parsed_and_any_failure_to_parse_means_not_
 
 def yaml_commit(rv, name, text):
     return raw_commit(rv, name, text.encode() if isinstance(text, str) else text)
-
-
-@pytest.mark.parametrize(
-    ("before", "after", "exempt"),
-    [
-        # allowed: only leaf values of plain types differ, away from the keys Hydra reads
-        ("lr: 0.1\n_target_: model.Net\n", "lr: 0.5\n_target_: model.Net\n", True),
-        ("lr: 0.1\n", "# only a note\nlr: 0.1\n", True),
-        ("a:\n  _target_: m.A\n  w: 1\n", "a:\n  _target_: m.A\n  w: 2\n", True),
-        (
-            "# @package foo\nlr: 1\n",
-            "# @package foo\nlr: 2\n",
-            True,
-        ),  # an unchanged header
-        (
-            "a: 1\nb: x\nc: null\nd: true\n",
-            "a: 2.5\nb: y\nc: 3\nd: false\n",
-            True,
-        ),  # int, float, str, null and bool, and a change of type among them
-        (
-            "defaults:\n  - a\nlr: 1\n",
-            "defaults:\n  - a\nlr: 2\n",
-            True,
-        ),  # defaults untouched
-        # (1) the file: anchors, parsing, encoding
-        ("lr: 0.1\n", "base: &x {lr: 1}\nuse: *x\n", False),
-        ("base: &x {lr: 1}\n", "lr: 0.1\n", False),
-        ("lr: 0.1\n", "lr: [unclosed\n", False),
-        ("lr: 0.1\n", "lr: !!python/object/apply:os.getcwd []\n", False),
-        ("lr: 0.1\n", "a: 1\n---\nb: 2\n", False),
-        ("lr: 0.1\n", b"lr: \xff\n", False),
-        # (2) the @package header, which Hydra reads
-        ("# @package foo\nlr: 1\n", "# @package _global_\nlr: 1\n", False),
-        ("lr: 1\n", "# @package _global_\nlr: 1\n", False),
-        ("# @package foo\nlr: 1\n", "lr: 1\n", False),
-        # (3) the structure: keys and list lengths
-        ("a: 1\n", "a: 1\nb: 2\n", False),
-        ("a: 1\nb: 2\n", "a: 1\n", False),
-        ("a: 1\n", "b: 1\n", False),  # a key renamed
-        ("a: 1\nb: 2\n", "b: 2\na: 1\n", False),  # keys reordered
-        ("a: [1, 2]\n", "a: [1, 2, 3]\n", False),
-        ("a: 1\n", "a: {x: 1}\n", False),  # a leaf became a mapping
-        ("a: {x: 1}\n", "a: 1\n", False),
-        ("a: [1]\n", "a: 1\n", False),
-        # (4) the differing leaves: a plain type, and no interpolation or resolver
-        (
-            "d: 2020-01-01\n",
-            "d: 2021-01-01\n",
-            False,
-        ),  # a timestamp is not a plain type
-        ("d: !!binary AAEC\n", "d: !!binary AAED\n", False),
-        ("a: 1\n", "a: ${b}\nb: 2\n", False),
-        ("a: 1\nb: 2\n", "a: ${b}\nb: 2\n", False),
-        ("a: 1\n", "a: ${oc.create:{x: 1}}\n", False),
-        (
-            "a: ${b}\nb: 1\n",
-            "a: plain\nb: 1\n",
-            False,
-        ),  # an interpolation in the version before
-        # (5) the paths: defaults, hydra, reserved keys
-        ("defaults:\n  - a\n", "defaults:\n  - b\n", False),
-        ("defaults:\n  - x: a\n", "defaults:\n  - x: b\n", False),
-        ("hydra:\n  run:\n    dir: out\n", "hydra:\n  run:\n    dir: other\n", False),
-        ("hydra:\n  searchpath: [a]\n", "hydra:\n  searchpath: [b]\n", False),
-        ("_target_: model.Net\n", "_target_: other.Net\n", False),
-        ("_partial_: true\n", "_partial_: false\n", False),
-        ("_args_: [1]\n", "_args_: [2]\n", False),
-        (
-            "a:\n  _target_:\n    n: 1\n",
-            "a:\n  _target_:\n    n: 2\n",
-            False,
-        ),  # a leaf below a reserved key
-        ("a:\n  - x: 1\n", "a:\n  - x: 1\n    _args_: [os.system]\n", False),
-    ],
-)
-def test_a_configuration_change_is_exempt_only_if_it_passes_the_allowlist(
-    rv, before, after, exempt
-):
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    cover(rv, yaml_commit(rv, "conf/m.yaml", before))
-    assert covered(rv, yaml_commit(rv, "conf/m.yaml", after)) is exempt
-
-
-def test_an_added_or_deleted_configuration_file_is_not_exempt_and_a_large_one_is_not(
-    rv, monkeypatch
-):
-    from autoresearch import checkers
-
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    reviewed(rv, "m.py", "x = 1\n")
-    assert not covered(
-        rv, yaml_commit(rv, "conf/a.yaml", "lr: 0.1\n")
-    )  # added, with nothing reserved in it
-    cover(rv, rv.head)
-    (
-        git(rv.project, "rm", "-q", "conf/a.yaml"),
-        git(rv.project, "commit", "-qm", "delete"),
-    )
-    deleted = git(rv.project, "rev-parse", "HEAD")
-    git(rv.project, "push", "-qf", rv.mirror, f"{deleted}:refs/heads/idea/1")
-    assert not covered(rv, deleted)  # deleted
-    cover(rv, deleted)
-    (rv.project / "conf").mkdir(exist_ok=True)  # git removed the empty folder
-    cover(rv, yaml_commit(rv, "conf/b.yaml", "lr: 0.1\n"))
-    monkeypatch.setattr(checkers, "MAX_EXEMPT_BYTES", 40)
-    assert not covered(
-        rv,
-        yaml_commit(rv, "conf/b.yaml", "lr: 0.5\n" + "# padding of a large file\n" * 5),
-    )
-
-
-def test_only_a_yaml_file_that_matches_a_listed_glob_is_configuration(rv):
-    configure(rv, config_paths=["conf/*", "*.yml"])
-    reviewed(rv, "m.py", "x = 1\n")
-    reviewed(rv, "run.yml", "lr: 0.1\n")
-    (rv.project / "conf").mkdir()
-    assert covered(
-        rv, yaml_commit(rv, "run.yml", "lr: 0.2\n")
-    )  # .yml counts as well as .yaml
-    assert not covered(
-        rv, yaml_commit(rv, "conf/notes.txt", "a\n")
-    )  # matched by the glob, but not YAML
-    assert not covered(rv, yaml_commit(rv, "conf/run.yaml.py", "x = 1\n"))
 
 
 def test_the_default_base_of_a_review_is_the_covered_commit_that_leaves_the_smallest_range(
@@ -671,10 +523,11 @@ def test_a_changed_line_of_200_bytes_is_within_the_minor_cap_and_one_of_201_is_n
     long = rv.commit("m.py", lines(3) + "#" * 201 + "\n")
     assert refused(rv, long, minor=True).code == "unreviewed"
     git(rv.project, "reset", "-q", "--hard", ok)
-    cfg = rv.commit("c.yaml", "a: " + "x" * 500 + "\n")
+    (rv.project / "c.yaml").write_text("a: " + "x" * 500 + "\n")
+    mixed = rv.commit("m.py", lines(3) + "#" * 200 + "\n" + "y = 1\n")
     assert (
-        refused(rv, cfg, minor=True, seeds=[2]).code == "unreviewed"
-    )  # a long line of configuration counts like any other
+        refused(rv, mixed, minor=True, seeds=[2]).code == "unreviewed"
+    )  # a long line of configuration counts like any other when code changes too
 
 
 @pytest.mark.parametrize(
@@ -728,71 +581,6 @@ def test_a_minor_batch_on_a_commit_whose_review_is_pending_is_still_refused_abov
     batch(rv, above)  # starts RV-002, the recheck: ``above`` is now pending
     assert len(rv.pending()) == 1  # the recheck of the failed early review
     assert refused(rv, above, minor=True, seeds=[3]).code == "review_failed"
-
-
-def test_a_tree_that_steers_makes_no_configuration_change_exempt_whatever_the_file_that_steers(
-    rv,
-):
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    (rv.project / "other").mkdir()
-    reviewed(rv, "conf/model.yaml", "cls: m.A\nlr: 1\n")
-    steering = reviewed(
-        rv, "other/run.yaml", "_target_: ${cls}\n"
-    )  # not in config_paths: Hydra can load any YAML file of the tree
-    assert not covered(
-        rv, yaml_commit(rv, "conf/model.yaml", "cls: builtins.exec\nlr: 1\n")
-    )  # the commit's tree steers
-    git(rv.project, "reset", "-q", "--hard", steering)
-    (
-        git(rv.project, "rm", "-q", "other/run.yaml"),
-        git(rv.project, "commit", "-qm", "drop"),
-    )
-    gone = git(rv.project, "rev-parse", "HEAD")
-    git(rv.project, "push", "-qf", rv.mirror, f"{gone}:refs/heads/idea/1")
-    cover(rv, gone)  # the steering file is gone from this tree
-    assert covered(
-        rv, yaml_commit(rv, "conf/model.yaml", "cls: m.B\nlr: 2\n")
-    )  # nothing steers in either tree: an ordinary parameter change
-
-
-def test_a_parent_tree_that_steers_is_enough(rv):
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    reviewed(rv, "conf/model.yaml", "lr: 1\n")
-    reviewed(rv, "conf/run.yaml", "_target_: ${cls}\ncls: m.A\n")
-    git(rv.project, "rm", "-q", "conf/run.yaml")
-    (rv.project / "conf" / "model.yaml").write_text(
-        "lr: 2\n"
-    )  # the steering file is deleted in the same commit as a parameter change
-    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "both")
-    sha = git(rv.project, "rev-parse", "HEAD")
-    git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
-    assert not covered(
-        rv, sha
-    )  # the parent's tree steers (and a deleted configuration file is not exempt anyway)
-
-
-def test_a_tree_with_a_yaml_symlink_or_a_yaml_that_does_not_parse_makes_no_configuration_change_exempt(
-    rv,
-):
-    configure(rv, config_paths=["conf/*.yaml"])
-    (rv.project / "conf").mkdir()
-    reviewed(rv, "conf/model.yaml", "lr: 1\n")
-    assert covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 2\n"))  # the control
-    cover(
-        rv, raw_commit(rv, "link.yml", link="conf/model.yaml")
-    )  # a symlink named like YAML anywhere in the tree
-    assert not covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 3\n"))
-    git(rv.project, "rm", "-q", "link.yml"), git(rv.project, "commit", "-qm", "unlink")
-    unlinked = git(rv.project, "rev-parse", "HEAD")
-    git(rv.project, "push", "-qf", rv.mirror, f"{unlinked}:refs/heads/idea/1")
-    cover(rv, unlinked)
-    assert covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 4\n"))
-    cover(
-        rv, raw_commit(rv, "ci.yaml", b"a: &x 1\nb: *x\n")
-    )  # a YAML file elsewhere that uses an anchor cannot be scanned
-    assert not covered(rv, yaml_commit(rv, "conf/model.yaml", "lr: 5\n"))
 
 
 @pytest.mark.parametrize("name", [b"bad\xff.py", b"caf\xe9.py"])
@@ -933,6 +721,129 @@ def test_a_minor_cap_of_zero_allows_no_changed_line(rv):
         refused(rv, rv.commit("m.py", lines(3) + "y = 1\n"), minor=True).code
         == "unreviewed"
     )
+
+
+# ------------------------------------------------------------------------------ configuration-only commits
+
+
+def config_rig(rv, **reviewer):
+    """A reviewed commit of code and one of configuration (``conf/*`` and ``*.yml`` are configuration), on which the commits below are built."""
+    configure(rv, config_paths=["conf/*", "*.yml"], **reviewer)
+    reviewed(rv, "m.py", lines(3))
+    (rv.project / "conf").mkdir(exist_ok=True)
+    return reviewed(rv, "conf/run.yaml", "lr: 0.1\n")
+
+
+def test_a_configuration_only_batch_runs_without_a_review_a_hold_or_a_cap_and_is_journaled(
+    rv,
+):
+    base = config_rig(rv, minor_max_lines=5)
+    sha = rv.commit("conf/run.yaml", "".join(f"k{i}: {i}\n" for i in range(30)))
+    assert batch(rv, sha)["trials"] and rv.pending() == []  # 30 lines, a cap of 5
+    assert batch(rv, sha, seeds=[1])["trials"]  # no hold either
+    [event, _] = rv.events("trial.minor")
+    assert event["data"]["commit"] == sha and event["data"]["from"] == base
+    assert event["data"]["config_only"] is True and "configuration" in event["summary"]
+    assert not covered(rv, sha)  # it stays uncovered
+
+
+def test_the_review_before_a_report_covers_a_configuration_only_commit_in_the_same_session(
+    rv,
+):
+    config_rig(rv)
+    sha = rv.commit("conf/run.yaml", "lr: 0.2\n")
+    batch(rv, sha)
+    t = rv.scored(sha)
+    made = rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": [t]})
+    assert made["ok"] and len(rv.pending()) == 1
+    batches = rv.call(rv.agent(rv.pending()[0]), "lab_state")["assignment"]["review"]["minor_batches"]  # fmt: skip
+    assert [(b["commit"], b["config_only"]) for b in batches] == [(sha, True)]
+    rv.review("pass")
+    assert covered(rv, sha) and rv.sub.state(t) == "counted"
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["code too", "not yaml", "not listed", "added", "deleted", "mode", "symlink"],
+)
+def test_a_batch_that_is_not_only_a_change_of_a_listed_yaml_file_starts_its_review(
+    rv, change
+):
+    config_rig(rv)
+    reviewed(rv, "conf/notes.txt", "a\n")
+    reviewed(rv, "other.yaml", "a: 1\n")
+    sha = {
+        "code too": lambda: [
+            (rv.project / "conf" / "run.yaml").write_text("lr: 0.2\n"),
+            rv.commit("m.py", lines(3) + "y = 1\n"),
+        ][1],
+        "not yaml": lambda: rv.commit("conf/notes.txt", "b\n"),
+        "not listed": lambda: rv.commit("other.yaml", "a: 2\n"),
+        "added": lambda: rv.commit("conf/new.yaml", "a: 1\n"),
+        "deleted": lambda: (
+            (rv.project / "conf" / "run.yaml").unlink()
+            or raw_commit(rv, "conf/run.yaml")
+        ),
+        "mode": lambda: raw_commit(rv, "conf/run.yaml", mode=0o755),
+        "symlink": lambda: raw_commit(rv, "conf/run.yaml", link="m.py"),
+    }[change]()
+    assert batch(rv, sha)["trials"] and len(rv.pending()) == 1, change
+    assert not rv.events("trial.minor")
+
+
+def test_a_configuration_only_batch_is_counted_from_any_covered_ancestor_not_only_the_nearest(
+    rv,
+):
+    base = config_rig(rv)
+    reviewed(rv, "m.py", lines(3) + "y = 1\n")  # covered, nearer to the batch
+    (rv.project / "conf" / "run.yaml").write_text("lr: 0.9\n")
+    sha = rv.commit(
+        "m.py", lines(3)
+    )  # the code change undone: only configuration differs from ``base``
+    assert batch(rv, sha)["trials"] and rv.pending() == []
+    assert rv.events("trial.minor")[0]["data"]["from"] == base
+
+
+def test_a_configuration_change_on_failed_code_is_not_configuration_only_and_is_its_recheck(
+    rv,
+):
+    config_rig(rv)
+    bad = rv.commit("m.py", lines(3) + lines(5, "y"))
+    batch(rv, bad)
+    rv.review("fail")
+    above = rv.commit("conf/run.yaml", "lr: 0.2\n")  # the code change is in its range
+    assert batch(rv, above, seeds=[1])["trials"] and len(rv.pending()) == 1
+    assert not rv.events("trial.minor")
+
+
+def test_a_failed_review_of_a_configuration_only_commit_refuses_batches_above_it(rv):
+    config_rig(rv)
+    cfg = rv.commit("conf/run.yaml", "lr: 0.2\n")
+    batch(rv, cfg)
+    t = rv.scored(cfg)
+    rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": [t]})
+    rv.review("fail")
+    assert refused(rv, cfg, seeds=[1]).code == "review_failed"
+    above = rv.commit("conf/run.yaml", "lr: 0.3\n")
+    assert refused(rv, above, seeds=[2]).code == "review_failed"
+
+
+def test_a_change_that_cannot_be_read_is_neither_configuration_only_nor_cosmetic(
+    rv, monkeypatch
+):
+    from autoresearch import checkers
+
+    config_rig(rv)
+    cfg = rv.commit("conf/run.yaml", "lr: 0.2\n")
+    note = rv.commit("m.py", lines(3) + "# a note\n")
+
+    def broken(*args):
+        raise RuntimeError("git went away")
+
+    monkeypatch.setattr(checkers, "raw_changes", broken)
+    assert not covered(rv, note)
+    assert batch(rv, cfg)["trials"] and len(rv.pending()) == 1
+    assert not rv.events("trial.minor")
 
 
 def test_minor_belongs_to_phase_2(make_rig):

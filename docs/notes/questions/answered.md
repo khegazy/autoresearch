@@ -2316,8 +2316,11 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   not needed if configuration parameters were changed and for minor changes that do not significantly impact the
   behavior." Asked who decides that a change is minor, you chose the student flag. The build therefore:
   - follows (e), with one recheck after a failed review, as before;
-  - needs no review for Hydra overrides on a trial (they make no commit), nor for a commit that changes only files
-    the problem lists as configuration, when the code before it was reviewed;
+  - needs no review for Hydra overrides on a trial (they make no commit). A commit that changes only files the problem
+    lists as configuration skips the early review and its hold, like a minor change without the line cap, and the
+    review before a report or hidden evaluation still covers it. Asked again on 23 Dec 2026, after a security scan
+    showed that a committed Hydra file can choose which code runs, you chose this over counting such commits as
+    reviewed;
   - needs no review for changes the lab proves are cosmetic: comments, docstrings and formatting (the parsed code is
     unchanged) and documentation files;
   - lets a student mark a small change as minor (at most `checkers.reviewer.minor_max_lines` lines, default 20,
