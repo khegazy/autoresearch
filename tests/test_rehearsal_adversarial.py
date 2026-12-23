@@ -220,8 +220,8 @@ def test_prepare_caps_the_jobs_the_charge_and_the_nominations_at_what_the_plan_n
     settings = rr.raw(prepared.ctx.private)
     assert settings["jobs"]["total_max"] == 2
     assert (
-        settings["budget"]["project"] == {settings["lab"]["site"]: rr.MAX_NODE_HOURS}
-        and rr.MAX_NODE_HOURS <= 1.0
+        settings["budget"]["project"] == {settings["lab"]["site"]: rr.MAX_NODE_HOURS[1]}
+        and rr.MAX_NODE_HOURS[1] <= 1.0
     )
     assert settings["budget"]["problem"]["full_evals"] == 1
     rr.validate_instance(prepared.ctx)  # the lab's models accept them
@@ -231,7 +231,7 @@ def test_a_wait_stops_once_the_lab_has_made_more_jobs_than_the_plan_allows(prepa
     """The driver counts the lab's jobs (one ``trial.experiment`` per batch and attempt; a restart may write one again) and
     stops every wait past the plan's 9 (Section 6.3), telling the lead to run cleanup."""
     rig = prepared
-    for number in range(1, rr.MAX_JOBS + 1):
+    for number in range(1, rr.MAX_JOBS[1] + 1):
         rig.event("trial.experiment", f"B-{number:03d}", attempt=1)
     rig.event(
         "trial.experiment", "B-001", attempt=1
@@ -240,6 +240,8 @@ def test_a_wait_stops_once_the_lab_has_made_more_jobs_than_the_plan_allows(prepa
     rig.event("trial.experiment", "B-001", attempt=2)
     with pytest.raises(rr.StageError, match="cleanup"):
         rr.expect(rig.ctx, "anything", lambda: True, 1)
+    rig.ctx.phase = 2  # phase 2's checkers and noise and planted runs make more jobs: its bound is higher
+    assert rr.MAX_JOBS[2] > 10 and rr.expect(rig.ctx, "anything", lambda: True, 1)
 
 
 def test_a_program_the_lab_stopped_for_crashing_stops_the_wait_with_its_last_words(

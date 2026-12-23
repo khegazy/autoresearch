@@ -98,8 +98,14 @@ NOISE_STEPS = 200  # Phase 2: steps of a problem's noise and planted runs (``eva
 POLL_S = 5.0  # seconds between two looks at the lab's records
 MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
 MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
-MAX_JOBS = 9  # Slurm jobs of the whole rehearsal at most (plan Section 6.3): every wait stops past it
-MAX_NODE_HOURS = 1.0  # budget.project of the instance: gate 7 refuses a job past the plan's bound of 9 x 0.108 (Section 6.3)
+MAX_JOBS = {
+    1: 9,
+    2: 24,
+}  # by phase: Slurm jobs of the whole rehearsal at most (plan Section 6.3; phase 2 adds the noise and planted runs and the checkers' tests, about 1.5 to 2.5 node-hours, test_lab.qmd Section 9a): every wait stops past it
+MAX_NODE_HOURS = {
+    1: 1.0,
+    2: 2.5,
+}  # by phase: budget.project of the instance: gate 7 refuses a job past the plan's bound of 9 x 0.108 (Section 6.3)
 PREDECESSOR = {  # the stage that must have finished before a stage runs; ``preflight`` and ``cleanup`` have none
     "prepare": "preflight", "start": "prepare", "flow": "start", "recover": "flow", "site": "recover", "digest": "site",
     "restore": "digest", "phase2": "start",
@@ -238,7 +244,7 @@ def marked(ctx: Ctx, name: str) -> dict | None:
 def check_failed(ctx: Ctx) -> None:
     """Stop if the rehearsal went wrong in a way no wait can mend: a scripted agent's ``FAILED`` file (a program writes it and exits
     when a step does not match: ``agent.py``), an agent the lab stopped because its program kept dying or did not start (it
-    died before it could write ``FAILED``), or more Slurm jobs than :data:`MAX_JOBS` (one ``trial.experiment`` per batch and attempt).
+    died before it could write ``FAILED``), or more Slurm jobs than :data:`MAX_JOBS` of its phase (one ``trial.experiment`` per batch and attempt).
 
     Raises
     ------
@@ -253,9 +259,9 @@ def check_failed(ctx: Ctx) -> None:
     if stuck := [a for a, r in agents(ctx).items() if r["state"] == "stopped" and r["stop_reason"] in ("crash_loop", "start_failed")]:  # fmt: skip
         last = {e["subject"]: e["summary"] for e in events(ctx, "agent.died")}
         raise StageError(f"the lab stopped {stuck} (crash_loop or start_failed); its last words: {[last.get(a) for a in stuck]}")  # fmt: skip
-    if len(made := {(e["subject"], e["data"].get("attempt")) for e in events(ctx, "trial.experiment")}) > MAX_JOBS:  # fmt: skip
+    if len(made := {(e["subject"], e["data"].get("attempt")) for e in events(ctx, "trial.experiment")}) > MAX_JOBS[ctx.phase]:  # fmt: skip
         raise StageError(
-            f"the lab has submitted {len(made)} Slurm jobs, more than the plan's {MAX_JOBS}: run `cleanup` now"
+            f"the lab has submitted {len(made)} Slurm jobs, more than the plan's {MAX_JOBS[ctx.phase]}: run `cleanup` now"
         )
 
 
@@ -647,7 +653,7 @@ def prepare(ctx: Ctx) -> None:
     # QOS; 4 at phase 2, where the noise and planted runs and the checkers' jobs come too), no charge past the plan's bound (gate 7,
     # ``budget_site``) and one nomination (step 14).
     settings["jobs"] = {"total_max": 4 if ctx.phase == 2 else 2}
-    settings["budget"]["project"] = {settings["lab"]["site"]: MAX_NODE_HOURS}
+    settings["budget"]["project"] = {settings["lab"]["site"]: MAX_NODE_HOURS[ctx.phase]}
     settings["budget"]["problem"]["full_evals"] = 1
     settings["acceptance"]["seeds"] = SEEDS_PER_ARM
     for template in settings["templates"].values():
