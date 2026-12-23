@@ -112,6 +112,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
     "relay.sent": ("journal", False, "research"),
+    "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receiver (``data.agent``; ``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
@@ -144,6 +145,7 @@ AGENT_TEXT = {
     "request.replied": "The reply",
     "agent.no_progress": "Its last message",
     "agent.idle": "Its last message",
+    "intent.notice": "The peer's words",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 

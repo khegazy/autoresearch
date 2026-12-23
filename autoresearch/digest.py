@@ -16,6 +16,8 @@ rendering. The five fact groups are those of Section 8:
 3. the postdoc's decisions;
 4. what waits for the professor, and the items made while he was present (Section 3.2);
 5. policy-refusal and security-event counts per agent and rule.
+
+From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11).
 """
 
 import asyncio
@@ -40,6 +42,8 @@ from autoresearch.records import (
     Candidate,
     Decision,
     Digest,
+    IdeaNote,
+    Intent,
     Problem,
     Question,
     Record,
@@ -100,6 +104,8 @@ class DigestState:
         Every candidate, as ``{"id", "problem", "nominated_at"}``.
     refusals : dict
         Refusals in the period from the proxy's request log, ``(agent, rule) -> count``.
+    phase : int
+        ``lab.phase``: from 2 the digest also lists the period's new idea notes and intents (ids only; spec Sec. 8).
     """
 
     since: str
@@ -114,6 +120,7 @@ class DigestState:
     pools: dict[str, dict[str, float]]
     candidates: list[dict[str, str]]
     refusals: dict[tuple[str, str], int]
+    phase: int = 1
 
 
 def build_digest(state: DigestState) -> tuple[Digest, str]:
@@ -277,6 +284,13 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
         "students": students, "problems": problems, "postdoc": postdoc, "waiting": waiting,
         "refusals": refusals, "security_events": security_events,
     }  # fmt: skip
+    if (
+        s.phase >= 2
+    ):  # the board: ids and who wrote them, never the text (the digest holds no agent-written text)
+        facts["board"] = {
+            "new_idea_notes": {r.id: r.originator for r in records if isinstance(r, IdeaNote) and in_period(r.created_at)},
+            "new_intents": {r.id: f"{r.author} on {r.problem}" for r in records if isinstance(r, Intent) and in_period(r.created_at)},
+        }  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
         period={"start": s.since, "end": s.until}, facts=facts,
@@ -332,6 +346,9 @@ def _text(digest: Digest) -> str:
         lines.append(
             f"- {name.replace('_', ' ').capitalize()}: {', '.join(shown) or 'none'}."
         )
+    if "board" in f:
+        lines += ["", "## The board", ""]
+        lines += [f"- New {name.removeprefix('new_').replace('_', ' ')}: {', '.join(f'{i} ({who})' for i, who in ids.items()) or 'none'}." for name, ids in f["board"].items()]  # fmt: skip
     lines += ["", "## Refusals and security events (counts only)", ""]
     for title, counts in (
         ("Refusals", f["refusals"]),
@@ -377,7 +394,7 @@ def write_digest(
         charges={t: c / 1000 for trial_ids in sub.batches().values() for t, c in sub.charges(trial_ids).items()},
         pools=pools,
         candidates=[{"id": c.id, "problem": c.problem, "nominated_at": c.nominated_at} for c in candidates()],
-        refusals=dict(refusals),
+        refusals=dict(refusals), phase=sub.lab.lab.phase,
     ))  # fmt: skip
     write_record(sub.notebook, digest, body)
     announce(sub, digest.id)

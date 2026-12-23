@@ -184,7 +184,7 @@ SPEC_EVENTS = {
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
     "backup.failed",  # run_backups: the nightly backup failed (spec Section 8 gains it with C1)
     "wandb.failed",  # Submission.upload: the lab's upload to Weights & Biases failed four times in a row (D-072)
-    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released",  # the journal-only events (never a ping)
+    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released", "intent.notice",  # the journal-only events (never a ping)
 }  # fmt: skip
 
 
