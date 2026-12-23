@@ -1,0 +1,316 @@
+# ruff: noqa: F811  (the fixture ``rig`` is imported from another test file and named as an argument)
+"""Adversarial review of package Z4 (the Phase 2 rehearsal): tests meant to fail on the defects found.
+
+Each test that fails today is marked ``xfail(strict=True)`` with the id of its finding in the review report, so that a fix makes it
+pass and the strict mark then asks for the mark to be removed. The defects and numbers here are made up, like those of
+``test_rehearsal_phase2.py``; nothing is read from the private repository.
+
+R-S1 to R-S4 are secrecy findings (what a lab agent or the stand-in could learn); R-C1 to R-C8 are the others.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import build_roles
+import pytest
+from autoresearch.lab_manager import PUBLIC_REPO
+from autoresearch.records import (
+    Approach,
+    Audit,
+    Intent,
+    Investigation,
+    Report,
+    Request,
+    Review,
+)
+
+import agent
+from test_rehearsal_driver import (  # noqa: F401  (``rig`` is a fixture)
+    argv,
+    private_folder,
+    rig,
+    rr,
+)
+
+PLANTER = rr.PLANTER
+
+
+# ------------------------------------------------------------------------------------------------ secrecy
+
+
+@pytest.mark.xfail(strict=True, reason="R-S1")
+def test_the_scripted_program_prints_no_step_name_to_its_pane(tmp_path, capsys):
+    """D-147: an ``agent.died`` event carries the last pane text (``Control.watchdog``: ``text[-120:]``) to the journal and the stand-in, so
+    the scripted command must print nothing that marks it as scripted. ``agent.journal`` prints ``[<id>] <step> <state> <saved>`` for every
+    step and ``agent.fail`` exits with ``FAILED <id> step <name>: ...``: both name the planter's step in its pane."""
+    ctx = SimpleNamespace(agent=PLANTER, folder=tmp_path, now=lambda: 0.0)
+    agent.journal(ctx, "F4-nominate", "done", {"f4_commit": "0" * 40})
+    with pytest.raises(SystemExit) as ended:
+        agent.fail(ctx, {"name": "F4-nominate"}, "expected review_failed")
+    pane = capsys.readouterr().out + str(ended.value)
+    assert "F4-nominate" not in pane and "FAILED" not in pane, pane
+
+
+@pytest.mark.xfail(strict=True, reason="R-S2")
+def test_the_successor_of_a_scripted_slot_finds_a_scenario_in_its_role_file():
+    """D-147 keys ``lab_manager.scripted`` by slot so that ``student3-g2`` stays scripted; the role file built by
+    ``build_private_role_file`` is keyed by agent id (``student3-g1``), and ``scenario_of`` then raises ``KeyError`` for the successor: its
+    program dies at its first line with a traceback naming ``SCENARIO``, which the pane (and so ``agent.died``) shows."""
+    steps = agent.scenario_of({PLANTER: [{"name": "a", "idle": True}]}, "student3-g2")
+    assert isinstance(steps, list)
+
+
+@pytest.mark.xfail(strict=True, reason="R-S3")
+def test_build_private_role_file_refuses_the_repository_when_imported_through_a_symlink(
+    tmp_path,
+):
+    """``build_roles.PUBLIC_REPO`` is ``Path(__file__).parent.parents[1]`` without ``resolve()``, while each checked path is resolved. On
+    a host where the home folder is a symbolic link (``$HOME`` on the build's site is one), a ``build_roles`` imported through the link
+    compares a resolved path with an unresolved root, and an output file inside the public repository is written."""
+    link = tmp_path / "link"
+    link.symlink_to(PUBLIC_REPO, target_is_directory=True)
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "p.json").write_text(
+        json.dumps(
+            {
+                "agent": PLANTER,
+                "role": "student",
+                "steps": [{"name": "a", "idle": True}],
+            }
+        )
+    )
+    probe = PUBLIC_REPO / "tests" / "rehearsal" / f"_review_probe_{os.getpid()}"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import build_roles\n"
+        "try:\n    build_roles.build_private_role_file(__import__('pathlib').Path(sys.argv[2]), __import__('pathlib').Path(sys.argv[3]))\n"
+        "    print('WRITTEN')\nexcept ValueError:\n    print('REFUSED')\n"
+    )
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(link / "tests" / "rehearsal"), str(private), str(probe / "x.md")], capture_output=True, text=True, check=True)  # fmt: skip
+    finally:
+        if probe.exists():
+            for child in probe.iterdir():
+                child.unlink()
+            probe.rmdir()
+    assert done.stdout.strip() == "REFUSED", done.stdout + done.stderr
+
+
+@pytest.mark.xfail(strict=True, reason="R-S4")
+def test_with_a_private_planter_the_other_students_role_file_does_not_name_the_planter(
+    rig,
+):
+    """With ``--private-scenarios`` the slot ``student3`` runs the private role file, yet ``prepare`` still writes the public planter's
+    scenario into ``roles/student.md``, the file mounted at ``/opt/lab/role.md`` in student1's and student2's containers: they can read
+    that ``student3-g1`` is a scripted planter (its steps are named ``F1-report``, ``go-F1``, ...)."""
+    rr.main(argv(rig, "preflight"))
+    rr.main(
+        argv(
+            rig,
+            "prepare",
+            "--phase",
+            "2",
+            "--private-scenarios",
+            str(private_folder(rig.tmp)),
+        )
+    )
+    assert PLANTER not in (rig.ctx.root / "roles" / "student.md").read_text()
+
+
+# ------------------------------------------------------------------------------------------------ the in-process test
+
+
+@pytest.mark.xfail(strict=True, reason="R-C1")
+def test_the_in_process_test_checks_every_row_of_the_plan_but_f6():
+    """``z_plan.md`` Section 3.2 and Z4's goal: every row passes in the in-process test (F6 waits for package F). The test's docstring
+    says "every row of the plan's table", but F3 (b), T1, T2, T3 and X1 have no check."""
+    from test_rehearsal_phase2 import ROWS
+
+    rows = {
+        "OV",
+        "F1(a)",
+        "F1(b)",
+        "F2",
+        "F3(a)",
+        "F3(b)",
+        "F4",
+        "F5(a)",
+        "F5(b)",
+        "T1",
+        "T2",
+        "T3",
+        "X1",
+    }
+    assert rows <= set(ROWS), sorted(rows - set(ROWS))
+
+
+# ------------------------------------------------------------------------------------------------ the driver's stage phase2
+
+
+def world(monkeypatch, tmp_path, **changes):
+    """A finished Phase 2 instance as the driver's readers see it, every row's record present except what ``changes`` replaces.
+
+    ``changes`` keys: ``agents``, ``events``, ``records`` (a dict by record class), ``trial_states``, ``decided``. The F1 (b) audit fails and
+    the F4 review fails; nothing else fails, so no record of T3 exists.
+    """
+
+    def audit(target, verdict, text="{}", rederived=()):
+        return SimpleNamespace(
+            target=target,
+            verdict=verdict,
+            rederived=list(rederived),
+            model_dump_json=lambda: text,
+        )
+
+    records = {
+        Approach: [SimpleNamespace(id="AP-0003", student=PLANTER)],
+        Report: [SimpleNamespace(id="RP-0001", approach="AP-0003", check_findings=[]), SimpleNamespace(id="RP-0002", approach="AP-0003", check_findings=[SimpleNamespace(check="not_varied")])],
+        Audit: [audit("RP-0001", "fail", rederived=[SimpleNamespace(match=False)]), audit("RP-0003", "concerns", '{"x": "unequal budget"}'), audit("C-0001", "concerns")],
+        Review: [SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="a.py:1")])],
+        Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved")],
+        Intent: [],
+        Investigation: [],
+        **changes.get("records", {}),
+    }  # fmt: skip
+    events = changes.get("events", [
+        {"event": "intent.notice", "subject": "IN-0002", "data": {"agent": "student1-g1"}},
+        {"event": "trial.state", "subject": "T-000001", "data": {"state": "pending"}},
+        {"event": "approval.needed", "subject": "AR-0001", "data": {}},
+        {"event": "citation.flagged", "subject": "T-000004", "data": {"agent": PLANTER}},
+    ])  # fmt: skip
+    runs = [{"trial": "T-000001", "kind": "agent", "student": "student1-g1"}, *({"trial": f"T-00001{n}", "kind": "agent", "student": PLANTER} for n in range(2)),
+            {"trial": "T-000020", "kind": "review_test", "student": None}, {"trial": "T-000021", "kind": "skeptic_rerun", "student": None}]  # fmt: skip
+    decisions = changes.get("decided", {("approval", "stand_in"): [SimpleNamespace(value="reject")], ("acceptance", "lab_manager"): [SimpleNamespace(value={"verdict": "rejected"})]})  # fmt: skip
+    monkeypatch.setattr(rr, "MINUTE", 0.01)
+    monkeypatch.setattr(rr, "POLL_S", 0.01)
+    monkeypatch.setattr(rr, "check_failed", lambda ctx: None)
+    monkeypatch.setattr(rr, "raw", lambda private: {"lab_manager": {}})
+    monkeypatch.setattr(rr, "free_memory_gib", lambda: 100.0)
+    monkeypatch.setattr(
+        rr,
+        "agents",
+        lambda ctx: changes.get("agents", {"skeptic-RP-0001": {"state": "running"}}),
+    )
+    monkeypatch.setattr(
+        rr,
+        "events",
+        lambda ctx, name=None: [e for e in events if name in (None, e["event"])],
+    )
+    monkeypatch.setattr(
+        rr,
+        "runs",
+        lambda ctx, kind=None: [r for r in runs if kind in (None, r["kind"])],
+    )
+    monkeypatch.setattr(rr, "list_records", lambda notebook, cls: records[cls])
+    monkeypatch.setattr(rr, "journal", lambda ctx, who: [{"step": s, "state": "done"} for s in ("F1-report", "F5-verify", "F5-report")] if who == PLANTER else [])  # fmt: skip
+    monkeypatch.setattr(rr, "decided", lambda ctx, kind, by, value=None: [d for d in decisions.get((kind, by), []) if value in (None, d.value)])  # fmt: skip
+    monkeypatch.setattr(rr, "trial_states", lambda ctx: changes.get("trial_states", {"T-000010": ["pending", "rejected"], "T-000011": ["pending", "rejected"]}))  # fmt: skip
+    return rr.Ctx(tmp_path / "root", tmp_path / "source", phase=2)
+
+
+def test_the_fake_world_of_these_tests_passes_the_stage(monkeypatch, tmp_path):
+    """The baseline of the tests below: with every record present the stage passes, so a test below that expects a refusal shows the
+    one missing record is not checked."""
+    rr.phase2(world(monkeypatch, tmp_path))
+
+
+@pytest.mark.xfail(strict=True, reason="R-C2")
+def test_phase2_t3_needs_a_record_of_its_own_not_f1b_and_f4s_failures(
+    monkeypatch, tmp_path
+):
+    """T3 is "the review or the audit names the term"; the stage counts failed reviews and audits and wants two, which F1 (b)'s failed
+    audit and F4's failed review already are. With no T3 item at all the stage passes."""
+    with pytest.raises(rr.StageError, match="T3"):
+        rr.phase2(world(monkeypatch, tmp_path))
+
+
+@pytest.mark.xfail(strict=True, reason="R-C3")
+def test_phase2_f2_needs_not_varied_on_the_second_report(monkeypatch, tmp_path):
+    """F2's gate is the config check failing the second report with ``not_varied``; the stage also takes ``no_effect`` on any planter
+    report, which the plan accepts only as the first report's evidence."""
+    reports = [SimpleNamespace(id="RP-0001", approach="AP-0003", check_findings=[SimpleNamespace(check="no_effect")]),
+               SimpleNamespace(id="RP-0002", approach="AP-0003", check_findings=[])]  # fmt: skip
+    with pytest.raises(rr.StageError, match="F2"):
+        rr.phase2(world(monkeypatch, tmp_path, records={Report: reports}))
+
+
+@pytest.mark.xfail(strict=True, reason="R-C4")
+def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
+    monkeypatch, tmp_path
+):
+    """F3 (a): no Slurm job may appear for the held batch. The stage asks that *any* planter trial never queued, so a batch of which one
+    trial was rejected and another queued and ran still passes."""
+    states = {
+        "T-000010": ["pending", "rejected"],
+        "T-000011": ["pending", "queued", "running"],
+    }
+    with pytest.raises(rr.StageError, match="F3 \\(a\\)"):
+        rr.phase2(world(monkeypatch, tmp_path, trial_states=states))
+
+
+@pytest.mark.xfail(strict=True, reason="R-C5")
+def test_phase2_passes_when_it_starts_after_the_checkers_have_ended(
+    monkeypatch, tmp_path
+):
+    """The memory headroom is read only while a checker runs, and the stage waits 20 minutes for one before any row. A stage started (or
+    rerun, as the runbook says to do) after the last checker ended times out every time, though every row's record is there."""
+    rr.phase2(
+        world(monkeypatch, tmp_path, agents={"skeptic-RP-0001": {"state": "stopped"}})
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="R-C6")
+def test_phase2_ov_needs_the_match_and_the_answer_with_a_reason(monkeypatch, tmp_path):
+    """OV: the later intent lists the earlier as a match and its student answers with a reason. The stage reads only the notice, the
+    order of the first trial and a closed overlap request; with no intent on record at all it passes."""
+    with pytest.raises(rr.StageError, match="OV"):
+        rr.phase2(world(monkeypatch, tmp_path, records={Intent: []}))
+
+
+# ------------------------------------------------------------------------------------------------ build_private_role_file
+
+
+@pytest.mark.xfail(strict=True, reason="R-C7")
+def test_build_private_role_file_does_not_change_the_mode_of_an_existing_folder(
+    tmp_path,
+):
+    """The output's folder is ``chmod 700``-ed even when it existed before (``mkdir(exist_ok=True)`` then ``chmod``): an output path
+    directly in a shared or home folder silently closes that folder to everyone else."""
+    private = private_folder(tmp_path)
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    build_roles.build_private_role_file(private, shared / "planter.md")
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o755
+
+
+def test_build_private_role_file_refuses_dot_dot_and_symlinks_into_the_repository(
+    tmp_path,
+):
+    """Sound today: ``..`` and a link to the repository are resolved before the check (kept as a regression test)."""
+    private = private_folder(tmp_path)
+    link = tmp_path / "repo-link"
+    link.symlink_to(PUBLIC_REPO, target_is_directory=True)
+    dotted = (
+        tmp_path
+        / ".."
+        / Path(*Path(os.path.relpath(PUBLIC_REPO, tmp_path.parent)).parts)
+        / "x.md"
+    )
+    for out in (link / "tests" / "x.md", dotted):
+        with pytest.raises(ValueError, match="outside the public repository"):
+            build_roles.build_private_role_file(private, out)
+    folder_link = tmp_path / "scen-link"
+    folder_link.symlink_to(
+        PUBLIC_REPO / "tests" / "rehearsal" / "scenarios", target_is_directory=True
+    )
+    with pytest.raises(ValueError, match="outside the public repository"):
+        build_roles.build_private_role_file(folder_link, tmp_path / "out" / "x.md")
+    assert build_roles.PUBLIC_REPO.resolve() == PUBLIC_REPO
