@@ -76,6 +76,7 @@ DESCRIPTION_MAX_CHARS = 2000
 # The dates of the lab's own commits: fixed, so a merge of the same two commits is the same commit (a rerun after a crash finds it).
 FIXED = {"GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000", "GIT_AUTHOR_NAME": "autoresearch lab", "GIT_AUTHOR_EMAIL": "lab@localhost", "GIT_COMMITTER_NAME": "autoresearch lab", "GIT_COMMITTER_EMAIL": "lab@localhost"}  # fmt: skip
 PENDING_BRANCH = "pending"
+WORKFLOW_DIR = ".github"  # GitHub runs the workflows under it, with the repository's secrets: no commit pushed there may touch it
 HTTPS = (
     "-c",
     "protocol.https.allow=always",
@@ -313,17 +314,17 @@ class Pulls:
             if pr.state == "open" and self.holds(pr.head, commit)
         ]
 
+    def rejections(self) -> set[str]:
+        """Return the pull requests that have a ``capability_rejected`` decision."""
+        return {d.target for d in read_decisions(self.sub.decisions.path) if d.kind == "capability_rejected"}  # fmt: skip
+
     def blocked(self, commits: Iterable[str]) -> set[str]:
         """Return the ``commits`` that hold any head a rejected pull request ever had, or that a run names in ``pending_capabilities`` as a rejected pull request, and are not on ``main`` (spec Sec. 5.5.6, item 4).
 
         A trial at such a commit carries the blocking tag: it cannot count (:meth:`~autoresearch.checkers.Checkers.count`), and a counted one moves
         back to ``reviewed`` (:meth:`step`). A pull request that is closed and then reopened under a new number is no way round it: its head holds the old one.
         """
-        rejected = {
-            d.target
-            for d in read_decisions(self.sub.decisions.path)
-            if d.kind == "capability_rejected"
-        }
+        rejected = self.rejections()
         if not rejected:
             return set()
         heads = tuple(h for pr in self.records() if pr.id in rejected for h in pr.heads)
@@ -388,6 +389,16 @@ class Pulls:
             )
         if self.blocked([head]):
             raise Refusal("invalid", f"{approach.branch} holds the code of a pull request the owner rejected: it cannot be proposed again; remove that change first")  # fmt: skip
+        if lab_git(
+            self.project,
+            "rev-list",
+            "--full-history",
+            "-n1",
+            f"{self.main}..{head}",
+            "--",
+            WORKFLOW_DIR,
+        ):  # every commit that would be pushed, merges and side branches included
+            raise Refusal("invalid", f"a commit of {approach.branch} adds or changes a path under {WORKFLOW_DIR}/, which GitHub runs (Actions): a pull request may not touch it; remove that change first")  # fmt: skip
         checkers.require(approach, [head], {"kind": "pull_request", "requested_by": "lab_manager", "purpose": f"The head of {approach.id}, proposed as a pull request."})  # fmt: skip
         review_id = checkers.review_of(approach, [head])[1]
         review = sub.find(Review, review_id)[0] if review_id else None
@@ -476,6 +487,12 @@ class Pulls:
                 if self.failures == FAILURES_BEFORE_PING:
                     emit(sub.events, "github.failed", "github", f"the lab could not read its pull requests from GitHub for {self.failures} polls in a row: {str(error)[:100]}")  # fmt: skip
         agent_trials = {t: r.commit for t, r in sub.runs.items() if r.kind == "agent" and r.approach and sub.state(t) == "counted"}  # fmt: skip
+        for pr in (
+            p
+            for p in self.records()
+            if p.state == "closed" and p.id not in self.rejections()
+        ):  # a closed record always has its decision
+            self.reject(pr, "lab_manager")
         blocked = self.blocked(set(agent_trials.values()))
         for trial in sorted(t for t, c in agent_trials.items() if c in blocked):
             sub.move(
@@ -488,17 +505,14 @@ class Pulls:
     def reject(self, pr: PullRequest, by: str) -> None:
         """Record that ``pr`` was closed without a merge: the decision ``capability_rejected`` by ``by``, then the news for each student whose trials ran on it (spec Sec. 5.5.6, item 4).
 
-        The tag itself is derived (:meth:`blocked`); this writes the decision and tells each student once.
+        The tag itself is derived (:meth:`blocked`); this writes the decision (first, and only if there is none), saves the record and tells each student.
         """
         sub = self.sub
+        if (
+            pr.id not in self.rejections()
+        ):  # the decision first: a crash before the record is saved is repaired by the next poll
+            append_decision(sub.decisions, kind="capability_rejected", by=by, target=pr.id, reason="closed without a merge")  # fmt: skip
         self.save(pr.model_copy(update={"state": "closed"}))
-        append_decision(
-            sub.decisions,
-            kind="capability_rejected",
-            by=by,
-            target=pr.id,
-            reason="closed without a merge",
-        )
         emit(sub.events, "pr.closed", pr.id, f"{pr.id} was closed without a merge")
         runs = {t: r for t, r in sub.runs.items() if r.kind == "agent" and r.student}
         hit = self.blocked({r.commit for r in runs.values()})
@@ -580,7 +594,7 @@ class Pulls:
         for problem in problems:
             for pr in fixes:
                 ref = trials.reference(problem)
-                if ref.commit is None or checkers.ancestor(pr.head, ref.commit) or not self.usable(pr):  # fmt: skip
+                if ref.commit is None or checkers.ancestor(pr.head, ref.commit) or self.blocked([ref.commit]) or not self.usable(pr):  # fmt: skip
                     continue  # nothing to add, or the head is no longer covered (checked at each use)
                 merged = self.merge_commit(
                     ref.commit, pr.head, f"reference of {problem.id} with {pr.id}"

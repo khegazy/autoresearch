@@ -32,7 +32,11 @@ from autoresearch.submission import GitHub, Settings
 
 from helpers import SUBMISSION_LAB
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
-from test_review import rv, side_branch  # noqa: F401  (``rv`` is a fixture)
+from test_review import (  # noqa: F401  (``rv`` is a fixture)
+    rv,
+    second_approach,
+    side_branch,
+)
 
 TOKEN, MERGE_TOKEN = (
     "fake-token-AAA111",
@@ -801,6 +805,100 @@ def test_a_bug_fix_whose_review_failed_before_the_step_does_not_enter_the_refere
     gh.pulls.reference_runs()
     assert not [d for d in read_decisions(gh.sub.decisions.path) if d.kind == "reference_change"]  # fmt: skip
     assert gh.p.tools.reference(settled(gh)).commit == gh.base
+
+
+def test_a_commit_that_touches_the_workflow_folder_is_never_pushed_even_if_a_later_one_removes_it(
+    gh,
+):
+    (gh.project / ".github" / "workflows").mkdir(parents=True)
+    workflow = gh.project / ".github" / "workflows" / "ci.yml"
+    gh.commit(
+        ".github/workflows/ci.yml", "on: push\n"
+    )  # GitHub would run this, with the repository's secrets
+    workflow.unlink()
+    gh.commit("fine.py")  # the head's tree is clean: only the commit before it shows it
+    assert not git(gh.project, "diff", "--name-only", f"{gh.main()}...HEAD").count(".github")  # fmt: skip
+    with pytest.raises(Refusal) as refused:
+        gh.open()
+    assert refused.value.code == "invalid" and ".github" in refused.value.reason
+    assert gh.fake.requests == [] and gh.fake.pulls == {}  # no call and no push
+    assert not list((gh.p.private / "state").glob("pulls/PR-*.json"))
+
+
+def test_a_second_fix_stacked_on_a_rejected_one_is_dropped_and_made_again_on_the_clean_reference(
+    gh,
+):
+    finding(gh)
+    gh.commit("fix.py", "fixed\n")
+    with pytest.raises(Refusal):
+        gh.open(bug_fix=True, finding="F-0001")
+    gh.review()
+    gh.open(bug_fix=True, finding="F-0001")  # PR-7, the first fix
+    gh.pulls.step()
+    problem = settled(gh)
+    first = gh.p.tools.reference(problem).commit
+    other = side_branch(
+        gh, gh.base
+    )  # the second fix, from the baseline commit, with a file of its own
+    git(gh.project, "checkout", "-q", "work")
+    second_approach(gh, other)()
+    gh.review()
+    gh.open(bug_fix=True, finding="F-0001")  # PR-8, the newest agreed approach's
+    gh.pulls.step()
+    stacked = gh.p.tools.reference(problem).commit
+    assert (
+        git(gh.project, "rev-parse", f"{stacked}^1") == first
+    )  # the second fix is merged onto the first
+    gh.fake.close_on_github(7)
+    gh.pulls.next_poll = EPOCH
+    gh.pulls.step()
+    clean = gh.p.tools.reference(problem).commit
+    assert gh.pulls.blocked([first, stacked, clean]) == {first, stacked}
+    assert (
+        git(gh.project, "rev-parse", f"{clean}^1") == gh.base
+    )  # the fix of PR-8 on the clean reference
+    assert git(gh.project, "rev-parse", f"{clean}^2") == other
+
+
+def test_the_decision_comes_first_and_a_crash_before_the_record_is_saved_is_repaired(gh, monkeypatch):  # fmt: skip
+    sha, _ = gh.opened()
+    gh.fake.close_on_github(7)
+    save = gh.pulls.save
+
+    def crash(pr):
+        if pr.state == "closed":
+            raise OSError("disk")
+        save(pr)
+
+    monkeypatch.setattr(gh.pulls, "save", crash)
+    with pytest.raises(OSError):
+        gh.pulls.step()
+
+    def decisions():
+        return [d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]  # fmt: skip
+
+    assert len(decisions()) == 1 and gh.pulls.blocked([sha]) == {
+        sha
+    }  # the tag holds already
+    monkeypatch.setattr(gh.pulls, "save", save)
+    gh.pulls.next_poll = EPOCH
+    gh.pulls.step()  # the poll sees the close again: the record is saved, the decision is not written twice
+    assert len(decisions()) == 1 and [p.state for p in gh.pulls.records()] == ["closed"]  # fmt: skip
+    assert len(gh.events("pr.closed")) == 1
+
+
+def test_a_closed_record_without_a_decision_gets_one_at_the_next_step(gh):
+    sha, _ = gh.opened()
+    pr = gh.pulls.records()[0]
+    gh.pulls.save(
+        pr.model_copy(update={"state": "closed"})
+    )  # closed, and nothing else was written
+    assert gh.pulls.blocked([sha]) == set()
+    gh.pulls.step()
+    (decision,) = [d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]  # fmt: skip
+    assert decision.target == "PR-7" and gh.pulls.blocked([sha]) == {sha}
+    gh.pulls.step()
+    assert len([d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]) == 1  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------ the stand-in's buttons

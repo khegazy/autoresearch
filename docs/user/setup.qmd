@@ -454,7 +454,7 @@ minutes, fetches `main` and tells the students. Nothing is offered unless you ad
    ```bash
    (umask 077; cat > ~/projects/autoresearch/private/<lab>/secrets/github_token)
    ```
-   Paste the token, press Enter, then press Ctrl-D. It must be a regular file of yours with mode 600; the lab refuses to start otherwise. The lab reads it
+   Do **not** give the token the *Workflows* permission: it would let a pushed branch change GitHub Actions workflows. Paste the token, press Enter, then press Ctrl-D. It must be a regular file of yours with mode 600; the lab refuses to start otherwise. The lab reads it
    only while it makes a call, passes it to git through a one-line credential helper in that command's environment and to GitHub in a header, and never
    puts it in a container, a log or a command line.
 3. Add this block to `lab.yaml`, then commit. Unknown keys are refused, and `lab.phase` must be 2 or more.
@@ -462,6 +462,9 @@ minutes, fetches `main` and tells the students. Nothing is offered unless you ad
    github: {repo: <owner>/<name>, token_file: secrets/github_token, poll_minutes: 5}
    ```
    `poll_minutes` is how often the lab reads its open pull requests, so a merge you make shows up in the lab within that time.
+   The lab refuses to push a branch with a commit that touches `.github/`, but GitHub runs workflows on its own side: in the repository's settings, make sure no
+   repository or organization secret is available to Actions on branches named `lab/*` (use environment secrets limited to `main`, or none), and keep Actions off for
+   pull requests from those branches if you do not need them.
 4. Only a test lab (its `lab.professor` is `stand_in`) may also have `merge_token_file`, a second token for the test repository alone that can merge. It is
    used only by the "merge" button of the stand-in's "Pull requests" page. A real lab has no such file: you merge on GitHub.
 5. What the students and the postdoc see: a pull request's title and body are written by the lab, and the student's text appears only inside code

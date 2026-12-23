@@ -3199,6 +3199,15 @@ holds a rejected head, before anything is pushed or called, so closing a pull re
 usable pull requests) differs from what the branch holds, so a head whose review fails later drops out at the next step, and one that passes comes in. The cost is one `review_of` per
 open pull request per step.
 
+*Second round of the scan.* (16) *Workflow files:* GitHub runs the workflows of a pushed branch with the repository's secrets, so `open_pull_request` refuses (`invalid`), before any push
+or call, a head with any commit that touches a path under `.github/` (`git rev-list --full-history main..head -- .github`; checked in every commit, so adding and removing a workflow is caught).
+I did this in `pulls.py` and did not make `.github/**` always protected in `check_tree`, because that check sees a fetched tip only, and adding a second rule for the same thing in
+`git_fetch` would give two sources of truth. The token must not have the Workflows permission and no secret may be exposed to `lab/*` branches: setup step 15 and the design page say
+so; the lab cannot enforce them. (17) *Stacked references:* `TrialTools.reference` skips a `reference_change` whose commit is blocked, besides one whose source was rejected, and
+`reference_runs` merges only onto a reference that is not blocked, so the still-usable fixes are made again on the clean reference (the rejected one's `reference_change` stays in the log). (18) *Rejection order:*
+`Pulls.reject` writes the decision first (skipped if one exists), then saves the record as closed; a crash between them is repaired by the next poll. Each step writes the
+decision (by `lab_manager`) for any closed record that has none.
+
 **D-144. A shared bug fix reaches each reference (package F, 23 Dec 2026).**
 Spec Section 5.5.6, item 6, built in `Pulls.reference_runs`. (1) *Which fixes:* a bug-fix pull request that is on the pending branch (open, covered, not
 conflicting) or already merged into `main`, and still `usable` (D-143 (14)). A merged one still counts: a fix merged before a reference lacked it would otherwise never reach

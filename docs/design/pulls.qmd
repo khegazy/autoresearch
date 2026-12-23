@@ -30,6 +30,11 @@ URL, clears every credential helper and gives one of its own,
 `!f() { echo username=<owner>; echo "password=$LAB_GITHUB_TOKEN"; }; f`, with `LAB_GITHUB_TOKEN` set only in that call's environment. So the token is never an argument, a
 URL, a file of a repository, a log line, an event or part of an exception text (`Pulls.call` and `Pulls.git` replace it by `***`), and never in a container.
 
+**Workflows.** GitHub runs the Actions workflows of a pushed branch, possibly with the repository's secrets. So `open_pull_request` refuses (`invalid`), before any push or call, a head with
+a commit that touches any path under `.github/` (`git rev-list --full-history main..head -- .github`: every commit that would be pushed, not only the tip, so adding a workflow and
+removing it again is caught). Two things stay with the owner, because the lab cannot enforce them: the token must **not** have the Workflows permission, and no repository secret may be
+exposed to branches named `lab/*` (the colleague guide, setup step 15, says so).
+
 ## 3. Opening, and what the lab writes
 
 `open_pull_request(description, bug_fix, finding)` is a student's tool. It takes the caller's newest agreed approach and the head of its branch on the mirror, refuses unless the head is covered
@@ -44,7 +49,7 @@ of backticks in the text). So agent text is never a link, an image, a mention, H
 
 1. **Poll** (every `poll_minutes`). A merged pull request: fetch GitHub's `main`, adopt it if the lab's `main` is its ancestor, publish it to the mirror (`main`) and the hidden clone (`refs/lab/main`). A pull request
    closed without a merge: `Pulls.reject` writes the decision `capability_rejected` (`by: owner`) and tells each student whose trials ran on it. Four failed polls in a row send the owner `github.failed`.
-2. **Tag.** `Pulls.blocked(commits)` is the set of commits that hold any head a rejected pull request has ever had (`PullRequest.heads`), or that a run names in `pending_capabilities` as a rejected pull request, and are not on `main`. Such a trial cannot count; a counted one goes back to `reviewed`. `open_pull_request` refuses a head that holds a rejected head, before anything is pushed.
+2. **Tag.** `Pulls.blocked(commits)` is the set of commits that hold any head a rejected pull request has ever had (`PullRequest.heads`), or that a run names in `pending_capabilities` as a rejected pull request, and are not on `main`. Such a trial cannot count; a counted one goes back to `reviewed`. `open_pull_request` refuses a head that holds a rejected head, before anything is pushed. `TrialTools.reference` also skips every `reference_change` whose commit is blocked, so a fix merged on top of a rejected one drops out with it and `reference_runs` makes it again on the clean reference. The decision is written before the record is saved as closed, and each step writes the decision for any closed record that lacks one.
 3. **Pending branch.** Rebuilt when a pull request opens, changes, merges or closes, and when the set of covered open pull requests changes (a review that fails later drops its head out): `main` plus each open pull request that is `Pulls.usable` (its head is covered by a passed review now and holds no rejected head), in the order of the numbers, merged
    with `git merge-tree --write-tree` and `git commit-tree` (no working tree, so no file of an agent's commit is written to the host). One that conflicts is flagged and its author told (`pr.conflict`);
    it stays out until it has a new head. The result is `pending` on the mirror. A run's `pending_capabilities` are the open pull requests whose head its commit holds; a report's are those of its trials.
