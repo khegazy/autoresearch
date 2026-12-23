@@ -651,7 +651,9 @@ def prepare(ctx: Ctx) -> None:
     settings["budget"]["problem"]["full_evals"] = 1
     settings["acceptance"]["seeds"] = SEEDS_PER_ARM
     for template in settings["templates"].values():
-        template["max_steps"] = TRIAL_STEPS
+        template["max_steps"] = min(
+            template["max_steps"], TRIAL_STEPS
+        )  # not up: a review test's template has 1, and 2000 of its 300 s steps would reserve more than the project's budget
     if (
         ctx.phase == 2
     ):  # noise_seeds is 2 x acceptance.seeds, the least ``Settings`` allows: the noise runs are one job of 4

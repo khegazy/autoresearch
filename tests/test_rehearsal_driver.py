@@ -94,6 +94,7 @@ class Rig:
         self.source.mkdir(parents=True)
         (self.source / "lab.yaml").write_text(yaml.safe_dump({
             **SUBMISSION_LAB,
+            "templates": {**SUBMISSION_LAB["templates"], "tests": {**SUBMISSION_LAB["templates"]["poisson"], "max_steps": 1}},  # a review test's template runs one round
             "lab": {**SUBMISSION_LAB["lab"], "professor": "stand_in"},  # a test lab: ``lab_manager.scripted`` is allowed
             "paths": {"site_file": str(self.sites / "perlmutter.yaml"), "scratch": str(sa / "labs" / "test-lab"), "notebook": str(pa / "notebooks" / "test-lab"),
                       "library": str(pa / "library"), "the_lab_python": sys.executable, "backup_dir": str(tmp_path / "cfs" / "backups")},
@@ -326,7 +327,7 @@ def test_prepare_builds_an_instance_the_lab_accepts_that_sends_nothing_outside(
         "/opt/lab/role.md",
     ]
     assert lab.paths.hooks_dir == prepared.worktree / "hooks"
-    assert settings["acceptance"]["seeds"] == rr.SEEDS_PER_ARM and all(t["max_steps"] == rr.TRIAL_STEPS for t in settings["templates"].values())  # fmt: skip
+    assert settings["acceptance"]["seeds"] == rr.SEEDS_PER_ARM and {k: t["max_steps"] for k, t in settings["templates"].items()} == {"poisson": rr.TRIAL_STEPS, "tests": 1}  # fmt: skip
     for key in (
         "scratch",
         "notebook",
