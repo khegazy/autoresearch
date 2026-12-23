@@ -1716,7 +1716,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    (Section 2.3).
 4. **End.** Submitting the record (`write_audit`, `submit_review`, `submit_investigation`) ends the
    session: the resume record becomes `stopped` with `stop_reason` `submitted`, which is final, and
-   the agent's proxy socket is removed. A second submission, and a `submit_checker_trial` after the record is written, are refused with `invalid`.
+   the agent's proxy socket is removed. A second submission, and a `submit_checker_trial` after the record is written, are refused with `invalid`. A checker whose record is written but whose session still runs (the stop failed, or `serve` restarted) is ended by the lab's next pass.
 5. **Tools.** Every checker has `lab_state`, `get_trial`, `leaderboard`, `read_rules` and the
    library tools. The skeptic also has `write_audit` and `submit_checker_trial` with `rerun` (one
    `skeptic_rerun` per assignment, Plan L1013); the reviewer `submit_review` and `submit_checker_trial`
@@ -1867,11 +1867,12 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    code under review. `tests_run` is counted by the lab from those run records (exit code 0:
    passed; any other finished run: failed), not taken from the reviewer's words (phase2 Sec. 2.4,
    item 3), so a pull request's "tests pass" line reads lab facts. `submit_review` is refused
-   until at least one `review_test` run of the assignment has finished. A `pass` is refused while any
-   `review_test` run of the assignment is in flight (`IN_FLIGHT`), and while any counted run of the newest
-   batch (the batch of the highest trial id) exited nonzero. A run that a lab fault ended
-   (`node_fault`, `lab_io`, `job_lost`, `submit_lost`, `scorer_error`, or no exit code) is neither passed nor failed in
-   `tests_run`: the lab retries it. Package C adds to the test lab a template whose
+   until at least one `review_test` run of the assignment has finished. A run is judged by its state, not by an exit code: one that ended `failed` or `invalid` with a failure that is not a lab fault, or
+   with a nonzero exit code, is failed (a timeout or an out-of-memory kill has no exit code). A `pass` is refused while any
+   `review_test` run of the assignment is in flight (`IN_FLIGHT`), and unless every seed of the newest batch has exited 0. A retry stands
+   for the run it retries (`root = retry_of or trial`), the newest batch is that of the highest root trial id (a late retry of an old
+   batch does not make it the newest), and a lab-faulted run with no retry yet has not passed. A run that a lab fault ended
+   (`node_fault`, `lab_io`, `job_lost`, `submit_lost`, `scorer_error`) is neither passed nor failed in `tests_run`: the lab retries it. Package C adds to the test lab a template whose
    entry runs the project's tests, and records in its design page how a test selection is passed
    as overrides.
 5. **Recheck.** After a failed review, the author's fix is rechecked once (Plan L948): the author's

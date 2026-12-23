@@ -137,6 +137,9 @@ class Checkers:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.sub, self.trials, self.sessions, self.clock = sub, trials, sessions, clock
+        self.ending: dict[
+            str, Future[None]
+        ] = {}  # checker -> the future of the stop that ends its session after its submission (memory only)
         self.ticked: dict[
             str, float
         ] = {}  # checker -> the time of its last clock tick (memory only: a restart adds nothing for the time it was down)
@@ -385,7 +388,8 @@ class Checkers:
            removed; the queue starts it) once a ``pool_extension`` with ``review_node_hours_milli`` was decided after the marker was written (the
            marker's ``after``: the length of the decision log then) and ``budget.review`` of its problem has that much room. Only such an
            approval ends the wait: room that the checker's own runs free (a cancelled trial) does not.
-        4. **Written record.** A checker stopped as ``budget_review`` that wrote its record in its grace time is made final (``submitted``,
+        4. **Written record.** A checker whose record is written but whose session still runs (its stop failed, or ``serve`` restarted) is
+           ended again by :meth:`finish`, unless a stop is pending. A checker stopped as ``budget_review`` that wrote its record in its grace time is made final (``submitted``,
            the marker removed) and never resumed (item 4); :meth:`finish` does the same when it finds the session stopped.
         """
         sub, now = self.sub, self.clock()
@@ -400,7 +404,14 @@ class Checkers:
             last, self.ticked[agent_id] = self.ticked.get(agent_id), now
             try:  # one checker's damaged record must not stop the others' clocks
                 if record.state == "running":
-                    if last is not None and not self.flying(agent_id):
+                    if (
+                        self.written(agent_id) is not None
+                    ):  # submitted, but the session is still up (its stop failed, or serve restarted): end it
+                        if (
+                            pending := self.ending.get(agent_id)
+                        ) is None or pending.done():
+                            self.finish(self.sessions.proxy_agent(agent_id))
+                    elif last is not None and not self.flying(agent_id):
                         usage = self.usage(agent_id)
                         self.save(
                             agent_id,
@@ -506,7 +517,8 @@ class Checkers:
                 missing_ok=True
             )
 
-        return self.pool.submit(end)
+        self.ending[agent.lab_id] = self.pool.submit(end)
+        return self.ending[agent.lab_id]
 
     def make[R: Audit | Review | Investigation](
         self, cls: type[R], agent_id: str, **fields: object
@@ -545,26 +557,42 @@ class Checkers:
     def own_test_runs(self, agent_id: str) -> tuple[dict[str, int], str | None]:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
-        ``tests_run`` counts the finished runs that exited ``0`` as ``passed`` and the others as ``failed``; a run that a lab fault ended
-        (:data:`~autoresearch.submission.LAB_FAULTS`, or no exit code) is neither: the lab retries it. The reason is a text, or ``None`` if
-        a pass is allowed: no run of the checker is in flight (:data:`~autoresearch.submission.IN_FLIGHT`), and every counted run of its newest batch
-        (the batch of the highest trial id) exited ``0``.
+        A run is judged by its state, not by whether an exit code exists: *in flight* (:data:`~autoresearch.submission.IN_FLIGHT`); a
+        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed`` or ``invalid``, or a nonzero
+        exit code, so a timeout or an out-of-memory kill counts); *passed* (exit code ``0``); or none of these (cancelled), which is neither.
+        ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
+        newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
+        highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
+        has not passed.
         """
         sub = self.sub
         own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test"}  # fmt: skip
-        done = {t: x for t in own if (x := sub.results.get(t)) and x.finished_at and x.exit_code is not None and sub.last[t].get("failure") not in LAB_FAULTS}  # fmt: skip
-        flying = next((t for t in own if sub.state(t) in IN_FLIGHT), None)
-        newest = [t for t in done if own[t].batch == own[max(done)].batch] if done else []  # fmt: skip
+
+        def outcome(t: str) -> str:
+            x, state = sub.results.get(t), sub.state(t)
+            if state in IN_FLIGHT:
+                return "open"
+            if sub.last[t].get("failure") in LAB_FAULTS:
+                return "fault"
+            if state in ("failed", "invalid") or (x and x.finished_at and x.exit_code):
+                return "failed"
+            return "passed" if x and x.finished_at and x.exit_code == 0 else "fault"
+
+        outcomes = {t: outcome(t) for t in own}
+        retry = {r.retry_of: t for t, r in own.items() if r.retry_of}
+        roots = [t for t, r in own.items() if not r.retry_of]
+        newest = [t for t in roots if own[t].batch == own[max(roots)].batch] if roots else []  # fmt: skip
+        bad = [t for t in (retry.get(t, t) for t in newest) if outcomes[t] != "passed"]
+        flying = next((t for t, o in outcomes.items() if o == "open"), None)
         why = (
             f"your review_test run {flying} has not ended"
             if flying
-            else f"a run of your newest batch of review_test runs ({', '.join(t for t in newest if done[t].exit_code)}) exited nonzero"
-            if any(done[t].exit_code for t in newest)
+            else f"a run of your newest batch of review_test runs has not passed ({', '.join(bad)})"
+            if bad
             else None
         )
         return {
-            "passed": sum(x.exit_code == 0 for x in done.values()),
-            "failed": sum(x.exit_code != 0 for x in done.values()),
+            k: sum(o == k for o in outcomes.values()) for k in ("passed", "failed")
         }, why
 
     def submit_trial(self, agent: Agent, a: SubmitCheckerTrial) -> dict[str, Any]:
