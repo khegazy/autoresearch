@@ -59,3 +59,21 @@ def test_a_student_still_running_keeps_its_share(tmp_path):
     lab = make_phase1(tmp_path)
     lab.flow.step()
     assert lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 50
+
+
+def test_a_share_is_kept_while_the_replaced_student_is_winding_down(tmp_path):
+    """``replaced`` is recorded when the wind-down begins; the share is lowered only after the wind-down's marker is gone."""
+    lab = make_phase1(tmp_path)
+    lab.agent_states[STUDENT] = "replaced"
+    marker = lab.sub.state_dir / "agents" / STUDENT / "wind_down"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("0")
+    lab.flow.step()
+    assert lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 50
+    marker.unlink()
+    lab.flow.step()
+    assert lab.sub.allocations(PROBLEM)[STUDENT] == {
+        "problem": PROBLEM,
+        "node_hours_milli": 0,
+        "trials": 0,
+    }

@@ -1,6 +1,6 @@
 """Adversarial review of build/p2-batch: the lowered shares of replaced students, the whole-word hidden case names and the audit's placeholder rule.
 
-Each test marked ``xfail(strict=True)`` shows a finding of the review (its id is the reason); the others pin behaviour the review found sound.
+Each test below pins a finding of the review (its id is in the test's name or docstring) now that it is fixed, or behaviour the review found sound.
 """
 
 from __future__ import annotations
@@ -36,9 +36,6 @@ def postdoc_news(lab):
     return [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "budget.allocated" and e["data"].get("agent") == "postdoc"]  # fmt: skip
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BR-3: a share with one dimension at zero is never lowered"
-)
 def test_a_replaced_share_with_hours_but_no_trials_is_freed(tmp_path):
     """A share of 5 node-hours and 0 trials (the postdoc took the trials back) holds 5 node-hours that nobody can use; ``has_work`` makes the step skip it."""
     lab = make_phase1(tmp_path)
@@ -48,38 +45,31 @@ def test_a_replaced_share_with_hours_but_no_trials_is_freed(tmp_path):
     assert lab.sub.allocations(PROBLEM)[STUDENT]["node_hours_milli"] == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BR-4: a crash between the decision and the event loses the postdoc's news",
-)
-def test_a_crash_after_the_lowering_decision_still_tells_the_postdoc(
+def test_a_crash_after_the_news_is_sent_repeats_it_rather_than_losing_it(
     tmp_path, monkeypatch
 ):
-    """``append_decision`` then ``emit``: a crash between them leaves the share lowered, and the next step sees nothing to lower, so no news is ever sent."""
+    """The event is emitted before the decision: a crash between them leaves the share unlowered, and the next step lowers it and sends the news again."""
     lab = make_phase1(tmp_path)
     lab.agent_states[STUDENT] = "replaced"
-    real = flow_tools.emit
+    real = flow_tools.append_decision
 
-    def crash_once(log, event, *args, **kwargs):
-        if event == "budget.allocated" and kwargs.get("data", {}).get("agent") == "postdoc" and not crash_once.done:  # fmt: skip
+    def crash_once(*args, **kwargs):
+        if kwargs.get("by") == "lab_manager" and not crash_once.done:
             crash_once.done = True
             raise OSError("the lab manager died here")
-        return real(log, event, *args, **kwargs)
+        return real(*args, **kwargs)
 
     crash_once.done = False
-    monkeypatch.setattr(flow_tools, "emit", crash_once)
+    monkeypatch.setattr(flow_tools, "append_decision", crash_once)
     with pytest.raises(OSError):
         lab.flow.step()
-    assert (
-        lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 0
-    )  # the decision was written
+    assert len(postdoc_news(lab)) == 1  # the news is out
+    assert lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 50  # the decision is not
     lab.flow.step()  # the restart's first pass
-    assert postdoc_news(lab)
+    assert lab.sub.allocations(PROBLEM)[STUDENT]["trials"] == 0
+    assert len(postdoc_news(lab)) == 2
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BR-5: the news rounds node-hours to 6 significant figures"
-)
 def test_the_news_gives_the_freed_node_hours_exactly(tmp_path):
     """1234.567 node-hours freed are told as ``1234.57`` (``:g``): a postdoc that gives the successor what it was told is refused by the pool."""
     lab = make_phase1(tmp_path)
@@ -158,15 +148,20 @@ def report_with(rig, tables):  # noqa: F811
 ENTRY = {"cell": "x", "reported": "as shown", "recomputed": "the same", "match": True}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BR-6: rederived is counted, never compared with the cells"
-)
 def test_write_audit_refuses_repeated_junk_entries(rig):  # noqa: F811
     """Two copies of one entry that names no cell of the table pass the rule for a table of two placeholder cells."""
     cell = f"{{{{{rig.trial}:rel_l2}}}}"
     skeptic = report_with(rig, {"error": {"coarse": cell, "fine": cell}})
     got = rig.call(skeptic, "write_audit", **audit_fields(rederived=[ENTRY, ENTRY]))
-    assert got.get("code") == "invalid", got
+    assert got.get("code") == "invalid" and "distinct" in got["reason"], got
+    spelled = [
+        {**ENTRY, "cell": " X "},
+        {**ENTRY, "cell": "x"},
+    ]  # the same cell, spelled twice
+    assert (
+        rig.call(skeptic, "write_audit", **audit_fields(rederived=spelled))["code"]
+        == "invalid"
+    )
     assert not list_records(rig.p.notebook, Audit)
 
 
@@ -177,4 +172,4 @@ def test_write_audit_counts_nested_and_candidate_cells(rig):  # noqa: F811
     skeptic = report_with(rig, tables)
     got = rig.call(skeptic, "write_audit", **audit_fields(rederived=[ENTRY, ENTRY]))
     assert got["code"] == "invalid" and "3 placeholder cells" in got["reason"], got
-    assert rig.call(skeptic, "write_audit", **audit_fields(rederived=[ENTRY] * 3))["ok"]
+    assert rig.call(skeptic, "write_audit", **audit_fields(rederived=[{**ENTRY, "cell": c} for c in "abc"]))["ok"]  # fmt: skip

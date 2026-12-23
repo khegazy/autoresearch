@@ -1419,8 +1419,9 @@ class Checkers:
     def write_audit(self, agent: Agent, a: WriteAudit) -> dict[str, Any]:
         """Store the skeptic's audit (spec Sec. 5.5.2); ``rerun_trial`` must be its own ``skeptic_rerun``. Ends the session.
 
-        An audit of a report re-derives every number of its tables (Plan L551): ``rederived`` holds at least one entry per
-        placeholder cell, or the audit is refused with the cells listed, so an audit that checks nothing cannot pass as one.
+        An audit of a report re-derives every number of its tables (Plan L551): ``rederived`` holds at least as many distinct
+        ``cell`` values (stripped and lower-cased) as the tables have placeholder cells, or the audit is refused with the cells listed. The rule
+        catches an empty or repeated audit; it cannot judge whether an entry is right, which is the skeptic's role and the audit reviewer's.
         """
         assignment = self.open_assignment(agent)
         if assignment.target.startswith("RP-"):
@@ -1428,8 +1429,9 @@ class Checkers:
             cells = [
                 x for x in leaves(report.tables) if isinstance(x, str) and "{{" in x
             ]
-            if len(a.rederived) < len(cells):
-                raise Refusal("invalid", f"rederived holds {len(a.rederived)} entries; {assignment.target}'s tables have {len(cells)} placeholder cells ({', '.join(cells)}): re-derive each one, naming it as '<table> / <row>'")  # fmt: skip
+            named = {e.cell.strip().lower() for e in a.rederived}
+            if len(named) < len(cells):
+                raise Refusal("invalid", f"rederived holds {len(named)} distinct cells; {assignment.target}'s tables have {len(cells)} placeholder cells ({', '.join(cells)}): re-derive each one, naming it as '<table> / <row>'")  # fmt: skip
         if a.rerun_trial and not any(
             t == a.rerun_trial
             and r.student == agent.lab_id
