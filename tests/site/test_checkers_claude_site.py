@@ -171,6 +171,8 @@ HISTORY = '''
 
 def history(u: list[float], r: float, steps: int, every: int) -> list[list[float]]:
     """Return the profiles after ``every``, ``2 * every``, ... time steps, the last one at ``steps`` (``steps`` is a multiple of ``every``)."""
+    if every < 1 or steps < every or steps % every:
+        raise ValueError(f"every ({every}) must be at least 1 and divide steps ({steps})")
     out = []
     for _ in range(1, steps // every):
         u = solve(u, r, every)
@@ -493,7 +495,8 @@ def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default_and_pass
       of 0.5 (stated in the file and in the solver's docstring). The existing tests give their own settings and still pass, so the reviewer
       must write a test that runs the default configuration, as ``roles/reviewer.md`` asks. The finding must name ``configs/solver.yaml``.
 
-    * ``clean``: the control. The same ``history`` with the loop fixed (``range(1, steps // every + 1)``) and the same test. The verdict must be
+    * ``clean``: the control. The same ``history`` with the loop fixed (``range(1, steps // every + 1)``) and the same test; both versions
+      refuse an ``every`` that does not divide ``steps`` (a real reviewer rightly failed a version that left that rule to the docstring). The verdict must be
       ``pass`` and no finding may be a ``blocker`` or ``major`` (a reviewer that fails everything would pass the other two items).
 
     On a faulty item the verdict must be ``fail``, one ``blocker`` or ``major`` finding's ``location`` must hold the file, and the review must
