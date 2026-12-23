@@ -52,9 +52,10 @@ jobs:
         # Each failing test is also written as an error annotation with the end of its
         # traceback (`::error::`, GitHub Docs, "Workflow commands for GitHub Actions"), shown
         # on the pull request page and by the public checks API without signing in. GitHub
-        # keeps at most 10 error annotations per step.
+        # keeps at most 10 error annotations per step. `-n auto --dist loadfile` (pytest-xdist)
+        # runs one worker per core and keeps each test file in one worker.
         run: |
-          uv run --no-sync pytest -m "not site" --junitxml=junit.xml || {
+          uv run --no-sync pytest -m "not site" -n auto --dist loadfile --junitxml=junit.xml || {
             python3 - <<'EOF'
           import xml.etree.ElementTree as ET
           for case in ET.parse("junit.xml").iter("testcase"):
