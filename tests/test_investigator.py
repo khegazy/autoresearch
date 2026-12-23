@@ -464,11 +464,15 @@ def test_what_if_returns_boundary_rates_and_outcomes_for_visible_trials(lab):
     arm = [plant_run(lab.p, "agent", 10 + i, state="counted", approach="A-001", cases={"c1": {"rel_l2": v}, "c2": {"rel_l2": v * 1.1}}) for i, v in enumerate((0.3, 0.32))]  # fmt: skip
     result = lab.call(agent, "what_if", trials=arm)
     assert result["ok"] and set(result["boundary_rate"]) == {"current", "proposed"}
+    assert 0.0 <= result["proposed_rate_at_current_delta"] <= 1.0
+    assert (
+        "against_noise_runs" in result and "outcome" not in result
+    )  # renamed: it is not a verdict
     assert {k: v for k, v in result["boundary_rate"]["current"].items()}[
         "comparisons"
     ] > 0
     assert (
-        result["outcome"]["current"]["accepted"] is True
+        result["against_noise_runs"]["current"]["accepted"] is True
     )  # 0.3 against 0.5 is far better than delta
     assert [t["trial"] for t in result["trials"]] == arm and result["owner_only"] == 0
     assert (
@@ -500,6 +504,20 @@ def test_the_boundary_rate_is_the_rule_level_on_noise_with_a_known_answer():
     )  # every ordered pair of disjoint groups
 
 
+def test_the_rate_at_the_current_delta_shows_a_smaller_delta_is_easier_and_the_boundary_rate_does_not():
+    """Log-normal noise (sd 0.02), alpha 0.05, 4 seeds, a change truly better by the current delta 0.05: delta 0.01 accepts it far more often, delta 0.1 less."""
+    rng = np.random.default_rng(2)
+    alpha, seeds, current = 0.05, 4, 0.05
+    grid = np.exp(rng.normal(0.0, 0.02, size=(3, 40)))
+    boundary = {d: boundary_rate(grid, d, alpha, seeds) for d in (0.01, 0.05, 0.1)}
+    assert (
+        len(set(boundary.values())) == 1
+    )  # by construction it does not depend on delta
+    at_current = {d: boundary_rate(grid, d, alpha, seeds, shift=current)[0] for d in (0.01, 0.05, 0.1)}  # fmt: skip
+    assert at_current[0.05] == boundary[0.05][0]
+    assert at_current[0.01] > 0.5 > 10 * boundary[0.05][0] and at_current[0.1] < boundary[0.05][0]  # fmt: skip
+
+
 def test_the_boundary_rate_moves_with_the_parameters(lab):
     noise_runs(lab)
     _, _, agent = study(lab)
@@ -509,6 +527,18 @@ def test_the_boundary_rate_moves_with_the_parameters(lab):
     ]
     assert loose["proposed"]["rate"] >= strict["proposed"]["rate"]
     assert strict["current"] == loose["current"]
+
+
+def test_what_if_proposed_rate_at_the_current_delta_equals_the_boundary_rate_for_the_current_rule(
+    lab,
+):
+    noise_runs(lab)
+    _, _, agent = study(lab)
+    same = lab.call(agent, "what_if", parameters={"delta": 0.05, "alpha": 0.05, "seeds": 4})  # fmt: skip
+    assert same["proposed_rate_at_current_delta"] == same["boundary_rate"]["current"]["rate"]  # fmt: skip
+    assert "zero_improvement_rate" not in same
+    looser = lab.call(agent, "what_if", parameters={"delta": 0.01})
+    assert looser["proposed_rate_at_current_delta"] >= looser["boundary_rate"]["current"]["rate"]  # fmt: skip
 
 
 def test_what_if_needs_enough_noise_runs(lab):

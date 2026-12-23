@@ -3369,6 +3369,20 @@ role says so. The rule stops an empty or repeated audit; whether an entry is rig
 judgment. Two failures were the test's own material: the skeptic test now plants the solver's true scores, and the reviewer's clean
 control checks its own precondition. *Reverse if:* reports gain table cells that need no re-derivation (then count only those).
 
+**D-155. `what_if` names its noise-run test and reports how the proposal treats a change at the current threshold (the lead, 23 Dec
+2026).** In the Claude site test a real investigator read `what_if`'s `outcome: {accepted: true}` as the candidate's verdict. That
+outcome tests the given trials as one arm against as many noise runs as there are trials (not the first `acceptance.seeds`, as D-142
+said). The key is now `against_noise_runs`, and the tool's description and the investigator's role say it is not a candidate's verdict
+and not a comparison with the current best. The boundary rate stays as the calibration check; it shifts one noise group by exactly its
+own delta and so does not depend on delta. `what_if` also returns `proposed_rate_at_current_delta`, made by
+`acceptance.boundary_rate(noise, proposed, shift=current delta)` from the same disjoint noise-run pairs and fixed-seed draw: how often
+the proposed rule accepts a change that improves by exactly the current threshold. Under the current rule that rate is the current
+boundary rate, so the investigator compares the two; a lower delta raises it, a higher one lowers it. A first version reported the
+acceptance rate at zero improvement instead; the review measured it at 0 under both rules for realistic noise (every delta of at least
+0 already accepts at or below the level there), so it could not show a loosening. The acceptance-rule guide has no test of this kind,
+so the rate is the lab's own addition. It uses no candidate score and no hidden run. *Reverse if:* the owner prefers the investigator
+to reason about delta unaided.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
