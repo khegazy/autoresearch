@@ -1497,3 +1497,68 @@ def test_a_staged_patched_copy_is_named_by_the_whole_hash_of_the_patch(lab):
     lab.call(agent, "what_if", trials=arm_runs(lab), patch=True)
     (job,) = lab.sub.what_if_jobs("WI")
     assert job.patch_sha256 in lab.sub.what_if_version(job, full=True) and job.patch_sha256 not in lab.sub.what_if_version(job)  # fmt: skip
+
+
+def test_a_decided_hidden_patch_request_reaches_neither_the_digest_nor_the_stand_in_but_its_investigator(
+    lab, tmp_path, monkeypatch
+):
+    """One approved and one rejected: no id, event or decision of either appears in what the digest is built from, in its text, or on the stand-in's pages."""
+    from datetime import UTC, datetime, timedelta
+
+    from autoresearch import digest as digest_module
+
+    owner, standin = pages(lab, tmp_path)
+    private_repo(lab)
+    agent, _ = patched_study(lab)
+    ids = []
+    for button in ("approve", "reject"):
+        approval = hidden_request(lab, agent)
+        sha = re.search(
+            rf"{approval}.*?request hash <code>([0-9a-f]{{64}})",
+            owner.get("/needs").text,
+            re.S,
+        ).group(1)
+        assert (
+            owner.act(
+                "/approval", request=approval, sha256=sha, button=button, reason="no"
+            ).status_code
+            == 200
+        )
+        ids.append(approval)
+    assert lab.sub.hidden_requests() == set(ids) and len(ids) == 2
+    built = []
+    real = digest_module.build_digest
+    monkeypatch.setattr(
+        digest_module, "build_digest", lambda state: built.append(state) or real(state)
+    )
+    written = digest_module.write_digest(
+        lab.sub, lambda: [], datetime.now(UTC) + timedelta(hours=1)
+    )
+    (state,) = built
+    assert (
+        state.events and state.decisions
+    )  # the filter leaves the rest of the journal and the log
+    assert not {e.subject for e in state.events} & set(ids) and not {
+        d.target for d in state.decisions
+    } & set(ids)
+    assert not [r for r in state.approval_requests if r.id in ids]
+    text = "".join(
+        p.read_text() for p in (lab.sub.notebook / "digests").glob(f"{written}*")
+    )
+    seen = (
+        standin.get("/timeline").text
+        + standin.get("/needs").text
+        + standin.get("/").text
+    )
+    for secret in (*ids, "hidden_patch_run"):
+        assert secret not in text and secret not in seen, secret
+    assert {
+        e["data"]["value"]
+        for e in lab.events("approval.decided")
+        if e["subject"] in ids
+    } == {"approve", "reject"}  # the investigator learns each outcome
+    assert {
+        e["data"]["agent"]
+        for e in lab.events("approval.decided")
+        if e["subject"] in ids
+    } == {agent.lab_id}

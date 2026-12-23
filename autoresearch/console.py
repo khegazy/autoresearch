@@ -1025,6 +1025,9 @@ class Console:
                     f"The journal could not be read ({type(error).__name__})."
                 )
             states: dict[str, Any] = {}
+            hidden = (
+                self.sub.hidden_requests()
+            )  # the stand-in is shown nothing of a hidden request
             for line in lines:
                 try:
                     e = Event.model_validate(line)
@@ -1033,7 +1036,11 @@ class Console:
                 cls = event_class(e)
                 if cls == "hidden" or (
                     self.standin
-                    and (e.event not in STANDIN_EVENTS or cls in OWNER_CLASSES)
+                    and (
+                        e.event not in STANDIN_EVENTS
+                        or cls in OWNER_CLASSES
+                        or e.subject in hidden
+                    )
                 ):
                     continue
                 if self.standin and e.event == "trial.state":
@@ -1259,8 +1266,9 @@ class Console:
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
+        hidden = self.sub.hidden_requests() if self.standin else set()
         return {
-            "approvals": [r for r, d in self.sub.approvals() if d is None and not (self.standin and r.subject.hidden)],
+            "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": sorted(

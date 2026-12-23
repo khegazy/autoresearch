@@ -384,12 +384,13 @@ def write_digest(
         for line in read_jsonl(sub.state_dir / "proxy" / "requests.jsonl")
         if line["refused_rule"] and since <= line["at"] < stamp
     )
+    hidden = sub.hidden_requests()  # the digest is read by agents: nothing of a hidden request (its events, decisions, listing)
     digest, body = build_digest(DigestState(
         since=since, until=stamp, day=until.date().isoformat(),
-        events=[Event.model_validate(e) for e in read_jsonl(sub.events.path)],
-        decisions=read_decisions(sub.decisions.path),
+        events=[e for line in read_jsonl(sub.events.path) if (e := Event.model_validate(line)).subject not in hidden],
+        decisions=[d for d in read_decisions(sub.decisions.path) if d.target not in hidden],
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
-        approval_requests=[request for request, _ in sub.approvals() if not request.subject.hidden],
+        approval_requests=[request for request, _ in sub.approvals() if request.id not in hidden],
         runs=list(sub.runs.values()),
         charges={t: c / 1000 for trial_ids in sub.batches().values() for t, c in sub.charges(trial_ids).items()},
         pools=pools,

@@ -2846,7 +2846,11 @@ only on `fault` requests, by the postdoc, a student with an allocation on the pr
 predicate, `Subject.hidden`, makes its `approval.needed` hidden class and keeps it out of the postdoc's `lab_state`
 (`waiting_for_professor.approvals`), the digest's `approval_requests` and the stand-in's `/needs` page and counts. The postdoc would
 otherwise learn when the owner decides it, which is when patched hidden scorings and their holds begin. `Subject.studied` (hidden, or a
-`study` in `change`) is the one test for "this page has an investigation and an owner-only section". *Reverse if:* the owner wants `problem` as an argument, floats allowed in approval changes, or `under_review` as a status the review code owns, or the postdoc is to see hidden requests.
+`study` in `change`) is the one test for "this page has an investigation and an owner-only section". Round 3 (security scan): hiding the request from the listings was not enough, because its events (`approval.needed`, `approval.decided`) and its
+decision-log entries also reached the digest and the stand-in's pages. `Submission.hidden_requests()` (the ids of the approvals whose `subject.hidden` is true) is now the one
+function: `write_digest` drops events whose `subject` and decisions whose `target` are in it (and the request from `approval_requests`), the postdoc's `lab_state` and the
+stand-in's `needs()` leave the request out, and the stand-in's timeline skips its events. The owner's console keeps everything, and the request's investigator still
+gets `approval.decided` (it is addressed to it by `data.agent`). *Reverse if:* the owner wants `problem` as an argument, floats allowed in approval changes, or `under_review` as a status the review code owns, or the postdoc is to see hidden requests.
 
 **D-141. Patched scorings in the one scorer and how they are timed (package G, 22 Dec 2026).**
 A what-if scoring of visible trials (`WI-`) is a scorer unit queued after every visible scoring and before every hidden one; it uses the
