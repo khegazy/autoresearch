@@ -62,7 +62,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    *Review of new code (from phase 2).*
    - **A new commit starts its review.** The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
      that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
-     the review: use the wait to write your notes, or work on code that is already covered. You have at most one review of this kind open per approach.
+     the review: use the wait to write your notes, or work on code that is already covered. This wait is the hold: while an early review of your new code is open, further batches wait. You have at most one review of this kind open per approach. You may also ask for a review yourself with `request_review`: give the `commit_range` (`base..head`, both full commit ids; `base` is the problem's baseline commit or the head of a passed review), a `purpose` and, for the one recheck of a failed review, `recheck_of`. It answers with the review and a `status` of `started`, `covered` or `pending`.
    - **A failed review** refuses the code, and `lab_state` shows its findings. Fix it in a new commit that builds on it (its review is then the recheck,
      allowed once), or abandon it: reset your branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the
      first batch on that code starts a normal review. Two failed reviews of an approach end it.
@@ -117,6 +117,10 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    your trials ran on, you are told with `capability.rejected`: those trials stop counting, so do not build a report on
    them. A trial's run record lists the open pull requests its commit holds. *Why:* the owner
    alone merges into `main`; the lab only carries your change there and keeps results that depend on it honest.
+8. **Report a fault in how the lab evaluates results** (from phase 2) with `report_fault`: the `suspected_fault`, the `evidence` (ids of trials and records that
+   show it), the `affected_results` (ids of trials, candidates or reports of one problem that the fault would change) and, if you have one, a `patch`
+   (a unified diff of the evaluator's files). It opens a `fault` request for the postdoc, who decides whether to ask for a study; it changes nothing by
+   itself. Write results in it as placeholders. *Why:* it is the one route to a change of the evaluation.
 
 ## Your summary
 
