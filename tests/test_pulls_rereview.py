@@ -1,8 +1,8 @@
 # ruff: noqa: F811  (``gh``, ``rv`` and ``make_rig`` are fixtures imported for pytest, and each test names one)
 """Second adversarial review of package F: the fixes of the first review and of the security scan (D-143 (19) to (30)).
 
-Written by a reviewer with a fresh context. Each test states the failure it looks for; a test marked ``xfail(strict=True)`` shows a defect that is in
-the code now. The rig is ``tests/test_pulls.py``'s: the real checkers and git repositories, and a fake GitHub on ``httpx.MockTransport``.
+Written by a reviewer with a fresh context. Each test states the failure it looks for; a test that failed when it was written is
+kept as the regression test of its fix. The rig is ``tests/test_pulls.py``'s: the real checkers and git repositories, and a fake GitHub on ``httpx.MockTransport``.
 """
 
 from __future__ import annotations
@@ -36,10 +36,6 @@ def polled(gh, times=1):
 # ------------------------------------------------------------------------------------ 1. a rejected change and main
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="blocked() does not drop a rejected head that main now holds: every new commit on main is blocked",
-)
 def test_a_rejected_head_that_main_later_holds_does_not_block_all_new_work(gh):
     """The owner reopens PR-7 on GitHub after it was rejected and merges it; the lab adopts the new ``main`` at the next merge it sees (``fetch_main``).
 
@@ -79,10 +75,6 @@ def test_a_recommit_buried_under_a_revert_of_a_revert_and_a_merge_is_still_block
 # ------------------------------------------------------------------------------------ 2. the head on record before the push
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a failed push leaves the record's head at a commit GitHub never had; the poll does not correct it",
-)
 def test_a_failed_push_does_not_leave_the_record_at_a_head_github_never_had(gh):
     """The new head h2 is written into ``heads`` before the push (D-143 (28)); the push fails, the refusal says "nothing was changed".
 
@@ -107,7 +99,8 @@ def test_a_failed_push_does_not_leave_the_record_at_a_head_github_never_had(gh):
             gh.open()
     assert (
         refused.value.code == "github_unavailable"
-        and "nothing was changed" in refused.value.reason
+        and "nothing reached GitHub" in refused.value.reason
+        and "nothing was changed" not in refused.value.reason
     )
     assert git(gh.bare, "rev-parse", "refs/heads/lab/A-001") == h1 != h2
     gh.fake.merge(7)  # the owner merges what GitHub shows
@@ -119,10 +112,6 @@ def test_a_failed_push_does_not_leave_the_record_at_a_head_github_never_had(gh):
 # ------------------------------------------------------------------------------------ 3. GitHub's answers
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the poll appends GitHub's head with model_copy (no validation); a non-40-hex sha breaks every later read of the records",
-)
 def test_a_head_sha_that_is_not_a_full_commit_id_does_not_corrupt_the_record(gh):
     """GitHub's ``head.sha`` is not checked against ``records.Commit`` before it goes into ``heads``: ``checkers.has`` accepts any revision (an abbreviated
     id, a branch name), and ``model_copy(update=...)`` does not validate. The record is written; ``records()`` then raises for every caller (the step,
@@ -137,10 +126,6 @@ def test_a_head_sha_that_is_not_a_full_commit_id_does_not_corrupt_the_record(gh)
 # ------------------------------------------------------------------------------------ 4. one pull request's failure and the others
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="only ODD is caught per pull request: a git failure (RuntimeError) in fetch_main stops every later poll, the rejection and the tag step, and the owner is never told",
-)
 def test_a_git_failure_on_one_merged_pull_request_does_not_stop_the_rejection_of_the_next(
     gh,
 ):
@@ -155,9 +140,9 @@ def test_a_git_failure_on_one_merged_pull_request_does_not_stop_the_rejection_of
     gh.fake.merge(7)
     gh.fake.close_on_github(8)
     escaped = polled(gh, 4)
-    assert escaped  # serve logs each of these and goes on
+    assert not escaped  # a failure of one pull request is counted, never raised
     rejected = {d.target for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"}  # fmt: skip
-    assert "PR-8" in rejected or gh.events("github.failed")
+    assert "PR-8" in rejected and gh.events("github.failed")
 
 
 def test_the_lost_record_take_up_ignores_a_pull_request_of_another_repository(gh):
