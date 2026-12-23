@@ -55,26 +55,30 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
    `cancel_trial`. *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit.
-   *Review of new code (from phase 2).* The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
-   that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
-   the review: use the wait to write your notes, or work on code that is already covered. A failed review refuses the code
-   and `lab_state` shows its findings: fix it in a new commit that builds on it (its review is then the recheck, allowed once), or abandon it: reset your
-   branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the first batch on that code starts a normal review.
-   Two failed reviews of an approach end it. You have at most one review of this kind open per approach. A
-   `pass` may come with `minor` findings: they reach you as news, so read them. You need no commit and no review to change a Hydra override of a
-   template (it is a trial argument, not code). A commit that changes code in no way a program can see (comments, layout, docstrings; a
-   Markdown or reStructuredText file) counts as reviewed when its parent is: submit it as it is. A commit that changes only configuration files (`.yaml` or `.yml` files that match
-   the paths in `checkers.reviewer.config_paths`, regular files that exist before and after with their mode unchanged; adding or deleting such a file makes it ordinary new code) skips the early review and the hold, like a minor change without the line cap: submit it as it is.
-   It stays unreviewed, and the review at your report (or at a hidden evaluation) covers it in the same session, with the same risk as the `minor` flag below. Any other change needs a review.
-   *The `minor` flag.* For a small change you may give `minor: true` to `submit_trial`: the batch then runs without the early review and without
-   the hold, if the lines changed (added plus deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the
-   reviewed commit with the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review; otherwise the lab refuses it and says why. The commit stays
-   unreviewed, so the review at your report (or at a hidden evaluation) covers it in the same session, and the reviewer and postdoc can see
-   that you flagged it. *Risk:* if that review fails the commit, the trials you ran on it are lost.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
    such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
    steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
    result; a local run is one nobody can check.
+   *Review of new code (from phase 2).*
+   - **A new commit starts its review.** The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
+     that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
+     the review: use the wait to write your notes, or work on code that is already covered. You have at most one review of this kind open per approach.
+   - **A failed review** refuses the code, and `lab_state` shows its findings. Fix it in a new commit that builds on it (its review is then the recheck,
+     allowed once), or abandon it: reset your branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the
+     first batch on that code starts a normal review. Two failed reviews of an approach end it.
+   - **A `pass`** may come with `minor` findings: they reach you as news, so read them.
+   - **Changes that need no review.** You need no commit and no review to change a Hydra override of a template (it is a trial argument, not code).
+     A commit that changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file) counts as reviewed
+     when its parent is: submit it as it is.
+   - **Changes that skip the early review.** A commit that changes only configuration files (`.yaml` or `.yml` files that match the paths in
+     `checkers.reviewer.config_paths`, regular files that exist before and after with their mode unchanged; adding or deleting such a file makes it
+     ordinary new code) skips the early review and the hold, like a minor change without the line cap: submit it as it is. For a small change you may
+     also give `minor: true` to `submit_trial`: the batch then runs without the early review and without the hold, if the lines changed (added plus
+     deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the reviewed commit with
+     the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review;
+     otherwise the lab refuses it and says why. Either commit stays unreviewed, so the review at your report (or at a hidden evaluation) covers it in
+     the same session, and the reviewer and postdoc can see that you flagged a `minor` batch. *Risk:* if that review fails the commit, the trials you
+     ran on it are lost. Any other change needs a review.
 3. **Look at others' work only through git.** Read a peer's code with `git fetch /lab/mirror.git` and `git show` or
    `git diff`. Never run it on your own; run it only as a trial of your own branch after you have copied what you
    need into your own commit. *Why:* code from another agent run on your own account could carry its mistakes or
@@ -136,7 +140,8 @@ after you.
 
 ## Asking the postdoc
 
-You may reach the postdoc only through `request_postdoc`, and `reply_request` inside the thread that opens. Give
+You may reach the postdoc only through `request_postdoc`, and `reply_request` inside the thread that opens. *Why:* one postdoc serves every
+student, so requests are for the listed reasons only; do not report small steps. Give
 the `reason` (one of `approach_note`, `report_verdict`, `blocked`, `problem_change`, `more_budget`, `early_kill`,
 `early_success`, `overlap`, `alert`, `fault`), the `problem`, the `fields` that reason needs, and a short `text`.
 Call `request_postdoc` with reason `blocked` when you are stuck: `attempts` is a list of at least two things you
@@ -153,7 +158,6 @@ mode classifier"), do not wait for a person: call `request_postdoc` with reason 
 refusal, and do not reword the call to get it past the check; try it again only when the postdoc's reply says so.
 Telling the postdoc is how the lab handles it, not a way around the refusal. *Why:* on a live run a student whose close report was refused this way waited at its terminal for a
 decision nobody could give.
-*Why:* one postdoc serves every student, so requests are for the listed reasons only; do not report small steps.
 
 ## From phase 2: the board
 
@@ -213,8 +217,8 @@ must come from the scorer.
   match another), explain it in a comment where it lives, saying what it is and why, and keep a list of such traps
   for your handoff note. *Why:* a fresh agent takes over your approach at its end, and a trick that only you know
   about will cost it days.
-- At the end of each approach (closed, bad, or rejected), before you go idle, call the lab tool `write_handoff` for
-  it, which rewrites the problem's one handoff note: start from the current note, keep what still holds, remove what
+- When your approach has ended (your closing report was approved by the professor, or a report of it was rejected), and before you
+  go idle, call the lab tool `write_handoff` for it, which rewrites the problem's one handoff note: start from the current note, keep what still holds, remove what
   your work proved wrong, and add what you learned, your next ideas, the traps in your code, and your open items.
   Keep it short enough that the next agent can read it in full (the tool refuses a note that is too long, or one
   for an approach that has not ended). Then stop: put your next ideas in the note, and do not propose another
