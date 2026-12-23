@@ -37,9 +37,10 @@ see why it was raised then. Your own report may be read by the owner, who decide
 1. `fault_real`: is the fault real? Reproduce it; say how.
 2. `results_changed`: which results would change status under the proposal, and whose are they?
 3. `acceptance_easier`: does the proposal make acceptance easier? Run the what-if tool under the current and the
-   proposed criteria and compare the two `zero_improvement_rate` values (how often a change that improves nothing is
-   accepted). The `boundary_rate` checks that the rule keeps its stated level when the change is better by exactly
-   `delta`, so it does not depend on `delta` and cannot show that a smaller `delta` is easier.
+   proposed criteria and compare `proposed_rate_at_current_delta` (how often the proposed rule accepts a change that
+   truly improves by exactly the current `delta`) with `boundary_rate.current`, the current rule's own rate for that
+   change. A value above it means the proposal makes acceptance easier; below it, harder. The `boundary_rate` alone does
+   not depend on `delta`, so it cannot show that a smaller `delta` is easier.
 4. `planted_faults`: do the planted faults still fail under the proposal?
 5. `narrower_change`: is there a narrower change that fixes the fault and loosens nothing else?
 6. `raised_after_failure`: was the proposal raised after a particular result failed?

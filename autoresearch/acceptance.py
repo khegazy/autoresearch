@@ -279,9 +279,10 @@ def boundary_rate(
 ) -> tuple[float, int]:
     """Return the share of comparisons that the rule accepts when one noise arm is shifted by ``shift``, from one arm's noise runs (``what_if``; spec Sec. 5.5.7, item 4).
 
-    With the default ``shift=None`` (shift by ``delta``) this is the boundary rate. With ``shift=0.0`` it is the rate of accepting a
-    change that improves nothing, which falls as ``delta`` grows; that second use is this lab's own addition, not a test of the
-    acceptance-rule guide (its test 1 only warns that a plain baseline-against-baseline run cannot check the stated rate).
+    With the default ``shift=None`` (shift by ``delta``) this is the boundary rate, which does not depend on ``delta``. With
+    ``shift`` set to another rule's ``delta`` it is the rate at which this rule accepts a change that truly improves by that much,
+    which does depend on ``delta``; ``what_if`` uses it to show whether a proposed ``delta`` is easier than the current one. That
+    second use is this lab's own addition, not a test of the acceptance-rule guide (the guide has no test that depends on ``delta``).
 
     The boundary test of the acceptance-rule guide ("Tests to run on the rule before launch", item 1): the baseline is compared
     with a copy of itself whose scores are lower (better) by exactly ``delta``, and the rule should accept about its level. Here the

@@ -334,8 +334,9 @@ class Investigator:
 
         Returns, for visible trials, their scores and whether the rule would accept them as one arm against as many noise runs (``against_noise_runs``),
         under the current and the given parameters; the boundary rates of both (the rule's level when the second arm is better by exactly ``delta``,
-        which does not depend on ``delta``); the zero-improvement rates of both (the share of noise-against-noise comparisons with no true
-        improvement that the rule accepts, which falls as ``delta`` grows); and ``owner_only``, how many distinct existing candidates you named (that count
+        which does not depend on ``delta``); ``proposed_rate_at_current_delta`` (the share of comparisons the proposed rule accepts when the
+        change truly improves by exactly the current ``delta``: above ``boundary_rate.current`` the proposal makes acceptance easier, below
+        it harder); and ``owner_only``, how many distinct existing candidates you named (that count
         depends on the names alone, so no number of calls tells you a hidden score or when a hidden run ended).
         """
         sub, trials = self.sub, self.trials
@@ -373,11 +374,8 @@ class Investigator:
         )  # kept for the study's ``owner_only_candidates``
         try:
             cases, noise = trials.noise_grid(problem)
-            for key, shift in (
-                ("boundary_rate", None),
-                ("zero_improvement_rate", 0.0),
-            ):  # the second is the rate for a change that improves nothing; it depends on delta
-                out[key] = {name: dict(zip(("rate", "comparisons"), boundary_rate(noise, p["delta"], p["alpha"], p["seeds"], shift=shift), strict=True)) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
+            out["boundary_rate"] = {name: dict(zip(("rate", "comparisons"), boundary_rate(noise, p["delta"], p["alpha"], p["seeds"]), strict=True)) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
+            out["proposed_rate_at_current_delta"] = boundary_rate(noise, proposed["delta"], proposed["alpha"], proposed["seeds"], shift=current["delta"])[0]  # fmt: skip
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
         for t in a.trials:
