@@ -44,6 +44,7 @@ from autoresearch.flow_tools import (
     FlowTools,
     finding_view,
     hold_audit,
+    leaves,
     unaudited,
 )
 from autoresearch.git_fetch import lab_git
@@ -1416,8 +1417,19 @@ class Checkers:
         return FlowTools.make(cls, id=number, created_at=utc_now(), **fields)
 
     def write_audit(self, agent: Agent, a: WriteAudit) -> dict[str, Any]:
-        """Store the skeptic's audit (spec Sec. 5.5.2); ``rerun_trial`` must be its own ``skeptic_rerun``. Ends the session."""
+        """Store the skeptic's audit (spec Sec. 5.5.2); ``rerun_trial`` must be its own ``skeptic_rerun``. Ends the session.
+
+        An audit of a report re-derives every number of its tables (Plan L551): ``rederived`` holds at least one entry per
+        placeholder cell, or the audit is refused with the cells listed, so an audit that checks nothing cannot pass as one.
+        """
         assignment = self.open_assignment(agent)
+        if assignment.target.startswith("RP-"):
+            report = self.sub.find(Report, assignment.target)[0]
+            cells = [
+                x for x in leaves(report.tables) if isinstance(x, str) and "{{" in x
+            ]
+            if len(a.rederived) < len(cells):
+                raise Refusal("invalid", f"rederived holds {len(a.rederived)} entries; {assignment.target}'s tables have {len(cells)} placeholder cells ({', '.join(cells)}): re-derive each one, naming it as '<table> / <row>'")  # fmt: skip
         if a.rerun_trial and not any(
             t == a.rerun_trial
             and r.student == agent.lab_id
