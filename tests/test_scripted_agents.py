@@ -16,7 +16,7 @@ from autoresearch.sessions import LabManagerConfig
 
 from helpers import DUMMY_TOKEN, make_control, running_ok, stop_serve, wait_for
 from test_lab_manager import _edit
-from test_phase1_join import sockets_up, templated_lab
+from test_phase1_join import log_in, sockets_up, templated_lab, uds
 from test_sessions2 import POSTDOC, S1, SCRIPTED, run_calls
 
 STUDENT3 = "student3-g1"
@@ -227,11 +227,13 @@ def test_serve_refuses_a_role_file_others_can_read_before_it_takes_the_lock(
     )
 
 
-def test_serve_runs_a_stand_in_lab_with_one_scripted_student_and_tells_the_owner(
+def test_serve_runs_a_stand_in_lab_with_one_scripted_student_and_no_agent_or_page_can_tell(
     lab, role_file
 ):
-    """End to end: the postdoc and the stand-in run the fake ``claude`` with the real token, student1 the scripted command; the
-    owner event of the start names the scripted slot."""
+    """End to end: the postdoc and the stand-in run the fake ``claude`` with the real token, student1 the scripted command. Which
+    slot is scripted is for the owner alone: after the start nothing the stand-in or an agent can read (the event journal, which the
+    pinger routes to the stand-in's inbox and the catch-up and ``lab_state`` read, the inbox, the notebook, the stand-in's console
+    pages, the other agents' homes) says that any agent is scripted or names the role file or its folder."""
     templated_lab(lab, standin=True)
     _edit(lab, lambda d: d["lab_manager"].update(scripted={"student1": {"command": SCRIPTED, "role_file": str(role_file)}}))  # fmt: skip
     lab.sockets = start(lab.private, base=lab.holder)
@@ -252,11 +254,38 @@ def test_serve_runs_a_stand_in_lab_with_one_scripted_student_and_tells_the_owner
         lambda: log.exists() and '"lab_manager.restarted"' in log.read_text(),
         "the owner event of the start",
     )
-    events = [
-        json.loads(line)
-        for line in log.read_text().splitlines()
-        if '"lab_manager.restarted"' in line
-    ]
-    assert len(events) == 1 and events[0]["data"] == {"scripted": ["student1"]} and "TEST LAB: student1" in events[0]["summary"]  # fmt: skip
-    wait_for(lambda: (lab.scratch / "agents" / S1 / "home" / "scripted.txt").exists(), "the scripted command")  # fmt: skip
+    wait_for(
+        lambda: (lab.scratch / "agents" / S1 / "home" / "scripted.txt").exists(),
+        "the scripted command",
+    )
+    client = uds(lab.sockets / "standin" / "console.sock")
+    assert (
+        log_in(
+            client,
+            (lab.private / "secrets" / "standin_console_password").read_text().strip(),
+        ).status_code
+        == 303
+    )
+    seen = {"events": log.read_text(), **{page: client.get(page).text for page in ("/", "/agents", "/timeline", "/digest", "/settings")}}  # fmt: skip
+    for folder in (lab.scratch / "standin", lab.root / "notebook", lab.scratch / "agents" / POSTDOC):  # fmt: skip
+        for path in folder.rglob("*"):
+            if path.is_file() and path.stat().st_size < 1_000_000:
+                seen[str(path)] = path.read_text(errors="replace")
+    assert (
+        S1 in seen["/agents"] and "lab_manager.restarted" in seen["events"]
+    )  # the pages and the journal were read, not empty
+    for name, text in seen.items():
+        for word in (
+            "scripted",
+            "TEST LAB",
+            "planter",
+            "scenario",
+            str(role_file.parent),
+        ):
+            assert word not in text.replace("scripted.txt", ""), (name, word)
+    for other in (POSTDOC, "standin"):
+        info = lab.container(f"test-lab--{other}")
+        assert str(role_file.parent) not in " ".join(info["args"]) + json.dumps(
+            info["volumes"]
+        )
     stop_serve(lab)

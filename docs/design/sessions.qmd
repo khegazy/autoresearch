@@ -333,8 +333,8 @@ other agents' launches are checked as before (a real `claude` with the placehold
 `/opt/lab/role.md` of that slot's containers alone: it may hold what no other agent may read (the planter's scenario). It must lie
 outside the public repository, be mode 600 in a mode-700 folder of yours and not a link (`ScriptedAgent.check_role_file`, checked by
 `serve` before it takes the lock and by every start). `LabYaml` refuses the key unless `lab.professor` is `stand_in`. A `reload`
-that changes it is refused, as for `agent_command`, and `lab_manager.restarted` names the scripted slots (summary "TEST LAB: ..."
-and `data.scripted`). A lab that sets `usage.probe_command` still needs the placeholder in its token file, so it cannot also run a
+that changes it is refused, as for `agent_command`. Which slot is scripted is for the owner alone: `serve` names the slots in its own log
+and in no event (an event reaches the stand-in's inbox and the agents' catch-up), and no page, digest or tool shows the setting. A lab that sets `usage.probe_command` still needs the placeholder in its token file, so it cannot also run a
 real `claude` for another slot. *Tested* in `tests/test_scripted_agents.py`.
 
 ## 3. The lock record and the sockets folder

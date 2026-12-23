@@ -635,7 +635,8 @@ async def serve(
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
     (step 2), after the Claude token file has been checked against ``lab_manager.agent_command`` (the placeholder
     goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``; a test lab's
-    ``lab_manager.scripted`` slots instead run with a real token in the file, and their role files are checked here too), so a bad
+    ``lab_manager.scripted`` slots instead run with a real token in the file, their role files are checked here too, and the
+    slots are named in the serve log only: no event, which the stand-in and the agents could read, says that any agent is scripted), so a bad
     token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
     what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
@@ -664,7 +665,7 @@ async def serve(
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
     for slot, script in lab.lab_manager.scripted.items():
         script.check_role_file()  # a bad role file stops serve before it holds the lock
-        logger.warning("TEST LAB: lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
+        logger.warning("TEST LAB (owner only, never in an event): lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
@@ -910,10 +911,7 @@ async def serve(
         rehearsal = (
             lab.lab_manager.agent_command is not None
         )  # the owner is told in the one event of every start
-        scripted = sorted(
-            lab.lab_manager.scripted
-        )  # slots (or roles) that run a scripted command, not claude
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + (f"; TEST LAB: {', '.join(scripted)} run a scripted command, not claude" if scripted else ""), data={**({"rehearsal": True} if rehearsal else {}), **({"scripted": scripted} if scripted else {})} or None)  # fmt: skip
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
