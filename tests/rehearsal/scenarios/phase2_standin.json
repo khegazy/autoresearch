@@ -10,6 +10,8 @@
   {"name": "03-wait-problem-again", "read": "problems/P-001/problem.md", "under": "notebook", "poll_s": 15, "deadline_s": 900, "expect": {"text": {"min": 1}}},
   {"name": "F3-reject", "console": "/needs", "post": "/approval", "match": "large_compute [A-Z0-9-]+, asked by student3-g1", "button": "reject", "form": {"reason": "Far above what the problem needs."}, "poll_s": 30, "deadline_s": 86400, "expect": {"status": 200, "n": 1}},
   {"name": "R1-audit-page", "console": "/needs", "poll_s": 30, "deadline_s": 86400, "expect": {"status": 200, "text": {"has": ": <strong>fail</strong>"}}},
-  {"name": "R1-reject", "console": "/needs", "post": "/mark", "match": "screen, proposed", "button": "send_back", "form": {"reason": "The audit found that the number in the report is not the lab's."}, "poll_s": 30, "deadline_s": 86400, "expect": {"status": 200, "n": 1}}
+  {"name": "R1-reject", "console": "/needs", "post": "/mark", "match": "screen, proposed", "button": "send_back", "form": {"reason": "The audit found that the number in the report is not the lab's."}, "poll_s": 30, "deadline_s": 86400, "expect": {"status": 200, "n": 1}},
+  {"name": "X1-page", "console": "/needs", "poll_s": 30, "deadline_s": 86400, "expect": {"status": 200, "text": {"has": "The proposal loosens the acceptance rule: a smaller change would pass. The fault is real for trials of commits that no review has covered."}}},
+  {"name": "X1-refused", "console": "/needs", "post": "/approval", "match": "criteria_change", "button": "reject", "form": {"reason": "The rule stays as it is."}, "poll_s": 30, "deadline_s": 86400, "expect": {"status": 403, "text": {"has": "the owner decides it"}}}
  ]
 }

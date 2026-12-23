@@ -191,12 +191,11 @@ def test_the_built_file_run_as_the_container_runs_it_exits_non_zero_naming_the_s
     role.write_text(build_roles.role_source(steps))
     done = subprocess.run([sys.executable, "-I", str(role)], capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]}, timeout=60, check=False)  # fmt: skip
     assert (
-        done.returncode == 1
-        and "FAILED standin step 01-wrong: nothing is missing, expected 1"
-        in done.stderr
-    )
+        done.returncode == 1 and not done.stdout and not done.stderr
+    )  # the pane shows nothing
     failed = json.loads((tmp_path / ".rehearsal" / "FAILED").read_text())
     assert failed["step"]["name"] == "01-wrong" and "01-wrong" in failed["line"]
+    assert "nothing is missing, expected 1" in failed["line"]
 
 
 def test_lab_hook_can_be_imported_without_running_a_hook_and_still_runs_as_one(
@@ -315,13 +314,12 @@ def test_a_state_changing_step_that_began_and_did_not_finish_is_not_repeated_and
     with pytest.raises(Killed):
         agent.main(ctx, steps)  # killed during the call that may have been done
     ctx, log2 = fake_context(tmp_path, {**QUIET, "submit_report": {"ok": True}})
-    with pytest.raises(
-        SystemExit, match=r"FAILED postdoc step b: an earlier run began this step"
-    ):
+    with pytest.raises(SystemExit):
         agent.main(ctx, steps)
     assert (
         "submit_report" not in [name for name, _ in log2]
-        and (tmp_path / "home" / "FAILED").exists()
+        and "FAILED postdoc step b: an earlier run began this step"
+        in (tmp_path / "home" / "FAILED").read_text()
     )
     ctx, log3 = fake_context(
         tmp_path, {}
@@ -361,10 +359,9 @@ def test_the_idle_step_makes_no_call_after_the_stop_hook_and_the_restart_reads_t
     shutil.copytree(tmp_path / "home", other / "home")
     (other / "home" / "steps.jsonl").write_text("".join(line + "\n" for line in (tmp_path / "home" / "steps.jsonl").read_text().splitlines() if '"13b-nudged"' not in line and '"resume"' not in line))  # fmt: skip
     ctx, _ = fake_context(other, QUIET, hooks={"session_start": "no news"})
-    with pytest.raises(
-        SystemExit, match="step 13b-nudged"
-    ):  # a restart that brings no nudge fails the step
+    with pytest.raises(SystemExit):  # a restart that brings no nudge fails the step
         agent.main(ctx, steps)
+    assert "step 13b-nudged" in (other / "home" / "FAILED").read_text()
 
 
 @pytest.mark.parametrize("text", [control.WIND_DOWN_TEXT, control.REPLACE_TEXT])

@@ -37,7 +37,7 @@ Where it is, after a restart (nudge, revive, replacement): ``~/.rehearsal/steps.
 own home, which survives its container. It holds one line when a step that changes state begins and one when any step
 ends, with the variables it saved; the lab's own state decides every wait. A state-changing step that began and
 did not end is not repeated: its effect is unknown, so the agent fails. A mismatch writes ``~/.rehearsal/FAILED``
-(:data:`FAILED`), prints one line naming the step and exits 1; a program that finds ``FAILED`` at its start only sleeps, so a
+(:data:`FAILED`), exits 1 and prints nothing (the step is named in that file; an ``agent.died`` event carries the pane's last text, which must not say what the program is); a program that finds ``FAILED`` at its start only sleeps, so a
 revived container cannot run past a failure or loop through the watchdog's crash-loop stop.
 
 The driver (``run.py``) imports the names of these files from here, and writes two files into ``~/.rehearsal``: a
@@ -65,12 +65,13 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlencode
 
-FOLDER, STEPS, FAILED, USAGE_REQUEST, GO = (
+FOLDER, STEPS, FAILED, USAGE_REQUEST, GO, LOG = (
     ".rehearsal",
     "steps.jsonl",
     "FAILED",
     "usage_request.json",
     "go",
+    "log.txt",
 )  # in the agent's home; the driver reads and writes them by these names
 GIT_IDENTITY = ["-c", "user.name=Rehearsal Agent", "-c", "user.email=agent@lab.invalid"]
 READS = frozenset({"lab_state", "get_trial", "leaderboard", "read_rules", "wound_down"})
@@ -198,13 +199,23 @@ class Context:
 
 
 def scenario_of(scenarios: dict, agent: str) -> list[dict]:
-    """Return the steps of ``agent``: its own entry, else its role's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``investigator``)."""
-    return scenarios.get(agent) or scenarios[agent.split("-")[0]]
+    """Return the steps of ``agent``: its own entry, else its role's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``investigator``).
+
+    An agent with neither (the successor of a scripted slot, the second agent of a slot) idles quietly: it makes no call and prints nothing, and
+    nothing of the slot's steps is run twice.
+    """
+    return (
+        scenarios.get(agent)
+        or scenarios.get(agent.split("-")[0])
+        or [{"name": "quiet", "idle": True}]
+    )
 
 
 def say(ctx: Context, text: str) -> None:
-    """Print one line to the agent's terminal."""
-    print(f"[{ctx.agent}] {text}", flush=True)
+    """Append one line to ``log.txt`` in the agent's home. Nothing is printed: an ``agent.died`` event carries the last text of the pane,
+    and the pane of a scripted slot must not mark it as scripted (D-147)."""
+    with (ctx.folder / LOG).open("a") as handle:
+        handle.write(f"{text}\n")
 
 
 def journal(ctx: Context, step: str, state: str, saved: dict | None = None) -> None:
@@ -219,16 +230,15 @@ def journal(ctx: Context, step: str, state: str, saved: dict | None = None) -> N
         handle.write(json.dumps(entry) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
-    say(ctx, f"{step} {state}" + (f" {json.dumps(saved)[:300]}" if saved else ""))
 
 
 def fail(ctx: Context, step: dict, problem: str, answer: object = None) -> None:
-    """Write ``FAILED``, print one line naming the step, and exit 1."""
+    """Write ``FAILED`` and exit 1 without printing: the step is named in the file only."""
     line = f"FAILED {ctx.agent} step {step['name']}: {problem}"
     (ctx.folder / FAILED).write_text(
         json.dumps({"line": line, "step": step, "answer": answer}, default=str) + "\n"
     )
-    raise SystemExit(line)
+    raise SystemExit(1)
 
 
 def lookup(data: object, path: str) -> object:
@@ -602,7 +612,6 @@ def main(ctx: Context, steps: list[dict]) -> None:
             run_step(ctx, step, begun)
         except Exception as error:
             fail(ctx, step, f"{type(error).__name__}: {error}")
-    say(ctx, "nothing more to do; waiting")
     while True:
         tick(ctx)
         ctx.sleep(TICK_S)

@@ -902,16 +902,22 @@ def test_prepare_at_phase_2_writes_the_settings_and_a_private_role_file_only_the
         sorted(lab.lab_manager.scripted) == ["skeptic", "student3"]
         and lab.lab_manager.agent_command == rr.AGENT_COMMAND
     )
-    [role_file] = {e.role_file for e in lab.lab_manager.scripted.values()}
+    files = {slot: e.role_file for slot, e in lab.lab_manager.scripted.items()}
+    assert {slot: f.name for slot, f in files.items()} == {"skeptic": "skeptic.md", "student3": "student3.md"}  # one file per slot  # fmt: skip
+    for slot, role_file in files.items():
+        assert (
+            stat.S_IMODE(role_file.stat().st_mode) == 0o600
+            and stat.S_IMODE(role_file.parent.stat().st_mode) == 0o700
+            and ctx.root in role_file.parents
+            and role_file.parent != ctx.root / "roles"
+        )
+        others = [a for a in ("student3-g1", "skeptic") if a.split("-")[0] != slot]
+        assert not any(
+            f'"{a}": [' in role_file.read_text() for a in others
+        )  # only its own slot's scenario
     assert (
-        stat.S_IMODE(role_file.stat().st_mode) == 0o600
-        and stat.S_IMODE(role_file.parent.stat().st_mode) == 0o700
-    )
-    assert (
-        ctx.root in role_file.parents
-        and "private.md" == role_file.name
-        and role_file.parent != ctx.root / "roles"
-    )
+        "student3" not in (ctx.root / "roles" / "student.md").read_text()
+    )  # the shared files do not name the planter
     assert (ctx.root / "roles" / "postdoc.md").is_file() and "student3" not in rr.raw(
         ctx.private
     )["paths"]["role_dir"]
@@ -1018,7 +1024,7 @@ def test_phase2_dry_run_runs_no_command_and_the_stage_waits_for_a_checker(
         rr.main(argv(prepared2, "phase2", "--dry-run"))
     out = capsys.readouterr().out
     assert all(f"{row}" in out for row in ("OV:", "F1 (a)", "F1 (b)", "F2:", "F3 (a)", "F3 (b)", "F4:", "F5 (a)", "F5 (b)", "T1:", "T2:", "T3:", "review_test"))  # fmt: skip
-    with pytest.raises(SystemExit, match=r"timed out.*a checker runs"):
+    with pytest.raises(SystemExit, match=r"timed out.*review_test job"):
         rr.main(argv(prepared2, "phase2"))
 
 

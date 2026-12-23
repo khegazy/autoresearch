@@ -9,9 +9,10 @@ is always a valid Python literal, so JSON's ``true``, ``false`` and ``null`` nee
 import json
 from pathlib import Path
 
+from autoresearch.lab_manager import PUBLIC_REPO
+
 HERE = Path(__file__).parent
 PREFIX = "phase2_"  # the Phase 2 scenarios in ``scenarios/``; Phase 1's have no prefix
-PUBLIC_REPO = HERE.parents[1]
 
 
 def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict]:
@@ -83,26 +84,29 @@ def build_role_files(
     return written
 
 
-def build_private_role_file(folder: Path, out: Path) -> Path:
-    """Write ``out``, one role file with every scenario of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder).
+def build_private_role_file(folder: Path, out: Path, slot: str | None = None) -> Path:
+    """Write ``out``, a role file with the scenarios of the private ``folder``, for ``lab_manager.scripted`` (mode 600, in a mode-700 folder).
 
     The folder holds what no agent or the stand-in may read (the planter's scenario), so it must lie outside the public repository, and the
-    file is made where only the owner reads it. The lab mounts it into the container of that slot alone.
+    file is made where only the owner reads it. The lab mounts it into the container of that slot alone, so each slot gets a file of its own
+    (``slot``: the id up to the first ``-``, ``student3``) that holds only that slot's scenarios; without ``slot`` it holds all of them.
 
     Raises
     ------
     ValueError
-        If ``folder`` or ``out`` is inside the public repository, or ``folder`` holds no scenario.
+        If ``folder`` or ``out`` is inside the public repository, ``folder`` holds no scenario of the slot, or the folder of ``out`` exists
+        and is not mode 700 (it is never changed: that could close a shared folder).
     """
     if any(p.resolve().is_relative_to(PUBLIC_REPO) for p in (folder, out)):
         raise ValueError(
             f"{folder} and {out} must lie outside the public repository {PUBLIC_REPO}"
         )
-    scenarios = load_scenarios(folder=folder)
+    scenarios = {a: s for a, s in load_scenarios(folder=folder).items() if slot in (None, a.split("-")[0])}  # fmt: skip
     if not scenarios:
-        raise ValueError(f"{folder} holds no scenario that names an agent")
+        raise ValueError(f"{folder} holds no scenario that names {slot or 'an agent'}")
+    if out.parent.exists() and out.parent.stat().st_mode & 0o777 != 0o700:
+        raise ValueError(f"{out.parent} exists and is not mode 700; it is not changed: give an output folder of its own")  # fmt: skip
     out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    out.parent.chmod(0o700)
     out.unlink(missing_ok=True)
     out.touch(mode=0o600)
     out.write_text(role_source({a: s["steps"] for a, s in scenarios.items()}))

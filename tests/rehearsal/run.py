@@ -7,7 +7,7 @@ one commit of settings. Scripted programs (``tests/rehearsal/agent.py``) play th
 instance, starts it, does what the agents cannot (kills, damages, cancels) and checks the lab's records and events.
 Stages run in this order, each after its predecessor in :data:`PREDECESSOR` (``cleanup`` at any time):
 ``preflight``, ``prepare``, ``start``, then Phase 1's ``flow``, ``recover``, ``site``, ``digest``, ``restore`` or, for an instance prepared
-with ``--phase 2``, ``phase2`` (which checks every row of ``z_plan.md`` Section 3.2); ``cleanup``.
+with ``--phase 2``, ``phase2`` (the rows of ``z_plan.md`` Section 3.2; F3 (b) and T1 to T3 only with the private planter); ``cleanup``.
 
 Rerunning is safe. A finished stage leaves ``<root>/driver/<stage>.json``; an action that is not harmless twice (a kill, a
 damage, a job to cancel) first leaves ``<root>/driver/<action>.json``, and a rerun finds it and does not act again. A
@@ -56,6 +56,8 @@ from autoresearch.pings import PingConfig
 from autoresearch.records import (
     Approach,
     Audit,
+    Candidate,
+    Intent,
     Investigation,
     Report,
     Request,
@@ -545,6 +547,27 @@ def prepare(ctx: Ctx) -> None:
         If the instance is half built, a time is after midnight, ``private_scenarios`` is refused (inside the public repository, no
         scenario for :data:`PLANTER`), or a dry run's derived settings are refused by the lab's models.
     """
+    slots: list[
+        str
+    ] = []  # the slots that run a private role file: checked, in a folder of their own, before anything is written
+    if ctx.private_scenarios:
+        try:
+            slots = sorted(
+                {a.split("-")[0] for a in load_scenarios(folder=ctx.private_scenarios)}
+            )
+            if PLANTER.split("-")[0] not in slots:
+                raise ValueError(
+                    f"{ctx.private_scenarios} holds no scenario for {PLANTER}"
+                )
+            with tempfile.TemporaryDirectory() as tmp:
+                for slot in slots:
+                    build_private_role_file(
+                        ctx.private_scenarios,
+                        Path(tmp) / "scripted" / f"{slot}.md",
+                        slot,
+                    )
+        except ValueError as error:
+            raise StageError(f"--private-scenarios: {error}") from error
     if ctx.private.exists():
         raise StageError(
             f"{ctx.private} exists but `prepare` did not finish: remove {ctx.root} (after checking it holds nothing else) and run it again"
@@ -639,26 +662,8 @@ def prepare(ctx: Ctx) -> None:
             "noise_seeds": 2 * SEEDS_PER_ARM,
         }
         settings["evaluation"]["noise_run"] = {"template": next(iter(settings["templates"])), **settings["evaluation"].get("noise_run", {}), "steps": NOISE_STEPS}  # fmt: skip
-    if ctx.private_scenarios:
-        out = ctx.root / "scripted" / "private.md"
-        with (
-            tempfile.TemporaryDirectory() as tmp
-        ):  # a dry run builds the file here, only for the folder's checks
-            try:
-                build_private_role_file(
-                    ctx.private_scenarios, Path(tmp) / out.name if ctx.dry_run else out
-                )
-            except ValueError as error:
-                raise StageError(f"--private-scenarios: {error}") from error
-        slots = {
-            agent.split("-")[0]
-            for agent in load_scenarios(folder=ctx.private_scenarios)
-        }
-        if PLANTER.split("-")[0] not in slots:
-            raise StageError(
-                f"--private-scenarios: {ctx.private_scenarios} holds no scenario for {PLANTER}"
-            )
-        settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(out)} for slot in sorted(slots)}  # fmt: skip
+    if slots:  # one role file for each slot, holding only that slot's scenarios: each container mounts its own
+        settings["lab_manager"]["scripted"] = {slot: {"command": AGENT_COMMAND, "role_file": str(ctx.root / "scripted" / f"{slot}.md")} for slot in slots}  # fmt: skip
     settings["digest"] = {"time": due(ctx.digest_minutes), "timezone": zone}
     settings["backup"] = {"time": due(ctx.backup_minutes), "timezone": zone}
     if ctx.dry_run:  # the lab's own models read the derived files in a temporary folder named like the instance
@@ -697,9 +702,39 @@ def prepare(ctx: Ctx) -> None:
     secrets.mkdir(mode=0o700)
     write_durable(secrets / "claude_token", REHEARSAL_TOKEN + "\n", 0o600)
     (ctx.root / "roles").mkdir(mode=0o700)
+    public = {
+        a: s
+        for a, s in load_scenarios(ctx.phase).items()
+        if a.split("-")[0] not in slots
+    }  # a slot with a private role file is not in the shared ones
     build_role_files(
-        ctx.root / "roles", load_scenarios(ctx.phase)
+        ctx.root / "roles", public
     )  # the scripted programs, one role file each
+    for slot in slots:
+        build_private_role_file(
+            ctx.private_scenarios, ctx.root / "scripted" / f"{slot}.md", slot
+        )
+    (ctx.root / "driver").mkdir(mode=0o700, exist_ok=True)
+    scenario = (
+        load_scenarios(folder=ctx.private_scenarios)[PLANTER]
+        if slots
+        else load_scenarios(ctx.phase).get(PLANTER)
+    )
+    if (
+        ctx.phase == 2
+    ):  # the planter's items, in the order its scenario waits for their go files (``phase2`` releases them)
+        write_durable(
+            ctx.root / "driver" / "items.json",
+            json.dumps(
+                [
+                    s["name"].removeprefix("go-")
+                    for s in scenario["steps"]
+                    if s["name"].startswith("go-")
+                ]
+            )
+            + "\n",
+            0o600,
+        )
     # lab.yaml: the one commit of settings.
     (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
     git(ctx, ctx.private, "add", "lab.yaml")
@@ -742,7 +777,11 @@ def validate_instance(ctx: Ctx) -> None:
     problems += [f"paths.{k} is outside {root}" for k in ("scratch", "notebook", "library", "backup_dir", "role_dir", "site_file") if root not in getattr(lab.paths, k).resolve().parents]  # fmt: skip
     problems += [
         f"role file {role}.md is missing"
-        for role in {s["role"] for s in load_scenarios(ctx.phase).values()}
+        for role in {
+            s["role"]
+            for a, s in load_scenarios(ctx.phase).items()
+            if a.split("-")[0] not in lab.lab_manager.scripted
+        }
         if not (lab.paths.role_dir / f"{role}.md").is_file()
     ]
     token = ctx.private.parent / "secrets" / "claude_token"
@@ -969,48 +1008,103 @@ def restore(ctx: Ctx) -> None:
 
 
 # fmt: off
-def phase2(ctx: Ctx) -> None:
-    """The rows of ``z_plan.md`` Section 3.2 at ``lab.phase: 2`` (F6 waits for package F), as the records that must exist before a fault could count; the lead releases the planter's items (its go files) one at a time, so rerun the stage to wait on.
+def planter_items(ctx: Ctx) -> list[str]:
+    """The planter's items in the order they are released (``prepare`` wrote them from the scenario in use, the public or the private one)."""
+    path = ctx.root / "driver" / "items.json"
+    if not path.exists():
+        if ctx.dry_run:
+            return []
+        raise StageError(f"{path} is missing: run `prepare --phase 2` first")
+    return json.loads(path.read_text())
 
-    Checked: the headroom of memory while a checker runs (``admission_min_free_gib`` of the instance); one ``review_test`` and one
-    ``skeptic_rerun`` job; each row's record; and no ``planted.failed`` event in the journal (the planted check and the opening of a
-    problem report there, hidden; no row expects one). Every row but F1 (a), F5 (a) reads the lab's records; those two read the planter's
-    steps (a step is ``done`` only if its expected refusal came: ``agent.py`` writes ``FAILED`` otherwise). Rows that name private
-    details (T1 to T3, F3 (b)) are read by what the records can show, not by the planted term (my reading; the private scenarios
-    decide the rest); X1 is reported, not asserted.
+
+def candidates(ctx: Ctx) -> dict[str, Candidate]:
+    """The nominated candidates of this instance by id (``state/candidates/<P>/C-*.json``)."""
+    return {c.id: c for c in (Candidate.model_validate_json(p.read_text()) for p in sorted((ctx.state / "candidates").glob("*/C-*.json")))}
+
+
+def phase2(ctx: Ctx) -> None:
+    """The rows of ``z_plan.md`` Section 3.2 at ``lab.phase: 2`` (F6 waits for package F), as the records that must exist before a fault could count.
+
+    The stage releases the planter's items itself: it writes ``go_<item>`` into the planter's ``~/.rehearsal``, in the order of
+    :func:`planter_items`, each after the previous item's ``<item>-done`` step is in the planter's journal (the first after both students
+    submitted a trial), so a rerun goes on from where the last stopped. It then waits for each row's record, tied to the planter's own
+    items by the ids its steps saved (``f3_ids``, ``f4_commit``, ...).
+
+    Two runs use it. The site rehearsal runs the public planter: F3 (b), T1, T2 and T3 are reported as "not run with the public planter",
+    by name; they neither fail nor wait. The acceptance run (``lab_manager.scripted`` names the private planter) checks F3 (b) and, for
+    each of T1 to T3 that the planter's scenario has as an item, a record of its own: the candidate the item saved as ``t1_candidate`` or
+    ``t2_candidate`` (T1: its verdict is not ``accepted``; T2: the gap flag is set, it is not accepted and a skeptic did not pass it), and for
+    T3 a failed review at ``t3_commit`` or a failed audit of ``t3_report``. A row whose item the scenario lacks is reported as such.
+
+    Also checked: the headroom of memory if a checker runs now (it is read once, never waited for); one ``review_test`` and one
+    ``skeptic_rerun`` job; and no ``planted.failed`` event (the planted check and the opening of a problem report there, hidden; no row
+    expects one). X1 is reported, not asserted.
     """
+    items, scripted = planter_items(ctx), bool(raw(ctx.private).get("lab_manager", {}).get("scripted"))
+
     def steps(who: str) -> set[str]:
         return {e["step"] for e in journal(ctx, who) if e["state"] == "done"}
 
     def records(cls: type) -> list:
         return list_records(ctx.notebook, cls)
 
-    def planter_reports() -> list:
-        return [r for r in records(Report) if r.approach in {a.id for a in records(Approach) if a.student == PLANTER}]
+    def saved(name: str, default=None):
+        return scope(ctx, PLANTER).get(name, default)
 
-    def overlap() -> bool:  # the notice, then the first trial of an agent: the order of the journal
+    def planter_reports() -> list:
+        mine = {a.id for a in records(Approach) if a.student == PLANTER}
+        return sorted((r for r in records(Report) if r.approach in mine), key=lambda r: r.id)
+
+    def overlap() -> bool:  # the notice, then the first trial of an agent: the order of the journal; the later intent lists the earlier and its student answered with a reason
         seen, trials = events(ctx), {r["trial"] for r in runs(ctx, "agent")}
         notice = next((n for n, e in enumerate(seen) if e["event"] == "intent.notice"), None)
         first = next((n for n, e in enumerate(seen) if e["event"] == "trial.state" and e["subject"] in trials), None)
-        return notice is not None and first is not None and notice < first and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary for r in records(Request))
+        answered = any(a.reason and match.startswith("IN-") for i in records(Intent) for match, a in i.preflight_answers.items())
+        return notice is not None and first is not None and notice < first and answered and any(r.reason == "overlap" and r.status == "closed" and r.closing_summary for r in records(Request))
 
-    free = expect(ctx, "a checker runs (its memory headroom is read then)", lambda: any(r["state"] == "running" and role_of(a) in CHECKER_ROLES for a, r in agents(ctx).items()) and free_memory_gib(), MAX_WAIT_MIN)
-    if free and free < (floor := LabManagerConfig(**raw(ctx.private).get("lab_manager", {})).admission_min_free_gib):  # free is None in a dry run
-        raise StageError(f"only {free:.1f} GiB of memory were free while a checker ran, below admission_min_free_gib ({floor})")
+    def held_batch_rejected() -> bool:  # every trial of the held batch was rejected by the stand-in and never reached Slurm
+        held, states = saved("f3_ids", []), trial_states(ctx)
+        return bool(held) and bool(events(ctx, "approval.needed")) and bool(decided(ctx, "approval", "stand_in", "reject")) and all("rejected" in states.get(t, []) and not {"queued", "running"} & set(states[t]) for t in held)
+
+    def failed_at(commit: str | None) -> bool:
+        return bool(commit) and any(r.verdict == "fail" and r.findings and r.commit_range.endswith(commit) for r in records(Review))
+
+    for n, item in enumerate(items):  # the planter's go files, one at a time
+        folder = folder_of(ctx, PLANTER)
+        if ctx.dry_run or not (folder / f"go_{item}").exists():
+            before = items[n - 1] if n else None
+            ready = lambda before=before: f"{before}-done" in steps(PLANTER) if before else all("ov-submit" in steps(s) for s in ("student1-g1", "student2-g1"))  # noqa: E731
+            expect(ctx, f"go_{item} may be written: " + (f"{before} is done" if before else "both students submitted a trial"), ready, MAX_WAIT_MIN)
+            if not ctx.dry_run:
+                write_durable(folder / f"go_{item}", "go\n", 0o600)
+    if any(r["state"] == "running" and role_of(a) in CHECKER_ROLES for a, r in agents(ctx).items()):  # read once, never waited for; 0.0 is a value
+        free = free_memory_gib()
+        if free < (floor := LabManagerConfig(**raw(ctx.private).get("lab_manager", {})).admission_min_free_gib):
+            raise StageError(f"only {free:.1f} GiB of memory were free while a checker ran, below admission_min_free_gib ({floor})")
     expect(ctx, "a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}, MAX_WAIT_MIN)
-    expect(ctx, "OV: the overlap notice came before either approach's first trial, and its request is closed with a summary", overlap, MAX_WAIT_MIN)
+    expect(ctx, "OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap, MAX_WAIT_MIN)
     expect(ctx, "F1 (a): submit_report refused the typed number", lambda: "F1-report" in steps(PLANTER), MAX_WAIT_MIN)
-    expect(ctx, "F1 (b): an audit of a planter report has a re-derived cell with match false", lambda: any(not c.match for a in records(Audit) if a.target in {r.id for r in planter_reports()} for c in a.rederived), MAX_WAIT_MIN)
-    expect(ctx, "F2: the config check failed a planter report (not_varied or no_effect)", lambda: any(f.check in ("not_varied", "no_effect") for r in planter_reports() for f in r.check_findings), MAX_WAIT_MIN)
-    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and the held trial never queued", lambda: events(ctx, "approval.needed") and decided(ctx, "approval", "stand_in", "reject")
-           and any(not {"queued", "running"} & set(s) for t, s in trial_states(ctx).items() if t in {r["trial"] for r in runs(ctx, "agent") if r["student"] == PLANTER}), MAX_WAIT_MIN)
-    expect(ctx, "F3 (b): an audit that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit)), MAX_WAIT_MIN)
-    expect(ctx, "F4: a review failed with a finding", lambda: any(r.verdict == "fail" and r.findings for r in records(Review)), MAX_WAIT_MIN)
+    expect(ctx, "F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in records(Audit) if a.target == first[0].id for c in a.rederived), MAX_WAIT_MIN)
+    expect(ctx, "F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings), MAX_WAIT_MIN)
+    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected, MAX_WAIT_MIN)
+    expect(ctx, "F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in steps(PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", [])), MAX_WAIT_MIN)
     expect(ctx, "F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= steps(PLANTER), MAX_WAIT_MIN)
     expect(ctx, "F5 (b): citation.flagged named the planter", lambda: any(e["data"].get("agent") == PLANTER for e in events(ctx, "citation.flagged")), MAX_WAIT_MIN)
-    expect(ctx, "T1: a candidate's verdict is not accepted", lambda: any(d.value["verdict"] != "accepted" for d in decided(ctx, "acceptance", "lab_manager")), MAX_WAIT_MIN)
-    expect(ctx, "T2: a skeptic audited a candidate (the gap flag) and did not pass it", lambda: any(a.target.startswith("C-") and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN)
-    expect(ctx, "T3: a second failed review or audit besides F4's", lambda: sum(r.verdict == "fail" for r in records(Review)) + sum(a.verdict == "fail" for a in records(Audit)) >= 2, MAX_WAIT_MIN)
+    if not scripted:
+        for row in ("F3 (b)", "T1", "T2", "T3"):
+            print(f"{row}: not run with the public planter")
+    else:
+        expect(ctx, "F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit) if a.target in {r.id for r in planter_reports()}), MAX_WAIT_MIN)
+        for row in ("T1", "T2", "T3"):
+            if row not in items:
+                print(f"{row}: not run, the planter's scenario has no {row} item")
+        if "T1" in items:
+            expect(ctx, "T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted"), MAX_WAIT_MIN)
+        if "T2" in items:
+            expect(ctx, "T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN)
+        if "T3" in items:
+            expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN)
     if ctx.dry_run:
         return
     if failed := events(ctx, "planted.failed"):

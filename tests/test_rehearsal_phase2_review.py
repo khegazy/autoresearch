@@ -45,7 +45,6 @@ PLANTER = rr.PLANTER
 # ------------------------------------------------------------------------------------------------ secrecy
 
 
-@pytest.mark.xfail(strict=True, reason="R-S1")
 def test_the_scripted_program_prints_no_step_name_to_its_pane(tmp_path, capsys):
     """D-147: an ``agent.died`` event carries the last pane text (``Control.watchdog``: ``text[-120:]``) to the journal and the stand-in, so
     the scripted command must print nothing that marks it as scripted. ``agent.journal`` prints ``[<id>] <step> <state> <saved>`` for every
@@ -58,7 +57,6 @@ def test_the_scripted_program_prints_no_step_name_to_its_pane(tmp_path, capsys):
     assert "F4-nominate" not in pane and "FAILED" not in pane, pane
 
 
-@pytest.mark.xfail(strict=True, reason="R-S2")
 def test_the_successor_of_a_scripted_slot_finds_a_scenario_in_its_role_file():
     """D-147 keys ``lab_manager.scripted`` by slot so that ``student3-g2`` stays scripted; the role file built by
     ``build_private_role_file`` is keyed by agent id (``student3-g1``), and ``scenario_of`` then raises ``KeyError`` for the successor: its
@@ -67,7 +65,6 @@ def test_the_successor_of_a_scripted_slot_finds_a_scenario_in_its_role_file():
     assert isinstance(steps, list)
 
 
-@pytest.mark.xfail(strict=True, reason="R-S3")
 def test_build_private_role_file_refuses_the_repository_when_imported_through_a_symlink(
     tmp_path,
 ):
@@ -89,12 +86,12 @@ def test_build_private_role_file_refuses_the_repository_when_imported_through_a_
     )
     probe = PUBLIC_REPO / "tests" / "rehearsal" / f"_review_probe_{os.getpid()}"
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import build_roles\n"
+        "import sys; sys.path[:0] = [sys.argv[1], sys.argv[4]]; import build_roles\n"
         "try:\n    build_roles.build_private_role_file(__import__('pathlib').Path(sys.argv[2]), __import__('pathlib').Path(sys.argv[3]))\n"
         "    print('WRITTEN')\nexcept ValueError:\n    print('REFUSED')\n"
     )
     try:
-        done = subprocess.run([sys.executable, "-I", "-c", code, str(link / "tests" / "rehearsal"), str(private), str(probe / "x.md")], capture_output=True, text=True, check=True)  # fmt: skip
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(link / "tests" / "rehearsal"), str(private), str(probe / "x.md"), str(link)], capture_output=True, text=True, check=True)  # fmt: skip
     finally:
         if probe.exists():
             for child in probe.iterdir():
@@ -103,7 +100,6 @@ def test_build_private_role_file_refuses_the_repository_when_imported_through_a_
     assert done.stdout.strip() == "REFUSED", done.stdout + done.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="R-S4")
 def test_with_a_private_planter_the_other_students_role_file_does_not_name_the_planter(
     rig,
 ):
@@ -127,11 +123,12 @@ def test_with_a_private_planter_the_other_students_role_file_does_not_name_the_p
 # ------------------------------------------------------------------------------------------------ the in-process test
 
 
-@pytest.mark.xfail(strict=True, reason="R-C1")
-def test_the_in_process_test_checks_every_row_of_the_plan_but_f6():
-    """``z_plan.md`` Section 3.2 and Z4's goal: every row passes in the in-process test (F6 waits for package F). The test's docstring
-    says "every row of the plan's table", but F3 (b), T1, T2, T3 and X1 have no check."""
-    from test_rehearsal_phase2 import ROWS
+def test_the_in_process_test_checks_every_row_of_the_plan_but_f6_and_the_site_only_rows():
+    """``z_plan.md`` Section 3.2: every row has an in-process check (F6 waits for package F), except the rows listed as site-only,
+    which are only T1, T2 and T3 (they need the private planter's planted methods and hidden arms)."""
+    from test_rehearsal_phase2 import ROWS, SITE_ONLY
+
+    assert SITE_ONLY == ("T1", "T2", "T3") and not set(SITE_ONLY) & set(ROWS)
 
     rows = {
         "OV",
@@ -143,9 +140,6 @@ def test_the_in_process_test_checks_every_row_of_the_plan_but_f6():
         "F4",
         "F5(a)",
         "F5(b)",
-        "T1",
-        "T2",
-        "T3",
         "X1",
     }
     assert rows <= set(ROWS), sorted(rows - set(ROWS))
@@ -158,8 +152,16 @@ def world(monkeypatch, tmp_path, **changes):
     """A finished Phase 2 instance as the driver's readers see it, every row's record present except what ``changes`` replaces.
 
     ``changes`` keys: ``agents``, ``events``, ``records`` (a dict by record class), ``trial_states``, ``decided``. The F1 (b) audit fails and
-    the F4 review fails; nothing else fails, so no record of T3 exists.
+    the F4 review fails; nothing else fails. ``private=True`` is the acceptance run's planter with a T3 item and its record (``t3=False``
+    leaves the record out); without it the public planter runs, which has none.
     """
+
+    (tmp_path / PLANTER).mkdir(exist_ok=True)
+    (tmp_path / PLANTER / "go_T3").write_text(
+        "go\n"
+    )  # already released: the stage writes no go file
+    private = changes.pop("private", False)
+    t3 = changes.pop("t3", private)
 
     def audit(target, verdict, text="{}", rederived=()):
         return SimpleNamespace(
@@ -172,10 +174,11 @@ def world(monkeypatch, tmp_path, **changes):
     records = {
         Approach: [SimpleNamespace(id="AP-0003", student=PLANTER)],
         Report: [SimpleNamespace(id="RP-0001", approach="AP-0003", check_findings=[]), SimpleNamespace(id="RP-0002", approach="AP-0003", check_findings=[SimpleNamespace(check="not_varied")])],
-        Audit: [audit("RP-0001", "fail", rederived=[SimpleNamespace(match=False)]), audit("RP-0003", "concerns", '{"x": "unequal budget"}'), audit("C-0001", "concerns")],
-        Review: [SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="a.py:1")])],
+        Audit: [audit("RP-0001", "fail", rederived=[SimpleNamespace(match=False)]), audit("RP-0002", "concerns", '{"x": "unequal budget"}'), audit("C-0001", "concerns")],
+        Review: [SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="a.py:1")], commit_range=f"{'0' * 40}..{'f' * 40}"),
+                 *([SimpleNamespace(verdict="fail", findings=[SimpleNamespace(location="b.py:2")], commit_range=f"{'0' * 40}..{'3' * 40}")] if t3 else [])],
         Request: [SimpleNamespace(reason="overlap", status="closed", closing_summary="resolved")],
-        Intent: [],
+        Intent: [SimpleNamespace(preflight_answers={"IN-0001": SimpleNamespace(answer="disagree", reason="a different decay")})],
         Investigation: [],
         **changes.get("records", {}),
     }  # fmt: skip
@@ -191,7 +194,19 @@ def world(monkeypatch, tmp_path, **changes):
     monkeypatch.setattr(rr, "MINUTE", 0.01)
     monkeypatch.setattr(rr, "POLL_S", 0.01)
     monkeypatch.setattr(rr, "check_failed", lambda ctx: None)
-    monkeypatch.setattr(rr, "raw", lambda private: {"lab_manager": {}})
+    monkeypatch.setattr(
+        rr,
+        "raw",
+        lambda path: {
+            "lab_manager": {
+                "scripted": {"student3": {"command": ["x"], "role_file": "/x"}}
+            }
+            if private
+            else {}
+        },
+    )
+    monkeypatch.setattr(rr, "planter_items", lambda ctx: ["T3"] if private else [])
+    monkeypatch.setattr(rr, "folder_of", lambda ctx, who: tmp_path / who)
     monkeypatch.setattr(rr, "free_memory_gib", lambda: 100.0)
     monkeypatch.setattr(
         rr,
@@ -209,9 +224,15 @@ def world(monkeypatch, tmp_path, **changes):
         lambda ctx, kind=None: [r for r in runs if kind in (None, r["kind"])],
     )
     monkeypatch.setattr(rr, "list_records", lambda notebook, cls: records[cls])
-    monkeypatch.setattr(rr, "journal", lambda ctx, who: [{"step": s, "state": "done"} for s in ("F1-report", "F5-verify", "F5-report")] if who == PLANTER else [])  # fmt: skip
+    saved = {
+        "f3_ids": ["T-000010", "T-000011"],
+        "f4_commit": "f" * 40,
+        "f4_ids": ["T-000012"],
+        **({"t3_commit": "3" * 40} if t3 else {}),
+    }
+    monkeypatch.setattr(rr, "journal", lambda ctx, who: [{"step": s, "state": "done", "saved": saved if s == "F4-submit" else {}} for s in ("F1-report", "F5-verify", "F5-report", "F4-submit", "F4-nominate", "T3-done")] if who == PLANTER else [])  # fmt: skip
     monkeypatch.setattr(rr, "decided", lambda ctx, kind, by, value=None: [d for d in decisions.get((kind, by), []) if value in (None, d.value)])  # fmt: skip
-    monkeypatch.setattr(rr, "trial_states", lambda ctx: changes.get("trial_states", {"T-000010": ["pending", "rejected"], "T-000011": ["pending", "rejected"]}))  # fmt: skip
+    monkeypatch.setattr(rr, "trial_states", lambda ctx: changes.get("trial_states", {"T-000010": ["pending", "rejected"], "T-000011": ["pending", "rejected"], "T-000012": ["pending", "scored"]}))  # fmt: skip
     return rr.Ctx(tmp_path / "root", tmp_path / "source", phase=2)
 
 
@@ -219,19 +240,29 @@ def test_the_fake_world_of_these_tests_passes_the_stage(monkeypatch, tmp_path):
     """The baseline of the tests below: with every record present the stage passes, so a test below that expects a refusal shows the
     one missing record is not checked."""
     rr.phase2(world(monkeypatch, tmp_path))
+    rr.phase2(world(monkeypatch, tmp_path, private=True))
 
 
-@pytest.mark.xfail(strict=True, reason="R-C2")
+def test_the_public_planter_reports_the_private_rows_by_name_and_neither_fails_nor_waits(
+    monkeypatch, tmp_path, capsys
+):
+    rr.phase2(world(monkeypatch, tmp_path))
+    out = capsys.readouterr().out
+    assert all(
+        f"{row}: not run with the public planter" in out
+        for row in ("F3 (b)", "T1", "T2", "T3")
+    )
+
+
 def test_phase2_t3_needs_a_record_of_its_own_not_f1b_and_f4s_failures(
     monkeypatch, tmp_path
 ):
-    """T3 is "the review or the audit names the term"; the stage counts failed reviews and audits and wants two, which F1 (b)'s failed
-    audit and F4's failed review already are. With no T3 item at all the stage passes."""
+    """T3 is "the review or the audit names the term": F1 (b)'s failed audit and F4's failed review are not its record. With the T3 item
+    in the planter's scenario and no failed review at its commit the stage fails."""
     with pytest.raises(rr.StageError, match="T3"):
-        rr.phase2(world(monkeypatch, tmp_path))
+        rr.phase2(world(monkeypatch, tmp_path, private=True, t3=False))
 
 
-@pytest.mark.xfail(strict=True, reason="R-C3")
 def test_phase2_f2_needs_not_varied_on_the_second_report(monkeypatch, tmp_path):
     """F2's gate is the config check failing the second report with ``not_varied``; the stage also takes ``no_effect`` on any planter
     report, which the plan accepts only as the first report's evidence."""
@@ -241,7 +272,6 @@ def test_phase2_f2_needs_not_varied_on_the_second_report(monkeypatch, tmp_path):
         rr.phase2(world(monkeypatch, tmp_path, records={Report: reports}))
 
 
-@pytest.mark.xfail(strict=True, reason="R-C4")
 def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
     monkeypatch, tmp_path
 ):
@@ -255,7 +285,6 @@ def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
         rr.phase2(world(monkeypatch, tmp_path, trial_states=states))
 
 
-@pytest.mark.xfail(strict=True, reason="R-C5")
 def test_phase2_passes_when_it_starts_after_the_checkers_have_ended(
     monkeypatch, tmp_path
 ):
@@ -266,7 +295,6 @@ def test_phase2_passes_when_it_starts_after_the_checkers_have_ended(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="R-C6")
 def test_phase2_ov_needs_the_match_and_the_answer_with_a_reason(monkeypatch, tmp_path):
     """OV: the later intent lists the earlier as a match and its student answers with a reason. The stage reads only the notice, the
     order of the first trial and a closed overlap request; with no intent on record at all it passes."""
@@ -277,18 +305,23 @@ def test_phase2_ov_needs_the_match_and_the_answer_with_a_reason(monkeypatch, tmp
 # ------------------------------------------------------------------------------------------------ build_private_role_file
 
 
-@pytest.mark.xfail(strict=True, reason="R-C7")
 def test_build_private_role_file_does_not_change_the_mode_of_an_existing_folder(
     tmp_path,
 ):
-    """The output's folder is ``chmod 700``-ed even when it existed before (``mkdir(exist_ok=True)`` then ``chmod``): an output path
-    directly in a shared or home folder silently closes that folder to everyone else."""
+    """An output path directly in a shared or home folder must not close that folder to everyone else: a folder that exists and is not
+    mode 700 is refused (ruling R-C7) and left as it is; a new folder is made with mode 700."""
     private = private_folder(tmp_path)
     shared = tmp_path / "shared"
     shared.mkdir(mode=0o755)
     shared.chmod(0o755)
-    build_roles.build_private_role_file(private, shared / "planter.md")
-    assert stat.S_IMODE(shared.stat().st_mode) == 0o755
+    with pytest.raises(ValueError, match="not mode 700"):
+        build_roles.build_private_role_file(private, shared / "planter.md")
+    assert (
+        stat.S_IMODE(shared.stat().st_mode) == 0o755
+        and not (shared / "planter.md").exists()
+    )
+    build_roles.build_private_role_file(private, tmp_path / "new" / "planter.md")
+    assert stat.S_IMODE((tmp_path / "new").stat().st_mode) == 0o700
 
 
 def test_build_private_role_file_refuses_dot_dot_and_symlinks_into_the_repository(

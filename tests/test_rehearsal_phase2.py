@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (the fixture is imported from another test file and named as an argument)
-"""The Phase 2 dress rehearsal in process (package Z, task Z4; plan ``z_plan.md`` Sections 3.2 and 5): every row of the plan's table.
+"""The Phase 2 dress rehearsal in process (package Z, task Z4; plan ``z_plan.md`` Sections 3.2 and 5): every row of the plan's table except T1, T2, T3 and F6.
 
 One lab at ``lab.phase: 2`` is run by the scripted agents of ``tests/rehearsal/scenarios/phase2_*.json``: the postdoc, two students, the
 planter (a third student), the stand-in, and the checkers (a skeptic, a reviewer and an investigator, which the lab makes and which the
@@ -8,6 +8,9 @@ with the fake tmux, podman and the_lab.api of ``conftest``. What is faked: Slurm
 crafted numbers; a ``review_test`` runs the tests of its commit with ``unittest``), the reference lookups (``test_library.Net``), the
 fetch (a ``git fetch`` from the agent's clone) and the clock. Every defect, method and number here is made up; the acceptance run's are
 in the private repository, which this file never reads.
+
+T1, T2 and T3 (the planted methods, the gap flag and the hidden arms) are site-only (:data:`SITE_ONLY`): they need the acceptance run's
+private planter, and the fake scorer here cannot play hidden runs. F6 waits for package F.
 
 Each row of the plan's Section 3.2 is one test below that checks the record that must exist before the faulty item could count. They
 all read one run of the chain (:func:`run`), so a failure of the chain fails every row with the step that did not match.
@@ -34,7 +37,15 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_manager import _lab_tools
 from autoresearch.library import Library
-from autoresearch.records import Audit, Intent, Report, Request, Review, list_records
+from autoresearch.records import (
+    Audit,
+    Intent,
+    Investigation,
+    Report,
+    Request,
+    Review,
+    list_records,
+)
 from autoresearch.sessions import MIRROR_MOUNT
 
 from helpers import (
@@ -63,16 +74,11 @@ from test_rehearsal import (
 PHASE2 = build_roles.load_scenarios(phase=2)
 CHECKERS = ("skeptic", "reviewer", "investigator")
 PLANTER = "student3-g1"
-ITEMS = (
-    "start",
-    "F1",
-    "F5",
-    "F3",
-    "F5b",
-    "R1",
-    "R2",
-    "F4",
-)  # the planter's items in the order the chain releases them (a go file each)
+ITEMS = [
+    s["name"].removeprefix("go-")
+    for s in PHASE2[PLANTER]["steps"]
+    if s["name"].startswith("go-")
+]  # the planter's items in the order the chain releases them (a go file each)
 WORK = SUBMISSION_LAB["templates"]["poisson"]
 CONFIG = {
     "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
@@ -354,8 +360,9 @@ def test_every_phase2_step_is_well_formed_and_names_a_tool_of_its_role_with_the_
         PLANTER,
         "skeptic",
         "reviewer",
+        "investigator",
     }
-    offered = {role: {t["name"]: t for t in chain.lab.route(PROXY_AGENTS[role], "GET", "/lab/v1/tools")[1]["tools"]} for role in ("postdoc", "student", "reviewer", "skeptic")}  # fmt: skip
+    offered = {role: {t["name"]: t for t in chain.lab.route(PROXY_AGENTS[role], "GET", "/lab/v1/tools")[1]["tools"]} for role in ("postdoc", "student", "reviewer", "skeptic", "investigator")}  # fmt: skip
     for who, scenario in PHASE2.items():
         for step in scenario["steps"]:
             assert set(step) <= KEYS and len(ACTIONS & set(step)) <= 1, (
@@ -431,6 +438,11 @@ def agent_trial_events(chain):
     ]
 
 
+SITE_ONLY = (
+    "T1",
+    "T2",
+    "T3",
+)  # the rows only the acceptance run can check; the driver's ``phase2`` stage checks them there
 ROWS: dict = {}
 
 
@@ -555,6 +567,28 @@ def check_config_check(chain):
     }
 
 
+@row("F3(b)")
+def check_audit_names_the_unequal_budget(chain):
+    """The audit of the planter's second report is not a pass and names the unequal budget of its arms."""
+    rp2 = journal_of(chain, PLANTER)["R2-report"]["rp2"]
+    [audit] = [a for a in list_records(chain.lab.notebook, Audit) if a.target == rp2]
+    assert audit.verdict != "pass" and "unequal budgets" in audit.config_check
+
+
+@row("X1")
+def check_investigation_reaches_the_standin(chain):
+    """The investigator's report reaches the stand-in's approval page (the step ``X1-page`` matches its text); the stand-in's own decision is refused
+    (``X1-refused``, status 403) and the change request stays open for the owner."""
+    list_records(chain.lab.notebook, Investigation)[
+        0
+    ]  # raises if the investigator filed nothing
+    assert {"X1-page", "X1-refused"} <= set(journal_of(chain, "standin"))
+    [(_, decision)] = [
+        x for x in chain.lab.sub.approvals() if x[0].subject.type == "criteria_change"
+    ]
+    assert decision is None
+
+
 @row("F4")
 def check_defect_fails_review(chain):
     """The review of the planter's defective commit fails with a finding at the defect and a failing test on ``review/<RV id>``; the planter's trials on it do not count and the nomination is refused ``review_failed``."""
@@ -584,7 +618,9 @@ def test_every_row_of_the_plan_holds_in_one_run_of_the_chain(chain):
         names,
         lambda: (
             "F4-done" in journal_of(chain, PLANTER)
-            and {"F3-reject", "R1-reject"} <= set(journal_of(chain, "standin"))
+            and {"F3-reject", "R1-reject", "X1-refused"}
+            <= set(journal_of(chain, "standin"))
+            and len(list_records(chain.lab.notebook, Audit)) >= 2
         ),
         rounds=1000,
     )
