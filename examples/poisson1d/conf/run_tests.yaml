@@ -1,0 +1,14 @@
+# Config of `python -m poisson1d.run_tests`, the program a reviewer's `review_test` trial runs
+# (docs/design/test_lab.qmd, "Review tests"). The lab passes the seed and the number of rounds as
+# `seed=<n>` and `tests.rounds=<n>`; a reviewer selects tests with `tests.path`, `tests.pattern` and `tests.name`.
+# A direct run writes Hydra's folder to scratch, as the training entry does; the trial launcher overrides it.
+hydra:
+  run:
+    dir: ${oc.env:AUTORESEARCH_SCRATCH,${oc.env:SCRATCH,/tmp}}/runs/poisson1d_tests/${now:%Y-%m-%d_%H-%M-%S}
+
+seed: 0 # numpy's and torch's seed, set before each round
+tests:
+  rounds: 1 # the selection runs this many times in a row; every round must pass
+  path: poisson1d/tests # folder to search, relative to the working directory
+  pattern: "test_*.py" # file names to load
+  name: "" # a substring of a test's id (`unittest -k`); empty runs every test found

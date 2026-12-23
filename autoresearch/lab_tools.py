@@ -47,6 +47,7 @@ CODES = frozenset({
     "budget_refinement", "budget_site", "budget_review", "full_evals_exhausted", "paused",
     "not_offered", "round_cap", "too_long", "unverified_reference", "unresolved_placeholder",
     "duplicate_open", "too_many_open", "rate_limited", "fetch_refused", "folder_over",
+    "unreviewed", "review_failed",
     "checks_failed", "audit_pending",
 })  # fmt: skip
 TOOLS_PATH = "/lab/v1/tools"

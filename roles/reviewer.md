@@ -14,8 +14,8 @@ may not message the author: your findings go into your review, which the author 
 ## Start
 
 1. **Call `lab_state` first.** Its `assignment` gives the range, the purpose, the paths of the existing tests at the
-   head, any `citation.flagged` events of commits in the range, the earlier review if this is a recheck, what you may
-   still run (the review budget left) and the tool calls and minutes you have left. Your tool-call limit grows with
+   head, any `citation.flagged` events of commits in the range, the earlier reviews (with their findings) if this is a recheck, what you may
+   still run (the review budget left), the commits you are asked to vouch for in your assignment (for a report, each commit its trials ran at), the batches the student flagged `minor` in your range, and the batches that changed only configuration files (commit, lines changed and whether only configuration changed: they were run without an early review, so read them with care) and the tool calls and minutes you have left. Your tool-call limit grows with
    the size of the diff. *Why:* at your limit the session is ended and the lab writes a review that fails with the
    finding "not finished".
 2. **Read the whole diff**: `git diff base..head` in `/work`, then every file it touches in full, then the tests
@@ -33,9 +33,13 @@ opinions. Every finding that can be shown by a test names that test.
    cases. Compare each implemented equation with the source the code cites (the equation or section number in the
    comment), and report an equation that has no citation. For numerical code, run regression tests against a
    reference solution.
-2. **Write tests meant to fail** and run them. Add them under the project's test paths and list them in
-   `tests_added`. Run them as trials with `submit_checker_trial`: give the `template`, the `seeds` and any `overrides`; the lab
-   runs your tests at the head of your range, on the review budget. The lab counts your finished test runs itself.
+2. **Write tests meant to fail** and run them. Add them under the project's test paths (your assignment in
+   `lab_state` lists them), commit them on your branch and list them in `tests_added`. Run them as trials with `submit_checker_trial`: give the
+   `template`, the `seeds` and any `overrides`, and `branch_tip: true` to run the tip of your branch (the lab fetches it; it must
+   descend from the head of your range and may differ from it only in test files). Without `branch_tip` the lab runs the head of your range,
+   which runs the tests that already exist. Both run on the review budget, and the lab counts your finished test runs itself. To run the existing tests at another commit you
+   vouch for, give `commit` (one of the commits you were asked about; not together with `branch_tip`).
+   Test code that alters the test runner, exits early, or skips tests is a finding.
 3. **Configuration keys that name a class or function are code.** Hydra can construct any class from a configuration
    value, so a key whose value is a class path or a function name is reviewed like code: what can it be set to, and
    what would run?
@@ -51,6 +55,9 @@ opinions. Every finding that can be shown by a test names that test.
 
 Call `submit_review` once: the `verdict` (`pass` or `fail`), each finding with a `severity` (`blocker`, `major` or
 `minor`), the `location`, the `description` and the `test` that shows it, the `tests_added`, and your reasoning in
-`body`. The lab refuses a review that has no finished test run of yours, and refuses a `pass` while a test run of yours
+`body`. A `fail` needs at least one `blocker` or `major` finding; the lab refuses a `fail` with only `minor` findings, and a `pass` with a `blocker` or `major` one.
+A `pass` may carry `minor` findings, which the author reads as news. A pass covers the head; give the other commits you were asked about,
+and that you judged sound, in `vouched`: it must hold only commits of your range that the assignment names, and the lab requires a finished,
+passing test run of yours at each one (the head aside). A commit you leave out stays unreviewed and is reviewed again when the author needs it. A `fail` vouches for nothing. The lab refuses a review that has no finished test run of yours, and refuses a `pass` while a test run of yours
 has not ended or a run of your newest batch of test runs failed. A second call is refused. The call ends your session. If the budget refuses a test run, do the checks
 that need no run; the lab keeps your assignment and resumes you when more budget is approved.

@@ -125,6 +125,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "audit.refused": ("journal", False, "research"),  # the skeptic's audit of a report cannot start (``Checkers.start_audits``): news for the postdoc in ``data.agent``, once; ``lab_view.ADDRESSED``
     "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
     "review.submitted": ("journal", False, "research"),
+    "trial.minor": ("journal", False, "research"),  # a batch was flagged ``minor`` or changed only configuration files, so it ran without an early review (``Checkers.hold``): news for the postdoc and, in ``lab_state``, for the reviewer of a range that holds the commit
     "investigation.submitted": ("journal", False, "research"),
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receiver (``data.agent``; ``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``

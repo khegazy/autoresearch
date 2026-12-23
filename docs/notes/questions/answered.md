@@ -2266,3 +2266,64 @@ Tell us what "token use" should mean for you: share of the account's limits, or 
   reports": a passed review is required before a nominated candidate's hidden evaluation starts and when a report
   claims a result, and pull requests still require one. Trials on unreviewed code run as exploratory and count
   once a later review covers their commit. This is option (b).
+
+## Q-BUDGET-4. Should the lab lower a replaced student's share to what it spent by itself?
+
+- **Asked by:** the lead agent, 21 Dec 2026, from the P-004 final handoff of the live test lab.
+- **Why it is asked:** a student is replaced at the end of each approach, and its unused share stays reserved in the
+  problem's pool. Since D-100 the postdoc lowers that share to what the student spent, by hand, once nothing of the
+  student is in flight. In P-004 it did so after each of the five replacements. It is busywork for the postdoc, and a
+  share it forgets keeps budget from the successor (D-100's live case).
+- **Options:**
+  - (a) Keep it the postdoc's job (as now, D-100).
+  - (b) The lab lowers a replaced student's share to what it spent as soon as nothing of that student is in flight,
+    and journals it with `budget.allocated` (by `lab`), so the postdoc sees it as news.
+- **Recommendation:** (b).
+
+- **Your answer (22 Dec 2026, in chat, verbatim):** "Is this something the lab manager can track? Each student can
+  put its ID in the slurm job/interactive name so the lab manager can determine which jobs belong to which student.
+  When the student finishes the lab manager is called to calculate the student's total usage and then add the unused
+  hours back to the problem's allocation. This avoids using agents because listing, parsing, and calculating hours can
+  be done in a coding script. This is also more secure so that an agent does not add more hours on its own."
+  This is option (b), and most of it exists: the lab itself submits every job and records its student, and
+  `Submission.spent(student=...)` computes a student's usage from the scheduler's charges. The lab manager lowers a
+  replaced student's share to what it spent once nothing of that student is in flight, in code, and journals it as
+  `budget.allocated` by `lab`. No agent computes or adds hours.
+
+## Q-REVIEW-1. How should code review balance coverage against cost?
+
+- **Asked by:** the lead agent, 22 Dec 2026, from the adversarial review of package C and a study of this build's
+  reviews and the test lab's history (`../research/2026-12-22_review_cost.md`).
+- **Why it is asked:** you said a review almost always finds bugs, so code should be reviewed before a bug makes a
+  good approach look bad, but too many reviews are slow and use too many tokens. As built (Q-TRUST-7), a review is
+  required before a hidden evaluation and before a report is accepted, and a passed review vouches only for the exact
+  code it saw. A replay of the test lab under these rules needed 34 reviewer sessions for 58 reports, but 57–70% of
+  all trials ran before any reviewer saw their code, because an approach ran all its trials within about 20 minutes.
+- **Options:**
+  - (a) Keep it as built.
+  - (b) One passed review of a report's last commit also vouches for its earlier commits.
+  - (c) A report may cite only trials at reviewed commits.
+  - (d) As built, but one review session gives a verdict for each commit the report or nomination needs.
+  - (e) (d), plus an early review with a hold: the first batch on new, unreviewed code runs and starts a review, and
+    further batches on that code wait for it to pass. A review fails only on a blocker or major finding; minor
+    findings go to the author.
+- **Trade-offs:** (e) costs about a quarter more sessions than (a) (42 against 34 in the replay) and each new version
+  of the code waits for its review (a few minutes of reading plus one test job; not yet measured); in return only 17%
+  of trials ran on unreviewed code, against 57–70%.
+- **Recommendation:** (e).
+
+- **Your answer (22 Dec 2026, in chat, verbatim):** "Q-REVIEW-1: (e), keep rechecks at 1. However, a code review is
+  not needed if configuration parameters were changed and for minor changes that do not significantly impact the
+  behavior." Asked who decides that a change is minor, you chose the student flag. The build therefore:
+  - follows (e), with one recheck after a failed review, as before;
+  - needs no review for Hydra overrides on a trial (they make no commit). A commit that changes only files the problem
+    lists as configuration skips the early review and its hold, like a minor change without the line cap, and the
+    review before a report or hidden evaluation still covers it. Asked again on 23 Dec 2026, after a security scan
+    showed that a committed Hydra file can choose which code runs, you chose this over counting such commits as
+    reviewed;
+  - needs no review for changes the lab proves are cosmetic: comments, docstrings and formatting (the parsed code is
+    unchanged) and documentation files;
+  - lets a student mark a small change as minor (at most `checkers.reviewer.minor_max_lines` lines, default 20,
+    counted from the nearest reviewed commit). A minor change skips the early review and its hold, but the review
+    before a report or hidden evaluation still covers it; if that review fails it, the trials on it are lost.
+  Recorded as the D-134 addendum and D-135's eighth addendum.

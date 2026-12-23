@@ -25,6 +25,7 @@ from autoresearch.lab_view import STOP_LIMIT, LabView
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.records import (
     AGENT_RE,
+    Approach,
     ApprovalRequest,
     Audit,
     Candidate,
@@ -86,6 +87,16 @@ def make_rig(lab):
         head = git(project, "rev-parse", "HEAD")
         mirror = p.root / "mirror.git"
         git(p.root, "clone", "-q", "--bare", project, mirror)
+        git(
+            project, "push", "-q", mirror, f"{head}:refs/heads/idea/1"
+        )  # the branch of A-001, as a trial publishes it
+        problem, body = p.sub.find(Problem, "P-001")
+        write_record(
+            p.notebook, problem.model_copy(update={"baseline_commit": base}), body
+        )  # the start of the problem, for the review ranges
+        git(
+            p.root, "init", "-q", "-b", "main", "project-hidden"
+        )  # where ``TrialTools.reference`` publishes the problem's reference at a nomination
         shutil.copytree(
             lab.scratch / "claude-code", p.root / "claude-code"
         )  # the managed settings ``build_lab`` wrote
@@ -101,9 +112,25 @@ def make_rig(lab):
             records()[agent].state if agent in records() else "running"
         )  # the student has no session here
         now = [1000.0]
+        p.write_report("RP-001")
+        trial = p.sub.submit_trial(
+            p.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
+        )[
+            "trials"
+        ][
+            0
+        ][
+            "id"
+        ]  # before the checkers exist: no early review is started for the rig's own trial
         checkers = Checkers(p.sub, p.tools, sessions, clock=lambda: now[0])
         view = LabView(p.sub, p.tools, sessions, checkers)
-        tools = [*p.sub.tools(), *p.tools.tools(), *view.tools(), *checkers.tools()]
+        tools = [
+            *p.sub.tools(),
+            *p.tools.tools(),
+            *p.flow.tools(),
+            *view.tools(),
+            *checkers.tools(),
+        ]
         lock = asyncio.Lock()
         hooks, posts = view.routes(lock)
         handler = make_handler(tools, phase=phase, lock=lock, hooks=hooks, posts=posts)
@@ -122,10 +149,6 @@ def make_rig(lab):
             assert status == 200, body
             return body
 
-        p.write_report("RP-001")
-        trial = p.sub.submit_trial(
-            p.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
-        )["trials"][0]["id"]
         return SimpleNamespace(
             p=p,
             sub=p.sub,
@@ -222,6 +245,38 @@ def finish_test_run(
     for state in path[path.index(rig.sub.state(trial)) + 1 :]:
         rig.sub.move([trial], state, **({"failure": failure or "nonzero_exit"} if state == "failed" else {}))  # fmt: skip
     return trial
+
+
+def pending(rig):
+    """The reviewers of the lab that have not submitted, by agent id."""
+    agents = rig.sub.state_dir / "agents"
+    return sorted(p.parent.name for p in agents.glob("reviewer-*/assignment.json") if rig.checkers.written(p.parent.name) is None)  # fmt: skip
+
+
+def play_review(rig, verdict="pass", agent_id=None, vouched=(), **fields):
+    """Play the one pending reviewer (or ``agent_id``) through its own tools to ``verdict``: a ``review_test`` run at each commit it vouches for (the head
+    aside) and one at the head, each ended as the lab would end it, then ``submit_review`` (``fields`` replace the defaults). Return the review id."""
+    (agent_id,) = [agent_id] if agent_id else pending(rig)
+    reviewer, head = rig.agent(agent_id), rig.checkers.assignment(agent_id).target.split("..")[1]  # fmt: skip
+    for commit in [*(c for c in vouched if c != head), None]:
+        rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0], **({"commit": commit} if commit else {}))  # fmt: skip
+        finish_test_run(rig, agent_id, 0 if verdict == "pass" else 1)
+    fields = review_fields(verdict=verdict, vouched=list(vouched), **({"findings": [], "tests_added": []} if verdict == "pass" else {}), **fields)  # fmt: skip
+    assert rig.call(reviewer, "submit_review", **fields)["ok"]
+    return agent_id.removeprefix("reviewer-")
+
+
+def cover(rig, *commits, approach="A-001"):
+    """Have every one of ``commits`` covered by a passed review of ``approach``, as a lab would at a nomination: the lab starts a review of what is uncovered and the reviewer passes it."""
+    for commit in commits:
+        rig.checkers.review_of(rig.sub.find(Approach, approach)[0], [commit], {"kind": "request", "requested_by": "lab_manager", "purpose": "test"})  # fmt: skip
+        while pending(rig):
+            play_review(rig)
+
+
+def audited(rig, report, verdict="pass"):
+    """Write a skeptic's audit of ``report`` (an id) straight into the notebook, so that its acceptance is not held for the audit."""
+    write_record(rig.p.notebook, Audit(id=f"AU-{len(list_records(rig.p.notebook, Audit)) + 1:03d}", originator="lab_manager", created_at=NOW, method_vs_code="m", config_check="c", verdict=verdict, target=report, skeptic=f"skeptic-{report}"), "b")  # fmt: skip
 
 
 # ------------------------------------------------------------------------------------------ records
@@ -694,8 +749,9 @@ def test_gate_1_gives_each_role_its_own_arguments(rig):
             "approach": True,
             "commit": False,
             "comparison": False,
+            "minor": False,
         }
-    )  # the student's schema (package L's optional phase-2 commit and comparison); no checker argument in it
+    )  # the student's schema (package L's optional phase-2 commit and comparison, and the minor flag); no checker argument in it
     made = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)
     run = rig.sub.runs[made["trials"][0]["id"]]
     source = rig.sub.runs[rig.trial]
@@ -1189,7 +1245,7 @@ def test_a_reviewers_lab_state_has_the_range_tests_citations_and_the_earlier_rev
     write_record(rig.p.notebook, earlier)
     emit(rig.sub.events, "citation.flagged", rig.head, "a citation was flagged", data={"agent": "student1-g1", "keys": ["smith2020"], "commit": rig.head})  # fmt: skip
     emit(rig.sub.events, "citation.flagged", "f" * 40, "another commit", data={"agent": "student1-g1", "keys": ["other"], "commit": "f" * 40})  # fmt: skip
-    agent_id = rig.reviewer(purpose="add ‮ feature", recheck_of="RV-007")
+    agent_id = rig.reviewer(purpose="add ‮ feature", recheck_of=["RV-007"])
     state = rig.view.lab_state(rig.agent(agent_id), SimpleNamespace())["assignment"][
         "review"
     ]
@@ -1197,11 +1253,13 @@ def test_a_reviewers_lab_state_has_the_range_tests_citations_and_the_earlier_rev
         state["range"] == f"{rig.base}..{rig.head}"
         and state["purpose"] == "add <U+202E> feature"
     )
-    assert state["existing_tests"] == ["tests/test_a.py"]
+    assert state["existing_tests"] == ["tests/test_a.py"] and state["test_paths"] == [
+        "tests/*.py"
+    ]
     assert state["citations_flagged"] == [{"commit": rig.head, "keys": ["smith2020"]}]
     assert (
-        state["recheck_of"]["review"] == "RV-007"
-        and "<U+202E>" in state["recheck_of"]["findings"][0]["description"]
+        state["recheck_of"][0]["review"] == "RV-007"
+        and "<U+202E>" in state["recheck_of"][0]["findings"][0]["description"]
     )
 
 

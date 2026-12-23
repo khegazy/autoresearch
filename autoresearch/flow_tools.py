@@ -2543,8 +2543,22 @@ class FlowTools:
                 raise Refusal("invalid", f"swept lists {len(swept)} keys; list the at most {SWEPT_MAX} the report's claim depends on")  # fmt: skip
             found = self.config_findings(swept, a.trial_ids)
             fields |= {"swept": swept, "checks": "failed" if found else "passed", "check_findings": found, "audit": None}  # fmt: skip
+        review = (  # after the refusals above, so that a refused report starts no review. Phase 2: the whole change since the problem's start is reviewed, or named if its head is covered, failed or under review (spec Sec. 5.5.3, item 1.1)
+            {
+                "review": sub.checkers.report_review(
+                    approach, number, [sub.runs[t].commit for t in a.trial_ids]
+                )
+            }
+            if sub.checkers is not None and sub.lab.lab.phase >= 2
+            else {}
+        )
         record = self.make(
-            Report, id=number, originator=agent.lab_id, created_at=utc_now(), **fields
+            Report,
+            id=number,
+            originator=agent.lab_id,
+            created_at=utc_now(),
+            **fields,
+            **review,
         )
         request = self.open_request(agent, "report_verdict", approach.problem, {"report": number}, [], f"Report ({a.stage}) on {approach.id}: {a.summary}")  # fmt: skip
         write_record(sub.notebook, record, show(a.body, "notebook", heading="Report"))
@@ -2567,7 +2581,9 @@ class FlowTools:
 
         From phase 2 an acceptance is refused with ``checks_failed`` while the report's ``checks`` is ``failed`` and with ``audit_pending`` until
         the audit of the report, or of a released gap-flagged candidate it names, is written (:func:`unaudited`). A failed audit does not block; the
-        event is then urgent (``data.audit_failed``).
+        event is then urgent (``data.audit_failed``). It is refused with ``review_failed`` or ``unreviewed`` until every trial commit of the report is
+        covered by a passed review (:meth:`~autoresearch.checkers.Checkers.require`). It fails closed: without checkers (``not_offered``), or with a report
+        that names no trial and no candidate (``unreviewed``), an acceptance is refused too. The commits of the cited candidates count with the trials': each must be covered. Returning is never refused.
         """
         sub = self.sub
         report, body = sub.find(Report, a.report)
@@ -2584,11 +2600,23 @@ class FlowTools:
             )
         if (
             a.accept and sub.lab.lab.phase >= 2
-        ):  # what blocks acceptance (owner, Q-TRUST-1 (c); spec Sec. 5.5.2, item 5); returning is never refused
+        ):  # what blocks acceptance (owner, Q-TRUST-1 (c); spec Sec. 5.5.2, item 5); returning is never refused. Fails closed: no checkers, or no trial to tie the result to, is no acceptance
             if report.checks == "failed":
                 raise Refusal("checks_failed", f"the lab's checks of {report.id} failed ({'; '.join(f'{f.check} of {f.key}' for f in report.check_findings)}): return it with the reason, so the student can correct it")  # fmt: skip
             if why := self.audit_block(report):
                 raise Refusal("audit_pending", why)
+            if sub.checkers is None:
+                raise Refusal("not_offered", "this lab has no code review, so a report cannot be accepted from phase 2")  # fmt: skip
+            known = {c.id: c for c in self.trials.candidates(report.problem)}
+            if missing := [c for c in report.candidates if c not in known]:
+                raise Refusal(
+                    "invalid", f"{missing[0]} is not a candidate the lab knows"
+                )
+            # every commit the report rests on, the trials' and the candidates', is covered by a passed review, not the report's own review alone
+            # (spec Sec. 5.5.3, item 2); a stored ``Candidate.review`` is not trusted
+            if not (commits := [sub.runs[t].commit for t in report.trial_ids] + [known[c].commit for c in report.candidates]):  # fmt: skip
+                raise Refusal("unreviewed", "the acceptance claims a result that cannot be tied to reviewed code: the report names no trial and no candidate")  # fmt: skip
+            sub.checkers.require(sub.find(Approach, report.approach)[0], commits)
         extra = {"verdict": a.verdict} if a.accept else {"reason": a.reason}
         mark = "accepted_by_postdoc" if a.accept else "returned_by_postdoc"
         append_decision(sub.decisions, kind="mark", by="postdoc", target=report.id, value=mark, record_sha256=record_sha256(report, body), **extra)  # fmt: skip

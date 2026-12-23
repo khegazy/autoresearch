@@ -55,6 +55,22 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    (only keys the template allows), `seeds`, and your `approach`. Check a trial with `get_trial` and cancel one with
    `cancel_trial`. *Why:* the lab fetches your branch into its own clone, so that what was scored can always be
    reproduced from a commit.
+   *Review of new code (from phase 2).* The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
+   that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
+   the review: use the wait to write your notes, or work on code that is already covered. A failed review refuses the code
+   and `lab_state` shows its findings: fix it in a new commit that builds on it (its review is then the recheck, allowed once), or abandon it: reset your
+   branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the first batch on that code starts a normal review.
+   Two failed reviews of an approach end it. You have at most one review of this kind open per approach. A
+   `pass` may come with `minor` findings: they reach you as news, so read them. You need no commit and no review to change a Hydra override of a
+   template (it is a trial argument, not code). A commit that changes code in no way a program can see (comments, layout, docstrings; a
+   Markdown or reStructuredText file) counts as reviewed when its parent is: submit it as it is. A commit that changes only configuration files (`.yaml` or `.yml` files that match
+   the paths in `checkers.reviewer.config_paths`, regular files that exist before and after with their mode unchanged; adding or deleting such a file makes it ordinary new code) skips the early review and the hold, like a minor change without the line cap: submit it as it is.
+   It stays unreviewed, and the review at your report (or at a hidden evaluation) covers it in the same session, with the same risk as the `minor` flag below. Any other change needs a review.
+   *The `minor` flag.* For a small change you may give `minor: true` to `submit_trial`: the batch then runs without the early review and without
+   the hold, if the lines changed (added plus deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the
+   reviewed commit with the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review; otherwise the lab refuses it and says why. The commit stays
+   unreviewed, so the review at your report (or at a hidden evaluation) covers it in the same session, and the reviewer and postdoc can see
+   that you flagged it. *Risk:* if that review fails the commit, the trials you ran on it are lost.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages
    such as PyTorch do not fit, and do not try to install them. To check that new code runs, submit a trial with one seed (its
    steps are your approach's `trial_steps`). *Why:* a trial runs in the lab's image with everything installed, and only a trial's result is a
@@ -81,7 +97,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    (its first decisive test), `full` (a result ready for judgment, with the candidates that support it), `ablation` (which
    of its parts matter, after refinement) and `close` (it ends). An approach has one report per stage, so after an approved
    `full` report the next is `close`: an ablation of your approach is run by another agent, not by you, so that you do not
-   confirm your own result. A revision keeps the stage of the report it revises. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
+   confirm your own result. Run the trials a report rests on at commits that are reviewed or will be: one review at the report covers every commit its trials cite (the reviewer gives a verdict for each), and a commit the reviewer does not vouch for stays unreviewed. A revision keeps the stage of the report it revises. The postdoc rules on it; a report the postdoc returns or the professor sends back may be resubmitted with
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.

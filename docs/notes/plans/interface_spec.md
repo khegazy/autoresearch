@@ -562,6 +562,8 @@ measured in package Z's rehearsal.
 | --- | --- | --- | --- |
 | `checkers.skeptic.max_tool_calls`, `.max_minutes` | 150, 60 | An audit or a quick check | 2 |
 | `checkers.reviewer.max_tool_calls`, `.max_minutes` | 200, 90 | A review, its `review_test` runs included | 2 |
+| `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files (only `.yaml` and `.yml` files count): a commit that changes only these skips the early review and its hold, like a minor change without the line cap, and the review at a report or hidden evaluation still covers it (Section 5.5.3, item 6). Nothing counts unless listed | 2 |
+| `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files included) that a batch flagged `minor` may add to the covered ancestor with the smallest change; a changed line of more than 200 characters fails the cap as a binary file does (Section 5.5.3, item 6) | 2 |
 | `checkers.investigator.max_tool_calls`, `.max_minutes` | 200, 120 | A study | 2 |
 
 **Lab manager, digest, away mode, pings, credentials**
@@ -635,7 +637,7 @@ project:
   main_branch: main
   working_evaluator: {path: examples/poisson1d/score.py, commit: <sha>}   # the evaluator WP8 scores with
   protected_files: ["examples/poisson1d/score.py"]
-  test_paths: [<the test problem's test files, set by package C>]   # from phase 2
+  test_paths: ["examples/poisson1d/tests/test_*.py"]   # from phase 2; the template of the review tests is in `docs/design/test_lab.qmd`, Section 11
 templates:
   poisson_pinn:
     entry: ["/usr/local/bin/python", "-m", "poisson1d.train"]   # as run by WP5's site test
@@ -723,7 +725,7 @@ wandb: null                       # off; or {entity: <E>, project: <P>, key_file
 github: null                      # from phase 2: {repo: <owner>/<repo>, token_file: secrets/github_token, merge_token_file: secrets/github_merge_token, poll_minutes: 5}
 checkers:                         # from phase 2
   skeptic: {max_tool_calls: 150, max_minutes: 60}
-  reviewer: {max_tool_calls: 200, max_minutes: 90}
+  reviewer: {max_tool_calls: 200, max_minutes: 90, config_paths: [], minor_max_lines: 20}
   investigator: {max_tool_calls: 200, max_minutes: 120}
 allowances: {unwarranted_requests: 3, unwarranted_key_findings: 3, questions_per_finding: 2, meetings_per_student: 2}
 rounds: {per_request: 4, max_extensions: 2, meeting_max: 3}
@@ -885,7 +887,7 @@ Section 6).
 | `finding` | A: `problems`, `claim` (≤ `claim_max_chars`), `category: method_works\|method_fails\|shared_code_trap\|setting_matters\|data_issue\|evaluator_issue\|other`, `key: bool`, `evidence_trial_ids` (stored flat), `affects: {problems, components, method_families}`, `not_yet_done`, `references`. P: `warranted: bool\|null`, `status: tentative\|replicated\|retracted` (through `set_finding_status`; the lab also sets `retracted` when its evidence is retracted). L: `route: none\|author\|automatic\|postdoc`, `evidence` (`n_seeds`, `n_cases`, `working_scores`, `full_rounded`; per-case values for working-evaluation trials only, C-13), `evaluator_version`, `thread_id`, `claim_released: bool` (true after the skeptic's quick check, Plan L341), `skeptic_check: AU-id\|null`, `questions: [{by, msg_id, answered}]`, `responses: {agent: {response: use\|test\|stop\|no_effect\|disagree, reason, at}}` (copied from the sealed file when unsealed) (Plan L339-365, L543) |
 | `report` | A: `problem`, `approach`, `revises: RP-id\|null`, `stage: screen\|full\|ablation\|close`, `proposed_verdict: good\|bad\|engineer\|refine`, `claim`, `trial_ids`, `candidates`, `tables` (cells written as `{{T-000123:<metric>}}` or `{{C-P-01:full}}` placeholders, filled through R-VIEW, Plan L551), `references`, `summary` (≤ 5 lines and ≤ 2000 characters), `tags: {problems, components, method_families}`, `swept: [config keys]` (from Phase 2: the Hydra keys the report claims to vary, may be empty; phase2 Sec. 2.7; Section 5.5.2). From Phase 2, `claim` and `summary` hold no typed digit, as table cells (phase2 Sec. 2.8; a digit inside a word that starts with a letter is not a typed digit, Section 5.5.2). L: `pending_capabilities` (Plan L966), `review: RV-id\|placeholder` (from Phase 2 the whole-change review the lab started at submission, Section 5.5.3; whether it is still pending is derived from whether its record exists, not stored), `audit: null\|placeholder` (`placeholder` for a report written at Phase 1; from Phase 2 `null`, and whether its audit is written is read from the `Audit` whose `target` is the report, so no audit id or `pending` is stored, D-136), `checks: placeholder\|passed\|failed` (the citation, config and number checks; `placeholder` in Phase 1, Section 4.3; review R3-10), `check_findings: [{check, key, detail}]` (from Phase 2: why `checks` is `failed`, Section 5.5.2), `acks: {agent: affects_me\|no_effect}`, `affects_others` (Plan L516). Marks live in the decision log. Body: method and discussion |
 | `audit` | A: `rederived: [{cell, reported, recomputed, match}]`, `method_vs_code`, `references_checked`, `config_check`, `break_attempts`, `rerun_trial: T-id\|null`, `verdict: pass\|concerns\|fail`. L: `target: RP-/F-/C-id` (a gap-flagged candidate from revision 6, Section 5.5.2; the flag is stored once, as the candidate's `gap_flag`, and the audit refers to it through its target, so revision 5's audit field `gap_flag` is dropped), `skeptic`. An audit whose skeptic reached its limits is written by the lab (originator `lab_manager`) with `verdict: concerns` and "not finished" (Section 5.5.1). Body: reasoning (Plan L1013, L307) |
-| `review` | A: `verdict: pass\|fail`, `findings: [{severity, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`. L: `tests_run: {passed, failed}` (revision 6: counted from the reviewer's own `review_test` run records, not given by the reviewer; phase2 Sec. 2.4, item 3), `commit_range: base..head`, `purpose`, `requested_by` (an agent id, or `lab_manager` for a review the lab started at a trigger; `records.Review` must accept it), `reviewer`, `recheck_of: RV-id\|null`. Body: notes (Plan L944-949) |
+| `review` | A: `verdict: pass\|fail`, `findings: [{severity: blocker\|major\|minor, location, description, test}]`, `tests_added: [paths on branch review/RV-id]`, `vouched: [commit]` (a pass: the commits of the assignment's `commits` that it vouches for, Section 5.5.3, item 2; Q-REVIEW-1), with `severity: blocker\|major\|minor` (a `fail` needs one that is not minor). L: `tests_run: {passed, failed}` (revision 6: counted from the reviewer's own `review_test` run records, not given by the reviewer; phase2 Sec. 2.4, item 3), `commit_range: base..head`, `purpose`, `requested_by` (an agent id, or `lab_manager` for a review the lab started at a trigger; `records.Review` must accept it), `reviewer`, `recheck_of: RV-id\|null`. Body: notes (Plan L944-949) |
 | `investigation` | A: `answers` keyed by the seven questions of Plan L993-999, `what_if_runs` (`WI-` ids and the parameters of each call), `verdict: adopt\|adopt_narrower\|reject\|not_finished` (`not_finished` only when the lab writes it at the limits, Section 5.5.1), `not_checked` (also the questions the investigator would have asked agents, which wait for Phase 3; phase2 Sec. 2.6, item 4). L: `proposal`, `fault: R-id`, `requested_by: postdoc`, `owner_only_candidates` (the number of distinct existing candidate ids the study's `what_if` calls named, which depends on no hidden state; Section 5.5.7, item 4). Written by `submit_investigation` (revision 6). Body unedited |
 | `memo` | A: `refinements_underway: [{approach, reason}]`, `direction_changes_waiting: [{item, recommendation}]`. L: `period: {start, end}`, `results_table`, `refinements_spent: {approach: milli-node-hours}`, `waiting_approvals: {item: AR-id}` (stored flat; revision 4 had each refinement's `spent` and each waiting change's `approval`) (Plan L273) |
 | `meeting` | A: `type: planning\|result_review\|alert\|refinement\|fault\|key_finding\|general`, `problem: P-id\|null`, `invitees`, `figures: [{trials: [T-ids], measure}]` (professor meetings, Section 10, item 10). L: `convener`, `professor: none\|requested\|attending`, `thread_id`, `position_deadline`, `round`, `status: packet\|positions\|critique\|synthesis\|closed`, `outcome` (one line from the synthesis), `board` (the thread board's decisions and action items, copied once at closing; Section 10, item 9). Body: Packet (agenda, question, evidence), then for professor meetings the six request sections of Plan L522-527 (The ask, Why now, The decision, Supporting material, Disagreement, If you do not answer), then Positions, Critique, Synthesis, Minutes, appended in that order (Plan L529). Every agent-written section is written as a quoted block under a heading the lab writes; the "Professor's decision" section is written only by the lab from the console form, so agent text cannot create it (R-SHOW) |
@@ -1393,8 +1395,8 @@ Section 5.3.
 
 | Tool (roles) | Arguments | Returns | Checks |
 | --- | --- | --- | --- |
-| `submit_trial` (S) | `template: str`, `overrides: list[str]` (Hydra `key=value`), `seeds: list[int]` (1 to `gpus_per_node`·4), `approach: A-id` (S). The branch is derived (gate 3.1). From Phase 2: `commit` (S, optional: a commit the fetch brought that is reachable from the approach branch's head, so a student need not move its branch to the commit under test; phase2 Sec. 3), `comparison: bool` (S, default false: the batch is a refinement round's comparison, Section 5.5.4; it takes no `overrides`, because the chosen version is a commit)| `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1 to 10. A `commit` not reachable from the fetched branch head is refused with `invalid`; so is a `comparison` batch with any override (revision 6 review, finding 12). The reference arm the lab adds runs from the lab's branch `lab/reference/<P>` and is exempt from that reachability check (Section 5.5.4) |
-| `submit_checker_trial` (K, V; Phase 2) | A skeptic passes only `rerun: T-id`, one trial of its target, whose template, overrides, seed, steps and commit the lab copies as a `skeptic_rerun`, once per assignment (Plan L1013); a run that a lab fault ended and the lab retried does not count. A reviewer passes `template`, `seeds` and `overrides` and runs a `review_test` at the head of its range, or at a commit of `review/<RV id>` that descends from the head and changes only files matching `project.test_paths` (Section 5.5.3). A separate tool, so that the student's `submit_trial` keeps its arguments (revision 6 review response, ruling 9) | `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1, 2, 4, 7 and 10 with no fetch and no approval; both kinds are charged to `budget.review` (gate 7, `budget_review`). Refused with `not_found` without an assignment and with `invalid` once the checker's record is written (Section 5.5.1, item 4), or for the other role's arguments |
+| `submit_trial` (S) | `template: str`, `overrides: list[str]` (Hydra `key=value`), `seeds: list[int]` (1 to `gpus_per_node`·4), `approach: A-id` (S). The branch is derived (gate 3.1). From Phase 2: `commit` (S, optional: a commit the fetch brought that is reachable from the approach branch's head, so a student need not move its branch to the commit under test; phase2 Sec. 3), `comparison: bool` (S, default false: the batch is a refinement round's comparison, Section 5.5.4; it takes no `overrides`, because the chosen version is a commit), `minor: bool` (S, default false: the change since the nearest reviewed commit is at most `checkers.reviewer.minor_max_lines` lines; the batch runs without starting a review or waiting for one, Section 5.5.3, item 6)| `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1 to 10. A `commit` not reachable from the fetched branch head is refused with `invalid`; so is a `comparison` batch with any override (revision 6 review, finding 12). The reference arm the lab adds runs from the lab's branch `lab/reference/<P>` and is exempt from that reachability check (Section 5.5.4). From Phase 2, a commit that is not covered: the first batch runs and starts its review (kind `first_batch`); any further batch is refused with `unreviewed` until it passes (`review_failed` if it fails), and so is a batch on another new commit of the approach while an early review of it is open; `minor` skips this within its line cap, else `unreviewed` with the reason (Section 5.5.3, item 6) |
+| `submit_checker_trial` (K, V; Phase 2) | A skeptic passes only `rerun: T-id`, one trial of its target, whose template, overrides, seed, steps and commit the lab copies as a `skeptic_rerun`, once per assignment (Plan L1013); a run that a lab fault ended and the lab retried does not count. A reviewer passes `template`, `seeds` and `overrides` and runs a `review_test` at the head of its range, or, with `commit`, at one of the commits the lab asked it to vouch for (`lab_state` lists them; not with `branch_tip`), or, with `branch_tip: true`, at the tip of `review/<RV id>`, which the lab fetches (gate 3, the lab names the branch) and which must descend from the head and change only files matching `project.test_paths` (Section 5.5.3). A separate tool, so that the student's `submit_trial` keeps its arguments (revision 6 review response, ruling 9) | `{trials: [{id, state, waiting_for: [...]}], reserved_node_hours}` | Gates 1, 2, 4, 7 and 10 with no approval, and no fetch except the reviewer's `branch_tip` (gate 3 of its own review branch); both kinds are charged to `budget.review` (gate 7, `budget_review`). Refused with `not_found` without an assignment and with `invalid` once the checker's record is written (Section 5.5.1, item 4), or for the other role's arguments |
 | `cancel_trial` (S) | `trial: T-id` | new state | Own trial in `pending`, `approved`, `submit_unknown` (applied when settled), `queued` or `running`; siblings in its batch are unaffected (Section 4) |
 | `get_trial` (all) | `trial: T-id` | State, run record, result, working scores per case, the last line of `train_log.jsonl`, and the tail of `stderr.log` (Section 4.2) | Any other id, including every `H-` and `L-` id, returns `not_found` with the same text as an unknown id |
 | `nominate_candidate` (S) | `approach`, `commit`, `problem` (optional; default the approach's problem) | `{candidate: C-id, number: i, level, required_effect, status: under_evaluation}`; the lab reserves two job slots and launches the challenger and current-best seeds on the hidden server (Plan L238; Section 4, rule 6); from Phase 2 the current-best arm runs the problem's reference from the lab's branch `lab/reference/<P>` (Section 5.5.4). No run ids are returned. On an approach with `refines` set (Phase 2), the candidate is the refinement's one final hidden evaluation: id `C-<P>-R<k>`, `number` and `level` null, no acceptance test (Section 5.5.4) | Approach agreed; commit fetched and in a passed review range (C-31), or the Phase 1 placeholder pass (Section 4.3). From Phase 2, a commit that is not covered (Section 5.5.3, item 2) is refused with `unreviewed`, and the lab starts a review from the newest passed head of the same approach (or `baseline_commit`) to the commit and names it in the reason; a commit in a failed range with no later pass is refused with `review_failed`; either way nothing is reserved and no candidate number is used (owner, Q-TRUST-7 (b); Section 5.5.3); `budget.problem.full_evals` not used up; pool covers 2·k trials; a commit is a candidate of an approach once, unless its earlier candidate was released as `not_judged`, and then once only (D-090). A `problem` other than the approach's own must be one its intent answered `addresses`; that problem's candidate numbering, `full_evals`, pool, current best and acceptance rule apply (R5-24) |
@@ -1460,8 +1462,8 @@ call to it is refused with `not_offered`.
 | `submit_report` (S) | The A fields of `report` | `RP-id`; files a `report_verdict` request; from Phase 2 starts the code review of the whole change since the problem's start and the skeptic's audit (Sections 5.5.2, 5.5.3) and returns `checks` | Every placeholder resolvable, trial ids in the approach (Plan L551); a `close` report is refused while any `agent` trial of the approach is still `pending`, `approved`, `submit_unknown`, `queued` or `running`, naming one, so a student is not replaced with a trial of its approach in flight (Q-FLOW-2, D-073); `revises` names an earlier report of the same approach whose mark is `returned_by_postdoc` or `sent_back_by_professor`; from Phase 2 the citation check (Plan L550), the number check also on `claim` and `summary`, and the config check of `swept`, which does not refuse but sets `checks` (Section 5.5.2); from Phase 2 a `close` report's `tags.problems` include every problem its approach's intent answered `addresses` or `informs` (R5-23) | 1 |
 | `record_verdict` (P) | `report`, `verdict`, `accept: bool`, `reason` | Mark `accepted_by_postdoc` with the verdict if accepted, otherwise `returned_by_postdoc` with the reason, after which the student may resubmit with `revises` (review R3-11); asks the professor to a live meeting if `affects_others` (Plan L516, Phase 3) | From Phase 2, `accept: true` is refused with `checks_failed` while `checks` is `failed`, with `audit_pending` until the audit is written, with `review_failed` while a commit of one of the report's trials lies in a failed range with no later pass, and with `unreviewed` while one is otherwise not covered by a passed review (Section 5.5.3, item 2); a failed audit does not block, and the accepted report then heads the professor's queue with the audit beside it (owner, Q-TRUST-1 (c) and Q-TRUST-7 (b); Section 5.5.2). Returning is never refused for these | 1 |
 | `write_audit` (K) | The A fields of `audit` | `AU-id`; ends the session (Section 5.5.1) | Assigned target only (the target is the lab's, never an argument); once per assignment | 2 |
-| `request_review` (S, P) | `commit_range` (`base..head`), `purpose`, `recheck_of: RV-id\|null` | `RV-id`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946), queued as Section 5.5.1 says | `base` is the problem's `baseline_commit` or the head of a passed review of the same approach, and an ancestor of `head`; with `recheck_of`, `base` is that failed review's head; a range already covered or under review names that review instead; one recheck per failed review (Plan L948). The lab starts reviews itself at the triggers of Section 5.5.3. Author cannot send the reviewer messages | 2 |
-| `submit_review` (V) | The A fields of `review` | ok; ends the session; author notified (news text, D-105) | Assigned range only; at least one `review_test` run of the assignment has finished, and a `pass` is refused while a `review_test` run of the assignment is in flight or any counted run of its newest batch exited nonzero (Section 5.5.3, item 4). A trick the code depends on that is neither commented nor in the handoff's `traps_in_code` is a finding, and a review with such a finding fails (owner, 14 Dec; R5-31; `plans/role_pack.md`) | 2 |
+| `request_review` (S, P) | `commit_range` (`base..head`), `purpose`, `recheck_of: RV-id\|null` | `{review: RV-id, status: started\|covered\|pending}`; the lab manager starts the reviewer with the diff, purpose and tests (Plan L945-946), queued as Section 5.5.1 says | `base` is the problem's `baseline_commit` or the head of a passed review of the same approach, and an ancestor of `head`; with `recheck_of`, `base` is that failed review's head; a range already covered or under review names that review instead; one recheck per failed review (Plan L948). The lab starts reviews itself at the triggers of Section 5.5.3. Author cannot send the reviewer messages | 2 |
+| `submit_review` (V) | The A fields of `review` | ok; ends the session; author notified (news text, D-105) | Assigned range only; `vouched` only with a `pass`, each commit in the range and in the assignment's `commits`, and unless it is the head with a finished passing `review_test` of the reviewer at it; a `fail` carries a blocker or major finding and a `pass` none (`invalid` otherwise; Section 5.5.3, items 2 and 4); at least one `review_test` run of the assignment has finished, and a `pass` is refused while a `review_test` run of the assignment is in flight or any counted run of its newest batch exited nonzero (Section 5.5.3, item 4). A trick the code depends on that is neither commented nor in the handoff's `traps_in_code` is a finding, and a review with such a finding fails (owner, 14 Dec; R5-31; `plans/role_pack.md`) | 2 |
 | `open_pull_request` (S) | `description`, `bug_fix: bool`, `finding: F-id\|null` (required with `bug_fix`: the caller's finding announcing the fix); the branch is the caller's approach branch | PR number | The head is covered (Section 5.5.3, item 2), else `unreviewed` and the lab starts a review from the newest passed head of the approach (or `baseline_commit`), or `review_failed` as for a nomination (Q-TRUST-7 (b)); "no evaluation file touched" is gate 3.4's guarantee, restated, not checked twice (phase2 Sec. 2.5, item 3). Calling it again on an open pull request updates it to the new head, which needs its own passed review (Section 5.5.6) | 2 |
 | `propose_move` (P) | `student`, `to_problem`, `reason` | `MV-id`; the student is told | The student has no approach in progress (its last one is closed, Bad or rejected, and no new approach note of it is agreed); `to_problem` is open and is not the student's problem; one open proposal per student (owner, 14 Dec; R5-29) | 3 |
 | `answer_move` (S) | `move`, `decision: accept\|decline`, `reason` | ok; a `problem_move` decision either way | Answers only its own proposal. A decline stands: the student's choice wins, as for an approach (Plan L196), and the digest lists it. On accept, the student's next intent and approach belong to `to_problem`, its unspent allocation on the old problem returns to that pool, and the postdoc allocates on the new one with `allocate_budget`. Whether the conversation moves or a fresh agent takes the slot: Q-PLAN-10 (R5-29) | 3 |
@@ -1737,7 +1739,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    paths), what it may still run (the rerun left, `budget.review` left), and the tool calls and
    minutes left. A reviewer also gets the range, the purpose, the paths of the existing tests at the
    head, the `citation.flagged` events of commits in the range (Section 5.5.2) and, for a recheck,
-   the earlier review; an investigator gets the fault request, the proposal and its parameters, and
+   the earlier reviews it rechecks; an investigator gets the fault request, the proposal and its parameters, and
    the discussion's thread id. Every value passes R-VIEW: a skeptic sees a candidate only as its
    released verdict and rounded score.
 
@@ -1829,7 +1831,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    report and of each released gap-flagged candidate it names is written (the limits of Section 5.5.1 make
    sure it is), and with `review_failed` or `unreviewed`
    until every trial commit of the report is covered by a passed review (owner, Q-TRUST-7 (b);
-   Section 5.5.3, item 2). A failed audit does not block: the postdoc
+   Section 5.5.3, item 2). It fails closed from phase 2: a lab without checkers refuses with
+   `not_offered`, and a report that names no trials with `unreviewed` (the acceptance claims a
+   result that cannot be tied to reviewed code); returning is never refused (D-135). A failed audit does not block: the postdoc
    may still accept, and the accepted report is then listed first among the reports awaiting the
    professor's mark on `/needs` (both consoles), with the audit beside it, and its
    `report.accepted_by_postdoc` event is urgent (Section 8). An audit of a candidate or a finding is
@@ -1846,18 +1850,25 @@ container (Section 1.3) for one assignment, which ends when its record is submit
 1. **Triggers.** The owner's answer: a passed review is required before a nominated candidate's
    hidden evaluation starts, when a report claims a result, and at each pull request; trials on
    unreviewed code run as exploratory and count once a later review covers their commit. Plan
-   L945's "at the first trial on an unreviewed commit" is therefore not a trigger. The lab starts a
+   L945's "at the first trial on an unreviewed commit" was therefore not a trigger; the owner's answer to
+   Q-REVIEW-1 (option (e)) adds it, as the first batch on new code (item 5 below, with its hold). The lab starts a
    review:
    1. at each `submit_report` (any stage), over `baseline_commit..head`, where `head` is the
       approach branch as published on the mirror at that moment: the whole change since the
-      problem's start (Plan L944). Its id is the report's `review`;
+      problem's start (Plan L944). Its id is the report's `review`. The assignment names the commits the
+      report's trials ran at (`detail.commits`, those not yet covered that lie in the range), and the one
+      session gives a verdict for each (item 2), so a report needs at most one session;
    2. at a `nominate_candidate` whose commit is not covered (item 2), over `b..commit`, where `b`
-      is the newest head of a passed review of the same approach that is an ancestor of the
-      commit, or `baseline_commit` if there is none (revision 6 review, finding 20); the
-      nomination is refused with `unreviewed`, naming the review, and nothing is reserved;
+      is the covered commit of the problem that is an ancestor of the commit and leaves the
+      smallest `b..commit` range (a head of a passed review, a commit it vouched for, an exempt change, or
+      `baseline_commit`; the earliest journal position on a tie; D-135, seventh addendum, C1, widened to every
+      covered commit by the D-134 addendum, so a reviewer reads only new code); the
+      nomination is refused with `unreviewed`, naming the review, and nothing is reserved (the
+      assignment names the one commit);
    3. at an `open_pull_request` whose head is not covered, over `b..head` with `b` chosen as for a
       nomination, with the same refusal;
-   4. when the author asks (`request_review`).
+   4. when the author asks (`request_review`);
+   5. at the first batch on new code (Q-REVIEW-1, D-134 addendum): see item 6.
    A trigger whose head is already covered, or lies in the range of a review not yet submitted,
    starts nothing and names that review. A nomination or pull request whose commit lies in the
    range of a failed review that no later passed review covers is refused with `review_failed`,
@@ -1868,12 +1879,31 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    not yet a result.
 2. **Coverage** (C-31; finding 11, ruling of the lead agent). A review's range is the commits of
    `git rev-list base..head`, computed with `lab_git` in the lab's clone. A failed review never
-   takes away coverage that an earlier passed review gave: its *failed range* is only the commits of
-   its range that no earlier passed review of the same approach covers (ruling of the lead agent,
-   22 Dec 2026). A commit is *covered* when it lies in the range of a passed review and in no
+   takes away coverage of change judged before it was requested, except a commit that it itself
+   failed: its *failed range* is the commits of its range that no pass covered when it was
+   requested, whichever approach of the problem the pass belongs to (ruling of the lead agent,
+   22 Dec 2026; D-135, seventh addendum). A pass whose range holds a failed commit is not covered,
+   whatever the order of the two reviews: the failure wins. A commit is *covered* when it lies in the range of a passed review and in no
    failed range (a review the lab wrote at a checker's limit, Section 5.5.1, item 3, has no failed
-   range). A recheck's range starts at the failed review's head, so a passed recheck covers only
-   the commits after it; the commits of a failed range never count, because trials at them ran the
+   range). A passed review covers the commit it passed (its head), any commit of its range
+   with the same tree (`git rev-parse <c>^{tree}`) and each commit of its range that it *vouched for*
+   (`review.vouched`, below); the other commits of the range were never seen
+   as a whole state, so a student cannot nominate or count one (Q-TRUST-7; build review of package C,
+   D-135). *Vouching* (Q-REVIEW-1): the assignment names the commits the trigger needs
+   (`detail.commits`: the uncovered commits of a report's trials, a nomination's or pull request's one commit, an early
+   review's one commit), and the reviewer gives a verdict for each: a `pass` lists in `vouched` the ones it found sound, each of
+   which lies in the range and in `detail.commits`, and, unless it is the head, has a finished passing `review_test` of the
+   reviewer at it (`submit_checker_trial` with `commit`). A commit it leaves out stays uncovered. *Exempt changes:* a
+   commit with exactly one parent, whose parent is covered (the baseline commit is), and whose change from that parent is exempt, is covered without
+   a review, still subject to the failed-ancestor test of the rule. A change is exempt when it is a cosmetic change the lab
+   proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
+   (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
+   `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
+   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is never exempt. Every
+   changed path must be a regular file (mode 100644 or 100755) with the same mode on both sides when it exists on both:
+   a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure of git or of the parser means not exempt
+   (`git diff --raw -z --no-renames`, `git show <rev>:<path>` as bytes). A configuration change is not exempt (item 6; owner's ruling of 23 Dec 2026, after a security scan showed that a committed Hydra file can choose which code runs). A recheck's range starts at the failed review's head, so a passed recheck covers only
+   its head; the commits of a failed range never count, because trials at them ran the
    faulted code. A trial is covered when its commit is. When a failed review's range also holds
    commits an earlier passed review covered, its fault may lie in code that review passed: the lab
    sends the failed review to the postdoc as news (`review.submitted`, naming the earlier review),
@@ -1882,14 +1912,24 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    `under_review`, Section 5.5.7, item 3). Nothing is uncounted automatically.
    `record_verdict` accepts a report only when every trial commit of the report is covered; it
    does not look at the report's own review alone.
+
+   *Ruling D-135 (further).* Reviews are taken in the order they were written (the journal
+   position of their `review.submitted` event), never by `created_at`. A commit in a failed range, or
+   with the tree of one, fails under every approach of the problem (`review_failed` from `require`
+   whichever approach names it); "of the same approach" governs only the recheck count (a sibling approach whose head descends from a
+   failed head of another approach gets one recheck of that failure, counted in its own approach). A failed review whose head is an ancestor of
+   the head of an earlier passed review sends the postdoc the same news as an overlap. A report that
+   names no trial and no candidate is refused with `unreviewed`; the commits of the cited candidates count with the trial commits and each must be covered
+   (a stored `review` stamp is not trusted). Coverage rule (D-135, eighth addendum; Q-REVIEW-1): A commit c is covered if and only if (1) some sound pass has c in its cover (its head, a commit of its range with the head's tree, a commit it vouched for, or an exempt change, one parent on, of a commit in its cover), or c is an exempt change of the baseline commit (repeatedly); and (2) no failed commit or failed tree (outside the C3 exception: a tree approved before the request, or the baseline commit's tree) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does; a pass builds on every kept valid pass that covers its base); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes). A new review rechecks every unresolved failure whose head lies below its commit; a merge of a failed change and everything built on it fall together in either order of the two reviews; a commit above a failed head that nothing can recheck is `review_failed` under every approach. A review's base is the covered head of the whole problem (or the baseline commit) that leaves the smallest range, so no review judges a commit that was covered when it was requested.
 3. **Counting.** In Phase 2 the placeholder pass of Section 4.3 is off (as built: it runs only at
    phase 1). A `scored` `agent` trial moves to `reviewed` when its commit becomes covered, whenever
-   that review is submitted, then to `counted` by Section 4's rule. Its batch settled at its first
+   that review is submitted, then to `counted` by Section 4's rule. A trial that was `counted` once and moved back stays back until the tag logic of packages F and G lifts it (`Checkers.count` leaves it alone). Its batch settled at its first
    settled state (Section 4, rule 9), so the later moves ask for no second summary.
 4. **What a review must deliver** (Plan L947, L951: "tests that run, not opinions"; finding 9).
    The reviewer's `review_test` runs at the range's head, or at a commit of `review/<RV id>` that
    descends from the head and differs from it only in files matching `project.test_paths`
-   (`git diff --name-only head..commit` with `lab_git`), so tests can be added without changing the
+   (`git diff --no-renames --name-only -z head commit` with `lab_git`, so a source file renamed into the
+   test folder still lists its old path), so tests can be added without changing the
    code under review. `tests_run` is counted by the lab from those run records (exit code 0:
    passed; any other finished run: failed), not taken from the reviewer's words (phase2 Sec. 2.4,
    item 3), so a pull request's "tests pass" line reads lab facts. `submit_review` is refused
@@ -1897,14 +1937,50 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    with a nonzero exit code, is failed (a timeout or an out-of-memory kill has no exit code). A `pass` is refused while any
    `review_test` run of the assignment is in flight (`IN_FLIGHT`), and unless every seed of the newest batch has exited 0. A retry stands
    for the run it retries (`root = retry_of or trial`), the newest batch is that of the highest root trial id (a late retry of an old
-   batch does not make it the newest), and a lab-faulted run with no retry yet has not passed. A run that a lab fault ended
+   batch does not make it the newest), and a lab-faulted run with no retry yet has not passed. A reviewer may run its test at the head, at the tip of its
+   branch, or (with `commit`) at one of the commits the lab asked it to vouch for (item 2), which it must do before it vouches for that commit. *Severity* (Q-REVIEW-1): each finding is a
+   `blocker`, `major` or `minor`; a `fail` carries at least one blocker or major finding and a `pass` none, so a review that has only
+   minor findings passes, and its minor findings reach the author in the news of `review.submitted` (the text is in the notebook). A run that a lab fault ended
    (`node_fault`, `lab_io`, `job_lost`, `submit_lost`, `scorer_error`) is neither passed nor failed in `tests_run`: the lab retries it. Package C adds to the test lab a template whose
    entry runs the project's tests, and records in its design page how a test selection is passed
    as overrides.
 5. **Recheck.** After a failed review, the author's fix is rechecked once (Plan L948): the author's
    `request_review` with `recheck_of`, over the failed review's head to the fixed head, starts a
    fresh reviewer that receives the failed record; a second recheck of the same review is refused.
-6. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
+   The limit holds whatever the author commits (D-135): while an approach has an unresolved failed
+   review (no passed recheck of it), any new review of that approach is that review's recheck. Its
+   commit must descend from the failed head, and the range then starts there with `recheck_of` set;
+   a commit that does not (a force-pushed history) is refused with `review_failed`, and so is any
+   review once the failed review is itself a recheck, or its one recheck failed (the approach cannot
+   be rechecked again: the postdoc is told with `review.submitted`, `data.recheck_of`, and returns or
+   abandons it). A recheck still pending refuses a further review with `invalid`, a `recheck_of` that
+   is not the review awaiting its recheck is `invalid`, and a report in these states is written and
+   names the failed (or the pending) review, as in item 1. A review the lab wrote at a limit uses
+   no recheck. A range whose head is not in `rev-list base..head` (the base is not a proper
+   ancestor) is refused with `invalid`. A pending review is named only for its head and the commits
+   with its tree, the commits it can cover.
+6. **Early review and the hold** (Q-REVIEW-1, option (e); D-134 addendum). From phase 2 the first batch (`submit_trial`) on a commit that is not
+   covered runs, and starts that commit's review (kind `first_batch`, over the change since the covered commit that leaves the smallest range; its assignment names the one commit).
+   Further batches on that commit are refused with `unreviewed` until the review passes (and with `review_failed` if it fails): the refusals
+   are those of `require`. At most one early review is open for an approach, so while one is open a batch on any other uncovered commit of that approach also waits.
+   A review before a hidden evaluation (item 1.2) and at a report (item 1.1, Q-TRUST-7) stays as built. A batch given `minor: true` skips the early review and the hold if
+   no failed commit or tree that nothing settles lies at or below its commit (the batch is then refused with `review_failed`, as
+   it would be without the flag; the test is the one `review_of` makes for a new review) and the lines changed (added plus deleted, from `git diff --numstat`, configuration files included; a binary file,
+   or a changed line of more than 200 bytes, read as bytes and split only at the line feed, with `--literal-pathspecs`, fails the cap) between the covered ancestor of its commit with the smallest change and the commit are at most
+   `checkers.reviewer.minor_max_lines` (default 20); counting from a covered ancestor, not from the last flagged commit, stops a large change from being split into small
+   flagged ones (the cap protects the budget: the review at the report still reads the whole commit). Otherwise it is refused with `unreviewed` and the reason. The commit stays uncovered: the
+   review at a report or nomination covers it in the same single session, and if that review fails it the trials on it are lost (the student's risk). The flag
+   is journaled (`trial.minor`, with the commit and the lines), and a reviewer's `lab_state` lists the flagged batches of its range.
+   *Configuration-only commits:* a batch without the flag skips the early review and the hold in the same way, through the same code and the same test of failed content, with no line cap, if every file changed
+   between some covered ancestor of its commit (not only the nearest) and the commit is a configuration file: a file that matches a glob of `checkers.reviewer.config_paths` (default empty; a glob never makes
+   code configuration), ends in `.yaml` or `.yml`, and is a regular file of unchanged mode in both versions (`git diff --raw -z --no-renames`; an added or deleted file, a symlink or a mode change makes it an ordinary
+   first batch; any failure to read the change means not configuration-only). Such a commit stays uncovered and counts in the cap of a `minor` batch like any other file; the review at a report or nomination covers it in
+   the same session. Its journal event is `trial.minor` with `config_only` true, and the reviewer's `lab_state` marks it in `minor_batches`. A Hydra override given to `submit_trial` needs no commit and no review in any case.
+   The number of rechecks stays 1 (item 5): the owner kept it, so there is no recheck setting. *Abandoning failed code:* a student whose early review failed
+   may reset its branch to a covered commit and write new code that holds neither a failed commit nor the tree of one; the first batch on it starts a normal early
+   review (not a recheck), because a failure whose head the commit does not descend from is abandoned, not owed a recheck. Two abandoned failures of one approach end it
+   (`review_failed`), as a failed review and a failed recheck do.
+7. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
 
 #### 5.5.4 The baseline's start refinement and round counting (Q-TRUST-5 (a); phase2 Sec. 2.2; D-124)
 
@@ -2556,6 +2632,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 | `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record, or with `data.reason: budget_review` wrote none and keeps the assignment open) | owner; with `budget_review` also news for the postdoc (`data.agent: postdoc`) | no | operations | Section 5.5.1 (revision 6) |
+| `trial.minor` | journal only; a batch was flagged `minor`, or changed only configuration files, and ran without an early review (`data`: `commit`, `from` the covered commit it was counted from, `lines`, `config_only`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
 | `audit.submitted`, `audit.refused`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.refused` (D-136, once per report) tells the postdoc that a report's audit cannot start (no branch while the report names trials, or no baseline commit); `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review (and to the postdoc when a failed review's range holds commits an earlier passed review covered, Section 5.5.3, item 2), and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
 | `citation.flagged` (a fetched commit cites an unknown or unverified key in a code comment) | journal only, never a ping; addressed to the commit's author and, as a second event, to the postdoc | no | none | Section 5.5.2; phase2 Sec. 2.10 |
 | `capability.rejected`, `pr.merged`, `pr.closed` | journal only, never a ping; `capability.rejected` is addressed to each student whose trials used the rejected pull request | no | none | Section 5.5.6; Plan L965 |

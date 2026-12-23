@@ -2749,6 +2749,192 @@ and `comparison` are `not_offered` and `refines` is `invalid`, so Phase 1 behave
 `issues/hidden_run_timing_paths.md` (item 7). `issues/rounds_are_not_counted.md` is deleted: rounds of the baseline's refinement are
 counted (D-132). Ablation rounds are still not counted; the ablation package of Phase 3 inherits that, and its `comparison` flag would
 go the same way. *Reverse if:* a student needs a commit that is not an ancestor of its branch's head.
+
+**D-134. Code review: triggers, coverage and counting (package C of the Phase 2 build, 22 Dec 2026).**
+Spec Section 5.5.3 is built in `autoresearch/checkers.py` (`Checkers`: `coverage`, `review_of`, `require`, `report_review`,
+`request_review`, `count`, `awaited_by`), reached from the tools through the new attribute `Submission.checkers`, which `Checkers.__init__`
+sets, the way `Submission.library` is the Library's. A commit is *covered* when it lies in a passed review's `git rev-list base..head` and
+in no failed range; a failed review's range is only what no earlier passed review (in the order submitted) covered, so a failure takes
+nothing away, and a failed range never counts, not even after a later pass over it; a recheck, which starts at the failed head, covers what
+follows. A review the lab wrote at a limit has no failed range. A nomination (and package F's pull request, through `require`) in a failed
+range is refused with `review_failed`, one in a pending range with `unreviewed` naming that review and starting nothing (a retry makes no
+second review), one that is uncovered with `unreviewed` after starting a review at the approach's newest passed head (else the baseline
+commit); `submit_report` starts the whole-change review and is never refused for review; `record_verdict(accept)` needs every trial commit
+of the report covered. `Checkers.count` (each step, and when a review record is written) moves a covered `scored` agent trial to `reviewed`
+and `counted`; `Submission.score`'s placeholder pass stays at phase 1 only. `SETTLED_FROM_2` adds `scored` and `reviewed`, and
+`record_state` settles a batch only on a trial's first move into a settled state (rule 9). The student's Stop hook allows a stop while a
+review or audit of its work is pending (`awaited_by`, from the checkers' `detail["author"]`); `review.submitted` already wakes it (K's
+`ADDRESSED`). A failed review that overlaps an earlier passed one sends the postdoc `review.submitted` with `data.earlier_reviews`.
+`submit_checker_trial` gained `branch_tip`: the lab bundles and fetches `review/<RV id>` (gate 3; `Checkers.prepare_trial` is the
+container step) and refuses a tip that does not descend from the head or that changes a file outside `project.test_paths`. The test
+template is `examples/poisson1d/run_tests.py` (a Hydra entry over `unittest`; exit 0 only if tests ran and all passed), because the trial
+image has no pytest. *Gaps filled where the spec was silent or the task text differed:* (1) a review's approach is
+`assignment.detail["approach"]`; (2) the baseline commit counts as covered; (3) the task brief says a report is refused with `unreviewed`,
+the spec (item 1.1, and the `submit_report` row) says the report is written and names its review, so the spec is followed; (4)
+`request_review` returns `{review, status}` and resolves the approach from the head; (5) the `counted` move has no tag test until
+F and G add theirs; (6) the end-to-end test of a refinement nomination at phase 2 could not be written here: package L's refinement
+candidates are not on this branch, and `require` is called before any refinement logic, so a refinement nomination meets the same
+rule. *Reverse if:* the owner wants a report refused while its code is unreviewed (then `report_review` would refuse), or the failed range
+should be curable by a later pass (then `coverage` would drop the `failed` subtraction).
+
+**D-134, addendum: the owner's answer to Q-REVIEW-1 (22 Dec 2026).** The owner chose option (e) of Q-REVIEW-1, kept the number of rechecks at 1 (so there is no recheck
+setting), and added exemptions. Built in `autoresearch/checkers.py` (`Checkers.hold`, `exempt`, `numstat`, and changes to `coverage`, `review_of`, `report_review`,
+`submit_review`), `submission.py` (`SubmitTrial.minor`, `SubmitCheckerTrial.commit`, `ReviewerLimits`, the call of `hold` in `submit_trial`) and `records.py`
+(`Review.vouched`, `ReviewFinding.severity`). Spec Section 5.5.3 items 1, 2, 4 and the new item 6 say it. (1) *Per-commit verdicts.* The assignment names the commits the
+trigger needs (`detail["commits"]`: the uncovered ones of a report's trials, with the tip first so that one range holds them, or the one commit of a nomination, a pull request
+or an early review); one review session gives a verdict for each, in `Review.vouched`, which `coverage` counts as covered by that pass (inside the one rule). `submit_review`
+checks that each vouched commit lies in the range and in `detail["commits"]`, that only a pass vouches, and that, unless the commit is the head, the reviewer has a finished passing `review_test` at it
+(`submit_checker_trial` takes `commit`, one of `detail["commits"]`); a commit it leaves out stays uncovered. `report_review(approach, report, commits)` and `review_of` take the list
+(`review_of` returns the first commit's review when all are covered). (2) *Severity.* `ReviewFinding.severity` is `blocker`, `major` or `minor`; a `fail` needs a blocker or major
+finding and, *my reading of the study's section 4*, a `pass` may carry only minor ones; the author is told of the minor ones in the `review.submitted` news (the text is in the notebook).
+(3) *Early review with a hold.* `Checkers.hold`, called by `Submission.submit_trial` after all other gates (so a refused batch starts no review): a covered commit runs; a failed one is refused
+(`review_failed`); a pending one is refused (`unreviewed`, naming the review); a new one runs and starts its review (kind `first_batch`) unless another `first_batch` review of the approach is
+open, when it waits. The report and nomination triggers stay as built. (4) *Exemptions.* A commit with one parent, whose parent is covered (the baseline is), and whose change is exempt, is covered
+in `coverage` (a closure over such parents from every pass's cover and from the baseline, a pseudo-pass `None`, then the one rule's failed-ancestor test); exempt means every changed file is in
+`checkers.reviewer.config_paths` (new, default empty, under `checkers.reviewer` because problems carry no settings of their own in `lab.yaml`) or a modified `.py` file with the same syntax tree
+once docstrings are removed (a parse failure, a file over 1 MB, or a version that is not UTF-8 by raw bytes and `tokenize.detect_encoding` means not cosmetic; every changed path must be a regular file with the same mode on both sides; any failure means not exempt: the lead's security-scan rulings) or a modified `.md` or `.rst` file. `coverage(approach, commits)` takes the commits the caller asks about,
+besides all those in the reviews' ranges, so the result does not depend on what else was asked. Hydra overrides given to a trial need no commit and no review (the student role says so).
+(5) *The student's `minor` flag.* `submit_trial(minor=true)` skips the early review and the hold if the lines changed from the nearest covered ancestor (added plus deleted, configuration files not counted,
+any binary file failing the cap) are at most `checkers.reviewer.minor_max_lines` (default 20); the commit stays uncovered and the review at a report covers it in the same session; if that review
+fails it, the trials on it are lost. The flag is the journal event `trial.minor` (commit, lines), shown to a reviewer whose range holds the commit. *Judgment calls for the lead:* the test requirement
+at each vouched commit (from the study's section 4, not in the lead's list); a `pass` with a blocker or major finding is refused; "at most one open early review" counts only `first_batch` reviews, not those
+of a report or a nomination; `trial.minor` is a journal event with no addressee, not news that wakes the postdoc; the `coverage` cost of testing every commit of every range for exemption is
+cached per commit pair (one `git diff --numstat` each). *Costs:* about a quarter more review sessions than the build in the study's replay (42 against 34), and a few minutes of waiting for the first batch of
+each new commit's review. *Reverse if:* the early reviews are seen to block approaches over small changes (raise `minor_max_lines` or list more `config_paths`) or to cost too much (then drop the hold,
+`Checkers.hold`, and keep the vouching).
+
+**D-134, second addendum: the lead's rulings on the adversarial review of the early review (23 Dec 2026).** All in `autoresearch/checkers.py` unless said.
+(1) A `minor` batch is refused with `review_failed` if a failed commit or tree that nothing settles lies at or below its commit: `Checkers.hold` calls `review_of` with a start
+of kind `minor`, which makes the same checks as a real start (the owed rechecks, the `bad` test) with nothing resolved by a recheck of its own, and starts no review. (2) The cap also fails
+for a changed line of more than `MAX_LINE_CHARS` (200) characters, as for a binary file (read with `git diff -U0` at the one ancestor the cap chose, so the cost is bounded by the cap).
+(3) A path is configuration only if it ends in `.yaml` or `.yml` and matches `config_paths`. (4) *Superseded by the third addendum below, together with every later statement here about exempting configuration changes (items 11-19: the allowlist, `steers`, reserved keys, interpolation, `@package`, the scan of the tree's YAML files).* A configuration change is exempt only if both versions are UTF-8, at most 1 MB, load with
+`yaml.safe_load`, use no anchor or alias, and hold the same reserved keys of the form `_name_` with the same values at the same paths (`_target_` and its kin name what runs: not a parameter);
+a missing version holds none. (5) `submit_report` calls `report_review` after its `swept` and config-check refusals. (6) When the hold's `review_of` with a start returns `failed`, it
+refuses with `review_failed` naming that review (`not_covered`, the one text `require` also uses). (7) A review's default base is the covered commit (a head, a vouched or exempt commit, or the baseline)
+that leaves the smallest range; `coverage` therefore tests the ancestors of the commits it is asked about for exemption, and the review's owner for the failure chain is `Coverage.covered[base]`.
+(8) The `minor` count is from the covered ancestor with the fewest changed lines (the wording said "nearest"). (9) *Abandoning failed code:* it was refused, because every unresolved failure of
+the approach was owed a recheck from a commit that descends from its head, so a reset branch got `review_failed`. Now a failure of the approach whose head the commit does not descend from is
+abandoned and owes no recheck (the `bad` test still refuses its commits and trees); two abandoned failures of one approach end it (`review_failed`, not for a report), the one case that
+the old rule of "a failed review and a failed recheck" does not reach. A failed recheck (an own failure that is itself a recheck) still ends the approach as before. (10) `settled` is
+computed once per review in each round of the fixed point, as the reviews reachable through "builds on" (the same set as before, without the repeated recursion).
+(11-15, scan findings of the same round) The long-line check reads the diff as bytes and splits only at the line feed, with `--literal-pathspecs`, and an empty diff of a listed path fails the cap (`Checkers.long_line`); a reserved YAML key whose value holds `${` in either version is not exempt (a `defaults` change stays exempt, an added file with a reserved key never is); configuration files count in the minor cap; a `minor` start is checked for failed content before any early return on `pending` (a pending recheck then refuses with `review_failed`). (16-18, a third scan round) The per-value interpolation test is replaced by one rule: a configuration change is not exempt if any key or value that differs between the versions holds `${`, in either (resolvers and `defaults` entries included); and none is exempt while any configuration file in the commit's tree or the parent's has a reserved key whose value holds `${` (`steers`, cached per tree hash; a failed scan is not exempt). `numstat` reads bytes and keeps every path as its own key (`surrogateescape`, not replacement): a path that is not UTF-8 or is listed twice counts as a binary file for the cap, and an `exempt` diff with such a path or a duplicate is not exempt. (19, the allowlist) The configuration exemption is now an allowlist and the per-pattern checks are gone: the file exists in both versions (regular, same mode, 1 MB, UTF-8, no anchor); every line holding `@package` is identical; the keys in order and the list lengths are identical; each differing leaf is an int, float, bool, null or a string without `${`; no differing leaf has `defaults`, `hydra` or a reserved key on its path; neither tree steers (`steers(repo, tree)` scans every YAML entry of the tree, not only `config_paths`: a non-regular entry or a reserved key holding `${` steers). An added or deleted configuration file and a change of `defaults` are no longer exempt; trial overrides remain the review-free way to change settings. *Judgment calls:* the dry start of kind `minor` instead of a second `bad` test; `MAX_LINE_CHARS` counts the characters of a diff line, with its `+` or `-`; the abandoned-twice rule above; a
+document with two YAML documents in one file is not exempt (`safe_load` refuses it).
+
+**D-134, third addendum: the owner's ruling on configuration commits (23 Dec 2026; replaces the YAML exemption of the second addendum).** A security scan showed that a committed Hydra file can choose
+which code runs (`_target_`, `defaults`, a `hydra.searchpath`), and that no allowlist the lab could write is complete. The lead relayed the owner's choice, over counting such commits as reviewed (the bullet of
+Q-REVIEW-1 in `answered.md` says it): a commit that changes only configuration files is no longer exempt (covered without a review). It skips the early review and its hold, like a `minor` batch with no line cap, and the
+review before a report or a hidden evaluation still covers it in the same session. Built with the least code in `autoresearch/checkers.py`. (1) All YAML checking is gone from `exempt` (`load_yaml`, `steers`, `reserved`, the interpolation and
+allowlist rules, `@package`, and their tests); `exempt` is the cosmetic test alone (a `.py` file with the same syntax tree, or a `.md` or `.rst` file, with the mode, size, encoding and path rules), and configuration paths play no part in it.
+(2) `Checkers.hold` takes the one path of the `minor` flag for a batch whose commit differs from some covered ancestor (not only the nearest) only in configuration files, `config_only(repo, base, head, config)`: a file that matches
+`checkers.reviewer.config_paths`, ends in `.yaml` or `.yml`, and is a regular file (mode 100644 or 100755) of the same mode in both versions, read from `git diff --raw -z --no-renames`; an added or deleted file, a symlink or a mode change makes it an
+ordinary first batch. (3) The test of failed content is the `minor` one, whatever the review state of the commit: no such batch above failed content (`review_failed`). (4) Every file still counts in the `minor` cap. (5) Both `config_only` and `exempt` catch
+`Exception` and fail closed. (6) The journal event is `trial.minor` with `config_only` in its data, and the reviewer's `lab_state` shows it in `minor_batches`. The student and reviewer roles, spec Section 5.5.3 (items 2 and 6), its settings table and its events table, and `docs/design/checkers.qmd` say it. *Judgment calls:* the event is reused, not a new one; an added configuration file is not configuration-only (the owner said "changes only files the problem lists", and a new file can be anything); a
+configuration-only batch relative to a farther covered ancestor counts (a change that undoes earlier code). *Test changes:* the exemption tests of the second addendum were removed or rewritten to the new rule, and `test_a_configuration_change_that_names_the_code_to_run_is_not_exempt` (the lead's) lost its control assertion, which said such a commit was covered.
+
+**D-135. Package C after the security scan (22 Dec 2026; addendum to D-134).** The lead's rulings, each built with a test.
+(1) A passed review covers only its head and the commits of its range with the same tree; an intermediate commit that no reviewer saw as a
+whole never counts, can be nominated only through a review of its own, and a passed recheck covers only its head (Q-TRUST-7). One effect:
+every trial commit of a report must be a reviewed head before `record_verdict` accepts it. (2) A range that holds the head of a failed review
+is that review's recheck (`recheck_of` set, base at the failed head) unless a recheck of it passed; the failed head's tree is refused with
+`invalid`, as is a second recheck; a report in that state is written and names the failed review. The limit moved from `request_review` into
+`Checkers.review_of`, so every trigger meets it. (3) A range whose head is not in `rev-list base..head` is refused with `invalid`, and
+`coverage` matches a pending review by its head as well as its range. (4) `Checkers.prepare_trial` runs `Submission.check_checker_call`
+(`folder_over`, `paused`, template, seeds, overrides: the code `submit_checker_trial` now also uses) before it bundles. (5) The test-only
+check uses `git diff --no-renames --name-only -z`. (6) `run_tests.py` runs the tests in a child that writes a record with the parent's nonce;
+the parent passes only on a genuine record, and a round needs a test that neither skipped nor is an expected failure (the nonce stops
+an early exit, not in-process forgery: the verdict is computed in the process that runs the code under test, so a test module that patches
+`unittest` can forge a pass; this is accepted, and the reviewer's role file calls such code a finding). (7) From phase 2 `record_verdict(accept)` is refused `not_offered`
+without checkers and `unreviewed` for a report with no trials. *Residual risk:* in-process forgery of the test verdict. *Reverse if* agents are seen patching the runner: then the verdict must come from a
+process that does not run the code under test. Later ruling: a range that holds more than one unresolved failed review is refused with `invalid`
+naming them (a report names the newest), and a `recheck_of` the caller gave is never replaced. *Reverse if also:* coverage of a whole range by one pass is wanted after all
+(then `coverage` would cover `commits` again, and rule (2) would need another way to see a failed head).
+
+**D-135, further addendum: the rulings on the adversarial review of package C (22 Dec 2026).** (1) A failed review that is itself a recheck, or whose
+one recheck failed, ends the chain: any new review of the approach is refused with `review_failed`, and `store` tells the postdoc (`review.submitted`,
+`data.recheck_of`), who returns or abandons the approach. (2) While an approach has an unresolved failed review, any new review is that review's
+recheck and its commit must descend from the failed head, else `review_failed` (this closes the force-push route); a pending recheck refuses a further
+review with `invalid`. (3) A commit in a failed range, or with the tree of one, fails under every approach of the problem; `require` refuses it with
+`review_failed` whichever approach names it. "Of the same approach" governs only the recheck count and which earlier passes are taken off a failed
+review's range. This replaces D-135 (2)'s `invalid` for the failed head's tree. (4) Reviews are ordered by write order (the journal
+position of the review's `review.submitted` event, the one source), not by `created_at`; a review with no such event (a crash between the record and the
+event) fails closed: a failure sorts as the earliest, a pass covers nothing. (5) A review the lab
+wrote at a limit is left out of `rechecks`. (6) A pending review is matched only by its head and commits with its tree. (7) `Checkers.count` moves
+`reviewed` to `counted` only for a trial never counted (`Submission.counted`, set by `record_state`, so a replay finds it): a move back holds until
+packages F and G add the tag logic. (8) A failed review whose head is an ancestor of an earlier passed review's head sends the postdoc the overlap news.
+(9) Ancestry uses `git merge-base --is-ancestor`; only `base..head` ranges are cached, in an `lru_cache` of 256. (10) A report with no trial ids is accepted
+only if it cites a candidate and every cited candidate's `review` is `passed`. (11) `roles/student.md` says each distinct commit a report cites needs its
+own passed review. *Costs:* a nomination of an intermediate commit starts a review of its own, so a student can start one review per commit; a trial
+commit of a report that is not a reviewed head blocks the acceptance. *Reverse if:* review load per student becomes a problem (then a cap on open reviews).
+
+**D-135, third addendum: three more holes (22 Dec 2026).** (A) `record_verdict` no longer trusts the stored `Candidate.review`: it resolves each
+cited candidate to its commit (an unknown candidate is `invalid`), joins them with the trial commits, and passes the lot to `Checkers.require`; an empty
+list is `unreviewed`. A phase 1 candidate is then simply uncovered. This replaces ruling 10's field check. (B) `Coverage.heads` keeps only passed heads that
+are still covered, so a head that failed since, directly or through its tree, is no base: the range falls back far enough to include the failed code.
+(C) In `coverage`, while an approach has an unresolved failed review, a pass covers a commit that descends from the failed head only if that pass is the
+failure's recheck (so a review started before a failure cannot pass after it and cover the failed head's descendants). The start-time refusal in
+`review_of` relies on this: the commit stays uncovered and the recheck rule applies.
+
+**D-135, fourth addendum: the problem-wide pass and the fail-closed ancestry (22 Dec 2026).** (D) `coverage` takes the problem's reviews in one pass in journal
+order. While any approach of the problem has an unresolved failed review, a pass covers a commit that descends from that failed head only if the pass is that
+failure's recheck; once the recheck has failed, or the failure belongs to another approach, nothing covers such a commit, and `review_of` refuses it with
+`review_failed` whichever approach names it (`Coverage.unresolved`). (E) `lab_git` puts the exit code on its `RuntimeError` (`returncode`); `Checkers.git_ok`
+answers yes or no only for exit codes 0 and 1 and raises otherwise, so `ancestor` and `has` (the explicit "the lab has this commit" check) fail closed, and
+`count()`'s per-approach catch turns a git error into no counting. (The journal order, not a file, is the review order: a review with no `review.submitted`
+event sorts as the earliest failure, and a pass without one covers nothing.)
+
+**D-135, fifth addendum: a pass is only as good as its base (22 Dec 2026).** (F) In `coverage`, a pass of the approach covers only if its base is the problem's
+baseline commit, a head that is still covered, or the failed head of the review it rechecks; passes that fail this are dropped and the test repeats until
+nothing changes, so a chain of incremental passes falls together when the first base fails (directly, through its tree, or under ruling D). A pending review
+whose base fails the same test is not reported as able to cover a commit, so a new review from a valid base can start. One consequence for the tests: a review
+of an empty range is named by its head only when its base is sound.
+
+**D-135, sixth addendum: a recheck is only as sound as the review it rechecks (22 Dec 2026).** (G) `coverage` keeps `(base, recheck_of)` for the failed reviews of
+the approach as well as the passed ones, and `sound` recurses: a recheck's base must be the failed head, and the failed review's own base must itself be sound.
+So a chain of pass, fail, and a passed recheck built on a commit that later fails under a sibling approach loses all its cover.
+
+**D-135, seventh addendum: a review judges only change not yet covered (22 Dec 2026).** The lead's rulings after the focused re-review. (C1) A new review
+without an explicit `base` starts at the covered head of the whole problem (every approach), or the baseline commit, that is an ancestor of the commit and
+leaves the smallest `base..head` range (ties go to the earliest journal position), so it never re-judges a commit that was covered when it was requested;
+the base is recorded on the review as before. This revises addendum (B), which took only heads of the same approach. An explicit base (a report's whole
+change, the author's `request_review`) must be the baseline commit, a covered head of the problem, or a failed head for a recheck. (C2) A failed review's
+failed range is its range minus what a pass covered when it was requested (`detail["requested_at"]`, the journal position when the lab assigned it; a
+commit judged together with a covered head that lies in the range is not failed either); a failure with no journal position, or an assignment with no
+`requested_at`, counts nothing as covered. A pass whose range holds a failed commit is dropped, and `coverage` repeats until nothing changes, so a merge
+of a failed change and all that rests on it fall together in either order of the two reviews, and when two reviews disagree on a change the failure
+wins. A review whose range would hold a failed commit is not started (`review_failed`). An approach whose head descends from a failed head of another
+approach gets one recheck of that failure, counted in its own approach (this replaces (3) of the further addendum and (D) above, where nothing could
+cover it); a failed recheck ends it as before. `Coverage.covered`, `heads` and `overlap` are the problem's, `rechecks` and `unresolved` the asking
+approach's. `store` sends the overlap news to the postdoc naming the passes of every approach whose range shares a commit with the failed range. (C3) A
+failed commit's tree is a failed tree unless it is the tree of a head covered when the failed review was requested: reverting to approved content
+is harmless. *Revised:* item 2 of Sec. 5.5.3 now reads "a failed review never takes away coverage of change judged before it was requested, except a
+commit that it itself failed"; the pass-time gating of (C) and (D) is replaced by the range rule. (S1) `Review.recheck_of` and the assignment's `recheck_of` are lists: a new review names every unresolved failure whose head is an ancestor of the new
+head (the author's `request_review` still names one, which must be among them), the reviewer's bundle shows the findings of all, `coverage` counts each named
+failure as resolved by that pass, and a failure already rechecked once is not named again (a pending recheck blocks a further review). The record field is
+package L's (`own("L")`), so a merge with package L must take the list. (S2) A pass is dropped if its head descends from any failed head that its own chain (the pass,
+and the passes or failed head it builds on) has not rechecked, in the same repetition. (S3) The range guard of `review_of` and the drop rule of `coverage` also
+refuse content by tree: a commit of the range whose tree is a failed tree (with the C3 exception) counts like a failed commit, unless the review rechecks that
+failure. Mutations: a recheck naming only the last failure fails the S1 test, dropping the descent rule fails the S1/S2 test, and dropping either tree test
+fails the S3 test.
+(S4, S5) `coverage` is total (a pass whose base is none of the three settles nothing and is not covered; a damaged record cannot raise), and S5 compares a failure's
+failed commits and trees with all ancestors of the commit above the baseline commit (`rev_range`, not the span only); `review_of` applies the same test, resolved
+by the new review's recheck list and the chain of its base (`Coverage.chain`). (S6) "Judged before the request" means judged by a pass in the final set of valid passes (sound, and its own head free of failed content); `valid` starts as all passes, only shrinks, and is found again together with the failed ranges and the covered commits, so a stale unsound pass cannot make a head count as judged. *The coverage rule, as one paragraph:* A commit c is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes; a pass builds on every kept valid pass that covers its base). `coverage` implements this sentence in one
+place. *Costs:* a commit above a failed commit that is not the
+failed head of its review (a race between two approaches) can no longer be covered; a trial at a commit covered by another approach's pass counts.
+*Reverse if:* that dead end is seen in practice (then a recheck would need a base other than the failed head).
+
+**D-135, eighth addendum: the greatest fixed point, "a covered commit", and the baseline's tree (22 Dec 2026).** The lead's rulings on the randomized model check of the
+coverage rule (`tests/test_review_coverage_model.py`, which compares `Checkers.coverage` with a brute-force reading of the rule on 80 random commit graphs). (1) *Bug B, fixed.*
+`coverage` started its fixed point by naming each commit after the first pass that covers it, and a pass built on that commit used that first pass's chain; if the first pass later
+turned out invalid, the dependent pass was dropped and never came back, although it is sound in the final state (a correct student was blocked for good). `coverage` now computes a
+true greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass
+covers it, until nothing changes. This also settles disagreement C: when several valid passes cover a base, the pass builds on all of them (`settled` takes the failures that any of them,
+or the passes and rechecks they build on, rechecked). (2) *Disagreement A, wording changed, code kept.* A pass whose base is any covered commit, not only a covered head, is sound
+(the code always tested `base in covered`); the `coverage` docstring, the paragraph of the seventh addendum, spec Section 5.5.3 and `docs/design/checkers.qmd` now say "a covered
+commit". (3) *The baseline's tree.* The baseline is the problem's accepted starting point, so its tree never counts as a failed tree: exception C3 (trees approved before the request)
+is extended to it, in `coverage` and its docstring. *Tests:* seed 0 of the random test (it was an expected failure) and the named test for bug B now pass; the test of disagreement A asserts
+that such a pass is sound (`test_a_pass_based_on_a_covered_commit_that_is_no_reviews_head_is_sound`); `test_the_baseline_commits_tree_is_never_a_failed_tree` fails without (3). *As one paragraph, the rule
+is unchanged except in these three places:* see the seventh addendum, with "a covered commit" for "a covered head" and the greatest fixed point for the repeated search.
+
 **D-136. Skeptic triggers and the lab's checks of a report (package D of the Phase 2 build, 22 Dec 2026; revised after the adversarial review).**
 Built to spec Section 5.5.2 and the owner's answer Q-TRUST-1 (c). What was decided where the spec left a choice or the code did not
 match it:

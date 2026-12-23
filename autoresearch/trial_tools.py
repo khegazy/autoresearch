@@ -380,8 +380,8 @@ class TrialTools:
 
         Checks, in this order: the approach is the caller's and agreed (a peer's looks unknown);
         the caller is not paused; a trial of the approach ran this commit, so the lab holds it;
-        the commit is not already a candidate (unless its one earlier candidate was released as ``not_judged``, and then once only, D-090); Phase 1's placeholder review (a later phase needs a
-        passed review range, not built yet); ``acceptance.delta`` is set; ``budget.problem.full_evals``
+        the commit is not already a candidate (unless its one earlier candidate was released as ``not_judged``, and then once only, D-090); Phase 1's placeholder review (from phase 2 a passed review must
+        cover the commit: otherwise the lab starts one, :meth:`~autoresearch.checkers.Checkers.require`); ``acceptance.delta`` is set; ``budget.problem.full_evals``
         is not used up; the case set is complete; the problem pool and the site's budget cover the
         ``2 x cases x k`` hidden runs, charged at their reserved size (a job of that many runs takes
         one turn per ``gpus_per_node`` runs, so the size grows with the number of cases). Then the
@@ -406,7 +406,7 @@ class TrialTools:
         ------
         Refusal
             ``not_found``, ``approach_not_agreed``, ``paused``, ``invalid`` (also: the case set is
-            incomplete, or two job slots exceed ``jobs.total_max``), ``not_offered``,
+            incomplete, or two job slots exceed ``jobs.total_max``), ``unreviewed`` or ``review_failed`` (phase 2), ``not_offered``,
             ``full_evals_exhausted``, ``budget_problem`` or ``budget_site``.
         """
         sub, lab = self.sub, self.sub.lab
@@ -444,8 +444,13 @@ class TrialTools:
             raise Refusal("invalid", f"commit {arguments.commit[:12]} of {approach.id} is already a candidate")  # fmt: skip
         if (
             lab.lab.phase >= 2
-        ):  # EXTENSION (Phase 2): the commit must lie in a passed review range (C-31)
-            raise Refusal("not_offered", "candidates need a passed review range from phase 2; that check is not built yet")  # fmt: skip
+        ):  # the commit must be covered by a passed review (C-31; spec Sec. 5.5.3): else the lab starts one and refuses, naming it, with nothing reserved
+            if sub.checkers is None:
+                raise Refusal(
+                    "not_offered",
+                    "this lab has no checkers, so nothing can be reviewed",
+                )
+            sub.checkers.require(approach, [arguments.commit], {"kind": "nomination", "requested_by": "lab_manager", "purpose": f"The commit nominated as a candidate of {approach.id}."})  # fmt: skip
         if lab.acceptance.delta is None:
             raise Refusal("invalid", "acceptance.delta is not measured yet, so a candidate cannot be judged or its score rounded")  # fmt: skip
         if len(existing) >= lab.budget.problem.full_evals:
@@ -517,7 +522,7 @@ class TrialTools:
             candidate = Candidate(
                 id=candidate_id, kind="refinement" if refinement else "candidate", problem=problem.id, number=number, nominated_at=utc_now(),
                 level=None if refinement else candidate_level(lab.acceptance.alpha, number), commit=arguments.commit, approach=approach.id,
-                trials=sorted(scored), best_trials=by_score[:1], review="placeholder", challenger_runs=made[0], best_runs=made[1],
+                trials=sorted(scored), best_trials=by_score[:1], review="passed" if lab.lab.phase >= 2 else "placeholder", challenger_runs=made[0], best_runs=made[1],
                 compared_with=ref.source if lab.lab.phase >= 2 else None,
             )  # fmt: skip
             write_state_json(self.candidate_dir / problem.id / f"{candidate.id}.json", candidate)  # fmt: skip

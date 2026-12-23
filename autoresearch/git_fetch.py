@@ -88,7 +88,7 @@ _NAME = re.compile(
 )  # an agent id or the bundle's file name
 
 
-def lab_git(repo: Path, *args: str) -> str:
+def lab_git(repo: Path, *args: str, raw: bool = False) -> str | bytes:
     """Run git in the lab's repository with the hardened configuration; return stdout.
 
     Parameters
@@ -97,16 +97,18 @@ def lab_git(repo: Path, *args: str) -> str:
         The lab's own repository (never an agent's clone).
     *args : str
         Arguments after ``git -C <repo> -c <hardened settings>``.
+    raw : bool, default False
+        Return standard output as the bytes git wrote, unchanged (a file's content must be read as the interpreter would read it).
 
     Returns
     -------
-    str
-        Standard output with the trailing newline removed.
+    str or bytes
+        Standard output with the trailing newline removed (``raw``: unchanged bytes).
 
     Raises
     ------
     RuntimeError
-        If git exits with a non-zero status; the message holds its standard error.
+        If git exits with a non-zero status; the message holds its standard error, and ``returncode`` is the exit code.
     """
     git = shutil.which("git")
     if git is None:
@@ -125,17 +127,21 @@ def lab_git(repo: Path, *args: str) -> str:
     done = subprocess.run(  # noqa: S603
         [*command, *args],
         capture_output=True,
-        text=True,
-        errors="replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
+        text=not raw,
+        errors=None
+        if raw
+        else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
         env=env,
         check=False,
         timeout=600,
     )
     if done.returncode != 0:
-        raise RuntimeError(
-            f"git {args[0]} failed (rc={done.returncode}): {done.stderr.strip()}"
+        error = RuntimeError(
+            f"git {args[0]} failed (rc={done.returncode}): {done.stderr.strip() if isinstance(done.stderr, str) else done.stderr.decode(errors='replace').strip()}"
         )
-    return done.stdout.rstrip("\n")
+        error.returncode = done.returncode  # type: ignore[attr-defined]  # a caller that asks yes or no (``merge-base --is-ancestor``) reads exit code 1 as "no"
+        raise error
+    return done.stdout if raw else done.stdout.rstrip("\n")
 
 
 def fetch_agent_branch(

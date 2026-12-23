@@ -41,7 +41,12 @@ from helpers import (
     running_job,
     write_file,
 )
-from test_checkers import audit_fields, git, make_rig  # noqa: F401  (the fixture)
+from test_checkers import (  # noqa: F401  (the fixture)
+    audit_fields,
+    cover,
+    git,
+    make_rig,
+)
 from test_console import Rig
 from test_pings import env, mk  # noqa: F401  (the fixture)
 
@@ -57,6 +62,10 @@ def trial(
     rig, overrides=(), seed=0, outputs="same", cases=None, config=True, reported="read"
 ):
     """Submit one trial of A-001 with ``overrides`` and give it what the lab keeps of a finished trial: a score record, the hash of one declared output file in ``result.json`` (``outputs``; None: no output) and, with ``config``, a ``config_reported.yaml`` that shows what the lab recorded."""
+    if (
+        rig.sub.lab.lab.phase >= 2
+    ):  # the lab's early review holds a batch on code no review covers (Q-REVIEW-1)
+        cover(rig, rig.head)
     made = rig.sub.submit_trial(rig.p.agent, SubmitTrial(template="poisson", seeds=[seed], approach="A-001", overrides=list(overrides)))  # fmt: skip
     ident = made["trials"][0]["id"]
     folder = rig.sub.state_dir / "runs" / ident / "scores"
@@ -481,6 +490,9 @@ def test_at_phase_one_a_report_is_as_it_was(make_rig):  # noqa: F811
 
 
 def accept(rig, ident="RP-001"):
+    """Ask the postdoc to accept the report, whose trial and candidate commits a passed review covers first: these tests are about audits."""
+    r = stored(rig, ident)
+    cover(rig, *{rig.sub.runs[t].commit for t in r.trial_ids}, *{c.commit for c in rig.p.tools.candidates(r.problem) if c.id in r.candidates})  # fmt: skip
     return rig.p.call(
         POSTDOC, "record_verdict", report=ident, accept=True, verdict="good"
     )
@@ -652,6 +664,9 @@ def test_the_audit_of_a_report_is_owed_until_an_audit_record_exists_and_a_failed
     report(rig, [a, b], swept=["optim.lr"])
     rig.checkers.step()
     before = stored(rig)
+    cover(
+        rig, rig.head
+    )  # the reviewer writes its record before the failing write is patched in
     monkeypatch.setattr(
         module, "write_record", lambda *x: (_ for _ in ()).throw(OSError("disk full"))
     )
@@ -1065,9 +1080,13 @@ def test_a_report_of_no_trials_on_an_approach_with_no_branch_and_no_baseline_com
     rig,
 ):
     git(rig.project, "branch", "-D", "idea/1")
-    assert report(rig, [], proposed_verdict="bad")[
-        "ok"
-    ]  # the rig's problem has no baseline commit
+    git(
+        rig.p.root / "mirror.git", "branch", "-D", "idea/1"
+    )  # the mirror's copy too: no trial published a branch, so no review is owed
+    problem, text = rig.sub.find(Problem, "P-001")
+    write_record(rig.p.notebook, problem.model_copy(update={"baseline_commit": None}), text)  # fmt: skip
+    made = report(rig, [], proposed_verdict="bad")
+    assert made["ok"], made  # this problem has no baseline commit
     rig.checkers.step()
     assert (
         skeptics(rig) == []
