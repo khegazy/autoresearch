@@ -48,6 +48,7 @@ from autoresearch.records import (
     Commit,
     Problem,
     Report,
+    Request,
     SeedRerun,
     Strict,
     append_decision,
@@ -592,12 +593,46 @@ class TrialTools:
                 lab_git(sub.root / "project", "push", "--quiet", str(target), f"+{commit}:refs/heads/{branch}")  # fmt: skip
         return Reference(commit, branch, source, approach)
 
+    def noise_grid(
+        self, problem: str, runs: list[str] | None = None
+    ) -> tuple[list[str], np.ndarray]:
+        """Return the ``(cases, runs)`` grid of ``acceptance.primary_score`` of scored (``ok``) runs, with the sorted case names (C-47; spec Sec. 5.5.5).
+
+        The runs are a problem's ``noise`` runs, or ``runs`` if given (``what_if`` puts the trials it is asked about in the same shape). The one place the
+        grid is made: :meth:`noise_spread` and ``what_if``'s boundary rate (:func:`autoresearch.acceptance.boundary_rate`) both use it.
+
+        Raises
+        ------
+        ValueError
+            If fewer than 2 runs are scored, or they score different cases.
+        """
+        name, cells = self.sub.lab.acceptance.primary_score.name, []
+        for t in (
+            runs
+            if runs is not None
+            else sorted(
+                t
+                for t, r in self.sub.runs.items()
+                if r.kind == "noise" and r.problem == problem
+            )
+        ):
+            record = self.score(t)
+            if record and record["status"] == "ok":
+                cells.append(
+                    {case: m[name] for case, m in record["cases"].items() if name in m}
+                )
+        if len(cells) < 2 or any(c.keys() != cells[0].keys() or not c for c in cells):
+            raise ValueError(
+                f"{problem} needs at least 2 scored {'noise ' if runs is None else ''}runs with the same cases, has {len(cells)}"
+            )
+        cases = sorted(cells[0])
+        return cases, np.array([[c[case] for c in cells] for case in cases])
+
     def noise_spread(self, problem: str) -> tuple[dict[str, float], float]:
         """Return the seed-to-seed spread of a problem's baseline from its ``noise`` runs: the sample standard deviation over seeds of the log score, per case and overall (C-47; spec Sec. 5.5.5).
 
-        Computed from the score records when asked (the margin of the automatic key finding, the boundary rates of
-        ``what_if``), never stored: by :func:`autoresearch.acceptance.seed_spread` on the ``(cases, seeds)`` grid of
-        ``acceptance.primary_score`` of the scored (``ok``) noise runs.
+        Computed from the score records when asked (the margin of the automatic key finding), never stored: by
+        :func:`autoresearch.acceptance.seed_spread` on the grid of :meth:`noise_grid`.
 
         Returns
         -------
@@ -609,26 +644,34 @@ class TrialTools:
         ValueError
             If fewer than 2 noise runs of the problem are scored, or they score different cases.
         """
-        name, cells = self.sub.lab.acceptance.primary_score.name, []
-        for t, run in sorted(self.sub.runs.items()):
-            record = (
-                self.score(t)
-                if run.kind == "noise" and run.problem == problem
-                else None
-            )
-            if record and record["status"] == "ok":
-                cells.append(
-                    {case: m[name] for case, m in record["cases"].items() if name in m}
-                )
-        if len(cells) < 2 or any(c.keys() != cells[0].keys() or not c for c in cells):
-            raise ValueError(
-                f"{problem} needs at least 2 scored noise runs with the same cases, has {len(cells)}"
-            )
-        cases = sorted(cells[0])
-        per_case, overall = seed_spread(
-            np.array([[c[case] for c in cells] for case in cases])
-        )
+        cases, grid = self.noise_grid(problem)
+        per_case, overall = seed_spread(grid)
         return dict(zip(cases, per_case.tolist(), strict=True)), overall
+
+    def under_review(self) -> set[str]:
+        """Return the ``T-`` ids of results named as affected by a fault that an open, not withdrawn change proposal concerns (spec Sec. 5.5.7, item 1: the ``under_review`` tag).
+
+        A proposal (``propose_change``) is open until the owner decides it; the fault report it belongs to names
+        ``affected_results``: ``T-`` ids, candidates (their trials) and reports (their trials). A report that
+        cites a tagged result cannot close (``FlowTools.record_verdict``) until the proposal is decided.
+        """
+        tagged: set[str] = set()
+        for request, decision in self.sub.approvals():
+            change = request.subject.change
+            if decision is not None or "study" not in change or change["withdrawn"]:
+                continue
+            for name in self.sub.find(Request, request.subject.target)[0].fields[
+                "affected_results"
+            ]:
+                if name.startswith("C-"):
+                    tagged.update(
+                        t for c in self.candidates() if c.id == name for t in c.trials
+                    )
+                elif name.startswith("RP-"):
+                    tagged.update(self.sub.find(Report, name)[0].trial_ids)
+                else:
+                    tagged.add(name)
+        return tagged
 
     def released(self, evaluated_at: str) -> bool:
         """Whether the verdict reached at ``evaluated_at`` may be shown now (spec Sec. 2.3, ``evaluation.verdict_release_minutes``; Sec. 3.4).
@@ -662,7 +705,9 @@ class TrialTools:
            score ``working_mean(trials, log=True)``, above ``evaluation.overfit_gap``; never while that is null), then append the one ``acceptance`` decision ``{verdict, rounded_full_score}``
            (the only place the log learns of it, so its time is a release time, spec Sec. 3.4) and give
            the reservation up (:meth:`Submission.release`); a verdict already in the log has its reservation given
-           up again, which does nothing if it was (a crash between the two writes).
+           up again, which does nothing if it was (a crash between the two writes). From phase 2 an accepted candidate also gets ``key_finding``
+           (spec Sec. 5.5.8, *mine*): true if its rounded score beats the best released accepted one before it by more than
+           max(``delta``, ``acceptance.key_finding_se_multiple`` x the baseline's seed-noise sd x sqrt(2 / ``acceptance.seeds``)) (C-48); ``FlowTools.step_findings`` then writes the lab's finding.
         """
         sub = self.sub
         known = {c.id for c in self.candidates()}
@@ -711,6 +756,34 @@ class TrialTools:
                     and (w := self.working_mean(c.trials, log=True)) is not None
                 ):  # the gap flag (spec Sec. 5.5.2, item 2): released values only, g = full_rounded - w; ``Checkers.step`` starts the audit
                     c.gap_flag = c.rounded_full_score - w > gap
+                    write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
+                if (
+                    sub.lab.lab.phase >= 2
+                    and c.verdict == "accepted"
+                    and c.kind == "candidate"
+                    and c.rounded_full_score is not None
+                    and (delta := sub.lab.acceptance.delta) is not None
+                ):  # the automatic key finding (spec Sec. 5.5.8): released values only, at the release time, never when the hidden runs end
+                    try:
+                        spread = self.noise_spread(c.problem)[1]
+                    except (
+                        ValueError
+                    ):  # too few scored noise runs: the margin is delta alone
+                        logger.warning(
+                            "%s: no noise spread, so the key-finding margin is delta",
+                            c.problem,
+                        )
+                        spread = 0.0
+                    margin = max(
+                        delta,
+                        sub.lab.acceptance.key_finding_se_multiple
+                        * spread
+                        * math.sqrt(2 / sub.lab.acceptance.seeds),
+                    )  # C-48: the standard error of the difference of two k-seed means
+                    earlier = [x.rounded_full_score for x in self.candidates(c.problem) if x.kind == "candidate" and x.id in given and x.verdict == "accepted" and x.number < c.number]  # fmt: skip
+                    c.key_finding = (
+                        bool(earlier) and min(earlier) - c.rounded_full_score > margin
+                    )
                     write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
                 append_decision(sub.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": c.verdict, "rounded_full_score": c.rounded_full_score})  # fmt: skip
                 given.add(c.id)
@@ -846,16 +919,19 @@ class TrialTools:
         if changed or c.verdict is not None:
             write_state_json(self.candidate_dir / c.problem / f"{c.id}.json", c, overwrite=True)  # fmt: skip
 
-    def grid(self, runs: list[str]) -> np.ndarray:
+    def grid(
+        self, runs: list[str], records: dict[str, dict] | None = None
+    ) -> np.ndarray:
         """Return one arm's ``(cases, seeds)`` grid of ``acceptance.primary_score``: a run's value is its mean over the cases of its score record; a run's case is its ``overrides`` (spec Sec. 3.4).
 
         Rows are in the order of the sorted overrides, columns in seed order; ragged arms are not
-        rectangular and raise ``ValueError``, as does a run without a score record.
+        rectangular and raise ``ValueError``, as does a run without a score record. ``records`` (run to score record) replaces
+        the stored records, for the owner-only section's re-scored runs (``Investigator``).
         """
         cells: dict[tuple, dict[int, float]] = defaultdict(dict)
         name = self.sub.lab.acceptance.primary_score.name
         for t in runs:
-            record = self.score(t, raw=True)
+            record = records.get(t) if records is not None else self.score(t, raw=True)
             values = [
                 m[name] for m in (record or {}).get("cases", {}).values() if name in m
             ]

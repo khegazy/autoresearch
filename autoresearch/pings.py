@@ -93,7 +93,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "planted.failed": ("owner", True, "hidden"),
     "pings.channel_failed": ("owner", True, "operations"),
     "key_finding.posted": ("professor", False, "research"),
-    "key_finding.finalized": ("professor", False, "research"),
+    "key_finding.finalized": ("professor", False, "research"),  # the responses to a key finding were unsealed (all in, or the deadline passed): the tally only (``FlowTools.settle_finding``; phase 2)
+    "key_finding.released": ("journal", False, "research"),  # a key finding's claim was released to every student and the postdoc: the claim rides in ``data.text``, never in the summary, which pings carry (``FlowTools.release_finding``)
+    "key_finding.held": ("journal", False, "research"),  # the skeptic's quick check of a key finding did not pass: news for the postdoc (``data.agent``), which cross-checks it (``promote_finding``)
+    "finding.retracted": ("journal", False, "research"),  # the postdoc retracted a pushed finding: news for everyone, and the responses that relied on it are open again (``set_finding_status``)
+    "finding.asked": ("journal", False, "research"),  # a question on a finding reached its author (``data.agent``; ``ask_finding_author``); wakes an idle author
+    "finding.answered": ("journal", False, "research"),  # the author's answer reached the asker (``data.agent``; ``answer_finding_question``)
     "method.disagreement": ("professor", False, "research"),
     "budget.80_percent": ("professor", False, "research"),
     "agent.no_progress": ("professor", False, "research"),
@@ -110,6 +115,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     # (lab_view.ADDRESSED); ``relay.sent`` marks the stand-in present (spec Section 3.2).
     "question.answered": ("journal", False, "research"),
     "approval.decided": ("journal", False, "research"),
+    "what_if.done": ("journal", False, "research"),  # the results of an investigator's patched what-if scoring are released (``Investigator.step``): news for that investigator (``lab_view.ADDRESSED``)
     "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a student was replaced, that its open requests were closed, and that the successor needs a share (D-081) (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
@@ -143,7 +149,7 @@ MAX_BATCH = 50  # items one Slack message or email lists (Section 8, Limits 3); 
 # A hidden run's id or a hidden batch's (``HB-``) id (Section 0), searched in JSON text. No
 # word boundaries, which an id after "_", a letter or an escaped newline ("\\nH-000123") would defeat; only a capital before it
 # is excluded, so an alert id such as AL-000123 is not taken for an L- run.
-_HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB)-[0-9]{6,}")
+_HIDDEN_ID = re.compile(r"(?<![A-Z])(?:[HL]|HB|HW)-[0-9]{6,}")
 
 Channel = Literal["slack", "email", "inbox"]
 
@@ -154,6 +160,10 @@ AGENT_TEXT = {
     "agent.no_progress": "Its last message",
     "agent.idle": "Its last message",
     "intent.notice": "The peer's words",
+    "key_finding.released": "The claim",
+    "finding.retracted": "The postdoc's reason",
+    "finding.asked": "The question",
+    "finding.answered": "The answer",
 }  # the events whose ``data.text`` (agent-written) a news line says, and its label (D-105, D-107)
 
 
@@ -296,7 +306,7 @@ def event_class(event: Event) -> str | None:
     """Return an event's class; ``hidden`` by the one rule of Section 8 (review R3-18).
 
     An event is ``hidden`` whatever its name and the table's class if the table says so, or
-    if an ``H-`` or ``L-`` run id or an ``HB-`` batch id appears anywhere in it (its subject,
+    if an ``H-``, ``L-`` or ``HW-`` run id or an ``HB-`` batch id appears anywhere in it (its subject,
     summary, links or data: failing closed, so a hidden run named only in the data is still caught), or if its
     data says ``hidden: true`` (the emitter's mark for a candidate's hidden evaluation, for
     ``budget.lab_checks`` and for hidden cases). The digest never includes a hidden event.

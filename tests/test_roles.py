@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers
+from autoresearch.investigator import Investigator
 from autoresearch.lab_view import CANDIDATE_STATUS
 
 from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_phase1
@@ -54,12 +55,14 @@ def tools(lab, tmp_path_factory):
         tmp_path_factory.mktemp("roles2"),
         lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}},
     )
+    checkers = Checkers(two.sub, two.tools, None)
     return [
         *two.sub.tools(),
         *lab.tools.tools(),
         *lab.view.tools(),
         *lab.flow.tools(),
-        *Checkers(two.sub, two.tools, None).tools(),
+        *checkers.tools(),
+        *Investigator(lab.flow, checkers).tools(),
     ]
 
 

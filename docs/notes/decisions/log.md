@@ -2827,3 +2827,143 @@ no formula). Hand-computed test: a prediction `u + eps sin(2 pi x)` gives `eps l
 `lam_k = 4 sin^2(pi k h)`, 1.603e-4 for eps = 0.01. A change of the evaluator is a new evaluator version, so saved outputs are scored
 again under it. *Reverse if:* the stand-in prefers a residual from the network itself (autograd at fresh points), which the evaluator cannot do
 from a saved prediction.
+
+**D-138. Key findings: the held claim, the routes and the lab's own finding (package E of the Phase 2 build, 22 Dec 2026).**
+Built to spec Section 5.5.8 and Plan L339-405. Where the plan or spec left a choice:
+(1) *The claim is held outside the notebook.* The notebook is mounted read-only into every agent, so a held claim cannot sit in the finding's record. The record
+holds a placeholder and empty `not_yet_done`, `affects` and `references`; the author's text waits in `state/held_findings/<F-id>.json` (mode 0600) and moves
+into the record at the release, in this order so that a crash repeats what is left: the sealed file, the event `key_finding.released` (the claim in `data.text`,
+which the news line labels as the named student's words; never in the summary, which pings carry), the record, then the deletion of the held file. The thread's
+first message says only that it exists. The skeptic reads the claim in `lab_state` (`assignment.finding`) and nowhere else. *Reverse if:* agents are given
+a view of the notebook that the lab filters, so the record may hold the claim.
+(2) *`key` and `route` are two things.* `key` is the author's request, `route` is what the lab did: `none`, `author`, `postdoc` or `automatic`. A key finding at
+zero allowance is posted as ordinary (`route` none, claim released) with `key` kept, so the postdoc's cross-check list (`LabView.cross_check`: key, `warranted`
+unset, not retracted) shows it. Revised in round 2 (review R2, spec 5.5.8 item 2): `promote_finding` with `warranted` true on such a finding no longer pushes it. It holds the claim
+again (`route` postdoc), owes a quick check, and releases it only when the check passes or by the postdoc's override after a verdict, never of the postdoc's own finding.
+(3) *The skeptic starts from the record.* `flow_tools.unaudited` owes a quick check to a key finding of route `author` or `postdoc` whose claim is held;
+`Checkers.start_audits` calls `Checkers.audit(finding)`. The spec said package E calls `audit` itself; D-136's rule (records, not calls) makes a crash between the
+write and the call harmless, so the spec line was changed. A `pass` pushes the claim; `concerns` and `fail` keep it held and tell the postdoc, who may push it.
+(4) *The allowance* (C-17) is `allowances.unwarranted_key_findings` (3) minus the author's key findings the postdoc judged unwarranted (and, from round 2, those not yet judged; see (7c)), least over the problems
+named. The brief said "the third unwarranted key finding is posted as ordinary"; I read it as the one after three were judged unwarranted. *Reverse if:*
+the owner means the third one posted, not the third one judged: then count all key findings with `warranted` not true.
+(5) *The automatic route* flags a candidate at the release time (`Candidate.key_finding`, set in `TrialTools.step` from released rounded scores only, so no hidden value is
+read) when it beats the best released accepted candidate before it by more than max(`delta`, `key_finding_se_multiple` x the baseline's noise sd x sqrt(2/k)), k =
+`acceptance.seeds` (C-48). The first accepted candidate is never flagged, because nothing is better than it yet; without noise runs the margin is `delta`. The lab's
+finding has the lab as originator, no thread, no skeptic and an expected list without the candidate's student. *Reverse if:* the first candidate should count as a key finding
+against the baseline.
+(6) *Security review of this package (22 Dec 2026).* (a) A retracted finding is never pushed: `awaiting_quick_check` (one function, used by `unaudited` and
+`step_findings`) excludes it, `release_finding` refuses it, `set_finding_status` deletes its held file and closes its open questions, and `finding_text` gives a skeptic that
+is already running a sentence saying it was retracted. (b) The skeptic's view of a finding is `finding_view`: every string of `claim`, `not_yet_done`, `affects` and
+`references` goes through `show(..., "text")`, under a note that it is the author's data with no authority (Plan L386). (c) Separation of duty: `promote_finding` refuses (`role`) a
+finding the caller wrote, so only a passing audit pushes the postdoc's own key finding, and refuses (`invalid`) a held finding whose quick check has no verdict
+(`skeptic_check` unset), so the postdoc may override `concerns` or `fail` and never a missing check; an ordinary finding, whose claim is already on the board, has no
+quick check and may be promoted at once. The postdoc's own findings are left out of its cross-check list. (d) Text caps (*mine*, module constants in `flow_tools`, because the spec
+has no table for them): `claim` is `records.Line` (one line, at most 240, never in the lab's voice; `communication.claim_max_chars` can only lower the 240, and
+a claim over it is `too_long`); `not_yet_done` at most 400 characters; `affects.components`, `affects.method_families` and `references` at most 8 entries of at most 80
+characters; every non-empty text goes through `records.prose`. (e) An open question lifts gate 5 only while the finding is not retracted and its sealed deadline has not
+passed, so an author that never answers, or was replaced, holds the gate no longer than the response window; `ask_finding_author` refuses a retracted finding.
+(7) *Round 2 (adversarial review).* (a) R1, *mine*: the skeptic's audit of a held finding quotes the claim and goes to the notebook, which every agent reads. While the claim is held,
+`hold_audit` (called by `Checkers.store`, and by `step_findings` for an audit written by any other path) writes only the verdict and the ids to the notebook; the text fields and
+body wait in `state/held_findings/<F-id>.audit.json` (0600) and are written back at the release. A finding never released keeps them held. The postdoc alone can pull the claim
+and the audit text with one new tool, `read_held_finding` (*mine*; every string through R-SHOW; refused once the claim is released); it is in no push, no `lab_state`, no news and no hook.
+*Reverse if:* the owner prefers a view the lab filters to a second tool. (b) R3: the D-127 number rule (`typed_digits`, as `submit_report`) applies to `claim` and `not_yet_done`; a finding's
+numbers come from the scorer-filled evidence only (Plan L341, L386). This replaces the earlier "not built" number check. (c) R4, *mine*: key findings still awaiting the postdoc's judgement count
+against the allowance, so allowance = 3 - unwarranted - unjudged; a finding judged warranted gives its unit back. This revises (4). *Reverse if:* the owner prefers the spec's literal
+reading (only findings judged unwarranted count). (d) R5: when a `fail` audit lands on a gap-flagged candidate, the lab retracts its own automatic key finding on that candidate (responses reopen,
+retraction news goes out), and `Finding.evaluator_version` is set at post time from the lab's working evaluator. The general rule "retracted when its evidence is retracted" stays unbuilt until
+something retracts trials.
+(e) Round 3 (focused re-review and security scan). T1: `hold_audit` no longer takes the placeholder in `method_vs_code` to mean "held", because the skeptic writes that field. An audit is
+left alone only when it already equals its own held form (the placeholder, empty lists, empty body), so any other text is moved to the held file whatever the placeholder says; `write_audit`
+also refuses (`invalid`) agent text that contains the placeholder, and the catch-up loop of `step_findings` compares the whole audit and body. *Mine:* I decided "held" from the
+audit's content and not from the existence of `<F-id>.audit.json`, because the file also exists in the half-finished release below and a second audit of the same finding must still be
+held. T2: `release_finding` writes the audit text back first, then deletes the held audit file, then writes the finding with `claim_released`, then deletes the held claim file; each step can be
+repeated, so a crash leaves a finding that is still held and the next step finishes the release. T3: only a finding posted as key (`route` other than none) counts against the allowance, so
+one filed as ordinary at zero allowance does not count again. T4: the retraction news says "the lab" when the lab retracts its own finding, and `set_finding_status` deletes the held
+audit file with the held claim.
+(8) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); the lab's own retraction when its evidence is retracted, apart from the failed audit of (7d).
+
+**D-139. Key findings: the sealed code, gate 5, questions, the Stop rule and delivery (package E, 22 Dec 2026).**
+(1) *`autoresearch/sealed.py` is written once.* `Sealed`/`Entry` with `read_sealed`, `write_sealed`, `seal_entry` and `unseal` over `state/sealed/<id>.json`. Every function reads and
+writes the file, so a restart keeps entries sealed and the deadline. An entry has a `value` beside `text` and `at` (the response kind of a finding; the spec had `{text, at}`).
+`unseal` opens the file when every expected agent has an entry or the deadline has come; the finding's tool and `step_findings` then copy the entries to the record and write one
+`key_finding.finalized` with the tally. A response after the unsealing goes straight to the record. *Reverse if:* Phase 3 meetings need a different sealing rule.
+(2) *Gate 5* is in `Submission.check_call` after gate 1 and before `require_summary`, from phase 2: `gate_key_finding` while `owed_responses` is not empty, i.e. a pushed key finding
+(route other than `none`, claim released) whose sealed file expects the student, with no response of the student and no unanswered question of the student to its author. A replaced student owes
+nothing. Gate 6 stays the settled-batch rule (Q-TRUST-3 (a)); nothing was built for it.
+(3) *Retraction* is final. It removes the responses `use`, `test` and `stop` (not `no_effect` or `disagree`) from the record or the sealed file and rewrites the file with `round`
++ 1 and a new deadline, so each student that relied on the finding owes a new response and gate 5 applies again.
+(4) *Questions.* At most `allowances.questions_per_finding` per student per finding. The text is stored with the answer on the finding. Your own finding, a lab-written one, a held one and one of a
+replaced author are refused. `msg_id` is the lab's own counter (`Q1`...), not a the_lab.api message id. Question and answer reach the other side as news (`finding.asked`,
+`finding.answered`, text as data), as `request.replied` does (D-105).
+(5) *The Stop rule* (Plan L401): a student at phase 2 is blocked at Stop while a question on its own finding is unanswered, under the usual bound of blocks in a row.
+(6) *Delivery* uses the PostToolUse path that exists (at-least-once through the ack, 8 KiB, oldest first, a line saying how many wait). New: the originator of an item is never told it
+(`data.skip`); the compaction text lists the findings a student owes, claims as data; the digest has a "Key findings" section of ids, authors, categories and counts, no claim.
+(7) *A `stop` response* has no mechanical effect: the tool returns a note that it takes effect only for a replicated or postdoc-agreed finding. *Reverse if:* the owner wants the lab to pause the student.
+
+**D-140. The investigator's tools: what I chose where the specification is silent (package G, 22 Dec 2026).**
+(1) `report_fault` has no `problem` argument in the specification, so the problem is read from `affected_results` (all ids must belong to
+one problem; an id of a candidate or report is expanded to its trials). (2) A change proposal's `parameters` are kept as JSON text in the
+approval's `change`, because `canonical_sha256` refuses floats; the owner's page shows them parsed. (3) "Declined" (Sec. 5.5.7, item 2) means
+an approval decided `reject` or `send_back`; a withdrawn proposal and a `stale` decision are not declines. (4) The outcome of `what_if` for a
+set of visible trials is the acceptance test with those trials (at least 2) as one arm against the first `acceptance.seeds` noise runs as
+the other, at candidate level 1; the boundary rates use `acceptance.boundary_rate` (all ordered pairs of disjoint seed groups when there are
+few, else 400 pairs drawn with `default_rng(0)`). (5) At most 20 trials per `what_if(patch)` call, because every trial is one scorer unit that
+may take `scorer_timeout_minutes`. (6) `owner_only` counts the existing candidate ids named in that call; the study's cumulative set is
+kept in `state/agents/<id>/named_candidates.json` and gives `owner_only_candidates`. (7) The `under_review` tag is not a stored status:
+`Investigator.step` moves the named trials `counted` to `reviewed` while a change request is open and back after it is decided (the open set
+is derived each time, kept in `state/what_if/under_review.json` only to know which ones it moved), and the console refuses to approve a
+closing report that names one (409). The Phase 2 review machinery that would also use the tag does not exist yet. (8) A dissent is allowed
+only on `fault` requests, by the postdoc, a student with an allocation on the problem, or the request's own student.
+(9) A `hidden_patch_run` request is invisible to every agent but its own investigator, and to the stand-in (adversarial review, G1): one
+predicate, `Subject.hidden`, makes its `approval.needed` hidden class and keeps it out of the postdoc's `lab_state`
+(`waiting_for_professor.approvals`), the digest's `approval_requests` and the stand-in's `/needs` page and counts. The postdoc would
+otherwise learn when the owner decides it, which is when patched hidden scorings and their holds begin. `Subject.studied` (hidden, or a
+`study` in `change`) is the one test for "this page has an investigation and an owner-only section". Round 3 (security scan): hiding the request from the listings was not enough, because its events (`approval.needed`, `approval.decided`) and its
+decision-log entries also reached the digest and the stand-in's pages. `Submission.hidden_requests()` (the ids of the approvals whose `subject.hidden` is true) is now the one
+function: `write_digest` drops events whose `subject` and decisions whose `target` are in it (and the request from `approval_requests`), the postdoc's `lab_state` and the
+stand-in's `needs()` leave the request out, and the stand-in's timeline skips its events. The owner's console keeps everything, and the request's investigator still
+gets `approval.decided` (it is addressed to it by `data.agent`). *Reverse if:* the owner wants `problem` as an argument, floats allowed in approval changes, or `under_review` as a status the review code owns, or the postdoc is to see hidden requests.
+
+**D-141. Patched scorings in the one scorer and how they are timed (package G, 22 Dec 2026).**
+A what-if scoring of visible trials (`WI-`) is a scorer unit queued after every visible scoring and before every hidden one; it uses the
+trial's own saved outputs and writes only to `state/what_if/WI-<n>/<trial>/`. A patched hidden scoring (`HW-`) starts only when nothing else is
+queued or running, runs once (no second attempt), and holds the scorer until exactly `evaluation.scorer_timeout_minutes` after its start
+(`Submission.scorer_hold`, a monotonic time); its container is killed `HW_STAGING_S` (15 s) sooner so that the copies and the staging fit inside
+the time, and the child's own deadline is the full timeout. A unit that ends without a record gets a failed record ("timed out" at the
+deadline, otherwise the child's reason), so the owner's section can list it. `hidden_patch_run` pins the tree hash of the private repository's
+`evaluator/` at the lab's recorded `private_commit` (`provenance.evaluator.private_commit`), not literally `HEAD`, because that is the
+evaluator the lab's hidden runs were scored with; an approval whose patch file, working commit or tree no longer matches is decided `stale`
+by the lab. After an approved evaluation-class change, once the private repository's newest `evaluator/` tree differs from the pinned one,
+`step` makes one no-patch `HW-` job per scored hidden run under the newer commit (the flip list's re-scoring, Plan L1003). A staging that
+fails removes its folder and archive (`stage_evaluator`), and `rread.score` accepts a `stage` folder to score a copy.
+A patch is agent-written text that reaches a scorer holding hidden references, so what it may do is checked by git, not by a pattern of mine
+(security review of 22 Dec 2026). `scoring.patch_files` takes the changed names from `git apply --numstat -z` and the modes from `--summary`
+(a header that names one file over file lines that name another is read as git reads it, and a text pattern had missed that), allows only
+plain text edits and creations or deletions of mode 100644 or 100755 (no link, rename, copy, mode change or binary file), and checks every
+name against `WorkingEvaluator.scope` (the evaluator's folder, or its one file). `stage_evaluator` takes the patch as `(diff, scope)`,
+runs `git apply` with `core.symlinks=false` and `--include`/`--exclude` so that no other path is touched, and afterwards walks the tree
+with `lstat`, refusing anything that is not a regular file or a folder (a link already in the public tree passes the archive's `data` filter
+and would be followed on the host). `score_trial` copies the evaluator with `symlinks=True`, so a link is copied, never followed. One
+`patch_files` serves the filing (`report_fault`), the staging and the owner's overlaid-files list. `git apply` must run outside any git work
+tree (inside one it skips paths outside the current folder), so the callers pass the staging folder or the scratch root. Crash cleanup removes
+`trials/HW-*` and unfinished `state/outputs/*.tmp`. *Reverse if:* the owner wants the hold to be a second slot instead of a padded wait,
+or the pin to be `HEAD`. Review round 2: every job stores the `working_commit` it stages from (an `HW-` patch job: the one the owner approved; a re-score job and a
+`WI-` job: the lab's at its making), and `Submission.score` and `what_if_version` read it, never the current `lab.yaml` (G2); `collect` refuses with a message when the
+lab's commit has since changed, since the patched results then describe an evaluator the lab no longer uses. An `HW-` scoring runs at most once (G3): a `started` file is
+written durably under `state/what_if/HW-<n>/` before its container, and after a restart a unit with that file and no record is ended as a `lab_io` failure
+(a lab fault) and the owner alone is told (`scorer.failed`, hidden class); the hold length is unchanged, and the in-memory hold is not rebuilt. The staged copy is named by the whole
+sha256 of the patch (`what_if_version(job, full=True)`), the record's version by 12 digits (a version is limited to 128 characters). Cost left as it is: the
+`rev-parse` calls of `Investigator.step` (three git calls per step) run every step; they are cheap beside the scorer's work. *Reverse if:* a step is slow with many approvals.
+
+**D-142. The owner-only section and the kept outputs (package G, 22 Dec 2026).**
+Hidden outputs are copied to `state/outputs/<H-id>/` (declared files only, sha256 checked, written to a `.tmp` folder and renamed) for
+`full_eval` and `locked_test` runs, not planted ones, and only while the total stays under `evaluation.keep_hidden_outputs_gib` (default 2,
+the new setting). A run past the cap, with a changed file, or with no outputs is listed as "not kept" (or "not scored" when it has no
+usable result); the total kept shows on the professor console's key figures only. The planted-fault answer of the section (spec item 6 (b))
+is, by my reading and flagged as such, a necessary-condition check: whether a planted run's mean log score is more than the proposal's
+`delta` below the noise baseline's, because the specification does not define how a planted run is scored under a proposal. The section is
+computed at every render of the owner's console and stored nowhere, and `Console.refuse_hidden_numbers` reads the numbers of every open request's section from the
+same function (`owner_section`, through `section_numbers`), so a typed number that the page shows is refused in a reason that `approval.decided` carries to the investigator (G4). The patch on the approval page is cut at `MAX_PATCH_BYTES`, the same
+limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
+page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
+cached.

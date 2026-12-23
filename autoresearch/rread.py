@@ -38,6 +38,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -60,7 +61,7 @@ CHILD = [
 ]  # a test replaces this to make a hanging child
 OUTPUT_CAP = 1 << 20  # bytes of output kept; a child that prints more is killed
 PATH_KEYS = frozenset(
-    {"trial_dir", "scores_dir", "eval_src", "refs_src", "podman_scratch"}
+    {"trial_dir", "scores_dir", "eval_src", "refs_src", "podman_scratch", "keep_dir"}
 )
 # Limits of the ``tail`` and ``series`` modes (console plan R6). A log may be any size, so these read the end of it.
 TAIL_BYTES, TAIL_LINES = (
@@ -522,20 +523,40 @@ def usage(request: dict[str, Any]) -> None:
 
 
 def score(request: dict[str, Any]) -> None:
-    """Child side of ``score``: stage the evaluator export if it is missing, then call ``score_trial``."""
+    """Child side of ``score``: stage the evaluator export if it is missing, then call ``score_trial``.
+
+    ``request["private"]`` (a hidden kind: ``[private repository, its commit]``) lays the private ``evaluator/`` over the export,
+    ``request["patch"]`` (``[diff file, scope]``) applies a fault report's diff to the public export first (spec Sec. 5.5.7, item 5), and ``request["stage"]``
+    names a folder of saved outputs (``state/outputs/<H-id>/``) that is copied to ``kwargs["trial_dir"]`` for the scoring and removed after it.
+    """
     from autoresearch import scoring
 
     scoring.HOST_PATH = request[
         "host_path"
     ]  # the parent's, so a test's fake podman-hpc is found
-    private = request.get("private")  # a hidden kind: [private repository, its commit]
-    scoring.stage_evaluator(
-        Path(request["repo"]),
-        request["commit"],
-        Path(request["kwargs"]["eval_src"]),
-        private and (Path(private[0]), private[1]),
+    private, patch, stage = (
+        request.get("private"),
+        request.get("patch"),
+        request.get("stage"),
     )
-    scoring.score_trial(**{k: Path(v) if k in PATH_KEYS and v is not None else v for k, v in request["kwargs"].items()})  # fmt: skip
+    scoring.stage_evaluator(
+        Path(request["repo"]), request["commit"], Path(request["kwargs"]["eval_src"]),
+        private and (Path(private[0]), private[1]), patch and (Path(patch[0]), patch[1]),
+    )  # fmt: skip
+    kwargs = {
+        k: Path(v) if k in PATH_KEYS and v is not None else v
+        for k, v in request["kwargs"].items()
+    }
+    if stage:
+        shutil.rmtree(
+            kwargs["trial_dir"], ignore_errors=True
+        )  # what a killed child left
+        shutil.copytree(stage, kwargs["trial_dir"])
+    try:
+        scoring.score_trial(**kwargs)
+    finally:
+        if stage:
+            shutil.rmtree(kwargs["trial_dir"], ignore_errors=True)
 
 
 # What the W&B library may collect about the machine, all off. The names are those of ``wandb.Settings`` in wandb 0.31.3
