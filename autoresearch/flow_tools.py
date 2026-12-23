@@ -2535,15 +2535,6 @@ class FlowTools:
             )
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
-        review = (  # phase 2: the whole change since the problem's start is reviewed, or named if its head is covered, failed or under review (spec Sec. 5.5.3, item 1.1)
-            {
-                "review": sub.checkers.report_review(
-                    approach, number, [sub.runs[t].commit for t in a.trial_ids]
-                )
-            }
-            if sub.checkers is not None and sub.lab.lab.phase >= 2
-            else {}
-        )
         if (
             sub.lab.lab.phase >= 2
         ):  # the config check (spec Sec. 5.5.2, item 4.3) sets ``checks``; the audit is owed (``Checkers.start_audits`` starts it)
@@ -2552,6 +2543,15 @@ class FlowTools:
                 raise Refusal("invalid", f"swept lists {len(swept)} keys; list the at most {SWEPT_MAX} the report's claim depends on")  # fmt: skip
             found = self.config_findings(swept, a.trial_ids)
             fields |= {"swept": swept, "checks": "failed" if found else "passed", "check_findings": found, "audit": None}  # fmt: skip
+        review = (  # after the refusals above, so that a refused report starts no review. Phase 2: the whole change since the problem's start is reviewed, or named if its head is covered, failed or under review (spec Sec. 5.5.3, item 1.1)
+            {
+                "review": sub.checkers.report_review(
+                    approach, number, [sub.runs[t].commit for t in a.trial_ids]
+                )
+            }
+            if sub.checkers is not None and sub.lab.lab.phase >= 2
+            else {}
+        )
         record = self.make(
             Report,
             id=number,

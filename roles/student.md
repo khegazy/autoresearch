@@ -58,14 +58,17 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    *Review of new code (from phase 2).* The first batch you submit on new code (a commit no passed review covers) runs, and it also starts
    that code's review by a reviewer. Until the review passes, the lab refuses every further batch on that code with `unreviewed`, and it names
    the review: use the wait to write your notes, or work on code that is already covered. A failed review refuses the code
-   and `lab_state` shows its findings; fix the code in a new commit. You have at most one review of this kind open per approach. A
+   and `lab_state` shows its findings: fix it in a new commit that builds on it (its review is then the recheck, allowed once), or abandon it: reset your
+   branch to a covered commit and write new code that holds neither the failed commit nor its tree, and the first batch on that code starts a normal review.
+   Two failed reviews of an approach end it. You have at most one review of this kind open per approach. A
    `pass` may come with `minor` findings: they reach you as news, so read them. You need no commit and no review to change a Hydra override of a
-   template (it is a trial argument, not code). A commit that changes only configuration files (the paths in `checkers.reviewer.config_paths`),
-   or changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file), counts as reviewed when
+   template (it is a trial argument, not code). A commit that changes only configuration files (`.yaml` or `.yml` files that match the paths in `checkers.reviewer.config_paths`,
+   with no change to a Hydra reserved key such as `_target_` or `_args_`: changing which function runs is a change of code, so it is reviewed;
+   no anchors or aliases; at most 1 MB), or changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file), counts as reviewed when
    its parent is: submit it as it is.
    *The `minor` flag.* For a small change you may give `minor: true` to `submit_trial`: the batch then runs without the early review and without
-   the hold, if the lines changed (added plus deleted, configuration files not counted, any binary file failing the test) since the nearest
-   reviewed commit are at most `checkers.reviewer.minor_max_lines` (default 20); otherwise the lab refuses it and says how many. The commit stays
+   the hold, if the lines changed (added plus deleted, configuration files not counted; any binary file, or any changed line of more than 200 characters, fails the test) since the
+   reviewed commit with the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review; otherwise the lab refuses it and says why. The commit stays
    unreviewed, so the review at your report (or at a hidden evaluation) covers it in the same session, and the reviewer and postdoc can see
    that you flagged it. *Risk:* if that review fails the commit, the trials you ran on it are lost.
    Your own container is for editing code, not for running it: it has 4 GB of memory and 1 GB of `/tmp`, so packages

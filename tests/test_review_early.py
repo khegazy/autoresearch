@@ -84,6 +84,36 @@ def test_a_failed_early_review_refuses_the_commit_with_review_failed(rv):
     assert error.code == "review_failed" and "RV-001" in error.reason
 
 
+def test_a_student_may_abandon_failed_code_and_start_over_and_the_approach_ends_after_two_failed_reviews(
+    rv,
+):
+    bad = rv.commit("a.py", "a = 1\n")
+    batch(rv, bad)
+    rv.review("fail")
+    assert refused(rv, bad, seeds=[1]).code == "review_failed"
+    git(
+        rv.project, "reset", "-q", "--hard", rv.base
+    )  # abandon: back to a covered commit (the baseline), new code
+    fresh = rv.commit(
+        "a.py", "a = 2\n"
+    )  # neither the failed commit nor the tree of one
+    assert batch(rv, fresh)["trials"] and rv.pending() == ["reviewer-RV-002"]
+    a = rv.assignment("reviewer-RV-002")
+    assert (a.kind, a.detail["recheck_of"], a.target.split("..")[0]) == (
+        "first_batch",
+        [],
+        rv.base,
+    )  # a normal early review, not a recheck
+    rv.review("fail")
+    git(rv.project, "reset", "-q", "--hard", rv.base)
+    third = rv.commit("a.py", "a = 3\n")
+    error = refused(rv, third)
+    assert error.code == "review_failed" and "two failed reviews" in error.reason, (
+        error
+    )  # two failed reviews in total end the approach
+    assert rv.pending() == []
+
+
 def test_one_early_review_is_open_for_an_approach_and_a_batch_on_another_new_commit_waits_for_it(
     rv,
 ):
@@ -248,18 +278,18 @@ def covered(rv, sha):
 
 
 def test_a_configuration_only_commit_is_covered_without_a_review(rv):
-    configure(rv, config_paths=["conf/*.yaml", "*.cfg"])
+    configure(rv, config_paths=["conf/*.yaml", "*.yml"])
     reviewed(rv, "m.py", "x = 1\n")
     (rv.project / "conf").mkdir()
     (rv.project / "conf" / "run.yaml").write_text("lr: 0.1\n")
     cfg = rv.commit(
-        "run.cfg", "a=b\n"
+        "run.yml", "a=b\n"
     )  # a configuration file next to the new folder's one
     assert covered(rv, cfg) and rv.pending() == []
     code = rv.commit("n.py", "y = 2\n")  # a code file is not configuration
     assert not covered(rv, code)
     assert not covered(
-        rv, rv.commit("run.cfg", "a=c\n")
+        rv, rv.commit("run.yml", "a=c\n")
     )  # its parent is not covered, so neither is this
 
 
@@ -449,6 +479,166 @@ def test_a_large_python_file_is_never_parsed_and_any_failure_to_parse_means_not_
     assert not covered(
         rv, rv.commit("small.py", "y = 1  # another note\n")
     )  # out of memory: not exempt, no crash
+
+
+def yaml_commit(rv, name, text):
+    return raw_commit(rv, name, text.encode() if isinstance(text, str) else text)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "exempt"),
+    [
+        (
+            "lr: 0.1\n_target_: model.Net\n",
+            "lr: 0.5\n_target_: model.Net\n",
+            True,
+        ),  # a parameter
+        ("lr: 0.1\n", "# only a note\nlr: 0.1\n", True),
+        (
+            "a:\n  _target_: m.A\n  w: 1\n",
+            "a:\n  _target_: m.A\n  w: 2\n",
+            True,
+        ),  # a reserved key is unchanged, at its path
+        ("lr: 0.1\n", "lr: 0.1\n_target_: model.Net\n", False),  # a reserved key added
+        ("_target_: model.Net\n", "_target_: other.Net\n", False),  # its value changed
+        ("_target_: model.Net\n", "lr: 0.1\n", False),  # removed
+        (
+            "a:\n  _target_: m.A\n",
+            "b:\n  _target_: m.A\n",
+            False,
+        ),  # moved to another path
+        (
+            "a:\n  - x: 1\n",
+            "a:\n  - x: 1\n    _args_: [os.system]\n",
+            False,
+        ),  # inside a list item
+        ("_partial_: true\n", "_partial_: false\n", False),
+        ("lr: 0.1\n", "base: &x {lr: 1}\nuse: *x\n", False),  # an anchor and an alias
+        ("base: &x {lr: 1}\n", "lr: 0.1\n", False),  # an anchor in the version before
+        ("lr: 0.1\n", "lr: [unclosed\n", False),  # does not parse
+        (
+            "lr: 0.1\n",
+            "lr: !!python/object/apply:os.getcwd []\n",
+            False,
+        ),  # a tag safe_load refuses
+        ("lr: 0.1\n", "a: 1\n---\nb: 2\n", False),  # two documents
+        ("lr: 0.1\n", b"lr: \xff\n", False),  # not UTF-8
+    ],
+)
+def test_a_configuration_change_is_exempt_only_if_it_leaves_what_runs_unchanged(
+    rv, before, after, exempt
+):
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    cover(rv, yaml_commit(rv, "conf/m.yaml", before))
+    assert covered(rv, yaml_commit(rv, "conf/m.yaml", after)) is exempt
+
+
+def test_an_added_or_deleted_configuration_file_is_judged_by_its_reserved_keys_and_a_large_one_is_not_exempt(
+    rv, monkeypatch
+):
+    from autoresearch import checkers
+
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    reviewed(rv, "m.py", "x = 1\n")
+    assert covered(
+        rv, yaml_commit(rv, "conf/a.yaml", "lr: 0.1\n")
+    )  # added, no reserved key
+    assert not covered(
+        rv, yaml_commit(rv, "conf/b.yaml", "_target_: model.Net\n")
+    )  # added with one
+    cover(rv, rv.head)
+    (
+        git(rv.project, "rm", "-q", "conf/b.yaml"),
+        git(rv.project, "commit", "-qm", "delete"),
+    )
+    assert not covered(rv, git(rv.project, "rev-parse", "HEAD"))  # deleted with one
+    monkeypatch.setattr(checkers, "MAX_EXEMPT_BYTES", 40)
+    assert not covered(
+        rv,
+        yaml_commit(rv, "conf/a.yaml", "lr: 0.5\n" + "# padding of a large file\n" * 5),
+    )
+
+
+def test_only_a_yaml_file_that_matches_a_listed_glob_is_configuration(rv):
+    configure(rv, config_paths=["conf/*", "*.yml"])
+    reviewed(rv, "m.py", "x = 1\n")
+    (rv.project / "conf").mkdir()
+    assert covered(
+        rv, yaml_commit(rv, "run.yml", "lr: 0.1\n")
+    )  # .yml counts as well as .yaml
+    assert not covered(
+        rv, yaml_commit(rv, "conf/notes.txt", "a\n")
+    )  # matched by the glob, but not YAML
+    assert not covered(rv, yaml_commit(rv, "conf/run.yaml.py", "x = 1\n"))
+
+
+def test_the_default_base_of_a_review_is_the_covered_commit_that_leaves_the_smallest_range(
+    rv,
+):
+    (c1, c2, _), _, _ = three_commit_report(rv)
+    rv.review(
+        "pass", vouched=[c1, c2]
+    )  # c1 and c2 are covered by vouching; neither is a head
+    git(rv.project, "checkout", "-q", "--detach", c2)
+    side = raw_commit(rv, "side.py", b"s = 1\n")
+    rv.sub.fetch = lambda agent, approach, bundle: side
+    rv.checkers.review_of(
+        approach(rv),
+        [side],
+        {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
+    )
+    assert (
+        rv.assignment("reviewer-RV-002").target == f"{c2}..{side}"
+    )  # not the head c3, which is not an ancestor, nor the baseline
+    rv.review("pass")
+    # and a commit covered by exemption is a base too: a comment on the reviewed side commit, then new code
+    note = yaml_commit(rv, "side.py", b"s = 1  # note\n")
+    new = raw_commit(rv, "new.py", b"n = 1\n")
+    assert covered(rv, note)
+    rv.checkers.review_of(
+        approach(rv),
+        [new],
+        {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
+    )
+    assert rv.assignment("reviewer-RV-003").target == f"{note}..{new}"
+
+
+def test_a_minor_batch_above_a_failure_that_a_passed_recheck_settled_runs(rv):
+    configure(rv, minor_max_lines=20)
+    bad = rv.commit("m.py", lines(3))
+    batch(rv, bad)
+    rv.review("fail")
+    fix = rv.commit(
+        "m.py", lines(3) + lines(2, "z")
+    )  # descends from the failed head: its review is the recheck
+    batch(rv, fix)
+    assert rv.assignment("reviewer-RV-002").detail["recheck_of"] == ["RV-001"]
+    rv.review("pass")
+    above = rv.commit("m.py", lines(3) + lines(2, "z") + "# note\n")
+    assert batch(rv, above, minor=True, seeds=[3])[
+        "trials"
+    ]  # the failure is settled in the chain of the covered fix
+
+
+def test_a_changed_line_of_200_characters_is_within_the_minor_cap_and_one_of_201_is_not_and_configuration_is_not_measured(
+    rv,
+):
+    configure(rv, config_paths=["*.yaml"])
+    reviewed(rv, "m.py", lines(3))
+    reviewed(rv, "c.yaml", "a: 1\n")
+    ok = rv.commit(
+        "m.py", lines(3) + "#" * 199 + "\n"
+    )  # the line is 200 characters, plus the diff's "+"
+    assert batch(rv, ok, minor=True)["trials"]
+    long = rv.commit("m.py", lines(3) + "#" * 200 + "\n")
+    assert refused(rv, long, minor=True).code == "unreviewed"
+    git(rv.project, "reset", "-q", "--hard", ok)
+    cfg = rv.commit("c.yaml", "a: " + "x" * 500 + "\n")
+    assert batch(rv, cfg, minor=True, seeds=[2])[
+        "trials"
+    ]  # a long line of configuration is not counted
 
 
 # --------------------------------------------------------------------------------------------- the minor flag

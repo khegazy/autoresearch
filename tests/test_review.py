@@ -490,7 +490,7 @@ def test_only_the_head_of_a_passed_review_or_a_commit_with_its_tree_is_covered(r
     got = rv.nominate(last)
     assert got["ok"], got
     nominated = rv.nominate(middle)  # an intermediate state no reviewer saw as a whole
-    assert nominated["code"] == "unreviewed" and rv.assignment("reviewer-RV-002").target == f"{rv.base}..{middle}"  # fmt: skip
+    assert nominated["code"] == "unreviewed" and rv.assignment("reviewer-RV-002").target == f"{first}..{middle}"  # fmt: skip  # the base is the covered commit that leaves the smallest range
     assert rv.sub.state(rv.scored(middle)) == "scored"  # it does not count either
 
 

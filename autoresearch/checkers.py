@@ -35,6 +35,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import yaml
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
@@ -97,6 +98,7 @@ logger = logging.getLogger(__name__)
 SCALE_LINES = 500  # a reviewer's tool-call limit grows from this many changed lines (spec Sec. 5.5.1, item 3; provisional)
 SCALE_MAX = 4  # ... to this many times the base, at 4 * SCALE_LINES lines
 BINARY_LINES = 100  # a binary file counts this many lines in ``git diff --numstat``
+MAX_LINE_CHARS = 200  # a changed line longer than this fails the cap of a ``minor`` batch, as a binary file does (:meth:`Checkers.hold`)
 MAX_EXEMPT_BYTES = 1_000_000  # a Python file larger than this is never parsed for an exemption (:func:`exempt`)
 NOTE_PERCENT = (
     80  # the hook tells a checker what is left at this percentage of either limit
@@ -195,8 +197,8 @@ def numstat(repo: Path, base: str, head: str) -> dict[str, int | None]:
 
 
 def is_config(path: str, config: Iterable[str]) -> bool:
-    """Say whether ``path`` matches a glob of ``checkers.reviewer.config_paths``."""
-    return any(fnmatch.fnmatch(path, glob) for glob in config)
+    """Say whether ``path`` is a configuration file: it matches a glob of ``checkers.reviewer.config_paths`` and ends in ``.yaml`` or ``.yml`` (a glob such as ``conf/*`` never makes code configuration)."""
+    return path.endswith((".yaml", ".yml")) and any(fnmatch.fnmatch(path, glob) for glob in config)  # fmt: skip
 
 
 @lru_cache(maxsize=4096)
@@ -204,12 +206,24 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
     """Say whether the change from ``parent`` to ``commit`` needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
 
     Every changed path must be a regular file (mode 100644 or 100755, the same on both sides when it exists on both: no symlink, submodule,
-    type change or executable bit flipped) and either a configuration file (:func:`is_config`) or a cosmetic change the lab proves: a
-    modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before and after
-    (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
-    compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than
-    the lab compared); one that does not parse is not cosmetic. Any failure, of git or of the parser, means not exempt (fail closed).
+    type change or executable bit flipped) and either a configuration file or a cosmetic change the lab proves.
+
+    * A **configuration file** (:func:`is_config`: a ``.yaml`` or ``.yml`` file that matches ``config_paths``) is exempt if both versions are UTF-8
+      and at most :data:`MAX_EXEMPT_BYTES`, parse with ``yaml.safe_load``, use no anchor or alias (a bomb), and hold the same Hydra reserved keys
+      (any key of the form ``_name_``, such as ``_target_`` or ``_args_``) with the same values at the same paths: a parameter is not code, but a
+      change of what runs is. A version that does not exist (an added or deleted file) holds none.
+    * A **cosmetic change** is a modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before
+      and after (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
+      compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab
+      compared); one that does not parse is not cosmetic.
+
+    Any failure, of git, of the parser or of memory, means not exempt (fail closed).
     """
+
+    def read(rev: str, path: str) -> bytes:
+        if int(lab_git(repo, "cat-file", "-s", f"{rev}:{path}")) > MAX_EXEMPT_BYTES:
+            raise ValueError(f"{path} is too large to compare")
+        return lab_git(repo, "show", f"{rev}:{path}", raw=True)
 
     def tree(source: bytes) -> str:
         module = ast.parse(source)
@@ -220,6 +234,15 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
                 node.body = node.body[1:]
         return ast.dump(module)
 
+    def reserved(node: object, path: tuple = ()) -> dict[tuple, object]:
+        """``{path: value}`` of every mapping key of the form ``_name_`` in a loaded YAML document."""
+        found: dict[tuple, object] = {}
+        for key, value in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():  # fmt: skip
+            if isinstance(key, str) and len(key) > 2 and key[0] == key[-1] == "_" and isinstance(node, dict):  # fmt: skip
+                found[(*path, key)] = value
+            found |= reserved(value, (*path, key))
+        return found
+
     try:
         fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", parent, commit, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
         for meta, path in zip(fields[0::2], fields[1::2], strict=False):
@@ -227,19 +250,32 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
             if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
                 return False
             if is_config(path, config):
+                docs = []
+                for rev, mode in ((parent, old), (commit, new)):
+                    text = "" if mode == "000000" else read(rev, path).decode("utf-8-sig")  # fmt: skip
+                    if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
+                        return False
+                    docs.append(reserved(yaml.safe_load(text)))
+                if docs[0] != docs[1]:
+                    return False
                 continue
             if status != "M" or not path.endswith((".py", ".md", ".rst")):
                 return False
             if path.endswith(".py"):
-                sizes = [int(lab_git(repo, "cat-file", "-s", f"{rev}:{path}")) for rev in (parent, commit)]  # fmt: skip
-                if max(sizes) > MAX_EXEMPT_BYTES:
-                    return False
-                before, after = (lab_git(repo, "show", f"{rev}:{path}", raw=True) for rev in (parent, commit))  # fmt: skip
+                before, after = (read(rev, path) for rev in (parent, commit))
                 if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
                     return False
-    except (RuntimeError, SyntaxError, ValueError, RecursionError, MemoryError):
+    except (RuntimeError, SyntaxError, ValueError, RecursionError, MemoryError, yaml.YAMLError):  # fmt: skip
         return False
     return True
+
+
+def not_covered(head: str, review: str | None, status: str) -> Refusal:
+    """Return the refusal for a commit that :meth:`Checkers.review_of` did not find ``covered`` (``failed``: ``review_failed``; else ``unreviewed``)."""
+    if status == "failed":
+        return Refusal("review_failed", f"commit {head[:12]} lies in the range of review {review}, which failed (or has the tree of a commit in it, or lies above a failed head that nothing can recheck): the commits of a failed range never count. After you fix the faults, ask for a recheck of {review} with request_review (recheck_of), or commit past its head and use that commit")  # fmt: skip
+    which = {"started": f"the lab started review {review} of it", "pending": f"review {review} of it has not been submitted yet"}.get(status, "no review of it has passed")  # fmt: skip
+    return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
 
 
 class AuditRefusedError(ValueError):
@@ -472,7 +508,7 @@ class Checkers:
         vouched for (``Review.vouched``: one verdict for each commit the trigger needs, which the lab named in the assignment's ``commits``; Q-REVIEW-1).
         No other commit of the range counts (Q-TRUST-7). A commit with exactly one parent, whose parent is covered (the baseline commit is), and whose
         change from it is exempt (:func:`exempt`: configuration files, or cosmetic change the lab proves) is covered without a review; ``commits``
-        are the commits the caller asks about, which are tested for that exemption besides those of the reviews' ranges. A failed review's *failed range* is the commits of
+        are the commits the caller asks about, which are tested for that exemption with their ancestors above the baseline commit (a base of a new review may be covered that way), besides those of the reviews' ranges. A failed review's *failed range* is the commits of
         its range that no earlier pass covered when it was requested (``detail["requested_at"]``, a journal position; a commit judged with a
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
@@ -508,7 +544,7 @@ class Checkers:
         cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
         # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
         # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``)
-        config, kids, todo, seen = tuple(sub.lab.checkers.reviewer.config_paths), {}, [*commits, *(c for s in span.values() for c in s)], set()  # fmt: skip
+        config, kids, todo, seen = tuple(sub.lab.checkers.reviewer.config_paths), {}, [*(c for h in commits for c in rev_range(repo, f"{baseline}..{h}" if baseline else h)), *(c for s in span.values() for c in s)], set()  # fmt: skip
         while todo:
             c = todo.pop()
             if c not in seen and len(parents := rev_parents(repo, c)) == 1 and exempt(repo, parents[0], c, config):  # fmt: skip
@@ -539,10 +575,22 @@ class Checkers:
         def sound(base: str, rechecked: list[str]) -> bool:
             return base == baseline or base in covered or any(base == head[f] and sound(*bases[f]) for f in rechecked)  # fmt: skip
 
-        def settled(r: str, seen: tuple[str, ...] = ()) -> set[str]:
-            base, rechecked = bases[r]
-            below = [*(q for q in valid if base in cover[q]), *(f for f in rechecked if base == head[f] and sound(*bases[f]))]  # the reviews that r builds on  # fmt: skip
-            return {*(s for b in below if base != baseline and r not in seen for s in settled(b, (*seen, r))), *(rechecked if r in passes else ())}  # fmt: skip
+        memo: dict[
+            str | None, set[str]
+        ] = {}  # settled, per round of the fixed point (it reads ``valid`` and ``covered``)
+
+        def settled(r: str | None) -> set[str]:
+            """Return the failures rechecked by r or by any review reachable from it through "builds on" (a pass that covers its base, a sound failure it rechecks)."""
+            if r not in memo:
+                seen, todo = set(), [r]
+                while todo:
+                    if (n := todo.pop()) not in seen:
+                        seen.add(n)
+                        base, rechecked = bases[n]
+                        if base != baseline:  # the reviews that n builds on
+                            todo += [*(q for q in valid if base in cover[q]), *(f for f in rechecked if base == head[f] and sound(*bases[f]))]  # fmt: skip
+                memo[r] = {f for n in seen if n in passes for f in bases[n][1]}
+            return memo[r]
 
         base_tree = lab_git(repo, "rev-parse", f"{baseline}^{{tree}}") if baseline else None  # fmt: skip
         covered: dict[str, str | None] = {}
@@ -562,6 +610,7 @@ class Checkers:
             return all(g in settled(p) or (fcommits[g].keys().isdisjoint(below) and ftrees[g].isdisjoint(below.values())) for g in fails)  # fmt: skip
 
         while True:
+            memo.clear()
             fcommits: dict[
                 str, dict[str, str]
             ] = {}  # failed review -> its failed commits and their trees
@@ -676,17 +725,22 @@ class Checkers:
         baseline = self.sub.find(Problem, approach.problem)[0].baseline_commit
         if (
             (base := start.get("base")) is None
-        ):  # the covered head of the problem, or the baseline, that leaves the smallest range to review (C1)
-            options = [*(h for h in cov.heads if self.ancestor(h, head)), *([baseline] if baseline else [])]  # fmt: skip
-            base = min(options, key=lambda h: (len(rev_range(repo, f"{h}..{head}")), self.order.get(cov.heads.get(h), -1)), default=None)  # fmt: skip
+        ):  # the covered commit (a head, a vouched or exempt commit, or the baseline) that leaves the smallest range to review (C1)
+            options = [*(h for h in rev_range(repo, head) if h in cov.covered), *([baseline] if baseline else [])]  # fmt: skip
+            base = min(options, key=lambda h: (len(rev_range(repo, f"{h}..{head}")), self.order.get(cov.covered.get(h), -1)), default=None)  # fmt: skip
         if base is None:
             raise Refusal("invalid", f"{approach.problem} has no baseline commit to review from")  # fmt: skip
         if head not in rev_range(repo, f"{base}..{head}"):
             raise Refusal("invalid", f"{base[:12]} is not a proper ancestor of {head[:12]}: there is nothing to review between them")  # fmt: skip
         # A fault found in a failed head is rechecked once (Plan L948), and nothing else is reviewed until it is: a new review is the recheck of
         # every unresolved failure of the approach and of every failure of another approach whose head lies below the commit (S1).
-        owner = cov.heads.get(base)  # the review whose chain the new review builds on
-        owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if x == approach.id or self.ancestor(fh, head)}  # fmt: skip
+        owner = cov.covered.get(
+            base
+        )  # the review whose chain the new review builds on (``None``: the baseline commit)
+        owed = {rid: (fh, dead) for rid, (x, fh, dead) in cov.unresolved.items() if self.ancestor(fh, head) or (x == approach.id and dead)}  # fmt: skip
+        abandoned = [rid for rid, (x, fh, _) in cov.unresolved.items() if x == approach.id and not self.ancestor(fh, head)]  # failed code of this approach that the commit does not build on  # fmt: skip
+        if len(abandoned) >= 2 and start["kind"] != "report":
+            raise Refusal("review_failed", f"{abandoned[-2]} and {abandoned[-1]}, two reviews of {approach.id}, failed and the code was abandoned each time: after two failed reviews the approach has ended")  # fmt: skip
         want = start.get("recheck_of")
         if owed:
             lost = {
@@ -718,8 +772,11 @@ class Checkers:
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
+        dry = (
+            start["kind"] == "minor"
+        )  # a ``minor`` batch starts no review, so it rechecks nothing: it is refused by every failure it could not run above
         resolved = {
-            *rechecked,
+            *(() if dry else rechecked),
             *cov.chain.get(owner, ()),
         }  # S2, S5: the failures the new review has rechecked, or builds on a pass that did
         if bad := next((f for c, tree in rev_range(repo, f"{baseline}..{head}" if baseline else head).items() if (f := cov.failed.get(c) or cov.failed_trees.get(tree)) and f not in resolved), None):  # fmt: skip
@@ -728,6 +785,8 @@ class Checkers:
                 bad,
                 "failed",
             )  # a pass of this commit would not count: failed content lies below it that nothing rechecks
+        if dry:
+            return head, None, "uncovered"
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
             detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked, "commits": [c for c in dict.fromkeys(commits) if c not in cov.covered and c in rev_range(repo, f"{base}..{head}")]},
@@ -745,64 +804,61 @@ class Checkers:
         ``review_failed`` names the failed review; ``unreviewed`` names the review that is pending or that this call started (see
         :meth:`review_of` for ``start``). Both texts name only a review and a commit of the caller's own approach: nothing about a hidden run.
         """
-        head, review, status = self.review_of(approach, commits, start)
-        if status == "covered":
-            return
-        if status == "failed":
-            raise Refusal("review_failed", f"commit {head[:12]} lies in the range of review {review}, which failed (or has the tree of a commit in it, or lies above a failed head that nothing can recheck): the commits of a failed range never count. After you fix the faults, ask for a recheck of {review} with request_review (recheck_of), or commit past its head and use that commit")  # fmt: skip
-        which = {"started": f"the lab started review {review} of it", "pending": f"review {review} of it has not been submitted yet"}.get(status, "no review of it has passed")  # fmt: skip
-        raise Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+        if (found := self.review_of(approach, commits, start))[2] != "covered":
+            raise not_covered(*found)
 
     def hold(self, approach: Approach, commit: str, minor: bool = False) -> None:
         """Gate of ``submit_trial`` from phase 2: the early review of new code and the hold on it (Q-REVIEW-1, spec Sec. 5.5.3, item 1.2).
 
         1. **Covered:** the batch runs.
-        2. **Failed:** the batch is refused with ``review_failed`` (:meth:`require`), ``minor`` or not.
-        3. **Minor:** a batch flagged ``minor`` runs without a review if the lines changed (added plus deleted, configuration files not counted, a
-           binary file failing the cap) between the nearest covered ancestor of the commit and the commit are at most ``checkers.reviewer.minor_max_lines``;
-           counting from the covered ancestor, not from the last flagged commit, stops a large change from being split into small flagged commits. The commit
-           stays uncovered, and the flag goes to the journal (``trial.minor``) for the postdoc and the reviewer. Otherwise the batch is refused (``unreviewed``).
+        2. **Failed:** the batch is refused with ``review_failed`` (:func:`not_covered`), ``minor`` or not. A pending review refuses it unless ``minor``.
+        3. **Minor:** a batch flagged ``minor`` runs without a review if no failed commit or tree that nothing settles lies at or below the commit
+           (the test of :meth:`review_of`, in a start of kind ``minor``, which starts no review), and the lines changed (added plus deleted,
+           configuration files not counted; a binary file, or a changed line longer than :data:`MAX_LINE_CHARS` characters, fails the cap) between the
+           covered ancestor with the smallest change and the commit are at most ``checkers.reviewer.minor_max_lines``; counting from a covered
+           ancestor, not from the last flagged commit, stops a large change from being split into small flagged commits. The commit stays
+           uncovered, and the flag goes to the journal (``trial.minor``) for the postdoc and the reviewer. Otherwise the batch is refused (``unreviewed``).
         4. **First batch on new code:** the batch runs and starts the commit's review (kind ``first_batch``), if the approach has no other early review open.
         5. **Anything else is held** until the review passes: the commit's review is pending (``unreviewed``), or another early review of the approach is open.
         """
         sub, repo = self.sub, self.sub.root / "project"
-        config, status = (
-            tuple(sub.lab.checkers.reviewer.config_paths),
-            self.review_of(approach, [commit])[2],
-        )
-        if status == "covered":
+        config = tuple(sub.lab.checkers.reviewer.config_paths)
+        found = self.review_of(approach, [commit])
+        if found[2] == "covered":
             return
-        if minor and status != "failed":
+        if found[2] == "failed" or (found[2] == "pending" and not minor):
+            raise not_covered(*found)
+        if minor:
+            if (found := self.review_of(approach, [commit], {"kind": "minor"}))[2] == "failed":  # fmt: skip
+                raise not_covered(*found)
             covered, sizes = self.coverage(approach, [commit]).covered, {}
             for h in (
                 h for h in rev_range(repo, commit) if h in covered
             ):  # the covered ancestors, and the lines a minor batch would add to each
-                n = [
-                    v
-                    for path, v in numstat(repo, h, commit).items()
-                    if not is_config(path, config)
-                ]
+                n = [v for path, v in numstat(repo, h, commit).items() if not is_config(path, config)]  # fmt: skip
                 sizes[h] = math.inf if None in n else sum(n)
             cap, nearest = (
                 sub.lab.checkers.reviewer.minor_max_lines,
                 min(sizes, key=sizes.get, default=None),
             )  # type: ignore[arg-type]
+            if nearest is not None and sizes[nearest] <= cap and any(len(line) > MAX_LINE_CHARS for path in numstat(repo, nearest, commit) if not is_config(path, config) for line in lab_git(repo, "diff", "-U0", "--no-color", "--no-renames", nearest, commit, "--", path).splitlines()):  # fmt: skip
+                sizes[nearest] = (
+                    math.inf
+                )  # one line can hold any amount of code: it fails the cap as a binary file does
             if nearest is None or sizes[nearest] > cap:
-                what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the nearest reviewed commit, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
+                what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file, a line of more than {MAX_LINE_CHARS} characters or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the reviewed commit with the smallest change, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
                 raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the batch without minor: the first batch at new code starts its review")  # fmt: skip
             emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} was flagged minor: {sizes[nearest]} lines from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": sizes[nearest], "student": approach.student})  # fmt: skip
             return
         agents = sub.state_dir / "agents"
         open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
-        if status == "uncovered" and open_:
+        if open_:
             raise Refusal("unreviewed", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a batch at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
-        if status == "uncovered":
-            status = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})[2]  # fmt: skip
-            if status == "started":
-                return
-        self.require(
-            approach, [commit]
-        )  # failed or pending: the refusal names the review
+        found = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})  # fmt: skip
+        if (
+            found[2] != "started"
+        ):  # failed content lies below it that nothing rechecks: the refusal names that review
+            raise not_covered(*found)
 
     def report_review(
         self, approach: Approach, report: str, commits: Iterable[str]

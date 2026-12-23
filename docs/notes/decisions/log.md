@@ -2803,6 +2803,23 @@ cached per commit pair (one `git diff --numstat` each). *Costs:* about a quarter
 each new commit's review. *Reverse if:* the early reviews are seen to block approaches over small changes (raise `minor_max_lines` or list more `config_paths`) or to cost too much (then drop the hold,
 `Checkers.hold`, and keep the vouching).
 
+**D-134, second addendum: the lead's rulings on the adversarial review of the early review (23 Dec 2026).** All in `autoresearch/checkers.py` unless said.
+(1) A `minor` batch is refused with `review_failed` if a failed commit or tree that nothing settles lies at or below its commit: `Checkers.hold` calls `review_of` with a start
+of kind `minor`, which makes the same checks as a real start (the owed rechecks, the `bad` test) with nothing resolved by a recheck of its own, and starts no review. (2) The cap also fails
+for a changed line of more than `MAX_LINE_CHARS` (200) characters, as for a binary file (read with `git diff -U0` at the one ancestor the cap chose, so the cost is bounded by the cap).
+(3) A path is configuration only if it ends in `.yaml` or `.yml` and matches `config_paths`. (4) A configuration change is exempt only if both versions are UTF-8, at most 1 MB, load with
+`yaml.safe_load`, use no anchor or alias, and hold the same reserved keys of the form `_name_` with the same values at the same paths (`_target_` and its kin name what runs: not a parameter);
+a missing version holds none. (5) `submit_report` calls `report_review` after its `swept` and config-check refusals. (6) When the hold's `review_of` with a start returns `failed`, it
+refuses with `review_failed` naming that review (`not_covered`, the one text `require` also uses). (7) A review's default base is the covered commit (a head, a vouched or exempt commit, or the baseline)
+that leaves the smallest range; `coverage` therefore tests the ancestors of the commits it is asked about for exemption, and the review's owner for the failure chain is `Coverage.covered[base]`.
+(8) The `minor` count is from the covered ancestor with the fewest changed lines (the wording said "nearest"). (9) *Abandoning failed code:* it was refused, because every unresolved failure of
+the approach was owed a recheck from a commit that descends from its head, so a reset branch got `review_failed`. Now a failure of the approach whose head the commit does not descend from is
+abandoned and owes no recheck (the `bad` test still refuses its commits and trees); two abandoned failures of one approach end it (`review_failed`, not for a report), the one case that
+the old rule of "a failed review and a failed recheck" does not reach. A failed recheck (an own failure that is itself a recheck) still ends the approach as before. (10) `settled` is
+computed once per review in each round of the fixed point, as the reviews reachable through "builds on" (the same set as before, without the repeated recursion).
+*Judgment calls:* the dry start of kind `minor` instead of a second `bad` test; `MAX_LINE_CHARS` counts the characters of a diff line, with its `+` or `-`; the abandoned-twice rule above; a
+document with two YAML documents in one file is not exempt (`safe_load` refuses it).
+
 **D-135. Package C after the security scan (22 Dec 2026; addendum to D-134).** The lead's rulings, each built with a test.
 (1) A passed review covers only its head and the commits of its range with the same tree; an intermediate commit that no reviewer saw as a
 whole never counts, can be nominated only through a review of its own, and a passed recheck covers only its head (Q-TRUST-7). One effect:

@@ -562,8 +562,8 @@ measured in package Z's rehearsal.
 | --- | --- | --- | --- |
 | `checkers.skeptic.max_tool_calls`, `.max_minutes` | 150, 60 | An audit or a quick check | 2 |
 | `checkers.reviewer.max_tool_calls`, `.max_minutes` | 200, 90 | A review, its `review_test` runs included | 2 |
-| `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files: a commit that changes only these, and cosmetic changes, is covered without a review (Section 5.5.3, item 2). Nothing is exempt unless listed | 2 |
-| `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files not counted) that a batch flagged `minor` may add to the nearest covered commit (Section 5.5.3, item 6) | 2 |
+| `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files (only `.yaml` and `.yml` files count, and a change of a Hydra reserved key such as `_target_` is not exempt): a commit that changes only these, and cosmetic changes, is covered without a review (Section 5.5.3, item 2). Nothing is exempt unless listed | 2 |
+| `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files not counted) that a batch flagged `minor` may add to the covered ancestor with the smallest change; a changed line of more than 200 characters fails the cap as a binary file does (Section 5.5.3, item 6) | 2 |
 | `checkers.investigator.max_tool_calls`, `.max_minutes` | 200, 120 | A study | 2 |
 
 **Lab manager, digest, away mode, pings, credentials**
@@ -1859,8 +1859,10 @@ container (Section 1.3) for one assignment, which ends when its record is submit
       report's trials ran at (`detail.commits`, those not yet covered that lie in the range), and the one
       session gives a verdict for each (item 2), so a report needs at most one session;
    2. at a `nominate_candidate` whose commit is not covered (item 2), over `b..commit`, where `b`
-      is the newest head of a passed review of the same approach that is an ancestor of the
-      commit, or `baseline_commit` if there is none (revision 6 review, finding 20); the
+      is the covered commit of the problem that is an ancestor of the commit and leaves the
+      smallest `b..commit` range (a head of a passed review, a commit it vouched for, an exempt change, or
+      `baseline_commit`; the earliest journal position on a tie; D-135, seventh addendum, C1, widened to every
+      covered commit by the D-134 addendum, so a reviewer reads only new code); the
       nomination is refused with `unreviewed`, naming the review, and nothing is reserved (the
       assignment names the one commit);
    3. at an `open_pull_request` whose head is not covered, over `b..head` with `b` chosen as for a
@@ -1894,8 +1896,11 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    reviewer at it (`submit_checker_trial` with `commit`). A commit it leaves out stays uncovered. *Exempt changes:* a
    commit with exactly one parent, whose parent is covered (the baseline commit is), and whose change from that parent is exempt, is covered without
    a review, still subject to the failed-ancestor test of the rule. A change is exempt when every changed file is (a) a
-   configuration file, one that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
-   exempt unless the lab lists it; a Hydra override given to `submit_trial` needs no commit and no review in any case), or (b) a cosmetic change the lab
+   configuration file, a `.yaml` or `.yml` file that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
+   exempt unless the lab lists it; a glob never makes code configuration; a Hydra override given to `submit_trial` needs no commit and no review in any case)
+   and whose change leaves what runs unchanged: both versions are UTF-8, at most 1 MB, parse with `yaml.safe_load`, use no anchor or alias, and hold the same
+   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths, since changing which
+   function runs is not a parameter; an added or deleted file holds none; or (b) a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
    `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
@@ -1960,16 +1965,21 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    ancestor) is refused with `invalid`. A pending review is named only for its head and the commits
    with its tree, the commits it can cover.
 6. **Early review and the hold** (Q-REVIEW-1, option (e); D-134 addendum). From phase 2 the first batch (`submit_trial`) on a commit that is not
-   covered runs, and starts that commit's review (kind `first_batch`, over the change since the nearest covered commit; its assignment names the one commit).
+   covered runs, and starts that commit's review (kind `first_batch`, over the change since the covered commit that leaves the smallest range; its assignment names the one commit).
    Further batches on that commit are refused with `unreviewed` until the review passes (and with `review_failed` if it fails): the refusals
    are those of `require`. At most one early review is open for an approach, so while one is open a batch on any other uncovered commit of that approach also waits.
    A review before a hidden evaluation (item 1.2) and at a report (item 1.1, Q-TRUST-7) stays as built. A batch given `minor: true` skips the early review and the hold if
-   the lines changed (added plus deleted, from `git diff --numstat`, configuration files not counted, a binary file failing the cap) between the nearest covered
-   ancestor of its commit and the commit are at most `checkers.reviewer.minor_max_lines` (default 20); counting from the nearest covered ancestor, not from the
-   last flagged commit, stops a large change from being split into small flagged ones. Otherwise it is refused with `unreviewed` and the reason. The commit stays uncovered: the
+   no failed commit or tree that nothing settles lies at or below its commit (the batch is then refused with `review_failed`, as
+   it would be without the flag; the test is the one `review_of` makes for a new review) and the lines changed (added plus deleted, from `git diff --numstat`, configuration files not counted; a binary file,
+   or a changed line of more than 200 characters, fails the cap) between the covered ancestor of its commit with the smallest change and the commit are at most
+   `checkers.reviewer.minor_max_lines` (default 20); counting from a covered ancestor, not from the last flagged commit, stops a large change from being split into small
+   flagged ones (the cap protects the budget: the review at the report still reads the whole commit). Otherwise it is refused with `unreviewed` and the reason. The commit stays uncovered: the
    review at a report or nomination covers it in the same single session, and if that review fails it the trials on it are lost (the student's risk). The flag
    is journaled (`trial.minor`, with the commit and the lines), and a reviewer's `lab_state` lists the flagged batches of its range.
-   The number of rechecks stays 1 (item 5): the owner kept it, so there is no recheck setting.
+   The number of rechecks stays 1 (item 5): the owner kept it, so there is no recheck setting. *Abandoning failed code:* a student whose early review failed
+   may reset its branch to a covered commit and write new code that holds neither a failed commit nor the tree of one; the first batch on it starts a normal early
+   review (not a recheck), because a failure whose head the commit does not descend from is abandoned, not owed a recheck. Two abandoned failures of one approach end it
+   (`review_failed`), as a failed review and a failed recheck do.
 7. **Budget.** A `review_test` refused with `budget_review` follows Section 5.5.1, item 3.
 
 #### 5.5.4 The baseline's start refinement and round counting (Q-TRUST-5 (a); phase2 Sec. 2.2; D-124)
@@ -2622,7 +2632,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
 | `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record, or with `data.reason: budget_review` wrote none and keeps the assignment open) | owner; with `budget_review` also news for the postdoc (`data.agent: postdoc`) | no | operations | Section 5.5.1 (revision 6) |
-| `trial.minor` | journal only; a batch was flagged `minor` and ran without an early review (`data`: `commit`, `from` the nearest covered commit, `lines`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
+| `trial.minor` | journal only; a batch was flagged `minor` and ran without an early review (`data`: `commit`, `from` the covered commit it was counted from, `lines`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
 | `audit.submitted`, `audit.refused`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.refused` (D-136, once per report) tells the postdoc that a report's audit cannot start (no branch while the report names trials, or no baseline commit); `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review (and to the postdoc when a failed review's range holds commits an earlier passed review covered, Section 5.5.3, item 2), and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |
 | `citation.flagged` (a fetched commit cites an unknown or unverified key in a code comment) | journal only, never a ping; addressed to the commit's author and, as a second event, to the postdoc | no | none | Section 5.5.2; phase2 Sec. 2.10 |
 | `capability.rejected`, `pr.merged`, `pr.closed` | journal only, never a ping; `capability.rejected` is addressed to each student whose trials used the rejected pull request | no | none | Section 5.5.6; Plan L965 |

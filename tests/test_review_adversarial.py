@@ -54,7 +54,8 @@ def test_a_failed_recheck_cannot_itself_be_rechecked(rv):  # noqa: F811
 
 def test_rewriting_the_branch_after_a_failure_does_not_buy_fresh_reviews(rv):  # noqa: F811
     """Sec. 5.5.3, item 5: "The limit holds whatever the author commits". After RV-001 fails, a force-pushed history that no longer holds
-    the failed head (with a one-line edit, so the tree differs) must not start an unlimited series of fresh, non-recheck reviews."""
+    the failed head (with a one-line edit, so the tree differs) may start one fresh review (the student abandoned the failed code, D-134 second
+    addendum, item 9) and no more: two failed reviews end the approach, not an unlimited series of fresh, non-recheck reviews."""
     rv.nominate(rv.head)
     rv.review("fail")  # RV-001
     for n in range(3):
@@ -63,7 +64,7 @@ def test_rewriting_the_branch_after_a_failure_does_not_buy_fresh_reviews(rv):  #
         if rv.pending():
             rv.review("fail")
     fresh = [a for a in started(rv) if not rv.assignment(a).detail.get("recheck_of")]
-    assert len(started(rv)) <= 2 and fresh == ["reviewer-RV-001"], [(a, rv.assignment(a).target, rv.assignment(a).detail.get("recheck_of")) for a in started(rv)]  # fmt: skip
+    assert len(started(rv)) == 2 and fresh == started(rv), [(a, rv.assignment(a).target, rv.assignment(a).detail.get("recheck_of")) for a in started(rv)]  # fmt: skip
 
 
 def test_a_recheck_the_lab_wrote_at_a_limit_does_not_use_up_the_one_recheck(rv):  # noqa: F811
