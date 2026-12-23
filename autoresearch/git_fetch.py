@@ -342,7 +342,7 @@ def check_tree(
 
     Every file of ``protected`` (globs) must be identical to ``main_branch``'s, no path may shadow a protected
     Python module (``<name>/__init__.py`` beside a protected ``<name>.py``, or the reverse, or a compiled ``.pyc`` or ``.so`` of
-    the same name), and nothing may be
+    the same name), no symbolic link or submodule may differ from ``main_branch``'s, and nothing may be
     named as in :data:`FORBIDDEN_NAMES`. :func:`fetch_commit` checks the head it imports with this, and
     ``submit_trial``'s ``commit`` argument checks the earlier commit a student picked, because an ancestor of a
     checked head need not pass (a later commit may have removed a file).
@@ -361,6 +361,10 @@ def check_tree(
             raise FetchRefused(
                 f"the tree holds {path}, which no branch may have",
                 attack=".the_lab" in path.split("/"),
+            )
+        if entries[path][0] in ("120000", "160000") and entries[path] != main.get(path):
+            raise FetchRefused(  # a link named like a protected module or folder would make Python import what it points to
+                f"{path} is a symbolic link or a submodule that {main_branch} does not have: commit the files themselves"
             )
 
     def is_protected(path: str) -> bool:

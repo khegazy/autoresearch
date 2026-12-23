@@ -243,7 +243,8 @@ is removed when the next bundle of that agent starts (a crashed `serve` left it)
    identical to `main`'s (a file added, edited or deleted under a protected glob is refused), no
    path shadows a protected Python module (`<name>/__init__.py` beside a protected `<name>.py`, or
    `<name>.py` beside a protected `<name>/__init__.py`, or a compiled `<name>.pyc` or `<name>.*.so`, which Python
-   finds before the source; refused, not an attack), and
+   finds before the source; refused, not an attack), no symbolic link or submodule differs from `main`'s (a link named like a
+   protected module would be imported in its place), and
    no entry at any depth is named `.the_lab`, `.claude`, `.mcp.json`, `CLAUDE.md`,
    `CLAUDE.local.md`, `.gitattributes`, `.lfsconfig`, `.gitmodules` or `__pycache__` (Python runs an unchecked-hash
    `.pyc` there without comparing it with its source; PEP 552). Only a `.the_lab` entry

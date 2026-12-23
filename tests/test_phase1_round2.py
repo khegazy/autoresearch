@@ -619,6 +619,18 @@ def test_a_compiled_file_that_python_would_import_first_is_refused(fx, path):  #
         fx.fetch()
 
 
+def test_a_link_that_main_does_not_have_is_refused(fx):  # noqa: F811
+    """Security scan: a link ``evaluate`` to a folder with an ``__init__.py`` is a package Python imports before the protected
+    ``evaluate.py``, and a link has no suffix for the shadow check to see."""
+    (fx.clone / "other").mkdir()
+    (fx.clone / "other" / "__init__.py").write_text("x = 1\n")
+    (fx.clone / "evaluate").symlink_to("other")
+    git(fx.clone, "add", "-A")
+    git(fx.clone, "commit", "-qm", "work")
+    with pytest.raises(FetchRefused, match="symbolic link"):
+        fx.fetch()
+
+
 # ------------------------------------------------------------------------------------ 9: the fake scorer child
 
 
