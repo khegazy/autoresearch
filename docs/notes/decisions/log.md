@@ -3343,6 +3343,32 @@ it does with no terminal). The one function is now `trial.podman_env`, with `USE
 `trial.py` because that file also runs alone on compute nodes with the standard library only, and every caller, the site tests
 included, imports it from there. *Reverse if:* `trial.py` stops running alone on compute nodes.
 
+**D-153. Replaced students' unused shares return by themselves, and smaller fixes of the batch (the lead, 23 Dec 2026).**
+(1) Q-BUDGET-4 (b), the owner's answer of 22 Dec 2026: `FlowTools.lower_replaced_shares`, called from `FlowTools.step` under the
+lab's lock, lowers a replaced student's share of a problem to `Submission.spent(student, problem)` once its wind-down has ended (the
+`wind_down` marker is gone) and no trial of it is in flight. Node-hours and trials are lowered separately, each only when above what
+was spent, never raised. `budget.allocated` goes to the postdoc first and the `budget_allocation` decision (by `lab_manager`) is
+written after it, so a crash between the two repeats the news rather than losing it; the freed node-hours are given exactly, from
+integer milli-node-hours. Attribution is by the lab's own run records, so no Slurm job names are needed and no agent computes hours.
+This replaces D-100's "the postdoc lowers it by hand"; `roles/postdoc.md` says so. (2) The owner-text check `refuse_hidden_numbers`
+refuses a planted case name as a whole word, regardless of case, with `_` and the written escapes \n, \t and \r as separators,
+tested both on the text as typed and with those escapes read as spaces (a backslash before a name starting with n, t or r would
+otherwise eat its first letter); an override (`key=value`) is matched as a substring. Zero-width and full-width characters are not
+caught. (3) `check_private` gets the private repository's root for the stand-in's and the console's password files and the W&B key
+(`Submission.private`, one spelling); the backup folder (expected on CFS) and the env files (the sockets folder under /tmp) lie
+outside it and keep the unrooted check, each with a comment. This ends D-150 (d)'s "for now" for those files. (4) The console's
+loose id pattern is `ID_SHAPED`, kept apart from the strict `flow_tools.LAB_ID` on purpose. *Reverse if:* the owner wants the
+postdoc to keep control of freed shares.
+
+**D-154. An audit re-derives every placeholder cell, and the Claude site tests of the checkers (the lead, 23 Dec 2026).** The Claude
+site tests of the checkers ran one at a time with the test lab's own models (skeptic Haiku, reviewer and investigator Sonnet, all at
+low effort) and pass; results and measured cost are in `docs/notes/research/2026-12-23_checker_claude_site_tests.md`. One run of the
+skeptic wrote an audit with an empty `rederived` list, which the lab stored. `Checkers.write_audit` now refuses an audit of a report
+with fewer distinct `cell` values (stripped, lower-cased) than its tables have placeholder cells, and names the cells; the skeptic's
+role says so. The rule stops an empty or repeated audit; whether an entry is right is the skeptic's and the audit's reviewer's
+judgment. Two failures were the test's own material: the skeptic test now plants the solver's true scores, and the reviewer's clean
+control checks its own precondition. *Reverse if:* reports gain table cells that need no re-derivation (then count only those).
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
