@@ -792,7 +792,7 @@ class Console:
             now = self.clock()
             if now < self.locked_until:
                 raise Refused(429, f"too many wrong passwords; this socket is locked for {math.ceil(self.locked_until - now)} more seconds")  # fmt: skip
-            if not await asyncio.to_thread(password_ok, form.get("password", ""), check_private(self.password_file).read_text()):  # fmt: skip
+            if not await asyncio.to_thread(password_ok, form.get("password", ""), check_private(self.password_file, root=self.private).read_text()):  # fmt: skip
                 self.failures = [t for t in self.failures if now - t < LOCK_WINDOW_S] + [now]  # fmt: skip
                 if len(self.failures) >= LOCK_FAILURES:
                     self.failures, self.locked_until = [], now + LOCK_S

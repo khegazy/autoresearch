@@ -3472,8 +3472,10 @@ class Submission:
                         folder, ignore_errors=True
                     )  # the runs of the last pass are in W&B by now; the folder only holds the library's local copies
                     folder.mkdir(mode=0o700)
-                    check_private(folder, folder=True)
-                    env = {"WANDB_API_KEY": check_private(self.wandb_key).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
+                    check_private(
+                        folder, folder=True
+                    )  # no root: ``folder`` is in the lab's scratch folder, outside the private repository
+                    env = {"WANDB_API_KEY": check_private(self.wandb_key, root=self.state_dir.parent).read_text().strip(), "HOME": str(folder), "WANDB_ERROR_REPORTING": "false"}  # fmt: skip
                     env |= {
                         f"WANDB_{name}": str(folder)
                         for name in ("DIR", "CONFIG_DIR", "CACHE_DIR", "DATA_DIR")

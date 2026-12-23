@@ -242,3 +242,13 @@ def test_the_relay_types_backslashes_and_semicolons_unchanged_in_a_real_pane(tmp
     finally:
         subprocess.run(["tmux", "-S", f"{sockets}/tmux.sock", "kill-server"], check=False)  # fmt: skip
     assert len([e for e in read_jsonl(lab.sub.events.path) if e["event"] == "relay.sent"]) == len(texts)  # fmt: skip
+
+
+def test_a_secrets_folder_that_is_a_link_refuses_the_password_file(tmp_path):
+    """``check_private`` with the private root refuses a ``secrets`` folder that is a link, although the hash file in it is mode 600 and a regular file."""
+    rig = Rig(tmp_path)
+    secrets, real = rig.lab.private / "secrets", tmp_path / "real_secrets"
+    secrets.rename(real)
+    secrets.symlink_to(real)
+    got = rig.login()
+    assert got.status_code != 303 and "session_professor" not in rig.client.cookies

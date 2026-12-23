@@ -311,7 +311,7 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     check_private(
         backups, folder=True
-    )  # backups hold credentials; the folder is the owner's alone
+    )  # backups hold credentials; the folder is the owner's alone; no root: it is on CFS, outside the private repository
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
     for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:
@@ -474,7 +474,9 @@ def restore(
         raise BackupError(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
-    check_private(backups, folder=True)
+    check_private(
+        backups, folder=True
+    )  # no root: the backup folder is on CFS, outside the private repository
     manifest = read_backup(folder)
     for name in only:
         _relative(name)
