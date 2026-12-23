@@ -92,6 +92,7 @@ from autoresearch.records import (
 )
 from autoresearch.sessions import (
     CHECKER_DONE,
+    CHECKER_ROLES,
     MIRROR_MOUNT,
     AgentsConfig,
     LabManagerConfig,
@@ -200,6 +201,11 @@ class LabYaml(_Keys):
         if public := [s.role_file for s in self.lab_manager.scripted.values() if s.role_file.resolve().is_relative_to(PUBLIC_REPO)]:  # fmt: skip
             raise ValueError(
                 f"lab_manager.scripted role files must lie outside the public repository, not {public}"
+            )
+        # From phase 2 a checker starts after its assignment is made, so a role without a model would fail only then.
+        if self.lab.get("phase", 1) >= 2 and (missing := [r for r in CHECKER_ROLES if r not in self.agents.profiles[self.agents.profile] and r not in self.agents.overrides]):  # fmt: skip
+            raise ValueError(
+                f"lab.phase 2 needs a model for every checker role: profile {self.agents.profile!r} lacks {missing}"
             )
         return self
 
