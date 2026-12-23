@@ -2976,9 +2976,32 @@ class FlowTools:
             if kind == "budget_allocation" and has_work(subject.change):
                 emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
 
+    def lower_replaced_shares(self) -> None:
+        """Lower each replaced student's share of a problem to what it spent, once none of its trials is in flight (Q-BUDGET-4 (b)).
+
+        The unused hours and trials stay in the problem's pool and are no longer shared, so the postdoc can give them to the
+        successor. The lab's own run records decide (:meth:`~autoresearch.submission.Submission.spent` counts the student's
+        runs), so no agent computes or adds hours. Each dimension is lowered separately and never raised; a share at or below
+        what was spent is left alone, which also makes the step repeat-safe. The decision is by ``lab_manager`` and the
+        ``budget.allocated`` event goes to the postdoc, so it hears of it as news.
+        """
+        sub = self.sub
+        busy = {r.student for t, r in sub.runs.items() if r.kind == "agent" and sub.state(t) in IN_FLIGHT}  # fmt: skip
+        for path in sorted((sub.notebook / "problems").glob("P-*/problem.md")):
+            for student, share in sub.allocations(path.parent.name).items():
+                if student in busy or not has_work(share) or sub.agent_state(student) != "replaced":  # fmt: skip
+                    continue
+                used, count = sub.spent(student=student, problem=path.parent.name)
+                change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
+                if change["node_hours_milli"] == share["node_hours_milli"] and change["trials"] == share["trials"]:  # fmt: skip
+                    continue
+                append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip
+                emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:g} node-hours and {change['trials']} trials it spent, and {(share['node_hours_milli'] - change['node_hours_milli']) / 1000:g} node-hours and {share['trials'] - change['trials']} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
+
     def step(self) -> None:
-        """One pass of what moves by itself: objection windows, approved budgets and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
+        """One pass of what moves by itself: objection windows, approved budgets, replaced students' unused shares and, from phase 2, the findings (:meth:`step_findings`); call under the lab's lock."""
         self.expire_windows()
         self.apply_approved()
+        self.lower_replaced_shares()
         if self.sub.lab.lab.phase >= 2:
             self.step_findings()
