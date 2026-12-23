@@ -68,7 +68,7 @@ def test_the_merge_button_refuses_a_pull_request_that_holds_a_rejected_head(gh):
     rejected = rejected_pull_request(gh)
     descendant = gh.commit("more.py")
     git(gh.project, "push", "-q", gh.bare, f"{descendant}:refs/heads/lab/A-009")
-    gh.pulls.save(PullRequest(id="PR-9", created_at="2026-12-22T10:00:00Z", approach="A-001", problem="P-001", author="student1-g1", heads=[descendant], review="RV-001", bug_fix=False, finding=None))  # fmt: skip
+    gh.pulls.save(PullRequest(id="PR-9", created_at="2026-12-22T10:00:00Z", approach="A-001", problem="P-001", author="student1-g1", head=descendant, heads=[descendant], review="RV-001", bug_fix=False, finding=None))  # fmt: skip
     gh.fake.pulls[9] = {"number": 9, "state": "open", "merged": False, "title": "t", "body": "b", "head": {"ref": "lab/A-009", "sha": descendant}, "base": "main"}  # fmt: skip
     assert gh.pulls.blocked([descendant]) == {descendant} and rejected != descendant
     with pytest.raises(Refusal):
@@ -122,7 +122,7 @@ def test_a_pull_request_whose_record_a_crash_lost_is_still_followed(gh, monkeypa
         gh.open()
     gh.review()
 
-    def crash(pr):
+    def crash(pr, **fields):
         raise OSError("disk")
 
     monkeypatch.setattr(gh.pulls, "save", crash)
