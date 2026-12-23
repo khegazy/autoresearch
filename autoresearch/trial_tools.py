@@ -66,6 +66,7 @@ from autoresearch.submission import (
     TERMINAL,
     PoolSize,
     Submission,
+    read_case_set,
 )
 from autoresearch.trial import utc_now
 
@@ -456,7 +457,7 @@ class TrialTools:
             raise Refusal("full_evals_exhausted", f"{problem.id} has used its {lab.budget.problem.full_evals} full evaluations")  # fmt: skip
         k, template = lab.acceptance.seeds, lab.templates[approach.template]
         try:
-            cases = sub.case_set()
+            cases = read_case_set(sub.case_dir)
         except ValueError as error:
             raise Refusal("invalid", str(error)) from error
         seeds, overrides = (

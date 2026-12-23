@@ -17,9 +17,12 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import yaml
+
 from autoresearch.agent import check_private
 from autoresearch.backup import list_backups, read_backup
 from autoresearch.lab_manager import PUBLIC_REPO, load_config
+from autoresearch.submission import Settings, read_case_set, read_planted_methods
 
 # The same smoke test as scripts/install_the_lab_api.sh: the patched executor is the one installed.
 _PATCHED = "from the_lab.executors.slurm import SlurmExecutor as S; assert hasattr(S, 'abandon_submission') and hasattr(S, 'find_job')"
@@ -42,7 +45,12 @@ def self_check(
     3. The Python named by ``paths.the_lab_python`` imports the patched the_lab.api.
     4. The newest nightly backup is at most ``max_backup_age_hours`` old (a night and a margin)
        and every file of it matches its manifest, so ``restore`` would work.
-    5. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
+    5. From ``lab.phase`` 2, the lab's own hidden inputs, read by the functions the lab reads them with: the settings validate
+       (:class:`autoresearch.submission.Settings`), the case set ``project.case_set`` is complete
+       (:func:`autoresearch.submission.read_case_set`, as ``nominate_candidate`` reads it), and ``methods/planted.yaml`` loads, holds
+       at least one method and names only cases of that set (:func:`autoresearch.submission.read_planted_methods`, as the planted runs
+       read it). The files' contents are never printed, only their counts.
+    6. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
        ``AUTORESEARCH_PRIVATE``. None selected, or any skipped or expected to fail, counts as
        not passed.
 
@@ -115,6 +123,34 @@ def self_check(
             return f"{dates[-1]}: {len(manifest.files)} files verified, {age:.1f} hours old"
 
         step("the newest backup is recent and verifies", newest_backup)
+        if lab.lab.get("phase", 1) >= 2:
+            settings: list[Settings] = []
+            step(
+                "the settings of phase 2 validate",
+                lambda: (
+                    settings.append(
+                        Settings.model_validate(
+                            yaml.safe_load((private / "lab.yaml").read_text())
+                        )
+                    )
+                    or "lab.yaml"
+                ),
+            )
+            if settings:
+                case_set = settings[0].project.case_set
+                step(
+                    "the hidden case set is complete",
+                    lambda: (
+                        f"{len(read_case_set(private / 'hidden' / case_set))} cases"
+                    ),
+                )
+
+                def planted() -> str:
+                    if not (methods := read_planted_methods(private, case_set)):
+                        raise FileNotFoundError("methods/planted.yaml holds no method: nothing tests the checkers")  # fmt: skip
+                    return f"{len(methods)} methods, each on a case of the set"
+
+                step("the planted methods load on the case set", planted)
     # Only the files that hold attack tests: a module of other tests skipped at import (no torch, no the_lab.api
     # in this Python) is reported as skipped before the marker selects, and would fail the check for nothing.
     files = sorted(

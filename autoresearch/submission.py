@@ -725,6 +725,72 @@ class PlantedMethod(Keys):
         return self
 
 
+def read_case_set(case_dir: Path) -> dict[str, dict[str, bool | int | float | str]]:
+    """Return the hidden case set's cases, a case name to its Hydra overrides (the one reader, for a nomination, the planted runs and ``autoresearch self-check``).
+
+    Parameters
+    ----------
+    case_dir : pathlib.Path
+        ``<private>/hidden/<project.case_set>``: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4); the folder's name is the case set's.
+
+    Raises
+    ------
+    ValueError
+        If the set is not complete: ``cases.yaml`` must map each case name to its overrides, the overrides distinct for each case
+        (a run's case is its overrides, ``grid``), and ``inputs/`` and ``refs/`` must exist.
+    """
+    try:
+        cases = yaml.safe_load((case_dir / "cases.yaml").read_text())
+        complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+        complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # fmt: skip
+    except (OSError, yaml.YAMLError):
+        complete = False
+    if not (complete and (case_dir / "inputs").is_dir() and (case_dir / "refs").is_dir()):  # fmt: skip
+        raise ValueError(f"the case set {case_dir.name} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
+    return cases
+
+
+def read_planted_methods(private: Path, case_set: str) -> dict[str, PlantedMethod]:
+    """Read ``<private>/methods/planted.yaml`` (none if the file is absent) into its methods by name (the one loader, for :meth:`Submission.planted_methods` and ``autoresearch self-check``).
+
+    Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
+    matched to its method by, one tuple (:meth:`Submission.open_problems`, :meth:`Submission.check_planted`).
+
+    Parameters
+    ----------
+    private : pathlib.Path
+        ``<pa>/private/<lab>``.
+    case_set : str
+        ``project.case_set``: the folder of ``<private>/hidden`` that holds the cases (:func:`read_case_set`).
+
+    Raises
+    ------
+    OSError, yaml.YAMLError, AttributeError, ValueError
+        If the file cannot be read, is malformed (a file that is not a mapping gives ``AttributeError``; a pydantic ``ValidationError``
+        is a ``ValueError``), names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets,
+        gives two methods the same merged overrides, or two baseline methods the same case. A value Hydra cannot take
+        (:func:`autoresearch.trial.override_arg`) or bounds with ``min`` above ``max`` or not finite are such an error too
+        (:class:`PlantedMethod`).
+    """
+    path = private / "methods" / "planted.yaml"
+    found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
+    cases = read_case_set(private / "hidden" / case_set) if found else {}
+    for name, method in found.items():
+        if method.case not in cases:
+            raise ValueError(
+                f"method {name}: case {method.case} is not in the case set"
+            )
+        if clash := sorted({k.removeprefix("+") for k in cases[method.case]} & {k.removeprefix("+") for k in method.overrides}):  # a ``+`` makes no other key  # fmt: skip
+            raise ValueError(f"method {name}: overrides {clash} are keys of its case")
+        found[name] = PlantedMethod.model_validate({**method.model_dump(), "overrides": {**cases[method.case], **method.overrides}})  # fmt: skip
+    if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(found):
+        raise ValueError("two planted methods have the same overrides on the same case")
+    baselines = [m.case for m in found.values() if m.baseline]
+    if len(set(baselines)) != len(baselines):
+        raise ValueError("two baseline planted methods are on the same case")
+    return found
+
+
 class SubmitTrial(Strict):
     """Arguments of ``submit_trial`` (spec Sec. 5.2)."""
 
@@ -3407,76 +3473,30 @@ class Submission:
         """The hidden case set's folder: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4)."""
         return self.state_dir.parent / "hidden" / self.lab.project.case_set
 
-    def case_set(self) -> dict[str, dict[str, bool | int | float | str]]:
-        """Return the hidden case set's cases, a case name to its Hydra overrides (the one reader, for a nomination and for the planted runs).
-
-        Raises
-        ------
-        ValueError
-            If the set is not complete: ``cases.yaml`` must map each case name to its overrides, the overrides distinct for each case
-            (a run's case is its overrides, ``grid``), and ``inputs/`` and ``refs/`` must exist.
-        """
-        try:
-            cases = yaml.safe_load((self.case_dir / "cases.yaml").read_text())
-            complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
-            complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # fmt: skip
-        except (OSError, yaml.YAMLError):
-            complete = False
-        if not (complete and (self.case_dir / "inputs").is_dir() and (self.case_dir / "refs").is_dir()):  # fmt: skip
-            raise ValueError(f"the case set {self.lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
-        return cases
-
     def planted_methods(self, report: bool = True) -> dict[str, PlantedMethod] | None:
-        """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name; read once a step.
+        """Return the problem's planted methods (:func:`read_planted_methods`), by name; read once a step.
 
-        Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
-        matched to its method by, one tuple (:meth:`open_problems`, :meth:`check_planted`). A file that cannot be read, is malformed,
-        names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets, or gives two methods the
-        same merged overrides, or two baseline methods the same case, does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each
-        distinct error) and ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not
-        need the file. A value Hydra cannot take (:func:`autoresearch.trial.override_arg`) or bounds with ``min`` above ``max`` or not finite
-        are such an error too (:class:`PlantedMethod`). A reader that only looks (the owner's page) passes ``report=False``: it
-        gets the same result and sends no event.
+        A file that cannot be used (the errors :func:`read_planted_methods` lists) does not stop the step: the owner gets one hidden
+        ``planted.failed`` (``bad_methods``, once for each distinct error) and ``None`` is returned, so planted runs are neither made
+        nor checked until it is fixed. Noise runs do not need the file. A reader that only looks (the owner's page) passes
+        ``report=False``: it gets the same result and sends no event.
         """
-        path = self.state_dir.parent / "methods" / "planted.yaml"
         try:
-            found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
-            cases = self.case_set() if found else {}
-            for name, method in found.items():
-                if method.case not in cases:
-                    raise ValueError(
-                        f"method {name}: case {method.case} is not in the case set"
-                    )
-                if clash := sorted(
-                    {k.removeprefix("+") for k in cases[method.case]}
-                    & {k.removeprefix("+") for k in method.overrides}
-                ):  # a ``+`` makes no other key
-                    raise ValueError(
-                        f"method {name}: overrides {clash} are keys of its case"
-                    )
-                found[name] = PlantedMethod.model_validate({**method.model_dump(), "overrides": {**cases[method.case], **method.overrides}})  # fmt: skip
-            if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
-                found
-            ):
-                raise ValueError(
-                    "two planted methods have the same overrides on the same case"
-                )
-            baselines = [m.case for m in found.values() if m.baseline]
-            if len(set(baselines)) != len(baselines):
-                raise ValueError("two baseline planted methods are on the same case")
+            return read_planted_methods(
+                self.state_dir.parent, self.lab.project.case_set
+            )
         except (
             OSError,
             ValueError,
             AttributeError,
             yaml.YAMLError,
         ) as error:  # a pydantic ValidationError is a ValueError; a file that is not a mapping gives AttributeError
-            detail = " ".join(f"{path.name}: {error}".split())[:300]
+            detail = " ".join(f"planted.yaml: {error}".split())[:300]
             if report and ("planted", "-", detail) not in self.warned:
                 self.warned.add(("planted", "-", detail))
                 logger.error("the planted methods are unusable: %s", detail)
-                emit(self.events, "planted.failed", path.name, "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
+                emit(self.events, "planted.failed", "planted.yaml", "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
             return None
-        return found
 
     def planted_method(
         self, trial: str, methods: dict[str, PlantedMethod]
@@ -3526,7 +3546,7 @@ class Submission:
             return
         run, have = self.lab.evaluation.noise_run, {(r.kind, r.problem) for r in self.runs.values() if r.kind in ("noise", "planted")}  # fmt: skip
         names = (
-            set(self.case_set()) if methods else set()
+            set(read_case_set(self.case_dir)) if methods else set()
         )  # the case set is complete: planted_methods read it in this pass
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
