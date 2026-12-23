@@ -214,9 +214,9 @@ MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
 NUMBER = re.compile(
     r"(\d+\.?\d*|\.\d+)(?:[eE]([+-]?\d{1,3}))?"
 )  # a typed number: mantissa, optional exponent (a sign and a trailing ``%`` are not part of it)
-LAB_ID = re.compile(
+ID_SHAPED = re.compile(
     r"\b[A-Z]{1,4}-[0-9][0-9-]*"
-)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number
+)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number. Only for the hidden-number scan (``typed_hidden_number``): it leaves out anything shaped like an id, however made up, so an owner's text is not refused by mistake. ``flow_tools.LAB_ID`` is the strict pattern (known prefixes and widths, and the record must exist) for what agents write.
 MAX_CONFIGS, MAX_TRIALS = (
     8,
     32,
@@ -321,7 +321,7 @@ def typed_hidden_number(text: str, forms: set[tuple[int, Decimal]]) -> str | Non
     not match 0.1234, ``1.234`` does not, ``12.34`` does (the percentage). Lab ids (``T-000123``) are left out first.
     ``text`` must hold ASCII digits only (the caller converts other scripts).
     """
-    for m in NUMBER.finditer(LAB_ID.sub(" ", text)):
+    for m in NUMBER.finditer(ID_SHAPED.sub(" ", text)):
         d = len(re.sub(r"\D", "", m[1]).lstrip("0"))
         if (
             d >= MIN_SIGNIFICANT
@@ -792,7 +792,7 @@ class Console:
             now = self.clock()
             if now < self.locked_until:
                 raise Refused(429, f"too many wrong passwords; this socket is locked for {math.ceil(self.locked_until - now)} more seconds")  # fmt: skip
-            if not await asyncio.to_thread(password_ok, form.get("password", ""), check_private(self.password_file).read_text()):  # fmt: skip
+            if not await asyncio.to_thread(password_ok, form.get("password", ""), check_private(self.password_file, root=self.private).read_text()):  # fmt: skip
                 self.failures = [t for t in self.failures if now - t < LOCK_WINDOW_S] + [now]  # fmt: skip
                 if len(self.failures) >= LOCK_FAILURES:
                     self.failures, self.locked_until = [], now + LOCK_S
@@ -1773,7 +1773,9 @@ class Console:
         released (a lab id such as ``T-000123`` is never compared, because an id names a record and cannot be written otherwise).
 
         The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
-        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``). Nothing is refused for
+        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``) (a substring test) or a planted method's case name. A case name counts only as a whole word, in any letter case, where ``_`` and a written
+        escape (a backslash and n, t or r, read as a space) separate words: a case named ``ab`` does not refuse "about", but ``ab_seed0`` and a name after
+        such an escape are refused. The name is tried in the text as typed and in the text with the escapes read as spaces, so a name that follows a backslash and starts with n, t or r (a LaTeX command or a path) is refused too. Zero-width characters and full-width letters are not caught. Nothing is refused for
         the stand-in's console, so no refusal shows it that hidden numbers exist.
 
         Raises
@@ -1807,7 +1809,10 @@ class Console:
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
-            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if o in text):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
+            spaced = re.sub(
+                r"\\[ntr]", " ", text
+            )  # a written \n, \t or \r as a separator; a name is also tried in ``text``, where ``\tanh`` is a backslash and a name
+            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else any(re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", t, re.IGNORECASE) for t in (text, spaced)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip

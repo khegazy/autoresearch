@@ -14,6 +14,7 @@ import sys
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -559,3 +560,36 @@ def test_a_hidden_run_id_or_hidden_case_is_refused_as_the_numbers_are(
         .status_code
         == 200
     )
+
+
+def test_a_hidden_case_name_is_refused_only_as_a_whole_word(
+    tmp_path, released, monkeypatch
+):
+    """A planted method's case named ``ab`` must not refuse ordinary text such as "about" or "table", but still refuses it alone, joined by underscores, after a written ``\\n`` escape, and an override inside underscores."""
+    owner = rig_for(tmp_path, released)
+    sub = owner.console.sub
+    monkeypatch.setattr(
+        sub,
+        "approvals",
+        lambda: [(SimpleNamespace(subject=SimpleNamespace(studied=True)), None)],
+    )
+    monkeypatch.setattr(
+        sub, "planted_methods", lambda report=True: {"m": SimpleNamespace(case="ab")}
+    )
+    monkeypatch.setattr(console, "owner_section", lambda trials, request: {})
+    for text in ("about the table", "a lab", "grab it"):
+        owner.console.refuse_hidden_numbers({"text": text})
+    for text in (
+        "ab",
+        "see ab here",
+        "ab, then cd",
+        "(ab)",
+        "_ab_",
+        "ab_seed0",
+        r"line one\nab",
+        r"x\tab\r",
+        "line\nab",
+        "_problem.case=c1_",
+    ):
+        with pytest.raises(console.Refused, match="hidden run id or hidden case"):
+            owner.console.refuse_hidden_numbers({"text": text})

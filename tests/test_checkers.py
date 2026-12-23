@@ -31,6 +31,7 @@ from autoresearch.records import (
     Candidate,
     Investigation,
     Problem,
+    Report,
     Request,
     Review,
     RunResult,
@@ -854,6 +855,38 @@ def test_write_audit_takes_a_rederived_value_as_text_and_refuses_a_number_with_a
     assert not list_records(rig.p.notebook, Audit)
     assert rig.call(skeptic, "write_audit", **audit_fields(rederived=[cell]))["ok"]
     assert list_records(rig.p.notebook, Audit)[0].rederived[0].recomputed == "0.0011"
+
+
+def test_write_audit_of_a_report_rederives_every_placeholder_cell(rig):
+    """An audit of a report holds at least one ``rederived`` entry per placeholder cell of its tables (Plan L551), so an empty audit is refused
+    with the cells named (a real skeptic at low effort wrote one in the Claude site test, 23 Dec 2026)."""
+    report, body = rig.sub.find(Report, "RP-001")
+    cells = {
+        "coarse grid": f"{{{{{rig.trial}:rel_l2}}}}",
+        "fine grid": f"{{{{{rig.trial}:rel_l2}}}}",
+    }
+    write_record(
+        rig.p.notebook, report.model_copy(update={"tables": {"error": cells}}), body
+    )
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    skeptic = rig.agent(agent_id)
+    entry = {
+        "cell": "error / coarse grid",
+        "reported": "as shown",
+        "recomputed": "the same",
+        "match": True,
+    }
+    for rederived in ([], [entry]):
+        got = rig.call(skeptic, "write_audit", **audit_fields(rederived=rederived))
+        assert (
+            got["code"] == "invalid"
+            and "2 placeholder cells" in got["reason"]
+            and rig.trial in got["reason"]
+        ), got
+    assert not list_records(rig.p.notebook, Audit)
+    both = [entry, {**entry, "cell": "error / fine grid"}]
+    assert rig.call(skeptic, "write_audit", **audit_fields(rederived=both))["ok"]
 
 
 def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_call(rig):

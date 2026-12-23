@@ -67,7 +67,9 @@ def test_the_projects_tests_pass_in_the_trial_image_and_a_selection_without_test
 ):
     done = run_in_image(out, "seed=1", "tests.name=forcing")
     print(done.stdout[-600:], done.stderr[-600:])
-    assert done.returncode == 0 and "OK" in done.stdout, done.stderr
+    assert done.returncode == 0 and "OK" in done.stderr, (
+        done.stderr
+    )  # the report is on standard error (D-149)
     assert (out / ".hydra").is_dir()  # Hydra wrote only below /out
     assert run_in_image(out, "tests.name=no_such_test").returncode == 1
 
@@ -77,4 +79,6 @@ def test_a_failing_test_in_the_image_exits_one(out, tmp_path):
     shutil.copytree(EXAMPLES / "poisson1d", work / "poisson1d", dirs_exist_ok=True)
     (work / "poisson1d" / "tests" / "test_bad.py").write_text("import unittest\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(1, 2)\n")  # fmt: skip
     done = run_in_image(out, work=work)
-    assert done.returncode == 1 and "FAILED" in done.stdout, done.stdout[-600:]
+    assert (
+        done.returncode == 1 and "FAILED" in done.stderr and "test_bad" in done.stderr
+    ), done.stderr[-600:]  # a reviewer sees which test failed

@@ -68,7 +68,7 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "verdict.released": ("professor", False, "research"),  # a candidate's verdict, at its release time (``TrialTools.step``); news for the approach's student (``data.agent``), which wakes it
     "problem.opening_waits": ("owner", True, "allocation"),  # a problem's opening runs (or a retry of one) are refused or cannot be made (``Submission.warn_opening``); once for each cause; also news for the postdoc (``data.agent``), which cannot allocate until the problem is ready
     "problem.ready": ("journal", False, "research"),  # a problem's noise runs have ended and the release time came (``Submission.open_problems``); news for the postdoc (``data.agent``; ``lab_view.ADDRESSED``), which may now allocate budgets
-    "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it
+    "budget.allocated": ("journal", False, "research"),  # a student got a share of a problem: news for that student (``data.agent``; ``lab_view.ADDRESSED``), which wakes it; or the lab lowered a replaced student's share to what it spent (``FlowTools.lower_replaced_shares``): news for the postdoc
     "alert.cleared": ("professor", False, "research"),
     "lab.paused": ("owner", True, "usage"),
     "agent.paused": ("owner", True, "security"),

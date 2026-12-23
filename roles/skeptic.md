@@ -32,7 +32,8 @@ Write each check into the audit field that holds it.
 
 1. **Re-derive every number** (`rederived`). A table cell is a placeholder such as `{{T-000123:rel_l2}}`; look up
    what the lab recorded for that trial and compare it with what the report says. Give each cell, the value reported,
-   the value you recomputed and whether they match. Write both values as text, exactly as the report and the lab's record show them: the lab refuses a number. A cell for a candidate's full score is checked against the
+   the value you recomputed and whether they match, one entry per placeholder cell, named `<table> / <row>`: the lab refuses an
+   audit of a report with fewer entries than its tables have placeholder cells. Write both values as text, exactly as the report and the lab's record show them: the lab refuses a number. A cell for a candidate's full score is checked against the
    rounded released score only. *Why:* the lab checks that no digit is typed into a table, and cannot check that a
    placeholder points at the right trial or metric.
 2. **Numbers hidden in words.** The lab lets a digit inside a word that starts with a letter pass (`L2`, `float32`,
