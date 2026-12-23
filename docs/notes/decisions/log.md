@@ -2872,6 +2872,14 @@ against the allowance, so allowance = 3 - unwarranted - unjudged; a finding judg
 reading (only findings judged unwarranted count). (d) R5: when a `fail` audit lands on a gap-flagged candidate, the lab retracts its own automatic key finding on that candidate (responses reopen,
 retraction news goes out), and `Finding.evaluator_version` is set at post time from the lab's working evaluator. The general rule "retracted when its evidence is retracted" stays unbuilt until
 something retracts trials.
+(e) Round 3 (focused re-review and security scan). T1: `hold_audit` no longer takes the placeholder in `method_vs_code` to mean "held", because the skeptic writes that field. An audit is
+left alone only when it already equals its own held form (the placeholder, empty lists, empty body), so any other text is moved to the held file whatever the placeholder says; `write_audit`
+also refuses (`invalid`) agent text that contains the placeholder, and the catch-up loop of `step_findings` compares the whole audit and body. *Mine:* I decided "held" from the
+audit's content and not from the existence of `<F-id>.audit.json`, because the file also exists in the half-finished release below and a second audit of the same finding must still be
+held. T2: `release_finding` writes the audit text back first, then deletes the held audit file, then writes the finding with `claim_released`, then deletes the held claim file; each step can be
+repeated, so a crash leaves a finding that is still held and the next step finishes the release. T3: only a finding posted as key (`route` other than none) counts against the allowance, so
+one filed as ordinary at zero allowance does not count again. T4: the retraction news says "the lab" when the lab retracts its own finding, and `set_finding_status` deletes the held
+audit file with the held claim.
 (8) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); the lab's own retraction when its evidence is retracted, apart from the failed audit of (7d).
 
 **D-139. Key findings: the sealed code, gate 5, questions, the Stop rule and delivery (package E, 22 Dec 2026).**

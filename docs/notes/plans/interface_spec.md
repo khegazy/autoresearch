@@ -2199,7 +2199,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
      of `key_finding.released`, never in an event summary, which pings carry. *Mine* (review R1): the skeptic's audit of a held finding quotes the claim, and the
      notebook is read-only to every agent, so while the claim is held `Checkers.store` (and `step_findings`, for an audit written by any other path) keeps only the verdict
      and the ids in the notebook audit; its text fields and body wait in `state/held_findings/<F-id>.audit.json` (mode 0600) and are written back into the notebook audit at the release.
-     A finding never released keeps them held. The postdoc alone has one pull-only way to read the held claim and audit text, `read_held_finding`; no event, news line,
+     A finding never released keeps them held. An audit is held by its content (an audit equal to its own held form has nothing left to hold), never by the placeholder text alone, and `write_audit`
+     refuses text that contains the placeholder. The release writes the audit text back first, then deletes the held audit file, then writes the finding with `claim_released`, each step repeatable. The postdoc alone has one pull-only way to read the held claim and audit text, `read_held_finding`; no event, news line,
      hook text or `lab_state` carries them, and students and other checkers never see them.
   2. *Routes.* `Finding.key` is what the author asked for and `route` what the lab did: `none` (an ordinary finding, or a key one at zero
      allowance, posted as ordinary with its claim released and queued in the postdoc's cross-check), `author` or `postdoc` (held until the
@@ -2210,7 +2211,7 @@ container (Section 1.3) for one assignment, which ends when its record is submit
      by the postdoc's override after a verdict, never of the postdoc's own finding (review R2, spec item 2).
   3. *Allowance.* The allowance of a student on a problem is `allowances.unwarranted_key_findings` minus its key findings the postdoc judged unwarranted
      (`warranted` false); the least over the problems named. At zero the finding is posted as ordinary. *Mine* (review R4): a key finding still awaiting the postdoc's
-     judgement (`warranted` unset, not retracted) counts too, so allowance = `allowances.unwarranted_key_findings` - unwarranted - unjudged, and a finding judged warranted gives
+     judgement (`warranted` unset, not retracted) counts too, so allowance = `allowances.unwarranted_key_findings` - unwarranted - unjudged (only findings posted as key, `route` other than `none`), and a finding judged warranted gives
      its unit back. A finding's `claim` and `not_yet_done` carry no typed number (the D-127 rule, `typed_digits`); its numbers come from the scorer-filled evidence only.
   4. *Automatic route.* At the release of a verdict (`TrialTools.step`) an accepted candidate gets `Candidate.key_finding`: true when its rounded score
      beats the best accepted released one before it by more than max(`delta`, `acceptance.key_finding_se_multiple` x the baseline's seed-noise sd x sqrt(2/k)),

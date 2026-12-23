@@ -648,13 +648,18 @@ def hold_audit(sub: Submission, audit: Audit, body: str) -> tuple[Audit, str]:
 
     A skeptic checking a held claim quotes it. Its text fields (:data:`AUDIT_TEXT`) and its body go to ``state/held_findings/<F-id>.audit.json`` (mode 0600),
     next to the claim, and the notebook keeps the verdict and the ids only. :meth:`FlowTools.release_finding` writes them back with the claim; a finding never
-    released keeps them held, and only :meth:`FlowTools.read_held_finding` (the postdoc) shows them. Idempotent, and nothing for an audit of anything but a held finding.
+    released keeps them held, and only :meth:`FlowTools.read_held_finding` (the postdoc) shows them. Nothing for an audit of anything but a held finding.
+
+    Whether an audit is held already is decided from what it holds, never from the placeholder alone (the skeptic writes these fields): an audit
+    equal to its own held form has nothing left to hold, so a second call changes nothing; any other text is moved, whatever the placeholder says.
     """
     if (
         not audit.target.startswith("F-")
-        or audit.method_vs_code == HELD
         or sub.find(Finding, audit.target)[0].claim_released
     ):
+        return audit, body
+    emptied = audit.model_copy(update={"method_vs_code": HELD, "config_check": HELD, "rederived": [], "references_checked": [], "break_attempts": []})  # fmt: skip
+    if emptied == audit and not body:
         return audit, body
     held = {**{n: audit.model_dump(mode="json")[n] for n in AUDIT_TEXT}, "body": body}
     (sub.state_dir / "held_findings").mkdir(exist_ok=True)
@@ -663,7 +668,7 @@ def hold_audit(sub: Submission, audit: Audit, body: str) -> tuple[Audit, str]:
         json.dumps(held),
         0o600,
     )
-    return audit.model_copy(update={"method_vs_code": HELD, "config_check": HELD, "rederived": [], "references_checked": [], "break_attempts": []}), ""  # fmt: skip
+    return emptied, ""
 
 
 class FlowTools:
@@ -1778,9 +1783,9 @@ class FlowTools:
         used = Counter(
             p
             for f in findings
-            if f.originator == me and f.key and (f.warranted is False or (f.warranted is None and f.status != "retracted"))
+            if f.originator == me and f.key and f.route != "none" and (f.warranted is False or (f.warranted is None and f.status != "retracted"))
             for p in f.problems
-        )  # the allowance is per problem; a key finding awaiting the postdoc counts as unwarranted, and a warranted one gives its unit back (R4, *mine*)  # fmt: skip
+        )  # the allowance is per problem; a key finding awaiting the postdoc counts as unwarranted, a warranted one gives its unit back (R4, *mine*), and one posted as ordinary (route none) never counts (T3)  # fmt: skip
         left = None if agent.role != "student" else min(sub.lab.allowances.unwarranted_key_findings - used[p] for p in a.problems)  # fmt: skip
         route = (
             "none"
@@ -1883,7 +1888,7 @@ class FlowTools:
         Called when the quick check passes, when the postdoc promotes a finding, and for the lab's own automatic finding. In this order, so that a crash
         repeats what is left and loses nothing: the sealed file (``state/sealed/<F-id>.json``, expecting every student but the author and ``exclude``, the
         deadline ``communication.key_finding_response_hours`` away; kept if it exists), the event ``key_finding.released`` (the claim rides in ``data.text``,
-        which the news line labels as the author's words; never in the summary, which pings carry), then the record, and last the held file.
+        which the news line labels as the author's words; never in the summary, which pings carry), the skeptic's audit text (written back to the notebook audits, then its held file deleted), then the record, and last the held claim file. Each step can be repeated.
         """
         sub = self.sub
         if (
@@ -1918,18 +1923,18 @@ class FlowTools:
                 "claim_released": True,
             },
         )
-        write_record(
-            sub.notebook, released, show(text["claim"], "notebook", heading="Claim")
-        )
         if (
             audit_file := sub.state_dir / "held_findings" / f"{f.id}.audit.json"
-        ).exists():  # the skeptic's text goes to the notebook with the claim (R1)
+        ).exists():  # the skeptic's text goes back first, then its file goes, then the record (R1, T2): a crash repeats the rest
             held = json.loads(audit_file.read_text())
             for audit in (
                 x for x in list_records(sub.notebook, Audit) if x.target == f.id
             ):
                 write_record(sub.notebook, Audit.model_validate({**audit.model_dump(), **{n: held[n] for n in AUDIT_TEXT}}), held["body"])  # fmt: skip
             audit_file.unlink()
+        write_record(
+            sub.notebook, released, show(text["claim"], "notebook", heading="Claim")
+        )
         (sub.state_dir / "held_findings" / f"{f.id}.json").unlink(missing_ok=True)
         return released
 
@@ -2067,11 +2072,14 @@ class FlowTools:
             updated["responses"] = {
                 k: v for k, v in f.responses.items() if k not in relied
             }
-            emit(sub.events, "finding.retracted", f.id, f"key finding {f.id} of {f.originator} was retracted by the postdoc; if you answered use, test or stop, you owe a new response before your next trial", data={"text": _HIDDEN_ID.sub("<hidden>", a.reason)})  # fmt: skip
+            emit(sub.events, "finding.retracted", f.id, f"key finding {f.id} of {f.originator} was retracted by {'the postdoc' if agent else 'the lab'}; if you answered use, test or stop, you owe a new response before your next trial", data={"text": _HIDDEN_ID.sub("<hidden>", a.reason)})  # fmt: skip
         if (
             a.status == "retracted"
         ):  # a held claim is deleted with the finding, and its open questions are closed: nothing may release it or keep a gate open
-            (sub.state_dir / "held_findings" / f"{f.id}.json").unlink(missing_ok=True)
+            for held in ("json", "audit.json"):
+                (sub.state_dir / "held_findings" / f"{f.id}.{held}").unlink(
+                    missing_ok=True
+                )
             updated["questions"] = [q if q.answered else q.model_copy(update={"answered": True, "answer": "closed by the lab: the finding was retracted"}) for q in f.questions]  # fmt: skip
         self.rewrite(self.make(Finding, **{**f.model_dump(), **updated}))
         return {"finding": f.id, "status": a.status}
@@ -2251,9 +2259,10 @@ class FlowTools:
         for audit in (
             x for x in audits.values() if x.target.startswith("F-")
         ):  # an audit written by any other path is held too (R1)
-            held, body = hold_audit(sub, *sub.find(Audit, audit.id))
-            if held.method_vs_code != audit.method_vs_code:
-                write_record(sub.notebook, held, body)
+            written, body = sub.find(Audit, audit.id)
+            held, kept = hold_audit(sub, written, body)
+            if (held, kept) != (written, body):
+                write_record(sub.notebook, held, kept)
         for f in list_records(sub.notebook, Finding):
             if f.route == "automatic" and f.status != "retracted" and (audit := audits.get(f.evidence["candidate"])) and audit.verdict == "fail":  # R5: the quick check of its candidate failed  # fmt: skip
                 self.set_finding_status(None, SetFindingStatus(finding=f.id, status="retracted", reason=f"the skeptic's audit {audit.id} of candidate {audit.target} failed"))  # fmt: skip

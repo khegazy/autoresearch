@@ -35,6 +35,7 @@ from pydantic import Field
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import (
     BODY_MAX_CHARS,
+    HELD,
     FlowTools,
     finding_view,
     hold_audit,
@@ -629,6 +630,12 @@ class Checkers:
         ):
             raise Refusal("invalid", f"{a.rerun_trial} is not a rerun of yours")
         fields = {n: getattr(a, n) for n in WriteAudit.model_fields if n != "body"}
+        if HELD in json.dumps(
+            [fields, a.body], default=str
+        ):  # the lab's own placeholder is never agent text (T1)
+            raise Refusal(
+                "invalid", "the lab's placeholder for held text is not yours to write"
+            )
         record = self.make(
             Audit,
             agent.lab_id,

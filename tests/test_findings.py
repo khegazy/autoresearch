@@ -1357,14 +1357,16 @@ def test_r4_key_findings_awaiting_the_postdoc_count_against_the_allowance_and_a_
     lab.call(
         POSTDOC, "promote_finding", finding=got[0]["finding"], warranted=True
     )  # judged warranted: the unit comes back
-    assert (
-        post(lab, trials=[trial], claim="claim e")["route"] == "none"
-    )  # still the ordinary "claim d" and two unjudged
+    e = post(lab, trials=[trial], claim="claim e")
+    assert (e["route"], e["allowance_left"]) == (
+        "author",
+        1,
+    )  # "claim d" was ordinary and counts for nothing; two unjudged were left
     quick_check(lab, got[1]["finding"], "fail")
     lab.call(POSTDOC, "promote_finding", finding=got[1]["finding"], warranted=True)
     assert (
-        post(lab, trials=[trial], claim="claim f")["allowance_left"] == 0
-    )  # one unit is free again and this one takes it
+        post(lab, trials=[trial], claim="claim f")["allowance_left"] == 1
+    )  # "claim b" gave its unit back and "claim e" took one
 
 
 def test_r5_a_failed_audit_of_a_candidate_retracts_the_labs_own_finding_and_findings_carry_the_evaluator_version(
@@ -1393,3 +1395,43 @@ def test_r5_a_failed_audit_of_a_candidate_retracts_the_labs_own_finding_and_find
     )  # the response that relied on it is open again
     own = find_record(lab.notebook, Finding, post(lab, key=False)["finding"])[0]
     assert own.evaluator_version == lab.sub.lab.project.working_evaluator.commit
+
+
+# --------------------------------------------------------------------------- round 3 (the focused re-review, T3 and T4)
+
+
+def test_t3_a_finding_filed_as_ordinary_at_zero_allowance_does_not_count_against_the_allowance_again(
+    tmp_path,
+):
+    lab = lab2(tmp_path)
+    trial = scored(lab)
+    for c in "abc":
+        post(lab, trials=[trial], claim=f"claim {c}")
+    ordinary = [post(lab, trials=[trial], claim=f"claim {c}") for c in "def"]
+    assert {o["route"] for o in ordinary} == {
+        "none"
+    }  # three unjudged key findings, then ordinary ones that count for nothing
+    quick_check(lab, "F-0001")
+    lab.call(
+        POSTDOC, "promote_finding", finding="F-0001", warranted=True
+    )  # its unit comes back; the three ordinary ones took none
+    assert post(lab, trials=[trial], claim="claim g")["route"] == "author"
+
+
+def test_t4_the_labs_own_retraction_says_the_lab_and_deletes_the_held_audit_file(
+    tmp_path,
+):
+    lab = lab2(tmp_path)
+    fid = post(lab)["finding"]
+    write_record(lab.notebook, Audit(id="AU-0001", originator=f"skeptic-{fid}", created_at=NOW, method_vs_code="AUDIT-TEXT", config_check="c", verdict="concerns", target=fid, skeptic=f"skeptic-{fid}"), "B")  # fmt: skip
+    lab.flow.step()
+    audit_file = lab.sub.state_dir / "held_findings" / f"{fid}.audit.json"
+    assert audit_file.exists()
+    lab.call(
+        POSTDOC, "set_finding_status", finding=fid, status="retracted", reason="wrong"
+    )
+    assert (
+        not audit_file.exists()
+        and "retracted by the postdoc" in news(lab, READER)["text"]
+    )
+    refused(lab, POSTDOC, "read_held_finding", "not_found", finding=fid)

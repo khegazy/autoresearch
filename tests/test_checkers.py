@@ -19,7 +19,7 @@ import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers, SubmitReview
 from autoresearch.control import Control, UsageConfig
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import ExtendPool
+from autoresearch.flow_tools import HELD, ExtendPool
 from autoresearch.lab_tools import Refusal, make_handler
 from autoresearch.lab_view import STOP_LIMIT, LabView
 from autoresearch.pings import _HIDDEN_ID, emit
@@ -759,6 +759,16 @@ def audit_fields(**changes):
         "body": "<script>alert(1)</script>",
         **changes,
     }
+
+
+def test_write_audit_refuses_the_labs_placeholder_for_held_text(rig):
+    agent_id = rig.skeptic()
+    rig.sessions.start(agent_id)
+    got = rig.call(
+        rig.agent(agent_id), "write_audit", **audit_fields(config_check=HELD)
+    )
+    assert got["code"] == "invalid" and "placeholder" in got["reason"]
+    assert not list_records(rig.p.notebook, Audit)
 
 
 def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_call(rig):
