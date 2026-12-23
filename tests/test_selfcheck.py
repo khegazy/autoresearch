@@ -8,6 +8,7 @@ environment (marker ``the_lab_api``) at the end.
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,8 @@ import yaml
 from autoresearch.backup import MANIFEST, backup, backup_roots
 from autoresearch.lab_manager import main
 from autoresearch.selfcheck import self_check
+
+from helpers import SUBMISSION_LAB, write_case_set
 
 PYTHON = (
     Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
@@ -50,13 +53,30 @@ def ready(lab, tmp_path):
     return lab
 
 
+@pytest.fixture
+def phase2(ready):
+    """``ready`` with a phase 2 ``lab.yaml`` (the settings of ``SUBMISSION_LAB``), a complete made-up case set of two cases and a methods file of two methods, one on each case."""
+    config = yaml.safe_load((ready.private / "lab.yaml").read_text())
+    config |= {**SUBMISSION_LAB, "lab": {**config["lab"], "phase": 2}}
+    (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    ready.cases = ready.private / "hidden" / SUBMISSION_LAB["project"]["case_set"]
+    write_case_set(ready, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}})
+    ready.methods = ready.private / "methods" / "planted.yaml"
+    ready.methods.parent.mkdir()
+    ready.methods.write_text(yaml.safe_dump({
+        "m1": {"case": "c1", "overrides": {"method": "m1"}, "expected": {"min": 0.5}},
+        "m2": {"case": "c2", "overrides": {"method": "m2"}, "baseline": True, "expected": {"max": 0.1}},
+    }))  # fmt: skip
+    return ready
+
+
 def lines(capsys) -> dict[str, str]:
     """The printed report as ``{check name: status}``."""
     out = capsys.readouterr().out.splitlines()
     return {
         line[8:].split(":")[0]: line[:7].strip()
         for line in out
-        if line[:7].strip() in ("PASS", "FAIL", "MISSING")
+        if line[:7].strip() in ("PASS", "FAIL", "MISSING", "NOTE")
     }
 
 
@@ -226,3 +246,120 @@ def test_the_real_patched_the_lab_passes_and_an_unpatched_python_fails(ready, ca
     (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
     assert not self_check(ready.private, ready.attack_tests, max_backup_age_hours=1e9)
     assert lines(capsys)["the_lab.api is the patched copy"] == "FAIL"
+
+
+# ---------------------------------------------------------------------- phase 2: the lab's own hidden inputs
+
+PHASE2_CHECKS = ["the settings of phase 2 validate", "the hidden case set is complete", "the planted methods load on the case set"]  # fmt: skip
+
+
+def test_a_phase_2_lab_with_a_good_case_set_and_methods_passes_and_a_phase_1_lab_is_not_asked(phase2, ready, capsys):  # fmt: skip
+    assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert set(report.values()) == {"PASS"} and set(PHASE2_CHECKS) <= set(report) and len(report) == 8  # fmt: skip
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump({**config, "lab": {**config["lab"], "phase": 1}}))  # fmt: skip
+    assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    assert not set(PHASE2_CHECKS) & set(lines(capsys))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "{not: [valid",  # not YAML
+        "- a\n- list\n",  # not a mapping
+        "m1: {case: c1, overrides: {method: m1}}\n",  # no expected bounds
+        "m1: {case: c1, overrides: {method: m1}, expected: {min: 2, max: 1}}\n",  # min above max
+        "m1: {case: c1, overrides: {method: m1}, expected: {min: 1}, extra: 1}\n",  # a key no method has
+        "m1: {case: c1, overrides: {problem.case: c2}, expected: {min: 1}}\n",  # sets a key of its case
+        "m1: {case: c1, overrides: {method: x}, expected: {min: 1}}\nm2: {case: c1, overrides: {method: x}, expected: {min: 1}}\n",  # same overrides twice
+        "m1: {case: c1, baseline: true, overrides: {method: a}, expected: {min: 1}}\nm2: {case: c1, baseline: true, overrides: {method: b}, expected: {min: 1}}\n",  # two baselines on a case
+        "{}\n",  # no method at all
+    ],
+)
+def test_an_unusable_methods_file_fails_the_self_check(phase2, capsys, bad):
+    phase2.methods.write_text(bad)
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert report["the planted methods load on the case set"] == "FAIL" and report["the hidden case set is complete"] == "PASS"  # fmt: skip
+
+
+def test_an_absent_methods_file_is_a_note_that_does_not_fail_but_an_empty_one_fails(phase2, capsys):  # fmt: skip
+    phase2.methods.unlink()
+    assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "NOTE    the planted methods load on the case set: no planted methods: the checkers are not tested by planted runs" in out  # fmt: skip
+    phase2.methods.write_text("")
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["the planted methods load on the case set"] == "FAIL"
+
+
+def test_a_planted_method_on_a_case_that_is_not_in_the_set_fails_and_names_the_case(phase2, capsys):  # fmt: skip
+    phase2.methods.write_text(yaml.safe_dump({"m1": {"case": "c9", "overrides": {"method": "m1"}, "expected": {"min": 0.5}}}))  # fmt: skip
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "FAIL    the planted methods load on the case set: ValueError: method m1: case c9 is not in the case set" in out  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["no_cases_file", "no_refs", "no_inputs", "same_overrides", "not_a_mapping"],
+)
+def test_an_incomplete_case_set_fails_the_self_check_as_a_nomination_would_refuse_it(phase2, capsys, damage):  # fmt: skip
+    cases = phase2.cases
+    {
+        "no_cases_file": lambda: (cases / "cases.yaml").unlink(),
+        "no_refs": lambda: shutil.rmtree(cases / "refs"),
+        "no_inputs": lambda: shutil.rmtree(cases / "inputs"),
+        "same_overrides": lambda: (cases / "cases.yaml").write_text(
+            yaml.safe_dump({"c1": {"a": 1}, "c2": {"a": 1}})
+        ),
+        "not_a_mapping": lambda: (cases / "cases.yaml").write_text("- c1\n"),
+    }[damage]()
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert report["the hidden case set is complete"] == "FAIL"
+    assert (
+        report["the planted methods load on the case set"] == "FAIL"
+    )  # the methods are read against the same set
+
+
+def test_settings_that_do_not_validate_at_phase_2_fail_and_the_hidden_checks_are_not_run(phase2, capsys):  # fmt: skip
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    del config["evaluation"]["noise_run"]  # required from phase 2
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert report["the settings of phase 2 validate"] == "FAIL" and not set(PHASE2_CHECKS[1:]) & set(report)  # fmt: skip
+
+
+def test_the_self_check_prints_counts_and_never_the_content_of_the_hidden_files(phase2, capsys):  # fmt: skip
+    phase2.methods.write_text(yaml.safe_dump({"SECRET-METHOD": {"case": "c1", "overrides": {"method": "SECRET-VALUE"}, "expected": {"min": 0.5}}}))  # fmt: skip
+    assert self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "1 methods, each on a case of the set" in out and "2 cases" in out
+    assert "SECRET" not in out and "c1" not in out
+
+
+@pytest.fixture
+def github(phase2):
+    """``phase2`` with a ``github`` setting that names two token files (package F), both made with mode 600."""
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    config["github"] = {"repo": "owner/test-lab", "token_file": "secrets/github_token", "merge_token_file": "secrets/github_merge_token"}  # fmt: skip
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    for name in ("github_token", "github_merge_token"):
+        (phase2.private / "secrets" / name).write_text("made-up\n")
+        (phase2.private / "secrets" / name).chmod(0o600)
+    return phase2
+
+
+def test_the_github_token_files_must_exist_and_be_private(github, capsys):
+    assert self_check(github.private, github.attack_tests, max_backup_age_hours=1e9)
+    assert "2 files, mode 600" in capsys.readouterr().out
+    (github.private / "secrets" / "github_merge_token").unlink()
+    assert not self_check(github.private, github.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["the GitHub token files are private"] == "FAIL"
+    (github.private / "secrets" / "github_merge_token").write_text("x\n")
+    (github.private / "secrets" / "github_merge_token").chmod(0o644)
+    assert not self_check(github.private, github.attack_tests, max_backup_age_hours=1e9)
+    assert lines(capsys)["the GitHub token files are private"] == "FAIL"
