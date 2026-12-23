@@ -254,14 +254,15 @@ reach it through `Submission.checkers` (set when `Checkers` is made). Nothing be
 | Piece | What it does |
 | --- | --- |
 | `Checkers.coverage(approach)` | Reads the reviews of the approach's problem (those whose assignment names an approach of it, in the order written) and `git log base..head` for each, and returns `covered`, `failed` and `failed_trees` (all approaches), `pending`, the heads of this approach's passed reviews, for each of its failed reviews the earlier passed reviews that cover part of its range, and its rechecks. |
-| `Checkers.review_of(approach, commits, start)` | The first commit that is not covered, with its status (`failed`, `pending`, `uncovered`), or the last one with `covered`. With `start` an uncovered commit starts a reviewer through `assign` and the status is `started`. |
+| `Checkers.review_of(approach, commits, start)` | The first commit that is not covered, with its status (`failed`, `pending`, `uncovered`), or the first one with `covered` if all are. With `start` an uncovered commit starts a reviewer through `assign` and the status is `started`; the assignment names the uncovered commits of the range, for the reviewer to give a verdict on each. |
+| `Checkers.hold(approach, commit, minor)` | Called by `Submission.submit_trial` after its other gates: the early review of new code and the hold on further batches, with the student's `minor` flag (see "Early review, vouching, exemptions and the minor flag"). |
 | `Checkers.require(approach, commits, start)` | `review_of`, then a refusal: `review_failed` (names the failed review) or `unreviewed` (names the review that is pending or was just started). Used by `nominate_candidate`, by `record_verdict` (no `start`: it starts nothing) and by package F's `open_pull_request`. |
-| `Checkers.report_review(approach, report)` | At `submit_report`: the whole change since the baseline commit, over the approach's branch as published on the mirror. A report is never refused for review; its `review` is the covering, pending, failed or new review (or `placeholder` if no trial has published the branch). |
+| `Checkers.report_review(approach, report, commits)` | At `submit_report`: the whole change since the baseline commit, over the approach's branch as published on the mirror, with a verdict asked for each commit its trials ran at. A report is never refused for review; its `review` is the covering, pending, failed or new review (or `placeholder` if no trial has published the branch). |
 | `Checkers.request_review` | The tool. A recheck starts at the failed review's head and is allowed once per failed review; otherwise `base` is the baseline commit or the head of a passed review of the problem. It names the review that covers or holds the head instead of starting a second. |
 | `Checkers.count()` | Every step and at every review record: a `scored` agent trial whose commit is covered moves to `reviewed` and `counted` (the event data `review` names the covering review). |
 | `Checkers.awaited_by(agent)` | Whether a review or audit the lab started for the agent's work is not yet submitted: the student's Stop hook allows a stop (`review.submitted` and `audit.submitted` wake it). |
 
-**Coverage.** Reviews are taken in the order they were submitted. A passed review covers its head and any commit of its range with the same tree (the reviewer saw only that state as a whole). A failed review's
+**Coverage.** Reviews are taken in the order they were submitted. A passed review covers its head, any commit of its range with the same tree (the reviewer saw only that state as a whole), each commit it vouched for, and the exempt changes above those. A failed review's
 *failed range* is the commits of its range that no pass (of any approach of the problem) covered when it was requested, so a failure never takes away coverage of change judged before it was requested; a pass whose range holds a failed commit is dropped, in either order of the two reviews. A new review starts at the covered head of the problem that leaves the smallest range. A commit is
 covered when it is covered by a passed review and in no failed range, so a later pass over a failed range does not cure it, and a recheck,
 whose range starts at the failed head, covers only its own head. A review the lab wrote at a checker's limit (originator `lab_manager`, one
@@ -309,6 +310,30 @@ its head and commits with its tree. A failed review whose head is an ancestor of
 `Checkers.count` leaves alone a `reviewed` trial that was `counted` once (`Submission.counted`), so a move back holds. Ancestry uses
 `git merge-base --is-ancestor`, and only `base..head` ranges are cached (`rev_range`, at most 256).
 
+**Early review, vouching, exemptions and the minor flag (D-134 addendum; Q-REVIEW-1).** The owner chose to review new code when it first runs,
+not only when it is reported, and to let one review give a verdict for each commit.
+
+1. *Early review and hold.* `Submission.submit_trial` calls `Checkers.hold` once its other gates have passed, so a refused batch starts no review. A
+   covered commit runs. A failed one is refused (`review_failed`). One whose review is pending is refused (`unreviewed`, naming the review). A new
+   commit runs, and its review starts (kind `first_batch`) unless the approach already has one such review open, when the batch waits. The reviews
+   before a hidden evaluation and at a report are as before.
+2. *Vouching.* A review names, in its assignment, the commits it is asked about (`detail["commits"]`). The reviewer gives its verdict on each in
+   `Review.vouched`; `submit_review` checks that each lies in the range and in that list, that only a pass vouches, and that the reviewer has a finished
+   passing test run at each commit but the head (`submit_checker_trial` takes `commit`, one of those). `coverage` counts a vouched commit as covered by
+   that pass, inside the same rule: a pass over three trial commits of a report is one session, not three.
+3. *Severity.* Each finding is `blocker`, `major` or `minor`. A `fail` needs at least one `blocker` or `major` finding; a `pass` may carry `minor` ones, which
+   reach the author in the `review.submitted` news. A `pass` that carries a `blocker` or `major` finding is refused.
+4. *Exemptions.* A commit with one parent, whose parent is covered (the baseline commit is), and whose change is exempt, is covered without a review, still
+   subject to the rule's test for failed ancestors. Exempt: every changed file matches `checkers.reviewer.config_paths` (default empty), or is a cosmetic change
+   the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, or has undecodable bytes, is not
+   cosmetic), or a modified `.md` or `.rst` file. An added, deleted or binary file is never cosmetic. The lab reads `git diff --numstat -z` and
+   `git show <rev>:<path>` (cached per commit pair). A Hydra override of a trial is no commit and needs no review.
+5. *The `minor` flag.* `submit_trial(minor=true)` skips the early review and the hold if the lines changed between the nearest covered ancestor and
+   the commit (added plus deleted; configuration paths not counted; a binary file fails the test) are at most `checkers.reviewer.minor_max_lines`
+   (default 20); otherwise it is refused with the count. The commit stays uncovered, so the review at the report or the hidden evaluation covers it in the same session;
+   if that review fails the commit, the trials on it are lost (the student's risk). The flag is journaled as `trial.minor` and listed in the reviewer's `lab_state`.
+   The number of rechecks stays one, so there is no setting for it.
+
 **Settling.** `SETTLED_FROM_2` adds `scored` and `reviewed` to `SETTLED` at phase 2, and `Submission.record_state` settles a batch only on
 a trial's first move into a settled state, so a batch asks for one summary, also after a replay of the journal.
 
@@ -340,6 +365,10 @@ a trial's first move into a settled state, so a batch asks for one summary, also
   the student's Stop rule while a review is pending, and `review_test` at a test-only branch tip.
 - **Sure for the review of package C** (D-135): the six holes of the security scan and the seventh (`record_verdict`) each have a test that fails
   without the fix, except the nonce, which stops an early exit but not a test module that patches `unittest` (the reviewer reads for that; D-135).
+- **Sure for Q-REVIEW-1** (tests in `tests/test_review_early.py` and the model test, run here): the hold and its release, vouching for several commits in one
+  session, the severity rule, the exemptions (including a one-character code change that is not cosmetic), and the minor flag with its cap.
+- **Unsure for Q-REVIEW-1:** the default `minor_max_lines` of 20 and an empty `config_paths` (guesses until real runs show how often students flag changes); the extra
+  review sessions the early review adds (the study's replay counted 42 against 34); and that a real student reads the hold message and works on covered code meanwhile.
 - **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs
   package L (the refusal comes before any refinement logic, but no test here reaches it); and the template in the real trial image
   (the site test is written and has not been run).
