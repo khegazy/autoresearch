@@ -7,12 +7,11 @@ the real tools on the rig of ``test_review.rv`` (real git repositories): the lab
 ``submit_review``. Every scenario lives in its own problem of the rig, with its own root commit as the baseline, so scenarios do not see each
 other. The real ``Checkers.coverage`` is compared with the model on every commit: covered commits, failed commits and failed trees.
 
-Readings the model takes where the rule's words leave a choice (mine, flagged for the lead): a "covered head" is the head of a pass (a
-review of a non-empty range) that is covered; a pass "builds on" every valid pass that covers its base (not only the first written), and
-on the sound failures it rechecks whose head is its base. With that reading every step only grows with the sets it reads, so the greatest
+Readings the model takes where the rule's words leave a choice (the lead ruled on both, D-135 eighth addendum): a pass is sound when its
+base is any covered commit, not only a covered head; a pass "builds on" every valid pass that covers its base (not only the first written),
+and on the sound failures it rechecks whose head is its base. With that reading every step only grows with the sets it reads, so the greatest
 fixed point exists and the iteration from "everything valid" finds it. The generator bases every review where the tools can (the baseline
-commit, a passed head below the head, or a failed head for a recheck); with other bases the code and this reading also differ where
-several passes cover a base (test A below, and a case the report names).
+commit, a passed head below the head, or a failed head for a recheck).
 """
 
 from __future__ import annotations
@@ -71,11 +70,10 @@ def model(parents: dict[str, tuple[str, ...]], tree: dict[str, str], baseline: s
             done = [p for p in valid if p < reviews[f]["asked"]]  # judged before f was requested, by a valid pass  # fmt: skip
             judged = set().union(*(span[p] if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
             fc[f] = span[f] - judged
-            ft[f] = {tree[c] for c in fc[f]} - {tree[head[p]] for p in done}  # C3: reverting to approved content is harmless  # fmt: skip
-        covered_heads = {head[p] for p in passes} & covered
+            ft[f] = {tree[c] for c in fc[f]} - {tree[head[p]] for p in done} - {tree[baseline]}  # C3: reverting to approved content, or to the baseline's, is harmless  # fmt: skip
 
         def sound(r: int) -> bool:
-            return base[r] == baseline or base[r] in covered_heads or any(base[r] == head[f] and sound(f) for f in rechecks[r])  # fmt: skip
+            return base[r] == baseline or base[r] in covered or any(base[r] == head[f] and sound(f) for f in rechecks[r])  # fmt: skip
 
         def settled(p: int) -> set[int]:
             """The failures rechecked by p or by a pass it builds on, transitively: it builds on every valid pass that covers its base, and
@@ -344,10 +342,9 @@ def probe(sc: Scenario) -> list[tuple[str, str, str | None, bool]]:
 
 # 80 scenarios, seeds 0 to 79, about 3 s each with the probe (200 took 12 min); a rig per batch keeps review ids below RV-999
 BATCHES, PER_BATCH = 4, 20
-KNOWN = {0: "seed 0: bug B, the first pass that covers a base names it in the first round of the fixed point and a pass dropped then never comes back (test B below)"}  # batch -> why it fails today  # fmt: skip
 
 
-@pytest.mark.parametrize("batch", [pytest.param(b, marks=pytest.mark.xfail(reason=KNOWN[b], strict=True)) if b in KNOWN else b for b in range(BATCHES)])  # fmt: skip
+@pytest.mark.parametrize("batch", range(BATCHES))
 def test_coverage_agrees_with_the_model_on_random_scenarios(rv, batch):  # noqa: F811
     """Every scenario: the model and ``coverage`` agree after the random reviews and again after the probe, ``review_of`` raises nothing but
     a refusal, and no correct student is blocked for good except by content the rule says nothing can cover (``probe``)."""
@@ -367,23 +364,37 @@ def test_coverage_agrees_with_the_model_on_random_scenarios(rv, batch):  # noqa:
     assert not wrong, "\n\n".join(wrong)
 
 
-def test_a_pass_based_on_a_covered_commit_that_is_no_reviews_head_is_not_sound(rv):  # noqa: F811
-    """Test A. D-135, seventh addendum, the rule: "a pass is sound if its base is the baseline commit, a covered head, or the failed head of a
-    failure that it rechecks". RV-001 passes c0..c2, where c2 is an empty commit on c1: it covers c2 and c1 (the head's tree), but c1 is
-    the head of no review. RV-002 passes c1..c3. Its base is a covered commit, not a covered head, so by the rule it is not sound and c3 is
-    not covered; ``coverage`` tests ``base in covered`` and covers c3. The tools never ask for such a range (``request_review`` takes only
-    a head of ``Coverage.heads``, and ``review_of`` chooses one), so only a direct assignment reaches it: the code or the rule's wording
-    should change, whichever the lead rules."""
+def test_a_pass_based_on_a_covered_commit_that_is_no_reviews_head_is_sound(rv):  # noqa: F811
+    """Disagreement A, ruled by the lead (D-135, eighth addendum): a pass whose base is any covered commit is sound. RV-001 passes c0..c2, where
+    c2 is an empty commit on c1: it covers c2 and c1 (the head's tree), but c1 is the head of no review. RV-002 passes c1..c3: its base is a
+    covered commit, so it is sound and c3 is covered. The tools never ask for such a range (``request_review`` takes only a head of
+    ``Coverage.heads``, and ``review_of`` chooses one), so only a direct assignment reaches it."""
     sc = scenario(rv, 0, 1).run([("commit", (0,), "1"), ("commit", (1,), "1"), ("commit", (1,), "2"), ("request", 0, 0, 2, []), ("verdict", 0, "pass"), ("request", 0, 1, 3, []), ("verdict", 1, "pass")])  # fmt: skip
     assert (
         sc.commits[3]
-        not in rv.checkers.coverage(rv.sub.find(Approach, sc.approaches[0])[0]).covered
+        in rv.checkers.coverage(rv.sub.find(Approach, sc.approaches[0])[0]).covered
     )
     sc.check()
 
 
+def test_the_baseline_commits_tree_is_never_a_failed_tree(rv):  # noqa: F811
+    """D-135, eighth addendum: the baseline is the problem's accepted starting point, so exception C3 (trees approved before the request) holds
+    for its tree too. RV-001 fails c0..c2, where c1 changes the file and c2 changes it back to the baseline's content: c1 and c2 are failed
+    commits, but the baseline's tree is not a failed tree, so c3 (a new commit with that tree) is not failed by tree."""
+    sc = scenario(rv, 0, 1).run([("commit", (0,), "1"), ("commit", (1,), "0"), ("commit", (2,), "0"), ("request", 0, 0, 2, []), ("verdict", 0, "fail")])  # fmt: skip
+    cov = rv.checkers.coverage(rv.sub.find(Approach, sc.approaches[0])[0])
+    assert (
+        sc.tree[sc.commits[0]] == sc.tree[sc.commits[2]] and sc.commits[2] in cov.failed
+    )  # the revert is a failed commit ...
+    assert (
+        sc.tree[sc.commits[0]] not in cov.failed_trees
+        and sc.commits[3] not in cov.failed
+    )  # ... its tree is not a failed tree
+    sc.check()
+
+
 def test_a_pass_built_on_a_head_whose_first_covering_pass_falls_is_valid_through_the_recheck_that_covers_it_too(rv):  # noqa: F811  # fmt: skip
-    """Test B (bug). The rule: a pass is valid if it is sound and its own head passes test (2), where a failure is settled if "a pass or recheck it builds
+    """Test B (bug B, fixed in D-135, eighth addendum). The rule: a pass is valid if it is sound and its own head passes test (2), where a failure is settled if "a pass or recheck it builds
     on" rechecked it. RV-001 passes c0..c2 and RV-002 fails c0..c1, both requested before either was written: c1 is failed and RV-001, the
     first pass to cover c2, is not valid. RV-003, the recheck c1..c2, passes and covers c2 again. RV-004 passes c2..c3: it builds on c2,
     which the valid RV-003 covers, so RV-002 is settled in its chain and c3 is covered. ``coverage`` starts its fixed point with each

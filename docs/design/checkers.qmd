@@ -279,8 +279,10 @@ The same checks as a student's call (`folder_over`, `paused`, the template, seed
 bundled for a call that would be refused. The test
 template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 11.
 
-**A pass is only as good as its base (D-135).** `coverage` keeps a pass only if its base is the baseline commit, a head that is still covered, or the failed head of the
-review it rechecks (whose own base must then be sound too, recursively), and repeats until nothing changes, so a chain of incremental passes falls together when its first base fails. A pending review whose base is no
+**A pass is only as good as its base (D-135).** `coverage` keeps a pass only if its base is the baseline commit, a commit that is still covered (any covered commit, not
+only a head), or the failed head of the review it rechecks (whose own base must then be sound too, recursively). It finds the greatest fixed point: it starts with every pass kept, drops a
+pass that is not sound or not valid given the passes still kept (a commit is covered if any kept valid pass covers it, and a pass builds on every kept valid pass that covers its base),
+and repeats until nothing changes, so a chain of incremental passes falls together when its first base fails, and a pass built on a commit that two passes cover does not fall with the first of them. A pending review whose base is no
 longer sound is not reported as able to cover a commit.
 
 **Problem-wide pass and fail-closed git (D-135).** `coverage` takes the problem's reviews in one pass, in journal order. While any approach of the problem has an
@@ -302,7 +304,7 @@ needs a cited candidate and every cited candidate's `review` `passed`, else `unr
 
 **Order, failure everywhere, pending.** Reviews are taken in the order they were written (the journal position of the
 `review.submitted` event, the one source; a review with no such event sorts as the earliest if it failed and covers nothing if it passed), not by `created_at`. A commit in a failed range, or with the tree of one, is failed under every approach of the problem
-(`Coverage.failed`, `failed_trees`; a tree that a commit covered at the request also has is not a failed tree: a revert to approved content is harmless); the recheck count stays per approach, and a sibling whose head descends from the failed head gets one recheck of its own. A pending review is named only for
+(`Coverage.failed`, `failed_trees`; a tree that a commit covered at the request also has, or the baseline commit's tree, is not a failed tree: a revert to approved content is harmless); the recheck count stays per approach, and a sibling whose head descends from the failed head gets one recheck of its own. A pending review is named only for
 its head and commits with its tree. A failed review whose head is an ancestor of an earlier passed head sends the postdoc the overlap news.
 `Checkers.count` leaves alone a `reviewed` trial that was `counted` once (`Submission.counted`), so a move back holds. Ancestry uses
 `git merge-base --is-ancestor`, and only `base..head` ranges are cached (`rev_range`, at most 256).

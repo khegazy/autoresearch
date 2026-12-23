@@ -415,7 +415,7 @@ class Checkers:
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
         tree is the tree of a commit covered at the request: reverting to approved content is harmless), fails under every approach of the
-        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered head, or the failed head of a failure that it rechecks and that is itself sound (the fixed point over bases and rechecks, found again from "every commit covered" until nothing changes). The failure wins when two reviews disagree on a change (C2). A
+        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception: a tree approved before the request, or the baseline commit's tree) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does; a pass builds on every kept valid pass that covers its base); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes). The failure wins when two reviews disagree on a change (C2). A
         review the lab wrote at a checker's limit (originator ``lab_manager``, one finding "not finished") has no failed range and uses no
         recheck. ``covered`` (passed and in no failed range; the problem's baseline commit is covered as the owner's own code), ``failed``,
         ``failed_trees``, ``heads`` and ``overlap`` are the problem's, so a review never judges again what any approach has covered (C1);
@@ -448,21 +448,23 @@ class Checkers:
         fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
         bases = {rid: (by[rid].commit_range.split("..")[0], [f for f in by[rid].recheck_of if f in fails and order.get(f, -1) < order.get(rid, -1)]) for rid in (*passes, *fails)}  # fmt: skip  # a review rechecks only failures written before it
 
-        # The rule (D-135, seventh addendum). A commit c is covered iff some sound pass p has c in ``cover[p]`` (its head, or a commit of its
+        # The rule (D-135, eighth addendum). A commit c is covered iff some sound pass p has c in ``cover[p]`` (its head, or a commit of its
         # range with the head's tree) and no failed commit or failed tree is c, or an ancestor of c above the baseline commit, unless that
-        # failure is settled in p's chain. "Sound": the base of p is the baseline commit, a covered head, or the failed head of a failure
-        # that p rechecks (itself sound). "Settled in p's chain": p rechecks it, or a pass or recheck that p builds on does. The failed
-        # "Valid": sound, and its own head passes the test; only valid passes count as having judged a commit before a failed review was
-        # requested (S6). The failed reviews, the valid passes and the covered commits depend on each other, so all are found again, starting
-        # from every pass valid and every commit covered, until nothing changes.
+        # failure is settled in p's chain. "Sound": the base of p is the baseline commit, a covered commit, or the failed head of a failure
+        # that p rechecks (itself sound). "Settled in p's chain": p rechecks it, or a pass or recheck that p builds on does; p builds on every
+        # kept valid pass that covers its base. "Valid": sound, and its own head passes the test; only valid passes count as having judged
+        # a commit before a failed review was requested (S6). The failed reviews, the valid passes and the covered commits depend on each
+        # other, so the greatest fixed point is found: start with every pass kept and every commit covered, and drop what fails until
+        # nothing changes.
         def sound(base: str, rechecked: list[str]) -> bool:
             return base == baseline or base in covered or any(base == head[f] and sound(*bases[f]) for f in rechecked)  # fmt: skip
 
         def settled(r: str, seen: tuple[str, ...] = ()) -> set[str]:
             base, rechecked = bases[r]
-            below = covered.get(base) or next((f for f in rechecked if base == head[f] and sound(*bases[f])), None)  # the review that r builds on  # fmt: skip
-            return {*(settled(below, (*seen, r)) if below and base != baseline and r not in seen else ()), *(rechecked if r in passes else ())}  # fmt: skip
+            below = [*(q for q in valid if base in cover[q]), *(f for f in rechecked if base == head[f] and sound(*bases[f]))]  # the reviews that r builds on  # fmt: skip
+            return {*(s for b in below if base != baseline and r not in seen for s in settled(b, (*seen, r))), *(rechecked if r in passes else ())}  # fmt: skip
 
+        base_tree = lab_git(repo, "rev-parse", f"{baseline}^{{tree}}") if baseline else None  # fmt: skip
         covered: dict[str, str] = {}
         for p in (
             passes
@@ -489,9 +491,9 @@ class Checkers:
                     p for p in passes if order[p] <= asked[f] and p in valid
                 ]  # judged before f was requested, by a valid pass
                 judged = set().union(*(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
-                approved = {
-                    span[p][head[p]] for p in done
-                }  # trees of the covered heads
+                approved = (
+                    {span[p][head[p]] for p in done} | {base_tree}
+                )  # trees of the covered heads, and the baseline commit's: the owner's own starting point is never a failed tree
                 fcommits[f] = {c: t for c, t in span[f].items() if c not in judged}
                 ftrees[f] = set(fcommits[f].values()) - approved
             failed = {
