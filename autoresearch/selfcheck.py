@@ -18,11 +18,17 @@ from collections.abc import Callable
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from autoresearch.agent import check_private
 from autoresearch.backup import list_backups, read_backup
 from autoresearch.lab_manager import PUBLIC_REPO, load_config
-from autoresearch.submission import Settings, read_case_set, read_planted_methods
+from autoresearch.submission import (
+    HiddenInputError,
+    Settings,
+    read_case_set,
+    read_planted_methods,
+)
 
 # The same smoke test as scripts/install_the_lab_api.sh: the patched executor is the one installed.
 _PATCHED = "from the_lab.executors.slurm import SlurmExecutor as S; assert hasattr(S, 'abandon_submission') and hasattr(S, 'find_job')"
@@ -72,8 +78,15 @@ def self_check(
     """
     results: list[tuple[str, str, str]] = []
 
-    def step(name: str, check: Callable[[], str | tuple[str, str]]) -> None:
-        """Run ``check``; it returns its detail, or ``(status, detail)`` for a status other than PASS (``NOTE`` does not fail the check)."""
+    def step(
+        name: str, check: Callable[[], str | tuple[str, str]], file: str | None = None
+    ) -> None:
+        """Run ``check``; it returns its detail, or ``(status, detail)`` for a status other than PASS (``NOTE`` does not fail the check).
+
+        A check that reads a file of the lab's own (``file``) never prints the error's text, which can echo the file (a pydantic error
+        holds its input, a YAML error a line of it): only the error's type and the file, and what holds no content: for a pydantic error each
+        error's location and type, for a YAML error the line number, for a :class:`HiddenInputError` its ``kind``.
+        """
         try:
             done = check()
             results.append(
@@ -82,22 +95,39 @@ def self_check(
                 else (done[0], name, done[1])
             )
         except Exception as error:
-            results.append(("FAIL", name, f"{type(error).__name__}: {error}"))
+            detail, extra = f"{type(error).__name__}: {error}", ""
+            if file is not None:
+                if isinstance(error, ValidationError):
+                    # an unknown key is a word of the file: its location is the folder it is in
+                    extra = "; ".join(f"{'.'.join(map(str, e['loc'][:-1] if e['type'] == 'extra_forbidden' else e['loc']))} {e['type']}" for e in error.errors())  # fmt: skip
+                elif isinstance(error, yaml.YAMLError) and getattr(
+                    error, "problem_mark", None
+                ):
+                    extra = f"line {error.problem_mark.line + 1}"
+                elif isinstance(error, HiddenInputError):
+                    extra = error.kind
+                detail = f"{type(error).__name__} in {file}" + (
+                    f" ({extra})" if extra else ""
+                )
+            results.append(("FAIL", name, detail))
 
     holder: list = []
     step(
         "configuration loads",
         lambda: holder.extend(load_config(private)) or str(private / "lab.yaml"),
+        "lab.yaml or the site file",
     )
     if holder:
         lab = holder[0]
         secrets = [
-            *sorted((private / "secrets").glob("*")),
-            private.parent / "secrets" / "claude_token",
-        ]
+            *((p, private) for p in sorted((private / "secrets").glob("*"))),
+            (private.parent / "secrets" / "claude_token", private.parent),
+        ]  # each file with the folder it is private under: no link between the two
         step(
             "secret files are private",
-            lambda: f"{len([check_private(p) for p in secrets])} files, mode 600",
+            lambda: (
+                f"{len([check_private(p, root=r) for p, r in secrets])} files, mode 600"
+            ),
         )
 
         def the_lab() -> str:
@@ -143,6 +173,7 @@ def self_check(
                     )
                     or "lab.yaml"
                 ),
+                "lab.yaml",
             )
             if settings:
                 case_set = settings[0].project.case_set
@@ -151,6 +182,7 @@ def self_check(
                     lambda: (
                         f"{len(read_case_set(private / 'hidden' / case_set))} cases"
                     ),
+                    f"hidden/{case_set}",
                 )
 
                 def planted() -> str | tuple[str, str]:
@@ -160,15 +192,19 @@ def self_check(
                             "no planted methods: the checkers are not tested by planted runs",
                         )
                     if not (methods := read_planted_methods(private, case_set)):
-                        raise ValueError("methods/planted.yaml holds no method")
+                        raise HiddenInputError("methods/planted.yaml holds no method")
                     return f"{len(methods)} methods, each on a case of the set"
 
-                step("the planted methods load on the case set", planted)
+                step(
+                    "the planted methods load on the case set",
+                    planted,
+                    "methods/planted.yaml",
+                )
                 if github := settings[0].github:
                     step(
                         "the GitHub token files are private",
                         lambda: (
-                            f"{len([check_private(private / n) for n in (github.token_file, github.merge_token_file) if n])} files, mode 600"
+                            f"{len([check_private(private / n, root=private) for n in (github.token_file, github.merge_token_file) if n])} files, mode 600"
                         ),
                     )
     # Only the files that hold attack tests: a module of other tests skipped at import (no torch, no the_lab.api

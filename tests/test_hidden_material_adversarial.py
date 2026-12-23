@@ -1,7 +1,7 @@
 """Adversarial review of package Z5 (the phase 2 hidden-material sweep and the phase 2 self-check), with a fresh context.
 
-Each test marked ``xfail(strict=True)`` shows a defect the review found; it passes once the defect is fixed, and then strict
-``xfail`` turns it into a failure so the mark is removed. The other tests are coverage the sweep lacked, and pass.
+Each test below first showed a defect the review found (it was marked ``xfail(strict=True)`` until the fix, as package Z5's
+third round did); all pass now and the marks are removed. The tests that were never marked are coverage the sweep lacked.
 
 Sweep (``tests/test_hidden_material_phase2.py``):
 
@@ -42,6 +42,7 @@ from autoresearch.trial import override_arg
 from test_baseline import crafted_child  # noqa: F401  (autouse there)
 from test_checkers import make_rig  # noqa: F401  (a fixture)
 from test_hidden_material_phase2 import (  # noqa: F401  (world is a fixture)
+    lab_digest,
     leaks,
     readable,
     release,
@@ -52,18 +53,9 @@ from test_selfcheck import github, lines, phase2, ready  # noqa: F401  (fixtures
 REPO = Path(__file__).resolve().parents[1]
 
 
-def hidden_numbers(world) -> list[float]:  # noqa: F811
-    """The numeric secrets of the sweep's lab (``world.secrets`` holds them as text, each in two forms)."""
-    return sorted({float(s) for s in world.secrets if re.fullmatch(r"-?[0-9.]+(e[-+]?[0-9]+)?", s)})  # fmt: skip
-
-
 # ------------------------------------------------------------------ 1. the sweep's matching is literal
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 1: leaks() matches .8g and .6g text only; the owner's hidden-detail page prints every hidden run's score with 4 figures and none is found",
-)
 def test_the_sweep_finds_the_hidden_values_of_the_owners_hidden_detail_page_with_ids_removed(
     world,  # noqa: F811
     tmp_path,
@@ -78,14 +70,13 @@ def test_the_sweep_finds_the_hidden_values_of_the_owners_hidden_detail_page_with
     page = owner.get("/hidden/C-P-001-01")
     assert page.status_code == 200
     text = pings._HIDDEN_ID.sub("", page.text)
-    assert console.typed_hidden_number(text, console.shown_forms(hidden_numbers(world)))  # the lab's own matcher sees it  # fmt: skip
+    cells = re.findall(
+        r"<td>(-?[0-9][0-9.e+-]*)</td>", text
+    )  # every score and statistic of the page
+    assert len(cells) > 15 and not [c for c in cells if len(c.strip("-0.")) > 2 and not console.typed_hidden_number(c, world.forms)]  # the sweep holds each of them  # fmt: skip
     assert leaks(world, {"a page holding the hidden-detail page's numbers": text})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 1: a hidden value rounded to 4 or 3 figures, in scientific notation, as a percentage or as its log is not found by leaks()",
-)
 @pytest.mark.parametrize(
     "form",
     [
@@ -93,14 +84,16 @@ def test_the_sweep_finds_the_hidden_values_of_the_owners_hidden_detail_page_with
         lambda v: f"{v:.3g}",
         lambda v: f"{v:.4e}",
         lambda v: f"{100 * v:.4g}%",
-        lambda v: f"{math.log(v):.6g}",  # the log score of one run, as the acceptance rule works in logs
+        lambda v: (
+            f"{math.log(v):.6g}"
+        ),  # the log score of one run, as the acceptance rule works in logs
     ],
     ids=["4 figures", "3 figures", "scientific", "percentage", "log"],
 )
 def test_the_sweep_finds_a_hidden_per_case_value_written_in_another_form(world, form):  # noqa: F811
     """A note with one planted run's score in a common form is a leak the sweep must report."""
     value = 0.912345  # PLANTED_SCORE["wrong_pde"] of the sweep's lab, a per-case score of a planted run
-    assert f"{value:.6g}" in world.secrets
+    assert value in world.numbers
     note = f"a note: the wrong_pde-like run scored {form(value)} on its case\n".replace("wrong_pde", "other")  # fmt: skip
     assert console.typed_hidden_number(note, console.shown_forms([value, math.log(value)]))  # fmt: skip
     assert leaks(world, {"notebook note": note})
@@ -109,16 +102,15 @@ def test_the_sweep_finds_a_hidden_per_case_value_written_in_another_form(world, 
 # ------------------------------------------------------------------ 2. the digest the sweep reads is empty
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 2: the sweep's digests use the fake clock's period while every event and decision carries the wall clock, so the digests it searches hold nothing of the lab",
-)
 def test_the_digest_the_sweep_searches_holds_the_labs_verdict_and_intent(world):  # noqa: F811
     """The sweep writes its digest as ``write_digest(sub, lambda: [], clock.now() + 1 h)``. The lab's intent and the first
     candidate's released verdict were made before that, so a digest that covers the lab names them."""
-    write_digest(world.sub, lambda: [], world.clock.now() + timedelta(hours=1))
-    text = "\n".join(p.read_text() for p in (world.p.notebook / "digests").glob("*"))  # fmt: skip
+    text = lab_digest(world, datetime.now(UTC) + timedelta(seconds=1)).read_text()
     assert "IN-0001" in text and "C-P-001-01" in text
+    with pytest.raises(
+        AssertionError, match="IN-0001"
+    ):  # the control: a digest of a period with nothing in it fails the sweep
+        lab_digest(world, datetime.now(UTC) + timedelta(hours=1), "IN-0001")
 
 
 def test_a_digest_over_the_labs_real_period_with_its_candidates_shows_no_hidden_value_or_id(
@@ -140,20 +132,12 @@ def test_a_digest_over_the_labs_real_period_with_its_candidates_shows_no_hidden_
 # ------------------------------------------------------------------ 3, 4. places the sweep does not read
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 3: readable() never reads the session_start catch-up text or the stand-in's inbox, both named by spec Sec. 3.4",
-)
 def test_the_sweep_reads_the_catch_up_text_and_the_standins_inbox(world, tmp_path):  # noqa: F811
     places = readable(world, tmp_path / "places")
     assert any("session_start" in p and "compact" not in p for p in places)
     assert any("inbox" in p for p in places)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 4: the read tools that take an id (read_held_finding, preflight, similar_idea_notes) are called with no arguments and searched only as their argument refusal",
-)
 def test_the_sweep_calls_the_read_tools_with_real_arguments(world, tmp_path):  # noqa: F811
     places = readable(world, tmp_path / "places")
     refused = {
@@ -204,10 +188,6 @@ def test_a_hidden_value_in_a_visible_event_is_found_in_the_events_and_the_hooks(
 # ------------------------------------------------------------------ 5 to 8. the self-check
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 5: a planted-methods line that fails prints the file's content (pydantic echoes the input), though backup.qmd and the run guide say it never does",
-)
 def test_a_failing_planted_methods_line_prints_no_content_of_the_file(phase2, capsys):  # noqa: F811
     phase2.methods.write_text(yaml.safe_dump({"m1": {"case": "c1", "overrides": {"method": "SECRET-VALUE"}, "expected": {"min": 2, "max": 1}}}))  # fmt: skip
     assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
@@ -216,10 +196,6 @@ def test_a_failing_planted_methods_line_prints_no_content_of_the_file(phase2, ca
     assert "SECRET-VALUE" not in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 6: check_private lstat()s only the last component, so token files in a secrets folder that is a link to an open folder pass",
-)
 def test_github_token_files_in_a_linked_secrets_folder_fail(github, capsys, tmp_path):  # noqa: F811
     elsewhere = (
         tmp_path / "open"
@@ -232,10 +208,6 @@ def test_github_token_files_in_a_linked_secrets_folder_fail(github, capsys, tmp_
     assert lines(capsys)["the GitHub token files are private"] == "FAIL"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 7: read_case_set checks the shape of cases.yaml but not that Hydra can take its overrides, so the self-check passes a set every run of which is refused",
-)
 def test_a_case_set_whose_overrides_hydra_cannot_take_fails_the_self_check(
     phase2,  # noqa: F811
     capsys,
@@ -247,10 +219,6 @@ def test_a_case_set_whose_overrides_hydra_cannot_take_fails_the_self_check(
     assert lines(capsys)["the hidden case set is complete"] == "FAIL"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z5 finding 8: docs/user/run.qmd lists PASS, FAIL and MISSING only, and says the command exits 0 only if every check passed; a NOTE line also exits 0",
-)
 def test_the_run_guide_names_the_note_status():
     guide = (REPO / "docs" / "user" / "run.qmd").read_text()
     section = guide[guide.index("{#self-check}") :]

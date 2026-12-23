@@ -294,7 +294,11 @@ def check_config_repos(private: Path, site_file: Path) -> None:
 
 def read_admin(private: Path) -> tuple[str, str]:
     """Return the ``(user, password)`` of ``secrets/thelab_admin`` (one line ``user:password``, mode 600, not a link)."""
-    login = check_private(private / "secrets" / "thelab_admin").read_text().strip()
+    login = (
+        check_private(private / "secrets" / "thelab_admin", root=private)
+        .read_text()
+        .strip()
+    )
     user, _, password = login.partition(":")
     if not (user and password) or "\n" in login:
         raise ValueError("secrets/thelab_admin must be one line user:password")
@@ -722,7 +726,9 @@ async def serve(
         pinger = None  # built now, so a bad ``pings`` section or site file stops the start before any agent runs
         if lab.pings is not None:
             webhook = (
-                check_private(private / "secrets" / "slack_webhook").read_text().strip()
+                check_private(private / "secrets" / "slack_webhook", root=private)
+                .read_text()
+                .strip()
                 if lab.pings.slack
                 else None
             )

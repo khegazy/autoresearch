@@ -183,7 +183,7 @@ class Pulls:
             gh.merge_token_file,
         ):  # refused at the start, not at the first call; read again, and only then, at each use
             if name:
-                check_private(self.private / name)
+                check_private(self.private / name, root=self.private)
         self.remote = remote or f"https://github.com/{gh.repo}.git"
         self.client = client or httpx.Client(
             timeout=CALL_TIMEOUT_S, follow_redirects=False, trust_env=False
@@ -227,7 +227,11 @@ class Pulls:
     def secret(self, name: str) -> str:
         """Read the token in the private file ``name`` (relative to the private repository) at this moment; the caller keeps it no longer than one call."""
         try:
-            token = check_private(self.private / name).read_text().strip()
+            token = (
+                check_private(self.private / name, root=self.private)
+                .read_text()
+                .strip()
+            )
         except (OSError, ValueError) as error:
             raise GitHubError(
                 f"the token file {name} cannot be used: {error}"

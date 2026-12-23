@@ -485,7 +485,9 @@ def console_key(secrets_dir: Path) -> bytes:
     if not path.exists():
         secrets_dir.mkdir(mode=0o700, exist_ok=True)
         write_durable(path, secrets.token_hex(32) + "\n", 0o600)
-    return bytes.fromhex(check_private(path).read_text().strip())
+    return bytes.fromhex(
+        check_private(path, root=secrets_dir.parent).read_text().strip()
+    )
 
 
 def set_password(private: Path) -> None:
