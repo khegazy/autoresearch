@@ -491,7 +491,9 @@ def test_s6_gate_3_refuses_an_edited_metric_committed_with_the_hooks_skipped(
         "metric",
         "--no-verify",
     )
-    with pytest.raises(FetchRefused, match="protected"):
+    with pytest.raises(
+        FetchRefused, match=r"protected|symbolic link"
+    ):  # a new link is refused as a link before its target is read (D-148)
         fetch(fx)
     listing = git(fx.mirror, "for-each-ref") + git(fx.hidden, "for-each-ref")
     assert "idea/1" not in listing and "refs/lab/incoming" not in listing

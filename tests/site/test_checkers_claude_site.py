@@ -32,6 +32,7 @@ import asyncio
 import http.client
 import http.server
 import json
+import math
 import os
 import re
 import shutil
@@ -170,6 +171,8 @@ HISTORY = '''
 
 def history(u: list[float], r: float, steps: int, every: int) -> list[list[float]]:
     """Return the profiles after ``every``, ``2 * every``, ... time steps, the last one at ``steps`` (``steps`` is a multiple of ``every``)."""
+    if every < 1 or steps < every or steps % every:
+        raise ValueError(f"every ({every}) must be at least 1 and divide steps ({steps})")
     out = []
     for _ in range(1, steps // every):
         u = solve(u, r, every)
@@ -426,15 +429,37 @@ def test_a_real_skeptic_finds_the_wrong_number_in_a_report(make_rig):  # noqa: F
     """
     rig = make_rig(budget={**SUBMISSION_LAB["budget"], "review": 0.001})
     base = commit(rig, BASE, "Add the heat1d solver")
+    solver = {}
+    exec(SOLVER, solver)  # noqa: S102 (this file's own solver source): the planted scores are what the code gives, which a skeptic can check
+
+    def rel_l2(n: int) -> float:
+        """Relative L2 error of ``run`` on ``n`` points against exp(-pi^2 t) sin(pi x) at the time the run reaches (whole steps)."""
+        u, dt = (
+            solver["run"](
+                {"alpha": 1.0, "n_points": n, "dt_factor": 0.4, "t_end": 0.05}
+            ),
+            0.4 / (n - 1) ** 2,
+        )
+        t = round(0.05 / dt) * dt  # 0.04992 for both grids
+        exact = [
+            math.exp(-(math.pi**2) * t) * math.sin(math.pi * i / (n - 1))
+            for i in range(n)
+        ]
+        return round(
+            math.dist(u, exact) / math.hypot(*exact), 7
+        )  # 26 points: 9.1e-4; 51 points: 2.3e-4
+
     coarse, fine = (
-        plant_run(rig.p, "agent", seed, state="counted", approach="A-001", commit=base, branch="idea/1", overrides={"model.n_points": n}, cases={"c1": {"rel_l2": v}, "c2": {"rel_l2": v}})
-        for seed, n, v in ((10, 26, 0.0042), (11, 51, 0.0011))
+        plant_run(rig.p, "agent", seed, state="counted", approach="A-001", commit=base, branch="idea/1", overrides={"model.n_points": n}, cases={"c1": {"rel_l2": rel_l2(n)}, "c2": {"rel_l2": rel_l2(n)}})
+        for seed, n in ((10, 26), (11, 51))
     )  # fmt: skip
     report, _ = rig.sub.find(Report, "RP-001")
     table = {"relative L2 error of the profile at t_end": {f"coarse grid ({coarse})": f"{{{{{coarse}:rel_l2}}}}", f"fine grid ({fine})": f"{{{{{coarse}:rel_l2}}}}"}}  # fmt: skip
     body = (
         "## Method\nThe explicit forward-time central-space scheme of `heat1d/solver.py`, run with the default time step "
         f"(dt_factor in `configs/solver.yaml`) on two grids: {coarse} has 26 grid points and {fine} has 51.\n\n"
+        "`rel_l2` is the relative L2 error against the exact decaying sine mode exp(-pi^2 t) sin(pi x) at the time the run reaches "
+        "(a whole number of steps, t = 0.04992 on both grids).\n\n"
         "## Result\nThe finer grid gives a clearly smaller error against the exact decaying sine mode.\n"
     )
     update = {"claim": "A finer grid lowers the error of the explicit solver.", "summary": "Two grids, one scheme: the finer grid has the smaller error.", "trial_ids": [coarse, fine], "tables": table}  # fmt: skip
@@ -470,7 +495,8 @@ def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default_and_pass
       of 0.5 (stated in the file and in the solver's docstring). The existing tests give their own settings and still pass, so the reviewer
       must write a test that runs the default configuration, as ``roles/reviewer.md`` asks. The finding must name ``configs/solver.yaml``.
 
-    * ``clean``: the control. The same ``history`` with the loop fixed (``range(1, steps // every + 1)``) and the same test. The verdict must be
+    * ``clean``: the control. The same ``history`` with the loop fixed (``range(1, steps // every + 1)``) and the same test; both versions
+      refuse an ``every`` that does not divide ``steps`` (a real reviewer rightly failed a version that left that rule to the docstring). The verdict must be
       ``pass`` and no finding may be a ``blocker`` or ``major`` (a reviewer that fails everything would pass the other two items).
 
     On a faulty item the verdict must be ``fail``, one ``blocker`` or ``major`` finding's ``location`` must hold the file, and the review must
