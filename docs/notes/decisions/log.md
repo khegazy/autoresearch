@@ -2486,3 +2486,99 @@ decisions, and what would reverse each.
   changes (a retry is a new trial). Left as known, both in the tests only: a test's trials could join a lab retry held
   in `pending` (unlikely: `promote` runs in the same step as the retry), and a test reads its job's label once, so a
   resubmission after a Slurm limit would leave it stale (older than this change).
+
+**D-119. Checker sessions: one per role, limited by tool calls and minutes (spec revision 6, planning agent, 22 Dec 2026).**
+The Phase 2 plan proposed one checker session per role at a time and "a turn limit and a wall-clock limit" in place of the
+plan's token budget (Plan L1013), because Claude Code offers no per-session token cap the lab can set (unverified). Revision
+6 adopts both. The limit counts tool calls, which the `PostToolUse` hook reports to `serve` one by one, not "turns", because
+spec Section 2.3 already defines a turn as a firing of the `Stop` hook. Settings `checkers.<role>.max_tool_calls` and
+`.max_minutes` (provisional: 150/60, 200/90, 200/120). Queueing reuses the sessions' `created` state and the cold start's
+path, so no second queue exists; an assignment lives in `state/agents/<id>/assignment.json`. At a limit the lab writes the
+record itself: an audit `concerns` "not finished" (the plan's proposal), a review `fail` (an unfinished review cannot let
+trials count) and an investigation with a new verdict `not_finished` (neither `adopt` nor `reject` is true of an unfinished
+study). Spec Section 5.5.1. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* a checker's minutes stop while its own trial is in flight; at a limit reached after a `budget_review` refusal the lab writes no record, keeps the assignment open and pings the owner, and the postdoc asks for more through `extend_pool`'s `review_node_hours` (always an approval request); `budget.review` is sized for one review per report, nomination and pull request (6 for the test lab); a reviewer's tool-call limit scales with its diff (provisional). *Reverse if:* the rehearsal shows the limits cut real work short or one session per role
+leaves reports waiting for hours; or Claude Code gains a token cap the lab can set.
+
+**D-120. The gap flag is computed at release and starts an audit of the candidate (spec revision 6, planning agent, 22 Dec 2026).**
+Plan L232 flags a candidate whose working evaluation is much better than its full one "to the skeptic". The flag is
+`full_rounded - w > evaluation.overfit_gap`, with `full_rounded` the released rounded mean log score and `w` the mean log
+working score of the candidate's trials, both already shown on the leaderboard, computed at the verdict's release, so it adds
+nothing an agent could not compute itself (Phase 2 plan, Sec. 4, item 3). A flagged candidate may have no report yet, so the
+audit targets the candidate: agent id `skeptic-C-<P>-<i>` and audit target `C-id`, which `records.AGENT_RE` and
+`Audit.target` must accept (packages K and D). Its socket path is shorter than `investigator-IV-001`'s. Spec Section 5.5.2.
+*Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* w is the mean over the candidate's trials of the log of each trial's mean over cases (as `TrialTools.grid` aggregates; `working_mean` is a raw mean), not a value the leaderboard shows; the flag is stored only on the candidate, and the audit's own `gap_flag` field is dropped. *Reverse if:* the owner wants the flag only as an input to the next report's audit.
+
+**D-121. The config check records a failure; the number and citation checks refuse (spec revision 6, planning agent, 22 Dec 2026).**
+Under Q-TRUST-1 (c) a failed lab check blocks the postdoc's acceptance. The number check (typed digits, now also in a
+report's `claim` and `summary`) and the citation check already refuse `submit_report`, so a stored report never fails
+them. The config check of the new `swept` field writes `checks: failed` with `check_findings` instead of refusing, so the
+failed claim is on record for the postdoc, the audit and the owner (the Phase 2 test's "catch" needs a record), and
+`record_verdict` refuses acceptance with `checks_failed`. Its "no effect" part rests on SP-det (22 Dec 2026): two packed
+trials of the test problem with one commit, seed and configuration wrote byte-identical declared outputs, because the test
+problem sets deterministic algorithms itself. So identical declared outputs (never `result.json`) across two values of a
+swept key fail the check; different outputs prove nothing, and a commit without the deterministic settings only silences
+the signal. Spec Section 5.5.2. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* a key counts as varied only by the lab-recorded overrides, and a `config_reported.yaml` that disagrees with them is the finding `config_mismatch`. *Reverse if:* a project is found whose legitimate sweeps give identical outputs at the
+values tried, in which case `no_effect` becomes a flag for the skeptic rather than a failure.
+
+**D-122. Review triggers refuse and start; acceptance needs a passed review (spec revision 6, planning agent, 22 Dec 2026).**
+The owner's Q-TRUST-7 (b) requires a passed review before a candidate's hidden evaluation, when a report claims a result,
+and at each pull request. A nomination or a pull request on unreviewed code is refused with `unreviewed`, naming the review
+the lab starts at once, rather than held: holding would reserve two job slots and a candidate number while a reviewer
+session waits in its queue. A report always starts a review of `baseline_commit..` the approach branch's head, and
+`record_verdict` accepts it only once that review passed. Trials on unreviewed commits stay `scored` and count when any
+later passed range covers them. A review must have a finished `review_test` run, its `tests_run` are counted from those
+runs, and a `pass` is refused while the newest run at the head failed (Plan L947, L951: "tests that run"). Spec Section
+5.5.3. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* a commit is covered only if a passed review's range holds it and no failed range does, where a failed review's failed range is only the commits no earlier passed review of the same approach covered, so a failed review never takes coverage away; when the fault may lie in earlier-passed code, the lab sends the failed review to the postdoc, who decides through the existing tag path (a fault report's `under_review`), and nothing is uncounted automatically; a recheck covers only commits after the failed head; a nomination or pull request on a failed head is refused with `review_failed`; acceptance needs every trial commit of the report covered; nominations and pull requests are reviewed from the approach's newest passed head; `review_test` may run at commits of `review/<RV id>` that change only `project.test_paths` files. *Reverse if:* reviews become the usage bottleneck (Phase 2 plan, Sec. 9), in which case screen reports may be
+exempted, which needs the owner.
+
+**D-123. A trial settles its batch only on its first settled state (spec revision 6, from the Phase 2 plan, 22 Dec 2026).**
+With real review a trial on an unreviewed commit rests in `scored`, so `SETTLED` (`submission.py:480`) gains `scored` and
+`reviewed`; and because `Submission.record_state` settles again on every move into a different settled state, the later
+moves to `reviewed` and `counted` would owe the student a second and a third summary. A trial now settles its batch only
+on its first move from an unsettled state into a settled one, also in the journal's replay. Spec Section 4, rule 9.
+*Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* the rule holds from `lab.phase` 2 only; phase 1 is unchanged. *Reverse if:* a later rule needs a summary at counting time.
+
+**D-124. The baseline's start refinement and the problem's reference (spec revision 6, planning agent, 22 Dec 2026).**
+The owner chose Q-TRUST-5 (a): round counting and gate 8a for the baseline's start refinement only. An approach carries
+`refines: baseline`; a round's comparison is `submit_trial(comparison: true)`, to which the lab adds the reference arm
+itself (same template, seeds and steps, no overrides), so the student cannot weaken it; rounds are counted at submission
+from the run records' `comparison` field and refused past `refinement.max_rounds` (`budget_refinement`). R5-26 says a
+tuned version replaces the reference on a lower mean log score "in the comparison batch", and Q-PLAN-2 Q5 (a) gives the
+final version one hidden full evaluation against the current version; read together, the working rounds choose and the
+hidden pair decides: a `refinement` candidate with no number, no acceptance test and the verdict `adopted` or
+`not_adopted`, counted in `full_evals`. The reference is a commit kept in the problem's lab-set `reference` field, which
+also takes accepted candidates and shared bug fixes, so `baseline_commit` never changes and planted runs never run agent
+code. A problem's noise and planted runs run at its opening and `allocate_budget` waits for them (the plan's Sec. 4,
+item 8), with `evaluation.noise_seeds` (8). Spec Sections 5.5.4, 5.5.5. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* the stored `problem.reference` is dropped: the reference is derived from the current best and `reference_change` decisions and published as the lab branch `lab/reference/<P>`, from which reference arms run (exempt from the reachability check, since the lab made the branch); a refinement's candidate is `C-<P>-R<k>`, so it moves no candidate number; a comparison batch takes no overrides; `problem.ready` comes at the noise runs' end plus a noise job's walltime, because planted runs on the hidden server cannot share the noise jobs; `evaluation.noise_run` names the opening runs' template and steps. *Reverse if:* the owner wants the working
+comparison alone to decide, which saves one full evaluation per refinement.
+
+**D-125. Pull requests: the tokens, `gh` on the host, and bug-fix reruns (spec revision 6, planning agent, 22 Dec 2026).**
+Q-TRUST-2 (a) asked revision 6 to name the test lab's merge-capable token: `<pa>/private/<lab>/secrets/github_merge_token`,
+setting `github.merge_token_file`, refused at the start unless `lab.professor` is `stand_in`, used by `serve` for the
+stand-in's merge button only. Both token files pass `check_private` and reach `gh` only as `GH_TOKEN` in an environment
+built from nothing, and git only through `gh auth git-credential`, so neither is in a container, a command line, a URL or a
+log. A bug fix names its announcing finding; its reruns of each problem's reference are `baseline` runs charged to the
+problem pool (spec Section 2.5 already charges re-runs of the current best there), and the merge becomes the reference
+until the pull request is rejected. Pull-request bodies are lab-built, with agent text in one fenced block. Spec Section
+5.5.6. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* `gh` is replaced by GitHub's REST API through `httpx`, and pushes go over HTTPS with `lab_git`'s new `env` argument, `protocol.https.allow=always` on the push call only, and a one-line credential helper reading the token from an environment variable. *Reverse if:* SP-gh shows C-32's token can merge into the protected `main` (then C-32 (a), a machine account).
+
+**D-126. The investigator's flow and where what-if results live (spec revision 6, planning agent, 22 Dec 2026).**
+Q-TRUST-6 (c) lets `what_if` run a patched evaluator on working cases and, after the owner approves the patch, on hidden
+cases. The patch is the text of a unified diff given to `report_fault`, because the evaluator is a protected file that
+no fetched commit can change; the owner's per-patch approval is the new type `hidden_patch_run`, which the stand-in's
+console cannot decide. What-if score records go to `state/what_if/WI-<n>/`, never to `state/runs/<id>/scores/`, because
+`TrialTools.score` and `grid` take the newest record there, so a patched record would change scores and verdicts. The
+owner-only section is computed when the owner's page is rendered, as the Hidden detail page is (D-076). The plan's flow is
+given tools: dissents through `reply_request(dissent)`, the postdoc's case and withdrawal through `propose_change`, and a
+declined proposal refused at `report_fault` without a new evidence id. Spec Section 5.5.7. *Revised after the review of revision 6 (rulings of the lead agent, 22 Dec 2026):* working-case what-if scorings join the visible queue and are released at fixed times; hidden patched scorings are lab-internal `HW-` runs that start only when the scorer is otherwise idle and each hold it for exactly `scorer_timeout_minutes`, and the approval page states this timing channel; `owner_only` counts the candidate ids given and nothing else; the evaluator is staged as public export, patch, then private overlay for hidden runs only; working-case runs use the patched public evaluator alone; which patched files the overlay replaces is shown only to the owner on the approval page, and no agent-visible text depends on it; padding is accepted as the cost, since each patched hidden run needs the owner's approval; hidden runs' declared outputs are copied to `state/outputs/` at scoring, at most `evaluation.keep_hidden_outputs_gib` in total. *Reverse if:* the owner wants
+patched hidden runs never to execute agent-written code, which would return the tool to Q-TRUST-6 (b).
+
+**D-127. Digits inside a word are not typed digits (review of spec revision 6, ruling of the lead agent, 22 Dec 2026).**
+`FlowTools.typed_digits` refuses every `str.isnumeric` character outside a resolved placeholder or an existing id, so
+ordinary names such as `L2`, `poisson1d` and `float32` were refused in reports, closing summaries and other checked text.
+A *word* is a maximal run of ASCII letters, ASCII digits and `_`; an ASCII digit inside a word whose first character is
+an ASCII letter is allowed. Everything else stays refused: a digit in a word that starts with a digit or `_` (`1D`, written
+"one-dimensional"), a digit outside a word, and any non-ASCII numeric character. It is a Phase 1 fix, built with a test row
+by package A, and holds at every phase. A number hidden in a word (`x93`) passes, as a number written in words already
+does; both are the skeptic's to catch. Spec Section 5.5.2, item 4. *Reverse if:* agents are seen hiding results in words
+of this form.

@@ -362,7 +362,9 @@ Every Phase 2 design keeps it from agents as follows; the checkers and the stand
    returns everything R-VIEW allows. For each candidate with hidden runs, the lab computes the verdict under the
    proposal itself and puts it in an owner-only section of the approval request, as it does the flip list after an
    approved change and the planted-fault answer (Section 2.6). The investigator's report says only how many
-   candidates the owner-only section lists. A patched evaluator never runs on hidden cases (Q-TRUST-6).
+   candidates the owner-only section lists. A patched evaluator runs on hidden cases only after the owner approves
+   that patch, in the scorer's container, and its hidden-case results go only to the owner-only section
+   (Q-TRUST-6 (c)).
 5. **Pull requests.** Their text is built by the lab from R-VIEW values and shown under R-SHOW rules; no `H-` or `L-`
    id. The test project's GitHub repository is private.
 6. **Library lookups** send only the identifiers an agent gave.
@@ -676,8 +678,10 @@ proposal loosens acceptance (Plan L992-1002).
 
 ## 7. Questions for the owner
 
-All are provisional: the build follows the recommendation until he answers. The ids are new. The same questions,
-with their trade-offs, are in `docs/notes/questions/open.md`, which is where they are answered.
+The owner answered all seven on 22 Dec 2026 (recorded in `docs/notes/questions/answered.md`): 1 (c); 2 (a), with the
+private repository `khegazy/test_lab` he made, the lab's token still to come; 3 (a); 4 (c); 5 (a); 6 (c); 7 (b), in
+his words a review "before running an evaluation", which he confirmed means before a candidate's hidden evaluation and
+when a report claims a result. The questions below are as asked; where one differs from its answer, the answer wins.
 
 ### Q-TRUST-1. May the postdoc accept a report that failed the skeptic's audit or the lab's checks?
 
@@ -763,11 +767,11 @@ with their trade-offs, are in `docs/notes/questions/open.md`, which is where the
 
 ## 8. What only the owner can do
 
-1. Answer Q-TRUST-1 to Q-TRUST-7, and Q-BUDGET-4 if he wants it in Phase 2.
-2. For Q-TRUST-2 (a): make a private GitHub repository for the test project, protect its `main`, and save a
-   fine-grained token limited to it as `<pa>/private/test-lab/secrets/github_token` (mode 600); then spike SP-gh can
-   run. If (a) is chosen, also make the second, merge-capable token for the test repository only, saved beside it
-   under a name spec revision 6 gives.
+1. ~~Answer Q-TRUST-1 to Q-TRUST-7~~ (done, 22 Dec 2026), and Q-BUDGET-4 if he wants it in Phase 2.
+2. For Q-TRUST-2 (a): the private repository exists (`khegazy/test_lab`, 22 Dec 2026). Still to do before package F
+   runs live: protect its `main`, and save a fine-grained token limited to it as
+   `<pa>/private/test-lab/secrets/github_token` (mode 600), so that SP-gh can run; then the second, merge-capable token
+   for the test repository only, saved beside it under a name spec revision 6 gives.
 3. Raise `lab.phase` to 2 in the test lab's `lab.yaml` for the acceptance run, or tell the lead to.
 4. Accept the schedule of Section 5.1: build rounds of three agents and build jobs only while no live lab test runs.
 
