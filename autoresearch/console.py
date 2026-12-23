@@ -214,9 +214,9 @@ MIN_SIGNIFICANT, MAX_SIGNIFICANT = (
 NUMBER = re.compile(
     r"(\d+\.?\d*|\.\d+)(?:[eE]([+-]?\d{1,3}))?"
 )  # a typed number: mantissa, optional exponent (a sign and a trailing ``%`` are not part of it)
-LAB_ID = re.compile(
+ID_SHAPED = re.compile(
     r"\b[A-Z]{1,4}-[0-9][0-9-]*"
-)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number
+)  # ``T-000123``, ``C-P-001-01``: an id names a record, its digits are not a number. Only for the hidden-number scan (``typed_hidden_number``): it leaves out anything shaped like an id, however made up, so an owner's text is not refused by mistake. ``flow_tools.LAB_ID`` is the strict pattern (known prefixes and widths, and the record must exist) for what agents write.
 MAX_CONFIGS, MAX_TRIALS = (
     8,
     32,
@@ -321,7 +321,7 @@ def typed_hidden_number(text: str, forms: set[tuple[int, Decimal]]) -> str | Non
     not match 0.1234, ``1.234`` does not, ``12.34`` does (the percentage). Lab ids (``T-000123``) are left out first.
     ``text`` must hold ASCII digits only (the caller converts other scripts).
     """
-    for m in NUMBER.finditer(LAB_ID.sub(" ", text)):
+    for m in NUMBER.finditer(ID_SHAPED.sub(" ", text)):
         d = len(re.sub(r"\D", "", m[1]).lstrip("0"))
         if (
             d >= MIN_SIGNIFICANT
