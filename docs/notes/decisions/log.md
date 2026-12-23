@@ -3305,6 +3305,20 @@ a reviewer sees which tests failed; an `unreviewed` refusal that names no review
 model and include a clean case the reviewer must pass. *Reverse if:* a review test learns to write a scored output, which would let its
 state carry the verdict.
 
+**D-151. The Phase 2 rehearsal (package Z, task Z4, the lead, 23 Dec 2026).** The rehearsal is one in-process chain of scripted
+agents (`tests/test_rehearsal_phase2.py`) whose rows are checked on one run: OV, F1 (a) and (b), F2, F3 (a) and (b), F4, F5 (a) and
+(b), and X1. T1 to T3 (the lab's own planted methods) are site-only, because the fake scorer cannot play hidden runs (`SITE_ONLY`),
+and F6 waits for a scenario after package F. The site driver gains a phase 2 mode (`run.py prepare --phase 2`, stage `phase2`) with a
+stage predecessor map; the stage writes the planter's go files in order, each after the previous item's done step, and ties every
+row's check to the record of the planter's own item. Public scenarios use made-up defects; the acceptance run's defects and its
+scripted checkers are in the private repository (`planter/`, local only, modes 700 and 600). After the review, for D-147's secrecy:
+the scripted program writes nothing to its pane, because `agent.died` carries the pane's last text; each scripted slot has its own
+private role file with only its own scenario; the public role files hold no scenario of the planter; a scripted slot's successor
+idles quietly instead of crashing or planting twice. With the public planter, F3 (b) and T1 to T3 are reported as "not run with the
+public planter". The stand-in cannot decide a `criteria_change` (the owner decides it), so X1 checks that its page shows the
+investigator's text and that its own decision is refused. *Reverse if:* a real checker replaces a scripted one in the acceptance
+run, or a row needs a second chain.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
