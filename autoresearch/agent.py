@@ -25,7 +25,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator
 
-from autoresearch.trial import WEAKENING_FLAG
+from autoresearch.trial import WEAKENING_FLAG, podman_env
 
 CONTAINERFILE_DIR = Path(__file__).resolve().parents[1] / "containers" / "agent"
 IMAGE_NAME = "localhost/autoresearch-agent"
@@ -162,27 +162,6 @@ def lab_name(lab: str, suffix: str) -> str:
             f"name suffix {suffix!r} must start with a letter and hold no '--'"
         )
     return f"{lab}--{suffix}"
-
-
-def podman_env(scratch: Path) -> dict[str, str]:
-    """Return the cleaned environment every podman-hpc call must run with.
-
-    podman-hpc turns on host mounts from environment variables (``MOUNT_HOME``,
-    ``ENABLE_GPU``, ...) and writes ``$SCRATCH/storage``; a short, explicit environment
-    closes both (measured, ``docs/sites/perlmutter.qmd`` section 3). Pass the result as
-    ``env=`` to ``subprocess``; never extend it.
-
-    Parameters
-    ----------
-    scratch : Path
-        The lab's podman folder (``<scratch>/podman``). Used for ``HOME`` and ``SCRATCH``.
-
-    Returns
-    -------
-    dict[str, str]
-        ``PATH``, ``HOME`` and ``SCRATCH`` only.
-    """
-    return {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
 
 
 def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:

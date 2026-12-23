@@ -42,10 +42,10 @@ import numpy as np
 import pytest
 import yaml
 from autoresearch import pings
-from autoresearch.agent import podman_env
 from autoresearch.pings import Event
 from autoresearch.records import Problem, write_record
 from autoresearch.submission import WorkingEvaluator
+from autoresearch.trial import podman_env
 from autoresearch.trial_tools import TrialTools
 
 from helpers import (

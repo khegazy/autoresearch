@@ -3,6 +3,8 @@ managed settings. The site tests in ``tests/site/test_agent_image.py`` start rea
 containers with the same argument list."""
 
 import json
+import os
+import pwd
 import re
 import uuid
 from pathlib import Path
@@ -11,12 +13,12 @@ import pytest
 from autoresearch.agent import (
     MCP_TIMEOUT_MS,
     agent_run_command,
-    podman_env,
     write_env_file,
     write_first_run_state,
     write_managed_settings,
 )
 from autoresearch.sessions import IDLE_SECONDS
+from autoresearch.trial import podman_env
 
 TOKEN = "sk-ant-oat01-DUMMY-token-for-tests"  # noqa: S105
 NETWORK = "--network=pasta:--map-guest-addr,none"
@@ -380,6 +382,7 @@ def test_managed_settings_refuses_a_filled_dropin_folder(tmp_path):
 def test_podman_env_is_minimal(tmp_path):
     assert podman_env(tmp_path) == {
         "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path),
+        "USER": pwd.getpwuid(os.getuid()).pw_name,
     }  # fmt: skip
 
 

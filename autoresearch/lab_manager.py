@@ -50,7 +50,6 @@ from autoresearch.agent import (
     AbsPath,
     check_private,
     lab_name,
-    podman_env,
     read_claude_token,
     write_managed_settings,
 )
@@ -110,7 +109,7 @@ from autoresearch.submission import (
     provenance,
     write_lab_files,
 )
-from autoresearch.trial import utc_now, write_durable
+from autoresearch.trial import podman_env, utc_now, write_durable
 from autoresearch.trial_tools import TrialTools
 
 logger = logging.getLogger(__name__)

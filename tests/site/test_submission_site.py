@@ -24,9 +24,9 @@ import time
 from pathlib import Path
 
 import pytest
-from autoresearch.agent import podman_env
 from autoresearch.records import RunResult, read_state_json
 from autoresearch.submission import SLURM_LIMIT, CancelTrial, SubmitTrial
+from autoresearch.trial import podman_env
 
 from helpers import SUBMISSION_LAB, SUBMISSION_SITE, THE_LAB_PYTHON, real_servers
 

@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from pydantic import ValidationError
 
 from autoresearch import scorer
-from autoresearch.agent import CONTAINER_LIMITS, lab_name, podman_env
+from autoresearch.agent import CONTAINER_LIMITS, lab_name
 from autoresearch.git_fetch import lab_git
 from autoresearch.records import RunRecord, next_state_id, write_state_json
 from autoresearch.trial import (
@@ -39,6 +39,7 @@ from autoresearch.trial import (
     _check,
     check_wall_flags,
     override_arg,
+    podman_env,
     utc_now,
     write_durable,
     write_inputs,

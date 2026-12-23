@@ -318,8 +318,8 @@ def review_tests(rig, agent_id: str, lock: threading.Lock, finished: set[str]) -
 
 
 def podman_env() -> dict[str, str]:
-    """The cleaned environment of the lab's own podman calls (``agent.podman_env``) for this site's podman folder."""
-    from autoresearch.agent import podman_env as lab_env
+    """The cleaned environment of the lab's own podman calls (``trial.podman_env``) for this site's podman folder."""
+    from autoresearch.trial import podman_env as lab_env
 
     return lab_env(Path(os.environ["AUTORESEARCH_SCRATCH"]) / "podman")
 

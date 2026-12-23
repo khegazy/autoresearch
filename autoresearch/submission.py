@@ -74,7 +74,7 @@ from pydantic import (
 )
 
 from autoresearch import rread, scoring
-from autoresearch.agent import AbsPath, check_private, podman_env
+from autoresearch.agent import AbsPath, check_private
 from autoresearch.backup import _zone
 from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
@@ -124,6 +124,7 @@ from autoresearch.trial import (
     check_overrides,
     override_arg,
     parse_override,
+    podman_env,
     utc_now,
     write_durable,
 )

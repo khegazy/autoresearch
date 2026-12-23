@@ -22,8 +22,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from autoresearch.agent import podman_env
-from autoresearch.trial import TRIAL_LIMITS
+from autoresearch.trial import TRIAL_LIMITS, podman_env
 
 SCRATCH = Path(os.environ.get("AUTORESEARCH_SCRATCH", "/nonexistent"))
 IMAGE = os.environ.get("AUTORESEARCH_TRIAL_IMAGE", "localhost/autoresearch-trial:wp5")

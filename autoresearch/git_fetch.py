@@ -287,7 +287,7 @@ def bundle_branch(
     agent_id, branch : str
         The caller and the branch of its approach (the lab derives it, the agent does not name it).
     podman, podman_env, image, flags, container_args : str, dict, str, list, tuple
-        The container tool, its cleaned environment (:func:`autoresearch.agent.podman_env`), the
+        The container tool, its cleaned environment (:func:`autoresearch.trial.podman_env`), the
         agent image, ``containers.scorer_flags`` and ``agent.CONTAINER_LIMITS``.
     name : str
         The container's name; the token is appended.

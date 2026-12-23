@@ -64,7 +64,6 @@ from autoresearch.agent import (
     agent_run_command,
     check_private,
     lab_name,
-    podman_env,
     read_claude_token,
     write_env_file,
     write_first_run_state,
@@ -74,7 +73,7 @@ from autoresearch.git_fetch import lab_git
 from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
 from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
-from autoresearch.trial import _IMAGE, utc_now, write_durable
+from autoresearch.trial import _IMAGE, podman_env, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
 
@@ -573,7 +572,7 @@ class Sessions:
     sockets : pathlib.Path
         The sockets folder: ``tmux.sock``, ``env/`` and ``agents/<id>/`` (spec Section 1.2).
     podman_scratch : pathlib.Path
-        ``containers.podman_scratch``; see :func:`autoresearch.agent.podman_env`.
+        ``containers.podman_scratch``; see :func:`autoresearch.trial.podman_env`.
     agents : AgentsConfig
     config : LabManagerConfig
     agent_flags : Sequence[str]

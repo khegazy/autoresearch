@@ -39,7 +39,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import yaml
-from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name, podman_env
+from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
 from autoresearch.control import Reading
 from autoresearch.durable import read_jsonl
@@ -54,7 +54,7 @@ from autoresearch.pings import PingConfig
 from autoresearch.records import read_decisions
 from autoresearch.sessions import LabManagerConfig, free_memory_gib
 from autoresearch.submission import DigestConfig, Settings, SiteSettings
-from autoresearch.trial import utc_now, write_durable
+from autoresearch.trial import podman_env, utc_now, write_durable
 from build_roles import build_role_files, load_scenarios
 
 from agent import (  # tests/rehearsal is on the path: pyproject.toml, and a script's own folder
