@@ -472,6 +472,27 @@ def test_a_bad_configuration_is_refused_before_anything_starts(lab, change):
     assert not lab.tmux_sessions()
 
 
+def test_phase_2_needs_a_model_for_every_checker_role(lab):
+    """A checker starts only after its assignment is made: a role without a model must be refused at load, not then."""
+    lab.write_config()
+
+    def without_reviewer(d):
+        d["lab"]["phase"] = 2
+        d["agents"]["profiles"][d["agents"].get("profile", "testing")].pop("reviewer")
+
+    _edit(lab, without_reviewer)
+    with pytest.raises(
+        ValueError, match=r"needs a model for every checker role.*reviewer"
+    ):
+        load_config(lab.private)
+    _edit(lab, lambda d: d["agents"].setdefault("overrides", {}).update(reviewer={"model": "claude-sonnet-5-5", "effort": "low"}))  # fmt: skip
+    assert (
+        load_config(lab.private)[0].lab["phase"] == 2
+    )  # an override names the role's model too
+    _edit(lab, lambda d: d["lab"].update(phase=1) or d["agents"].pop("overrides"))
+    assert load_config(lab.private)[0].lab["phase"] == 1  # phase 1 needs no checker
+
+
 # ----------------------------------------------------------------------- the_lab.api server
 
 

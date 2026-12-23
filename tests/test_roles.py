@@ -11,8 +11,10 @@ from pathlib import Path
 import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers
 from autoresearch.investigator import Investigator
+from autoresearch.lab_tools import CODES
 from autoresearch.lab_view import CANDIDATE_STATUS
 from autoresearch.pulls import Pulls
+from autoresearch.records import _MARKS, RunRecord
 
 from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_phase1
 
@@ -89,7 +91,10 @@ def test_role_file(role, tools, lab):
         set().union(*(schema_words(t.model) for t in tools))
         | set(CANDIDATE_STATUS)
         | set(ANSWER_KEYS)
-    )  # the statuses a candidate shows, such as `not_judged`, and the investigator's seven answer keys
+        | CODES
+        | set(RunRecord.model_fields)
+        | set(_MARKS)
+    )  # the statuses a candidate shows, such as `not_judged`, the investigator's seven answer keys, the refusal codes (spec Sec. 5.1), the fields of a run record, such as `pending_capabilities`, and the marks of the decision log, such as `rejected_by_professor`
     # and the keys of the role's own ``lab_state``, such as the postdoc's `waiting_for_share` (D-110)
     agent = {"postdoc": PROXY_AGENTS["postdoc"], "student": lab.agent}.get(role)
     words |= set(lab.call(agent, "lab_state")) if agent else set()

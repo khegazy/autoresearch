@@ -22,22 +22,22 @@ def run(tmp_path, *overrides, cwd=EXAMPLES, safe=True):
 
 def test_the_projects_tests_pass_and_the_exit_code_is_zero(tmp_path):
     done = run(tmp_path, "seed=3")
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode == 0, done.stderr
     assert (
-        "test_forcing_is_the_second_derivative_of_the_solution" in done.stdout
-        and "OK" in done.stdout
+        "test_forcing_is_the_second_derivative_of_the_solution" in done.stderr
+        and "OK" in done.stderr
     )
 
 
 def test_a_selection_by_name_runs_only_the_matching_tests_for_each_round(tmp_path):
     done = run(tmp_path, "tests.name=boundary", "tests.rounds=2")
-    ran = [line for line in done.stdout.splitlines() if line.startswith("test_")]
+    ran = [line for line in done.stderr.splitlines() if line.startswith("test_")]
     assert (
         done.returncode == 0
         and len(ran) == 2
         and all("vanishes_on_the_boundary" in line for line in ran)
     )
-    assert "test_forcing" not in done.stdout
+    assert "test_forcing" not in done.stderr
 
 
 def test_a_selection_that_finds_no_test_fails(tmp_path):
@@ -50,7 +50,9 @@ def test_a_failing_test_in_another_folder_makes_the_exit_code_one(tmp_path):
         "import unittest\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(1, 2)\n"
     )
     done = run(tmp_path, "tests.path=mine", cwd=tmp_path)
-    assert done.returncode == 1 and "FAILED" in done.stdout
+    assert (
+        done.returncode == 1 and "FAILED" in done.stderr and "test_bad" in done.stderr
+    )
 
 
 @pytest.mark.parametrize("override", ["seed=-1", "tests.rounds=0", "tests.rounds=1000"])

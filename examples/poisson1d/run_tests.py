@@ -3,8 +3,8 @@
 A reviewer's ``review_test`` trial runs this program in the trial container (``docs/design/test_lab.qmd``, "Review tests").
 The lab judges the run by its exit code alone (``Checkers.own_test_runs``): 0 if every selected test passed in every round, 1 otherwise,
 including a selection that runs no test (a review needs tests that run: skipped tests and expected failures do not count). The tests are plain ``unittest`` tests, because the trial
-image holds the standard library and no test framework. The test output goes to standard output, which the lab keeps (its tail) in the
-trial's logs. The trial writes no ``prediction.npy``, so the scorer ends it ``invalid``: only the exit code counts.
+image holds the standard library and no test framework. The test output goes to standard error (as ``unittest``'s own does), whose tail the lab keeps in the
+trial's logs and ``get_trial`` shows: the names of the failed tests are there. The trial writes no ``prediction.npy``, so the scorer ends it ``invalid``: only the exit code counts.
 
 Run from ``examples/`` with ``-P``, so that Python never puts the working folder or this file's folder on the import path (the
 folder holds the code under review, and a ``types.py`` there would replace the real one before this file runs)::
@@ -46,7 +46,7 @@ def child() -> None:
         suite = loader.discover(
             t["path"], pattern=t["pattern"]
         )  # a suite empties itself as it runs: load it again each round
-        result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
+        result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
         ran = result.testsRun - len(result.skipped) - len(result.expectedFailures)
         ok = ok and result.wasSuccessful() and ran > 0  # skipped tests prove nothing
     Path(job["record"]).write_text(json.dumps({"nonce": job["nonce"], "ok": ok}))
