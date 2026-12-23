@@ -3289,3 +3289,25 @@ without its source; PEP 552), and refuses a symbolic link or submodule that main
 imported in its place). (3) A reviewer's pass rests on its runs at the head of the range or at its branch tip, never on a newer run at
 another commit it vouches for. *Reverse if:* the trial image gains a trusted copy of the runner outside the tree, which would make
 (1)'s protection of the runner unnecessary.
+
+### Parallel tests (pytest-xdist), 23 Dec 2026
+
+The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
+
+| Where | Workers | Wall time |
+| --- | --- | --- |
+| Login node (shared, busy) | none (serial) | 96 min 44 s |
+| Login node (shared, busy) | 16 | 13 to 15 min (four clean runs: 14:40, 13:30, 13:03, 14:34) |
+| GPU compute node (one whole node) | 32 | 11 min 48 s |
+| GPU compute node (one whole node) | 64 | 8 min 32 s |
+
+The command is `python -m pytest tests -q -p no:cacheprovider -m "not site" -n 16 --dist loadfile` from the `09c` environment; CI uses `-n auto --dist loadfile`. Use at most 16 workers on a shared login node. `pytest-xdist` is in the `dev` dependency group.
+
+What failed only in parallel or on a compute node, and what changed (tests and test helpers only; no library code):
+
+- **The real `podman-hpc` was called by tests.** `serve` and `Submission.clean_after_crash` list containers with the host's `/usr/bin/podman-hpc` through the cleaned `PATH` (`scoring.HOST_PATH`). On a compute node the real one fails (`Error: 'USER'`, and `/tmp/podman` does not exist), so nine tests failed there. Now the fake `podman-hpc` is put on `scoring.HOST_PATH` for every non-site test, and for the `serve` processes through `tests/host_podman/sitecustomize.py`.
+- **A socket file exists before it listens.** Tests that connected as soon as the proxy's socket file appeared got `ConnectError` under load. `helpers.serving` waits until a connection is accepted.
+- **Fixed timeouts.** The stall test gave a healthy child 0.5 s to start, the wind-down test measured "at once" against a 1.2 s grace, the nudge test set the agent idle while the fake `claude` was still writing its transcript, and one loop gave the fake scorer 100 steps with no pause. Each now waits for the event or uses a margin of seconds.
+- **Left-over processes.** `Lab.processes` now finds every process whose command line names the test's folder or whose working directory is below it (`serve_driver.py`, an agent's command), so the `lab` fixture ends them all. A session fixture kills and fails the run if any such process is still alive at the end. A per-test garbage collection makes a `ResourceWarning` fail the test that leaked the socket.
+
+Not reproduced: one failure of `test_the_flow_asserts_that_a_verdict_exists_was_released_and_seen_but_only_reports_which_one[not_judged]` in the first parallel run (the fake `serve` process stayed unreaped for two minutes after `kill -KILL`; it passed in every later run, and its whole file passes with 16 workers). Also not reproduced: the `ResourceWarning` that `test_summaries` showed once under load. Both look load-related; if either returns, the first thing to check is the process or socket that the failing test's helper left.

@@ -144,6 +144,9 @@ them with the `09c` environment's `python -m pytest -m site tests/site/test_wall
 after `source scripts/dev_env.sh` (the in-process fake scorer child must run under that interpreter), with
 `AUTORESEARCH_PRIVATE` set for the check of the repositories.
 
+The whole suite without the site tests runs in parallel (pytest-xdist), from the same environment, with
+`python -m pytest tests -q -p no:cacheprovider -m "not site" -n 16 --dist loadfile`; leave out `-n 16` for a serial run.
+
 | Proof item | Test | Status (15 Dec 2026) |
 | --- | --- | --- |
 | S6: from a container, resume a held queue, create an experiment, set a hold flag and post as the professor fail; a message stays the agent's own | `test_walls_site.py::test_s6_the_proxy_refuses_the_attack_routes_and_a_message_stays_the_agents_own` | Passed |

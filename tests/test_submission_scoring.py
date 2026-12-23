@@ -443,8 +443,12 @@ def test_two_stalls_hours_apart_do_not_fail_a_healthy_trial_only_stalls_in_a_row
     lab.sub.step()
     assert lab.sub.io_stalls == {ids[0]: 1}
     monkeypatch.setattr(rread, "CHILD", healthy)
+    monkeypatch.setattr(
+        rread, "READ_TIMEOUT_S", 30.0
+    )  # a healthy child may start slowly on a loaded machine
     lab.sub.step()  # the read comes back
     assert lab.sub.io_stalls == {} and lab.sub.state(ids[0]) == "running"
+    monkeypatch.setattr(rread, "READ_TIMEOUT_S", 0.5)
     monkeypatch.setattr(rread, "CHILD", stalled_child("time.sleep(60)"))
     lab.sub.step()  # hours later: one stall again, not the second
     assert lab.sub.state(ids[0]) == "running" and lab.sub.io_stalls == {ids[0]: 1}
