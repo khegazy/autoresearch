@@ -275,13 +275,18 @@ def boundary_rate(
     seeds: int,
     candidate: int = 1,
     max_pairs: int = 400,
+    shift: float | None = None,
 ) -> tuple[float, int]:
-    """Return the share of boundary comparisons that the rule accepts, from one arm's noise runs (``what_if``; spec Sec. 5.5.7, item 4).
+    """Return the share of comparisons that the rule accepts when one noise arm is shifted by ``shift``, from one arm's noise runs (``what_if``; spec Sec. 5.5.7, item 4).
+
+    With the default ``shift=None`` (shift by ``delta``) this is the boundary rate. With ``shift=0.0`` it is the rate of accepting a
+    change that improves nothing, which falls as ``delta`` grows; that second use is this lab's own addition, not a test of the
+    acceptance-rule guide (its test 1 only warns that a plain baseline-against-baseline run cannot check the stated rate).
 
     The boundary test of the acceptance-rule guide ("Tests to run on the rule before launch", item 1): the baseline is compared
     with a copy of itself whose scores are lower (better) by exactly ``delta``, and the rule should accept about its level. Here the
     baseline is the columns of ``grid`` (one column is one noise run, one seed): an ordered pair ``(A, B)`` of disjoint groups of
-    ``seeds`` columns gives one comparison, ``acceptance_test(B * exp(-delta), A, delta, alpha, candidate)``, so each arm's scores come
+    ``seeds`` columns gives one comparison, ``acceptance_test(B * exp(-shift), A, delta, alpha, candidate)``, so each arm's scores come
     from different runs and a seed's noise never sits in both arms. With few columns every ordered pair is used; otherwise
     ``max_pairs`` pairs are drawn from a generator with a fixed seed (the guide's "about 400 comparisons" pins a 5% rate to
     about one point), so the answer is the same each time it is asked.
@@ -298,6 +303,8 @@ def boundary_rate(
         Position of the candidate whose level is tested (default 1, the loosest).
     max_pairs : int
         The most comparisons made.
+    shift : float or None
+        Improvement, in natural-log units, given to the second arm; ``None`` means ``delta`` (the boundary test) and ``0.0`` means none.
 
     Returns
     -------
@@ -330,10 +337,11 @@ def boundary_rate(
             tuple(map(list, np.split(rng.permutation(runs)[: 2 * seeds], 2)))
             for _ in range(max_pairs)
         )
+    shift = delta if shift is None else shift
     accepted = made = 0
     for a, b in pairs:
         accepted += acceptance_test(
-            grid[:, list(b)] * np.exp(-delta), grid[:, list(a)], delta, alpha, candidate
+            grid[:, list(b)] * np.exp(-shift), grid[:, list(a)], delta, alpha, candidate
         ).accepted
         made += 1
     return accepted / made, made

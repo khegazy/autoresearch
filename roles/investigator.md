@@ -36,15 +36,19 @@ see why it was raised then. Your own report may be read by the owner, who decide
 
 1. `fault_real`: is the fault real? Reproduce it; say how.
 2. `results_changed`: which results would change status under the proposal, and whose are they?
-3. `acceptance_easier`: does the proposal make acceptance easier? Run the boundary test under the current and the
-   proposed criteria with the what-if tool and compare the two rates.
+3. `acceptance_easier`: does the proposal make acceptance easier? Run the what-if tool under the current and the
+   proposed criteria and compare the two `zero_improvement_rate` values (how often a change that improves nothing is
+   accepted). The `boundary_rate` checks that the rule keeps its stated level when the change is better by exactly
+   `delta`, so it does not depend on `delta` and cannot show that a smaller `delta` is easier.
 4. `planted_faults`: do the planted faults still fail under the proposal?
 5. `narrower_change`: is there a narrower change that fixes the fault and loosens nothing else?
 6. `raised_after_failure`: was the proposal raised after a particular result failed?
 7. `verdict_reason`: why your verdict, and what could you not check?
 
 Use `what_if` for these tests. Its `parameters` (`delta`, `alpha`, `seeds`) are the rule to test; the default is the
-study's proposal. Its `trials` (at most 20 visible trials, as one arm) are compared with the noise runs. With
+study's proposal. Its `trials` (at most 20 visible trials, as one arm) are compared with the noise runs, and the
+answer is `against_noise_runs`: a test of that arm against the noise runs, not a candidate's verdict and not a
+comparison with the current best. With
 `patch: true` it scores those trials again with the fault report's patch and returns a `WI` id at once; the results
 reach you later, through `what_if` with `run` alone and a news item. The scoring joins the visible queue, so it takes
 the time of any other visible scoring. With `patch: true, hidden: true` you ask the owner to run the patch on the

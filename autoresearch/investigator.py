@@ -330,10 +330,12 @@ class Investigator:
     # ---------------------------------------------------------------------------- what-if
 
     def what_if(self, agent: Agent, a: WhatIf) -> dict[str, Any]:
-        """Test the rule under other parameters on visible trials and the noise runs, or score visible trials with the fault's patch.
+        """Test the rule under other parameters on visible trials and the noise runs, or score visible trials with the fault's patch; ``against_noise_runs`` tests your trials as one arm against the noise runs, so it is not a candidate's verdict.
 
-        Returns, for visible trials, their scores and whether the rule would accept them as one arm against as many noise runs, under the current
-        and the given parameters; the boundary rates of both; and ``owner_only``, how many distinct existing candidates you named (that count
+        Returns, for visible trials, their scores and whether the rule would accept them as one arm against as many noise runs (``against_noise_runs``),
+        under the current and the given parameters; the boundary rates of both (the rule's level when the second arm is better by exactly ``delta``,
+        which does not depend on ``delta``); the zero-improvement rates of both (the share of noise-against-noise comparisons with no true
+        improvement that the rule accepts, which falls as ``delta`` grows); and ``owner_only``, how many distinct existing candidates you named (that count
         depends on the names alone, so no number of calls tells you a hidden score or when a hidden run ended).
         """
         sub, trials = self.sub, self.trials
@@ -371,7 +373,11 @@ class Investigator:
         )  # kept for the study's ``owner_only_candidates``
         try:
             cases, noise = trials.noise_grid(problem)
-            out["boundary_rate"] = {name: dict(zip(("rate", "comparisons"), boundary_rate(noise, p["delta"], p["alpha"], p["seeds"]), strict=True)) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
+            for key, shift in (
+                ("boundary_rate", None),
+                ("zero_improvement_rate", 0.0),
+            ):  # the second is the rate for a change that improves nothing; it depends on delta
+                out[key] = {name: dict(zip(("rate", "comparisons"), boundary_rate(noise, p["delta"], p["alpha"], p["seeds"], shift=shift), strict=True)) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
         for t in a.trials:
@@ -386,9 +392,9 @@ class Investigator:
                         "the trials score other cases than the noise runs, or there are more trials than noise runs"
                     )
                 outcome = {name: acceptance_test(arm, noise[:, : arm.shape[1]], p["delta"], p["alpha"], 1) for name, p in (("current", current), ("proposed", proposed))}  # fmt: skip
-                out["outcome"] = {name: {"accepted": v.accepted, "statistic": v.statistic, "upper_bound": v.upper_bound} for name, v in outcome.items()}  # fmt: skip
+                out["against_noise_runs"] = {name: {"accepted": v.accepted, "statistic": v.statistic, "upper_bound": v.upper_bound} for name, v in outcome.items()}  # fmt: skip
             except ValueError as error:
-                out["outcome"] = {"not_computed": str(error)}
+                out["against_noise_runs"] = {"not_computed": str(error)}
         if a.patch:
             fault, _ = sub.find(Request, assignment.target)
             sha = fault.fields.get("patch_sha256")

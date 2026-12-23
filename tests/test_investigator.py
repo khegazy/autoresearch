@@ -464,11 +464,15 @@ def test_what_if_returns_boundary_rates_and_outcomes_for_visible_trials(lab):
     arm = [plant_run(lab.p, "agent", 10 + i, state="counted", approach="A-001", cases={"c1": {"rel_l2": v}, "c2": {"rel_l2": v * 1.1}}) for i, v in enumerate((0.3, 0.32))]  # fmt: skip
     result = lab.call(agent, "what_if", trials=arm)
     assert result["ok"] and set(result["boundary_rate"]) == {"current", "proposed"}
+    assert set(result["zero_improvement_rate"]) == {"current", "proposed"}
+    assert (
+        "against_noise_runs" in result and "outcome" not in result
+    )  # renamed: it is not a verdict
     assert {k: v for k, v in result["boundary_rate"]["current"].items()}[
         "comparisons"
     ] > 0
     assert (
-        result["outcome"]["current"]["accepted"] is True
+        result["against_noise_runs"]["current"]["accepted"] is True
     )  # 0.3 against 0.5 is far better than delta
     assert [t["trial"] for t in result["trials"]] == arm and result["owner_only"] == 0
     assert (
@@ -500,6 +504,18 @@ def test_the_boundary_rate_is_the_rule_level_on_noise_with_a_known_answer():
     )  # every ordered pair of disjoint groups
 
 
+def test_the_zero_improvement_rate_falls_as_delta_grows_and_the_boundary_rate_does_not():
+    """Normal noise, no true improvement: a small delta accepts often, a large one almost never; the boundary rate stays near the level."""
+    rng = np.random.default_rng(2)
+    alpha, seeds = 0.2, 4
+    grid = np.exp(rng.normal(0.0, 0.1, size=(3, 40)))
+    zero = [boundary_rate(grid, d, alpha, seeds, shift=0.0)[0] for d in (0.0001, 0.05, 0.1, 0.5)]  # fmt: skip
+    assert zero[0] > 0.1 and zero == sorted(zero, reverse=True) and zero[-1] < 0.01
+    assert boundary_rate(grid, 0.05, alpha, seeds, shift=0.05) == boundary_rate(grid, 0.05, alpha, seeds)  # fmt: skip
+    near_level = [boundary_rate(grid, d, alpha, seeds)[0] for d in (0.01, 0.1, 0.5)]
+    assert max(near_level) - min(near_level) < 0.04 and all(abs(r - candidate_level(alpha, 1) * 0.84) < 0.04 for r in near_level)  # fmt: skip
+
+
 def test_the_boundary_rate_moves_with_the_parameters(lab):
     noise_runs(lab)
     _, _, agent = study(lab)
@@ -509,6 +525,9 @@ def test_the_boundary_rate_moves_with_the_parameters(lab):
     ]
     assert loose["proposed"]["rate"] >= strict["proposed"]["rate"]
     assert strict["current"] == loose["current"]
+    zero = [lab.call(agent, "what_if", parameters={"alpha": 0.5, "delta": d})["zero_improvement_rate"] for d in (0.001, 5.0)]  # fmt: skip
+    assert zero[0]["proposed"]["rate"] > zero[1]["proposed"]["rate"] == 0.0
+    assert zero[0]["current"] == zero[1]["current"]
 
 
 def test_what_if_needs_enough_noise_runs(lab):
