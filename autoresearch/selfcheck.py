@@ -16,15 +16,17 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import get_args
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from autoresearch.agent import check_private
 from autoresearch.backup import list_backups, read_backup
-from autoresearch.lab_manager import PUBLIC_REPO, load_config
+from autoresearch.lab_manager import PUBLIC_REPO, LabYaml, SiteYaml, load_config
 from autoresearch.submission import (
     HiddenInputError,
+    PlantedMethod,
     Settings,
     read_case_set,
     read_planted_methods,
@@ -33,6 +35,30 @@ from autoresearch.submission import (
 # The same smoke test as scripts/install_the_lab_api.sh: the patched executor is the one installed.
 _PATCHED = "from the_lab.executors.slurm import SlurmExecutor as S; assert hasattr(S, 'abandon_submission') and hasattr(S, 'find_job')"
 _NO_TESTS_COLLECTED = 5  # pytest's exit code when ``-m selfcheck`` selects nothing
+
+
+def models_of(annotation: object) -> tuple[type[BaseModel], ...]:
+    """Return the pydantic models a field's type names (``list[M]``, ``M | None`` and ``dict[str, M]`` all give ``(M,)``)."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return (annotation,)
+    return tuple(m for arg in get_args(annotation) for m in models_of(arg))
+
+
+def safe_loc(models: tuple[type[BaseModel], ...], loc: tuple[int | str, ...]) -> str:
+    """Return a validation error's location with every word of the file replaced: a name stays only if a model on the path declares it.
+
+    An integer (a list index) stays. A field name declared by one of ``models`` stays, and the models become those its type names;
+    any other string, a key of a mapping (``overrides.<key>``, an unknown key) or a name of a union member, is ``<key>``.
+    """
+    parts = []
+    for part in loc:
+        field = next((m.model_fields[part] for m in models if part in m.model_fields), None) if isinstance(part, str) else None  # fmt: skip
+        if field is not None:
+            models = models_of(field.annotation)
+        parts.append(
+            str(part) if isinstance(part, int) or field is not None else "<key>"
+        )
+    return ".".join(parts)
 
 
 def self_check(
@@ -79,13 +105,17 @@ def self_check(
     results: list[tuple[str, str, str]] = []
 
     def step(
-        name: str, check: Callable[[], str | tuple[str, str]], file: str | None = None
+        name: str,
+        check: Callable[[], str | tuple[str, str]],
+        file: str | None = None,
+        models: tuple[type[BaseModel], ...] = (),
     ) -> None:
         """Run ``check``; it returns its detail, or ``(status, detail)`` for a status other than PASS (``NOTE`` does not fail the check).
 
         A check that reads a file of the lab's own (``file``) never prints the error's text, which can echo the file (a pydantic error
         holds its input, a YAML error a line of it): only the error's type and the file, and what holds no content: for a pydantic error each
-        error's location and type, for a YAML error the line number, for a :class:`HiddenInputError` its ``kind``.
+        error's location and type (:func:`safe_loc` against ``models``, the models the file is read into), for a YAML error the line number,
+        for a :class:`HiddenInputError` its ``kind``.
         """
         try:
             done = check()
@@ -98,8 +128,7 @@ def self_check(
             detail, extra = f"{type(error).__name__}: {error}", ""
             if file is not None:
                 if isinstance(error, ValidationError):
-                    # an unknown key is a word of the file: its location is the folder it is in
-                    extra = "; ".join(f"{'.'.join(map(str, e['loc'][:-1] if e['type'] == 'extra_forbidden' else e['loc']))} {e['type']}" for e in error.errors())  # fmt: skip
+                    extra = "; ".join(f"{safe_loc(models, e['loc'])} {e['type']}" for e in error.errors())  # fmt: skip
                 elif isinstance(error, yaml.YAMLError) and getattr(
                     error, "problem_mark", None
                 ):
@@ -116,6 +145,7 @@ def self_check(
         "configuration loads",
         lambda: holder.extend(load_config(private)) or str(private / "lab.yaml"),
         "lab.yaml or the site file",
+        (LabYaml, SiteYaml),
     )
     if holder:
         lab = holder[0]
@@ -174,6 +204,7 @@ def self_check(
                     or "lab.yaml"
                 ),
                 "lab.yaml",
+                (Settings,),
             )
             if settings:
                 case_set = settings[0].project.case_set
@@ -199,6 +230,7 @@ def self_check(
                     "the planted methods load on the case set",
                     planted,
                     "methods/planted.yaml",
+                    (PlantedMethod,),
                 )
                 if github := settings[0].github:
                     step(
