@@ -3290,6 +3290,21 @@ imported in its place). (3) A reviewer's pass rests on its runs at the head of t
 another commit it vouches for. *Reverse if:* the trial image gains a trusted copy of the runner outside the tree, which would make
 (1)'s protection of the runner unnecessary.
 
+**D-149. The role texts against the code, and what the review of them found (package Z, task Z6, the lead, 23 Dec 2026).** The
+student, postdoc, skeptic, reviewer and investigator role files were rewritten sentence by sentence against the code they describe;
+every earlier rule survives. Five rulings came with it. (1) An audit's `rederived` values `reported` and `recomputed` are text, as the
+report and the recomputation show them; a number is refused. (2) `LabYaml` refuses `lab.phase` 2 or more unless every role in
+`CHECKER_ROLES` has a model, from the active profile or an override by role. (3) A `review_test` run is judged by its exit code alone:
+it fails if its state is `failed` or its exit code is not 0, and a finished run with exit code 0 passes although the scorer ends it
+`invalid` (it writes no `prediction.npy`). Before this, `Checkers.own_test_runs` counted `invalid` as failed, so no real review could
+pass; the unit tests had ended passing runs as `scored`, which never happens at the site, and now end them `invalid`. (4)
+`audit.submitted` and `review.submitted` are addressed to the problem's postdoc as well as the author, because the postdoc waits for
+them before it accepts a report. (5) The review runner writes its `unittest` report to standard error, whose tail `get_trial` shows, so
+a reviewer sees which tests failed; an `unreviewed` refusal that names no review says to call `request_review`; "hold" means only
+`reply_request`'s flag. The Claude site tests of the checkers (`tests/site/test_checkers_claude_site.py`) use the lab's own checker
+model and include a clean case the reviewer must pass. *Reverse if:* a review test learns to write a scored output, which would let its
+state carry the verdict.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
