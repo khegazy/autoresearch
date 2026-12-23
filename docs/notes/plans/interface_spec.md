@@ -236,7 +236,7 @@ run on (Plan L238). **Proposed**; recorded as a decision once the owner approves
 | | `<pa>/autoresearch/<launcher>` → `/opt/lab/run_trial.py` | ro | |
 | | `trials/<id>/out` → `/out` | rw | The only writable path |
 | | public data → `/data` | ro | When the template names data |
-| | `trials/<H-id>/cases/` → `/cases` | ro | Kinds `full_eval` and `locked_test` only: copies of the hidden case **inputs** the run needs, never references |
+| | `trials/<H-id>/cases/` → `/cases` | ro | Kinds `full_eval`, `locked_test` and `planted` only: copies of the hidden case **inputs** the run needs (a planted run: its own case's only), never references |
 | | `trials/<L-id>/methods/` → `/private`, on `PYTHONPATH` | ro | Kind `planted` only, which runs the problem's baseline commit and never an agent's commit (Section 3.4). Copies of the method files that run names, loaded by `_target_` (D-019) |
 | Scorer | `trials/<id>/out` → `/in` | ro | `--network=none` (Plan L620-623), `--cap-drop=all`, `no-new-privileges` and the agent launcher's `CONTAINER_LIMITS` (seccomp profile, podman-hpc hook off, read-only image, 1 GiB `/tmp`, 64 MiB `/dev/shm`, 4 GiB, 512 processes); `HOME=/tmp`. **Image: the trial's own image** (`inputs.json` `image`), run as `<entry[0]> -I -B /opt/lab/scorer.py`, with the request on standard input (D-028). The scorer reads `/in` under R-READ |
 | | `trials/<id>/score/eval/` → `/eval` | ro | Copy of the working evaluator at its pinned commit (`git archive` from the lab clone), or of `private/<lab>/evaluator` for hidden kinds. With a fault report's patch (Phase 2): the public evaluator exported at its pinned commit, the patch applied, and for a hidden run the private evaluator laid over it, in that order, all lab-side before the mount; `/in` is then a staged copy of the run's saved outputs (`state/outputs/<H-id>/` for a hidden run; Section 5.5.7) |
@@ -556,7 +556,7 @@ skeptic, reviewer or investigator (Section 5.5.1). A tool call is counted when t
 count time the agent was paused or one of its own trials was in flight (`pending` to `running`;
 revision 6 review, finding 8). A reviewer's tool-call limit grows with the size of its diff
 (Section 5.5.1, item 3). The values are **provisional** guesses, to be set from the usage
-measured in package Z's rehearsal.
+measured in the Claude site tests (turn and time limits) and in package Z's rehearsal (memory, one session per role; D-146).
 
 | Key | Default | Meaning | From phase |
 | --- | --- | --- | --- |
@@ -576,6 +576,7 @@ measured in package Z's rehearsal.
 | `lab_manager.lab_idle_minutes` | 30 | Nothing in flight and no student's turn for this long → `lab.idle` (urgent) | Q-FLOW-3 |
 | `lab_manager.stop_grace_minutes` | 10 | Wind-down time before a session is ended (Plan L751). A float, so tests can use fractions of a minute (`docs/design/sessions.qmd` Section 9) | |
 | `lab_manager.admission_min_free_gib` | 4 | Free memory below this delays session starts, postdoc first (Plan L787; GiB per C-70). A float. **Free memory** is the smaller of `/proc/meminfo` `MemAvailable` and the tightest cgroup limit up the user's tree, found from `/proc/self/cgroup` (each level's `memory.max` minus `memory.current` plus `inactive_file`, Linux `Documentation/admin-guide/cgroup-v2.rst`). Measured on a login node: `MemAvailable` about 375 GiB, the user slice's `memory.max` 30 GiB, so `MemAvailable` alone would admit agents until the owner's processes were killed (ruling of the lead agent, 13 Dec 2026; D-029). Package 9a reads the fixed folder `/sys/fs/cgroup/user.slice/user-<uid>.slice`; package 9c walks the tree | |
+| `lab_manager.scripted` | `{}` | Test labs only (`lab.professor: stand_in`; refused otherwise), private repository only: `{<slot>: {command: [...], role_file: <absolute path>}}`, where `<slot>` is a student slot `student1` to `student8` (its successors, `student3-g2`, stay scripted) or a role. The slot's containers run `command` instead of `claude`, with `role_file` mounted at `/opt/lab/role.md`, and the placeholder token `REHEARSAL-NO-TOKEN` whatever the token file holds; every other agent runs the real `claude` with the real token. The role file must lie outside the public repository, in no folder an agent's or the stand-in's container mounts or that the lab copies into one (the stand-in's materials, a template's `data`), in no secrets folder and not beside the W&B key, with no colon, comma or space in its path, and be mode 600 in a mode-700 folder of the owner's: checked at load, by `serve` before the lock and at every start. A failed check of it at a start fails exactly as a container that did not come up (same error text and record); the reason is in the lab manager's log only. A `reload` that changes the key is refused. Which slot is scripted is never in an event, console page, digest or tool: `serve` names it in its own log only. `lab_manager.agent_command` keeps its lab-wide meaning, and a slot entry wins over it | D-147 |
 | `digest.time`, `digest.timezone` | `07:00`, `America/Los_Angeles` | Plan L1095. The daily digest is Phase 1 (Plan L1274), minimal (Section 8) | |
 | `away.max_students`, `away.pause_order` | 1, `newest_first` | C-64 | 3 |
 | `pings.slack` | bool | `true` if `secrets/slack_webhook` (Section 1.2) holds the webhook. The stand-in's inbox needs no setting: it is `<paths.scratch>/standin/inbox` (Section 1.2) | |
@@ -2064,14 +2065,24 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    `budget.lab_checks` event). The text never says which runs. A planted job holds a job slot from
    its submission, so it can delay other problems' noise jobs and students' visible jobs, which then
    show `waiting_for: total_jobs`; this is item 7 of `issues/hidden_run_timing_paths.md`.
+   Each planted method names one hidden case (`case`, a key of `hidden/<project.case_set>/cases.yaml`; D-145). Its run is
+   made with that case's Hydra overrides followed by the method's own, and its folder holds that case's inputs only (`cases/`,
+   mounted at `/cases`, without the other cases' entries) and the private `methods/` (`/private`). The private evaluator therefore
+   scores a planted run like a `full_eval` run: on exactly one case, read from the run's overrides. A planted run never holds `refs/`.
 3. **Planted check.** After scoring, each planted run's score is compared with the expected
    outcome of its method (kept with the methods in the private repository, D-019); a mismatch raises
    `planted.failed` to the owner only (Section 8): `data.reason: wrong_answer` for a score outside
    the bounds, an unknown method or a run that ended with no score, and `lab_fault` for a run the lab
    lost (`node_fault`, `submit_lost`, `scorer_error`, `lab_io`, `job_lost`; not retried). The score is read from the
-   record of the current evaluator versions only. The methods file is read once for each pass; if
+   record of the current evaluator versions only. A run is matched to its method by its overrides (the case's and the method's),
+   and the score is the primary score on the method's case. The methods file is read once for each pass; if
    it is unusable the owner gets one `planted.failed` with `reason: bad_methods`, no planted run is
-   made or checked until it is fixed, and the noise runs are made all the same.
+   made or checked until it is fixed, and the noise runs are made all the same. A file is unusable when it cannot be parsed, a
+   method lacks `case` or names a case the case set lacks, a method sets a key its case sets (a leading `+` included), an override
+   value is one Hydra cannot take, a bound is not finite or `min` exceeds `max`, two methods have the same merged overrides, or two
+   methods marked `baseline: true` (a do-nothing method) share a case. The owner's evaluation-change page (Section 5.5.7) compares
+   each planted run's score with that of the baseline method's run on the same case, and shows "not computed" when there is none
+   or a score is not positive.
 4. **Phase upgrade** (finding 18). When `lab.phase` is raised to 2, each open problem without noise
    runs gets its opening runs as above before its next `allocate_budget`, which is refused until
    its `problem.ready`; shares already allocated stay.
@@ -2948,7 +2959,7 @@ These points stay open until the phase or package named.
 | Heavy scoring | A scorer that needs a GPU, as a hidden-server kind with its own job (D-014 names heavy scoring). Deferred past Phase 2 to the first project that needs it; the test problem does not (phase2 Sec. 2.16) |
 | Planted runs (closed, revision 6) | Merged agent code never changes them: planted runs keep each problem's `baseline_commit`, which never changes; the tuned and fixed versions are the problem's reference, derived from candidate records and `reference_change` decisions and kept on the lab branch `lab/reference/<P>` (phase2 Sec. 2.5, item 6; Section 5.5.4) |
 | GitHub (Phase 2) | Whether C-32's fine-grained token is refused a merge into the protected `main` (spike SP-gh, once the owner saves the token). The lab uses GitHub's REST API with `httpx` and git over HTTPS, so no `gh` program is needed (Section 5.5.6). SP-gh also verifies what Section 5.5.6 writes from documentation: a push over HTTPS from a login node with the fine-grained token through the credential helper, the user name to give, and the four endpoints (create, update or close, list, merge) |
-| Checker limits (Phase 2) | The values of `checkers.*` and one session per role are guesses, to be set from package Z's rehearsal (Section 2.3; Section 5.5.1) |
+| Checker limits (Phase 2) | The values of `checkers.*` and one session per role are guesses, to be set from the Claude site tests (turns, minutes) and package Z's rehearsal (memory, one session per role; D-146) (Section 2.3; Section 5.5.1) |
 | Hidden outputs for re-scoring (closed, revision 6 review) | Each `H-` run's declared output files are copied at scoring time to `state/outputs/<H-id>/` on home, capped per run by `outputs.max_bytes` and in total by `evaluation.keep_hidden_outputs_gib`; runs beyond the cap are listed as "not kept" (Section 5.5.7, item 7) |
 | Slurm budget | Whether NERSC counts in-job `srun` step launches in the 2-per-minute guidance (Section 4.2); a split rule for two instances at one site (Section 2.2) |
 | W&B upload (closed, D-072) | Decided by the owner (Q-UI-4, choice C): the lab uploads its own numbers from the login node with W&B's Python library, in a killable child that alone holds the key; no file a trial wrote is parsed, so `wandb sync`'s following of links (review M2) does not arise. W&B documents no key limited to one project, so the owner uses a team-scoped service account in a team that holds only the lab's project (Q-UI-17, decided; a setup step on `docs/user/setup.qmd`) |

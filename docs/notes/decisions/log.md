@@ -3153,3 +3153,64 @@ same function (`owner_section`, through `section_numbers`), so a typed number th
 limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
 page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
 cached.
+
+**D-145. A planted run runs on one hidden case (package Z, task Z1, 23 Dec 2026).** `PlantedMethod` (the private `planted.yaml`)
+has a required `case`. The run is made with the case's Hydra overrides, then the method's own; a method may not set a key its case
+sets. Its folder holds that case's inputs only (`cases/`, at `/cases`; the other cases' entries are left out) and the private
+`methods/` (`/private`), and `Submission.planted_method` is the one matcher of a run to its method, by the merged overrides. The reason:
+the private evaluator scores on exactly one hidden case, read from the run's overrides, so a planted run is scored as a `full_eval` run
+is (Z plan Q1 (a): one case per method keeps the three planted methods one job of 3 and inside `jobs.total_max`). A bad methods file is
+one `bad_methods` at load, never an error at every step: a missing or unknown case, a clashing key (a leading `+` included), an override
+value Hydra cannot take (`trial.override_arg`), a bound that is not finite or a `min` above `max`, two methods with the same merged
+overrides, or two baseline methods on one case. *Addendum (package G's planted answer):* `PlantedMethod.baseline` marks a do-nothing
+method, at most one per case; the owner's `planted` section compares each planted run with the baseline method's run on the same case
+(replacing D-142's comparison with the visible noise runs) and reads "not computed", never a flag, when there is no scored baseline run
+or a score is not positive. Rendering the owner's page sends no event; only the step tells the owner of an unusable file. The planted
+case names join the hidden-case list of `Console.refuse_hidden_numbers`. *Reverse if:* the owner wants planted runs on every hidden
+case (methods times cases runs, above `jobs.total_max` at an opening).
+
+**D-146. Package Z's plan: the lead's answers to its open questions (23 Dec 2026).** Plan of package Z, Section 7, all recommendations
+accepted. (Q1) A planted run uses one case per method (D-145). (Q2) The planted bounds are set by the private material's builder from one
+measurement job on each method's case, with a margin, and are kept only in the private repository; the stand-in never sees them.
+(Q3) The scripted slot is named by a slot key, so a successor stays scripted (D-147). (Q4) The rehearsal's public scenarios use made-up
+defects; the acceptance run's own defects, and the checker scenarios that name them, live only in the private repository's `planter/`
+and run once in the site rehearsal, because real agents can read this public repository. (Q5) The scripted rehearsal runs before the
+Claude site tests: it costs no Claude usage and finds mechanical faults first. (Q6) The checker limits come from the Claude site tests
+(turns, minutes) and from the rehearsal (memory, one session per role); the spec's wording is amended to say so. (Q7) The stand-in
+confirms or sets `overfit_gap` from its materials before the phase is raised, may revise it once the noise runs are scored, and the
+value is frozen before the planter's first nomination (*mine*). (Q8) The planter's items are released one at a time; an item the
+postdoc blocks counts as "not planted", not as a miss, and is repeated with a new problem; the lead never steers the postdoc toward the
+planter's slot through the stand-in, because that would tell the stand-in who plants. *Reverse if:* the owner answers any of them
+otherwise.
+
+**D-147. One scripted agent in a test lab (package Z, task Z3, 23 Dec 2026).** `lab_manager.scripted` lets one agent slot of a test
+lab (`lab.professor: stand_in`) run a scripted command with its own role file and the placeholder token, while every other agent runs
+the real `claude` with the real token (phase2 Sec. 5.4, row Z). The key names the slot (`student3`) or a role, so a successor
+(`student3-g2`) stays scripted; an exact agent id would have let the lab start a real `claude` for the successor after the planter's
+first approach ended (D-146, Q3). The one token rule is `agent.read_claude_token`, which gains `slot_scripted`: the scripted launch gets
+`REHEARSAL_TOKEN`, never the file's content; the old lab-wide rules are unchanged (a placeholder with a real `claude` is refused, a real
+token with a lab-wide command or `usage.probe_command` is refused). The role file is mounted in its own container only. Because every
+container runs as the owner's user id, the mounts alone decide what an agent can read, so the role file may not lie in any folder an
+agent's or the stand-in's container mounts or that the lab copies into one (the stand-in's materials, a template's `data`), in a
+secrets folder or beside the W&B key, nor under the public repository; and its path must be mountable. A reload that changes the key is
+refused. The scripted slot is named only in the serve log, never in an event: `lab_manager.restarted` reaches the stand-in's inbox and
+the journal, and the stand-in or the postdoc must not be able to tell which agent is the planter (security finding on the first commit;
+adversarial review). For the same reason a failed check of the role file at a start fails exactly as a container that did not come up
+(one helper builds both error texts; the same record), with the reason in the lab manager's log only, and the scripted command must
+print nothing that marks it as scripted, since an `agent.died` event carries the last pane text. A test lab that sets
+`usage.probe_command` cannot also run a real `claude` for another slot (the probe needs the placeholder in the token file).
+*Reverse if:* the owner wants the scripted slots visible to the owner in an event (needs an owner-only event class that `Pinger.route`
+keeps off the stand-in), or wants more than one role file per slot.
+
+**D-148. The review test and gate 3 after the security scans (the lead, 23 Dec 2026).** A reviewer's `review_test` runs the problem's
+runner inside the student's tree, so the runner and gate 3 must keep that tree's code out of the part that decides pass or fail.
+(1) The runner starts as `python -P poisson1d/run_tests.py`, parent and child: in the trial image `runpy` imports `types` after the
+working folder is on the path, so with `-m` a `types.py` of the tree ran before the runner's first line and turned a failing test into
+exit 0 (shown in the image); a guard inside the module cannot stop that. The child puts the folder on the path only just before it
+loads the tests, and the runner refuses to start without `-P`. Code the tests import can still forge a pass in-process; the reviewer
+reads the tests for that. The test lab protects the runner, its config, the package's `__init__.py` and the shipped tests. (2) Gate 3
+treats a compiled `.pyc` or `.so` of a protected module's name as a shadow, refuses any `__pycache__` (an unchecked-hash `.pyc` runs
+without its source; PEP 552), and refuses a symbolic link or submodule that main does not have (a link named like a protected module is
+imported in its place). (3) A reviewer's pass rests on its runs at the head of the range or at its branch tip, never on a newer run at
+another commit it vouches for. *Reverse if:* the trial image gains a trusted copy of the runner outside the tree, which would make
+(1)'s protection of the runner unnecessary.
