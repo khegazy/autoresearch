@@ -13,11 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import FlowTools
 from autoresearch.git_fetch import FetchRefused
 from autoresearch.lab_manager import _lab_tools, _refusal_monitor
 from autoresearch.pings import Channels, PingConfig, RefusalMonitor
 from autoresearch.proxy import Refusal as ProxyRefusal
 from autoresearch.records import Approach, find_record
+from autoresearch.submission import Submission
+from autoresearch.trial_tools import TrialTools
 
 from helpers import PROXY_AGENTS, make_submission
 
@@ -126,6 +129,22 @@ def test_without_a_submission_only_the_resume_hook_is_served(tmp_path):
     )
     parts.step()
     assert parts.lab_threads() == set()
+
+
+def test_one_part_that_fails_does_not_stop_the_other_steps_of_the_lab(
+    tmp_path, monkeypatch, caplog
+):
+    ran = []
+
+    def boom(self):
+        raise RuntimeError("the submission step is broken")
+
+    monkeypatch.setattr(Submission, "step", boom)
+    monkeypatch.setattr(TrialTools, "step", lambda self: ran.append("trials"))
+    monkeypatch.setattr(FlowTools, "step", lambda self: ran.append("flow"))
+    lab = wired(tmp_path)
+    lab.parts.step()
+    assert ran == ["trials", "flow"] and "the submission step is broken" in caplog.text
 
 
 def test_a_resumed_sessions_catch_up_comes_from_the_view(tmp_path):

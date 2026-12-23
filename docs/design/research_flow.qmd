@@ -336,8 +336,8 @@ flowchart TD
   - *Limit* (D-052, D-053): at most `ablation.max_rounds` rounds, 2 by default, set in the lab
     configuration, all on the working evaluation. One round is one batch: the planned ablated
     versions run together with the full approach; after reading the results the agent may plan
-    one more. How the lab counts a round is not yet specified
-    (`docs/notes/issues/rounds_are_not_counted.md`).
+    one more. The lab counts the rounds of the baseline's start refinement (`comparison`, gate 8a;
+    [Submission](submission.qmd), Section 21); ablation rounds are not counted yet.
 - **Next approach** is what the Plan calls Stage 3 (Plan L265-275). It happens to one student
   slot when its approach ends, not to the whole lab at once: the fresh agent reads the handoff
   note and everyone's Good results and Bad logs, and agrees its next approach with the

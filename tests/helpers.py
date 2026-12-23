@@ -385,6 +385,7 @@ SUBMISSION_LAB = {
     },
     "students": {"max_jobs": 2}, "jobs": {"total_max": 4}, "communication": {"max_open_requests": 3}, "packing": {"wait_minutes": 0},
     "acceptance": {"primary_score": {"name": "rel_l2"}, "delta": 0.05, "alpha": 0.05, "seeds": 4},
+    "evaluation": {"noise_run": {"template": "poisson", "steps": 100}},  # required from phase 2 (spec Sec. 2.3); unused at phase 1
     "project": {"protected_files": ["evaluate.py"], "case_set": "sel-v1", "working_evaluator": {"path": "evaluate.py", "commit": "a" * 40}},
 }  # fmt: skip
 SUBMISSION_SITE = {
@@ -652,6 +653,7 @@ def make_phase1(tmp_path: Path, **kwargs):
         agent
     )  # as ``serve`` wires it
     lab.tools, lab.refusals = TrialTools(lab.sub), []
+    lab.sub.reference = lab.tools.reference  # as ``serve`` wires it
     lab.view = LabView(lab.sub, lab.tools, lab.sessions)
     lab.posts, lab.writes, lab.write_limit = (
         lab.api.posts,
