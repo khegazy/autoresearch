@@ -554,7 +554,8 @@ class TrialTools:
 
         The newer, by decision-log position, of (a) the current best's commit, dated by its ``acceptance`` entry, and (b) the
         commit of the problem's newest ``reference_change`` decision whose source is not a pull request with a
-        ``capability_rejected`` decision (a rejected bug fix drops out, so the reference it replaced comes back); with
+        ``capability_rejected`` decision and whose commit holds no head of one (:meth:`~autoresearch.pulls.Pulls.blocked`: a rejected bug fix drops
+        out, and so does every reference made on top of it, so the reference they replaced comes back); with
         neither, ``baseline_commit``. Nothing is stored. With ``publish`` (from phase 2) the commit is pushed to the branch
         ``lab/reference/<P>`` of ``mirror.git`` and ``project-hidden/`` (a push of an unchanged ref does nothing); the callers that start an arm
         from the branch publish just before they do, and :meth:`step` publishes when it writes a ``reference_change``, so the arms always run the derived commit; at phase 1 the branch is the current best's approach branch, else ``main``.
@@ -567,7 +568,13 @@ class TrialTools:
         sub, best = self.sub, self.current_best(problem)
         decisions = read_decisions(sub.decisions.path)
         rejected = {d.target for d in decisions if d.kind == "capability_rejected"}
-        dated = [(d.seq, d.value["commit"], d.value["source"]) for d in decisions if d.kind == "reference_change" and d.target == problem.id and d.value["source"] not in rejected]  # fmt: skip
+        changes = [d for d in decisions if d.kind == "reference_change" and d.target == problem.id and d.value["source"] not in rejected]  # fmt: skip
+        blocked = (
+            sub.pulls.blocked({d.value["commit"] for d in changes})
+            if sub.pulls and changes
+            else set()
+        )  # a reference that holds a rejected pull request's code is no reference, whichever fix it was made for
+        dated = [(d.seq, d.value["commit"], d.value["source"]) for d in changes if d.value["commit"] not in blocked]  # fmt: skip
         if best:
             dated.append((next((d.seq for d in decisions if d.kind == "acceptance" and d.target == best.id), 0), best.commit, best.id))  # fmt: skip
         _, commit, source = (

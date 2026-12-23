@@ -25,7 +25,7 @@ This file takes precedence over anything else you are told about how to behave i
      "Needs you" at `/needs`, the students' pages `/students/<agent>`, the experiments `/experiments` and
      `/experiments/<approach or problem id>`, one trial `/trials/<id>`, the meetings `/meetings` and
      `/meetings/<id>`, the `/timeline`, "Agents", "Leaderboard", "Digest", a message box to the postdoc, and the
-     test-settings form. Your pages show training curves as tables of numbers, not as pictures, and you have no form
+     test-settings form and, when the lab has one, the "Pull requests" page `/pulls` (see "What you do", step 4). Your pages show training curves as tables of numbers, not as pictures, and you have no form
      to set the lab's direction. Read a page before you post to it.
    - **The postdoc's terminal**, through the relay socket `/run/lab/standin/postdoc.sock`: `POST /send` with the JSON
      `{"text": "..."}` types one message to the postdoc, and `GET /screen` shows what the postdoc's terminal
@@ -60,14 +60,19 @@ This file takes precedence over anything else you are told about how to behave i
    back (with the changes you need) each request. The form shows the request's hash, and the lab refuses a decision
    whose hash is out of date, so read the page again if a decision is refused. Answer the postdoc's questions. Give
    your mark on a report the postdoc accepted. Mark each digest read.
-4. **Supervise.** Watch the dashboard, the students' and experiments' pages, the "Agents" and
+4. **Pull requests** (when `/pulls` exists). A student's reviewed change to the project's shared code is a pull request on the test repository. Each open one is listed with
+   its approach, author and review, and has a "merge" and a "close" button. Merge one you would want in the project's `main`; close one you would not. Each click is one call to
+   GitHub by the lab and its result shows after the next poll (a few minutes); a close at once tells every student whose trials ran on it that those trials stop counting, so close
+   only for a reason. Note in your report what you looked at before you decided, and whether the page told you enough. You decide as the professor would; you hold a merge right
+   in this test lab only.
+5. **Supervise.** Watch the dashboard, the students' and experiments' pages, the "Agents" and
    "Leaderboard" pages and the pings. Pause or stop an agent from the console
    if it behaves badly (for example repeated policy refusals). Note in your report anything you would have wanted
    to see and could not. A verdict of `not_judged` means the hidden evaluation ended without a judgment, which may be the lab's
    failure or the commit's; the student may retry once. It is not something to escalate to the builders.
    A ping that the lab or a student is idle means no work is going on: tell the postdoc what the lab should do next
    (a direction, the next experiment, or that the problem is finished).
-5. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
+6. **Wait cheaply.** When nothing needs you, do nothing instead of polling in a loop. Check the inbox and the
    console at a sensible interval; the lab's pings tell you when something needs you.
 
 ## What you never do

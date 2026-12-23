@@ -133,6 +133,7 @@ if (
 ):  # ``library`` and ``checkers`` import ``trial_tools``, which imports this module
     from autoresearch.checkers import Checkers
     from autoresearch.library import Library
+    from autoresearch.pulls import Pulls
 
 logger = logging.getLogger(__name__)
 
@@ -423,6 +424,29 @@ class DigestConfig(Keys):
         return value
 
 
+SecretFile = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+    ),
+]  # a path below the private repository (``wandb.key_file``, ``github.token_file``): no ``..``, no leading slash
+
+
+class GitHub(Keys):
+    """``github`` of ``lab.yaml`` (Sec. 2.3, 5.5.6; D-143): the project's GitHub repository, from phase 2. ``null`` (the default of ``Settings.github``) means no pull requests.
+
+    ``repo`` is ``<owner>/<name>`` on github.com. ``token_file`` (``secrets/github_token``) and ``merge_token_file`` (``secrets/github_merge_token``, test labs only; the
+    start refuses it unless ``lab.professor`` is ``stand_in``) are relative to the private repository and must be regular files of the owner with mode 600
+    (:func:`autoresearch.agent.check_private`); the lab reads one only at the moment of a call. ``poll_minutes`` spaces the lab's reads of its open pull requests.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    repo: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")]  # fmt: skip
+    token_file: SecretFile
+    merge_token_file: SecretFile | None = None
+    poll_minutes: int = Field(5, ge=1)
+
+
 WANDB_APP = "https://wandb.ai"  # where a run's page is; it redirects to the vendor's current host (checked 16 Dec 2026, D-072)
 _WANDB_NAME = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"  # an entity or project, in a link and in ``wandb.init``: narrower than W&B's own names (a space is refused), and never one of ``/ \ # ? % :``
 
@@ -438,12 +462,7 @@ class Wandb(Keys):
     model_config = ConfigDict(extra="forbid", frozen=True)
     entity: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
     project: Annotated[str, StringConstraints(pattern=_WANDB_NAME)]
-    key_file: Annotated[
-        str,
-        StringConstraints(
-            pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
-        ),
-    ]
+    key_file: SecretFile
     every_minutes: int = Field(60, ge=1)
 
     def url(self, run_id: str) -> str:
@@ -478,7 +497,17 @@ class Settings(Keys):
     digest: DigestConfig = DigestConfig()
     refinement: RefinementLimits = RefinementLimits()
     wandb: Wandb | None = None
+    github: GitHub | None = None
     library: LibraryKeys = LibraryKeys()
+
+    @model_validator(mode="after")
+    def _github_from_phase_2(self) -> Settings:
+        """``github`` is a phase 2 key (spec Sec. 2.3); the lab has no pull requests before it."""
+        if self.github is not None and self.lab.phase < 2:
+            raise ValueError(
+                "github is a phase 2 setting: set lab.phase to 2 or more, or remove it"
+            )
+        return self
 
     @model_validator(mode="after")
     def _phase2_noise_runs(self) -> Settings:
@@ -826,6 +855,9 @@ class Submission:
         )
         self.checkers: Checkers | None = (
             None  # set by ``Checkers.__init__``: the tools that start a review at a trigger (phase 2, spec Sec. 5.5.3) reach it here
+        )
+        self.pulls: Pulls | None = (
+            None  # set by ``Pulls.__init__`` (phase 2, spec Sec. 5.5.6): a run record names the pull requests its commit holds
         )
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
@@ -1896,6 +1928,9 @@ class Submission:
                 raise ValueError(
                     f"{reservation} has no room for {len(lanes)} more batches"
                 )
+        pending = (
+            self.pulls.pending(commit) if self.pulls else []
+        )  # the open pull requests the commit holds (spec Sec. 5.5.6, item 5)
         repeats = iter(
             retry_of or [None] * len(seeds)
         )  # the lanes keep the order of the seeds
@@ -1913,7 +1948,7 @@ class Submission:
                 record = {
                     "batch": batch, "lab": self.lab.lab.instance, "site": self.site.site, "problem": problem,
                     "approach": approach, "student": student, "commit": commit, "branch": branch,
-                    "pending_capabilities": [], "evaluator": self.provenance["evaluator"],
+                    "pending_capabilities": pending, "evaluator": self.provenance["evaluator"],
                     "config_commits": self.provenance["config_commits"], "data_sha256": self.provenance["data_sha256"],
                     "template_sha256": hashlib.sha256(json.dumps([tpl.model_dump(mode="json", include=SCORED_TEMPLATE_KEYS), self.lab.project.working_evaluator.path], sort_keys=True).encode()).hexdigest(),
                     "observed_s": observed_s,
@@ -3503,6 +3538,11 @@ class Submission:
         else:
             emit(self.events, "problem.opening_waits", problem, f"the opening runs of {problem} wait for {need}", data={"agent": "postdoc", "cause": cause})  # fmt: skip
 
+    def closed_problems(self) -> set[str]:
+        """Return the problems the professor closed: those with an ``approved_by_professor`` closing report."""
+        marks = read_decisions(self.decisions.path)
+        return {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
+
     def open_problems(self, methods: dict[str, PlantedMethod] | None) -> None:
         """From phase 2, give each open problem its opening runs and announce when it is ready (spec Sec. 5.5.5; one pass of :meth:`step`).
 
@@ -3532,8 +3572,7 @@ class Submission:
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
             ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.state_dir.parent / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
-        marks = read_decisions(self.decisions.path)
-        closed = {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
+        closed = self.closed_problems()
         for path in sorted((self.notebook / "problems").glob("P-*/problem.md")):
             todo = [(k, c, src) for k, c, src in plan if c and (k, path.parent.name) not in have and path.parent.name not in closed]  # fmt: skip
             problem = self.find(Problem, path.parent.name)[0] if todo else None

@@ -101,6 +101,18 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    `revises`, and `lab_state` says what was asked for (its mark_reasons). The lab refuses a `close` report while any trial of
    the approach is still waiting or running: let it end or cancel it first. *Why:* the lab replaces you once your approach has ended,
    and your trials should be done by then.
+7. **Propose a change to the project's shared code** with `open_pull_request` (only if the lab offers it): give a
+   `description` of what the change does and why. The lab pushes your approach branch and opens the pull request for
+   the owner, and writes its title and body itself; your description appears there as plain text. The branch head must
+   be covered by a passed review: otherwise the call is refused with `unreviewed` and the lab starts the review, or
+   because a review of it failed. Call it again after you commit more and the new head is reviewed; the same pull request is
+   updated. If the change fixes a bug that every problem's reference should be free of (for example a fault in code that several
+   approaches share), set `bug_fix` and name your own `finding` that announces it: the lab then merges it
+   into each open problem's reference and reruns the reference. You are told with `pr.conflict` if the pull request no
+   longer merges cleanly with `main` and the pull requests before it: update it. If the owner closes a pull request
+   your trials ran on, you are told with `capability.rejected`: those trials stop counting, so do not build a report on
+   them. A trial's run record lists the open pull requests its commit holds. *Why:* the owner
+   alone merges into `main`; the lab only carries your change there and keeps results that depend on it honest.
 
 ## Your summary
 

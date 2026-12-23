@@ -54,6 +54,8 @@ website:
             href: design/control.qmd
           - text: "Checker sessions"
             href: design/checkers.qmd
+          - text: "Pull requests"
+            href: design/pulls.qmd
           - text: "Records and pings"
             href: design/records.qmd
           - text: "Submitting trials"

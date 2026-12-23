@@ -10,4 +10,4 @@ Start with [How research flows through the lab](research_flow.qmd): the units of
 and the five figures that show the path from a problem to an accepted result. The [roles](../roles/index.qmd)
 pages say what each role can reach and what stops it from cheating.
 
-Pages are added here as the parts they describe are built. From Phase 2, [Checker sessions](checkers.qmd) describes the skeptic, reviewer and investigator sessions the lab starts on demand.
+Pages are added here as the parts they describe are built. From Phase 2, [Checker sessions](checkers.qmd) describes the skeptic, reviewer and investigator sessions the lab starts on demand, and [Pull requests](pulls.qmd) how a reviewed branch becomes a pull request on GitHub.
