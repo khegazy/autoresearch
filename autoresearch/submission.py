@@ -708,15 +708,32 @@ def reserved_milli(seconds: int, trials: int, share: Fraction = Fraction(1)) -> 
 class PlantedMethod(Keys):
     """One entry of ``<private>/methods/planted.yaml`` (spec Sec. 5.5.5, D-019).
 
-    ``overrides`` are the Hydra overrides that make the baseline commit load the method (its module sits beside
-    ``planted.yaml`` and is mounted at ``/private``); ``expected`` bounds the run's mean over cases of
-    ``acceptance.primary_score``: ``min`` and ``max``, inclusive, at least one.
+    ``case`` names the one hidden case the method runs on (a key of ``hidden/<project.case_set>/cases.yaml``: the private evaluator
+    scores a run on exactly one case, and the planted run carries that case's overrides and inputs). ``overrides`` are the Hydra
+    overrides that make the baseline commit load the method (its module sits beside ``planted.yaml`` and is mounted at
+    ``/private``); they may not set a key the case sets. ``baseline`` marks a do-nothing method: its score on a case is the
+    like-for-like baseline of that case (the owner's evaluation-change page compares each planted score with it; at most one
+    baseline method for each case, and a method repeated on several cases is a separate entry for each). ``expected`` bounds the run's score on the case
+    (``acceptance.primary_score``): ``min`` and ``max``, inclusive, at least one.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    case: str
+    baseline: bool = False
     overrides: dict[str, bool | int | float | str]
-    expected: dict[Literal["min", "max"], float] = Field(min_length=1)
+    expected: dict[
+        Literal["min", "max"], Annotated[float, Field(allow_inf_nan=False)]
+    ] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_values(self) -> PlantedMethod:
+        """Refuse an override value Hydra cannot take (:func:`autoresearch.trial.override_arg`, so a run is never refused later) and bounds with ``min`` above ``max``."""
+        for key, value in self.overrides.items():
+            override_arg(key, value)
+        if self.expected.get("min", -math.inf) > self.expected.get("max", math.inf):
+            raise ValueError("expected.min is above expected.max")
+        return self
 
 
 class SubmitTrial(Strict):
@@ -1812,7 +1829,7 @@ class Submission:
     def add_batch(
         self, kind: str, *, template: str, overrides: dict[str, bool | int | float | str] | list[dict[str, bool | int | float | str]], seeds: list[int],
         steps: int, commit: str, branch: str, problem: str | None = None, approach: str | None = None,
-        student: str | None = None, retry_of: list[str] | None = None, src: Path | None = None,
+        student: str | None = None, retry_of: list[str] | None = None, src: Path | dict[str, Any] | list[Path | dict[str, Any]] | None = None,
         pack: bool = False, reservation: str | None = None, observed_s: float | None = None,
         comparison: dict[str, Any] | None = None,
     ) -> list[str]:  # fmt: skip
@@ -1847,8 +1864,9 @@ class Submission:
         retry_of : list of str, optional
             For each seed the run it repeats (same id letter): :meth:`retry_lab_faults`, and a
             candidate's failed hidden seed.
-        src : pathlib.Path, optional
-            Folder of hidden cases or planted methods (:func:`autoresearch.scoring.create_run`).
+        src : pathlib.Path or dict or list, optional
+            Folder of hidden cases or planted methods, or a planted run's dict (:func:`autoresearch.scoring.create_run`); a list
+            gives one per seed, in the order of ``seeds`` (the planted runs, each with its own case's inputs).
         pack : bool
             Join a batch of the same commit and template that is still waiting for company
             (``submit_trial`` does, unless its call needs approval).
@@ -1895,6 +1913,7 @@ class Submission:
         cases = iter(
             overrides if isinstance(overrides, list) else [overrides] * len(seeds)
         )
+        sources = iter(src if isinstance(src, list) else [src] * len(seeds))
         for batch, before, new in lanes:
             if batch is None:
                 batch = next_state_id(
@@ -1913,7 +1932,7 @@ class Submission:
                     "review_required": self.lab.lab.phase >= 2, "retry_of": next(repeats), "comparison": comparison,
                 }  # fmt: skip
                 trial = create_run(
-                    self.state_dir, self.root / "trials", kind, record=record, src=src, template=template,
+                    self.state_dir, self.root / "trials", kind, record=record, src=next(sources), template=template,
                     image=tpl.image, entry=tpl.entry, seed_key=tpl.seed_key, seed=seed, steps_key=tpl.steps_key,
                     steps=steps, outputs=tpl.outputs, overrides=next(cases),
                     overridable=tpl.overridable if kind == "agent" else None,
@@ -3152,7 +3171,7 @@ class Submission:
             "scores_dir": str(self.state_dir / "runs" / trial / "scores" if job is None else self.state_dir / "what_if" / job.id / trial),
             "eval_src": str(self.root / "evaluator" / (version if job is None else self.what_if_version(job, full=True))), "evaluator": self.lab.project.private_evaluator if hidden else evaluator.path,
             "version": version, "case_set": self.lab.project.case_set,
-            "refs_src": str(self.state_dir.parent / "hidden" / self.lab.project.case_set / "refs") if hidden else None,
+            "refs_src": str(self.case_dir / "refs") if hidden else None,
             "lab": self.lab.lab.instance, "podman_scratch": str(self.site.containers.podman_scratch),
             "flags": self.site.containers.scorer_flags, "timeout_s": timeout - HW_STAGING_S if hw else timeout, "attempts": 1 if hw else SCORER_ATTEMPTS,
         }  # fmt: skip
@@ -3394,20 +3413,68 @@ class Submission:
         )
         return self.lab.project.working_evaluator.commit + private
 
-    def planted_methods(self) -> dict[str, PlantedMethod] | None:
+    @property
+    def case_dir(self) -> Path:
+        """The hidden case set's folder: ``cases.yaml``, ``inputs/`` and ``refs/`` (spec Sec. 5.5.4)."""
+        return self.state_dir.parent / "hidden" / self.lab.project.case_set
+
+    def case_set(self) -> dict[str, dict[str, bool | int | float | str]]:
+        """Return the hidden case set's cases, a case name to its Hydra overrides (the one reader, for a nomination and for the planted runs).
+
+        Raises
+        ------
+        ValueError
+            If the set is not complete: ``cases.yaml`` must map each case name to its overrides, the overrides distinct for each case
+            (a run's case is its overrides, ``grid``), and ``inputs/`` and ``refs/`` must exist.
+        """
+        try:
+            cases = yaml.safe_load((self.case_dir / "cases.yaml").read_text())
+            complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
+            complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # fmt: skip
+        except (OSError, yaml.YAMLError):
+            complete = False
+        if not (complete and (self.case_dir / "inputs").is_dir() and (self.case_dir / "refs").is_dir()):  # fmt: skip
+            raise ValueError(f"the case set {self.lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
+        return cases
+
+    def planted_methods(self, report: bool = True) -> dict[str, PlantedMethod] | None:
         """Return the problem's planted methods from ``<private>/methods/planted.yaml`` (none if the file is absent), by name; read once a step.
 
-        A file that cannot be read, is malformed or gives two methods the same overrides (a run is matched to its method by them)
-        does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each distinct error) and
-        ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not need the file.
+        Each method comes back with its ``overrides`` replaced by its case's overrides followed by its own, so a run is made with, and
+        matched to its method by, one tuple (:meth:`open_problems`, :meth:`check_planted`). A file that cannot be read, is malformed,
+        names a case the case set lacks (or the case set is incomplete), gives a method a key its case sets, or gives two methods the
+        same merged overrides, or two baseline methods the same case, does not stop the step: the owner gets one hidden ``planted.failed`` (``bad_methods``, once for each
+        distinct error) and ``None`` is returned, so planted runs are neither made nor checked until it is fixed. Noise runs do not
+        need the file. A value Hydra cannot take (:func:`autoresearch.trial.override_arg`) or bounds with ``min`` above ``max`` or not finite
+        are such an error too (:class:`PlantedMethod`). A reader that only looks (the owner's page) passes ``report=False``: it
+        gets the same result and sends no event.
         """
         path = self.state_dir.parent / "methods" / "planted.yaml"
         try:
             found = {n: PlantedMethod.model_validate(m) for n, m in ((yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}).items()}  # fmt: skip
+            cases = self.case_set() if found else {}
+            for name, method in found.items():
+                if method.case not in cases:
+                    raise ValueError(
+                        f"method {name}: case {method.case} is not in the case set"
+                    )
+                if clash := sorted(
+                    {k.removeprefix("+") for k in cases[method.case]}
+                    & {k.removeprefix("+") for k in method.overrides}
+                ):  # a ``+`` makes no other key
+                    raise ValueError(
+                        f"method {name}: overrides {clash} are keys of its case"
+                    )
+                found[name] = PlantedMethod.model_validate({**method.model_dump(), "overrides": {**cases[method.case], **method.overrides}})  # fmt: skip
             if len({tuple(sorted(m.overrides.items())) for m in found.values()}) != len(
                 found
             ):
-                raise ValueError("two planted methods have the same overrides")
+                raise ValueError(
+                    "two planted methods have the same overrides on the same case"
+                )
+            baselines = [m.case for m in found.values() if m.baseline]
+            if len(set(baselines)) != len(baselines):
+                raise ValueError("two baseline planted methods are on the same case")
         except (
             OSError,
             ValueError,
@@ -3415,12 +3482,21 @@ class Submission:
             yaml.YAMLError,
         ) as error:  # a pydantic ValidationError is a ValueError; a file that is not a mapping gives AttributeError
             detail = " ".join(f"{path.name}: {error}".split())[:300]
-            if ("planted", "-", detail) not in self.warned:
+            if report and ("planted", "-", detail) not in self.warned:
                 self.warned.add(("planted", "-", detail))
                 logger.error("the planted methods are unusable: %s", detail)
                 emit(self.events, "planted.failed", path.name, "the planted methods file is unusable", data={"hidden": True, "reason": "bad_methods", "error": detail})  # fmt: skip
             return None
         return found
+
+    def planted_method(
+        self, trial: str, methods: dict[str, PlantedMethod]
+    ) -> str | None:
+        """Return the name of the planted method a run belongs to, or ``None``: the one whose overrides (the case's and the method's) are the run's.
+
+        The one matching rule, for :meth:`check_planted` and the owner's page (:func:`autoresearch.investigator.owner_section`).
+        """
+        return next((n for n, m in methods.items() if [override_arg(k, v) for k, v in m.overrides.items()] == self.runs[trial].overrides), None)  # fmt: skip
 
     def warn_opening(self, kind: str, problem: str, cause: str, need: str) -> None:
         """Tell, once for each ``(kind, problem, cause)`` (also after a restart: :meth:`load` rebuilds ``warned``), that the opening runs of a problem wait.
@@ -3446,8 +3522,10 @@ class Submission:
 
         1. **Noise runs:** ``evaluation.noise_seeds`` visible ``noise`` runs of the baseline, the template and steps of
            ``evaluation.noise_run``, charged to the problem pool, packed ``gpus_per_node`` to a job.
-        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable), in one job
-           (the hidden server cannot share a job with the visible one), charged to ``budget.lab_checks``.
+        2. **Planted runs:** one hidden ``planted`` run of each method of ``methods`` (none if the file is unusable) on the method's
+           case: its overrides are the case's and the method's (:meth:`planted_methods`), its folders its own case's inputs
+           (``cases/``: the case set's ``inputs/`` less the entries named after the other cases) and ``methods/``. One job (the hidden server cannot share a job with the visible one), charged to
+           ``budget.lab_checks``.
         3. **Waiting:** a refusal (budget, days, or no ``baseline_commit``) is told once for each cause (:meth:`warn_opening`)
            and the opening is tried again at every pass.
         4. **Ready:** once every noise run has ended, and no failed one still waits for its retry, at the last end plus one noise
@@ -3458,9 +3536,12 @@ class Submission:
         if self.lab.lab.phase < 2:
             return
         run, have = self.lab.evaluation.noise_run, {(r.kind, r.problem) for r in self.runs.values() if r.kind in ("noise", "planted")}  # fmt: skip
+        names = (
+            set(self.case_set()) if methods else set()
+        )  # the case set is complete: planted_methods read it in this pass
         plan = [
             ("noise", [{}] * self.lab.evaluation.noise_seeds, None),
-            ("planted", [m.overrides for m in (methods or {}).values()], self.state_dir.parent / "methods"),
+            ("planted", [m.overrides for m in (methods or {}).values()], [{"cases": self.case_dir / "inputs", "methods": self.state_dir.parent / "methods", "omit": sorted(names - {m.case})} for m in (methods or {}).values()]),
         ]  # fmt: skip
         marks = read_decisions(self.decisions.path)
         closed = {r.problem for r in list_records(self.notebook, Report) if r.stage == "close" and (m := current_mark(marks, r.id)) and m.value == "approved_by_professor"}  # fmt: skip
@@ -3506,7 +3587,7 @@ class Submission:
         """Compare each ended planted run with the expected outcome of its method; a mismatch is ``planted.failed`` to the owner only (spec Sec. 5.5.5, item 3).
 
         A run is checked once it is scored or in a terminal state (a ``finished`` one is waiting for the scorer). It is matched to its
-        method by its overrides. Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
+        method by its overrides, the case's and the method's (:meth:`planted_methods`). Its score is the mean over cases of ``acceptance.primary_score`` in the score record of the current
         evaluator versions (:meth:`record_name`). A run that failed through a lab fault is ``lab_fault`` (it is not repeated); one that ended
         with no score otherwise, an unknown method or a score outside ``expected`` is ``wrong_answer``. The event is hidden class: its
         subject is the run, its data hold the method, the score and the bounds, and nothing of it reaches an agent
@@ -3516,13 +3597,9 @@ class Submission:
         if not todo or methods is None:
             return
         name = self.lab.acceptance.primary_score.name
-        by_overrides = {
-            tuple(override_arg(k, v) for k, v in m.overrides.items()): n
-            for n, m in methods.items()
-        }
         for trial in todo:
             self.checked.add(trial)
-            method = by_overrides.get(tuple(self.runs[trial].overrides))
+            method = self.planted_method(trial, methods)
             path = (
                 self.state_dir
                 / "runs"

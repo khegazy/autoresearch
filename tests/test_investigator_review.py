@@ -10,10 +10,11 @@ import json
 import time
 
 import pytest
+import yaml
 from autoresearch.investigator import owner_section
 from autoresearch.submission import WorkingEvaluator
 
-from helpers import plant_run
+from helpers import plant_run, write_case_set
 from test_checkers import make_rig  # noqa: F401  (the fixture)
 from test_investigator import (  # noqa: F401  (fixtures)
     TIMED,
@@ -89,12 +90,24 @@ def test_the_owners_text_guard_knows_the_hidden_numbers_of_the_owner_only_sectio
     version = (
         f"{lab.working_commit}-{lab.sub.provenance['evaluator']['private_commit']}"
     )
-    plant_run(lab.p, "planted", 0, state="counted", batch="HB-000090", cases={"c1": {"rel_l2": 0.1234567}, "c2": {"rel_l2": 0.1234567}}, version=version)  # fmt: skip
+    cases = {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
+    write_case_set(lab.p, cases)
+    methods = {
+        "nothing": {"case": "c1", "baseline": True, "overrides": {"method": "nothing"}, "expected": {"min": 0.0}},
+        "faulty": {"case": "c1", "overrides": {"method": "faulty"}, "expected": {"min": 0.0}},
+        "other": {"case": "c2", "overrides": {"method": "other"}, "expected": {"min": 0.0}},
+    }  # fmt: skip
+    (lab.p.private / "methods").mkdir()
+    (lab.p.private / "methods" / "planted.yaml").write_text(yaml.safe_dump(methods))
+    for seed, (m, score) in enumerate([(methods["nothing"], 0.5), (methods["faulty"], 0.1234567), (methods["other"], 0.3)]):  # fmt: skip
+        plant_run(lab.p, "planted", seed, state="counted", batch=f"HB-0000{90 + seed}", version=version, overrides={**cases[m["case"]], **m["overrides"]}, cases={m["case"]: {"rel_l2": score}})  # fmt: skip
     approval = hidden_request(lab, agent)
     request = next(r for r, _ in lab.sub.approvals() if r.id == approval)
-    gap = next(iter(owner_section(lab.p.tools, request)["planted"].values()))[
-        "log_score_minus_baseline"
-    ]
+    shown = owner_section(lab.p.tools, request)["planted"]
+    gap = next(v for v in shown.values() if isinstance(v, dict) and v["could_get_through"])["log_score_minus_baseline"]  # fmt: skip
+    assert any(
+        isinstance(v, str) and "c2" in v for v in shown.values()
+    )  # a run on a case with no baseline names its case
     html = owner.get("/needs").text
     sha = re.search(
         rf"{approval}.*?request hash <code>([0-9a-f]{{64}})", html, re.S
@@ -109,3 +122,18 @@ def test_the_owners_text_guard_knows_the_hidden_numbers_of_the_owner_only_sectio
         reason=f"the planted gap is {typed}",
     )
     assert reply.status_code == 400
+    sha2 = re.search(
+        rf"{approval}.*?request hash <code>([0-9a-f]{{64}})",
+        owner.get("/needs").text,
+        re.S,
+    ).group(1)
+    reply = owner.act(
+        "/approval",
+        request=approval,
+        sha256=sha2,
+        button="reject",
+        reason="the case c2 is the odd one",
+    )
+    assert (
+        reply.status_code == 400
+    )  # a planted case name the page shows is a hidden case too

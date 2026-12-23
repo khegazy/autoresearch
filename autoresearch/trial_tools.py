@@ -34,7 +34,6 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
-import yaml
 from pydantic import Field
 
 from autoresearch.acceptance import acceptance_test, candidate_level, seed_spread
@@ -456,17 +455,10 @@ class TrialTools:
         if len(existing) >= lab.budget.problem.full_evals:
             raise Refusal("full_evals_exhausted", f"{problem.id} has used its {lab.budget.problem.full_evals} full evaluations")  # fmt: skip
         k, template = lab.acceptance.seeds, lab.templates[approach.template]
-        case_dir = sub.state_dir.parent / "hidden" / lab.project.case_set
         try:
-            cases = yaml.safe_load((case_dir / "cases.yaml").read_text())
-            complete = isinstance(cases, dict) and bool(cases) and all(isinstance(o, dict) for o in cases.values())  # fmt: skip
-            complete = complete and len({json.dumps(o, sort_keys=True) for o in cases.values()}) == len(cases)  # a run's case is its overrides (``grid``)  # fmt: skip
-        except (OSError, yaml.YAMLError):
-            complete = False
-        if not (
-            complete and (case_dir / "inputs").is_dir() and (case_dir / "refs").is_dir()
-        ):
-            raise Refusal("invalid", f"the case set {lab.project.case_set} is not complete: it needs cases.yaml (case name to overrides, distinct for each case), inputs/ and refs/")  # fmt: skip
+            cases = sub.case_set()
+        except ValueError as error:
+            raise Refusal("invalid", str(error)) from error
         seeds, overrides = (
             list(range(k)) * len(cases),
             [o for o in cases.values() for _ in range(k)],
@@ -514,7 +506,7 @@ class TrialTools:
             )  # the gates passed: the current-best arm runs from the lab's branch
             # EXTENSION(Track A): add_batch copies the case inputs (src) into every run under the lab lock, so this call lasts
             # as long as the copies, which grow with the hidden inputs and which an agent can time; link them from one staged copy instead.
-            made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=case_dir / "inputs", reservation=candidate_id, observed_s=observed) for commit, branch, arm_approach in arms]  # fmt: skip
+            made = [sub.add_batch("full_eval", template=approach.template, overrides=overrides, seeds=seeds, steps=approach.trial_steps, commit=commit, branch=branch, problem=problem.id, approach=arm_approach, src=sub.case_dir / "inputs", reservation=candidate_id, observed_s=observed) for commit, branch, arm_approach in arms]  # fmt: skip
             scored = [
                 t for t in own if sub.state(t) in ("scored", "reviewed", "counted")
             ]
@@ -866,7 +858,7 @@ class TrialTools:
                 first = sub.runs[fresh[0]]
                 # The case as the failed run got it (``inputs.json``): re-parsing its ``key=value`` text could change it ("1e-3" -> 0.001).
                 try:
-                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh, reservation=c.id, observed_s=first.observed_s)  # fmt: skip
+                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.case_dir / "inputs", retry_of=fresh, reservation=c.id, observed_s=first.observed_s)  # fmt: skip
                 except ValueError as error:  # more reruns than the reservation made at the nomination allows
                     reason = f"no seed rerun left: {error}"
                 else:
