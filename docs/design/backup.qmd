@@ -272,7 +272,7 @@ Step A5 of the setup checklist says: install the pinned version; run the lab's s
 once. The review of the build order (finding on Phase 1 items without a package) adds that the
 self-check and the wall proofs of package 9g are the same attacks, so one suite serves both.
 
-`autoresearch self-check <private repo>` runs five checks and prints one line each:
+`autoresearch self-check <private repo>` runs six checks and prints one line for each, except check 5, which prints three or four (so five lines at phase 1, eight from phase 2, nine with `github`):
 
 1. `lab.yaml` and the site file load.
 2. Every file in `secrets/` and the Claude token is a regular file of the owner with mode 600
@@ -281,13 +281,31 @@ self-check and the wall proofs of package 9g are the same attacks, so one suite 
    script's smoke test).
 4. The newest nightly backup verifies against its manifest and is at most 36 hours old, so
    `restore` would work tonight.
-5. The attack tests: `pytest -m selfcheck`, with `AUTORESEARCH_PRIVATE` set to the lab. Package
-   9g marks its wall proofs `selfcheck`; the owner adds nothing.
+5. **From `lab.phase` 2, the lab's own hidden inputs** (package Z5), three lines and a fourth if `github` is set. The lab itself
+   reads these files at the first nomination and the first opening of a problem, so a mistake in
+   them would otherwise show as a refusal or as a `planted.failed` ping long after the start. The
+   check calls the functions the lab calls, not a copy of their rules:
 
-**It does not report what it did not check.** Today no test carries the marker, so check 5
+   | Line | Function | Fails when |
+   | --- | --- | --- |
+   | The settings of phase 2 validate | `Settings.model_validate` | A key the phase requires is missing, for example `evaluation.noise_run` |
+   | The hidden case set is complete | `read_case_set` (the one reader of `nominate_candidate` and of the planted runs) | `cases.yaml` is missing, not a mapping of case names to overrides, or two cases have the same overrides; `inputs/` or `refs/` is missing |
+   | The planted methods load on the case set | `read_planted_methods` (the one loader of `Submission.planted_methods`) | `methods/planted.yaml` is present but empty, not valid, names a case the set lacks, gives a method a key its case sets, repeats a method's overrides, or has two baseline methods on one case |
+   | The GitHub token files are private (only if `github` is set) | `check_private`, as the lab's start applies it | A file `github.token_file` or `github.merge_token_file` names is missing, a link, not the owner's, or not mode 600 |
+
+   The lines print counts and the error text, never a file's content. A lab without a
+   `planted.yaml` gets a `NOTE` ("no planted methods: the checkers are not tested by planted runs"),
+   which does not fail the check: a lab that is not a test lab may have none (owner's ruling, 23 Dec
+   2026). A file that is present but empty or bad fails. A lab at phase 1 is not asked these.
+6. The attack tests: `pytest -m selfcheck`, with `AUTORESEARCH_PRIVATE` set to the lab. Package
+   9g marks its wall proofs `selfcheck`, and package Z5 adds the S18 search from inside a
+   skeptic, a reviewer and an investigator container (the same test as the student's, once for
+   each role); the owner adds nothing. The line names proofs S6, S11, S18 and S19.
+
+**It does not report what it did not check.** When no test carries the marker, the attack-test line
 prints `MISSING` and the command exits 1. An attack test that is skipped or marked as an
-expected failure blocked nothing, so check 5 fails when the summary has any (pytest itself exits
-0 for them; review R5). It exits 0 only when all five pass. The end-to-end run
+expected failure blocked nothing, so the attack-test check fails when the summary has any (pytest itself exits
+0 for them; review R5). It exits 0 only when every line is `PASS` or `NOTE`. The end-to-end run
 on the test problem (the last sentence of A5) is package 11's and is not part of this command.
 The pinned version itself is verified by `scripts/install_the_lab_api.sh`, which refuses a clone
 that is not the pin plus exactly the patches; the self-check does not repeat it.
@@ -357,7 +375,7 @@ different, with the reason.
 | --- | --- |
 | `tests/test_backup.py` | Naming and dates; the manifest; file modes; exclusions, links, FIFOs, vanished files, JSONL tails; hard links; retention; interrupted backups (a failure, a real `SIGKILL`, a missing manifest, seven kinds of damage); restore (the damaged message file, a whole restore, scope, unknown names and dates, a lost root, an interrupted restore, the notebook list); the schedule and the zone; every restore refusal; the command line; `serve` writing the backup |
 | `tests/test_backup_real_server.py` | The pinned the_lab.api: messages written, a backup while both servers run and one is written to, the store damaged, restored, the messages read back; and a whole restore after the folders were deleted |
-| `tests/test_selfcheck.py` | Each check passing and failing; the attack tests passing, failing, missing and unmarked; the exit code |
+| `tests/test_selfcheck.py` | Each check passing and failing; the attack tests passing, failing, missing and unmarked; the exit code; from phase 2, a good case set and methods file passing, and an unusable methods file, a method on a case not in the set, an incomplete case set, invalid settings and a missing methods file each failing, an absent methods file being a note and an empty one a failure, the GitHub token files missing or not mode 600, with no file content printed |
 
 ## Open questions for the owner
 

@@ -88,7 +88,9 @@ _NAME = re.compile(
 )  # an agent id or the bundle's file name
 
 
-def lab_git(repo: Path, *args: str, raw: bool = False) -> str | bytes:
+def lab_git(
+    repo: Path, *args: str, raw: bool = False, env: dict[str, str] | None = None
+) -> str | bytes:
     """Run git in the lab's repository with the hardened configuration; return stdout.
 
     Parameters
@@ -99,6 +101,9 @@ def lab_git(repo: Path, *args: str, raw: bool = False) -> str | bytes:
         Arguments after ``git -C <repo> -c <hardened settings>``.
     raw : bool, default False
         Return standard output as the bytes git wrote, unchanged (a file's content must be read as the interpreter would read it).
+    env : dict of str to str, optional
+        Variables added to the fresh environment this function builds (it never inherits one): a push to GitHub gives its credential helper the token
+        here (spec Sec. 5.5.6), never in an argument. A variable of the fresh environment is replaced if named here.
 
     Returns
     -------
@@ -116,12 +121,13 @@ def lab_git(repo: Path, *args: str, raw: bool = False) -> str | bytes:
     command = [git, "-C", str(repo)]
     for setting in HARDENED_CONFIG:
         command += ["-c", setting]
-    env = {
+    fresh = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "LANG": "C",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
+        **(env or {}),
     }
     # Constant arguments plus values validated by the callers.
     done = subprocess.run(  # noqa: S603
@@ -131,7 +137,7 @@ def lab_git(repo: Path, *args: str, raw: bool = False) -> str | bytes:
         errors=None
         if raw
         else "replace",  # a diff or log of an agent's file may hold bytes that are not UTF-8
-        env=env,
+        env=fresh,
         check=False,
         timeout=600,
     )

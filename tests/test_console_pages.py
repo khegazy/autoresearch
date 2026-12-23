@@ -54,7 +54,10 @@ def rig_for(tmp_path, monkeypatch, who="professor", lab=None):
 
 def crawl(rig):
     """Fetch every page of the navigation (not the settings form) and every detail page linked from any page; return ``{path: text}``."""
-    todo, pages = [p for p in console.PAGES if p != "/settings"], {}
+    todo, pages = (
+        [p for p in console.PAGES if p not in ("/settings", "/pulls")],
+        {},
+    )  # the pull-request page exists only in a lab with github settings (tests/test_pulls.py)
     while todo:
         path = todo.pop()
         if path in pages:

@@ -234,7 +234,7 @@ def test_the_standin_never_gets_the_page_by_any_route_and_its_pages_show_no_trac
         == reference.text
     )
     seen = ""
-    for page in [p for p in console.PAGES if p != "/settings"] + ["/experiments/A-001", "/experiments/P-001", "/students/student1-g1"]:  # fmt: skip
+    for page in [p for p in console.PAGES if p not in ("/settings", "/pulls")] + ["/experiments/A-001", "/experiments/P-001", "/students/student1-g1"]:  # fmt: skip
         response = standin.get(page)
         if response.status_code == 200:
             seen += response.text

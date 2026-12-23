@@ -1001,8 +1001,8 @@ class Checkers:
         """Move each ``scored`` ``agent`` trial whose commit is covered to ``reviewed`` and then ``counted`` (phase 2; spec Sec. 4; Sec. 5.5.3, item 3).
 
         Run at every step and when a review is submitted, so a trial scored after its review also counts, and a restart finds the same moves.
-        The blocking tags of Sec. 4 (``capability_rejected``, ``refinement_reversed``, ``under_review``, ``alert_hold``) are other packages'
-        (F, G): they decide the ``counted`` move here. A ``reviewed`` trial that was ``counted`` once is left alone (``Submission.counted``), so a move
+        The blocking tags of Sec. 4 (``refinement_reversed``, ``under_review``, ``alert_hold``) are other packages'
+        (G): they decide the ``counted`` move here; ``capability_rejected`` is read from :meth:`~autoresearch.pulls.Pulls.blocked`: such a trial stays ``scored`` or ``reviewed``. A ``reviewed`` trial that was ``counted`` once is left alone (``Submission.counted``), so a move
         back from ``counted`` is not undone at the next step. Hidden runs and checkers' runs never move: they stay ``scored``.
         """
         sub, waiting = self.sub, {}
@@ -1014,13 +1014,25 @@ class Checkers:
                 and sub.state(t) in ("scored", "reviewed")
             ):
                 waiting.setdefault(run.approach, []).append(t)
+        blocked = (
+            sub.pulls.blocked(
+                {sub.runs[t].commit for ts in waiting.values() for t in ts}
+            )
+            if sub.pulls
+            else set()
+        )  # the capability_rejected tag (spec Sec. 5.5.6, item 4)
         for approach_id, trials in waiting.items():
             try:
                 covered = self.coverage(
                     sub.find(Approach, approach_id)[0],
                     {sub.runs[t].commit for t in trials},
                 ).covered
-                for t in (t for t in trials if sub.runs[t].commit in covered):
+                for t in (
+                    t
+                    for t in trials
+                    if sub.runs[t].commit in covered
+                    and sub.runs[t].commit not in blocked
+                ):
                     if sub.state(t) == "scored":
                         sub.move([t], "reviewed", review=covered[sub.runs[t].commit])
                     elif t in sub.counted:

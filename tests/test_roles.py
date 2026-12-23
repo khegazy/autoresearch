@@ -12,6 +12,7 @@ import pytest
 from autoresearch.checkers import ANSWER_KEYS, Checkers
 from autoresearch.investigator import Investigator
 from autoresearch.lab_view import CANDIDATE_STATUS
+from autoresearch.pulls import Pulls
 
 from helpers import PROXY_AGENTS, SUBMISSION_LAB, make_phase1
 
@@ -53,8 +54,14 @@ def tools(lab, tmp_path_factory):
     """All lab tools of the code, as built by ``serve`` (``lab_manager._lab_tools``); the submission's and the checkers' are those of phase 2, which offers them to the checker roles."""
     two = make_phase1(
         tmp_path_factory.mktemp("roles2"),
-        lab_changes={"lab": {**SUBMISSION_LAB["lab"], "phase": 2}},
+        lab_changes={
+            "lab": {**SUBMISSION_LAB["lab"], "phase": 2},
+            "github": {"repo": "owner/test-lab", "token_file": "secrets/github_token"},
+        },
     )
+    (two.private / "secrets").mkdir(mode=0o700, exist_ok=True)
+    (two.private / "secrets" / "github_token").write_text("fake\n")
+    (two.private / "secrets" / "github_token").chmod(0o600)
     checkers = Checkers(two.sub, two.tools, None)
     return [
         *two.sub.tools(),
@@ -63,6 +70,7 @@ def tools(lab, tmp_path_factory):
         *lab.flow.tools(),
         *checkers.tools(),
         *Investigator(lab.flow, checkers).tools(),
+        *Pulls(two.sub, two.tools).tools(),
     ]
 
 

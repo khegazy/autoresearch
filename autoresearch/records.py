@@ -901,7 +901,7 @@ def record_sha256(record: Record, body: str) -> str:
 _SAFE_PATH = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md")
 _COMMIT_LOCK = threading.Lock()  # one commit at a time: git's index admits one writer
 # A lab identity for commits; no global git configuration is read (lab_git).
-_IDENTITY = ("-c", "user.name=autoresearch lab", "-c", "user.email=lab@localhost")
+IDENTITY = ("-c", "user.name=autoresearch lab", "-c", "user.email=lab@localhost")
 
 
 def record_path(record: Record, **path_fields: str) -> str:
@@ -1072,7 +1072,7 @@ def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
         lab_git(root, "add", "--", *rels)
         if lab_git(root, "status", "--porcelain", "--", *rels):
             lab_git(
-                root, *_IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
+                root, *IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
             )
 
 
@@ -1218,7 +1218,7 @@ def recover_notebook(root: Path) -> list[str]:
     ]
     if pending:
         lab_git(root, "add", "-A")
-        lab_git(root, *_IDENTITY, "commit", "-q", "-m", "cold-start recovery")
+        lab_git(root, *IDENTITY, "commit", "-q", "-m", "cold-start recovery")
     return pending
 
 
@@ -1613,6 +1613,48 @@ class Assignment(Strict):
     created_at: Time
     problem: ident("P")
     detail: dict[str, Any] = {}
+
+
+class PullRequest(Strict):
+    """``state/pulls/PR-<n>.json``: a pull request the lab opened on GitHub (spec Sec. 5.5.6), never read by an agent; ``<n>`` is GitHub's own number.
+
+    ``head`` is the approach branch's commit that GitHub has for the pull request now (set from GitHub's answer at each poll; the pending branch and the
+    references use this one) and ``review`` the passed review that covers it. ``heads`` are every commit it has had or was about to get, oldest first, ``head``
+    among them: one is appended before the push, which may fail, and when a poll finds one the record lacks. A rejection covers every one of them
+    (:meth:`~autoresearch.pulls.Pulls.blocked`). ``state`` follows GitHub (``open``, then ``merged`` or ``closed``; the lab learns of it by polling or by the
+    stand-in's buttons). ``conflict`` is true while ``head`` did not merge cleanly into the pending branch: the pull request stays out of it until the author
+    updates it (a new ``head`` clears the flag). ``lifted``: closed, yet ``main`` now holds a head of it (the owner merged it after all), so its rejection no
+    longer blocks, and the owner was told. ``closed_by`` is who asked GitHub to close it (the stand-in's button, written before the call): the poll that finds it
+    closed names this actor in the decision.
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^PR-[1-9][0-9]*$")]
+    created_at: Time
+    approach: ident("A")
+    problem: ident("P")
+    author: Agent
+    head: Commit
+    heads: list[Commit] = Field(min_length=1)
+    review: (
+        ident("RV") | None
+    )  # ``None``: the head is covered without a review (an exempt change of a covered commit)
+    bug_fix: bool
+    finding: ident("F") | None
+    state: Literal["open", "merged", "closed"] = "open"
+    conflict: bool = False
+    lifted: bool = False
+    closed_by: Literal["stand_in", "owner", "lab_manager"] | None = None
+
+
+class PullIntent(Strict):
+    """``state/pulls/intent-<A-id>.json``: what the lab means to push for an approach's pull request, written *before* the push (spec Sec. 5.5.6; D-143).
+
+    A crash after the push and before the record leaves a pull request on GitHub that the lab did not write down: the poll takes it up from this file
+    (when ``head`` is the pull request's head), so its ``finding`` (a bug fix has one) comes from the lab and never from the text on GitHub.
+    """
+
+    head: Commit
+    finding: ident("F") | None
 
 
 class WhatIfJob(Strict):

@@ -531,6 +531,7 @@ def test_hidden_runs_are_scored_with_the_private_evaluator_and_the_case_sets_ref
         lab.sub.step()
         if (lab.root / "trials" / v / "fake_score_request.json").exists():
             break
+        time.sleep(0.1)  # the fake child answers when a loaded machine lets it
     plain = json.loads(
         (lab.root / "trials" / v / "fake_score_request.json").read_text()
     )

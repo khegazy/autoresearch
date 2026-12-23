@@ -244,8 +244,9 @@ After a login-node reboot, a crash, or an update of the code, you start the lab 
 
 ### 10. Run the self-check {#self-check}
 
-The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, and the attack tests
-that prove the walls around the agents hold.
+The self-check tests the configuration, the secret files' modes, the_lab.api, the newest backup, from phase 2 the
+hidden case set and the planted methods file (it prints counts, never their content), and the attack tests that prove
+the walls around the agents hold.
 
 ::: {.callout-note collapse="true" title="Exact steps"}
 1. Wait until the lab has written its first nightly backup (after `backup.time`, by default 03:00). The check

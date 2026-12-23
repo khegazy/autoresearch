@@ -109,6 +109,29 @@ class Unreachable(Exception):  # noqa: N818
     """The source could not be asked or its answer could not be read: nothing is known."""
 
 
+def read_capped(
+    answer: httpx.Response,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> bytes:
+    """Read a streamed answer, at most :data:`MAX_ANSWER_BYTES` and, with ``deadline`` (a time of ``clock``), only until then.
+
+    Raises
+    ------
+    Unreachable
+        The answer is larger than the cap or not complete by the deadline. The one place an answer is read: a lookup here and GitHub's calls
+        (:meth:`autoresearch.pulls.Pulls.call`) both use it.
+    """
+    body = b""
+    for chunk in answer.iter_bytes():
+        body += chunk
+        if len(body) > MAX_ANSWER_BYTES:
+            raise Unreachable("the answer is too large")
+        if deadline is not None and clock() > deadline:
+            raise Unreachable("no complete answer in time")
+    return body
+
+
 @dataclass(frozen=True)
 class Looked:
     """What a lookup found: ``record`` (``{title, authors, year}``) or the ``error``; ``missing`` means the source has no such record."""
@@ -447,15 +470,7 @@ class Library:
                             raise Unreachable(f"HTTP {answer.status_code}")
                         if urllib.parse.unquote(answer.url.path) != ("/api/query" if arxiv else f"/works/{ident}"):  # a DOI of ``..`` segments would be resolved out of /works/  # fmt: skip
                             raise Unreachable("the request was not the one asked for")
-                        body = b""
-                        for chunk in answer.iter_bytes():
-                            body += chunk
-                            if len(body) > MAX_ANSWER_BYTES:
-                                raise Unreachable("the answer is too large")
-                            if self.clock() > deadline:
-                                raise Unreachable(
-                                    f"no complete answer in {DEADLINE_S:.0f} s"
-                                )
+                        body = read_capped(answer, deadline, self.clock)
                 finally:
                     if arxiv:
                         self.last_arxiv = self.clock()

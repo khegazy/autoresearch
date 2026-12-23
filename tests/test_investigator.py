@@ -68,7 +68,9 @@ def build(make_rig, **changes):  # noqa: F811
     ]
     lock = asyncio.Lock()
     hooks, posts = rig.view.routes(lock)
-    handler = make_handler(tools, phase=2, lock=lock, hooks=hooks, posts=posts)
+    handler = rig.handler = make_handler(
+        tools, phase=2, lock=lock, hooks=hooks, posts=posts
+    )  # rig.list and rig.hook are those of the rig's own handler, without these tools
     rig.call = lambda agent, tool, **arguments: asyncio.run(handler(agent, "POST", f"/lab/v1/tools/{tool}", arguments))[1]  # fmt: skip
     rig.fault = lambda agent=STUDENT, **fields: rig.call(agent, "report_fault", **{"suspected_fault": "the rule is too strict", "evidence": [rig.trial], "affected_results": [rig.trial], **fields})  # fmt: skip
     return rig
