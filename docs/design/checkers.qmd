@@ -325,8 +325,10 @@ not only when it is reported, and to let one review give a verdict for each comm
    reach the author in the `review.submitted` news. A `pass` that carries a `blocker` or `major` finding is refused.
 4. *Exemptions.* A commit with one parent, whose parent is covered (the baseline commit is), and whose change is exempt, is covered without a review, still
    subject to the rule's test for failed ancestors. Exempt: every changed file matches `checkers.reviewer.config_paths` (default empty), or is a cosmetic change
-   the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, or has undecodable bytes, is not
-   cosmetic), or a modified `.md` or `.rst` file. An added, deleted or binary file is never cosmetic. The lab reads `git diff --numstat -z` and
+   the lab proves: a modified `.py` file with the same syntax tree once docstrings are removed (a file that does not parse, is over 1 MB, or is not UTF-8 in either version, read as raw bytes with
+   `tokenize.detect_encoding` so that a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
+   modified `.md` or `.rst` file. An added, deleted or binary file is never cosmetic, and every changed path (configuration files too) must be a regular file with the same mode on both
+   sides: a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure means not exempt. The lab reads `git diff --raw -z` and
    `git show <rev>:<path>` (cached per commit pair). A Hydra override of a trial is no commit and needs no review.
 5. *The `minor` flag.* `submit_trial(minor=true)` skips the early review and the hold if the lines changed between the nearest covered ancestor and
    the commit (added plus deleted; configuration paths not counted; a binary file fails the test) are at most `checkers.reviewer.minor_max_lines`

@@ -344,6 +344,113 @@ def test_an_exempt_commit_above_a_failed_commit_is_not_covered(rv):
     assert not covered(rv, cfg)
 
 
+def raw_commit(rv, name, data=None, mode=None, link=None):
+    """Commit ``name`` with exactly ``data`` bytes (or as a symlink to ``link``, or with ``mode`` set) on the approach's branch."""
+    path = rv.project / name
+    if link is not None:
+        path.unlink(missing_ok=True)
+        path.symlink_to(link)
+    else:
+        if data is not None:
+            path.write_bytes(data)
+        if mode is not None:
+            path.chmod(mode)
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", name)
+    sha = git(rv.project, "rev-parse", "HEAD")
+    git(rv.project, "push", "-qf", rv.mirror, f"{sha}:refs/heads/idea/1")
+    return sha
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "exempt"),
+    [
+        (b"x = 1\n", b"x = 1  # note\n", True),
+        (b"x = 1\n", b"\xef\xbb\xbfx = 1  # a utf-8 byte order mark is utf-8\n", True),
+        (b"# coding: utf-8\nx = 1\n", b"# coding: utf-8\nx = 1  # note\n", True),
+        (
+            b"x = 1\n",
+            b"# -*- coding: utf-7 -*-\nx = 1\n",
+            False,
+        ),  # the interpreter would read other text than the lab compared
+        (
+            b"# -*- coding: latin-1 -*-\nx = 1\n",
+            b"# -*- coding: latin-1 -*-\nx = 1  # note\n",
+            False,
+        ),
+        (b"x = 1\n", b"# -*- coding: no-such-codec -*-\nx = 1\n", False),
+        (
+            b"x = '\xff'\n",
+            b"x = '\xff'  # note\n",
+            False,
+        ),  # not UTF-8, no cookie: a syntax error
+        (b"x = 1\n", b"x = 1\x00\n", False),
+    ],
+)
+def test_a_python_file_is_compared_as_bytes_and_only_when_both_versions_are_utf8(
+    rv, before, after, exempt
+):
+    reviewed(rv, "m.py", "z = 0\n")
+    cover(
+        rv, raw_commit(rv, "m.py", before)
+    )  # the version before the change, itself reviewed
+    assert covered(rv, raw_commit(rv, "m.py", after)) is exempt
+
+
+def test_a_change_of_file_mode_or_type_is_not_exempt_whatever_the_file(rv):
+    configure(rv, config_paths=["*.yaml"])
+    reviewed(rv, "m.py", "x = 1\n")
+    reviewed(rv, "NOTES.md", "one\n")
+    reviewed(rv, "c.yaml", "a: 1\n")
+    assert covered(
+        rv, raw_commit(rv, "c.yaml", b"a: 2\n")
+    )  # the control: a plain edit of configuration
+    for name, kwargs in (
+        ("m.py", {"mode": 0o755}),  # an executable bit flipped
+        ("c.yaml", {"mode": 0o755}),  # also for a configuration file
+        ("NOTES.md", {"link": "m.py"}),  # a file turned into a symlink
+        ("c.yaml", {"link": "/etc/passwd"}),
+    ):
+        sha = raw_commit(rv, name, **kwargs)
+        assert not covered(rv, sha), (name, kwargs)
+        git(rv.project, "reset", "-q", "--hard", git(rv.project, "rev-parse", "HEAD~1"))
+        rv.sub.fetch = lambda agent, approach, bundle: git(
+            rv.project, "rev-parse", "HEAD"
+        )
+    assert not covered(
+        rv, raw_commit(rv, "new.yaml", link="m.py")
+    )  # a symlink is never an added configuration file either
+
+
+def test_a_large_python_file_is_never_parsed_and_any_failure_to_parse_means_not_exempt(
+    rv, monkeypatch
+):
+    from autoresearch import checkers
+
+    reviewed(rv, "big.py", "x = 1\n" + "# padding\n" * 20)
+    monkeypatch.setattr(checkers, "MAX_EXEMPT_BYTES", 100)
+    reviewed(rv, "small.py", "y = 1\n")
+    assert covered(rv, rv.commit("small.py", "y = 1  # note\n"))  # under the cap
+    parsed = []
+    real = checkers.ast.parse
+    monkeypatch.setattr(
+        checkers.ast,
+        "parse",
+        lambda *args, **kwargs: parsed.append(1) or real(*args, **kwargs),
+    )
+    assert not covered(
+        rv, rv.commit("big.py", "x = 1\n" + "# padding\n" * 20 + "# note\n")
+    )  # over the cap
+    assert not parsed  # and nothing was parsed
+    monkeypatch.setattr(
+        checkers.ast,
+        "parse",
+        lambda *args, **kwargs: (_ for _ in ()).throw(MemoryError()),
+    )
+    assert not covered(
+        rv, rv.commit("small.py", "y = 1  # another note\n")
+    )  # out of memory: not exempt, no crash
+
+
 # --------------------------------------------------------------------------------------------- the minor flag
 
 

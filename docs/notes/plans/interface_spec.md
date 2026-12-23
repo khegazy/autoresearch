@@ -1897,9 +1897,12 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    configuration file, one that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
    exempt unless the lab lists it; a Hydra override given to `submit_trial` needs no commit and no review in any case), or (b) a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
-   (comments and layout are not in the tree; a file that does not parse is not cosmetic), or a modified Markdown or
-   reStructuredText file. An added, deleted, renamed or binary file is not cosmetic unless it is a configuration file
-   (`git diff --numstat -z --no-renames`, `git show <rev>:<path>`). A recheck's range starts at the failed review's head, so a passed recheck covers only
+   (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
+   `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
+   modified Markdown or reStructuredText file. An added, deleted, renamed or binary file is not cosmetic unless it is a configuration file. Every
+   changed path, configuration files included, must be a regular file (mode 100644 or 100755) with the same mode on both sides when it exists on both:
+   a symlink, a submodule, a type change or a flipped executable bit is not exempt. Any failure of git or of the parser means not exempt
+   (`git diff --raw -z --no-renames`, `git show <rev>:<path>` as bytes). A recheck's range starts at the failed review's head, so a passed recheck covers only
    its head; the commits of a failed range never count, because trials at them ran the
    faulted code. A trial is covered when its commit is. When a failed review's range also holds
    commits an earlier passed review covered, its fault may lie in code that review passed: the lab

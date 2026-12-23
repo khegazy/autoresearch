@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import io
 import json
 import logging
 import math
 import re
 import time
+import tokenize
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
@@ -95,6 +97,7 @@ logger = logging.getLogger(__name__)
 SCALE_LINES = 500  # a reviewer's tool-call limit grows from this many changed lines (spec Sec. 5.5.1, item 3; provisional)
 SCALE_MAX = 4  # ... to this many times the base, at 4 * SCALE_LINES lines
 BINARY_LINES = 100  # a binary file counts this many lines in ``git diff --numstat``
+MAX_EXEMPT_BYTES = 1_000_000  # a Python file larger than this is never parsed for an exemption (:func:`exempt`)
 NOTE_PERCENT = (
     80  # the hook tells a checker what is left at this percentage of either limit
 )
@@ -200,13 +203,16 @@ def is_config(path: str, config: Iterable[str]) -> bool:
 def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> bool:
     """Say whether the change from ``parent`` to ``commit`` needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
 
-    Every changed file must be a configuration file (:func:`is_config`) or a cosmetic change the lab proves: a modified ``.py`` file whose
-    syntax tree, with docstrings removed, is the same before and after (comments and layout are not in the tree), or a modified Markdown or
-    reStructuredText file. An added, deleted or binary file is not cosmetic, and neither is a ``.py`` file that does not parse (fail closed).
+    Every changed path must be a regular file (mode 100644 or 100755, the same on both sides when it exists on both: no symlink, submodule,
+    type change or executable bit flipped) and either a configuration file (:func:`is_config`) or a cosmetic change the lab proves: a
+    modified ``.py`` file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before and after
+    (comments and layout are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and
+    compared only if both versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than
+    the lab compared); one that does not parse is not cosmetic. Any failure, of git or of the parser, means not exempt (fail closed).
     """
 
-    def tree(text: str) -> str:
-        module = ast.parse(text)
+    def tree(source: bytes) -> str:
+        module = ast.parse(source)
         for node in ast.walk(
             module
         ):  # a docstring is the first statement of a module, class or function
@@ -214,26 +220,25 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
                 node.body = node.body[1:]
         return ast.dump(module)
 
-    for path in numstat(repo, parent, commit):
-        if is_config(path, config):
-            continue
-        if not path.endswith((".py", ".md", ".rst")):
-            return False
-        try:
-            before, after = (
-                lab_git(repo, "show", f"{rev}:{path}") for rev in (parent, commit)
-            )
-            if path.endswith(".py") and (
-                "\ufffd" in before + after or tree(before) != tree(after)
-            ):  # undecodable bytes: not provable
+    try:
+        fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", parent, commit, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
+        for meta, path in zip(fields[0::2], fields[1::2], strict=False):
+            old, new, _, _, status = meta.removeprefix(":").split()
+            if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
                 return False
-        except (
-            RuntimeError,
-            SyntaxError,
-            ValueError,
-            RecursionError,
-        ):  # a file that is added or deleted, or code that does not parse
-            return False
+            if is_config(path, config):
+                continue
+            if status != "M" or not path.endswith((".py", ".md", ".rst")):
+                return False
+            if path.endswith(".py"):
+                sizes = [int(lab_git(repo, "cat-file", "-s", f"{rev}:{path}")) for rev in (parent, commit)]  # fmt: skip
+                if max(sizes) > MAX_EXEMPT_BYTES:
+                    return False
+                before, after = (lab_git(repo, "show", f"{rev}:{path}", raw=True) for rev in (parent, commit))  # fmt: skip
+                if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
+                    return False
+    except (RuntimeError, SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
     return True
 
 
