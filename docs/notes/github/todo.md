@@ -9,19 +9,14 @@ opened: 2026-12-13
 
 The agents keep this file current: they update it whenever they open a pull request or
 need a repository action that only the owner can take. Done items are deleted. Last
-updated 2026-12-19.
+updated 2026-12-23.
 
 ## Pull requests
 
-#1 to #39 were merged by 22 Dec 2026. Open:
-
-1. **#40**: the Phase 2 build plan (`docs/notes/plans/phase2.md`) for your approval, and its seven questions
-   Q-TRUST-1 to Q-TRUST-7 in `docs/notes/questions/open.md`. A plan only, no code. Phase 2 is built only after
-   P-006 runs start to finish with no new fault.
-
-When there are several, they are stacked: each branch starts from the previous one, so merge
-them in the order listed, check that each says "wants to merge ... into `main`" before you
-merge it, use "Create a merge commit", and click "Delete branch" afterwards.
+#1 to #48 are merged (#47 went in through #48). Since 23 Dec 2026 the lead agent merges pull requests
+itself, with a merge commit, once each has had its adversarial review, its high-severity security
+findings are fixed and CI passes; it tells you after each merge. You may still review or merge any
+open pull request yourself.
 
 ## Repository settings
 
@@ -56,5 +51,5 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   lab warns you (no code reads a `claude_token` key, and the `claude_token.expiring` ping is never sent). The test
   lab's token was made on 17 Dec 2026, so renew it before 17 Dec 2027 (`docs/user/setup.qmd`, step 4).
 
-- **Answer the open questions** in `docs/notes/questions/open.md` that need you. The build decides the others and
-  records each answer in `answered.md`.
+- **Answer the open questions** in `docs/notes/questions/open.md` that need you (none on 23 Dec 2026). The build
+  decides the others and records each answer in `answered.md`.
