@@ -166,5 +166,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    ROOT.mkdir(exist_ok=True)
+    ROOT.mkdir(
+        parents=True, exist_ok=True
+    )  # a lab that no test built a podman folder for
     sys.exit(main(sys.argv[1:]))

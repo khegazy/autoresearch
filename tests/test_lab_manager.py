@@ -67,6 +67,7 @@ from helpers import (
     run_serve,
     running_ok,
     serve_pid,
+    serving,
     stop_serve,
     wait_for,
 )
@@ -841,7 +842,7 @@ def test_the_catch_up_route_answers_only_the_resume_hook(lab):
     make_lab(lab, "postdoc")
     lab.sockets = start(lab.private, base=lab.holder)
     wait_for(
-        lambda: (lab.sockets / "agents" / "postdoc" / "proxy.sock").is_socket(),
+        lambda: serving(lab.sockets / "agents" / "postdoc" / "proxy.sock"),
         "the proxy",
     )
     with proxy_client(lab) as client:
