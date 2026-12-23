@@ -73,7 +73,12 @@ from autoresearch.sessions import (
 )
 from autoresearch.submission import DigestConfig, Settings, SiteSettings
 from autoresearch.trial import podman_env, utc_now, write_durable
-from build_roles import build_private_role_file, build_role_files, load_scenarios
+from build_roles import (
+    APPROVAL_PER_BATCH,
+    build_private_role_file,
+    build_role_files,
+    load_scenarios,
+)
 
 from agent import (  # tests/rehearsal is on the path: pyproject.toml, and a script's own folder
     FAILED,
@@ -664,6 +669,9 @@ def prepare(ctx: Ctx) -> None:
         ctx.phase == 2
     ):  # noise_seeds is 2 x acceptance.seeds, the least ``Settings`` allows: the noise runs are one job of 4
         settings["lab"]["phase"] = 2
+        settings["budget"]["approval"]["per_batch"] = (
+            APPROVAL_PER_BATCH  # the planter's F3 batch must be held for an approval (the test lab's own value is far above it at 2000 steps)
+        )
         settings["students"] = {**settings.get("students", {}), "count": 3}
         settings["evaluation"] = {
             **settings.get("evaluation", {}),

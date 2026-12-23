@@ -29,6 +29,7 @@ from autoresearch.pings import emit
 from autoresearch.records import append_decision, recover_notebook
 from autoresearch.submission import Settings, SiteSettings
 from autoresearch.trial import utc_now
+from build_roles import APPROVAL_PER_BATCH
 
 from agent import FAILED, GO, STEPS, USAGE_REQUEST
 from helpers import GIT_IDENTITY, ROLES, SUBMISSION_LAB, SUBMISSION_SITE, fake_slurm
@@ -864,6 +865,7 @@ def test_a_dry_run_of_prepare_at_phase_2_loads_the_derived_settings_through_the_
         < lab.templates[lab.evaluation.noise_run.template].max_steps
         == rr.TRIAL_STEPS
     )
+    assert settings["budget"]["approval"]["per_batch"] == APPROVAL_PER_BATCH
     assert (
         seen["site"]["qos"]["short"]["max_running"] == 2 and "mail" not in seen["site"]
     )

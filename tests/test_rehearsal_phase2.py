@@ -87,7 +87,7 @@ CONFIG = {
         "poisson_pinn": {**WORK, "max_steps": 40000, "seconds_per_step": 0.0035},
         "poisson_tests": {**WORK, "overridable": ["tests.*"], "steps_key": "tests.rounds", "max_steps": 1, "seconds_per_step": 120},
     },
-    "budget": {**SUBMISSION_LAB["budget"], "approval": {"per_trial": 0.5, "per_batch": 0.12, "per_student": 8}, "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10}},
+    "budget": {**SUBMISSION_LAB["budget"], "approval": {"per_trial": 0.5, "per_batch": build_roles.APPROVAL_PER_BATCH, "per_student": 8}, "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10}},
     "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2},
     "evaluation": {"noise_seeds": 4, "noise_run": {"template": "poisson_pinn", "steps": 2000}, "overfit_gap": 1.0},
     "project": {**SUBMISSION_LAB["project"], "test_paths": ["poisson1d/tests/test_*.py"]},
