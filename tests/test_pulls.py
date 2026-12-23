@@ -77,19 +77,23 @@ class FakeGitHub:
                 401 if auth is None else 403, json={"message": "Bad credentials"}
             )
         if method == "GET" and path == "/pulls":
-            head = request.url.params["head"].split(":", 1)[1]
+            params = (
+                request.url.params
+            )  # ``state`` (open, or all) and, optionally, ``head`` as ``user:ref``
+            head = params["head"].split(":", 1)[1] if "head" in params else None
             return httpx.Response(
                 200,
                 json=[
                     p
                     for p in self.pulls.values()
-                    if p["state"] == "open" and p["head"]["ref"] == head
+                    if params.get("state") in (p["state"], "all")
+                    and head in (None, p["head"]["ref"])
                 ],
             )
         if method == "POST" and path == "/pulls":
             sha = git(self.bare, "rev-parse", f"refs/heads/{body['head']}")
             n, self.next = self.next, self.next + 1
-            self.pulls[n] = {"number": n, "state": "open", "merged": False, "title": body["title"], "body": body["body"], "head": {"ref": body["head"], "sha": sha}, "base": body["base"]}  # fmt: skip
+            self.pulls[n] = {"number": n, "state": "open", "merged": False, "title": body["title"], "body": body["body"], "head": {"ref": body["head"], "sha": sha, "repo": {"full_name": "owner/test-lab"}}, "base": body["base"]}  # fmt: skip
             return httpx.Response(201, json=self.pulls[n])
         pull = self.pulls[int(path.split("/")[2])]
         if method == "GET":
@@ -120,7 +124,7 @@ class FakeGitHub:
 
 
 @pytest.fixture
-def gh(rv, tmp_path):  # noqa: F811
+def gh(rv, tmp_path, monkeypatch):  # noqa: F811
     """The rig of package C with ``github`` settings, a fake GitHub, a bare repository as its git side and ``Pulls`` built over them.
 
     The project's ``main`` stays at the rig's head: the work happens on the branch ``work``, so a pull request has a change to carry.
@@ -137,6 +141,17 @@ def gh(rv, tmp_path):  # noqa: F811
     rv.sub.lab = rv.sub.lab.model_copy(update={"github": GitHub(**SETTINGS)})
     rv.fake = FakeGitHub(bare)
     rv.bare = bare
+    checkers, submit_trial = rv.sub.checkers, rv.sub.submit_trial
+    monkeypatch.setattr(
+        checkers, "hold", lambda *args, **kwargs: None
+    )  # no early review in these tests (the rig turns the checkers off for that)
+
+    def submit_with_checkers(*args, **kwargs):
+        """The rig's helpers turn ``sub.checkers`` off while a trial is submitted; ``Pulls`` reads it at each use (``add_batch`` asks it for ``pending_capabilities``), so it is put back."""
+        rv.sub.checkers = checkers
+        return submit_trial(*args, **kwargs)
+
+    monkeypatch.setattr(rv.sub, "submit_trial", submit_with_checkers)
     rv.pulls = Pulls(rv.sub, rv.p.tools, standin=True, client=httpx.Client(transport=httpx.MockTransport(rv.fake)), remote=str(bare))  # fmt: skip
     rv.open = lambda **fields: rv.pulls.open_pull_request(
         rv.student, OpenPullRequest(**{"description": "adds a file", **fields})
@@ -281,7 +296,7 @@ def test_opening_pushes_the_branch_records_the_pull_request_and_tells_the_profes
         False,
     )
     assert (
-        git(gh.project, "rev-parse", "refs/lab/pulls/PR-7") == sha
+        git(gh.project, "rev-parse", f"refs/lab/pulls/PR-7-{sha}") == sha
     )  # the head stays reachable in the lab's clone
     (event,) = gh.events("pr.opened")
     assert event["subject"] == "PR-7" and "A-001" in event["summary"]
@@ -901,6 +916,91 @@ def test_a_closed_record_without_a_decision_gets_one_at_the_next_step(gh):
     assert len([d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]) == 1  # fmt: skip
 
 
+def test_an_update_keeps_the_state_of_the_record_it_updates(gh):
+    gh.opened()
+    (pr,) = gh.pulls.records()
+    gh.pulls.save(
+        pr.model_copy(update={"state": "closed"})
+    )  # closed here, still open on GitHub
+    gh.commit("more.py")
+    with pytest.raises(Refusal):
+        gh.open()
+    gh.review()
+    gh.open()
+    (pr,) = gh.pulls.records()
+    assert pr.state == "closed" and len(pr.heads) == 2  # never reopened by an update
+
+
+def test_the_poll_takes_up_a_pull_request_of_a_lab_branch_with_its_bug_fix_and_leaves_other_ones(
+    gh,
+):
+    finding(gh)
+    gh.commit("fix.py", "fixed\n")
+    with pytest.raises(Refusal):
+        gh.open(bug_fix=True, finding="F-0001")
+    gh.review()
+    gh.open(bug_fix=True, finding="F-0001")
+    (record,) = gh.pulls.records()
+    (gh.p.private / "state" / "pulls" / "PR-7.json").unlink()  # a crash lost it
+    fork = {**gh.fake.pulls[7], "number": 8, "head": {"ref": "lab/A-001", "sha": record.head, "repo": {"full_name": "someone/else"}}}  # fmt: skip
+    other = {**gh.fake.pulls[7], "number": 9, "head": {"ref": "feature", "sha": record.head, "repo": {"full_name": "owner/test-lab"}}}  # fmt: skip
+    gh.fake.pulls[8], gh.fake.pulls[9] = fork, other
+    gh.pulls.next_poll = EPOCH
+    gh.pulls.step()
+    (adopted,) = (
+        gh.pulls.records()
+    )  # not PR-8 (a fork's branch of the same name) and not PR-9 (not a lab branch)
+    assert (adopted.id, adopted.heads, adopted.bug_fix, adopted.finding, adopted.author, adopted.review) == ("PR-7", record.heads, True, "F-0001", "student1-g1", record.review)  # fmt: skip
+
+
+def test_a_number_that_is_not_a_positive_integer_is_github_unavailable_and_records_nothing(
+    gh,
+):
+    gh.commit("change.py")
+    with pytest.raises(Refusal):
+        gh.open()
+    gh.review()
+    gh.fake.next = 0  # GitHub would never answer this
+    with pytest.raises(Refusal) as refused:
+        gh.open()
+    assert (
+        refused.value.code == "github_unavailable" and "pushed" in refused.value.reason
+    )
+    assert not gh.pulls.records()
+
+
+def test_the_decision_log_is_read_again_only_when_it_changed_and_the_memory_of_git_is_bounded(gh, monkeypatch):  # fmt: skip
+    import autoresearch.pulls as module
+
+    gh.opened()
+    reads = []
+    real = module.read_decisions
+    monkeypatch.setattr(module, "read_decisions", lambda path: reads.append(path) or real(path))  # fmt: skip
+    gh.pulls.rejections(), gh.pulls.rejections()
+    assert len(reads) <= 1
+    gh.pulls.reject(gh.pulls.records()[0], "owner")
+    assert gh.pulls.rejections() == {"PR-7"}  # a new decision: read again
+    before = len(reads)
+    gh.pulls.rejections()
+    assert len(reads) == before
+    gh.pulls.memo.update({("x", str(i)): True for i in range(module.MEMO_MAX + 1)})
+    gh.pulls.holding([gh.base], [gh.base])
+    assert len(gh.pulls.memo) < 10
+
+
+def test_a_pull_request_that_lost_its_coverage_is_marked_on_the_page_and_the_merge_is_refused(
+    gh,
+):
+    stale(gh)
+    console = standin_console(gh)
+    assert "NOT covered" not in console.render("/pulls", None, "csrf", {}, {})
+    gh.review("fail")
+    assert "NOT covered" in console.render("/pulls", None, "csrf", {}, {})
+    with pytest.raises(Refused) as refused:
+        console.act("/pr_merge", {"number": "7"})
+    assert refused.value.status == 409 and not [r for r in gh.fake.requests if r["method"] == "PUT"]  # fmt: skip
+
+
 # ------------------------------------------------------------------------------------ the stand-in's buttons
 
 
@@ -922,7 +1022,7 @@ def test_the_merge_button_uses_the_merge_token_and_the_next_poll_sees_the_result
 
 def test_a_lab_without_a_merge_token_has_no_merge(gh):
     gh.opened()
-    gh.pulls.gh = GitHub(**{**SETTINGS, "merge_token_file": None})
+    gh.sub.lab = gh.sub.lab.model_copy(update={"github": GitHub(**{**SETTINGS, "merge_token_file": None})})  # fmt: skip
     with pytest.raises(Refusal) as refused:
         gh.pulls.merge(7)
     assert refused.value.code == "not_offered" and not [

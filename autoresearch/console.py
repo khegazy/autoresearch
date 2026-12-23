@@ -931,9 +931,9 @@ class Console:
         elif (
             page == "/pulls"
         ):  # the stand-in's only (spec Sec. 7, "Phase 2 additions" (2))
-            merge = self.sub.pulls.gh.merge_token_file is not None
+            merge = self.sub.lab.github.merge_token_file is not None
             rows = "".join(
-                f"<tr><td>{t(pr.id)}</td><td>{self.link(pr.approach)}</td><td>{t(pr.author)}</td><td>{t(pr.review or 'none needed')}</td><td>{'bug fix' if pr.bug_fix else ''}</td><td>{'conflicts with the pending branch' if pr.conflict else ''}</td>"
+                f"<tr><td>{t(pr.id)}</td><td>{self.link(pr.approach)}</td><td>{t(pr.author)}</td><td>{t(pr.review or 'none needed')}</td><td>{'bug fix' if pr.bug_fix else ''}</td><td>{'conflicts with the pending branch' if pr.conflict else ''}{'' if self.sub.pulls.usable(pr) else 'NOT covered by a passed review now, or holds rejected code: merge is refused'}</td>"
                 f"<td>{form('/pr_merge', {'number': pr.id[3:]}, '', ('merge',)) if merge else ''}{form('/pr_close', {'number': pr.id[3:]}, '', ('close',))}</td></tr>"
                 for pr in self.sub.pulls.records()
                 if pr.state == "open"

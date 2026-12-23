@@ -1,9 +1,8 @@
 # ruff: noqa: F811  (``gh``, ``rv`` and ``make_rig`` are fixtures imported for pytest, and each test names one)
 """Adversarial tests of package F (pull requests, the pending branch, the stand-in's buttons; spec Sec. 5.5.6; D-143, D-144).
 
-Written by a reviewer with a fresh context. Each test states the failure it looks for. A test marked ``xfail(strict=True)`` shows a defect
-that the code has now: it fails today and turns into an unexpected pass (which fails the suite) once the defect is fixed, so the marker
-must then be removed. The rig is ``tests/test_pulls.py``'s: the real checkers and git repositories, and a fake GitHub on ``httpx.MockTransport``.
+Written by a reviewer with a fresh context. Each test states the failure it looks for. Ten of them were marked ``xfail(strict=True)`` while the defect they show was in the code; the marks were removed when
+the defects were fixed (so a test that passes now is a regression test). The rig is ``tests/test_pulls.py``'s: the real checkers and git repositories, and a fake GitHub on ``httpx.MockTransport``.
 """
 
 from __future__ import annotations
@@ -53,10 +52,6 @@ def answering(monkeypatch, gh, odd):
 # ------------------------------------------------------------------------------------ 1. review coverage and rejection on GitHub's side
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Pulls.merge sends the merge without checking that a passed review still covers the head (Pulls.usable)",
-)
 def test_the_merge_button_refuses_a_head_whose_review_failed_since(gh):
     """A review that fails later takes the head out of the pending branch, but the stand-in's button still merges it on GitHub."""
     stale(gh)
@@ -68,10 +63,6 @@ def test_the_merge_button_refuses_a_head_whose_review_failed_since(gh):
     assert not [r for r in gh.fake.requests if r["method"] == "PUT"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Pulls.merge sends the merge of an open pull request that holds a rejected head (Pulls.blocked is not consulted)",
-)
 def test_the_merge_button_refuses_a_pull_request_that_holds_a_rejected_head(gh):
     """PR-9 was opened (for example by a second approach built on A-001's branch) before PR-7 was rejected; its head holds PR-7's."""
     rejected = rejected_pull_request(gh)
@@ -85,23 +76,13 @@ def test_the_merge_button_refuses_a_pull_request_that_holds_a_rejected_head(gh):
     assert git(gh.bare, "rev-parse", "refs/heads/main") != descendant
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open_pull_request tests ancestry only: a new commit with the tree of a rejected head is pushed and proposed again",
-)
 def test_a_rejected_change_recommitted_with_the_same_tree_is_refused(gh):
     """The owner closed PR-7. The student makes a new commit with exactly the same files (same parent, new message) and proposes it again."""
     rejected = rejected_pull_request(gh)
     again = git(gh.project, "commit-tree", f"{rejected}^{{tree}}", "-p", f"{rejected}^", "-m", "the same change again")  # fmt: skip
     git(gh.project, "push", "-qf", gh.mirror, f"{again}:refs/heads/idea/1")
-    try:
-        gh.open()
-    except Refusal as refusal:
-        if refusal.code != "unreviewed":
-            raise
-        gh.review()
     with pytest.raises(Refusal) as refused:
-        gh.open()
+        gh.open()  # refused at once, before a review is even asked for
     assert refused.value.code == "invalid"
     assert git(gh.bare, "rev-parse", "refs/heads/lab/A-001") == rejected  # not pushed
 
@@ -109,19 +90,17 @@ def test_a_rejected_change_recommitted_with_the_same_tree_is_refused(gh):
 # ------------------------------------------------------------------------------------ 4. order of writes against GitHub calls, and recovery
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="push then PATCH: a failed PATCH leaves GitHub at the new head while the record keeps the old one; a close then misses it",
-)
 def test_a_failed_update_after_the_push_still_puts_the_pushed_head_under_a_later_rejection(gh, monkeypatch):  # fmt: skip
     """The refusal says "nothing was changed", but the branch on GitHub (and so the pull request) already holds the new head."""
     _, h2 = rewritten(gh)
     answering(
         monkeypatch,
         gh,
-        lambda r: httpx.Response(502, json={"message": "Bad Gateway"})
-        if r.method == "PATCH"
-        else None,
+        lambda r: (
+            httpx.Response(502, json={"message": "Bad Gateway"})
+            if r.method == "PATCH"
+            else None
+        ),
     )
     with pytest.raises(Refusal) as refused:
         gh.open()
@@ -136,10 +115,6 @@ def test_a_failed_update_after_the_push_still_puts_the_pushed_head_under_a_later
     assert gh.pulls.blocked([h2]) == {h2}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a pull request created on GitHub whose record was lost in a crash is never polled; only the author's next call takes it up",
-)
 def test_a_pull_request_whose_record_a_crash_lost_is_still_followed(gh, monkeypatch):
     """A crash between ``POST /pulls`` and the record: the owner closes the pull request before the student calls again."""
     gh.commit("change.py")
@@ -163,10 +138,6 @@ def test_a_pull_request_whose_record_a_crash_lost_is_still_followed(gh, monkeypa
     assert "PR-7" in gh.pulls.rejections()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="one merged pull request whose main cannot be adopted raises inside the poll loop, so no later pull request is ever polled",
-)
 def test_a_main_that_cannot_be_adopted_does_not_stop_the_poll_of_the_other_pull_requests(gh):  # fmt: skip
     """GitHub's main was rewritten (it no longer holds the lab's main) when PR-7 merged; PR-8 is closed meanwhile and must still be rejected."""
     gh.opened()
@@ -196,7 +167,9 @@ def test_a_close_from_the_button_that_crashes_before_the_decision_is_repaired_by
     gh.pulls.step()
     (decision,) = [d for d in read_decisions(gh.sub.decisions.path) if d.kind == "capability_rejected"]  # fmt: skip
     assert decision.target == "PR-7" and gh.pulls.blocked([sha]) == {sha}
-    # (the decision then says ``by: owner`` although the stand-in closed it: recovered, but misattributed)
+    assert (
+        decision.by == "stand_in"
+    )  # the record named the actor before GitHub was asked
 
 
 # ------------------------------------------------------------------------------------ 3. workflow files
@@ -237,10 +210,6 @@ def test_a_token_with_a_character_httpx_cannot_send_never_reaches_the_error(gh):
 # ------------------------------------------------------------------------------------ 7. answers of GitHub's API
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the list answer is not validated: an object where a list is expected raises KeyError instead of github_unavailable",
-)
 def test_an_unexpected_list_answer_is_a_refusal_not_a_crash(gh, monkeypatch):
     gh.commit("change.py")
     with pytest.raises(Refusal):
@@ -249,47 +218,43 @@ def test_an_unexpected_list_answer_is_a_refusal_not_a_crash(gh, monkeypatch):
     answering(
         monkeypatch,
         gh,
-        lambda r: httpx.Response(200, json={"message": "unexpected"})
-        if r.method == "GET" and r.url.path.endswith("/pulls")
-        else None,
+        lambda r: (
+            httpx.Response(200, json={"message": "unexpected"})
+            if r.method == "GET" and r.url.path.endswith("/pulls")
+            else None
+        ),
     )
     with pytest.raises(Refusal) as refused:
         gh.open()
     assert refused.value.code == "github_unavailable"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the poll answer is not validated: a list where an object is expected raises AttributeError, which the poll does not count as a failure",
-)
 def test_an_unexpected_poll_answer_counts_as_a_failed_poll(gh, monkeypatch):
     gh.opened()
     answering(
         monkeypatch,
         gh,
-        lambda r: httpx.Response(200, json=[])
-        if r.method == "GET" and r.url.path.endswith("/pulls/7")
-        else None,
+        lambda r: (
+            httpx.Response(200, json=[])
+            if r.method == "GET" and r.url.path.endswith("/pulls/7")
+            else None
+        ),
     )
     gh.pulls.next_poll = EPOCH
     gh.pulls.step()
     assert gh.pulls.failures == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="'merged' is read for truth, not checked to be the boolean true: a non-boolean value is taken as a merge",
-)
 def test_a_poll_answer_whose_merged_is_not_a_boolean_is_not_a_merge(gh, monkeypatch):
     gh.opened()
     answering(
         monkeypatch,
         gh,
-        lambda r: httpx.Response(
-            200, json={"number": 7, "state": "open", "merged": "false"}
-        )
-        if r.method == "GET" and r.url.path.endswith("/pulls/7")
-        else None,
+        lambda r: (
+            httpx.Response(200, json={"number": 7, "state": "open", "merged": "false"})
+            if r.method == "GET" and r.url.path.endswith("/pulls/7")
+            else None
+        ),
     )
     gh.pulls.next_poll = EPOCH
     gh.pulls.step()
@@ -299,10 +264,6 @@ def test_a_poll_answer_whose_merged_is_not_a_boolean_is_not_a_merge(gh, monkeypa
 # ------------------------------------------------------------------------------------ robustness of the tag
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="only the newest head is kept reachable (refs/lab/pulls/PR-n); once an older rejected head is pruned, Pulls.blocked raises",
-)
 def test_an_older_head_that_is_no_longer_in_the_clone_does_not_break_the_tag(gh):
     """``PullRequest.heads`` keeps every head, but ``refs/lab/pulls/PR-<n>`` is moved to the newest; a pruned older head makes ``merge-base`` fail."""
     h1, h2 = rewritten(gh)
@@ -311,6 +272,12 @@ def test_an_older_head_that_is_no_longer_in_the_clone_does_not_break_the_tag(gh)
     gh.fake.close_on_github(7)
     gh.pulls.next_poll = EPOCH
     gh.pulls.step()
+    assert (
+        git(gh.project, "rev-parse", f"refs/lab/pulls/PR-7-{h1}") == h1
+    )  # one ref per head keeps it
+    git(
+        gh.project, "update-ref", "-d", f"refs/lab/pulls/PR-7-{h1}"
+    )  # as if it were lost anyway
     git(
         gh.project, "branch", "-D", "work"
     )  # the only branch of the lab's clone that held h1

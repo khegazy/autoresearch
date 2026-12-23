@@ -1637,6 +1637,9 @@ class PullRequest(Strict):
     finding: ident("F") | None
     state: Literal["open", "merged", "closed"] = "open"
     conflict: bool = False
+    closed_by: Literal["stand_in", "owner", "lab_manager"] | None = (
+        None  # who asked GitHub to close it (the stand-in's button, written before the call): the poll that finds it closed names this actor in the decision
+    )
 
     @property
     def head(self) -> str:
