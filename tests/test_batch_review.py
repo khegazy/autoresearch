@@ -110,10 +110,6 @@ def planted_case(owner, monkeypatch, name):
     monkeypatch.setattr(console, "owner_section", lambda trials, request: {})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BR-1: a backslash before a name starting with n, t or r eats its first letter",
-)
 def test_a_case_name_after_a_backslash_is_refused(tmp_path, released, monkeypatch):  # noqa: F811
     r"""``\\[ntr]`` is replaced by a space before the whole-word test, so ``runs\tanh_mix`` becomes ``runs anh_mix`` and the case ``tanh_mix`` passes.
 
@@ -125,7 +121,6 @@ def test_a_case_name_after_a_backslash_is_refused(tmp_path, released, monkeypatc
         owner.console.refuse_hidden_numbers({"text": r"compare with runs\tanh_mix"})
 
 
-@pytest.mark.xfail(strict=True, reason="BR-2: the case-name test is case-sensitive")
 def test_a_capitalised_case_name_is_refused(tmp_path, released, monkeypatch):  # noqa: F811
     """A name at the start of a sentence is capitalised; it reveals the same case."""
     owner = rig_for(tmp_path, released)

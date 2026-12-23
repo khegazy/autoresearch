@@ -1773,9 +1773,9 @@ class Console:
         released (a lab id such as ``T-000123`` is never compared, because an id names a record and cannot be written otherwise).
 
         The page's other numbers are refused as text: a hidden or planted run id (any ``H-`` or ``L-`` id, whose number counts
-        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``) (a substring test) or a planted method's case name. A case name counts only as a whole word, where ``_`` and a written
+        the hidden runs, released or not) and an override of a shown hidden case (``problem.case=c1``) (a substring test) or a planted method's case name. A case name counts only as a whole word, in any letter case, where ``_`` and a written
         escape (a backslash and n, t or r, read as a space) separate words: a case named ``ab`` does not refuse "about", but ``ab_seed0`` and a name after
-        such an escape are refused. Nothing is refused for
+        such an escape are refused. The name is tried in the text as typed and in the text with the escapes read as spaces, so a name that follows a backslash and starts with n, t or r (a LaTeX command or a path) is refused too. Zero-width characters and full-width letters are not caught. Nothing is refused for
         the stand-in's console, so no refusal shows it that hidden numbers exist.
 
         Raises
@@ -1809,7 +1809,10 @@ class Console:
             text = re.sub(
                 r"\d", lambda m: str(int(m[0])), text
             )  # any script's digits become 0 to 9 first
-            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", re.sub(r"\\[ntr]", " ", text)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
+            spaced = re.sub(
+                r"\\[ntr]", " ", text
+            )  # a written \n, \t or \r as a separator; a name is also tried in ``text``, where ``\tanh`` is a backslash and a name
+            if found := [m[0] for m in _HIDDEN_ID.finditer(text)] + sorted(o for o in cases if (o in text if "=" in o else any(re.search(rf"(?<![^\W_]){re.escape(o)}(?![^\W_])", t, re.IGNORECASE) for t in (text, spaced)))):  # the lab's one hidden-id pattern (HB- too; review of D-082)  # fmt: skip
                 raise Refused(400, f"the {field} text contains {found[0]}, a hidden run id or hidden case, which a hidden-detail page shows; write it without that")  # fmt: skip
             if number := typed_hidden_number(text, forms):
                 raise Refused(400, f"the {field} text contains the number {number}, which a hidden-detail page shows; write it without that number")  # fmt: skip
