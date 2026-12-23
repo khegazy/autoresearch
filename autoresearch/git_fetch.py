@@ -244,9 +244,10 @@ class FetchRefused(ValueError):  # noqa: N818
         self.attack = attack
 
 
-# Names no fetched tree may hold at any depth (spec Sec. 5.3 gate 3.4; Sec. 1.4; review M2).
+# Names no fetched tree may hold at any depth (spec Sec. 5.3 gate 3.4; Sec. 1.4; review M2). ``__pycache__``: Python runs an
+# unchecked-hash ``.pyc`` there without comparing it with its source (PEP 552), so a committed one would replace a protected module.
 FORBIDDEN_NAMES = frozenset({
-    ".the_lab", ".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", ".gitattributes", ".lfsconfig", ".gitmodules",
+    ".the_lab", ".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", ".gitattributes", ".lfsconfig", ".gitmodules", "__pycache__",
 })  # fmt: skip
 
 
@@ -340,7 +341,8 @@ def check_tree(
     """Gate 3.4 (spec Sec. 5.3): refuse a commit whose whole tree breaks a rule of the lab.
 
     Every file of ``protected`` (globs) must be identical to ``main_branch``'s, no path may shadow a protected
-    Python module (``<name>/__init__.py`` beside a protected ``<name>.py``, or the reverse), and nothing may be
+    Python module (``<name>/__init__.py`` beside a protected ``<name>.py``, or the reverse, or a compiled ``.pyc`` or ``.so`` of
+    the same name), and nothing may be
     named as in :data:`FORBIDDEN_NAMES`. :func:`fetch_commit` checks the head it imports with this, and
     ``submit_trial``'s ``commit`` argument checks the earlier commit a student picked, because an ancestor of a
     checked head need not pass (a later commit may have removed a file).
@@ -364,15 +366,18 @@ def check_tree(
     def is_protected(path: str) -> bool:
         return any(fnmatch.fnmatchcase(path, glob) for glob in protected)
 
-    def module(
-        path: str,
-    ) -> (
-        str | None
-    ):  # evaluate.py and evaluate/__init__.py are both the module ``evaluate``
+    def module(path: str) -> str | None:
+        """Return the module a file would be imported as, or ``None``.
+
+        ``evaluate.py``, ``evaluate/__init__.py`` and a compiled ``evaluate.pyc`` or
+        ``evaluate.cpython-312-x86_64-linux-gnu.so`` are all ``evaluate`` (Python finds a compiled file before the source).
+        """
+        folder, _, name = path.rpartition("/")
+        stem, dot, rest = name.partition(".")
+        if not dot or rest.rsplit(".", 1)[-1] not in {"py", "pyc", "so", "pyd"}:
+            return None
         return (
-            path.removesuffix("/__init__.py").removesuffix(".py")
-            if path.endswith(".py")
-            else None
+            (folder or None) if stem == "__init__" else f"{folder}/{stem}".lstrip("/")
         )
 
     for path in sorted(set(entries) | set(main)):

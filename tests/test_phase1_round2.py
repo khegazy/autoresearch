@@ -601,6 +601,24 @@ def test_a_module_beside_a_protected_package_is_refused_and_an_unprotected_packa
     assert fx.fetch() == git(fx.clone, "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evaluate.cpython-312-x86_64-linux-gnu.so",
+        "evaluate.pyc",
+        "evaluate/__init__.abi3.so",
+        "__pycache__/evaluate.cpython-312.pyc",
+        "src/__pycache__/x.pyc",
+    ],
+)
+def test_a_compiled_file_that_python_would_import_first_is_refused(fx, path):  # noqa: F811
+    """Python finds a compiled module before its source, and runs an unchecked-hash ``.pyc`` in ``__pycache__`` without
+    reading the source (PEP 552): either would replace the protected ``evaluate.py``."""
+    commit_files(fx, **{path: "not really compiled\n"})
+    with pytest.raises(FetchRefused, match=r"would shadow|no branch may have"):
+        fx.fetch()
+
+
 # ------------------------------------------------------------------------------------ 9: the fake scorer child
 
 

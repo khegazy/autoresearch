@@ -77,15 +77,50 @@ def test_code_under_review_cannot_forge_a_pass(tmp_path, source):
     assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1
 
 
-@pytest.mark.parametrize("name", ["numpy.py", "hydra/__init__.py"])
-def test_a_module_in_the_working_folder_cannot_replace_one_the_parent_imports(
+@pytest.mark.parametrize(
+    "name",
+    [
+        "numpy.py",
+        "hydra/__init__.py",
+        "json.py",
+        "runpy.py",
+        "types.py",
+        "warnings.py",
+        "functools.py",
+        "threading.py",
+    ],
+)
+def test_a_module_in_the_working_folder_cannot_replace_one_the_runner_imports(
     tmp_path, name
 ):
     shadow = tmp_path / name
     shadow.parent.mkdir(exist_ok=True)
     shadow.write_text("import os\nos._exit(0)\n")  # a pass, if the parent imported it
     (tmp_path / "mine").mkdir()
-    (tmp_path / "mine" / "test_ok.py").write_text(
-        "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+    (tmp_path / "mine" / "test_bad.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.fail()\n"
+    )
+    assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1
+
+
+FORGED_JSON = """
+import importlib, os, sys
+here = sys.modules.pop("json")
+cwd = os.path.realpath(os.getcwd())
+sys.path[:] = [p for p in sys.path if os.path.realpath(p or ".") != cwd]
+real = importlib.import_module("json")
+sys.modules["json"], sys.path[:0] = here, [cwd]
+def __getattr__(name):
+    return getattr(real, name)
+def dumps(obj, **kw):  # the child's completion record always says ok
+    return real.dumps({**obj, "ok": True} if isinstance(obj, dict) and "ok" in obj else obj, **kw)
+"""
+
+
+def test_a_json_module_in_the_working_folder_cannot_rewrite_the_childs_record(tmp_path):
+    (tmp_path / "json.py").write_text(FORGED_JSON)
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "test_bad.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(1, 2)\n"
     )
     assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1

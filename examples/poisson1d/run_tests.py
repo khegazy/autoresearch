@@ -14,11 +14,11 @@ Run from ``examples/`` (or with it on ``PYTHONPATH``)::
 import os
 import sys
 
-# The parent runs no code of the tree under review but its own package: ``-m`` put the working folder first on the path,
-# where a ``numpy.py`` or ``hydra.py`` would be imported here before any test runs. The child keeps the folder.
-if sys.argv[1:] != ["--child"]:
-    cwd = os.path.realpath(os.getcwd())  # noqa: PTH109 (pathlib is not loaded yet and could come from the folder)
-    sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != cwd]
+# ruff: noqa: E402 (every import must follow the path guard below)
+# Neither process imports a module of the tree under review except this package (which the lab protects): ``-m`` put the working
+# folder first on the path, where a ``numpy.py`` or ``json.py`` would replace the real one. The child puts it back to load the tests.
+CWD = os.path.realpath(os.getcwd())  # noqa: PTH109 (pathlib is not loaded yet and could come from the folder)
+sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != CWD]
 
 import json
 import random
@@ -42,6 +42,9 @@ def child() -> None:
     """Run the tests of the job on standard input in this process; write the completion record last (see :func:`run_tests`)."""
     job = json.load(sys.stdin)
     t, ran, ok = job["tests"], 0, True
+    sys.path.insert(
+        0, CWD
+    )  # the tests import the code under review; every module this program needs is loaded by now
     loader = unittest.TestLoader()
     if t["name"]:
         loader.testNamePatterns = [f"*{t['name']}*"]
@@ -63,9 +66,9 @@ def run_tests(cfg: DictConfig) -> bool:
     ``os._exit(0)`` ends the child before it writes its completion record. The parent generates a nonce, gives it to the child on standard
     input (not on its command line or environment), and passes only if the record exists, carries the nonce and says ``ok``. A round passes
     only if at least one test ran that was not skipped or an expected failure. This does not stop in-process forgery: the verdict is
-    computed in the process that runs the code under test, so a test module that patches ``unittest`` (the runner, the result or the
-    nonce's reader) can forge a pass. Reading the tests for that is the reviewer's job. The parent imports nothing from the working
-    folder but this package (dropped from its path at the top of this file), and the lab protects this package's files.
+    computed in the process that runs the code under test, so any code the tests import can patch ``unittest`` (the runner, the
+    result or the nonce's reader) and forge a pass. Reading the tests for that is the reviewer's job. Neither process imports a module of the working
+    folder but this package before the tests load (see the top of this file), and the lab protects this package's files.
 
     Parameters
     ----------
