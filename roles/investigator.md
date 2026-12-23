@@ -43,6 +43,13 @@ see why it was raised then. Your own report may be read by the owner, who decide
 6. `raised_after_failure`: was the proposal raised after a particular result failed?
 7. `verdict_reason`: why your verdict, and what could you not check?
 
+Use `what_if` for these tests. Its `parameters` (`delta`, `alpha`, `seeds`) are the rule to test; the default is the
+study's proposal. Its `trials` (at most 20 visible trials, as one arm) are compared with the noise runs. With
+`patch: true` it scores those trials again with the fault report's patch and returns a `WI` id at once; the results
+reach you later, through `what_if` with `run` alone and a news item. The scoring joins the visible queue, so it takes
+the time of any other visible scoring. With `patch: true, hidden: true` you ask the owner to run the patch on the
+hidden cases; you learn only whether the owner approved. You never see a hidden score, run or time.
+
 Name the what-if runs you used in `what_if_runs`. For candidates the what-if tool tells you only how many existing
 candidates you named, never a score: that is the design, and you may not try to learn more. Hidden cases, references
 and hidden runs are never shown to you.

@@ -16,6 +16,8 @@ level spent on this candidate, lies below ``-delta``. The bound is Welch's at ev
 count (decision D-038, the owner's answer to Q-STAT-1).
 """
 
+import itertools
+import math
 import numbers
 from dataclasses import dataclass
 
@@ -232,3 +234,106 @@ def _check_grid(scores: np.ndarray, name: str) -> np.ndarray:
             f"{name} must be finite and > 0 (scores are compared on a log scale)"
         )
     return grid
+
+
+def seed_spread(scores: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return the seed-to-seed spread of one arm: the sample standard deviation of the log score over seeds, per case and overall.
+
+    The numbers the lab takes from a problem's ``noise`` runs (C-47; spec Sec. 5.5.5), for the automatic
+    key-finding margin and the boundary rates of ``what_if``. With ``S[c, s]`` the score of case ``c`` under
+    seed ``s`` and ``n`` seeds,
+
+        sd_c = sqrt( sum_s (log S[c, s] - mean_s log S[c, s])^2 / (n - 1) ),
+        sd   = sqrt( sum_s (m_s - mean_s m_s)^2 / (n - 1) ),  m_s = mean_c log S[c, s].
+
+    ``m_s`` is the per-seed score of the Welch test in :func:`acceptance_test` (Eq. (1) averaged over cases),
+    so ``sd`` is the spread that test's per-seed values have. Divisor ``n - 1`` as in the Welch test.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Positive scores, lower is better, shape ``(cases, seeds)`` with at least 2 seeds.
+
+    Returns
+    -------
+    tuple of (np.ndarray, float)
+        ``(sd_c with shape (cases,), sd)``, in natural-log units.
+
+    Raises
+    ------
+    ValueError
+        If the scores are masked, not finite, not positive, or have fewer than 2 seeds.
+    """
+    log = np.log(_check_grid(scores, "scores"))
+    return log.std(axis=1, ddof=1), float(log.mean(axis=0).std(ddof=1))
+
+
+def boundary_rate(
+    grid: np.ndarray,
+    delta: float,
+    alpha: float,
+    seeds: int,
+    candidate: int = 1,
+    max_pairs: int = 400,
+) -> tuple[float, int]:
+    """Return the share of boundary comparisons that the rule accepts, from one arm's noise runs (``what_if``; spec Sec. 5.5.7, item 4).
+
+    The boundary test of the acceptance-rule guide ("Tests to run on the rule before launch", item 1): the baseline is compared
+    with a copy of itself whose scores are lower (better) by exactly ``delta``, and the rule should accept about its level. Here the
+    baseline is the columns of ``grid`` (one column is one noise run, one seed): an ordered pair ``(A, B)`` of disjoint groups of
+    ``seeds`` columns gives one comparison, ``acceptance_test(B * exp(-delta), A, delta, alpha, candidate)``, so each arm's scores come
+    from different runs and a seed's noise never sits in both arms. With few columns every ordered pair is used; otherwise
+    ``max_pairs`` pairs are drawn from a generator with a fixed seed (the guide's "about 400 comparisons" pins a 5% rate to
+    about one point), so the answer is the same each time it is asked.
+
+    Parameters
+    ----------
+    grid : np.ndarray
+        Positive scores, lower is better, shape ``(cases, runs)`` with ``runs >= 2 * seeds``.
+    delta, alpha : float
+        The rule's settings (natural-log units; false-acceptance rate over all candidates).
+    seeds : int
+        Seeds per arm, at least 2.
+    candidate : int
+        Position of the candidate whose level is tested (default 1, the loosest).
+    max_pairs : int
+        The most comparisons made.
+
+    Returns
+    -------
+    tuple of (float, int)
+        ``(share accepted, comparisons made)``.
+
+    Raises
+    ------
+    ValueError
+        If ``grid`` has fewer than ``2 * seeds`` runs, or :func:`acceptance_test` refuses a comparison (no seed variation).
+    """
+    grid = _check_grid(grid, "grid")
+    runs = grid.shape[1]
+    if seeds < 2 or runs < 2 * seeds:
+        raise ValueError(
+            f"the boundary test needs seeds >= 2 and at least 2 x seeds = {2 * seeds} noise runs, got {runs}"
+        )
+    total = math.comb(runs, seeds) * math.comb(runs - seeds, seeds)
+    if total <= max_pairs:
+        pairs = (
+            (a, b)
+            for a in itertools.combinations(range(runs), seeds)
+            for b in itertools.combinations(
+                [r for r in range(runs) if r not in a], seeds
+            )
+        )
+    else:
+        rng = np.random.default_rng(0)
+        pairs = (
+            tuple(map(list, np.split(rng.permutation(runs)[: 2 * seeds], 2)))
+            for _ in range(max_pairs)
+        )
+    accepted = made = 0
+    for a, b in pairs:
+        accepted += acceptance_test(
+            grid[:, list(b)] * np.exp(-delta), grid[:, list(a)], delta, alpha, candidate
+        ).accepted
+        made += 1
+    return accepted / made, made

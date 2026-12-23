@@ -25,7 +25,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -34,7 +34,14 @@ from typing import Any, NamedTuple
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools
+from autoresearch.flow_tools import (
+    BODY_MAX_CHARS,
+    HELD,
+    FlowTools,
+    finding_view,
+    hold_audit,
+    unaudited,
+)
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -45,6 +52,7 @@ from autoresearch.records import (
     Approach,
     Assignment,
     Audit,
+    Candidate,
     Finding,
     Investigation,
     PoolExtension,
@@ -55,6 +63,7 @@ from autoresearch.records import (
     Review,
     ReviewFinding,
     Strict,
+    current_mark,
     find_record,
     glob_records,
     ident,
@@ -167,6 +176,10 @@ def rev_range(repo: Path, target: str) -> dict[str, str]:
     return dict(line.split() for line in lines.splitlines())
 
 
+class AuditRefusedError(ValueError):
+    """A report's audit cannot start for a reason the postdoc must act on (:meth:`Checkers.audit`)."""
+
+
 class Checkers:
     """Assignments, limits, tools and views of the checker sessions of one lab, and the code-review rules built on them (spec Sec. 5.5.3).
 
@@ -194,6 +207,9 @@ class Checkers:
         self.order: dict[str, int] | None = (
             None  # review id -> journal position of its first review.submitted event (read at first use, then kept up to date by store)
         )
+        self.ending: dict[
+            str, Future[None]
+        ] = {}  # checker -> the future of the stop that ends its session after its submission (memory only)
         self.ticked: dict[
             str, float
         ] = {}  # checker -> the time of its last clock tick (memory only: a restart adds nothing for the time it was down)
@@ -769,6 +785,65 @@ class Checkers:
             if p.parent.name.startswith(("reviewer-", "skeptic-"))
         )  # fmt: skip
 
+    def audit(self, target: Report | Finding | Candidate) -> str:
+        """Start the skeptic's audit of a report, a key finding or a gap-flagged candidate and return its agent id (spec Sec. 5.5.2, item 1).
+
+        The one call of the three triggers: a report (:meth:`start_audits`, for each audit owed: :func:`~autoresearch.flow_tools.unaudited`), a candidate (:meth:`start_audits`,
+        for each released ``gap_flag``) and a key finding (:meth:`start_audits`, through :func:`~autoresearch.flow_tools.unaudited`). It collects what :meth:`assign`
+        wants from the target's own record, so no trigger chooses a skeptic's inputs. The skeptic's clone is at the report's approach-branch
+        head (read now: a start that is repeated after a failure gets the head of that time) or, only if git says the branch does not exist and the
+        report names no trials, the problem's baseline commit (``detail["clone_from"]`` says so), the candidate's commit, or the newest commit of the finding's evidence trials.
+
+        Raises
+        ------
+        ValueError
+            As :meth:`assign` does (below phase 2, or a skeptic for this target exists already).
+        AuditRefusedError
+            For a report whose approach has no branch while the report names trials or the problem has no baseline commit.
+        RuntimeError
+            If git fails for another reason (the start is repeated at the next step).
+        """
+        sub, source = self.sub, {}
+        if isinstance(target, Candidate):
+            kind, trials, problem, commit = "candidate", target.trials, target.problem, target.commit  # fmt: skip
+            author = sub.find(Approach, target.approach)[0].student
+        elif isinstance(target, Report):
+            kind, trials, problem, author = "report", [*target.trial_ids, *target.candidates], target.problem, target.originator  # fmt: skip
+            branch = sub.find(Approach, target.approach)[0].branch
+            ref = lab_git(sub.root / "project", "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")  # any git error propagates: the next step tries again  # fmt: skip
+            if ref:
+                commit = ref
+            elif trials or (commit := sub.find(Problem, target.problem)[0].baseline_commit) is None:  # no branch, and the report names trials the skeptic could not match to code, or the problem has no baseline  # fmt: skip
+                raise AuditRefusedError(f"{target.id}: its audit cannot start: {branch} is not in the lab's repository and the report names {'trials' if trials else 'nothing, and the problem has no baseline commit'} to audit against. Return the report so the student fetches its branch.")  # fmt: skip
+            else:  # a report from reading alone, on an approach that never fetched a branch
+                source = {
+                    "clone_from": "the problem's baseline commit: the approach has no branch"
+                }
+        else:
+            kind, trials, problem, author = "finding", target.evidence_trial_ids, target.problems[0], target.originator  # fmt: skip
+            commit = sub.runs[max(trials)].commit if trials else None
+        return self.assign("skeptic", target=target.id, kind=kind, inputs=[target.id, *trials], problem=problem, detail={"author": author, "commit": commit, **source})  # fmt: skip
+
+    def start_audits(self) -> None:
+        """Start the audit of every report, every gap-flagged released candidate and every key finding (its quick check, package E) whose audit is owed (:func:`~autoresearch.flow_tools.unaudited`), once each.
+
+        The triggers are records, not calls: ``FlowTools.submit_report`` writes a report with ``audit`` ``None`` and ``TrialTools.step`` writes
+        ``gap_flag`` at the release time, so a crash or a failed clone between the record and the start loses nothing. A target is started when
+        its skeptic has no session record (``resume.json``, written by ``Sessions.create`` once the clone is made), so an ``assignment.json``
+        left by a crash inside the clone does not count as a start; ``assign`` writes it again. A failure is logged and tried again at the next
+        step, once per target per step (the cost is one listing of the audits and of the candidates).
+        """
+        sub = self.sub
+        for target in unaudited(sub.notebook, list_records(sub.notebook, Report), self.trials.released_candidates(), list_records(sub.notebook, Finding)):  # fmt: skip
+            if not (self.folder(f"skeptic-{target.id}") / "resume.json").exists():
+                try:
+                    self.audit(target)
+                except AuditRefusedError as refusal:  # the postdoc is told once, in the journal; the report stays owed, so only a return ends it
+                    if not any(e["event"] == "audit.refused" and e["subject"] == target.id for e in read_jsonl(sub.events.path)):  # fmt: skip
+                        emit(sub.events, "audit.refused", target.id, str(refusal), data={"agent": "postdoc"})  # fmt: skip
+                except Exception:
+                    logger.exception("%s: its audit could not start; the next step tries again", target.id)  # fmt: skip
+
     # ----------------------------------------------------------------------------- limits
 
     def limits(self, agent_id: str) -> tuple[int, float]:
@@ -801,11 +876,28 @@ class Checkers:
         write_durable(self.folder(agent_id) / "usage.json", json.dumps(usage))
 
     def flying(self, agent_id: str) -> bool:
-        """Say whether one of the checker's own trials (``skeptic_rerun``, ``review_test``) is in flight (:data:`~autoresearch.submission.IN_FLIGHT`)."""
+        """Say whether one of the checker's own trials (``skeptic_rerun``, ``review_test``) is in flight (:data:`~autoresearch.submission.IN_FLIGHT`), or an investigator's what-if scoring has not been released yet (no ``done`` file in its folder)."""
+        sub = self.sub
         return any(
-            r.student == agent_id and self.sub.state(t) in IN_FLIGHT
-            for t, r in self.sub.runs.items()
+            r.student == agent_id and sub.state(t) in IN_FLIGHT
+            for t, r in sub.runs.items()
+        ) or any(
+            job.study == agent_id
+            and not (sub.state_dir / "what_if" / job.id / "done").exists()
+            for job in sub.what_if_jobs("WI")
         )
+
+    def named(self, agent_id: str, add: Iterable[str] = ()) -> set[str]:
+        """Return the candidate ids the investigator's ``what_if`` calls have named, after adding ``add`` (``state/agents/<id>/named_candidates.json``).
+
+        Only ids of existing candidates are given. The count is the investigation's ``owner_only_candidates`` (spec Sec. 5.5.7, item 4).
+        """
+        path = self.folder(agent_id) / "named_candidates.json"
+        found = set(json.loads(path.read_text())) if path.exists() else set()
+        if not found >= set(add):
+            found |= set(add)
+            write_durable(path, json.dumps(sorted(found)))
+        return found
 
     def count_call(self, agent: Agent) -> str:
         """Count one tool call of a checker (the ``PostToolUse`` hook, under the lab's lock) and return the note to say after it, or ``""``.
@@ -856,8 +948,9 @@ class Checkers:
         )
 
     def step(self) -> None:
-        """One pass, every few seconds, under the lab's lock: the minutes clock, the lab's record at a limit, and the end of a budget wait.
+        """One pass, every few seconds, under the lab's lock: the audits owed, the minutes clock, the lab's record at a limit, and the end of a budget wait.
 
+        0. **Audits** (:meth:`start_audits`).
         1. **Clock.** A checker whose record says ``running`` and that has none of its own trials in flight is charged the time since its last
            tick (at most :data:`MAX_TICK_S`); a paused or stopped one, or one waiting for its trial, is not (item 3).
         2. **Limit record.** A checker stopped as ``limit_reached`` whose wind-down has ended and that wrote no record gets the lab's record
@@ -866,13 +959,15 @@ class Checkers:
            removed; the queue starts it) once a ``pool_extension`` with ``review_node_hours_milli`` was decided after the marker was written (the
            marker's ``after``: the length of the decision log then) and ``budget.review`` of its problem has that much room. Only such an
            approval ends the wait: room that the checker's own runs free (a cancelled trial) does not.
-        4. **Written record.** A checker stopped as ``budget_review`` that wrote its record in its grace time is made final (``submitted``,
+        4. **Written record.** A checker whose record is written but whose session still runs (its stop failed, or ``serve`` restarted) is
+           ended again by :meth:`finish`, unless a stop is pending. A checker stopped as ``budget_review`` that wrote its record in its grace time is made final (``submitted``,
            the marker removed) and never resumed (item 4); :meth:`finish` does the same when it finds the session stopped.
         """
         sub, now = self.sub, self.clock()
         if sub.lab.lab.phase < 2:
             return
         self.count()
+        self.start_audits()
         for agent_id, record in self.sessions.load()[0].items():
             if (
                 role_of(agent_id) not in CHECKER_ROLES
@@ -882,7 +977,14 @@ class Checkers:
             last, self.ticked[agent_id] = self.ticked.get(agent_id), now
             try:  # one checker's damaged record must not stop the others' clocks
                 if record.state == "running":
-                    if last is not None and not self.flying(agent_id):
+                    if (
+                        self.written(agent_id) is not None
+                    ):  # submitted, but the session is still up (its stop failed, or serve restarted): end it
+                        if (
+                            pending := self.ending.get(agent_id)
+                        ) is None or pending.done():
+                            self.finish(self.sessions.proxy_agent(agent_id))
+                    elif last is not None and not self.flying(agent_id):
                         usage = self.usage(agent_id)
                         self.save(
                             agent_id,
@@ -957,8 +1059,22 @@ class Checkers:
         return assignment
 
     def store(self, record: Record, body: str, assignment: Assignment) -> None:
-        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation."""
+        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation.
+
+        A failed audit of a candidate that a report names, which the postdoc accepted already (or the professor approved), emits
+        ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.
+        """
+        if (
+            record.KIND == "audit"
+        ):  # while the claim it checks is held, the notebook gets the verdict and the ids only (round 2, R1)
+            record, body = hold_audit(self.sub, record, body)
         write_record(self.sub.notebook, record, body)
+        if (
+            record.KIND == "audit" and record.verdict == "fail"
+        ):  # a failed audit of a candidate of a report the postdoc accepted already: tell the professor as ``record_verdict`` would (owner, Q-TRUST-1 (c))
+            marks = read_decisions(self.sub.decisions.path)
+            for r in (r for r in list_records(self.sub.notebook, Report) if record.target in r.candidates and getattr(current_mark(marks, r.id), "value", None) in ("accepted_by_postdoc", "approved_by_professor")):  # fmt: skip
+                emit(self.sub.events, "report.accepted_by_postdoc", r.id, f"the audit {record.id} of {record.target}, a candidate of {r.id}, failed after the postdoc accepted {r.id}", data={"stage": r.stage, "problem": r.problem, "audit_failed": True})  # fmt: skip
         detail = assignment.detail
         who = (
             ["postdoc"]
@@ -1004,7 +1120,8 @@ class Checkers:
                 missing_ok=True
             )
 
-        return self.pool.submit(end)
+        self.ending[agent.lab_id] = self.pool.submit(end)
+        return self.ending[agent.lab_id]
 
     def make[R: Audit | Review | Investigation](
         self, cls: type[R], agent_id: str, **fields: object
@@ -1015,6 +1132,8 @@ class Checkers:
             if cls is Audit
             else agent_id.split("-", 1)[1]
         )
+        if cls is Investigation:
+            fields.setdefault("owner_only_candidates", len(self.named(agent_id)))
         return FlowTools.make(cls, id=number, created_at=utc_now(), **fields)
 
     def write_audit(self, agent: Agent, a: WriteAudit) -> dict[str, Any]:
@@ -1028,6 +1147,12 @@ class Checkers:
         ):
             raise Refusal("invalid", f"{a.rerun_trial} is not a rerun of yours")
         fields = {n: getattr(a, n) for n in WriteAudit.model_fields if n != "body"}
+        if HELD in json.dumps(
+            [fields, a.body], default=str
+        ):  # the lab's own placeholder is never agent text (T1)
+            raise Refusal(
+                "invalid", "the lab's placeholder for held text is not yours to write"
+            )
         record = self.make(
             Audit,
             agent.lab_id,
@@ -1043,26 +1168,42 @@ class Checkers:
     def own_test_runs(self, agent_id: str) -> tuple[dict[str, int], str | None]:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
-        ``tests_run`` counts the finished runs that exited ``0`` as ``passed`` and the others as ``failed``; a run that a lab fault ended
-        (:data:`~autoresearch.submission.LAB_FAULTS`, or no exit code) is neither: the lab retries it. The reason is a text, or ``None`` if
-        a pass is allowed: no run of the checker is in flight (:data:`~autoresearch.submission.IN_FLIGHT`), and every counted run of its newest batch
-        (the batch of the highest trial id) exited ``0``.
+        A run is judged by its state, not by whether an exit code exists: *in flight* (:data:`~autoresearch.submission.IN_FLIGHT`); a
+        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed`` or ``invalid``, or a nonzero
+        exit code, so a timeout or an out-of-memory kill counts); *passed* (exit code ``0``); or none of these (cancelled), which is neither.
+        ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
+        newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
+        highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
+        has not passed.
         """
         sub = self.sub
         own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test"}  # fmt: skip
-        done = {t: x for t in own if (x := sub.results.get(t)) and x.finished_at and x.exit_code is not None and sub.last[t].get("failure") not in LAB_FAULTS}  # fmt: skip
-        flying = next((t for t in own if sub.state(t) in IN_FLIGHT), None)
-        newest = [t for t in done if own[t].batch == own[max(done)].batch] if done else []  # fmt: skip
+
+        def outcome(t: str) -> str:
+            x, state = sub.results.get(t), sub.state(t)
+            if state in IN_FLIGHT:
+                return "open"
+            if sub.last[t].get("failure") in LAB_FAULTS:
+                return "fault"
+            if state in ("failed", "invalid") or (x and x.finished_at and x.exit_code):
+                return "failed"
+            return "passed" if x and x.finished_at and x.exit_code == 0 else "fault"
+
+        outcomes = {t: outcome(t) for t in own}
+        retry = {r.retry_of: t for t, r in own.items() if r.retry_of}
+        roots = [t for t, r in own.items() if not r.retry_of]
+        newest = [t for t in roots if own[t].batch == own[max(roots)].batch] if roots else []  # fmt: skip
+        bad = [t for t in (retry.get(t, t) for t in newest) if outcomes[t] != "passed"]
+        flying = next((t for t, o in outcomes.items() if o == "open"), None)
         why = (
             f"your review_test run {flying} has not ended"
             if flying
-            else f"a run of your newest batch of review_test runs ({', '.join(t for t in newest if done[t].exit_code)}) exited nonzero"
-            if any(done[t].exit_code for t in newest)
+            else f"a run of your newest batch of review_test runs has not passed ({', '.join(bad)})"
+            if bad
             else None
         )
         return {
-            "passed": sum(x.exit_code == 0 for x in done.values()),
-            "failed": sum(x.exit_code != 0 for x in done.values()),
+            k: sum(o == k for o in outcomes.values()) for k in ("passed", "failed")
         }, why
 
     def prepare_trial(self, agent: Agent, a: SubmitCheckerTrial) -> Path | None:
@@ -1213,9 +1354,17 @@ class Checkers:
         }  # fmt: skip
         detail = a.detail
         if agent.role == "skeptic":
+            out |= {
+                k: detail[k] for k in ("clone_from",) if k in detail
+            }  # a report of an approach with no branch: where the clone is
             out["may_still_run"]["rerun_left"] = not any(
                 sub.runs[t].kind == "skeptic_rerun" for t in runs
             )
+            if a.target.startswith(
+                "F-"
+            ):  # the quick check: the one view of a held claim (spec Sec. 5.5.8), written by the author and shown as such
+                f = find_record(sub.notebook, Finding, a.target)[0]
+                out["finding"] = finding_view(sub, f)
             if a.target.startswith("C-P-"):
                 row = next(
                     (
@@ -1245,7 +1394,7 @@ class Checkers:
             request = find_record(sub.notebook, Request, a.target)[0]
             out["study"] = {
                 "fault_request": {"request": request.id, "path": self.where(request.id), "fields": show(json.dumps(request.fields, sort_keys=True, ensure_ascii=False), "text")},
-                "proposal": show(detail["proposal"], "text"), "parameters": show(json.dumps(detail.get("parameters"), sort_keys=True, ensure_ascii=False), "text"),
+                "proposal": show(detail["proposal"], "text"), "reasons": show(detail.get("reasons", ""), "text"), "parameters": show(json.dumps(detail.get("parameters"), sort_keys=True, ensure_ascii=False), "text"),
                 "thread_id": request.thread_id,
             }  # fmt: skip
         return out

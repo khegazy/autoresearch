@@ -30,9 +30,12 @@ from autoresearch.trial import utc_now
 
 from helpers import make_agent, write_case_set
 from test_checkers import (  # noqa: F401  (``make_rig`` is a fixture)
+    audited,
     finish_test_run,
     git,
     make_rig,
+    pending,
+    play_review,
     review_fields,
 )
 
@@ -70,23 +73,12 @@ def rv(make_rig, monkeypatch):  # noqa: F811
             rig.sub.move([made], step)
         return made
 
-    def pending():
-        agents = rig.sub.state_dir / "agents"
-        return sorted(p.parent.name for p in agents.glob("reviewer-*/assignment.json") if rig.checkers.written(p.parent.name) is None)  # fmt: skip
-
-    def review(verdict="pass", agent_id=None):
-        (agent_id,) = [agent_id] if agent_id else pending()
-        reviewer = rig.agent(agent_id)
-        rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
-        finish_test_run(rig, agent_id, 0 if verdict == "pass" else 1)
-        fields = review_fields(
-            verdict=verdict,
-            **({"findings": [], "tests_added": []} if verdict == "pass" else {}),
-        )
-        assert rig.call(reviewer, "submit_review", **fields)["ok"]
-        return agent_id.removeprefix("reviewer-")
-
-    rig.commit, rig.scored, rig.pending, rig.review = commit, trial, pending, review
+    rig.commit, rig.scored, rig.pending, rig.review = (
+        commit,
+        trial,
+        lambda: pending(rig),
+        lambda verdict="pass", agent_id=None: play_review(rig, verdict, agent_id),
+    )
 
     def nominate(
         sha,
@@ -228,6 +220,7 @@ def test_record_verdict_needs_every_trial_commit_covered_and_returning_is_never_
     made = rv.call(
         rv.student, "submit_report", **{**REPORT, "trial_ids": [t_in, t_out]}
     )
+    audited(rv, made["report"])  # the audit is not owed: these tests are about review
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     refused = rv.call(postdoc, "record_verdict", **accept)
     assert refused["code"] == "unreviewed", refused
@@ -256,6 +249,7 @@ def test_record_verdict_refuses_with_review_failed_while_a_trial_commit_is_in_a_
     trial = rv.scored(rv.head)
     made = rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": [trial]})
     rv.review("fail")
+    audited(rv, made["report"])
     refused = rv.call(
         postdoc, "record_verdict", report=made["report"], accept=True, verdict="good"
     )
@@ -265,6 +259,7 @@ def test_record_verdict_refuses_with_review_failed_while_a_trial_commit_is_in_a_
 def test_record_verdict_fails_closed_without_trials_or_checkers(rv):
     postdoc = make_agent("postdoc", "postdoc")
     made = rv.call(rv.student, "submit_report", **REPORT)  # names no trial
+    audited(rv, made["report"])
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     refused = rv.call(postdoc, "record_verdict", **accept)
     assert refused["code"] == "unreviewed" and "no trial" in refused["reason"], refused
@@ -634,6 +629,7 @@ def test_record_verdict_with_no_trials_is_decided_by_the_commits_of_the_cited_ca
     candidate = Candidate.model_validate_json(path.read_bytes())
     made = rv.call(rv.student, "submit_report", **{**REPORT, "candidates": [candidate.id]})  # fmt: skip
     assert made["ok"], made
+    audited(rv, made["report"])
     accept = {"report": made["report"], "accept": True, "verdict": "good"}
     elsewhere = candidate.model_copy(
         update={"commit": rv.commit("unreviewed")}

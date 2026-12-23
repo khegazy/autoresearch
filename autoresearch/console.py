@@ -84,21 +84,39 @@ from autoresearch import rread
 from autoresearch.agent import check_private, lab_name
 from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
+from autoresearch.flow_tools import (
+    AUDIT_RANK,
+    BODY_MAX_CHARS,
+    ClearAlert,
+    FlowTools,
+    RaiseAlert,
+    audits_of,
+)
+from autoresearch.investigator import (
+    HIDDEN_KINDS,
+    MAX_PATCH_BYTES,
+    owner_section,
+    section_numbers,
+)
 from autoresearch.lab_tools import Refusal, run_locked
 from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
+    EVALUATION_CHANGES,
     KINDS,
     WIDTH,
     Alert,
     Approach,
+    ApprovalRequest,
+    Assignment,
+    Audit,
     Candidate,
     Checkpoint,
     Digest,
     Direction,
     Handoff,
+    Investigation,
     Problem,
     Question,
     Report,
@@ -109,6 +127,7 @@ from autoresearch.records import (
     list_records,
     notebook_commit,
     read_decisions,
+    read_state_json,
     record_sha256,
     write_record,
 )
@@ -156,10 +175,9 @@ class LabYamlRepresenter(RoundTripRepresenter):
 LabYamlRepresenter.add_representer(type(None), lambda r, _: r.represent_scalar("tag:yaml.org,2002:null", "null"))  # fmt: skip
 LabYamlRepresenter.add_representer(float, lambda r, value: r.represent_scalar("tag:yaml.org,2002:float", yaml.safe_dump(value).splitlines()[0]))  # fmt: skip
 STANDIN_HIDDEN_PROPOSALS = (
-    "evaluation_change",
-    "criteria_change",
-    "ranking_change",
-)  # subject types whose proposal may name the ranking or the evaluation
+    *EVALUATION_CHANGES,
+    "hidden_patch_run",
+)  # subject types whose proposal may name the ranking or the evaluation, and the patch that reads hidden cases
 PAGES = ("/", "/needs", "/experiments", "/meetings", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings")  # fmt: skip
 # The pages with an id in the path, and what the id must look like (``records.WIDTH``). The id is checked here, before any
 # record or file is looked for, so no path is ever built from an unchecked string.
@@ -168,7 +186,7 @@ DETAIL = {
     "/experiments": rf"(?:A-[0-9]{{{WIDTH['A']},}}|P-[0-9]{{{WIDTH['P']},}})",
     "/trials": rf"T-[0-9]{{{WIDTH['T']},}}",  # visible runs only: an H- or L- id is an unknown page, as on get_trial
     "/meetings": rf"(?:R-[0-9]{{{WIDTH['R']},}}|Q-[0-9]{{{WIDTH['Q']},}})",
-    "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-[0-9]{{2,}}",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
+    "/hidden": rf"C-P-[0-9]{{{WIDTH['P']},}}-(?:[0-9]{{2,}}|R[1-9][0-9]*)",  # a candidate id (``records.Candidate``); the owner's page, after the verdict is released
 }  # fmt: skip
 FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students"], "kind": r"[a-z_.]{1,40}"}  # the query parameters a page takes, and what each may be  # fmt: skip
 ACTION_PAGE = {  # POST path -> the page shown after it
@@ -833,7 +851,7 @@ class Console:
             for request in needs["approvals"]:
                 s = request.subject
                 change = "(not shown to the stand-in)" if self.standin and s.type in STANDIN_HIDDEN_PROPOSALS else json.dumps(s.change, indent=1, sort_keys=True)  # fmt: skip
-                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                out.append(f"<article><h3>{t(request.id)}: {t(s.type)} {t(s.target)}, asked by {t(request.requested_by)}</h3><pre>{t(change)}</pre>{by(request.requested_by, request.note)}{self.study_html(request, by)}<p>request hash <code>{t(request.sha256)}</code></p>{form('/approval', {'request': request.id, 'sha256': request.sha256}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Questions</h2>")
             for q in needs["questions"]:
                 answer = '<p><textarea name="text" rows="3" cols="60"></textarea></p>'
@@ -847,7 +865,14 @@ class Console:
             phase1_checks = "<p>Phase 1 runs no code review, skeptic audit or citation and number checks, so a report's review, audit and checks fields read placeholder: judge it on its trials.</p>" if sub.lab.lab.phase == 1 else ""  # fmt: skip
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
-                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+                beside = "".join(f"<p>Audit {t(a.id)} of {t(a.target)}: <strong>{t(a.verdict)}</strong></p>{by(a.skeptic, a.method_vs_code)}" for a in audits_of(r, rec(Audit)))  # fmt: skip
+                if (
+                    blocked := self.flow.audit_block(r)
+                ):  # the approve button waits for the audit; reject and send back do not
+                    beside += f"<p>{t(blocked)}</p>"
+                if r.checks != "placeholder":
+                    beside += f"<p>The lab's checks: <strong>{t(r.checks)}</strong></p><ul>{''.join(f'<li>{t(f.check)} of {t(f.key)}: {t(f.detail)}</li>' for f in r.check_findings)}</ul>"  # fmt: skip
+                out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{beside}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('reject', 'send_back') if blocked else ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
             out.append("<h2>Checkers waiting for you</h2>")
             for role, stopped, queued in needs["checkers"]:
                 out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
@@ -1000,6 +1025,9 @@ class Console:
                     f"The journal could not be read ({type(error).__name__})."
                 )
             states: dict[str, Any] = {}
+            hidden = (
+                self.sub.hidden_requests()
+            )  # the stand-in is shown nothing of a hidden request
             for line in lines:
                 try:
                     e = Event.model_validate(line)
@@ -1008,7 +1036,11 @@ class Console:
                 cls = event_class(e)
                 if cls == "hidden" or (
                     self.standin
-                    and (e.event not in STANDIN_EVENTS or cls in OWNER_CLASSES)
+                    and (
+                        e.event not in STANDIN_EVENTS
+                        or cls in OWNER_CLASSES
+                        or e.subject in hidden
+                    )
                 ):
                     continue
                 if self.standin and e.event == "trial.state":
@@ -1172,16 +1204,77 @@ class Console:
             else "none yet"
         )
 
+    def study_html(
+        self, request: ApprovalRequest, by: Callable[[str, str], str]
+    ) -> str:
+        """Return what an evaluation-class or ``hidden_patch_run`` approval page adds to the request (spec Sec. 7, "Phase 2 additions", item 1; Sec. 5.5.7).
+
+        The investigation's body unedited (R-SHOW, under its writer's name), the postdoc's case (the request's note, shown with the rest), the
+        dissents, and whether the proposal was withdrawn: on both consoles. On the owner's console only: for a ``hidden_patch_run`` the timing
+        channel, the hold time, the patch and the files the private evaluator replaces, and for either kind the owner-only section
+        (:func:`~autoresearch.investigator.owner_section`), computed now and stored nowhere. The stand-in's console never has any of it.
+        """
+        sub, t, s = self.sub, self.t, request.subject
+        if not s.studied:
+            return ""
+        study = s.target if s.type == "hidden_patch_run" else s.change["study"]
+        folder = sub.state_dir / "agents" / f"investigator-{study}"
+        fault_id = (
+            s.target
+            if s.type != "hidden_patch_run"
+            else read_state_json(folder / "assignment.json", Assignment).target
+        )
+        fault, _ = sub.find(ThreadRequest, fault_id)
+        try:
+            report, body = sub.find(Investigation, study)
+            html = (
+                f"<h4>Investigation {t(study)}: verdict {t(report.verdict)}</h4>"
+                + by(report.originator, body)
+            )
+        except Refusal:
+            html = f"<h4>Investigation {t(study)}</h4><p>The investigator has not submitted its report yet.</p>"
+        if s.change.get("withdrawn"):
+            html += "<p><b>The postdoc withdrew this proposal</b>; the report is shown so that you see it.</p>"
+        html += "".join(
+            f"<h4>Dissent of {t(d.by)} ({t(d.at)})</h4>" + by(d.by, d.text)
+            for d in fault.dissents
+        )
+        if self.standin:
+            return html
+        section = owner_section(self.flow.trials, request)
+        if s.type == "hidden_patch_run":
+            runs = sum(
+                1
+                for r in sub.runs.values()
+                if r.kind in HIDDEN_KINDS and r.problem == s.change["problem"]
+            )
+            minutes = sub.lab.evaluation.scorer_timeout_minutes
+            patch = (
+                sub.state_dir / "patches" / f"{s.change['patch_sha256']}.diff"
+            ).read_text()
+            html += (
+                f"<h4>Timing channel</h4><p>Approving lets agent-written code read hidden cases. The time it takes could carry information out, so read the patch for timing behaviour "
+                f"(loops, sleeps, or work whose amount depends on case values). Each hidden run is scored alone, when no other scoring is queued or running; each holds the scorer for exactly {minutes:g} minutes "
+                f"and is killed then if it still runs (listed as timed out). {runs} hidden runs of {t(s.change['problem'])} exist now, so the scorer is held up to {runs * minutes:g} minutes; "
+                f"a visible scoring that arrives meanwhile waits at most {minutes:g} minutes.</p><h4>Patch</h4><pre>{t(patch, limit=MAX_PATCH_BYTES)}</pre>"
+                f"<p>Files of the patch that your private evaluator replaces on hidden cases (those parts will not take effect there): {t(', '.join(section['overlaid']) or 'none')}</p>"
+            )
+        return html + f"<h4>Owner-only section</h4><pre>{t(json.dumps(section, indent=1, sort_keys=True, default=str), limit=20000)}</pre>"  # fmt: skip
+
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark, and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
+        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark (failed audit first, then ``concerns``), and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
         records = self.control.sessions.load()[0]
         held, waiting = self.control.sessions.checker_slots(records)
+        hidden = self.sub.hidden_requests() if self.standin else set()
         return {
-            "approvals": [r for r, d in self.sub.approvals() if d is None],
+            "approvals": [r for r, d in self.sub.approvals() if d is None and r.id not in hidden],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
-            "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
+            "reports": sorted(
+                (r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"),
+                key=lambda r: min((AUDIT_RANK[a.verdict] for a in audits_of(r, rec(Audit))), default=AUDIT_RANK["pass"]),
+            ),  # a failed audit first, then ``concerns``, then the rest, each group in notebook order (spec Sec. 5.5.2, item 5)
             "checkers": [(role, stopped, waiting[role]) for role in CHECKER_ROLES if waiting[role] and (stopped := [a for a in held[role] if (records[a].state, records[a].stop_reason) == ("stopped", "owner_stop")])],
         }  # fmt: skip
 
@@ -1212,6 +1305,8 @@ class Console:
             "experiments begun since the current best": sum(best_at is None or a.created_at > best_at for a in approaches),
             "trials counted": states["counted"], "trials in flight": sum(states[s] for s in IN_FLIGHT), "open ideas": len(view.ideas()),
         }  # fmt: skip
+        if not self.standin:
+            figures["hidden outputs kept (MiB)"] = f"{sub.outputs_kept() / 2**20:.1f} of {sub.lab.evaluation.keep_hidden_outputs_gib * 1024:g}"  # fmt: skip
         out.append("<h2>Key figures</h2><table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in figures.items()) + "</table>")  # fmt: skip
         out.append("<h2>Direction</h2>")
         directions = sorted(rec(Direction), key=lambda d: (d.created_at, d.id))
@@ -1680,6 +1775,12 @@ class Console:
             d = self.hidden(c)
             cases |= {o for r in d["runs"] for o in self.sub.runs[r[3]].overrides}
             values += [r[-1] for r in d["runs"]] + [s[-1] for s in d["stats"]]
+        for (
+            request,
+            decision,
+        ) in self.sub.approvals():  # the numbers of an open request's owner-only section, from the function that builds it
+            if decision is None and request.subject.studied:
+                values += section_numbers(owner_section(self.flow.trials, request))
         forms = shown_forms(values)
         for field, text in texts.items():
             text = re.sub(
@@ -1773,6 +1874,20 @@ class Console:
                 )
             if button not in MARKS:
                 raise Refused(400, "approve, reject or send_back")
+            if button == "approve" and (
+                why := self.flow.audit_block(report)
+            ):  # the gate of ``record_verdict``, for the professor's button too
+                raise Refused(409, why)
+            if (
+                button == "approve"
+                and report.stage == "close"
+                and (
+                    held := sorted(
+                        set(report.trial_ids) & self.flow.trials.under_review()
+                    )
+                )
+            ):  # spec Sec. 5.5.7, item 3
+                raise Refused(409, f"{report.id} names {held[0]}, which an open change request puts under review; decide that request first")  # fmt: skip
             append_decision(sub.decisions, kind="mark", by=who, target=report.id, value=MARKS[button], reason=reason, record_sha256=record_sha256(report, body))  # fmt: skip
             emit(sub.events, "report.marked", report.id, f"{report.id} was marked {MARKS[button]}", data={"agent": report.originator})  # fmt: skip
             return f"{report.id}: {MARKS[button]}"

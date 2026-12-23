@@ -95,7 +95,7 @@ and the Phase 1 code it extends. Section 2.16 lists what is deferred past Phase 
   and it is not re-tuned when first beaten. A tuned version replaces the reference if its mean log score (Eq. (1))
   is lower in the comparison batch, with no acceptance test (R5-26).
 - **Open:** gate 8a needs a count of rounds, and no tool says which batch ends a round
-  (`issues/rounds_are_not_counted.md`, whose proposed fix is a flag on the comparison batch). The `refinement.*`
+  (built in package L: a flag on the comparison batch; D-133). The `refinement.*`
   settings are marked "from phase 3" (spec Sec. 2.3). Question Q-TRUST-5 asks whether Phase 2 builds gate 8a for the
   baseline only.
 - **Extends:** `Submission.check_call` (gate 8, `EXTENSION` at `submission.py:1154`), `TrialTools.current_best`.
@@ -541,8 +541,8 @@ in Section 6: F1 to F6 the faults, OV the overlap case, T1 to T3 the test proble
 - *Extends:* `LabView.items`, `post_tool`, `stop`; `Submission.check_call`, `require_summary`; `TrialTools.step`.
 - *Tests:* the plan's two-run test (Plan L395) as a rehearsal scenario with two scripted students; no agent's news,
   hook text or `lab_state` holds a key finding's claim before its quick check passes; responses stay
-  sealed until all are in or the deadline passes; delivery is at least once and within 8 KiB; the third unwarranted
-  key finding of a student is posted as ordinary; a lab with hidden runs gives the student the same views as a lab
+  sealed until all are in or the deadline passes; delivery is at least once and within 8 KiB; a key finding of a student
+  at zero allowance is posted as ordinary; a lab with hidden runs gives the student the same views as a lab
   without them, apart from the released verdict (the spec Sec. 3.4 test).
 - *Serves:* the key-finding part of the Phase 2 list.
 

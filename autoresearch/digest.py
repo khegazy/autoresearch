@@ -17,7 +17,8 @@ rendering. The five fact groups are those of Section 8:
 4. what waits for the professor, and the items made while he was present (Section 3.2);
 5. policy-refusal and security-event counts per agent and rule.
 
-From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11).
+From ``lab.phase`` 2 a sixth group, ``board``, lists the period's new idea notes and intents by id and author (spec Section 8, phase2 Sec. 2.11),
+and a seventh, ``findings``, counts key findings (new, held back, with open questions, retracted) by id, never a claim (package E, D-138).
 """
 
 import asyncio
@@ -42,6 +43,7 @@ from autoresearch.records import (
     Candidate,
     Decision,
     Digest,
+    Finding,
     IdeaNote,
     Intent,
     Problem,
@@ -291,6 +293,13 @@ def build_digest(state: DigestState) -> tuple[Digest, str]:
             "new_idea_notes": {r.id: r.originator for r in records if isinstance(r, IdeaNote) and in_period(r.created_at)},
             "new_intents": {r.id: f"{r.author} on {r.problem}" for r in records if isinstance(r, Intent) and in_period(r.created_at)},
         }  # fmt: skip
+        # key findings: ids, who wrote them and the category; never a claim (a held claim stays held)
+        facts["findings"] = {
+            "new_key_findings": {r.id: f"{r.originator} on {', '.join(r.problems)}, {r.category}" for r in records if isinstance(r, Finding) and r.key and in_period(r.created_at)},
+            "claims_held": [r.id for r in records if isinstance(r, Finding) and r.key and not r.claim_released and r.status != "retracted"],
+            "open_questions": {r.id: sum(q.answer is None for q in r.questions) for r in records if isinstance(r, Finding) and any(q.answer is None for q in r.questions)},
+            "retracted": sorted({e.subject for e in events if e.event == "finding.retracted" and in_period(e.at)}),
+        }  # fmt: skip
     digest = Digest(
         id=f"D-{s.day}", originator="lab_manager", created_at=s.until,
         period={"start": s.since, "end": s.until}, facts=facts,
@@ -349,6 +358,13 @@ def _text(digest: Digest) -> str:
     if "board" in f:
         lines += ["", "## The board", ""]
         lines += [f"- New {name.removeprefix('new_').replace('_', ' ')}: {', '.join(f'{i} ({who})' for i, who in ids.items()) or 'none'}." for name, ids in f["board"].items()]  # fmt: skip
+    if "findings" in f:
+        k = f["findings"]
+        lines += ["", "## Key findings", "",
+                  f"- New: {', '.join(f'{i} ({what})' for i, what in k['new_key_findings'].items()) or 'none'}.",
+                  f"- Claims still held back: {', '.join(k['claims_held']) or 'none'}.",
+                  f"- Unanswered questions: {', '.join(f'{i} ({n})' for i, n in k['open_questions'].items()) or 'none'}.",
+                  f"- Retracted in the period: {', '.join(k['retracted']) or 'none'}."]  # fmt: skip
     lines += ["", "## Refusals and security events (counts only)", ""]
     for title, counts in (
         ("Refusals", f["refusals"]),
@@ -384,12 +400,13 @@ def write_digest(
         for line in read_jsonl(sub.state_dir / "proxy" / "requests.jsonl")
         if line["refused_rule"] and since <= line["at"] < stamp
     )
+    hidden = sub.hidden_requests()  # the digest is read by agents: nothing of a hidden request (its events, decisions, listing)
     digest, body = build_digest(DigestState(
         since=since, until=stamp, day=until.date().isoformat(),
-        events=[Event.model_validate(e) for e in read_jsonl(sub.events.path)],
-        decisions=read_decisions(sub.decisions.path),
+        events=[e for line in read_jsonl(sub.events.path) if (e := Event.model_validate(line)).subject not in hidden],
+        decisions=[d for d in read_decisions(sub.decisions.path) if d.target not in hidden],
         records=[r for kind in KINDS.values() for r in list_records(sub.notebook, kind)],
-        approval_requests=[request for request, _ in sub.approvals()],
+        approval_requests=[request for request, _ in sub.approvals() if request.id not in hidden],
         runs=list(sub.runs.values()),
         charges={t: c / 1000 for trial_ids in sub.batches().values() for t, c in sub.charges(trial_ids).items()},
         pools=pools,

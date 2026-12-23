@@ -11,8 +11,9 @@ ends them (`autoresearch/checkers.py` and the small parts of `sessions.py`, `con
 decision is D-130 in the build log. Everything here is offered only at `lab.phase` 2 or later; at phase 1 no tool, view or rule
 changes.
 
-What this page does not cover: the skeptic's and the investigator's triggers (a key finding, a gap flag, a study request; packages D and G
-call `Checkers.assign`), and the `what_if` tool. The reviewer's triggers, coverage and counting (package C) are Section 8.
+What this page covers beyond the checkers themselves: the skeptic's triggers and the lab's checks of a report (Section 8, package D),
+the investigator's own tools (Section 7, package G), and the reviewer's triggers, coverage and counting (Section 9, package C). What it
+does not cover: the `what_if` tool.
 
 ## 1. The pieces
 
@@ -78,7 +79,8 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
    after a `budget_review` stop is made `submitted` (by `finish`, which meets the stopped session, or by `Checkers.step`, which finds a
    record beside a `budget_review` stop), its marker is removed, and it is never resumed. The wind-down text for a `budget_review`
    stop says: "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is
-   approved."
+   approved." If a checker's record is written but its session still runs (the stop failed, or `serve` restarted), `Checkers.step` calls
+   `finish` again, unless a stop is pending.
 
 ## 5. Trials, tools and views
 
@@ -94,8 +96,10 @@ Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; t
   assignment), emits `audit.submitted`, `review.submitted` or `investigation.submitted` (journal only; addressed to the author of the
   checked work, the requester of a review, or the postdoc), and ends the session as `stopped` with reason `submitted` in a worker
   thread. A review needs a finished `review_test` run of the reviewer's own, its `tests_run` is counted by the lab from those runs, and a
-  `pass` is refused while any `review_test` run of the reviewer is in flight or any counted run of its newest batch (the batch of
-  the highest trial id) exited nonzero. A run that a lab fault ended is neither passed nor failed. An investigation's `answers` has exactly the seven keys of Plan
+  `pass` is refused while any `review_test` run of the reviewer is in flight, and unless every seed of its newest batch exited 0. Runs
+  are judged by state (`failed` or `invalid` with a failure that is not a lab fault, or a nonzero exit code, is failed, so a timeout
+  counts). A retry stands for the run it retries, the newest batch is that of the highest root trial id, and a lab-faulted run with no
+  retry yet has not passed; a lab fault is neither passed nor failed in `tests_run`. An investigation's `answers` has exactly the seven keys of Plan
   L993-999, and its `verdict` may not be `not_finished`.
 - **`lab_state`.** The `assignment` key gives the target, the inputs (ids and notebook paths), what may still run, and the tool calls
   and minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score. A reviewer also gets the
@@ -112,7 +116,41 @@ the role file. No hidden case, reference, private repository or `state/` folder 
 ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results already pass R-VIEW; the checker's own additions to
 `lab_state` use only released verdicts, rounded scores and lab-written ids.
 
-## 7. Where this page departs from the specification, or fills a gap
+## 7. The investigator's tools and the patched scorings (package G)
+
+The code is `autoresearch/investigator.py` (class `Investigator`, offered at phase 2), with small parts in `records.py`, `submission.py`,
+`scoring.py`, `rread.py`, `trial_tools.py`, `flow_tools.py`, `checkers.py` and `console.py`. The rules are Section 5.5.7 of the interface
+specification; the choices are D-140, D-141 and D-142.
+
+1. **Tools.** `report_fault` (student or postdoc; the optional `patch` is checked by applying it to an export of the working evaluator,
+   then kept as `state/patches/<sha256>.diff`), `request_study` (postdoc; starts the investigator through `Checkers.assign`),
+   `propose_change` (postdoc; files the approval with the report attached, or withdraws), `what_if` (investigator) and, in
+   `flow_tools.py`, `reply_request(dissent: true)`.
+2. **`what_if`.** For visible trials it returns what R-VIEW allows: scores, the outcome under the given rule parameters, and the boundary
+   rate of the current and the proposed rule (`acceptance.boundary_rate`, from the problem's noise runs). For candidates it returns only
+   `owner_only: n`, the number of existing candidate ids in that call. `patch: true` makes a `WI-<n>` job (`state/what_if/WI-<n>/job.json`);
+   `hidden: true` files a `hidden_patch_run` approval that only the owner decides. `run: WI-<n>` alone returns the results once released.
+3. **Scorer units.** `Submission.score` takes its next job in this order: finished visible trials, `WI` units, finished hidden trials, and an
+   `HW` unit only when nothing else is waiting and the scorer is idle. An `HW` unit holds the scorer until exactly `scorer_timeout_minutes`
+   after its start (`scorer_hold`) and is killed then ("timed out"). Records go to `state/what_if/<job>/<trial>/<version>.json`, never to
+   `state/runs/*/scores`, so no trial's score, grid or verdict changes.
+4. **Staging order.** `scoring.stage_evaluator(..., private=, patch=(diff, scope))`: export the public evaluator at its pinned commit, apply
+   the patch, lay the private `evaluator/` over it (hidden runs only). The patch is read by git (`scoring.patch_files`: names from
+   `git apply --numstat -z`, modes from `--summary`), may be only a plain text edit inside `WorkingEvaluator.scope`, is applied with
+   `core.symlinks=false` and `--include`/`--exclude`, and the tree is walked afterwards with `lstat` for anything but regular files and folders
+   (D-141).
+5. **Kept outputs.** `scoring.keep_outputs` copies a hidden run's declared outputs to `state/outputs/<H-id>/` while the total is under
+   `evaluation.keep_hidden_outputs_gib`; the patched hidden scorings and the re-scoring after the owner's commit read these copies.
+6. **The owner's page.** `Console.study_html` shows the report, the case, the dissents and (professor only) the owner-only section from
+   `investigator.owner_section`, the timing-channel text, the hold time, the patch and the overlaid files. The stand-in sees none of these
+   and cannot decide an evaluation-class or `hidden_patch_run` request.
+7. **What no agent sees.** Tool results, `lab_state`, hook news and notebook files hold no hidden score, hidden id (`H-`, `HB-`, `L-`, `HW-`) or
+   timing; `tests/test_investigator.py` scans them. The approval's outcome reaches the investigator (`approval.decided`), as the
+   specification says.
+
+How to test it: `uv run pytest tests/test_investigator.py tests/scorer/test_investigator_scoring.py -m "not site"`.
+
+## 8. Where this page departs from the specification, or fills a gap
 
 1. `assignment.json` has two keys beyond the spec's four (`problem`, `detail`), because the spec has no other place for them.
 2. `Investigation.fault` is new and required (the fault request id). The existing sample of `tests/test_records.py` gained it.
@@ -135,7 +173,79 @@ ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results alre
 12. A run ended by a lab fault is recognised by `LAB_FAULTS` or by having no exit code. The code has no "exit -1" convention, so the
     lead's list ("node_fault, exit -1, lab_io, job_lost, submit_lost") is read as that set.
 
-## 8. Code review: triggers, coverage and counting (package C)
+## 8. Triggers and the lab's checks (package D)
+
+Package D (spec Section 5.5.2, decision D-136) makes the skeptic's audits start by themselves and adds the lab's own checks of a report.
+All of it applies only at `lab.phase` 2 or later. At phase 1 the return of `submit_report`, the refusals and the pings are unchanged.
+
+1. **Starting an audit.** `Checkers.audit(target)` is the one call that makes a skeptic. It takes a report, a finding or a released
+   candidate, reads the target's trials and commit, and calls `assign("skeptic", ...)`. Package E calls it for a key finding.
+   - A report's clone is at the head of its approach branch when the audit starts (spec Section 1.3).
+   - A candidate's clone is at `Candidate.commit`. A finding's clone is at the commit of its latest evidence trial.
+2. **When it starts.** Every trigger is a record, and `Checkers.start_audits` (the first thing `Checkers.step` does) reads the records.
+   - `submit_report` writes a report whose `audit` is `null`: an audit is owed. A report written at phase 1 keeps `placeholder` and owes none.
+   - `TrialTools.step` writes `Candidate.gap_flag` when it releases a candidate. The gap is
+     $g = \mathrm{full\_rounded} - w$ with $w = \frac{1}{n}\sum_{t} \log m_t$ (equation 1), where $m_t$ is the mean over cases of trial $t$'s
+     `acceptance.primary_score` as the student sees it. The flag is set when $g$ is above `evaluation.overfit_gap`, and never while that
+     setting is null. A trial mean of 0 or less gives $\log m_t = -\infty$, so the candidate is flagged (the limit of the logarithm).
+   - Whether an audit is pending is read from the `Audit` records and stored nowhere (`flow_tools.unaudited`): a report or a released flagged
+     candidate is owed an audit until an `Audit` whose `target` is its id exists. `start_audits` starts one for each, once, when its skeptic has
+     no session record (`resume.json`). So an `assignment.json` left by a crash inside the clone does not count as a start, and a failed start
+     (for example a clone that fails) is logged and tried again at the next step. A report of an approach with no branch is audited from the
+     problem's baseline commit, and the assignment says so (`detail.clone_from`), but only when git confirms the branch is absent and the report
+     names no trials. With trials, or with no baseline commit, the start is refused, the postdoc is told once (`audit.refused`), and the report stays owed.
+     Any other git error is retried at the next step. `start_audits` runs at every step; its cost is one listing of
+     the audits and of the candidates.
+3. **The checks at `submit_report`.**
+   - *Number check:* `typed_digits` (unchanged) also runs on `claim` and `summary`; a digit outside a placeholder is refused as `invalid`.
+   - *Config check* on the keys the author lists in `report.swept` (de-duplicated, at most 20, else `invalid`). The values are the overrides
+     the lab recorded for each evidence trial, plus the template's seed and step keys, each in one canonical form (a bool stays a bool, an int stays an exact int,
+     a finite float with an integral value becomes that int, any other float stays a float), so `1` and `1.0` are one value, and integers
+     above 2**53 stay distinct. A trial that leaves the key unset has the value `null`.
+     - `not_varied`: fewer than two distinct recorded values.
+     - `no_effect`: two trials of the same commit, template and other values, with different values of the key, have the same
+       declared output files (the hashes in `result.json`'s `outputs`). It can flag but never clear a claim, and no other part of `result.json` is read.
+     - `config_mismatch`: the key's value in `state/runs/<id>/config_reported.yaml` differs from the recorded value, or the file is absent or
+       refused by R-READ. Any error in reading a value is a mismatch, and each file is parsed once.
+     - `config_unread`: the lab has no reading of the trial's configuration yet, or failed to read it three times (the lab's fault, said apart).
+     - `outputs_unread`: a trial has no recorded output hashes, so `no_effect` cannot be checked for it (fail closed).
+   - *The files come from `serve`.* At the end of each `follow`, `Submission.read_reported` reads the agent trials that ended and are not yet read
+     (at most 8 a step), after their `exit` is recorded. One child reads the configurations (`out/.hydra/config.yaml`, at most 1 MiB, with an
+     output cap of six times that, the worst case of JSON escaping), and one child per template hashes the files that match its `outputs.files`
+     (refusing before it reads if the folder's listed sizes pass `outputs.max_bytes`, in 1 MiB chunks, names as the scorer's). The configuration is
+     kept as `config_reported.yaml`; `config_reported_sha256`, `outputs` and `reported` go in `result.json`. A stall or an I/O error is read again at
+     a later step, three attempts in all (the count is in `result.json`), then `reported: unread`; it never counts in `io_stalls`. A configuration that is absent, a link, too large or not text is a fact about
+     the trial: `reported: read` with no file.
+   - `checks` is `failed` if there is any finding and `passed` otherwise; the findings are in `check_findings` and in the tool's return.
+4. **At `record_verdict`.** An acceptance is refused with `checks_failed` while `checks` is `failed`, then with `audit_pending` while the audit of
+   the report, or of a released gap-flagged candidate it names, is not written. A return is never refused. If the audit of the report or of one of
+   its candidates has verdict `fail`, the `report.accepted_by_postdoc` event carries `audit_failed: true` and is urgent. A `fail` audit of a
+   candidate that lands after the postdoc accepted or the professor approved the report emits the event again. The gate is one function,
+   `FlowTools.audit_block`, which the console's `/mark` approve also calls (409), and the approve button is hidden while an audit is owed.
+   Acceptance is not refused for a candidate the report names that is not yet released: the re-ping covers that gap (see D-136, item 9).
+5. **`/needs`** orders reports by their worst audit (fail, then concerns, then the rest, in notebook order) and shows each audit's
+   verdict and `method_vs_code` beside the report, with the lab's checks.
+6. **Test problem.** The working evaluator also returns `residual_rel_l2` and `boundary_error` under `checks` (see
+   [the test problem](test_problem.qmd), Section 4). The private full evaluator must make the same call.
+
+Escapes the check allows by design, left to the skeptic (every report is audited anyway): an empty `swept`, a different seed for each swept
+value, and an unrelated extra override. Reverse this if the first audits show the skeptic does not catch them.
+
+Where this section departs from the specification or fills a gap:
+
+1. `config_reported.yaml`, `config_reported_sha256` and `outputs` were written by no code when the spec called them fixed. The plan gives the
+   writer to package D, and it is built (`Submission.read_reported`). Reports whose trials ended before the writer existed have no file, so
+   a swept key of such a report is `config_mismatch`.
+2. `evaluation.overfit_gap` was not a `Settings` field, so a setting of it would have been ignored. It is now (a float of 0 or more, or null).
+3. Seed and step keys count as recorded values, because `checks_failed` is a hard block and a seed sweep would otherwise fail with `not_varied`.
+   This is my reading of "the values the lab recorded".
+4. A report submitted at phase 1 and accepted after the upgrade has `audit: placeholder` and is not blocked.
+5. `Candidate.gap_flag` is added here to match the spec; package L adds the same field, so a merge conflict there is expected and trivial.
+6. A report has no field that names findings, so the audit shown beside a report covers the report and its candidates only.
+   Package E can extend `audits_of`.
+7. A refinement id such as `C-P-001-R1` in a claim is refused as a typed digit until `LAB_ID` accepts that form (package L brings it).
+
+## 9. Code review: triggers, coverage and counting (package C)
 
 The rules are Section 5.5.3 of the interface specification; the decision is D-134 in the build log. All of it is in `Checkers`
 (`checkers.py`), with one-line calls from `TrialTools.nominate_candidate`, `FlowTools.submit_report` and `FlowTools.record_verdict`, which
@@ -167,7 +277,7 @@ review's range starts nothing and is refused with the pending review named, so a
 descends from the head of the range and that `git diff --no-renames --name-only -z head tip` lists only files matching `project.test_paths`.
 The same checks as a student's call (`folder_over`, `paused`, the template, seeds and overrides) run first, in `Submission.check_checker_call`, so no clone is
 bundled for a call that would be refused. The test
-template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 10.
+template and how a selection is passed as overrides are in [the test lab](test_lab.qmd), Section 11.
 
 **A pass is only as good as its base (D-135).** `coverage` keeps a pass only if its base is the baseline commit, a head that is still covered, or the failed head of the
 review it rechecks (whose own base must then be sound too, recursively), and repeats until nothing changes, so a chain of incremental passes falls together when its first base fails. A pending review whose base is no
@@ -231,6 +341,10 @@ a trial's first move into a settled state, so a batch asks for one summary, also
 - **Unsure for package C:** that a real reviewer follows the `branch_tip` instruction; the refinement nomination, which needs
   package L (the refusal comes before any refinement logic, but no test here reaches it); and the template in the real trial image
   (the site test is written and has not been run).
+- **Package D (Section 8), sure** (tests with fakes, run here): the triggers start exactly one audit, a failed start is retried, the
+  gap arithmetic against a hand computation, the three config findings including the `result.json` decoy, both refusals, the urgent
+  event and the `/needs` order. **Unsure:** the reading of `out/.hydra/config.yaml` and the output hashes in a real lab (tested on the fake site only; hashing a very large output inside the 30 s read limit is untested), whether a seed sweep should count
+  by the recorded seed key (my reading), and the gap threshold (a setting the owner chooses after measuring).
 
 ## Connections
 

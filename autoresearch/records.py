@@ -55,7 +55,7 @@ from autoresearch.trial import utc_now, write_durable
 WIDTH = {
     "I": 4, "N": 4, "IN": 4, "P": 3, "A": 3, "CP": 4, "F": 4, "RP": 3, "AU": 3, "RV": 3,
     "IV": 3, "MEMO": 4, "M": 4, "R": 4, "Q": 4, "HO": 3, "AL": 4, "DIR": 2, "T": 6,
-    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4,
+    "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4, "WI": 4, "HW": 6,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
 # id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
@@ -127,9 +127,19 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
-def own(owner: str, default: object = PydanticUndefined, **kwargs: object) -> object:
-    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3)."""
-    return Field(default, json_schema_extra={"owner": owner}, **kwargs)
+def own(
+    owner: str,
+    default: object = PydanticUndefined,
+    *,
+    late: bool = False,
+    **kwargs: object,
+) -> object:
+    """Declare a field and who sets it: letters from ``A``, ``P``, ``L``, ``H`` (Sec. 3.3).
+
+    ``late`` marks an author field added after Phase 1: :func:`record_sha256` hashes it only when it is set, so a record
+    written before the field existed keeps its hash (an open approval of Phase 1 does not go stale at the upgrade).
+    """
+    return Field(default, json_schema_extra={"owner": owner, "late": late}, **kwargs)
 
 
 class Tags(Strict):
@@ -348,6 +358,9 @@ class Approach(Record):
     component_changed: str = own("A")
     data_used: str = own("A")
     builds_on: list[str] = own("A")
+    refines: Literal["baseline"] | None = own(
+        "A", None, late=True
+    )  # from Phase 2: the baseline's start refinement (spec Sec. 5.5.4)
     template: str = own("A")
     trial_steps: int = own("A", ge=1)
     status: Literal["proposed", "agreed", "abandoned", "student_choice_stands"] = own(
@@ -400,11 +413,13 @@ class Response(Strict):
 
 
 class FindingQuestion(Strict):
-    """A question about a finding."""
+    """A question about a finding, and its answer once there is one. ``msg_id`` is the lab's own number of it (``Q1``, ``Q2``, ...); the text is kept so that ``ask_finding_author`` can show it to the next asker (spec Sec. 5.5.8)."""
 
     by: Agent
     msg_id: str
     answered: bool
+    question: str = ""
+    answer: str | None = None
 
 
 class Finding(Record):
@@ -412,7 +427,9 @@ class Finding(Record):
 
     KIND, PREFIX, PATH = "finding", "F", "findings/{id}.md"
     problems: list[ident("P")] = own("A")
-    claim: str = own("A")
+    claim: Line = own(
+        "A"
+    )  # one line, never in the lab's voice; ``claim_max_chars`` may only lower its 240
     category: Literal[
         "method_works", "method_fails", "shared_code_trap", "setting_matters",
         "data_issue", "evaluator_issue", "other",
@@ -436,6 +453,35 @@ class Finding(Record):
     responses: dict[Agent, Response] = own("L", {})
 
 
+SweptKey = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$", max_length=100
+    ),
+]  # a Hydra key a report says it varies (``Report.swept``), as a plain dotted name
+
+
+class CheckFinding(Strict):
+    """Why a report's ``checks`` is ``failed`` (spec Sec. 5.5.2, item 4.3): one finding of the config check.
+
+    ``check`` is ``not_varied`` (no two trials differ in ``key`` among the lab-recorded overrides), ``no_effect`` (two trials that
+    differ only in ``key`` wrote identical declared output files) or ``config_mismatch`` (a trial's ``config_reported.yaml`` does not
+    show the value the lab recorded for ``key``, or is absent). ``config_unread`` and ``outputs_unread`` say the lab could not read the
+    trial's configuration, or has no hashes of its declared outputs, so the check could not run for it (they fail the checks, like a mismatch,
+    and tell the skeptic and the student that the fault may be the lab's). ``detail`` is a sentence written by the lab.
+    """
+
+    check: Literal[
+        "not_varied",
+        "no_effect",
+        "config_mismatch",
+        "config_unread",
+        "outputs_unread",
+    ]
+    key: SweptKey
+    detail: str
+
+
 class Report(Record):
     """Report (Plan L516, L551, L966). Marks live in the decision log, not here."""
 
@@ -454,10 +500,18 @@ class Report(Record):
     references: list[str] = own("A", [])
     summary: str = own("A", max_length=2000)
     tags: Tags = own("A", Tags())
+    swept: list[SweptKey] = own(
+        "A", []
+    )  # the Hydra keys the report claims to vary (Phase 2; spec Sec. 5.5.2, item 4.3)
     pending_capabilities: list[str] = own("L", [])
     review: ident("RV") | Literal["placeholder"] = own("L", "placeholder")
-    audit: ident("AU") | Literal["placeholder"] = own("L", "placeholder")
+    audit: Literal["placeholder"] | None = own(
+        "L", "placeholder"
+    )  # ``placeholder``: written at Phase 1, no audit owed. ``None`` (Phase 2): an audit is owed, and whether it is written is read from the ``Audit`` whose ``target`` is this report (``flow_tools.unaudited``), so the fact is stored once
     checks: Literal["placeholder", "passed", "failed"] = own("L", "placeholder")
+    check_findings: list[CheckFinding] = own(
+        "L", []
+    )  # why ``checks`` is ``failed`` (Phase 2)
     acks: dict[Agent, Literal["affects_me", "no_effect"]] = own("L", {})
     affects_others: list[str] = own("L", [])
 
@@ -608,6 +662,14 @@ class Meeting(Record):
     board: list[dict[str, Any]] = own("L", [])
 
 
+class Dissent(Strict):
+    """A dissent on a ``fault`` request (Plan L984, L1001; spec Sec. 5.5.7, item 1): who wrote it, when, and one to 600 characters."""
+
+    by: Agent
+    at: Time
+    text: Prose = Field(min_length=1, max_length=600)
+
+
 class Request(Record):
     """Postdoc request (Plan L410-420)."""
 
@@ -630,6 +692,9 @@ class Request(Record):
     extensions: list[Amendment] = own("L", [])
     unresolved: bool = own("L", False)
     thread_id: str | None = own("L", None)
+    dissents: list[Dissent] = own(
+        "L", []
+    )  # ``fault`` requests only (Phase 2, ``FlowTools.reply_request``)
 
 
 class Digest(Record):
@@ -799,7 +864,7 @@ def record_sha256(record: Record, body: str) -> str:
     """Hash a record's author fields and body (spec Sec. 3.2, "Approval marks").
 
     Fields the lab or the postdoc fill later (labels ``L``, ``P``, ``PL``) are not in the
-    hash, so they never change it. ``tables`` hold placeholders, so filled numbers are not
+    hash, so they never change it. An author field added after Phase 1 (``late``, :func:`own`) is in it only when set. ``tables`` hold placeholders, so filled numbers are not
     in it either.
 
     Parameters
@@ -814,14 +879,16 @@ def record_sha256(record: Record, body: str) -> str:
     str
         64 hex digits.
     """
-    author = {
+    fields = type(record).model_fields
+    author = {n for n, f in fields.items() if "A" in f.json_schema_extra["owner"]}
+    dumped = record.model_dump(mode="json", include=author)
+    for name in [
         n
-        for n, f in type(record).model_fields.items()
-        if "A" in f.json_schema_extra["owner"]
-    }
-    return canonical_sha256(
-        {"author": record.model_dump(mode="json", include=author), "body": body}
-    )
+        for n in dumped
+        if fields[n].json_schema_extra.get("late") and dumped[n] is None
+    ]:
+        del dumped[name]  # a late field that is not set is not in the hash
+    return canonical_sha256({"author": dumped, "body": body})
 
 
 # ---------------------------------------------------------------------------------------
@@ -1172,6 +1239,7 @@ _BY = {  # decision kinds whose writer the spec names; others are not restricted
     "acceptance": {"lab_manager"},
     "takeover": {"owner"},
     "config_reload": {"owner", "stand_in"},
+    "reference_change": {"lab_manager"},
 }
 
 
@@ -1190,7 +1258,7 @@ class Decision(Strict):
         "approval", "mark", "direction_decision", "method_disagreement",
         "refinement_reversal", "digest_read", "originator_disowned", "budget_allocation",
         "pool_extension", "allowance_restore", "acceptance", "alert_cleared", "alert_hold",
-        "config_reload", "capability_rejected", "takeover",
+        "config_reload", "capability_rejected", "takeover", "reference_change",
     ]  # fmt: skip
     by: Literal["professor", "stand_in", "postdoc", "lab_manager", "owner"]
     target: Annotated[
@@ -1233,9 +1301,22 @@ class Decision(Strict):
                 "accepted",
                 "rejected",
                 "not_judged",
+                "adopted",  # a refinement's verdicts (spec Sec. 5.5.4)
+                "not_adopted",
             ):
                 problems.append(
                     "acceptance value is {verdict, rounded_full_score} only"
+                )
+        elif (
+            self.kind == "reference_change"
+        ):  # spec Sec. 3.4: {commit, source: C-id|PR-<n>}, target the problem
+            ok = isinstance(self.value, dict) and set(self.value) == {
+                "commit",
+                "source",
+            }
+            if not ok or not re.fullmatch(r"[0-9a-f]{40}", str(self.value["commit"])) or not re.fullmatch(r"C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)|PR-[0-9]+", str(self.value["source"])):  # fmt: skip
+                problems.append(
+                    "reference_change value is {commit, source: C-id or PR-<n>} only"
                 )
         elif self.kind == "alert_cleared" and not self.reason:
             problems.append("alert_cleared needs a reason")
@@ -1318,6 +1399,13 @@ class ConfigCommits(Strict):
     site_file: Commit
 
 
+class Comparison(Strict):
+    """``comparison`` of a run record: which round of a refinement's comparison, and which arm."""
+
+    round: int = Field(ge=1)
+    arm: Literal["chosen", "reference"]
+
+
 class RunRecord(Strict):
     """``state/runs/<id>/run.json``: the inputs of one run, written once (spec Sec. 3.4).
 
@@ -1367,6 +1455,9 @@ class RunRecord(Strict):
     review_required: bool
     submitted_at: Time
     retry_of: Annotated[str, StringConstraints(pattern=r"^[THL]-[0-9]{6,}$")] | None
+    comparison: Comparison | None = (
+        None  # from Phase 2: set only on the two batches of a refinement's comparison (spec Sec. 5.5.4)
+    )
 
     @model_validator(mode="after")
     def _id_letter_follows_kind(self) -> "RunRecord":
@@ -1392,13 +1483,18 @@ class Output(Strict):
     bytes: int = Field(ge=0)
 
 
+REPORTED_ATTEMPTS = 3  # reads of a finished trial's configuration and outputs before the lab gives up (``RunResult.reported``)
+
+
 class RunResult(Strict):
     """``state/runs/<id>/result.json``: facts only, no state, rewritten as facts arrive (spec Sec. 3.4).
 
     ``charge_node_hours`` is the trial's reserved size until the job's accounting arrives
     (``charge_source`` ``reserved``), then its share of the job's charge (``sacct``); both are
     whole milli-node-hours written as node-hours. ``config_reported_sha256`` and ``outputs``
-    are filled by the scorer's side, not by the submission code.
+    are read by ``serve`` after the trial's end (``Submission.read_reported``): ``reported`` is ``pending`` until a read has come back
+    (``read``: the file may still be absent) and ``unread`` after ``reported_attempts`` reached
+    :data:`REPORTED_ATTEMPTS` failed reads (a stall or a file system error), when the lab could not read them.
     """
 
     server: Literal["visible", "hidden"]
@@ -1411,6 +1507,8 @@ class RunResult(Strict):
     charge_source: Literal["reserved", "sacct"] = "reserved"
     config_reported_sha256: Sha256 | None = None
     outputs: list[Output] = []
+    reported: Literal["pending", "read", "unread"] = "pending"
+    reported_attempts: int = Field(0, ge=0)
 
 
 class SeedRerun(Strict):
@@ -1426,13 +1524,26 @@ class Candidate(Strict):
     ``challenger_runs`` and ``best_runs`` (the ``H-`` ids of the two arms) are this package's
     addition: the specification lists ``seed_reruns`` but no field that names the runs. The
     outcome fields stay ``None`` until the acceptance test has run.
+
+    From Phase 2 a candidate is ``kind`` ``candidate`` (id ``C-<P>-<nn>``, with ``number`` and
+    ``level``) or ``refinement`` (the baseline's final hidden evaluation: id ``C-<P>-R<k>``, ``number``
+    and ``level`` ``None``, no acceptance test, verdict ``adopted`` or ``not_adopted``; spec Sec. 5.5.4).
     """
 
-    id: Annotated[str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-[0-9]{2,}$")]
+    id: Annotated[
+        str, StringConstraints(pattern=r"^C-P-[0-9]{3,}-(?:[0-9]{2,}|R[1-9][0-9]*)$")
+    ]
+    kind: Literal["candidate", "refinement"] = "candidate"
     problem: ident("P")
-    number: int = Field(ge=1)
+    number: int | None = Field(None, ge=1)
     nominated_at: Time
-    level: float = Field(gt=0, lt=1)
+    level: float | None = Field(None, gt=0, lt=1)
+    compared_with: str | None = (
+        None  # source of the reference the current-best arm ran: a C-id, ``PR-<n>`` or ``baseline`` (Phase 2)
+    )
+    gap_flag: bool | None = (
+        None  # set at the verdict's release, the one place it is stored (Phase 2; package K writes it)
+    )
     commit: Commit
     approach: ident("A")
     trials: list[ident("T")]
@@ -1441,7 +1552,9 @@ class Candidate(Strict):
     challenger_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
     best_runs: list[Annotated[str, StringConstraints(pattern=r"^H-[0-9]{6,}$")]]
     seed_reruns: list[SeedRerun] = []
-    verdict: Literal["accepted", "rejected", "not_judged"] | None = None
+    verdict: (
+        Literal["accepted", "rejected", "not_judged", "adopted", "not_adopted"] | None
+    ) = None
     not_judged_reason: str | None = None
     statistic: float | None = None
     bound: float | None = None
@@ -1453,6 +1566,23 @@ class Candidate(Strict):
     evaluated_at: Time | None = (
         None  # when the lab reached the verdict; the decision is released at the first release time after it
     )
+    gap_flag: bool | None = (
+        None  # Phase 2, set at the verdict's release: its rounded full score is above ``evaluation.overfit_gap`` log units worse than its working scores (spec Sec. 5.5.2, item 2); the one place the flag is stored
+    )
+    key_finding: bool | None = (
+        None  # Phase 2, set at the verdict's release of an accepted candidate: its rounded full score beats the previous accepted candidate's by more than the key-finding margin (spec Sec. 5.5.8); ``FlowTools.step`` writes the finding
+    )
+
+    @model_validator(mode="after")
+    def _id_number_and_level_follow_kind(self) -> "Candidate":
+        refinement = self.kind == "refinement"
+        if refinement != bool(re.fullmatch(r"C-P-[0-9]{3,}-R[1-9][0-9]*", self.id)) or (self.number is None) != refinement or (self.level is None) != refinement:  # fmt: skip
+            raise ValueError(f"{self.id}: a candidate has a numeric id, number and level; a refinement has an R id and neither")  # fmt: skip
+        if self.verdict is not None and (self.verdict in ("adopted", "not_adopted")) != refinement and self.verdict != "not_judged":  # fmt: skip
+            raise ValueError(
+                f"{self.id}: verdict {self.verdict} does not fit kind {self.kind}"
+            )
+        return self
 
     def effective_runs(self) -> dict[str, list[str]]:
         """Return each arm's runs with every failed run replaced by its rerun: ``{"challenger": [...], "best": [...]}``, the runs whose scores are tested (Sec. 4, "Failed seeds in a candidate")."""
@@ -1482,6 +1612,42 @@ class Assignment(Strict):
     detail: dict[str, Any] = {}
 
 
+class WhatIfJob(Strict):
+    """``state/what_if/<id>/job.json``: a patched or re-scored scoring job of spec Sec. 5.5.7, one of the lab's, never read by an agent.
+
+    ``WI-<n>`` is an investigator's ``what_if(patch: true)``: the saved outputs of visible trials (``trials``, ``T-`` ids) scored
+    with the fault report's patch (``patch_sha256``) and no hidden mount, for the investigator ``study``. ``HW-<n>`` is one hidden run
+    (``trials`` holds its one ``H-`` id) scored with the private evaluator of ``private_commit`` over the public evaluator, patched
+    (``patch_sha256``, approved by the ``hidden_patch_run`` request ``approval``) or, with no patch, re-scored under the owner's newer
+    evaluator after an approved change (``approval`` is that change). ``working_commit`` is the public evaluator's commit the job stages from: the
+    one the owner approved (an ``HW-`` patch) or the lab's at the time the job was made, never the lab's current one. Each unit's score record is
+    ``<id>/<trial id>/<version>.json``.
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^(?:WI-[0-9]{4,}|HW-[0-9]{6,})$")]
+    created_at: Time
+    problem: ident("P")
+    trials: list[Annotated[str, StringConstraints(pattern=r"^[TH]-[0-9]{6,}$")]] = (
+        Field(min_length=1)
+    )
+    patch_sha256: Sha256 | None
+    working_commit: Commit
+    study: Agent | None = None
+    approval: ident("AR") | None = None
+    private_commit: Commit | None = None
+
+    @model_validator(mode="after")
+    def _fields_follow_the_kind(self) -> "WhatIfJob":
+        hidden = self.id.startswith("HW-")
+        if hidden == (self.private_commit is None) or hidden != (self.approval is not None) or (not hidden and (self.patch_sha256 is None or self.study is None)) or (hidden and len(self.trials) != 1):  # fmt: skip
+            raise ValueError(f"{self.id}: a WI job has a patch and a study; an HW job has one hidden run, an approval and a private commit")  # fmt: skip
+        if hidden != all(t.startswith("H-") for t in self.trials):
+            raise ValueError(
+                f"{self.id}: a WI job names T- runs and an HW job an H- run"
+            )
+        return self
+
+
 # In ``state/agents/<checker id>/``: a ``submit_trial`` of the checker was refused with ``budget_review`` (``{problem, need_milli}``); the lab
 # resumes the checker once ``budget.review`` has room (``Checkers.step``, spec Sec. 5.5.1, item 3).
 BUDGET_NEEDED = "budget_needed"
@@ -1508,7 +1674,17 @@ _CHANGE_KEYS = {
     ("evaluation_change", "any"): {"proposal"},
     ("criteria_change", "any"): {"proposal"},
     ("ranking_change", "any"): {"proposal"},
+    ("hidden_patch_run", "any"): {
+        "problem",
+        "patch_sha256",
+        "working_commit",
+        "evaluator_tree",
+    },
 }
+# From Phase 2 a change request filed by ``propose_change`` (spec Sec. 5.5.7, item 1) also names its study and whether it was withdrawn;
+# ``parameters`` is the JSON text of the proposal's parameters, because the canonical encoding admits no float (``canonical_sha256``).
+STUDY_KEYS = {"proposal", "parameters", "study", "withdrawn"}
+EVALUATION_CHANGES = ("evaluation_change", "criteria_change", "ranking_change")
 
 
 class Subject(Strict):
@@ -1520,13 +1696,23 @@ class Subject(Strict):
 
     type: Literal[
         "large_compute", "beyond_ceiling", "direction_change", "evaluation_change",
-        "criteria_change", "ranking_change",
+        "criteria_change", "ranking_change", "hidden_patch_run",
     ]  # fmt: skip
     target: Annotated[
         str, StringConstraints(pattern=rf"^(?:[A-Z]+-[0-9]+|{AGENT_RE})$")
     ]
     base: Sha256
     change: dict[str, Any]
+
+    @property
+    def hidden(self) -> bool:
+        """Whether the request concerns hidden cases: its ``approval.needed`` is class ``hidden`` and no agent but its own investigator, and not the stand-in, may see it (spec Sec. 8)."""
+        return self.type == "hidden_patch_run"
+
+    @property
+    def studied(self) -> bool:
+        """Whether an investigation goes with the request (a proposal of ``propose_change``, or a ``hidden_patch_run``): the owner's page then has an owner-only section."""
+        return self.hidden or "study" in self.change
 
     @model_validator(mode="after")
     def _change_has_the_keys_of_its_type(self) -> "Subject":
@@ -1546,6 +1732,8 @@ class Subject(Strict):
             wanted = (wanted or set()) | {
                 "review_node_hours_milli"
             }  # Phase 2: more ``budget.review`` (``extend_pool``, spec Sec. 5.5.1)
+        if self.type in EVALUATION_CHANGES and "study" in self.change:
+            wanted = STUDY_KEYS
         if wanted is None or set(self.change) != wanted:
             raise ValueError(
                 f"{self.type} on a {kind} target needs change keys {wanted}"

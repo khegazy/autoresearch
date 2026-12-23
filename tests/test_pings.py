@@ -177,15 +177,17 @@ SPEC_EVENTS = {
     "alert.cleared", "lab.paused", "agent.paused", "agent.policy_refusals", "security.refused", "security.console_login",
     "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "claude_token.expiring",
     "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted",
-    "planted.failed", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
+    "planted.failed", "problem.opening_waits", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
     "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
     "agent.folder_limit",  # the watchdog: an agent's folders passed the limit, or are under it again (Q-ENV-5 (a), Q-CTRL-8)
     "backup.failed",  # run_backups: the nightly backup failed (spec Section 8 gains it with C1)
     "wandb.failed",  # Submission.upload: the lab's upload to Weights & Biases failed four times in a row (D-072)
-    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released", "intent.notice", "citation.flagged",  # the journal-only events (never a ping)
+    "question.answered", "approval.decided", "relay.sent", "checkpoint.posted", "agent.replaced", "request.opened", "request.replied", "problem.opened", "budget.allocated", "verdict.released", "intent.notice", "citation.flagged", "problem.ready", "what_if.done",  # the journal-only events (never a ping)
     "checker.limit_reached", "audit.submitted", "review.submitted", "investigation.submitted",  # checker sessions (phase 2, spec Sec. 5.5.1)
+    "audit.refused",  # a report's audit cannot start (package D, D-136; spec Sec. 8)
+    "key_finding.released", "key_finding.held", "finding.retracted", "finding.asked", "finding.answered",  # key findings (package E, D-138; spec Sec. 8)
 }  # fmt: skip
 
 

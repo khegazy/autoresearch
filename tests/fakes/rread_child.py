@@ -17,6 +17,8 @@ the record atomically like ``score_trial``:
 * ``count``: like ``ok``, after appending one line to ``<trial folder>/fake_score_runs``.
 
 Every ``score`` call also writes its request to ``<trial folder>/fake_score_request.json``.
+A request with ``stage`` (a patched scoring of the investigator, spec Sec. 5.5.7) first copies that folder to ``trial_dir``, as the real child does,
+and writes the request to ``<scores_dir>.request.json`` too, because ``trial_dir`` is removed after the scoring.
 
 ``wandb`` is the real operation (the real W&B library; a test puts ``WANDB_MODE=offline`` in the child's environment), except
 that ``FAKE_WANDB`` in the child's environment can say ``fail`` (exit with code 3, no line) or ``hang`` (start the library's
@@ -25,6 +27,7 @@ service process with a real ``wandb.init``, then sleep until killed).
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -36,6 +39,15 @@ from autoresearch import rread
 def fake_score(request: dict) -> None:
     kwargs = request["kwargs"]
     folder = Path(kwargs["trial_dir"])
+    if request.get(
+        "stage"
+    ):  # an ``HW-`` scoring: the saved copy becomes the trial folder (the real child also removes it afterwards, which a test reads from the request below)
+        shutil.copytree(request["stage"], folder, dirs_exist_ok=True)
+        sidecar = Path(kwargs["scores_dir"])
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.with_name(sidecar.name + ".request.json").write_text(
+            json.dumps(request)
+        )
     # Written whole (a reader waits for the name, then parses it): a slow CI runner read it half written.
     (folder / "fake_score_request.json.tmp").write_text(json.dumps(request))
     os.replace(

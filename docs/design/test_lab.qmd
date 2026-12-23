@@ -257,7 +257,22 @@ repeat): 9 x 0.108 = 0.975, about **1.0 node-hour**, never more than 2 at once. 
 figures are node-hours, not allocation units: the allocation's charge factor is not in the repository.
 (Plan `dress_rehearsal.md`, Section 6.3 and Revision 1, item 15.)
 
-## 10. Review tests (Phase 2, package C)
+## 10. What a phase 2 test lab needs for a problem's opening (package L, D-131)
+
+Raising `lab.phase` to 2 (a restart of `serve`) gives every problem that has a `baseline_commit` its opening runs, and holds `allocate_budget`
+until `problem.ready`. The lab's files must hold:
+
+- `evaluation.noise_run` in `lab.yaml` (`template`, a key of `templates`, and `steps`, at most that template's `max_steps`), and
+  `evaluation.noise_seeds` (default 8) at least twice `acceptance.seeds`. The lab does not start without them.
+- The planted methods in the private repository: `methods/planted.yaml`, a mapping of a method's name to `overrides` (what its run is
+  started with, for example `method: wrong_pde`, distinct for each method) and `expected` (`min` and/or `max` of the mean over cases of
+  `acceptance.primary_score`), and each method's module beside it (the folder is mounted at `/private` in a planted run). The private
+  evaluator must be able to score a planted run. A lab with no `planted.yaml` makes no planted runs.
+
+The test lab's 8 noise seeds are 2 debug jobs of 4 and its three planted methods are one job of 3, each asking 435 s at 100 steps with the
+test problem's 0.9 s per step. `tests/site/test_baseline_site.py` runs this on a node (3 debug jobs, about 22 node-minutes; written, not yet run).
+
+## 11. Review tests (Phase 2, package C)
 
 A reviewer proves its findings with tests that run (interface specification Section 5.5.3, item 4). The reviewer calls
 `submit_checker_trial`, and the lab runs the template it names as a `review_test` trial, charged to `budget.review`. The test lab's

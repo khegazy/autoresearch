@@ -330,6 +330,60 @@ def bundle_branch(
     return out / f"{token}.bundle"
 
 
+def check_tree(
+    lab_repo: Path, commit: str, protected: list[str], main_branch: str
+) -> None:
+    """Gate 3.4 (spec Sec. 5.3): refuse a commit whose whole tree breaks a rule of the lab.
+
+    Every file of ``protected`` (globs) must be identical to ``main_branch``'s, no path may shadow a protected
+    Python module (``<name>/__init__.py`` beside a protected ``<name>.py``, or the reverse), and nothing may be
+    named as in :data:`FORBIDDEN_NAMES`. :func:`fetch_commit` checks the head it imports with this, and
+    ``submit_trial``'s ``commit`` argument checks the earlier commit a student picked, because an ancestor of a
+    checked head need not pass (a later commit may have removed a file).
+
+    Raises
+    ------
+    FetchRefused
+        With ``attack`` true for a ``.the_lab`` entry.
+    """
+    entries, main = (
+        tree_entries(lab_repo, commit),
+        tree_entries(lab_repo, f"refs/heads/{main_branch}"),
+    )
+    for path in entries:
+        if FORBIDDEN_NAMES & set(path.split("/")):
+            raise FetchRefused(
+                f"the tree holds {path}, which no branch may have",
+                attack=".the_lab" in path.split("/"),
+            )
+
+    def is_protected(path: str) -> bool:
+        return any(fnmatch.fnmatchcase(path, glob) for glob in protected)
+
+    def module(
+        path: str,
+    ) -> (
+        str | None
+    ):  # evaluate.py and evaluate/__init__.py are both the module ``evaluate``
+        return (
+            path.removesuffix("/__init__.py").removesuffix(".py")
+            if path.endswith(".py")
+            else None
+        )
+
+    for path in sorted(set(entries) | set(main)):
+        if is_protected(path) and entries.get(path) != main.get(path):
+            raise FetchRefused(
+                f"{path} is protected: it must be the same as on {main_branch}"
+            )
+    held = {module(path) for path in main if is_protected(path)} - {None}
+    for path in entries:  # a package next to a protected module (or the reverse) would decide what ``import`` finds
+        if module(path) in held and not (is_protected(path) and path in main):
+            raise FetchRefused(
+                f"{path} would shadow a protected Python module of {main_branch}"
+            )
+
+
 def fetch_commit(
     *, lab_repo: Path, mirror: Path, hidden: Path, fetch_root: Path, agent_id: str, branch: str,
     protected: list[str], main_branch: str, bundle: Path,
@@ -389,42 +443,7 @@ def fetch_commit(
             raise FetchRefused(
                 f"git refused the bundle of {branch}: {error}"
             ) from error
-        entries, main = (
-            tree_entries(lab_repo, commit),
-            tree_entries(lab_repo, f"refs/heads/{main_branch}"),
-        )
-        for path in entries:
-            if FORBIDDEN_NAMES & set(path.split("/")):
-                raise FetchRefused(
-                    f"the tree holds {path}, which no branch may have",
-                    attack=".the_lab" in path.split("/"),
-                )
-
-        def is_protected(path: str) -> bool:
-            return any(fnmatch.fnmatchcase(path, glob) for glob in protected)
-
-        def module(
-            path: str,
-        ) -> (
-            str | None
-        ):  # evaluate.py and evaluate/__init__.py are both the module ``evaluate``
-            return (
-                path.removesuffix("/__init__.py").removesuffix(".py")
-                if path.endswith(".py")
-                else None
-            )
-
-        for path in sorted(set(entries) | set(main)):
-            if is_protected(path) and entries.get(path) != main.get(path):
-                raise FetchRefused(
-                    f"{path} is protected: it must be the same as on {main_branch}"
-                )
-        held = {module(path) for path in main if is_protected(path)} - {None}
-        for path in entries:  # a package next to a protected module (or the reverse) would decide what ``import`` finds
-            if module(path) in held and not (is_protected(path) and path in main):
-                raise FetchRefused(
-                    f"{path} would shadow a protected Python module of {main_branch}"
-                )
+        check_tree(lab_repo, commit, protected, main_branch)
         lab_git(lab_repo, "push", "--quiet", str(mirror), f"+{ref}:refs/heads/{branch}")
         lab_git(lab_repo, "push", "--quiet", str(hidden), f"+{ref}:{ref}")
         return commit
