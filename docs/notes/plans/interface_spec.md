@@ -1382,7 +1382,7 @@ record it touches so Phase 1 results stay recognizable later.
   review covers the commit; the refusal names the review the lab started), `review_failed` (the
   commit lies in a failed review's range and no later review passed; the refusal names the failed
   review, and only `request_review` with `recheck_of` follows; revision 6 review, finding 11),
-  `checks_failed` and `audit_pending` (`record_verdict`).
+  `checks_failed` and `audit_pending` (`record_verdict`), and `github_unavailable` (a push or a call to GitHub failed; the call changed nothing and may be repeated; package F, D-143).
 - Every write is serialized in `autoresearch serve` (Section 9), which also makes intents
   "one at a time" (Plan L438).
 
@@ -2124,22 +2124,33 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    gets `capability.rejected` as news (Plan L965).
 5. **Pending branch** (Plan L962). Rebuilt whenever a pull request opens, changes, merges or
    closes: `main` plus each open pull request with passed checks, which means its head is covered
-   by a passed review (Section 5.5.3, item 2), merged in pull-request order in a lab-only worktree
-   with `lab_git`. One that does not merge cleanly goes back to its author (`pr.conflict`) and stays
+   by a passed review (Section 5.5.3, item 2), merged in pull-request order without a working tree (`git merge-tree --write-tree` and `git commit-tree` through `lab_git`; D-143). One that does not merge cleanly goes back to its author (`pr.conflict`) and stays
    out until updated. The result is published to the mirror as `pending`. A run's and a report's
    `pending_capabilities` are the pull requests whose head is an ancestor of the run's commit and
    not yet on `main` (Plan L966).
 6. **A shared bug fix** (Q-PLAN-6 P2 (a); D-040; `plans/research_flow.md`). `open_pull_request`
    with `bug_fix: true` names the caller's finding that announces it (Plan L974). Once the fix is on
-   the pending branch, for each open problem whose reference lacks it (checked again whenever a
-   problem's reference changes), the lab merges the fix into the reference in a lab-only worktree,
+   the pending branch (or merged into `main`), for each open problem whose reference lacks it (checked again whenever a
+   problem's reference changes), the lab merges the fix into the reference without a working tree (item 5),
    runs `acceptance.seeds` `baseline` runs of the merge on the working evaluation with the template
    and steps of `evaluation.noise_run`, charged to the problem pool (phase2 Sec. 2.5, item 5;
    Section 2.5), and writes the decision `reference_change` `{commit: <the merge>, source: PR-<n>}`
    (Section 5.5.4, item 4), with no acceptance test. A conflict skips that problem and tells the
    postdoc. If the pull request is later rejected, its entries drop out of the reference's
    derivation and the reference it replaced comes back.
-7. **Evaluation files** (phase2 Sec. 2.5, item 3). Gate 3.4 already refuses any fetched commit
+7. **As built** (package F; D-143, D-144). (a) The poll reads each open pull request by number (`GET /pulls/{n}`), not the list. (b) Opening lists the open
+   pull requests of the head `<owner>:lab/<A-id>` first and takes one it finds up instead of creating a second; the branch is pushed with `+`; a call with the
+   head the lab already has changes nothing. (c) The pull request is a record, `state/pulls/PR-<n>.json` (`records.PullRequest`), and the tag `capability_rejected`
+   is derived from the decision and every head the pull request has had (`PullRequest.heads`), and from a run's `pending_capabilities`: `Pulls.blocked`; a head that holds a rejected head cannot be proposed again, and coverage is checked again at each use (pending branch, references: `Pulls.usable`); `Checkers.count` leaves such trials alone and `Pulls.step` moves a counted one back. (d) A merge is
+   fetched into `refs/lab/github-main`, adopted only if the lab's `main` is its ancestor, set as the lab's `main`, and published to the mirror as `main` and to
+   `project-hidden/` as `refs/lab/main`. (e) A conflict flag is cleared only by an update with a new head. (f) A bug fix that is already merged into `main` is
+   applied to the references that lack it too; the `reference_change` is written once the merge exists and the pool can pay for the runs, and the runs
+   (`acceptance.seeds` `baseline` runs on the branch `lab/reference/<P>`) are started by a separate pass, so a crash between them loses nothing. (g) Events: `pr.opened`,
+   `pr.conflict` (also news for its author, or for the postdoc when a fix does not merge into a reference), `pr.merged`, `pr.closed`, `capability.rejected` (news for each such
+   student) and `github.failed` (owner, after four failed polls in a row). (h) The stand-in's "Pull requests" page is `/pulls`, its buttons `POST /pr_merge` and `POST /pr_close`;
+   a close writes the decision at once. (i) A REST call has a 20 s timeout and an answer cap of 1,000,000 bytes (the library's `MAX_ANSWER_BYTES`), never follows a redirect and sends
+   the generic client name `lab-github/1.0`.
+8. **Evaluation files** (phase2 Sec. 2.5, item 3). Gate 3.4 already refuses any fetched commit
    that changes `project.protected_files`, so a pull request can never touch one; the tool states
    this and does not check twice.
 
@@ -2631,6 +2642,7 @@ id after a line break, an underscore or a letter through (review of WP10).
 | `intent.notice` | journal only, never a ping; addressed to the receiver (`data.agent`): the owner of a still-active approach that an intent repeats, or the postdoc and the students on a problem the intent answered `addresses` or `informs` | no | research | `FlowTools.answer_preflight` (phase 2): the summary names the intent and its author and gives the author's words marked as the peer's, with hidden-id look-alikes masked; wakes the idle receiver |
 | `checkpoint.posted` (`post_checkpoint`) | journal only, never a ping | no | research | Section 5.3, gate 6: its journal position ends an owed summary (`Submission.summary_due`); the stand-in's timeline lists it |
 | `agent.permission_prompt_restart`, `pr.opened`, `pr.conflict` | professor | no | research | Plan L781; C-19; Plan L963 |
+| `github.failed` | owner | no | operations | four polls of GitHub in a row failed (Section 5.5.6; D-143) |
 | `checker.limit_reached` (a checker reached `max_tool_calls` or `max_minutes`; the lab wrote its record, or with `data.reason: budget_review` wrote none and keeps the assignment open) | owner; with `budget_review` also news for the postdoc (`data.agent: postdoc`) | no | operations | Section 5.5.1 (revision 6) |
 | `trial.minor` | journal only; a batch was flagged `minor`, or changed only configuration files, and ran without an early review (`data`: `commit`, `from` the covered commit it was counted from, `lines`, `config_only`, `student`); the reviewer of a range that holds the commit sees it in `lab_state` (Section 5.5.3, item 6) | no | none | Section 5.5.3 |
 | `audit.submitted`, `audit.refused`, `review.submitted`, `investigation.submitted` | journal only, never a ping; `audit.refused` (D-136, once per report) tells the postdoc that a report's audit cannot start (no branch while the report names trials, or no baseline commit); `audit.submitted` is addressed to the target's author, `review.submitted` to the student of the reviewed approach and, when it differs, to the agent that requested the review (and to the postdoc when a failed review's range holds commits an earlier passed review covered, Section 5.5.3, item 2), and `investigation.submitted` to the postdoc (`data.agent`); each wakes its addressee (Section 5.4, Stop rule) | no | none | Sections 5.5.1 to 5.5.3 (revision 6) |

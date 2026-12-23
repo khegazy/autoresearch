@@ -1,0 +1,64 @@
+---
+title: "Pull requests and the pending branch"
+subtitle: "How a reviewed branch reaches GitHub, and what the lab does when the owner merges or closes it (from Phase 2)"
+---
+
+A student's reviewed approach branch can become a *pull request* on the project's GitHub repository. The owner merges it or closes it
+on GitHub; the lab only carries the change there and keeps its own records honest. This page describes `autoresearch/pulls.py` and the small
+parts of `submission.py`, `checkers.py`, `lab_manager.py`, `console.py`, `flow_tools.py` and `git_fetch.py` that it touches. The rules are Section 5.5.6 of the interface
+specification (revision 6); the decisions are D-125, D-143 and D-144 in the build log. Everything is offered only at `lab.phase` 2 or
+later and only when `lab.yaml` has a `github` block; with none, no tool, page or event exists.
+
+## 1. The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `github:` (`repo`, `token_file`, `merge_token_file`, `poll_minutes`) | `submission.GitHub` | The settings; both token files are checked at the start (mode 600, a regular file of the owner), and a merge token is refused unless the professor is the stand-in. |
+| `Pulls` | `pulls.py` | The tool `open_pull_request`, the REST calls, the pushes, the poll, the pending branch, the bug-fix reruns and the two button actions. |
+| `PullRequest` | `records.py` | `state/pulls/PR-<n>.json`: approach, author, head, review, `bug_fix`, `finding`, `state` (`open`, `merged`, `closed`) and `conflict`. |
+| `lab_git(..., env=)` | `git_fetch.py` | The one change to the hardened git runner: variables added to the fresh environment it builds. |
+| `Checkers.count` | `checkers.py` | Leaves a trial at a commit that `Pulls.blocked` returns alone. |
+| `/pulls`, `/pr_merge`, `/pr_close` | `console.py` | The stand-in's page and buttons (test labs only). |
+
+## 2. The calls and the token
+
+Calls are made with `httpx` to `https://api.github.com/repos/<owner>/<name>/...` (GitHub REST API documentation, "Pull requests", API version 2022-11-28):
+`POST /pulls`, `PATCH /pulls/{n}`, `GET /pulls/{n}`, `GET /pulls?state=open&head=<owner>:<branch>` and `PUT /pulls/{n}/merge`. Each has a 20 s timeout and an answer cap, never follows
+a redirect and carries only a generic client name. The token is read from its file at the moment of the call and goes in the `Authorization` header. Git (a push, and the fetch of
+`main` after a merge) goes over HTTPS through `lab_git`: that call alone adds `-c protocol.https.allow=always` (every other call keeps `protocol.allow=never`), names the remote by
+URL, clears every credential helper and gives one of its own,
+`!f() { echo username=<owner>; echo "password=$LAB_GITHUB_TOKEN"; }; f`, with `LAB_GITHUB_TOKEN` set only in that call's environment. So the token is never an argument, a
+URL, a file of a repository, a log line, an event or part of an exception text (`Pulls.call` and `Pulls.git` replace it by `***`), and never in a container.
+
+## 3. Opening, and what the lab writes
+
+`open_pull_request(description, bug_fix, finding)` is a student's tool. It takes the caller's newest agreed approach and the head of its branch on the mirror, refuses unless the head is covered
+by a passed review (`Checkers.require`; `unreviewed` starts the review, `review_failed` follows a failed one), pushes the head to `lab/<A-id>` and creates the pull request into the lab's `main`,
+or updates the one already open for that branch. The title is `<A-id>: change from the lab` or `<A-id>: shared bug fix`; the body holds the review id, its verdict and `tests_run`, `bug_fix`
+and the head, and then the changed files and the student's description, **each in its own fenced code block** (`pulls.fenced`: R-SHOW's step, then a fence one backtick longer than the longest run
+of backticks in the text). So agent text is never a link, an image, a mention, HTML or a heading on GitHub, and a hidden run id in it is replaced by `[id]`.
+
+## 4. The step
+
+`Pulls.step` runs at every pass of `serve`, under the lab's lock:
+
+1. **Poll** (every `poll_minutes`). A merged pull request: fetch GitHub's `main`, adopt it if the lab's `main` is its ancestor, publish it to the mirror (`main`) and the hidden clone (`refs/lab/main`). A pull request
+   closed without a merge: `Pulls.reject` writes the decision `capability_rejected` (`by: owner`) and tells each student whose trials ran on it. Four failed polls in a row send the owner `github.failed`.
+2. **Tag.** `Pulls.blocked(commits)` is the set of commits that hold any head a rejected pull request has ever had (`PullRequest.heads`), or that a run names in `pending_capabilities` as a rejected pull request, and are not on `main`. Such a trial cannot count; a counted one goes back to `reviewed`. `open_pull_request` refuses a head that holds a rejected head, before anything is pushed.
+3. **Pending branch.** Rebuilt when a pull request opens, changes, merges or closes, and when the set of covered open pull requests changes (a review that fails later drops its head out): `main` plus each open pull request that is `Pulls.usable` (its head is covered by a passed review now and holds no rejected head), in the order of the numbers, merged
+   with `git merge-tree --write-tree` and `git commit-tree` (no working tree, so no file of an agent's commit is written to the host). One that conflicts is flagged and its author told (`pr.conflict`);
+   it stays out until it has a new head. The result is `pending` on the mirror. A run's `pending_capabilities` are the open pull requests whose head its commit holds; a report's are those of its trials.
+4. **Bug fixes** (`Pulls.reference_runs`, D-144). A bug fix on the pending branch (or merged), still `usable` at that moment, is merged into each open problem's reference that lacks it, written as `reference_change`, and rerun:
+   `acceptance.seeds` `baseline` runs with the template and steps of `evaluation.noise_run`, charged to the problem pool.
+
+## 5. The stand-in's buttons
+
+In a test lab (`lab.professor: stand_in`) the stand-in's console has a "Pull requests" page with "merge" and "close" for each open pull request. Merge is one `PUT .../merge` with the **merge token**
+(`github.merge_token_file`), at the head the lab knows (`sha`), so GitHub refuses it if the branch moved; the next poll sees the result. Close is one `PATCH state=closed` with the ordinary token, and the
+rejection is written at once with `by: stand_in`. A real lab has neither the token nor the buttons.
+
+## 6. Tests
+
+`tests/test_pulls.py` runs the whole path against a fake GitHub on `httpx.MockTransport`, with a local bare repository as GitHub's git side; it checks the token headers, that the token appears in no argument,
+file or exception, the fences, the review requirement, the poll, the pending branch, the tags, the bug-fix rerun and the buttons. `tests/site/test_pulls_site.py` runs the same path once against the test lab's private
+repository (its docstring says how); it is not part of the normal run.

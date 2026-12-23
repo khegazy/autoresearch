@@ -3153,3 +3153,63 @@ same function (`owner_section`, through `section_numbers`), so a typed number th
 limit that refuses a longer patch at filing, so the owner never approves text that was cut (one limit, defined once, in `investigator.py`; the
 page's usual 20,000-character cut of agent text would have hidden the end of a long patch). *Reverse if:* the owner defines planted scoring, or wants the section
 cached.
+
+**D-143. Pull requests, polling, the pending branch and the stand-in's buttons (package F of the Phase 2 build, 23 Dec 2026).**
+Built in `autoresearch/pulls.py` (`Pulls`), as spec Section 5.5.6 says unless listed here. Where the spec was silent or unclear I decided as follows.
+(1) *Poll by number, not by list:* each open pull request is read with `GET /pulls/{n}` (GitHub REST API documentation, "Pull requests", API version
+2022-11-28: `state`, `merged`), because the list endpoint returns 30 pull requests a page and would need paging for a repository that keeps old ones;
+the lab has its own record of each pull request it opened (`state/pulls/PR-<n>.json`, `records.PullRequest`) and polls only the open ones. (2) *Opening
+is idempotent:* before it creates, `open_pull_request` lists the open pull requests of the head `<owner>:lab/<A-id>` (`GET /pulls?state=open&head=...`,
+documented "in the format of `user:ref-name`") and adopts one it finds (a crash between the call and the record would otherwise leave a pull request
+the lab does not know and a second create refused with 422); a call with the head the record already has changes nothing (`status: unchanged`). The
+branch is pushed with `+`, because `lab/<A-id>` is the lab's own and an author may rebase. (3) *No working tree for merges:* the spec says "in a
+lab-only worktree"; I use `git merge-tree --write-tree` and `git commit-tree` in the lab's clone (git 2.51; exit status 1 means conflicts), so no file of an
+agent's commit is written to the host, no filter or hook can run, and nothing needs cleaning up. The identity and the dates are fixed, so the same two
+parents give the same commit and a rerun after a crash finds the commit it made. (4) *A new refusal code* `github_unavailable` (spec Sec. 5.1) for a
+push or a call that failed; the call changed nothing and may be repeated. (5) *The `capability_rejected` tag is derived, not stored:* `Pulls.blocked`
+returns the commits that hold the head of a pull request with that decision and are not on `main`; `Checkers.count` skips their trials, and `Pulls.step`
+moves a `counted` one back to `reviewed`. The tag covers `agent` trials (a student's), whatever their state, also those scored after the rejection. The
+decision is written by the lab code only (the owner's close seen by the poll: `by: owner`; the stand-in's button: `by: stand_in`); `records._BY` is
+not tightened, because an earlier test writes it as `lab_manager`. (6) *`pending_capabilities`:* a run's list is the open pull requests whose head is an
+ancestor of its commit, taken when the run record is made (`Submission.add_batch`); a report's is the union of its trials' lists. (7) *Fetching a merge back:*
+GitHub's `main` is fetched into `refs/lab/github-main`, adopted only if the lab's `main` is its ancestor (the lab never goes back), then written to the lab's
+`refs/heads/main` with `update-ref` (`project/`'s working tree is never used: the_lab.api checks out in its own folders), pushed to the mirror as `main` and
+to `project-hidden/` as `refs/lab/main` (a push to its checked-out `main` would be refused). No tree check is made on it: gate 3.4 already held every
+pull request's commits to the protected files, and what the owner merges himself is his. (8) *A conflict stays out until the head changes:* the record's
+`conflict` flag is set when the pull request does not merge into the pending branch and is never cleared except by an update with a new head (a new record).
+(9) *The lab's lock is held during a call:* a call has a 20 s timeout and the poll runs every `github.poll_minutes`; a failed poll is logged, the lab goes
+on, and four failures in a row send the owner one `github.failed` ping (journal and owner, operations class). (10) *Events:* `pr.opened` and `pr.conflict`
+(professor ping; `pr.conflict` is also news for its author, `data.agent`, or for the postdoc when it is a bug fix's conflict with a reference),
+`pr.merged`, `pr.closed` and `capability.rejected` (journal; the last is news for each student whose trials ran on the pull request, once each). (11)
+*The buttons:* the stand-in's console has a "Pull requests" page (`/pulls`, only where `github` is set) listing each open pull request with "merge" and "close"; merge is
+`PUT /pulls/{n}/merge` with `sha` (GitHub refuses it if the head moved) and the merge token, close is `PATCH state=closed` with the ordinary token and writes
+the decision at once, so the next poll does not write it twice. (12) *The token:* read from its file at each call and only then (`Pulls.secret`);
+it is in the `Authorization` header, or in the environment of one git call for the credential helper whose user name is the repository's owner; every
+exception text that could hold it is cleaned (`***`). `check_private` runs on both files at the start, and a `merge_token_file` in a lab whose professor is
+not the stand-in stops the start (`Pulls.__init__`). Tests: `tests/test_pulls.py` (fake GitHub on `httpx.MockTransport`, a local bare repository as the git side) and
+`tests/site/test_pulls_site.py` (the real private repository, on its own throw-away base branch, which it deletes). *Reverse if:* a repository's pull requests
+outgrow polling one by one (use the list with `since` paging), or the owner wants the merge in a real worktree.
+
+*Added after the security scan (23 Dec 2026), three changes to the above.* (13) *A rejection is not walked round:* `PullRequest.heads` keeps every head the pull request has
+had, appended at each update (`head` is the last; one field, no second record), and `Pulls.blocked` tests all of them, so a trial at an older head is tagged too. A run whose
+`pending_capabilities` names a rejected pull request is blocked as well, wherever its commit is (unless it is on `main`). `open_pull_request` refuses (`invalid`) a head that is or
+holds a rejected head, before anything is pushed or called, so closing a pull request and opening it again under a new number does not work. (14) *Coverage is checked at each use:*
+`Pulls.usable(pr)` (no rejected head, and `Checkers.review_of` says `covered` now) gates the pending branch (`rebuild`), the bug-fix merge into a reference and the reruns of a
+`reference_change` (`reference_runs`); there is no second coverage test. (15) *The pending branch follows coverage:* `step` rebuilds it when `covered_open()` (the open, non-conflicting,
+usable pull requests) differs from what the branch holds, so a head whose review fails later drops out at the next step, and one that passes comes in. The cost is one `review_of` per
+open pull request per step.
+
+**D-144. A shared bug fix reaches each reference (package F, 23 Dec 2026).**
+Spec Section 5.5.6, item 6, built in `Pulls.reference_runs`. (1) *Which fixes:* a bug-fix pull request that is on the pending branch (open, covered, not
+conflicting) or already merged into `main`, and still `usable` (D-143 (14)). A merged one still counts: a fix merged before a reference lacked it would otherwise never reach
+it. (2) *Which problems:* each problem with a baseline commit that the professor has not closed (`Submission.closed_problems`, taken out of `open_problems`);
+`problem.ready` is not required, because noise and planted runs stay at `baseline_commit`. The check is repeated at every step, so a reference that changes
+(an accepted candidate becomes the best) is merged with the fix again. (3) *The merge and the decision:* the head is merged into the reference commit; no conflict, and
+the pool can pay for the runs (`check_budgets`, the same call as a problem's opening), then `reference_change` `{commit: <merge>, source: PR-<n>}` is written and the
+reference published (`TrialTools.reference(publish=True)`); a conflict tells the postdoc once with `pr.conflict` and skips the problem; a refused budget writes
+nothing and is tried again at the next step. (4) *The runs, in their own pass:* every `reference_change` of a pull request that is still `usable`, at a commit that holds no rejected head, and has no
+`baseline` run at its commit gets `acceptance.seeds` `baseline` runs (seeds `0..k-1`) with the template and steps of `evaluation.noise_run`, on the branch
+`lab/reference/<P>`, no student and no approach, charged to the problem pool like the noise runs. A crash between the decision and the runs is repaired at the next step.
+(5) *A rejected fix:* nothing is written; `TrialTools.reference` already ignores a `reference_change` whose source has a `capability_rejected` decision, so the
+reference it replaced returns, and its runs are not started if they have not been. The merge commit is kept reachable in the lab's clone by `refs/lab/merges/<PR>-<P>`.
+*Reverse if:* the owner wants the decision to wait for the reruns to be scored.
