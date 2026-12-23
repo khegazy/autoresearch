@@ -197,6 +197,11 @@ class Context:
         self.roots["folder"] = self.folder
 
 
+def scenario_of(scenarios: dict, agent: str) -> list[dict]:
+    """Return the steps of ``agent``: its own entry, else its role's (the id up to the first ``-``: ``skeptic``, ``reviewer``, ``investigator``)."""
+    return scenarios.get(agent) or scenarios[agent.split("-")[0]]
+
+
 def say(ctx: Context, text: str) -> None:
     """Print one line to the agent's terminal."""
     print(f"[{ctx.agent}] {text}", flush=True)
@@ -597,7 +602,7 @@ def main(ctx: Context, steps: list[dict]) -> None:
             run_step(ctx, step, begun)
         except Exception as error:
             fail(ctx, step, f"{type(error).__name__}: {error}")
-    say(ctx, "the scenario is finished; waiting")
+    say(ctx, "nothing more to do; waiting")
     while True:
         tick(ctx)
         ctx.sleep(TICK_S)
@@ -614,4 +619,4 @@ if __name__ == "__main__":
     context = Context()
     if context.agent == "postdoc":
         threading.Thread(target=feed, args=(context.stdin,), daemon=True).start()
-    main(context, SCENARIO[context.agent])  # noqa: F821 - written in front of this file by build_roles.py
+    main(context, scenario_of(SCENARIO, context.agent))  # noqa: F821 - written in front of this file by build_roles.py

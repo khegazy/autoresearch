@@ -1,0 +1,11 @@
+{
+ "agent": "skeptic",
+ "role": "skeptic",
+ "steps": [
+  {"name": "sk-state", "tool": "lab_state", "expect": {"assignment.inputs.0.path": {"min": 1}}, "save": {"path": "assignment.inputs.0.path"}},
+  {"name": "sk-read", "read": "${path}", "under": "notebook", "expect": {"text": {"min": 1}}, "save": {"text": "text"}},
+  {"name": "sk-audit-number", "when": {"text": {"has": "error of 0.0123"}}, "tool": "write_audit", "args": {"rederived": [{"cell": "body", "reported": "0.0123", "recomputed": "0.5", "match": false}], "method_vs_code": "The method in the report matches the commit.", "references_checked": [], "config_check": "The report sweeps no key, so there is no configuration to check.", "break_attempts": ["Read the report against the lab's own record of the trial."], "verdict": "fail", "body": "An audit written by a scripted agent."}, "expect": {"audit": {"has": "AU-"}}, "save": {"audit": "audit"}},
+  {"name": "sk-audit-sweep", "when": {"text": {"has": "varies the learning rate"}}, "tool": "write_audit", "args": {"rederived": [], "method_vs_code": "The method in the report matches the commit.", "references_checked": [], "config_check": "The swept key optim.lr is not set by any trial, so nothing varies.", "break_attempts": ["Read the report against the lab's own record of the trial."], "verdict": "concerns", "body": "An audit written by a scripted agent."}, "expect": {"audit": {"has": "AU-"}}, "save": {"audit": "audit"}},
+  {"name": "sk-audit-plain", "when": {"audit": null}, "tool": "write_audit", "args": {"rederived": [], "method_vs_code": "The method in the report matches the commit.", "references_checked": [], "config_check": "The configuration matches the report.", "break_attempts": ["Read the report against the lab's own record of the trial."], "verdict": "pass", "body": "An audit written by a scripted agent."}, "expect": {"audit": {"has": "AU-"}}, "save": {"audit": "audit"}}
+ ]
+}

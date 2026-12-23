@@ -585,36 +585,7 @@ class Chain:
             0,
             {},
         )
-        step = {
-            **SUBMISSION_LAB["templates"]["poisson"],
-            "max_steps": 40000,
-            "seconds_per_step": 0.0035,
-        }
-        budget = {
-            **SUBMISSION_LAB["budget"],
-            "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10},
-        }
-        self.lab = lab = make_phase1(tmp_path / "lab", site_changes=ROOMY, lab_changes={"templates": {"poisson_pinn": step}, "budget": budget, "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2}})  # fmt: skip
-        shutil.rmtree(
-            lab.notebook / "problems" / "P-001"
-        )  # the lab starts empty: the postdoc writes the problem and the students their approaches
-        lab.decisions.path.write_text("")
-        write_case_set(
-            lab, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
-        )
-        init_project(
-            lab,
-            {
-                "poisson1d/train.py": "print('train')\n",
-                "evaluate.py": "print('evaluate')\n",
-            },
-        )
-        (lab.private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
-        for args in (["init", "-q", "-b", "main"], ["add", "lab.yaml"], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "base"]):  # fmt: skip
-            subprocess.run(["git", "-C", lab.private, *args], check=True)
-        Rig(
-            tmp_path / "rig", "stand_in", lab=lab
-        )  # writes the console's key and password hashes
+        self.lab = lab = self.make_lab(tmp_path)
         inbox = tmp_path / "inbox"
         owner, professor = (
             Channels(normal=[], urgent=[]),
@@ -638,6 +609,44 @@ class Chain:
             None,
             False,
         )
+
+    def make_lab(self, tmp_path):
+        """The lab of the chain (a subclass builds another): empty, with its case set, a one-file project and the stand-in's console files."""
+        step = {
+            **SUBMISSION_LAB["templates"]["poisson"],
+            "max_steps": 40000,
+            "seconds_per_step": 0.0035,
+        }
+        budget = {
+            **SUBMISSION_LAB["budget"],
+            "problem": {**SUBMISSION_LAB["budget"]["problem"], "full_evals": 10},
+        }
+        lab = make_phase1(tmp_path / "lab", site_changes=ROOMY, lab_changes={"templates": {"poisson_pinn": step}, "budget": budget, "acceptance": {**SUBMISSION_LAB["acceptance"], "seeds": 2}})  # fmt: skip
+        shutil.rmtree(
+            lab.notebook / "problems" / "P-001"
+        )  # the lab starts empty: the postdoc writes the problem and the students their approaches
+        lab.decisions.path.write_text("")
+        write_case_set(
+            lab, {"c1": {"problem.case": "c1"}, "c2": {"problem.case": "c2"}}
+        )
+        init_project(
+            lab,
+            {
+                "poisson1d/train.py": "print('train')\n",
+                "evaluate.py": "print('evaluate')\n",
+            },
+        )
+        (lab.private / "lab.yaml").write_text(yaml.safe_dump({**SUBMISSION_LAB, "ranking": {"keys": ["full_rounded"]}, "evaluation": {"overfit_gap": None}}))  # fmt: skip
+        for args in (["init", "-q", "-b", "main"], ["add", "lab.yaml"], ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "base"]):  # fmt: skip
+            subprocess.run(["git", "-C", lab.private, *args], check=True)
+        Rig(
+            tmp_path / "rig", "stand_in", lab=lab
+        )  # writes the console's key and password hashes
+        return lab
+
+    def workdir(self, who):
+        """The folder the agent works in (a subclass has the clones of the lab's own ``Sessions``)."""
+        return self.tmp / who / "work"
 
     def request_for(self, who):
         proxy = {"postdoc": PROXY_AGENTS["postdoc"]}.get(who) or make_agent(who)
@@ -668,7 +677,7 @@ class Chain:
     def add(self, who, steps, role):
         """Start agent ``who`` (a student gets a clone of a one-file project) with ``steps``; it waits for its first turn."""
         home = self.tmp / who
-        work = home / "work"
+        work = self.workdir(who)
         (work / "poisson1d").mkdir(parents=True, exist_ok=True)
         if role == "student" and not (work / ".git").exists():
             (work / "poisson1d" / "train.py").write_text("print('train')\n")

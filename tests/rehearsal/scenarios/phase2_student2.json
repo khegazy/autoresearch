@@ -1,0 +1,19 @@
+{
+ "agent": "student2-g1",
+ "role": "student",
+ "head": "phase2_student",
+ "steps": [
+  {"name": "ov-wait-peer-intent", "glob": "board/intents/IN-*.md", "under": "notebook", "poll_s": 10, "deadline_s": 3600, "expect": {"files": {"min": 1}}},
+  {"name": "ov-intent", "tool": "post_intent", "args": {"problem": "${problem}", "text": "warm up the step size, then decay it", "method_family": "optimizer schedule", "component_changed": "learning rate warm-up schedule", "data_used": "none", "links": []}, "expect": {"matches": {"min": 1}}, "save": {"intent": "intent", "match": "matches.0.id"}},
+  {"name": "ov-refused", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${intent}", "claim": "Warm up the step size and decay it.", "first_decisive_test": "Train one seed.", "kill_criterion": "Stop if it is worse.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "optimizer schedule", "component_changed": "decay shape", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "x"}, "expect": {"ok": false, "code": "gate_preflight"}},
+  {"name": "ov-answer", "tool": "answer_preflight", "args": {"intent": "${intent}", "answers": {"${match}": {"answer": "disagree", "reason": "I vary the decay shape, which the other intent holds fixed."}}, "other_problems": {}}},
+  {"name": "ov-wait-resolution", "read": "requests/R-0002.md", "under": "notebook", "poll_s": 20, "deadline_s": 3600, "expect": {"text": {"has": "status: closed"}}},
+  {"name": "ov-approach", "tool": "write_approach_note", "args": {"problem": "${problem}", "intent": "${intent}", "claim": "Warm up the step size and decay it.", "first_decisive_test": "Train one seed.", "kill_criterion": "Stop if it is worse.", "budget_request": {"node_hours_milli": 500, "trials": 4}, "method_family": "optimizer schedule", "component_changed": "decay shape", "data_used": "none", "builds_on": [], "template": "poisson_pinn", "trial_steps": 2000, "body": "A note written by the scripted agent of the Phase 2 rehearsal."}, "expect": {"status": "proposed"}, "save": {"approach": "approach"}},
+  {"name": "ov-agreed", "tool": "lab_state", "poll_s": 20, "deadline_s": 3600, "expect": {"approaches.-1.status": "agreed"}},
+  {"name": "ov-branch", "git": ["switch", "-c", "idea/${approach|int}"]},
+  {"name": "ov-file", "write": "poisson1d/idea_${approach|int}.py", "text": "\"\"\"A module the scripted agent adds; nothing imports it.\"\"\"\n"},
+  {"name": "ov-add", "git": ["add", "-A"]},
+  {"name": "ov-commit", "git": ["commit", "-m", "Add a decay schedule module"]},
+  {"name": "ov-submit", "tool": "submit_trial", "args": {"template": "poisson_pinn", "seeds": [0], "approach": "${approach}"}, "expect": {"trials": {"min": 1}}}
+ ]
+}
