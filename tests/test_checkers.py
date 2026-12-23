@@ -16,7 +16,7 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
-from autoresearch.checkers import ANSWER_KEYS, Checkers, SubmitReview
+from autoresearch.checkers import ANSWER_KEYS, Checkers, SubmitReview, not_covered
 from autoresearch.control import Control, UsageConfig
 from autoresearch.durable import read_jsonl
 from autoresearch.flow_tools import HELD, ExtendPool
@@ -228,8 +228,9 @@ def finish_test_run(
 ):
     """End a ``review_test`` run of the checker (default: its newest) with ``exit_code``, as the lab would: its result and its state.
 
-    The run leaves flight as ``scored``, or as ``failed`` (``failure`` ``nonzero_exit`` unless another is given) for a nonzero exit. With
-    ``exit_code=None`` no result is written, as for a run that a timeout or an out-of-memory kill ended.
+    The run leaves flight as ``invalid`` for exit code 0 (the test template writes no ``prediction.npy``, so the scorer ends every such run
+    so), or as ``failed`` (``failure`` ``nonzero_exit`` unless another is given) for a nonzero exit. With ``exit_code=None`` no result is
+    written, as for a run that a timeout or an out-of-memory kill ended.
     """
     trial = trial or max(
         t
@@ -241,7 +242,7 @@ def finish_test_run(
             server="visible", started_at=at, finished_at=at, exit_code=exit_code
         )
     failed = exit_code != 0 or failure
-    path = ["pending", "approved", "queued", "running", *(["failed"] if failed else ["finished", "scored"])]  # fmt: skip
+    path = ["pending", "approved", "queued", "running", *(["failed"] if failed else ["finished", "invalid"])]  # fmt: skip
     for state in path[path.index(rig.sub.state(trial)) + 1 :]:
         rig.sub.move([trial], state, **({"failure": failure or "nonzero_exit"} if state == "failed" else {}))  # fmt: skip
     return trial
@@ -626,7 +627,8 @@ def test_at_a_limit_the_lab_stops_the_session_and_writes_the_record_itself(make_
         "loosen delta",
     )
     assert {e["data"]["agent"] for e in rig.events("audit.submitted")} == {
-        "student1-g1"
+        "student1-g1",
+        "postdoc",
     }
     assert [e["data"]["agent"] for e in rig.events("investigation.submitted")] == [
         "postdoc"
@@ -880,8 +882,10 @@ def test_write_audit_stores_the_record_ends_the_session_and_refuses_a_second_cal
     rig.checkers.pool.shutdown(wait=True)
     record = rig.sessions.read_record(agent_id)
     assert (record.state, record.stop_reason) == ("stopped", "submitted")
-    (event,) = rig.events("audit.submitted")
-    assert event["data"]["agent"] == "student1-g1" and event["subject"] == "AU-001"
+    events = rig.events(
+        "audit.submitted"
+    )  # the author, and the postdoc that waits for it
+    assert {e["data"]["agent"] for e in events} == {"student1-g1", "postdoc"} and {e["subject"] for e in events} == {"AU-001"}  # fmt: skip
     assert rig.sessions.checker_queue(rig.sessions.load()[0]) == []  # final
 
 
@@ -944,6 +948,7 @@ def test_the_lab_counts_a_reviews_tests_and_a_pass_needs_the_newest_to_pass(rig)
     assert {e["data"]["agent"] for e in rig.events("review.submitted")} == {
         "student1-g1",
         "student2-g1",
+        "postdoc",
     }
 
 
@@ -1345,3 +1350,12 @@ def test_a_checker_may_stop_at_phase_1(make_rig):
         "decision": "allow",
         "reason": "",
     }
+
+
+def test_an_unreviewed_refusal_says_to_wait_when_it_names_a_review_and_to_call_request_review_when_it_names_none():
+    waits = [
+        not_covered("a" * 40, "RV-001", status) for status in ("started", "pending")
+    ]
+    assert all(r.code == "unreviewed" and "RV-001" in r.reason and "review.submitted" in r.reason for r in waits)  # fmt: skip
+    none = not_covered("a" * 40, None, "uncovered")
+    assert none.code == "unreviewed" and "request_review" in none.reason and "review.submitted" not in none.reason  # fmt: skip

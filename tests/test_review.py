@@ -593,7 +593,10 @@ def test_a_failed_recheck_tells_the_postdoc_and_a_fault_under_a_passed_head_does
         return [
             e
             for e in read_jsonl(rv.sub.events.path)
-            if e["event"] == "review.submitted" and e["data"].get("agent") == "postdoc"
+            if e["event"] == "review.submitted"
+            and e["data"].get("agent") == "postdoc"
+            and {"earlier_reviews", "recheck_of"}
+            & e["data"].keys()  # not the plain news that a review was submitted
         ]
 
     first, second = rv.commit("one"), rv.commit("two")

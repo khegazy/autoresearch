@@ -287,8 +287,14 @@ def not_covered(head: str, review: str | None, status: str) -> Refusal:
     """Return the refusal for a commit that :meth:`Checkers.review_of` did not find ``covered`` (``failed``: ``review_failed``; else ``unreviewed``)."""
     if status == "failed":
         return Refusal("review_failed", f"commit {head[:12]} lies in the range of review {review}, which failed (or has the tree of a commit in it, or lies above a failed head that nothing can recheck): the commits of a failed range never count. After you fix the faults, ask for a recheck of {review} with request_review (recheck_of), or commit past its head and use that commit")  # fmt: skip
-    which = {"started": f"the lab started review {review} of it", "pending": f"review {review} of it has not been submitted yet"}.get(status, "no review of it has passed")  # fmt: skip
-    return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+    if status in ("started", "pending"):
+        which = (
+            f"the lab started review {review} of it"
+            if status == "started"
+            else f"review {review} of it has not been submitted yet"
+        )
+        return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
+    return Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: no review of it has passed and none is named for it. Ask for one with request_review")  # fmt: skip
 
 
 class AuditRefusedError(ValueError):
@@ -1323,7 +1329,7 @@ class Checkers:
         return assignment
 
     def store(self, record: Record, body: str, assignment: Assignment) -> None:
-        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the author of the checked work (and a review's requester), or the postdoc for an investigation.
+        """Write a checker's record and tell who it concerns: ``<kind>.submitted``, journal only, to the postdoc (who waits for it, ``audit_pending`` and ``unreviewed``) and, for an audit or a review, the author of the checked work (and a review's requester).
 
         A failed audit of a candidate that a report names, which the postdoc accepted already (or the professor approved), emits
         ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.
@@ -1346,6 +1352,7 @@ class Checkers:
             else [
                 detail.get("author"),
                 *([detail.get("requested_by")] if record.KIND == "review" else []),
+                "postdoc",
             ]
         )
         seqs, minor = (
@@ -1446,8 +1453,10 @@ class Checkers:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
         A run is judged by its state, not by whether an exit code exists: *in flight* (:data:`~autoresearch.submission.IN_FLIGHT`); a
-        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed`` or ``invalid``, or a nonzero
-        exit code, so a timeout or an out-of-memory kill counts); *passed* (exit code ``0``); or none of these (cancelled), which is neither.
+        lab fault (:data:`~autoresearch.submission.LAB_FAULTS`: the lab retries it); *failed* (state ``failed``, or a nonzero exit code,
+        so a timeout or an out-of-memory kill counts); *passed* (a finished run with exit code ``0``, whatever its state: the test template
+        writes no ``prediction.npy``, so the scorer ends every such run ``invalid``, see ``docs/design/test_lab.qmd``, "The trial ends invalid"); or none of these
+        (cancelled, or ended with no exit code), which is neither.
         ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
         newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
         highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
@@ -1462,7 +1471,7 @@ class Checkers:
                 return "open"
             if sub.last[t].get("failure") in LAB_FAULTS:
                 return "fault"
-            if state in ("failed", "invalid") or (x and x.finished_at and x.exit_code):
+            if state == "failed" or (x and x.finished_at and x.exit_code):
                 return "failed"
             return "passed" if x and x.finished_at and x.exit_code == 0 else "fault"
 

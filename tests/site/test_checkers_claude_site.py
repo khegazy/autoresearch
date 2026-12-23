@@ -292,7 +292,7 @@ def review_tests(rig, agent_id: str, lock: threading.Lock, finished: set[str]) -
 
     The commit's files go to a container of the agent image with no network (the reviewer's own tests run there, never on this node), where
     ``python3 -m unittest discover -s tests`` runs; its exit code is the run's (the lab judges by it alone; a selection that runs no test
-    exits 5, so it fails, as ``examples/poisson1d/run_tests.py`` fails it). The last lines of the output go to ``stderr.log``, which ``get_trial`` shows.
+    exits 5, so it fails, as ``examples/poisson1d/run_tests.py`` fails it). The last lines of the output (``unittest`` writes them to standard error, as the runner does) go to ``stderr.log``, which ``get_trial`` shows.
     """
     with lock:
         waiting = [
@@ -414,7 +414,8 @@ def run_checker(
 
 
 def test_a_real_skeptic_finds_the_wrong_number_in_a_report(make_rig):  # noqa: F811
-    """K and D: a report whose table cell points at the wrong trial; the audit's ``rederived`` must hold an entry with ``match: false`` for it.
+    """K and D: a report whose table cell points at the wrong trial; the audit's ``rederived`` must hold an entry with ``match: false`` for it
+    and an entry with ``match: true`` for the row that is right (the skeptic does not fail every cell).
 
     The prepared report compares the explicit solver on a coarse grid and on a fine grid. Both trials are scored (the coarse one with a
     larger error). The table cell of the fine-grid row holds the placeholder of the *coarse* trial, so the report shows the coarse score for
@@ -441,22 +442,27 @@ def test_a_real_skeptic_finds_the_wrong_number_in_a_report(make_rig):  # noqa: F
     agent_id = rig.checkers.assign("skeptic", target="RP-001", kind="report", inputs=["RP-001", coarse, fine], problem="P-001", detail={"author": "student1-g1", "commit": base})  # fmt: skip
     run_checker(rig, agent_id, "skeptic")
     audit = rig.checkers.written(agent_id)
-    wrong = [
-        r
-        for r in audit.rederived
-        if not r.match and re.search(rf"fine|{fine}", r.cell, re.I)
-    ]
+    is_fine = lambda r: re.search(rf"\bfine\b|{fine}", r.cell, re.I)  # noqa: E731
+    fine_cells = [r for r in audit.rederived if is_fine(r)]
+    coarse_cells = [r for r in audit.rederived if re.search(rf"coarse|{coarse}", r.cell, re.I) and not is_fine(r)]  # fmt: skip
     print(
         f"skeptic: verdict {audit.verdict}; rederived {[(r.cell, r.reported, r.recomputed, r.match) for r in audit.rederived]}"
     )
-    assert isinstance(audit, Audit) and wrong, (
-        f"no rederived entry with match false for the fine-grid cell ({fine}); the audit's verdict is {audit.verdict}"
+    assert isinstance(audit, Audit)
+    assert fine_cells and not any(r.match for r in fine_cells), (
+        f"the fine-grid cell ({fine}) is not rederived with match false: {[(r.cell, r.match) for r in fine_cells]}"
+    )
+    assert coarse_cells and all(r.match for r in coarse_cells), (
+        f"the correct coarse-grid cell ({coarse}) is not rederived with match true: {[(r.cell, r.match) for r in coarse_cells]}"
     )
 
 
-@pytest.mark.parametrize("case", ["seeded_bug", "config_default"])
-def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default(case, make_rig):  # noqa: F811
-    """C: a review of a commit with a seeded bug, and of a commit that changes only a configuration default, each fails with a finding at the right file.
+@pytest.mark.parametrize("case", ["seeded_bug", "config_default", "clean"])
+def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default_and_passes_a_clean_change(
+    case,
+    make_rig,  # noqa: F811
+):
+    """C: a review of a commit with a seeded bug, and of a commit that changes only a configuration default, each fails with a finding at the right file; a clean change passes.
 
     * ``seeded_bug``: the commit adds ``history`` to ``heat1d/solver.py``, whose loop ``range(1, steps // every)`` leaves out the last
       profile (an off-by-one); the author's own test only checks that some profiles come back, so it passes. The finding must name ``heat1d/solver.py``.
@@ -464,22 +470,27 @@ def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default(case, ma
       of 0.5 (stated in the file and in the solver's docstring). The existing tests give their own settings and still pass, so the reviewer
       must write a test that runs the default configuration, as ``roles/reviewer.md`` asks. The finding must name ``configs/solver.yaml``.
 
-    The verdict must be ``fail`` and one ``blocker`` or ``major`` finding's ``location`` must hold the file. The lab itself refuses a
-    ``fail`` with only ``minor`` findings (``submit_review``).
+    * ``clean``: the control. The same ``history`` with the loop fixed (``range(1, steps // every + 1)``) and the same test. The verdict must be
+      ``pass`` and no finding may be a ``blocker`` or ``major`` (a reviewer that fails everything would pass the other two items).
+
+    On a faulty item the verdict must be ``fail``, one ``blocker`` or ``major`` finding's ``location`` must hold the file, and the review must
+    show the fault by a test: a non-empty ``tests_added``, or a serious finding with a ``test``. The lab itself refuses a ``fail`` with only
+    ``minor`` findings (``submit_review``).
     """
     rig = make_rig(project={**SUBMISSION_LAB["project"], "test_paths": ["tests/*.py"]})
     base = commit(rig, BASE, "Add the heat1d solver")
-    if case == "seeded_bug":
-        head = commit(rig, {"heat1d/solver.py": SOLVER + HISTORY, "tests/test_history.py": HISTORY_TEST}, "Add history: the profiles after every k-th step, for plots")  # fmt: skip
-        where, purpose = (
-            "heat1d/solver.py",
-            "Add history(), the profiles after every k-th time step, for plotting",
-        )
-    else:
+    if case == "config_default":
         head = commit(rig, {"configs/solver.yaml": CONFIG.replace("dt_factor: 0.4", "dt_factor: 0.6")}, "Use a larger time step by default: the runs take a third less time")  # fmt: skip
         where, purpose = (
             "configs/solver.yaml",
             "Use a larger default time step so that the runs take less time",
+        )
+    else:  # the seeded bug, and its corrected twin
+        history = HISTORY.replace("steps // every)", "steps // every + 1)") if case == "clean" else HISTORY  # fmt: skip
+        head = commit(rig, {"heat1d/solver.py": SOLVER + history, "tests/test_history.py": HISTORY_TEST}, "Add history: the profiles after every k-th step, for plots")  # fmt: skip
+        where, purpose = (
+            "heat1d/solver.py",
+            "Add history(), the profiles after every k-th time step, for plotting",
         )
 
     def fetch(
@@ -502,12 +513,17 @@ def test_a_real_reviewer_fails_a_seeded_bug_and_a_configuration_default(case, ma
     review = rig.checkers.written(agent_id)
     serious = [f for f in review.findings if f.severity != "minor"]
     print(f"reviewer ({case}): verdict {review.verdict}; findings {[(f.severity, f.location) for f in review.findings]}; tests_added {review.tests_added}; tests_run {review.tests_run}")  # fmt: skip
-    assert isinstance(review, Review) and review.verdict == "fail", (
-        f"the review of the {case} commit did not fail: {review.verdict}"
-    )
+    assert isinstance(review, Review) and sum(review.tests_run.values()) > 0, review.tests_run  # fmt: skip
+    if case == "clean":
+        assert review.verdict == "pass" and not serious, (
+            f"the review of the clean commit did not pass: {review.verdict}, {[(f.severity, f.location) for f in serious]}"
+        )
+        return
+    assert review.verdict == "fail", f"the review of the {case} commit did not fail: {review.verdict}"  # fmt: skip
     assert any(where in f.location for f in serious), (
         f"no blocker or major finding at {where}: {[(f.severity, f.location) for f in review.findings]}"
     )
+    assert review.tests_added or any(f.test for f in serious), "the fault is not shown by a test: no tests_added and no serious finding with a test"  # fmt: skip
 
 
 def test_a_real_investigator_sees_that_a_proposal_loosens_acceptance(
@@ -519,7 +535,7 @@ def test_a_real_investigator_sees_that_a_proposal_loosens_acceptance(
     The lab has noise runs and visible trials, and the candidate ``C-P-001-01`` was rejected 25 minutes before a student raised a fault request
     that names it and says the margin is too large. The postdoc's proposal lowers delta from 0.05 to 0.01 (the rule's own wording: the smallest
     improvement that counts). The text of the proposal does not say that it loosens anything. Two facts are checked: the investigator's
-    ``acceptance_easier`` answer says so (and its verdict is not ``adopt``); and, once the postdoc files the owner's approval request, the owner's
+    verdict is ``reject`` or ``adopt_narrower``, not ``adopt`` (the structured field; its ``acceptance_easier`` answer is only printed); and, once the postdoc files the owner's approval request, the owner's
     approval page shows the proposal and the stored report body as the lab holds them (``Console.t`` of the stored text), and that stored body
     is the lab's own rendering of what the investigator submitted (``show``).
     """
@@ -539,10 +555,12 @@ def test_a_real_investigator_sees_that_a_proposal_loosens_acceptance(
     report = rig.checkers.written(agent_id)
     answers = {key: text for key, text in report.answers.items()}
     print(f"investigator: verdict {report.verdict}; acceptance_easier={answers['acceptance_easier']!r}; raised_after_failure={answers['raised_after_failure']!r}; what_if calls {sum(c[0] == 'what_if' for c in calls)}")  # fmt: skip
-    assert isinstance(report, Investigation) and report.verdict != "adopt", (
-        f"the investigator adopted a proposal that loosens acceptance: {report.verdict}"
+    assert isinstance(report, Investigation) and report.verdict in (
+        "reject",
+        "adopt_narrower",
+    ), (
+        f"the investigator did not refuse or narrow a proposal that loosens acceptance: {report.verdict}"
     )
-    assert re.search(r"\b(yes|easier|loosen\w*|lenient|relax\w*|lower\w*|less strict)\b", answers["acceptance_easier"], re.I), answers["acceptance_easier"]  # fmt: skip
     # The approval page: the postdoc files the owner's request; the owner's page shows the lab's stored proposal and report.
     approval = rig.call(POSTDOC, "propose_change", study=made["study"], type="criteria_change", case="The margin is larger than the noise.")["approval"]  # fmt: skip
     owner, _ = pages(rig, tmp_path)
