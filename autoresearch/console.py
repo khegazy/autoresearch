@@ -1781,6 +1781,10 @@ class Console:
         ) in self.sub.approvals():  # the numbers of an open request's owner-only section, from the function that builds it
             if decision is None and request.subject.studied:
                 values += section_numbers(owner_section(self.flow.trials, request))
+                cases |= {
+                    m.case
+                    for m in (self.sub.planted_methods(report=False) or {}).values()
+                }  # a case name the section's text shows
         forms = shown_forms(values)
         for field, text in texts.items():
             text = re.sub(

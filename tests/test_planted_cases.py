@@ -70,6 +70,9 @@ def test_a_planted_run_carries_its_cases_overrides_and_inputs_and_mounts_both_fo
     tmp_path,
 ):
     lab = make_p2(tmp_path)
+    (lab.cases / "inputs" / ".gitkeep").write_text(
+        ""
+    )  # a file named after no case: shared by every case
     lab.sub.step()
     for name, t in planted_runs(lab).items():
         case = METHODS[name]["case"]
@@ -81,7 +84,9 @@ def test_a_planted_run_carries_its_cases_overrides_and_inputs_and_mounts_both_fo
         ]  # the case's first, in one fixed order
         assert (
             lab.root / "trials" / t / "cases" / case / "input.txt"
-        ).is_file()  # the case set's whole inputs/
+        ).is_file()  # its own case's inputs only; a shared file at the top of inputs/ stays
+        held = sorted(q.name for q in (lab.root / "trials" / t / "cases").iterdir())
+        assert held == sorted([".gitkeep", case])
         assert (lab.root / "trials" / t / "methods" / "planted.yaml").is_file()
         assert not (lab.root / "trials" / t / "refs").exists()
         argv = step_command(lab, t)

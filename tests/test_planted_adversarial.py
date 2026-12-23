@@ -1,12 +1,11 @@
 """Adversarial review of package Z, task Z1 (planted runs on one hidden case; the owner's planted comparison).
 
-Tests marked ``xfail(strict=True)`` show a defect found in review; the others pin behaviour the review checked and found sound.
+Each test pins behaviour the review checked; those that showed a defect were ``xfail(strict=True)`` until it was fixed.
 Everything is made up: the lab, its two cases and its planted methods (never a real one).
 """
 
 from __future__ import annotations
 
-import pytest
 import yaml
 from autoresearch.investigator import owner_section
 
@@ -44,12 +43,6 @@ def bad_file(tmp_path, change):
 # ---- a planted run's folder: one hidden case -------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z1 review: open_problems copies the case set's whole inputs/ into every planted run (submission.py, plan in "
-    "open_problems), so a run on one case is mounted at /cases with the inputs of every hidden case; the docstrings of "
-    "PlantedMethod and create_run say the run carries 'that case's inputs'",
-)
 def test_a_planted_run_holds_the_inputs_of_its_own_case_only(tmp_path):
     rig = make_p2(tmp_path)
     rig.sub.step()
@@ -62,11 +55,6 @@ def test_a_planted_run_holds_the_inputs_of_its_own_case_only(tmp_path):
 # ---- planted.yaml: a malformed file fails at load, as one bad_methods -------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z1 review: PlantedMethod does not check that expected.min <= expected.max; such a method loads and every run of it "
-    "is a wrong_answer at check time instead of one bad_methods at load",
-)
 def test_bounds_with_min_above_max_are_one_bad_methods_at_load(tmp_path):
     rig = bad_file(
         tmp_path, lambda m: m["leaky"].update(expected={"min": 0.9, "max": 0.1})
@@ -75,11 +63,6 @@ def test_bounds_with_min_above_max_are_one_bad_methods_at_load(tmp_path):
     assert failed["data"]["reason"] == "bad_methods" and by_kind(rig, "planted") == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z1 review: PlantedMethod accepts a NaN bound (pydantic allows nan by default); every comparison with NaN is false, "
-    "so the method can never pass and the error shows only at check time",
-)
 def test_a_nan_bound_is_one_bad_methods_at_load(tmp_path):
     rig = bad_file(
         tmp_path, lambda m: m["leaky"].update(expected={"max": float("nan")})
@@ -88,12 +71,6 @@ def test_a_nan_bound_is_one_bad_methods_at_load(tmp_path):
     assert failed["data"]["reason"] == "bad_methods" and by_kind(rig, "planted") == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z1 review: planted_methods checks override values only by type, not with trial.override_arg; a value with a space "
-    "loads, then add_batch raises ValueError out of open_problems, so Submission.step raises at every pass (the upload after it "
-    "never runs) instead of one bad_methods at load",
-)
 def test_an_override_value_hydra_cannot_take_is_one_bad_methods_at_load(tmp_path):
     rig = bad_file(
         tmp_path, lambda m: m["leaky"]["overrides"].update(method="two words")
@@ -103,11 +80,6 @@ def test_an_override_value_hydra_cannot_take_is_one_bad_methods_at_load(tmp_path
     assert len(by_kind(rig, "noise")) == 4
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Z1 review: the clash check compares raw keys, so '+problem.case' (a key override_arg allows) passes as not a key "
-    "of the case; the run is made with two settings of the case key",
-)
 def test_a_plus_prefixed_case_key_is_a_clash_too(tmp_path):
     rig = bad_file(
         tmp_path, lambda m: m["leaky"]["overrides"].update({"+problem.case": "c2"})
@@ -122,7 +94,7 @@ def test_a_plus_prefixed_case_key_is_a_clash_too(tmp_path):
 # ---- the owner's planted comparison -----------------------------------------------------------
 
 
-def owner_planted(lab, methods, scores, problems=None):  # noqa: F811
+def owner_planted(lab, methods, scores, problems=None, broken=None):  # noqa: F811
     """Write ``methods``, plant one scored run of each (``scores[name]`` on its case, in ``problems[name]`` or P-001); return (runs, section["planted"])."""
     private_repo(lab)
     agent, _ = patched_study(lab)
@@ -138,6 +110,8 @@ def owner_planted(lab, methods, scores, problems=None):  # noqa: F811
                         overrides={**CASES[m["case"]], **m["overrides"]}, cases={m["case"]: {"rel_l2": scores[name]}})
         for seed, (name, m) in enumerate(methods.items())
     }  # fmt: skip
+    if broken is not None:  # the file changes after the runs exist
+        (lab.p.private / "methods" / "planted.yaml").write_text(broken)
     approval = hidden_request(lab, agent)
     section = owner_section(
         lab.p.tools, next(r for r, _ in lab.sub.approvals() if r.id == approval)
@@ -165,13 +139,30 @@ def test_a_zero_baseline_score_is_not_computed(lab):  # noqa: F811
     assert planted[runs["faulty"]].startswith("not computed")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="Z1 review: owner_section takes math.log of any truthy score (investigator.py, the planted loop); a negative score "
-    "(the scorer checks finiteness, not sign) raises 'math domain error', which breaks the owner's page and the guard on "
-    "the owner's text boxes (console.refuse_hidden_numbers) while the request is open",
-)
 def test_a_negative_score_is_not_computed_and_does_not_break_the_page(lab):  # noqa: F811
     runs, planted = owner_planted(lab, METHODS2, {"nothing": 0.5, "faulty": -0.1})
     assert planted[runs["faulty"]].startswith("not computed")
+
+
+def test_the_owners_page_says_an_unusable_file_is_unusable_and_sends_no_event(lab):  # noqa: F811
+    runs, planted = owner_planted(
+        lab, METHODS2, {"nothing": 0.5, "faulty": 0.1}, broken="[not, a, mapping]\n"
+    )
+    assert set(planted) == set(runs.values()) and all("planted methods file is unusable" in v for v in planted.values())  # fmt: skip
+    assert (
+        "planted.failed" not in lab.p.events.path.read_text()
+    )  # only the step tells the owner, once
+
+
+def test_a_run_whose_method_left_the_file_is_not_computed_and_names_no_case(lab):  # noqa: F811
+    only_faulty = {k: v for k, v in METHODS2.items() if k == "faulty"}
+    runs, planted = owner_planted(
+        lab,
+        METHODS2,
+        {"nothing": 0.5, "faulty": 0.1},
+        broken=yaml.safe_dump(only_faulty),
+    )
+    assert (
+        planted[runs["nothing"]]
+        == "not computed: the run's method is not in the planted methods file"
+    )

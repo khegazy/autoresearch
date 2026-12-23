@@ -478,8 +478,8 @@ def create_run(
     :func:`autoresearch.trial.write_inputs` (a lab-launched run, with no ``overridable``, may
     override any key but the seed, the step count and ``hydra.run.dir``); ``src`` is copied
     to ``cases/`` (hidden case inputs, never references) or, for ``planted``, to ``methods/``
-    (a ``planted`` run takes both, as ``{"cases": ..., "methods": ...}``: its case's inputs and
-    its method), where :func:`autoresearch.trial.step_command` mounts them at ``/cases`` or ``/private``.
+    (a ``planted`` run takes both, as ``{"cases": ..., "methods": ...}`` and optionally ``"omit"``, the names of the
+    top-level entries of the ``cases`` folder that are left out: the other cases' inputs), where :func:`autoresearch.trial.step_command` mounts them at ``/cases`` or ``/private``.
 
     Not done here: gates, budgets, the batch's job script and its submission
     (:mod:`autoresearch.submission`), and scoring.
@@ -501,7 +501,8 @@ def create_run(
         strings), ``seed``, ``steps`` and ``submitted_at`` come from ``inputs`` and the clock.
     src : pathlib.Path or dict or None
         Folder copied to ``cases/`` or ``methods/``, or for a ``planted`` run a dict
-        ``{"cases": folder, "methods": folder}`` (both keys); only for a hidden kind, and links
+        ``{"cases": folder, "methods": folder}`` (both keys, and optionally ``"omit"``: a list of top-level
+        names below the ``cases`` folder not to copy); only for a hidden kind, and links
         inside it are copied as links, so give a plain folder.
     **inputs
         The keyword arguments of :func:`autoresearch.trial.write_inputs` after ``trials_dir``
@@ -525,12 +526,13 @@ def create_run(
     if src is not None and kind not in RUN_PREFIX:
         raise ValueError(f"only a hidden kind takes a source folder, not {kind!r}")
     if isinstance(src, dict) and (
-        kind != "planted" or set(src) != {"cases", "methods"}
+        kind != "planted" or set(src) - {"omit"} != {"cases", "methods"}
     ):
         raise ValueError(
             f"a source of {sorted(src)} is only for a planted run, with cases and methods"
         )
-    folders = src if isinstance(src, dict) else {} if src is None else {"methods" if kind == "planted" else "cases": src}  # fmt: skip
+    omit = set(src.get("omit", ())) if isinstance(src, dict) else set()
+    folders = {k: v for k, v in src.items() if k != "omit"} if isinstance(src, dict) else {} if src is None else {"methods" if kind == "planted" else "cases": src}  # fmt: skip
     runs.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_id = next_state_id(prefix, (p.name for p in runs.iterdir()))
     derived = {
@@ -561,7 +563,10 @@ def create_run(
             trials_dir, run_id, **inputs
         )  # fails if the folder exists
         for folder, path in folders.items():
-            shutil.copytree(path, trial_dir / folder, symlinks=True)
+            top = (
+                omit if folder == "cases" else set()
+            )  # the other cases' entries, at the top of the folder only
+            shutil.copytree(path, trial_dir / folder, symlinks=True, ignore=lambda here, names, path=path, top=top: top.intersection(names) if Path(here) == path else ())  # fmt: skip
         write_state_json(run_dir / "run.json", run)
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)

@@ -858,7 +858,7 @@ class TrialTools:
                 first = sub.runs[fresh[0]]
                 # The case as the failed run got it (``inputs.json``): re-parsing its ``key=value`` text could change it ("1e-3" -> 0.001).
                 try:
-                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.state_dir.parent / "hidden" / lab.project.case_set / "inputs", retry_of=fresh, reservation=c.id, observed_s=first.observed_s)  # fmt: skip
+                    made = sub.add_batch("full_eval", template=first.template, overrides=[json.loads((sub.root / "trials" / r / "inputs.json").read_text())["overrides"] for r in fresh], seeds=[sub.runs[r].seed for r in fresh], steps=first.steps, commit=first.commit, branch=first.branch, problem=first.problem, approach=first.approach, src=sub.case_dir / "inputs", retry_of=fresh, reservation=c.id, observed_s=first.observed_s)  # fmt: skip
                 except ValueError as error:  # more reruns than the reservation made at the nomination allows
                     reason = f"no seed rerun left: {error}"
                 else:
