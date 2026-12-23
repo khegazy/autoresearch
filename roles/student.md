@@ -67,7 +67,7 @@ terminal for a go-ahead to nominate, which the postdoc had already given, and wa
    no anchors or aliases; at most 1 MB), or changes code in no way a program can see (comments, layout, docstrings; a Markdown or reStructuredText file), counts as reviewed when
    its parent is: submit it as it is.
    *The `minor` flag.* For a small change you may give `minor: true` to `submit_trial`: the batch then runs without the early review and without
-   the hold, if the lines changed (added plus deleted, configuration files not counted; any binary file, or any changed line of more than 200 characters, fails the test) since the
+   the hold, if the lines changed (added plus deleted, configuration files included; any binary file, or any changed line of more than 200 bytes, fails the test) since the
    reviewed commit with the smallest change are at most `checkers.reviewer.minor_max_lines` (default 20), and your code does not build on code that failed review; otherwise the lab refuses it and says why. The commit stays
    unreviewed, so the review at your report (or at a hidden evaluation) covers it in the same session, and the reviewer and postdoc can see
    that you flagged it. *Risk:* if that review fails the commit, the trials you ran on it are lost.

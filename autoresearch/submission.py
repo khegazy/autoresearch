@@ -304,7 +304,7 @@ class ReviewerLimits(CheckerLimits):
     """``checkers.reviewer``: the limits, and the two settings of the review rules (Q-REVIEW-1)."""
 
     config_paths: list[str] = Field(default_factory=list, description="Glob patterns of configuration files: a commit that changes only these (and cosmetic changes) is covered without a review. Empty: nothing is exempt.")  # fmt: skip
-    minor_max_lines: int = Field(20, ge=0, description="The most lines (added plus deleted, configuration files not counted) that a batch flagged ``minor`` may add to the nearest covered commit.")  # fmt: skip
+    minor_max_lines: int = Field(20, ge=0, description="The most lines (added plus deleted, configuration files included; a binary file, or a changed line of more than 200 bytes, fails the cap) that a batch flagged ``minor`` may add to the covered ancestor with the smallest change.")  # fmt: skip
 
 
 class CheckersConfig(Keys):

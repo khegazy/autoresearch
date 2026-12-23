@@ -2817,7 +2817,7 @@ the approach was owed a recheck from a commit that descends from its head, so a 
 abandoned and owes no recheck (the `bad` test still refuses its commits and trees); two abandoned failures of one approach end it (`review_failed`, not for a report), the one case that
 the old rule of "a failed review and a failed recheck" does not reach. A failed recheck (an own failure that is itself a recheck) still ends the approach as before. (10) `settled` is
 computed once per review in each round of the fixed point, as the reviews reachable through "builds on" (the same set as before, without the repeated recursion).
-*Judgment calls:* the dry start of kind `minor` instead of a second `bad` test; `MAX_LINE_CHARS` counts the characters of a diff line, with its `+` or `-`; the abandoned-twice rule above; a
+(11-15, scan findings of the same round) The long-line check reads the diff as bytes and splits only at the line feed, with `--literal-pathspecs`, and an empty diff of a listed path fails the cap (`Checkers.long_line`); a reserved YAML key whose value holds `${` in either version is not exempt (a `defaults` change stays exempt, an added file with a reserved key never is); configuration files count in the minor cap; a `minor` start is checked for failed content before any early return on `pending` (a pending recheck then refuses with `review_failed`). *Judgment calls:* the dry start of kind `minor` instead of a second `bad` test; `MAX_LINE_CHARS` counts the characters of a diff line, with its `+` or `-`; the abandoned-twice rule above; a
 document with two YAML documents in one file is not exempt (`safe_load` refuses it).
 
 **D-135. Package C after the security scan (22 Dec 2026; addendum to D-134).** The lead's rulings, each built with a test.

@@ -622,23 +622,99 @@ def test_a_minor_batch_above_a_failure_that_a_passed_recheck_settled_runs(rv):
     ]  # the failure is settled in the chain of the covered fix
 
 
-def test_a_changed_line_of_200_characters_is_within_the_minor_cap_and_one_of_201_is_not_and_configuration_is_not_measured(
+def test_a_changed_line_of_200_bytes_is_within_the_minor_cap_and_one_of_201_is_not_and_configuration_counts_too(
     rv,
 ):
     configure(rv, config_paths=["*.yaml"])
     reviewed(rv, "m.py", lines(3))
     reviewed(rv, "c.yaml", "a: 1\n")
-    ok = rv.commit(
-        "m.py", lines(3) + "#" * 199 + "\n"
-    )  # the line is 200 characters, plus the diff's "+"
+    ok = rv.commit("m.py", lines(3) + "#" * 200 + "\n")
     assert batch(rv, ok, minor=True)["trials"]
-    long = rv.commit("m.py", lines(3) + "#" * 200 + "\n")
+    long = rv.commit("m.py", lines(3) + "#" * 201 + "\n")
     assert refused(rv, long, minor=True).code == "unreviewed"
     git(rv.project, "reset", "-q", "--hard", ok)
     cfg = rv.commit("c.yaml", "a: " + "x" * 500 + "\n")
-    assert batch(rv, cfg, minor=True, seeds=[2])[
-        "trials"
-    ]  # a long line of configuration is not counted
+    assert (
+        refused(rv, cfg, minor=True, seeds=[2]).code == "unreviewed"
+    )  # a long line of configuration counts like any other
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        b"\r",
+        b"\x0b",
+        b"\x0c",
+        b"\x1c",
+        b"\x1d",
+        b"\x1e",
+        "\x85".encode(),
+        "\u2028".encode(),
+        "\u2029".encode(),
+    ],
+)
+def test_a_long_line_holding_a_separator_that_splitlines_knows_is_still_one_long_line(
+    rv, separator
+):
+    minor_rig(rv)
+    sha = raw_commit(
+        rv, "m.py", lines(3).encode() + b"#" * 150 + separator + b"#" * 150 + b"\n"
+    )
+    assert refused(rv, sha, minor=True).code == "unreviewed"
+
+
+def test_a_path_that_is_pathspec_magic_or_glob_is_read_as_a_name(rv):
+    minor_rig(rv)
+    sha = raw_commit(
+        rv, ":(exclude)x.py", b"#" * 300 + b"\n"
+    )  # as a pathspec this would match nothing: an empty diff
+    assert refused(rv, sha, minor=True).code == "unreviewed"
+    from autoresearch.checkers import Checkers
+
+    assert Checkers.long_line(
+        rv.sub.root / "project", rv.base, sha, ":(exclude)x.py"
+    )  # read literally, it is the long line
+    assert Checkers.long_line(
+        rv.sub.root / "project", rv.base, sha, "no-such-file"
+    )  # no change shown for a listed path: fails the cap
+
+
+def test_a_minor_batch_on_a_commit_whose_review_is_pending_is_still_refused_above_failed_content(
+    rv,
+):
+    minor_rig(rv)
+    bad = rv.commit("m.py", lines(3) + lines(5, "y"))
+    batch(rv, bad)
+    rv.review("fail")
+    above = rv.commit("m.py", lines(3) + lines(5, "y") + "# a comment\n")
+    batch(rv, above)  # starts RV-002, the recheck: ``above`` is now pending
+    assert len(rv.pending()) == 1  # the recheck of the failed early review
+    assert refused(rv, above, minor=True, seeds=[3]).code == "review_failed"
+
+
+def test_a_reserved_key_with_an_interpolation_is_not_exempt_and_a_defaults_change_is_only_when_the_files_it_names_were_judged(
+    rv,
+):
+    configure(rv, config_paths=["conf/*.yaml"])
+    (rv.project / "conf").mkdir()
+    cover(rv, yaml_commit(rv, "conf/a.yaml", "x: 1\nname: m.Net\n"))
+    reviewed(rv, "conf/main.yaml", "defaults:\n  - a\n")
+    with_ref = yaml_commit(rv, "conf/a.yaml", "x: 1\n_target_: ${name}\nname: m.Net\n")
+    assert not covered(rv, with_ref)  # an interpolation in a reserved key
+    cover(rv, with_ref)
+    other = yaml_commit(rv, "conf/a.yaml", "x: 1\n_target_: ${name}\nname: other.Net\n")
+    assert not covered(
+        rv, other
+    )  # the reserved key is unchanged, but what it points to changed through another key
+    # a defaults change chooses among existing files: exempt, since an added file with a reserved key is not exempt itself
+    added = yaml_commit(rv, "conf/b.yaml", "_target_: builtins.exec\n")
+    assert not covered(rv, added)
+    choose = yaml_commit(rv, "conf/main.yaml", "defaults:\n  - b\n")
+    assert not covered(rv, choose)  # its parent is not covered
+    cover(rv, added)
+    assert covered(rv, choose) and covered(
+        rv, yaml_commit(rv, "conf/main.yaml", "defaults:\n  - a\n")
+    )  # after the file was reviewed, choosing it is exempt
 
 
 # --------------------------------------------------------------------------------------------- the minor flag
@@ -722,13 +798,16 @@ def test_flagged_commits_cannot_stack_past_the_cap(rv):
     assert rv.pending() == []
 
 
-def test_a_binary_file_fails_the_cap_and_configuration_files_do_not_count(rv):
+def test_a_binary_file_fails_the_cap_and_configuration_files_count_like_code(rv):
     minor_rig(rv, config_paths=["*.yaml"])
-    (rv.project / "w.yaml").write_text(
-        lines(200, "w")
-    )  # 200 configuration lines are not counted
+    (rv.project / "w.yaml").write_text(lines(200, "w"))
+    error = refused(rv, rv.commit("m.py", lines(3) + "y = 1\n"), minor=True)
+    assert (
+        error.code == "unreviewed" and "lines" in error.reason
+    )  # 200 configuration lines count
+    git(rv.project, "reset", "-q", "--hard", "HEAD~1")
     ok = rv.commit("m.py", lines(3) + "y = 1\n")
-    assert batch(rv, ok, minor=True)["trials"]
+    assert batch(rv, ok, minor=True, seeds=[2])["trials"]
     (rv.project / "tiny.bin").write_bytes(b"\0\1")
     git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "bin")
     error = refused(rv, git(rv.project, "rev-parse", "HEAD"), minor=True)

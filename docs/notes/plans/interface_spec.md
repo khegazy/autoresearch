@@ -563,7 +563,7 @@ measured in package Z's rehearsal.
 | `checkers.skeptic.max_tool_calls`, `.max_minutes` | 150, 60 | An audit or a quick check | 2 |
 | `checkers.reviewer.max_tool_calls`, `.max_minutes` | 200, 90 | A review, its `review_test` runs included | 2 |
 | `checkers.reviewer.config_paths` | `[]` | Glob patterns of configuration files (only `.yaml` and `.yml` files count, and a change of a Hydra reserved key such as `_target_` is not exempt): a commit that changes only these, and cosmetic changes, is covered without a review (Section 5.5.3, item 2). Nothing is exempt unless listed | 2 |
-| `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files not counted) that a batch flagged `minor` may add to the covered ancestor with the smallest change; a changed line of more than 200 characters fails the cap as a binary file does (Section 5.5.3, item 6) | 2 |
+| `checkers.reviewer.minor_max_lines` | 20 | The most lines (added plus deleted, configuration files included) that a batch flagged `minor` may add to the covered ancestor with the smallest change; a changed line of more than 200 characters fails the cap as a binary file does (Section 5.5.3, item 6) | 2 |
 | `checkers.investigator.max_tool_calls`, `.max_minutes` | 200, 120 | A study | 2 |
 
 **Lab manager, digest, away mode, pings, credentials**
@@ -1899,8 +1899,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    configuration file, a `.yaml` or `.yml` file that matches a glob of the new setting `checkers.reviewer.config_paths` (default empty: nothing is
    exempt unless the lab lists it; a glob never makes code configuration; a Hydra override given to `submit_trial` needs no commit and no review in any case)
    and whose change leaves what runs unchanged: both versions are UTF-8, at most 1 MB, parse with `yaml.safe_load`, use no anchor or alias, and hold the same
-   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths, since changing which
-   function runs is not a parameter; an added or deleted file holds none; or (b) a cosmetic change the lab
+   Hydra reserved keys (every mapping key of the form `_name_`, such as `_target_`, `_args_`, `_partial_`) with the same values at the same paths, none of them holding an
+   interpolation (`${`) at any depth in either version (it could change through another key), since changing which
+   function runs is not a parameter (a change of `defaults`, choosing among existing files, stays exempt: those files were reviewed or exempt themselves, and an added file with a reserved key is never exempt); an added or deleted file holds none; or (b) a cosmetic change the lab
    proves: a modified `.py` file whose syntax tree (`ast.parse`, docstrings removed) is the same before and after
    (comments and layout are not in the tree; a file that does not parse, is over 1 MB, or is not UTF-8 in either version, by raw bytes and
    `tokenize.detect_encoding`, so a coding cookie cannot make the interpreter read other code than the lab compared, is not cosmetic), or a
@@ -1970,8 +1971,8 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    are those of `require`. At most one early review is open for an approach, so while one is open a batch on any other uncovered commit of that approach also waits.
    A review before a hidden evaluation (item 1.2) and at a report (item 1.1, Q-TRUST-7) stays as built. A batch given `minor: true` skips the early review and the hold if
    no failed commit or tree that nothing settles lies at or below its commit (the batch is then refused with `review_failed`, as
-   it would be without the flag; the test is the one `review_of` makes for a new review) and the lines changed (added plus deleted, from `git diff --numstat`, configuration files not counted; a binary file,
-   or a changed line of more than 200 characters, fails the cap) between the covered ancestor of its commit with the smallest change and the commit are at most
+   it would be without the flag; the test is the one `review_of` makes for a new review) and the lines changed (added plus deleted, from `git diff --numstat`, configuration files included; a binary file,
+   or a changed line of more than 200 bytes, read as bytes and split only at the line feed, with `--literal-pathspecs`, fails the cap) between the covered ancestor of its commit with the smallest change and the commit are at most
    `checkers.reviewer.minor_max_lines` (default 20); counting from a covered ancestor, not from the last flagged commit, stops a large change from being split into small
    flagged ones (the cap protects the budget: the review at the report still reads the whole commit). Otherwise it is refused with `unreviewed` and the reason. The commit stays uncovered: the
    review at a report or nomination covers it in the same single session, and if that review fails it the trials on it are lost (the student's risk). The flag

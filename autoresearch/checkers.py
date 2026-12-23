@@ -243,6 +243,12 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
             found |= reserved(value, (*path, key))
         return found
 
+    def interpolated(node: object) -> bool:
+        """Say whether a loaded YAML value holds an interpolation (``${...}``) at any depth."""
+        if isinstance(node, dict):
+            node = [*node.keys(), *node.values()]
+        return "${" in node if isinstance(node, str) else any(interpolated(x) for x in node) if isinstance(node, list) else False  # fmt: skip
+
     try:
         fields = lab_git(repo, "diff", "--raw", "-z", "--no-renames", "--abbrev=40", parent, commit, raw=True).decode().split("\0")  # fmt: skip  # ":<old mode> <new mode> <old id> <new id> <status>", then the path
         for meta, path in zip(fields[0::2], fields[1::2], strict=False):
@@ -256,7 +262,7 @@ def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> boo
                     if any(getattr(event, "anchor", None) is not None for event in yaml.parse(text, Loader=yaml.SafeLoader)):  # fmt: skip
                         return False
                     docs.append(reserved(yaml.safe_load(text)))
-                if docs[0] != docs[1]:
+                if docs[0] != docs[1] or any(interpolated(v) for d in docs for v in d.values()):  # fmt: skip
                     return False
                 continue
             if status != "M" or not path.endswith((".py", ".md", ".rst")):
@@ -720,7 +726,14 @@ class Checkers:
                 break
         else:  # all covered: the first one speaks for the list
             head, review = commits[0], cov.covered[commits[0]]
-        if status != "uncovered" or start is None:
+        dry = (
+            start is not None and start["kind"] == "minor"
+        )  # a ``minor`` batch starts no review, but is refused above failed content whatever the commit's state
+        if (
+            start is None
+            or status in ("covered", "failed")
+            or (status == "pending" and not dry)
+        ):
             return head, review, status
         baseline = self.sub.find(Problem, approach.problem)[0].baseline_commit
         if (
@@ -764,7 +777,7 @@ class Checkers:
                 rid, again = next(reversed(pending.items()))
                 if start["kind"] == "report":
                     return head, again, "pending"
-                raise Refusal("invalid", f"{rid} has had its one recheck, {again}, which has not been submitted yet")  # fmt: skip
+                raise Refusal("review_failed" if dry else "invalid", f"{rid} has had its one recheck, {again}, which has not been submitted yet")  # fmt: skip
             if want not in (None, *owed):
                 raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck ({', '.join(owed)})")  # fmt: skip
             owner = want or min(owed, key=lambda rid: len(rev_range(repo, f"{owed[rid][0]}..{head}")))  # fmt: skip
@@ -772,9 +785,7 @@ class Checkers:
         elif want:
             raise Refusal("invalid", f"{want} is not a failed review of {approach.id} that awaits its recheck")  # fmt: skip
         rechecked = list(owed)  # S1: every unresolved failure below the commit
-        dry = (
-            start["kind"] == "minor"
-        )  # a ``minor`` batch starts no review, so it rechecks nothing: it is refused by every failure it could not run above
+        # a ``minor`` start (``dry``) rechecks nothing: it is refused by every failure it could not run above
         resolved = {
             *(() if dry else rechecked),
             *cov.chain.get(owner, ()),
@@ -814,7 +825,7 @@ class Checkers:
         2. **Failed:** the batch is refused with ``review_failed`` (:func:`not_covered`), ``minor`` or not. A pending review refuses it unless ``minor``.
         3. **Minor:** a batch flagged ``minor`` runs without a review if no failed commit or tree that nothing settles lies at or below the commit
            (the test of :meth:`review_of`, in a start of kind ``minor``, which starts no review), and the lines changed (added plus deleted,
-           configuration files not counted; a binary file, or a changed line longer than :data:`MAX_LINE_CHARS` characters, fails the cap) between the
+           a binary file, or a changed line longer than :data:`MAX_LINE_CHARS` bytes, fails the cap; configuration files count like any other) between the
            covered ancestor with the smallest change and the commit are at most ``checkers.reviewer.minor_max_lines``; counting from a covered
            ancestor, not from the last flagged commit, stops a large change from being split into small flagged commits. The commit stays
            uncovered, and the flag goes to the journal (``trial.minor``) for the postdoc and the reviewer. Otherwise the batch is refused (``unreviewed``).
@@ -822,7 +833,6 @@ class Checkers:
         5. **Anything else is held** until the review passes: the commit's review is pending (``unreviewed``), or another early review of the approach is open.
         """
         sub, repo = self.sub, self.sub.root / "project"
-        config = tuple(sub.lab.checkers.reviewer.config_paths)
         found = self.review_of(approach, [commit])
         if found[2] == "covered":
             return
@@ -835,13 +845,13 @@ class Checkers:
             for h in (
                 h for h in rev_range(repo, commit) if h in covered
             ):  # the covered ancestors, and the lines a minor batch would add to each
-                n = [v for path, v in numstat(repo, h, commit).items() if not is_config(path, config)]  # fmt: skip
+                n = numstat(repo, h, commit).values()
                 sizes[h] = math.inf if None in n else sum(n)
             cap, nearest = (
                 sub.lab.checkers.reviewer.minor_max_lines,
                 min(sizes, key=sizes.get, default=None),
             )  # type: ignore[arg-type]
-            if nearest is not None and sizes[nearest] <= cap and any(len(line) > MAX_LINE_CHARS for path in numstat(repo, nearest, commit) if not is_config(path, config) for line in lab_git(repo, "diff", "-U0", "--no-color", "--no-renames", nearest, commit, "--", path).splitlines()):  # fmt: skip
+            if nearest is not None and sizes[nearest] <= cap and any(self.long_line(repo, nearest, commit, path) for path in numstat(repo, nearest, commit)):  # fmt: skip
                 sizes[nearest] = (
                     math.inf
                 )  # one line can hold any amount of code: it fails the cap as a binary file does
@@ -859,6 +869,16 @@ class Checkers:
             found[2] != "started"
         ):  # failed content lies below it that nothing rechecks: the refusal names that review
             raise not_covered(*found)
+
+    @staticmethod
+    def long_line(repo: Path, base: str, head: str, path: str) -> bool:
+        r"""Say whether the change of ``path`` from ``base`` to ``head`` adds or deletes a line of more than :data:`MAX_LINE_CHARS` bytes, or shows no change at all (fail closed).
+
+        The diff is read as bytes and split only at ``\\n``, as Python's tokenizer splits lines (``splitlines`` also splits at ``\\r``, ``\\x0c`` and others);
+        ``--literal-pathspecs`` makes ``path`` a name, never a glob or a pathspec magic such as ``:(exclude)``.
+        """
+        diff = lab_git(repo, "--literal-pathspecs", "diff", "-U0", "--no-color", "--no-renames", base, head, "--", path, raw=True)  # fmt: skip
+        return not diff.strip() or any(len(line) - 1 > MAX_LINE_CHARS for line in diff.split(b"\n") if line[:1] in (b"+", b"-"))  # fmt: skip
 
     def report_review(
         self, approach: Approach, report: str, commits: Iterable[str]
