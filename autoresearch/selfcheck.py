@@ -5,7 +5,7 @@ and that the installed software is the pinned version. This command runs the che
 be made without agents, then the attack tests, and exits 0 only if every one passed. It never
 reports success for a check that is not built: the attack tests (proofs S6, S11, S18 and S19,
 package 9g) are the tests marked ``selfcheck``; while none exists the command says so and
-exits 1. The design is ``docs/design/backup.qmd``, Section 6.
+exits 1. The design is ``docs/design/backup.qmd``, Section 8.
 """
 
 from __future__ import annotations
@@ -49,7 +49,9 @@ def self_check(
        (:class:`autoresearch.submission.Settings`), the case set ``project.case_set`` is complete
        (:func:`autoresearch.submission.read_case_set`, as ``nominate_candidate`` reads it), and ``methods/planted.yaml`` loads, holds
        at least one method and names only cases of that set (:func:`autoresearch.submission.read_planted_methods`, as the planted runs
-       read it). The files' contents are never printed, only their counts.
+       read it); an absent file is a ``NOTE`` ("no planted methods"), which does not fail the check, but a present file that is empty
+       or bad fails. If ``github`` is set, each token file it names exists and is private (:func:`autoresearch.agent.check_private`).
+       The files' contents are never printed, only their counts.
     6. The attack tests: ``pytest -m selfcheck`` over ``tests``, with the lab's path in
        ``AUTORESEARCH_PRIVATE``. None selected, or any skipped or expected to fail, counts as
        not passed.
@@ -70,9 +72,15 @@ def self_check(
     """
     results: list[tuple[str, str, str]] = []
 
-    def step(name: str, check: Callable[[], str]) -> None:
+    def step(name: str, check: Callable[[], str | tuple[str, str]]) -> None:
+        """Run ``check``; it returns its detail, or ``(status, detail)`` for a status other than PASS (``NOTE`` does not fail the check)."""
         try:
-            results.append(("PASS", name, check()))
+            done = check()
+            results.append(
+                ("PASS", name, done)
+                if isinstance(done, str)
+                else (done[0], name, done[1])
+            )
         except Exception as error:
             results.append(("FAIL", name, f"{type(error).__name__}: {error}"))
 
@@ -145,12 +153,24 @@ def self_check(
                     ),
                 )
 
-                def planted() -> str:
+                def planted() -> str | tuple[str, str]:
+                    if not (private / "methods" / "planted.yaml").exists():
+                        return (
+                            "NOTE",
+                            "no planted methods: the checkers are not tested by planted runs",
+                        )
                     if not (methods := read_planted_methods(private, case_set)):
-                        raise FileNotFoundError("methods/planted.yaml holds no method: nothing tests the checkers")  # fmt: skip
+                        raise ValueError("methods/planted.yaml holds no method")
                     return f"{len(methods)} methods, each on a case of the set"
 
                 step("the planted methods load on the case set", planted)
+                if github := settings[0].github:
+                    step(
+                        "the GitHub token files are private",
+                        lambda: (
+                            f"{len([check_private(private / n) for n in (github.token_file, github.merge_token_file) if n])} files, mode 600"
+                        ),
+                    )
     # Only the files that hold attack tests: a module of other tests skipped at import (no torch, no the_lab.api
     # in this Python) is reported as skipped before the marker selects, and would fail the check for nothing.
     files = sorted(
@@ -184,6 +204,6 @@ def self_check(
         )
     for status, name, detail in results:
         print(f"{status:7} {name}: {detail}")
-    passed = all(status == "PASS" for status, _, _ in results)
+    passed = all(status in ("PASS", "NOTE") for status, _, _ in results)
     print("self-check passed" if passed else "self-check NOT passed")
     return passed

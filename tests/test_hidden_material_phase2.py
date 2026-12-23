@@ -10,8 +10,9 @@ What the packages prove one by one is not repeated here: ``what_if``'s ``owner_o
 ``HW-`` hold and the hidden patch request (``tests/test_investigator.py``); a planted run's invisibility in news, state, leaderboard
 and digest (``tests/test_baseline.py``); the stand-in's pages with and without hidden runs (``tests/test_console_pages.py``); the
 byte-for-byte same views with and without hidden runs (``tests/test_findings.py``). The new thing is the whole at once, and the
-control: a value written where an agent reads is found, in every place the sweep looks. Pull-request bodies are added after
-package F. The container search from inside a checker is ``tests/site/test_walls_site.py``.
+control: a value written where an agent reads is found, in every place the sweep looks. The lab includes a pull request (package F,
+opened on the fake GitHub of ``tests/test_pulls.py``, with a student's description that names one hidden id of each kind); its title and body
+are searched too. The container search from inside a checker is ``tests/site/test_walls_site.py``.
 
 Every name and number is made up; no file of a real lab is read.
 """
@@ -23,13 +24,17 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import numpy as np
 import pytest
 import yaml
 from autoresearch import pings
 from autoresearch.digest import write_digest
+from autoresearch.lab_tools import Refusal
+from autoresearch.pulls import OpenPullRequest, Pulls
 from autoresearch.records import Candidate, append_decision, read_decisions
 from autoresearch.scoring import VISIBLE_KINDS
+from autoresearch.submission import GitHub
 
 from helpers import PROXY_AGENTS, Clock, make_agent, plant_run, write_case_set
 from test_baseline import (  # noqa: F401  (crafted_child is autouse there)
@@ -47,8 +52,10 @@ from test_checkers import (  # noqa: F401  (make_rig is a fixture)
     cover,
     git,
     make_rig,
+    play_review,
 )
 from test_investigator import build, study, submit_study
+from test_pulls import MERGE_TOKEN, SETTINGS, TOKEN, FakeGitHub
 
 STUDENT, PEER, POSTDOC = (
     PROXY_AGENTS["student"],
@@ -104,8 +111,37 @@ def hidden_candidate(
     return record, unrounded
 
 
+def open_pull_request(rig, tmp_path) -> FakeGitHub:
+    """Open a pull request of ``A-001`` on a fake GitHub as ``tests/test_pulls.py`` does (its fake, its settings, a bare repository as the remote); return the fake.
+
+    A new commit is refused until a reviewer passes it (the refusal starts the review), then opened. The description is the student's text and holds one
+    id of each hidden kind, which the lab must replace; the title and the rest of the body are the lab's.
+    """
+    secrets = rig.p.private / "secrets"
+    secrets.mkdir(mode=0o700, exist_ok=True)
+    for name, token in (("github_token", TOKEN), ("github_merge_token", MERGE_TOKEN)):
+        (secrets / name).write_text(token + "\n")
+        (secrets / name).chmod(0o600)
+    bare = tmp_path / "github.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", bare)
+    git(rig.project, "push", "-q", bare, "main:refs/heads/main")
+    git(rig.project, "checkout", "-qb", "work")
+    rig.sub.lab = rig.sub.lab.model_copy(update={"github": GitHub(**SETTINGS)})
+    fake = FakeGitHub(bare)
+    pulls = Pulls(rig.sub, rig.p.tools, standin=True, client=httpx.Client(transport=httpx.MockTransport(fake)), remote=str(bare))  # fmt: skip
+    (rig.project / "change.py").write_text("x = 1\n")
+    git(rig.project, "add", "-A"), git(rig.project, "commit", "-qm", "change")
+    git(rig.project, "push", "-qf", rig.p.root / "mirror.git", f"{git(rig.project, 'rev-parse', 'HEAD')}:refs/heads/idea/1")  # fmt: skip
+    description = OpenPullRequest(description="Adds a file. Runs H-000123, L-000456, HB-000009 and HW-000011 look fine.")  # fmt: skip
+    with pytest.raises(Refusal, match="review"):
+        pulls.open_pull_request(rig.p.agent, description)
+    play_review(rig)
+    assert pulls.open_pull_request(rig.p.agent, description) == {"pull_request": "PR-7"}
+    return fake
+
+
 @pytest.fixture
-def world(make_rig):  # noqa: F811
+def world(make_rig, tmp_path):  # noqa: F811
     """A phase 2 lab in which every Phase 2 record and flow has happened once; its ``secrets`` are every value an agent must never read.
 
     The second candidate's verdict is evaluated but not released: ``clock`` is half an hour past a release time and the grid is
@@ -179,6 +215,8 @@ def world(make_rig):  # noqa: F811
         case="CASE-TEXT my own case",
     )
     append_decision(rig.p.decisions, kind="reference_change", by="lab_manager", target="P-001", value={"commit": rig.head, "source": first.id})  # fmt: skip
+    # 5. A pull request (package F): the commit is reviewed, then opened on a fake GitHub; the description names every kind of hidden id.
+    rig.pull = open_pull_request(rig, tmp_path)
     # What no agent may read: every hidden run's value (in the two forms a log or a page prints), the unrounded scores, the planted scores.
     values = [v for t, r in rig.sub.runs.items() if r.kind == "full_eval" for v in (s["rel_l2"] for s in json.loads(next((rig.sub.state_dir / "runs" / t / "scores").glob("*.json")).read_text())["cases"].values())]  # fmt: skip
     numbers = [*values, *(f(m) for m in (first_mean, second_mean) for f in (math.exp, float)), *(x for c in (first, second) for x in (c.statistic, c.bound)), *PLANTED_SCORE.values()]  # fmt: skip
@@ -206,6 +244,10 @@ def readable(rig, tmp_path) -> dict[str, str]:
         rig.p.notebook, "log", "-p", "--all", "--format=%H %ct %s"
     )
     texts["messages"] = json.dumps(rig.p.api.posts)
+    texts |= {
+        f"pull request {n} title and body": f"{p['title']}\n{p['body']}"
+        for n, p in rig.pull.pulls.items()
+    }  # what GitHub shows
     texts["visible events"] = "\n".join(line for line in rig.p.events.path.read_text().splitlines() if pings.event_class(pings.Event.model_validate_json(line)) != "hidden")  # fmt: skip
     visible = [t for t, r in rig.sub.runs.items() if r.kind in VISIBLE_KINDS]
     agents = {a.lab_id: a for a in (STUDENT, PEER, POSTDOC)} | {i: rig.agent(i) for i in sorted(p.parent.name for p in (rig.sub.state_dir / "agents").glob("*/assignment.json"))}  # fmt: skip
@@ -228,7 +270,7 @@ def readable(rig, tmp_path) -> dict[str, str]:
             )
     console = Rig(tmp_path / "console", "stand_in", lab=rig.p)
     assert console.login().status_code == 303
-    pages = ["/", "/needs", "/experiments", "/experiments/A-001", "/experiments/P-001", "/meetings", "/meetings/R-0001", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/students/student1-g1", *(f"/trials/{t}" for t in visible), *(f"/hidden/{c.id}" for c in rig.candidates)]  # fmt: skip
+    pages = ["/", "/needs", "/experiments", "/experiments/A-001", "/experiments/P-001", "/meetings", "/meetings/R-0001", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/pulls", "/students/student1-g1", *(f"/trials/{t}" for t in visible), *(f"/hidden/{c.id}" for c in rig.candidates)]  # fmt: skip
     texts |= {f"console {page}": console.get(page).text for page in pages}
     return texts
 
@@ -272,6 +314,11 @@ def test_nothing_an_agent_or_the_stand_in_reads_holds_a_hidden_value_or_id_befor
     before = readable(world, tmp_path / "before")
     assert {"skeptic", "reviewer", "investigator", "what_if", "hook", "console", "history"} <= {w for place in before for w in place.replace("-", " ").split()}  # the sweep reached every role and every kind of place  # fmt: skip
     assert not leaks(world, before)
+    body = before["pull request 7 title and body"]
+    assert (
+        "[id]" in body and "H-000123" not in body and "Review: RV-" in body
+    )  # the lab's body, with the student's hidden ids replaced
+    assert "PR-7" in before["console /pulls"]
     release(world)
     assert acceptances(world) == {"C-P-001-01", "C-P-001-02"}
     assert (world.p.notebook / "findings").is_dir() and list(
@@ -288,7 +335,7 @@ def test_nothing_an_agent_or_the_stand_in_reads_holds_a_hidden_value_or_id_befor
 def test_the_sweep_finds_a_hidden_value_label_or_id_written_where_an_agent_reads(
     world, tmp_path
 ):
-    """Control: a hidden value written in a note of the notebook and a planted method's name written in a message are each found, in the file, in the notebook's history and in the messages; so a clean sweep means something.
+    """Control: a hidden value written in a note of the notebook and in a pull request body, and a planted method's name and an ``HW-`` id written in a message, are each found, in the file, the notebook's history, the pull request and the messages; so a clean sweep means something.
 
     A made-up ``HW-`` id written in the message is found by the same sweep.
     """
@@ -302,8 +349,14 @@ def test_the_sweep_finds_a_hidden_value_label_or_id_written_where_an_agent_reads
     world.p.api.posts.append(
         ("/api/v1/messages", "calm-fox", {"text": "see wrong_pde and HW-000007"})
     )
+    world.pull.pulls[7]["body"] += (
+        f"\n{value}"  # the lab's own body would never do this
+    )
     texts = readable(world, tmp_path / "leaky")
     found = leaks(world, texts)
     assert {(p.endswith("leak.md"), w) for p, w in found} >= {(True, value)}
-    assert ("notebook history", value) in found
+    assert ("notebook history", value) in found and (
+        "pull request 7 title and body",
+        value,
+    ) in found
     assert {("messages", "wrong_pde"), ("messages", "HW-000007")} <= set(found)
