@@ -901,7 +901,7 @@ def record_sha256(record: Record, body: str) -> str:
 _SAFE_PATH = re.compile(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md")
 _COMMIT_LOCK = threading.Lock()  # one commit at a time: git's index admits one writer
 # A lab identity for commits; no global git configuration is read (lab_git).
-_IDENTITY = ("-c", "user.name=autoresearch lab", "-c", "user.email=lab@localhost")
+IDENTITY = ("-c", "user.name=autoresearch lab", "-c", "user.email=lab@localhost")
 
 
 def record_path(record: Record, **path_fields: str) -> str:
@@ -1072,7 +1072,7 @@ def notebook_commit(root: Path, paths: list[Path], message: str) -> None:
         lab_git(root, "add", "--", *rels)
         if lab_git(root, "status", "--porcelain", "--", *rels):
             lab_git(
-                root, *_IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
+                root, *IDENTITY, "commit", "-q", "--only", "-m", message, "--", *rels
             )
 
 
@@ -1218,7 +1218,7 @@ def recover_notebook(root: Path) -> list[str]:
     ]
     if pending:
         lab_git(root, "add", "-A")
-        lab_git(root, *_IDENTITY, "commit", "-q", "-m", "cold-start recovery")
+        lab_git(root, *IDENTITY, "commit", "-q", "-m", "cold-start recovery")
     return pending
 
 
@@ -1613,6 +1613,35 @@ class Assignment(Strict):
     created_at: Time
     problem: ident("P")
     detail: dict[str, Any] = {}
+
+
+class PullRequest(Strict):
+    """``state/pulls/PR-<n>.json``: a pull request the lab opened on GitHub (spec Sec. 5.5.6), never read by an agent; ``<n>`` is GitHub's own number.
+
+    ``heads`` are the approach branch's commits the pull request has held, oldest first, each appended when the pull request is updated; ``head``
+    (the last) is the one it holds now and ``review`` the passed review that covers it. A rejection covers every head. ``state`` follows GitHub (``open``,
+    then ``merged`` or ``closed``; the lab learns of it by polling or by the stand-in's buttons). ``conflict`` is true while ``head`` did not merge cleanly into
+    the pending branch: the pull request stays out of it until the author updates it (a new ``head`` clears the flag).
+    """
+
+    id: Annotated[str, StringConstraints(pattern=r"^PR-[1-9][0-9]*$")]
+    created_at: Time
+    approach: ident("A")
+    problem: ident("P")
+    author: Agent
+    heads: list[Commit] = Field(min_length=1)
+    review: (
+        ident("RV") | None
+    )  # ``None``: the head is covered without a review (an exempt change of a covered commit)
+    bug_fix: bool
+    finding: ident("F") | None
+    state: Literal["open", "merged", "closed"] = "open"
+    conflict: bool = False
+
+    @property
+    def head(self) -> str:
+        """The commit the pull request holds now (the last of ``heads``)."""
+        return self.heads[-1]
 
 
 class WhatIfJob(Strict):

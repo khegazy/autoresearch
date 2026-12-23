@@ -81,6 +81,7 @@ from autoresearch.lab_view import LabView
 from autoresearch.library import Library
 from autoresearch.pings import PingConfig, Pinger, RefusalMonitor, emit
 from autoresearch.proxy import Agent, Json, LabTools, Proxy, serve_proxy
+from autoresearch.pulls import Pulls
 from autoresearch.records import (
     Approach,
     Candidate,
@@ -1255,6 +1256,11 @@ def _lab_tools(
         )  # fmt: skip
         flow = FlowTools(submission, trials, view, messenger, lambda: sessions.professor_typed(submission.events.path if standin else None))  # fmt: skip
         investigator = Investigator(flow, checkers)
+        pulls = (
+            Pulls(submission, trials, standin=standin)
+            if submission.lab.github
+            else None
+        )
         gets, posts = view.routes(lock)
         hooks |= gets
         tools = [
@@ -1265,9 +1271,17 @@ def _lab_tools(
             *checkers.tools(),
             *investigator.tools(),
             *(submission.library.tools() if submission.library else []),
+            *(pulls.tools() if pulls else []),
         ]
         steps, threads, candidates = (
-            [submission.step, trials.step, flow.step, checkers.step, investigator.step],
+            [
+                submission.step,
+                trials.step,
+                flow.step,
+                checkers.step,
+                investigator.step,
+                *([pulls.step] if pulls else []),
+            ],
             flow.lab_threads,
             trials.candidates,
         )
