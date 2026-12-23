@@ -2607,3 +2607,71 @@ idea notes stay allowed. The_lab.api's idea search is not asked: it could score 
 is set, nothing sets it, and the call would hold the lab's lock for up to 60 seconds; it waits until something sets
 that id. Spec Section 5.5.8. *Reverse if:* the owner wants a stricter or looser match (one
 constant), or a reading of "completion summary" that includes approved reports of other stages.
+
+**D-129. The library and the citation check (package B, Phase 2, 22 Dec 2026).**
+`autoresearch/library.py` holds the four library tools (`library_add`, `library_verify`, `add_evidence_card`,
+`library_search`; phase 2, every role), the arXiv and Crossref lookups with a cache in `lookups.json`, the citation check
+(`Library.unverified` and `require`: `submit_report` and `post_idea_note`, refusal `unverified_reference`) and the `# Ref:`
+scan at each fetch (`citation.flagged`, two journal events, never a refusal). Choices the spec left open: (1) BibTeX is read
+with `pybtex` 0.26.1 and written by the lab's own five-line writer, because `pybtex`'s writer doubles LaTeX escapes on every
+rewrite; arXiv's XML is read with `defusedxml`. (2) A reference passes when the title ratio is at least 0.9 (SP-lookup) and
+the first author's surname matches, as the spike measured; every other author named must also be among the source's (the spec
+says "surnames"), which the spike did not measure. (3) Lookups run in the tool's `prepare` step, outside the lab's lock, and
+send only the identifier with the client name `lab-reference-check/1.0`; a new optional key `library.contact` adds an address
+for Crossref only. (4) `library_verify` also returns `state`, with `could_not_verify` for a network failure, so an outage is
+never a pass and is not cached. (5) `library_add` without `bibtex` writes the entry from the source's record (still
+`verified: false` until `library_verify`); a plain URL needs `bibtex` and is verified only by the professor's (or the
+stand-in's) console button. (6) A library key in an idea note must be verified, as in a report. (7) The `# Ref:` range is the
+lines added since the approach's previous agent-run commit (the main branch for the first), flagged once per commit and key
+while `serve` runs, kept in memory, so after a restart of `serve` a commit may be flagged again (accepted). (8) `lab_git` decodes with `errors="replace"` so an agent's non-UTF-8 file cannot skip the scan; a side effect is that a fetch whose tree has a non-UTF-8 file name now succeeds where it used to crash. (9) After the adversarial review: DOI and URL identifiers exclude braces, backslash, quote and space, and the writer and an agent's BibTeX share one brace-nesting rule (an identifier could forge `lab_verified`); an arXiv answer counts only if its entry id starts with `arxiv.org/abs/`; DOIs with `.`/`..` segments are refused and the answer's path is checked; the console form carries a hash of the listed entry; hidden-id text is checked on the parsed values and the identifier; suffixes (`Jr.`) are ignored in surnames and names of any script compare; a lookup has a 60 s deadline and ignores proxy variables; the scan catches every exception. Spec
+Sections 2.3, 3.3, 5.2, 5.5.2, 5.5.8; design page `docs/design/library.qmd`. *Reverse if:* the owner wants the first author
+only (drop the co-author loop in `compare`), or wants a flag to refuse the fetch (it then moves into `fetch_commit`).
+
+**D-130. Checker sessions: where each rule lives (package K of the Phase 2 build, 22 Dec 2026).**
+Spec Section 5.5.1 is built in `autoresearch/checkers.py` (one class, `Checkers`), with the session mechanics kept where they were:
+the queue is `Sessions.checker_queue` (a checker holds a role's slot while it is `running`, `paused` or stopped by the owner, and a
+`stopped` one waits as `created`, `start_failed` at a cold start only, or `budget_review` once its `budget_needed` marker is gone), the
+stop at a limit is `Control.end_checkers` in the retire pool (a wind-down waits for the agent, so never in the cycle's thread), and the
+Stop rule shares `LabView.gate` with the student's, so the 8-block bound is one piece of code. Tool calls are counted by the
+`PostToolUse` hook (`Checkers.count_call`) and minutes by a clock in `Checkers.step`, which adds at most 60 s per tick and nothing while
+the checker is not `running` or has a trial of its own in flight (`IN_FLIGHT`, which includes a trial waiting for the scorer). The lab
+writes the record at a limit only after the wind-down has ended, so a checker that submits during its grace time keeps its own
+record. A refused `skeptic_rerun` or `review_test` writes `state/agents/<id>/budget_needed`; `over_limit` returns `budget_review`
+while it exists, `Checkers.step` removes it and the checker's usage once the problem's `budget.review` plus its approved
+`review_node_hours_milli` leaves room for what was refused, and the queue resumes the same session. `PoolExtension` gained
+`review_node_hours_milli`, and `extend_pool(review_node_hours)` always files a `beyond_ceiling` request. Counting the limit in
+integer arithmetic matters: `100 * 1.1` in floats rounds up to 111, not 110. *Gaps filled where the spec was silent:* `Assignment`
+carries `problem` (whose `budget.review` pays) and `detail` (the trigger's `author`, a skeptic's `commit`, a reviewer's `purpose`,
+`requested_by` and `recheck_of`, an investigator's `proposal`); `Investigation.fault` is the fault request id; the seven keys of
+`answers` are the plan's seven questions (Plan L993-999; the last merges the verdict and what could not be checked); `NOT_FINISHED`
+marks the lab's record at a limit, which is how package C's coverage rule can tell an unfinished review from a failed one; a
+reviewer's `review_test` runs the template's `max_steps` at the range's head. *Not built here (other packages):* the review, audit and
+study triggers (C, D, G), `what_if`, and `owner_only_candidates` (it is 0 until G counts the study's calls). *Reverse if:* the
+limits of Section 2.3 turn out to be wrong for real sessions (package Z's rehearsal measures them), or Claude Code gains a per-session
+token cap the lab can set.
+
+*Review response (the lead's rulings, same day).* A checker's own trial ending is news for it (`LabView.items`), so a wake-up nudges
+an idle checker. A written record is final: `over_limit` is `None` once it exists, and `finish` (on the `ValueError` of a stop that
+met a stopped session) and `Checkers.step` make the session `submitted` (`Sessions.mark_submitted`), so a checker that submits in a
+`budget_review` grace time is never resumed; `Control.resume <checker>` of a checker whose assignment is over is refused. A budget
+wait ends only on an approval: `budget_needed` holds `after`, the decision log's length, and `Checkers.step` resumes only after a
+`pool_extension` with `review_node_hours_milli` above 0 was written later and the room is enough. The checker's trial tool is
+**`submit_checker_trial`** (skeptic and reviewer, from phase 2), with its own argument model, so the student's `submit_trial` is as in
+phase 1; it is refused with `not_found` without an assignment and `invalid` once the record is written. `retry_lab_faults` charges a
+checker's run to `budget.review` and no allocation, and the skeptic's one rerun does not count a lab-fault run that has a retry. A
+`pass` is refused while any own `review_test` run is in flight or any counted run of the newest batch (highest trial id) exited
+nonzero; a run ended by a lab fault is not a failed test (spec Section 5.5.3, item 4). The `budget_review` wind-down text and the three
+role files say "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is
+approved." An approved `beyond_ceiling` extension writes the larger of the requested and the current pool values; the console's
+"Needs you" page names a checker role whose queue a checker stopped by the owner blocks.
+
+*Where package K departs from the specification or fills a gap* (the same twelve items as Section 7 of `docs/design/checkers.qmd`):
+(1) `assignment.json` has two keys beyond the spec's four, `problem` and `detail`; (2) `Investigation.fault` is new and required;
+(3) the seven answer keys are `fault_real`, `results_changed`, `acceptance_easier`, `planted_faults`, `narrower_change`,
+`raised_after_failure` and `verdict_reason` (my choice of names); (4) `NOT_FINISHED` marks the lab's record at a limit, for package C's
+coverage rule; (5) a reviewer's `review_test` runs the template's `max_steps`, which is right only if package C's test template sets it
+sensibly; (6) a finished checker's proxy socket is removed by unlinking the file, since the proxy keeps no per-agent state; (7) the
+reviewer's view reads `citation.flagged` `data.commit` from package B's unmerged code; (8) `project.test_paths` is added to
+`ProjectKeys` with an empty default; (9) the Stop text names the checker's own id, because an assignment has no id; (10) the minutes
+clock also stops while a trial is `finished` and waits for the scorer, because `IN_FLIGHT` includes it; (11) the budget wait reads
+the decision log from the marker's `after`; (12) a lab fault is `LAB_FAULTS` or a missing exit code, since the code has no "exit -1".

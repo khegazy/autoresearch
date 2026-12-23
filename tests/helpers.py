@@ -522,12 +522,13 @@ def make_submission(
     clients=None,
     clock=None,
     bundle=None,
+    library=None,
 ):
     """Build a ``Submission`` over an in-memory the_lab.api and a notebook with problem ``P-001`` and approach ``A-001`` (agreed, by ``student1-g1``).
 
     Returns an object with ``sub`` (the ``Submission``), ``api`` and ``hidden_api`` (:class:`FakeLabApi`),
     ``agent`` (``student1-g1``), ``notebook``, ``private`` and ``root``; ``clock`` (a :class:`Clock`) and
-    ``bundle`` (gate 3.2's function) are passed to the ``Submission`` if given. ``problem`` adds fields to ``P-001``. ``student1-g1`` is allocated 5
+    ``bundle`` (gate 3.2's function) are passed to the ``Submission`` if given; ``library`` is a function ``library(events) -> Library``. ``problem`` adds fields to ``P-001``. ``student1-g1`` is allocated 5
     node-hours and 50 trials. Fetch answers commit ``e`` x 40 unless ``fetch`` is given. ``clients`` (``{visible, hidden}`` httpx clients) replace the fakes, for the real server.
     """
     from types import SimpleNamespace
@@ -577,7 +578,7 @@ def make_submission(
         site=SiteSettings.model_validate({**SUBMISSION_SITE, **(site_changes or {})}),
         private=private, root=root, notebook=notebook, events=events, decisions=decisions,
         clients=clients or {k: v.client for k, v in apis.items()}, agent_state=lambda agent: states.get(agent, "running"),
-        fetch=fetch or (lambda agent, approach, bundle: "e" * 40), provenance=PROVENANCE, bundle=bundle,
+        fetch=fetch or (lambda agent, approach, bundle: "e" * 40), provenance=PROVENANCE, bundle=bundle, library=library(events) if library else None,
         **({"clock": clock.now} if clock else {}),
     )  # fmt: skip
     return SimpleNamespace(
@@ -586,7 +587,7 @@ def make_submission(
         reopen=lambda: Submission(
             lab=sub.lab, site=sub.site, private=private, root=root, notebook=notebook, events=JsonlLog(events.path),
             decisions=decisions, clients=sub.clients, agent_state=sub.agent_state, fetch=sub.fetch, provenance=PROVENANCE,
-            bundle=sub.bundle, clock=sub.clock,
+            bundle=sub.bundle, clock=sub.clock, library=sub.library,
         ),
     )  # fmt: skip
 
@@ -675,7 +676,13 @@ def make_phase1(tmp_path: Path, **kwargs):
     )
     lab.typed = []  # what the professor typed to the postdoc in the last 30 minutes (Sessions.professor_typed)
     lab.flow = FlowTools(lab.sub, lab.tools, lab.view, messenger, lambda: lab.typed)
-    tools = [*lab.sub.tools(), *lab.tools.tools(), *lab.view.tools(), *lab.flow.tools()]
+    tools = [
+        *lab.sub.tools(),
+        *lab.tools.tools(),
+        *lab.view.tools(),
+        *lab.flow.tools(),
+        *(lab.sub.library.tools() if lab.sub.library else []),
+    ]
     by_name = {t.name: t for t in tools}
     lock = asyncio.Lock()
     hooks, posts = lab.view.routes(lock)

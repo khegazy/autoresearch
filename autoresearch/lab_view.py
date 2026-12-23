@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from autoresearch.control import queue_held
 from autoresearch.durable import read_jsonl
@@ -60,11 +60,14 @@ from autoresearch.records import (
     list_records,
     read_decisions,
 )
-from autoresearch.sessions import Sessions, role_of
+from autoresearch.sessions import CHECKER_ROLES, Sessions, role_of
 from autoresearch.show import show
-from autoresearch.submission import IN_FLIGHT, POOLED, Submission
+from autoresearch.submission import IN_FLIGHT, POOLED, REVIEW_KINDS, Submission
 from autoresearch.trial import write_durable
 from autoresearch.trial_tools import ALL_ROLES, TrialTools
+
+if TYPE_CHECKING:  # ``checkers`` imports this module through ``flow_tools``
+    from autoresearch.checkers import Checkers
 
 DELIVERY_BYTES = (
     8192  # spec Sec. 5.4: the text of one PostToolUse call or one session start
@@ -92,7 +95,12 @@ ADDRESSED = frozenset(
         "request.replied",
         "budget.allocated",
         "verdict.released",
+        "checker.limit_reached",
+        "audit.submitted",
+        "review.submitted",
+        "investigation.submitted",
         "intent.notice",
+        "citation.flagged",
     }
 )  # with ``data.agent``; ``budget.allocated`` (a share of a problem, which is how a student first sees it) wakes the student; ``agent.stop_gate_exhausted`` wakes an agent that the Stop gate let go (spec 5.4: resume it with a message), ``request.opened`` and ``request.replied`` (the first always addressed to the postdoc, whatever the student asked: an approach note and a report open one too) wakes an idle postdoc; the second, a reply in a request's thread, wakes the other side: the student that asked, or the postdoc; D-078; the postdoc's reply is also what frees a student held at the nudge bound, because ``Control.wake`` restarts that bound on such news newer than the last nudge, D-096)
 
@@ -141,10 +149,24 @@ class LabView:
         For the current best of a problem (the one reader of candidates).
     sessions : Sessions
         Holds each agent's event cursor and its state; only ``read_record`` and ``advance_events`` are used.
+    checkers : Checkers, optional
+        From phase 2: a checker's tool-call count and its notes (:meth:`post_tool`), its ``assignment`` in ``lab_state`` and its
+        ``Stop`` rule. ``None`` (a lab built without checkers) leaves every checker as at phase 1.
     """
 
-    def __init__(self, sub: Submission, trials: TrialTools, sessions: Sessions) -> None:
-        self.sub, self.trials, self.sessions = sub, trials, sessions
+    def __init__(
+        self,
+        sub: Submission,
+        trials: TrialTools,
+        sessions: Sessions,
+        checkers: Checkers | None = None,
+    ) -> None:
+        self.sub, self.trials, self.sessions, self.checkers = (
+            sub,
+            trials,
+            sessions,
+            checkers,
+        )
         self.counted: dict[
             str, tuple[int, int]
         ] = {}  # per agent: (journal seq, visible items at or before it)
@@ -207,7 +229,11 @@ class LabView:
             news = (
                 event.event == "trial.state"
                 and run is not None
-                and run.kind == "agent"
+                and run.kind
+                in {
+                    "agent",
+                    *REVIEW_KINDS,
+                }  # a checker's own trial ends: news for it, which wakes it (spec Sec. 5.4)
                 and run.student == agent_id
                 and event.data.get("state") in TRIAL_NEWS
             )
@@ -268,12 +294,15 @@ class LabView:
         self.sessions.idle_since.pop(
             agent.lab_id, None
         )  # and a turn: the agent is working again
+        note = (
+            self.checkers.count_call(agent) if self.checkers else ""
+        )  # a checker's limits (spec Sec. 5.5.1, item 3)
         count, shown, more, scanned = self.deliverable(agent.lab_id)
         if not shown:
             self.sessions.advance_events(agent.lab_id, scanned)
-            return {"text": "", "delivery_id": count}
+            return {"text": note, "delivery_id": count}
         tail = [f"[lab] {more} more items wait; they come with your next tool call."] if more else []  # fmt: skip
-        return {"text": "\n".join([NEWS_HEAD, *(line for _, _, line in shown), *tail]), "delivery_id": shown[-1][0]}  # fmt: skip
+        return {"text": "\n".join([NEWS_HEAD, *(line for _, _, line in shown), *tail, *([note] if note else [])]), "delivery_id": shown[-1][0]}  # fmt: skip
 
     def ack(self, agent: Agent, body: Json) -> Json:
         """Move the agent's cursor past the item ``delivery_id`` (``POST /lab/v1/hooks/post_tool/ack``); only forward, never past what :meth:`post_tool` would say now."""
@@ -346,7 +375,7 @@ class LabView:
         """Answer the ``Stop`` hook (spec Sec. 5.4, rule table): ``{decision: allow|block, reason}``.
 
         The postdoc is always allowed, and each call is one postdoc turn (journal event
-        ``postdoc.turn``). The other roles of phase 1 are allowed. A student is allowed while a trial of its own is in
+        ``postdoc.turn``). The other roles of phase 1 are allowed. From phase 2 a skeptic, reviewer or investigator is allowed once its record is written, while a trial of its own is in flight, or while the queue is held (:meth:`~autoresearch.checkers.Checkers.holds`), else blocked with "Your assignment <id> is not submitted yet." (the same 8-block bound). A student is allowed while a trial of its own is in
         flight (:data:`~autoresearch.submission.IN_FLIGHT`, also while it waits for the scorer: the live run of 20 Dec 2026
         blocked a student whose trial had finished, and it polled until the score came), a request (a ``more_budget`` one too: "budget exhausted with an extension requested") or an approval
         waits for an answer, the lab is paused for usage or its
@@ -363,6 +392,14 @@ class LabView:
         )  # a turn ends here unless the answer is "block" (below)
         if agent.role == "postdoc":
             emit(sub.events, "postdoc.turn", me, "the postdoc's Stop hook fired")
+        if (
+            self.checkers and agent.role in CHECKER_ROLES and sub.lab.lab.phase >= 2
+        ):  # spec Sec. 5.4, rule table
+            return self.gate(
+                me,
+                self.checkers.holds(me) or queue_held(sub.state_dir),
+                f"Your assignment {me} is not submitted yet.",
+            )
         if agent.role != "student":
             return {"decision": "allow", "reason": ""}
         reports = [r for r in list_records(sub.notebook, Report) if r.originator == me]
@@ -385,6 +422,11 @@ class LabView:
             or not self.problems_of(me)  # nothing to work on yet; ``budget.allocated`` wakes it (live run, 17 Dec 2026)
             or self.evaluating(me)  # its candidate waits for the hidden evaluation; ``verdict.released`` wakes it (D-085)
         )  # fmt: skip
+        return self.gate(me, holds, STUDENT_BLOCK)
+
+    def gate(self, me: str, holds: bool, text: str) -> Json:
+        """Allow a ``Stop`` if ``holds`` (an agent's own reason to rest), else block with ``text``; after :data:`STOP_LIMIT` blocks in a row allow and raise ``agent.stop_gate_exhausted``. The count of blocks is a file (:meth:`blocks_file`)."""
+        sub = self.sub
         counter = self.blocks_file(me)
         try:
             blocks = int(counter.read_text())
@@ -403,7 +445,7 @@ class LabView:
         self.sessions.idle_since.pop(
             me, None
         )  # blocked: the agent goes on working (a nudge's start, in Control's thread, may have taken it)
-        return {"decision": "block", "reason": STUDENT_BLOCK}
+        return {"decision": "block", "reason": text}
 
     # ---------------------------------------------------------------------------- state
 
@@ -494,8 +536,11 @@ class LabView:
                 "students": [{k: v for k, v in r.items() if k != "state"} for r in rows],
             }  # fmt: skip
         else:
+            # skeptics, reviewers and investigators are assigned from phase 2
             out["assignment"] = (
-                None  # skeptics, reviewers and investigators are assigned from phase 2
+                self.checkers.assignment_view(agent)
+                if self.checkers and sub.lab.lab.phase >= 2
+                else None
             )
         return out
 

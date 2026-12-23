@@ -86,6 +86,7 @@ from autoresearch.control import Control
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.flow_tools import BODY_MAX_CHARS, ClearAlert, FlowTools, RaiseAlert
 from autoresearch.lab_tools import Refusal, run_locked
+from autoresearch.library import describe, fingerprint, identity
 from autoresearch.pings import _HIDDEN_ID, OWNER_CLASSES, Event, emit, event_class
 from autoresearch.proxy import serve_unix
 from autoresearch.records import (
@@ -113,7 +114,7 @@ from autoresearch.records import (
 )
 from autoresearch.records import Request as ThreadRequest
 from autoresearch.scoring import VISIBLE_KINDS
-from autoresearch.sessions import role_of, run_tmux
+from autoresearch.sessions import CHECKER_ROLES, role_of, run_tmux
 from autoresearch.show import CONSOLE_CSP, show
 from autoresearch.submission import CANCELLABLE, IN_FLIGHT, Settings, Wandb
 from autoresearch.trial import write_durable
@@ -173,7 +174,7 @@ FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
     "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
-    "/settings": "/settings", "/direction": "/", "/idea": "/",
+    "/settings": "/settings", "/direction": "/", "/idea": "/", "/verify_url": "/",
 }  # fmt: skip
 NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
@@ -847,6 +848,9 @@ class Console:
             for r in needs["reports"]:
                 _, body = sub.find(Report, r.id)
                 out.append(f"<article><h3>{t(r.id)} ({t(r.stage)}, proposed verdict {t(r.proposed_verdict)}) on {t(r.problem)}</h3>{by(r.originator, self.flow.fill(r.claim + "\n\n" + r.summary))}{phase1_checks}<p>record hash <code>{t(record_sha256(r, body))}</code></p>{form('/mark', {'report': r.id, 'sha256': record_sha256(r, body)}, reason, ('approve', 'reject', 'send_back'))}</article>")  # fmt: skip
+            out.append("<h2>Checkers waiting for you</h2>")
+            for role, stopped, queued in needs["checkers"]:
+                out.append(f"<article><p>The {t(role)} queue waits: {t(', '.join(queued))} cannot start while {t(', '.join(stopped))} is stopped by you. Resume or end it under Agents.</p></article>")  # fmt: skip
         elif page == "/agents":
             records, _ = self.control.sessions.load()
             last: dict[str, str] = {}
@@ -1169,13 +1173,16 @@ class Console:
         )
 
     def needs(self, rec: Callable[[type], list], decisions: list) -> dict[str, list]:
-        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark."""
+        """Return what waits for the professor: open approval requests, questions that are not closed, alerts not cleared, reports awaiting the mark, and checker roles whose queue a checker stopped by the owner blocks (it holds the role's slot, spec Sec. 5.5.1, item 2)."""
         cleared = {d.target for d in decisions if d.kind == "alert_cleared"}
+        records = self.control.sessions.load()[0]
+        held, waiting = self.control.sessions.checker_slots(records)
         return {
             "approvals": [r for r, d in self.sub.approvals() if d is None],
             "questions": [q for q in rec(Question) if q.status != "closed"],
             "alerts": [a for a in rec(Alert) if a.id not in cleared],
             "reports": [r for r in rec(Report) if getattr(current_mark(decisions, r.id), "value", None) == "accepted_by_postdoc"],
+            "checkers": [(role, stopped, waiting[role]) for role in CHECKER_ROLES if waiting[role] and (stopped := [a for a in held[role] if (records[a].state, records[a].stop_reason) == ("stopped", "owner_stop")])],
         }  # fmt: skip
 
     def dashboard(
@@ -1297,7 +1304,19 @@ class Console:
         out += [f'<li>{self.link(a.problem)}: revisit {self.link(a.id)}, judged bad: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.id in bad]  # fmt: skip
         out += [f'<li>{self.link(a.problem)}: {self.link(a.id)} proposed by {self.link(a.student)}: <span class="agent">{t(a.claim)}</span></li>' for a in approaches if a.status == "proposed"]  # fmt: skip
         fields = '<p><textarea name="idea" rows="2" cols="60" placeholder="the idea, at most 3 lines"></textarea></p><p><input name="belongs_to" placeholder="P-001, DIR-01 or outside"></p>'  # fmt: skip
-        out.append(f"</ul><h3>Add an idea</h3>{form('/idea', None, fields, ('post idea',))}<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}")  # fmt: skip
+        out.append(
+            f"</ul><h3>Add an idea</h3>{form('/idea', None, fields, ('post idea',))}"
+        )
+        if (
+            sub.library is not None and sub.lab.lab.phase >= 2
+        ):  # references the lab cannot look up: only you can verify a plain URL (spec Sec. 5.2, library_verify)
+            urls = [s for k, e in sub.library.entries().entries.items() if identity(e)[0] == "url" and not (s := describe(k, e))["verified"]]  # fmt: skip
+            out.append("<h2>References to check</h2><p>Open each link yourself. Verify only if the title and authors below are what the page says.</p><ul>")  # fmt: skip
+            out += [f'<li><span class="agent">{t(s["key"])}: {t(s["title"])}, {t("; ".join(s["authors"]))} ({t(s["year"])}), {t(s["identifier"].removeprefix("url:"))}</span> <span class="by">written by an agent, not checked by the lab</span> {form("/verify_url", {"key": s["key"], "shown": fingerprint(s)}, "", ("verify",))}</li>' for s in urls] or ["<li>none</li>"]  # fmt: skip
+            out.append("</ul>")
+        out.append(
+            f"<h2>Recent meetings and discussions</h2>{self.meetings(None, rec, {}, limit=10)}"
+        )
         return "".join(out)
 
     def student_page(self, student: str, rec: Callable[[type], list]) -> str:
@@ -1792,6 +1811,10 @@ class Console:
             path == "/idea"
         ):  # the one writer is FlowTools.post_idea_note, which checks the caps and the ids
             return f"{self.flow.post_idea_note(who, need('idea'), [], need('belongs_to'))} posted"
+        if path == "/verify_url":  # the one writer is Library.verify_url
+            if sub.library is None or sub.lab.lab.phase < 2:
+                raise Refused(404, "no such page")
+            return f"{sub.library.verify_url(need('key'), who, need('shown'))} verified by you"
         if path == "/agent":
             if button not in ("pause", "stop", "resume", "replace"):
                 raise Refusal(

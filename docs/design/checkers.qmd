@@ -1,0 +1,151 @@
+---
+title: "Checker sessions"
+subtitle: "The skeptic, reviewer and investigator sessions the lab starts on demand (from Phase 2)"
+---
+
+A *checker* is a fresh Claude session in its own container, started by the lab for one assignment and ended when its record is
+submitted. There are three roles: the *skeptic* audits a report, a key finding or a candidate; the *reviewer* reviews a range of
+commits; the *investigator* studies a proposed change to the evaluation. This page describes the code that makes, queues, limits and
+ends them (`autoresearch/checkers.py` and the small parts of `sessions.py`, `control.py`, `lab_view.py`, `submission.py`,
+`flow_tools.py` and `lab_manager.py` that it uses). The rules are Section 5.5.1 of the interface specification (revision 6), and its
+decision is D-130 in the build log. Everything here is offered only at `lab.phase` 2 or later; at phase 1 no tool, view or rule
+changes.
+
+What this page does not cover: the triggers that make an assignment (a report, a nomination, a pull request, a study request; packages
+C, D and G call `Checkers.assign`), and the `what_if` tool.
+
+## 1. The pieces
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `Checkers` | `checkers.py` | Assignments, limits, the lab's record at a limit, the three submit tools, the `lab_state` view and the Stop rule's test. |
+| `Sessions.checker_slots`, `checker_queue` | `sessions.py` | Which checkers hold a role's slot and which wait; which waiting ones may start now (one session per role, `CHECKERS_PER_ROLE`). |
+| `Control.start_checkers`, `Control.end_checkers` | `control.py` | Start the queued checkers; stop one that is over its limit, and tell the owner. |
+| `LabView.gate`, `post_tool`, `lab_state` | `lab_view.py` | The Stop rule shared with students, the tool-call counter, and the `assignment` key. |
+| `Submission.submit_checker_trial`, `Checkers.submit_trial` | `submission.py`, `checkers.py` | The tool `submit_checker_trial` (the student's `submit_trial` is unchanged): the kinds `skeptic_rerun` and `review_test`, charged to `budget.review`. The checker's side refuses a missing assignment (`not_found`) and a written record (`invalid`). |
+| `roles/skeptic.md`, `roles/reviewer.md`, `roles/investigator.md` | repository | The fixed instructions, mounted read-only. |
+
+## 2. Assignment
+
+Only the lab makes a checker. `Checkers.assign(role, target=..., kind=..., inputs=..., problem=..., detail=...)`:
+
+1. **Choose the id.** A skeptic is `skeptic-<target>` (a report `RP-001`, a finding `F-0001`, or a candidate `C-P-001-01` or
+   `C-P-001-R1`). A reviewer is `reviewer-RV-<n>` and an investigator `investigator-IV-<n>`, numbered one above the largest existing
+   record or agent folder, so an id is never reused.
+2. **Write `state/agents/<id>/assignment.json`** (`records.Assignment`): `target`, `kind`, `inputs`, `created_at`, and two keys this
+   build adds, `problem` (whose `budget.review` pays for the checker's trials) and `detail` (the trigger's `author`, a skeptic's
+   `commit`, a reviewer's `purpose`, `requested_by` and `recheck_of`, an investigator's `proposal`). For a reviewer the lab adds
+   `diff_lines`, the added plus deleted lines of `git diff --numstat base..head`, a binary file counting 100.
+3. **Create the session** (`Sessions.create(agent_id, checkout)`): the clone of the mirror is checked out at the audited commit
+   (skeptic, detached) or on `review/<RV id>` at the head of the range (reviewer) before it is moved into place. The record is
+   `stopped` with reason `created`. If creation fails the assignment file is removed again.
+
+No agent chooses a target, an input or an instruction.
+
+## 3. The queue
+
+`Sessions.checker_slots(records)` says which checkers hold a slot and which wait, and `Sessions.checker_queue(records)` returns the ones to start. A checker *holds a slot* while it is `running`, `paused` or stopped by
+the owner. One *waits* when it is `stopped` as `created`, as `start_failed` (only at a cold start, so a failing start is not retried
+every cycle) or as `budget_review` once its `budget_needed` file is gone. A checker stopped as `submitted` or `limit_reached` is over.
+Per role, the oldest waiting checkers (by `created_at`, then id) fill the free slots, at most one per role. The cold start
+(`resume_all`) and the running lab (`Control.start_checkers`, then the usual `drain`, which asks for memory) both use it, so a
+restart of `serve` starts each assignment once. The owner's `resume` for all agents leaves waiting and finished checkers alone, and `resume <checker>` of one whose assignment is over (`submitted` or `limit_reached`) is refused. A checker the owner stopped holds its role's slot, so a waiting checker of that role is blocked: the console's "Needs you" page lists the role, the blocked checkers and the one the owner stopped.
+
+## 4. Limits
+
+Each role has `checkers.<role>.max_tool_calls` and `max_minutes` (Section 2.3; the defaults are provisional guesses).
+
+1. **Tool calls** are counted by the `PostToolUse` hook (`Checkers.count_call`, in `usage.json`). A reviewer's limit is the base times
+   `min(4, max(1, L / 500))`, rounded up, with L the diff's lines. This is done in integer arithmetic, because `100 * 1.1` in floats
+   rounds up to 111 rather than 110.
+2. **Minutes** are counted by `Checkers.step` every 10 seconds, only while the record says `running` and none of the checker's own
+   trials is in flight (`IN_FLIGHT`, which includes a trial waiting for the scorer). A tick adds at most 60 seconds, so a lab manager
+   that was down does not charge its checkers.
+3. **At 80%** of either limit the hook says once what is left. From the limit on it says to stop.
+4. **At a limit** `Control.end_checkers` stops the session with reason `limit_reached` through the retire pool (a wind-down waits for the
+   agent, so it never runs in the control cycle) and emits `checker.limit_reached` to the owner. When the wind-down has ended and the
+   checker wrote no record, `Checkers.step` writes the lab's record (originator `lab_manager`): an audit with `concerns` and "not
+   finished: <limit> reached", a review that fails with one finding "not finished", an investigation `not_finished`. A checker that
+   submits during its grace time keeps its own record.
+5. **After a `budget_review` refusal** a `submit_checker_trial` that the review budget refused leaves `budget_needed`, which holds the
+   problem, the milli-node-hours needed and `after`, the length of the decision log at that moment. At a limit the session is stopped
+   with reason `budget_review`, no record is written, the assignment stays open, and `checker.limit_reached` carries
+   `data.reason: budget_review` and `data.agent: postdoc` (news for the postdoc). The wait ends only on an approval: when a
+   `pool_extension` decision with `review_node_hours_milli` above 0 was written after `after`, and the problem's review budget leaves
+   room for what was refused, `Checkers.step` removes the marker and the usage counts, and the queue resumes the same session. Room
+   that the checker's own runs free (a cancelled trial) does not end the wait.
+6. **A written record is final.** `over_limit` is `None` once the checker's record exists. A checker that submits in its grace time
+   after a `budget_review` stop is made `submitted` (by `finish`, which meets the stopped session, or by `Checkers.step`, which finds a
+   record beside a `budget_review` stop), its marker is removed, and it is never resumed. The wind-down text for a `budget_review`
+   stop says: "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is
+   approved."
+
+## 5. Trials, tools and views
+
+- **Trials.** The tool is `submit_checker_trial`, offered to the skeptic and the reviewer from phase 2; the student's `submit_trial`
+  keeps its arguments. A skeptic gives only `rerun`: one trial of its assignment, copied (template, overrides, seed, steps,
+  commit) as kind `skeptic_rerun`, once (a run that a lab fault ended and the lab retried does not count). A reviewer gives `template`, `seeds` and `overrides`; the lab runs them at the head of its range
+  as kind `review_test` on `review/<RV id>`. Both go through gate 1 (their own arguments), gate 2 for overrides, gate 4 (not paused)
+  and gate 7 (`budget.review` of the problem, never a pool or an allocation). Gate 3 (fetch), gate 9 (large compute) and approval do
+  not apply. The lab retries a checker's lab fault like any other (`retry_lab_faults`), against `budget.review` and no allocation. A call
+  after the checker's record is written is refused with `invalid`, and one without an assignment with `not_found`.
+- **`write_audit`, `submit_review`, `submit_investigation`.** Each takes the `A` fields of its record and a body, refuses a second
+  call (`invalid`), writes the record with the lab's fields (originator, ids, the range, the purpose and the requester from the
+  assignment), emits `audit.submitted`, `review.submitted` or `investigation.submitted` (journal only; addressed to the author of the
+  checked work, the requester of a review, or the postdoc), and ends the session as `stopped` with reason `submitted` in a worker
+  thread. A review needs a finished `review_test` run of the reviewer's own, its `tests_run` is counted by the lab from those runs, and a
+  `pass` is refused while any `review_test` run of the reviewer is in flight or any counted run of its newest batch (the batch of
+  the highest trial id) exited nonzero. A run that a lab fault ended is neither passed nor failed. An investigation's `answers` has exactly the seven keys of Plan
+  L993-999, and its `verdict` may not be `not_finished`.
+- **`lab_state`.** The `assignment` key gives the target, the inputs (ids and notebook paths), what may still run, and the tool calls
+  and minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score. A reviewer also gets the
+  range, the purpose, the existing tests at the head (the new setting `project.test_paths`), the `citation.flagged` events of
+  commits in the range and the earlier review of a recheck. An investigator gets the fault request, the proposal and the thread id.
+  Agent text passes `show`.
+- **Stop rule.** A checker may stop when its record is written, when one of its own trials is in flight, or when the queue is held;
+  otherwise it is blocked with "Your assignment <id> is not submitted yet." The 8-in-a-row bound is the student's (`LabView.gate`).
+
+## 6. What no checker sees
+
+Checker containers get the mounts every agent gets: its own clone, its home, the notebook and library read-only, the mirror read-only,
+the role file. No hidden case, reference, private repository or `state/` folder is mounted. The tools a checker has are the visible
+ones (`get_trial`, `leaderboard`, `read_rules`, `lab_state`), whose results already pass R-VIEW; the checker's own additions to
+`lab_state` use only released verdicts, rounded scores and lab-written ids.
+
+## 7. Where this page departs from the specification, or fills a gap
+
+1. `assignment.json` has two keys beyond the spec's four (`problem`, `detail`), because the spec has no other place for them.
+2. `Investigation.fault` is new and required (the fault request id). The existing sample of `tests/test_records.py` gained it.
+3. The seven answer keys are `fault_real`, `results_changed`, `acceptance_easier`, `planted_faults`, `narrower_change`,
+   `raised_after_failure` and `verdict_reason`. The plan lists seven questions; the choice of key names is mine.
+4. `NOT_FINISHED` ("not finished") marks the lab's record at a limit. Package C's coverage rule needs it to tell an unfinished review
+   from a failed one.
+5. A reviewer's `review_test` runs the template's `max_steps`. That is right only if package C's test template sets it sensibly.
+6. The proxy socket of a finished checker is removed by unlinking its socket file; the running proxy keeps no per-agent state to
+   remove, and a cold start leaves finished checkers out. A proxy method that closes the listener would be cleaner.
+7. The `citation.flagged` event's `data.commit` is read from package B's unmerged code. If B changes the shape, the reviewer's view
+   shows no flagged citations until this is changed.
+8. `project.test_paths` is added to `ProjectKeys` with an empty default, because the reviewer's view needs it. Package C may add
+   the same key.
+9. The Stop text says "Your assignment <agent id> is not submitted yet", with the checker's own id, because the assignment has no id of its own.
+10. The minutes clock also stops while one of the checker's trials is `finished` and waits for the scorer, because `IN_FLIGHT` includes
+    that state; the spec says only "in flight".
+11. A budget wait ends on a `pool_extension` decision written after the marker, whose `review_node_hours_milli` is above 0, and room in
+    the problem's review budget. The marker's `after` (the decision log's length) is my choice of the "position" the lead asked for.
+12. A run ended by a lab fault is recognised by `LAB_FAULTS` or by having no exit code. The code has no "exit -1" convention, so the
+    lead's list ("node_fault, exit -1, lab_io, job_lost, submit_lost") is read as that set.
+
+## Confidence
+
+- **Sure** (tests, run here): the queue rules, the limit arithmetic, the minutes clock, the record at a limit and none after a budget
+  refusal, the gate 1 role rules, the budget charge, the views and the Stop rule, all against the real `Sessions` with fake tmux,
+  podman-hpc and the_lab.api.
+- **Unsure:** the default limits (guesses until the rehearsal measures real sessions); that a real Claude session ends its turn
+  and calls `wound_down` when asked at a limit; and the three gaps above that depend on other packages (items 4, 5 and 7).
+
+## Connections
+
+- [Sessions](sessions.qmd) has the resume record, `create`, `start` and `stop` that checkers use.
+- [Control](control.qmd) has the cycle, the retire pool and the wind-down.
+- [Submitting trials](submission.qmd) has the gates and the budgets.
+- [Lab tools and hooks](lab_tools.qmd) has `lab_state` and the hooks.

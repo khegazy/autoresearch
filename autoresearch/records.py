@@ -58,11 +58,13 @@ WIDTH = {
     "H": 6, "L": 6, "B": 6, "HB": 6, "AR": 4,
 }  # fmt: skip
 # Agent ids (spec Sec. 0): the one pattern every field that names an agent uses. A skeptic's
-# id names its audit target, which is a report or a finding (the audit's ``target``, Sec. 3.4).
+# id names its audit target (``AUDIT_TARGET_RE``, the audit's ``target``, Sec. 3.4): a report, a finding or,
+# from Phase 2, a gap-flagged candidate (``C-P-001-01``, or ``C-P-001-R1`` for a refinement's candidate).
 # ``SESSION_AGENT_RE`` is the agents the lab manager starts in containers; the stand-in
 # professor is not one of them (no proxy socket, other mounts; Sec. 1.3).
+AUDIT_TARGET_RE = r"RP-[0-9]{3,}|F-[0-9]{4,}|C-P-[0-9]{3,}-(?:[0-9]{2,}|R[0-9]+)"
 SESSION_AGENT_RE = (
-    r"postdoc|student[1-8]-g[0-9]+|skeptic-(?:RP-[0-9]{3,}|F-[0-9]{4,})"
+    rf"postdoc|student[1-8]-g[0-9]+|skeptic-(?:{AUDIT_TARGET_RE})"
     r"|reviewer-RV-[0-9]{3,}|investigator-IV-[0-9]{3,}"
 )
 AGENT_RE = f"{SESSION_AGENT_RE}|standin"
@@ -155,6 +157,9 @@ class PoolExtension(Pool):
     """The ``value`` of a ``pool_extension`` decision; ``approval`` is the ``AR`` id of the professor's decision that it applies."""
 
     approval: ident("AR") | None = None
+    review_node_hours_milli: int = Field(
+        0, ge=0
+    )  # node-hours added to the problem's ``budget.review`` (Phase 2, ``extend_pool``)
 
 
 class BudgetAllocation(Budget):
@@ -482,11 +487,10 @@ class Audit(Record):
     config_check: str = own("A")
     break_attempts: list[str] = own("A", [])
     rerun_trial: ident("T") | None = own("A", None)
-    gap_flag: bool = own("A")
     verdict: Literal["pass", "concerns", "fail"] = own("A")
-    target: Annotated[
-        str, StringConstraints(pattern=r"^(?:RP-[0-9]{3,}|F-[0-9]{4,})$")
-    ] = own("L")
+    target: Annotated[str, StringConstraints(pattern=rf"^(?:{AUDIT_TARGET_RE})$")] = (
+        own("L")
+    )
     skeptic: Agent = own("L")
 
 
@@ -506,10 +510,14 @@ class Review(Record):
     verdict: Literal["pass", "fail"] = own("A")
     findings: list[ReviewFinding] = own("A", [])
     tests_added: list[str] = own("A", [])
-    tests_run: dict[Literal["passed", "failed"], int] = own("A", {})
+    tests_run: dict[Literal["passed", "failed"], int] = own(
+        "L", {}
+    )  # counted by the lab from the reviewer's own ``review_test`` runs (Sec. 5.5.3, item 4)
     commit_range: str = own("L")
     purpose: str = own("L")
-    requested_by: Agent = own("L")
+    requested_by: Agent | Literal["lab_manager"] = own(
+        "L"
+    )  # ``lab_manager``: a review the lab started at a trigger (Sec. 5.5.3)
     reviewer: Agent = own("L")
     recheck_of: ident("RV") | None = own("L", None)
 
@@ -520,10 +528,16 @@ class Investigation(Record):
     KIND, PREFIX, PATH = "investigation", "IV", "investigations/{id}.md"
     answers: dict[str, str] = own("A")  # keyed by the seven questions of Plan L993-999
     what_if_runs: list[str] = own("A", [])
-    verdict: Literal["adopt", "adopt_narrower", "reject"] = own("A")
+    verdict: Literal["adopt", "adopt_narrower", "reject", "not_finished"] = own(
+        "A"
+    )  # ``not_finished``: only the lab writes it, at a limit (Sec. 5.5.1)
     not_checked: str = own("A", "")
     proposal: str = own("L")
+    fault: ident("R") = own("L")
     requested_by: Literal["postdoc"] = own("L", "postdoc")
+    owner_only_candidates: int = own(
+        "L", 0, ge=0
+    )  # distinct candidate ids the study's ``what_if`` calls named (Sec. 5.5.7, item 4)
 
 
 class Refinement(Strict):
@@ -1444,6 +1458,35 @@ class Candidate(Strict):
         return {"challenger": [rerun.get(r, r) for r in self.challenger_runs], "best": [rerun.get(r, r) for r in self.best_runs]}  # fmt: skip
 
 
+class Assignment(Strict):
+    """``state/agents/<checker id>/assignment.json``: what the lab gave one checker to do, the one place it is kept (spec Sec. 5.5.1, item 1).
+
+    The lab writes it once, when it creates the checker; no agent chooses any of it. ``target`` is the audit target
+    (a report, a finding or a candidate), the review's ``base..head`` range, or the fault request a study is about;
+    ``kind`` says what started it (``report``, ``finding``, ``candidate``, ``nomination``, ``pull_request``,
+    ``request``, ``fault``); ``inputs`` are the ids the checker reads (trials, reports, requests).
+
+    ``problem`` and ``detail`` are this class's addition to the specification, which names four keys and has no other
+    home for them: the problem whose ``budget.review`` pays for the checker's trials, and what each role needs besides
+    (a skeptic's ``commit``; a reviewer's ``purpose``, ``requested_by``, ``recheck_of`` and ``diff_lines``; an
+    investigator's ``proposal``).
+    """
+
+    target: str = Field(min_length=1, max_length=200)
+    kind: str = Field(pattern=r"^[a-z_]+$")
+    inputs: list[str] = []
+    created_at: Time
+    problem: ident("P")
+    detail: dict[str, Any] = {}
+
+
+# In ``state/agents/<checker id>/``: a ``submit_trial`` of the checker was refused with ``budget_review`` (``{problem, need_milli}``); the lab
+# resumes the checker once ``budget.review`` has room (``Checkers.step``, spec Sec. 5.5.1, item 3).
+BUDGET_NEEDED = "budget_needed"
+# The words of a record the lab wrote when a checker reached its limit (spec Sec. 5.5.1, item 3): an audit's ``method_vs_code`` and a review's
+# one finding start with them, which is how the coverage rule tells an unfinished review from a failed one (Sec. 5.5.3, item 2).
+NOT_FINISHED = "not finished"
+
 # Section 3.4, "Approval request subjects": the keys of `change` for each type, by the kind of
 # target. A gate-9 batch is built by `batch_change`, the one place that sorts it.
 _TRIAL_KEYS = {
@@ -1497,6 +1540,10 @@ class Subject(Strict):
             wanted = set(self.change)  # the proposed fields: any, but not none
             if not wanted:
                 raise ValueError("a direction_change proposes at least one field")
+        if self.type == "beyond_ceiling" and "review_node_hours_milli" in self.change:
+            wanted = (wanted or set()) | {
+                "review_node_hours_milli"
+            }  # Phase 2: more ``budget.review`` (``extend_pool``, spec Sec. 5.5.1)
         if wanted is None or set(self.change) != wanted:
             raise ValueError(
                 f"{self.type} on a {kind} target needs change keys {wanted}"

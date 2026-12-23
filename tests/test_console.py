@@ -47,6 +47,7 @@ from autoresearch.records import (
     record_sha256,
     write_record,
 )
+from autoresearch.sessions import CHECKER_ROLES
 from autoresearch.show import CONSOLE_CSP
 
 from helpers import (
@@ -104,7 +105,12 @@ class FakeControl:
             "postdoc": SimpleNamespace(state="running", stop_reason=None),
             "student1-g1": SimpleNamespace(state="paused", stop_reason="owner_pause"),
         }
+        self.slots = (
+            {r: [] for r in CHECKER_ROLES},
+            {r: [] for r in CHECKER_ROLES},
+        )  # ``Sessions.checker_slots``: (held, waiting) per checker role; a test sets it
         self.sessions = SimpleNamespace(
+            checker_slots=lambda records: self.slots,
             load=lambda: (records, {}),
             api=lab.api.client,
             lab_manager_api_id=lambda: "api-lab-manager",
@@ -192,6 +198,27 @@ def form_hash(rig, ident):
 
 
 # ------------------------------------------------------------------------------- login
+
+
+def test_needs_you_shows_a_checker_role_that_a_checker_stopped_by_the_owner_blocks(rig):
+    assert "Checkers waiting for you" in rig.get("/needs").text
+    assert "cannot start while" not in rig.get("/needs").text
+    records = rig.control.sessions.load()[0]
+    records["skeptic-RP-001"] = SimpleNamespace(
+        state="stopped", stop_reason="owner_stop"
+    )
+    records["skeptic-RP-002"] = SimpleNamespace(state="stopped", stop_reason="created")
+    rig.control.slots = (
+        {**rig.control.slots[0], "skeptic": ["skeptic-RP-001"]},
+        {**rig.control.slots[1], "skeptic": ["skeptic-RP-002"]},
+    )
+    page = rig.get("/needs").text
+    assert "skeptic-RP-002 cannot start while skeptic-RP-001 is stopped by you" in page
+    rig.control.slots = (
+        {**rig.control.slots[0], "skeptic": ["skeptic-RP-001"]},
+        {r: [] for r in CHECKER_ROLES},
+    )  # nothing waits: nothing to say
+    assert "cannot start while" not in rig.get("/needs").text
 
 
 def test_the_pages_need_a_session_and_a_login_gives_one(tmp_path):

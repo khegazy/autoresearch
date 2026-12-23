@@ -71,7 +71,7 @@ from autoresearch.durable import tail_jsonl
 from autoresearch.git_fetch import lab_git
 from autoresearch.pings import _HIDDEN_ID, REPLY_CHARS
 from autoresearch.proxy import _IDENT, Agent
-from autoresearch.records import AGENT_RE
+from autoresearch.records import AGENT_RE, BUDGET_NEEDED, Assignment, read_state_json
 from autoresearch.trial import _IMAGE, utc_now, write_durable
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,21 @@ ADMISSION_RANK = {
     "student": 3,
     "standin": 4,
 }
+CHECKER_ROLES = (
+    "skeptic",
+    "reviewer",
+    "investigator",
+)  # the roles of checker sessions (spec Sec. 5.5.1; ``checkers.py``)
+CHECKERS_PER_ROLE = 1  # sessions of one checker role at a time; the others wait as ``created`` (spec Sec. 5.5.1, item 2; the login node's memory is shared)
+CHECKER_WAITING = (
+    "created",
+    "start_failed",
+    "budget_review",
+)  # ``stop_reason`` of a checker the queue may start; ``budget_review`` only once ``budget_needed`` is gone
+CHECKER_DONE = (
+    "submitted",
+    "limit_reached",
+)  # ``stop_reason`` of a checker whose assignment is over: never started again (spec Sec. 5.5.1, items 3 and 4)
 # Spec Section 0, "Agent ids": the one pattern of ``records.py``. The stand-in professor
 # (test labs) is a session too, with other mounts and no proxy socket (Section 1.3).
 _AGENT_ID = re.compile(AGENT_RE)
@@ -356,8 +371,8 @@ def pane_dead(sockets: Path, name: str) -> bool | None:
 def role_of(agent_id: str) -> str:
     """Return an agent's role, or raise ``ValueError`` if the id is not one of Section 0's forms.
 
-    ``postdoc``, ``student<slot 1-8>-g<generation>``, ``skeptic-RP-<n>`` or ``skeptic-F-<n>``
-    (the audit target), ``reviewer-RV-<n>``, ``investigator-IV-<n>`` and ``standin`` (``records.AGENT_RE``);
+    ``postdoc``, ``student<slot 1-8>-g<generation>``, ``skeptic-<audit target>`` (a report, finding or candidate id),
+    ``reviewer-RV-<n>``, ``investigator-IV-<n>`` and ``standin`` (``records.AGENT_RE``);
     at most 64 characters.
     A tmux target, a container name, a path and a URL are all built from this string, so
     nothing else (no ``.``, ``:``, ``/``, space or line break) is accepted.
@@ -598,8 +613,12 @@ class Sessions:
 
     # ------------------------------------------------------------------------- lifecycle
 
-    def create(self, agent_id: str) -> ResumeRecord:
+    def create(self, agent_id: str, checkout: Sequence[str] = ()) -> ResumeRecord:
         """Make a new agent: folders, proxy token, clone of the mirror, registration, record.
+
+        ``checkout`` (a checker's, spec Sec. 5.5.1 and 1.3: the skeptic's clone is at the audited commit, the reviewer's on
+        ``review/<RV id>`` at the head of its range) is the arguments of a ``git checkout`` run in the new clone before
+        it is moved into place, so a crash leaves no clone at the wrong commit.
 
         The stand-in professor has no proxy token and no clone (spec Section 1.3): only its
         ``standin/home`` and ``standin/inbox`` folders, a registration (unused: it holds no
@@ -637,6 +656,8 @@ class Sessions:
             lab_git(work, "clone", "--no-hardlinks", "--no-tags", str(self.mounts[MIRROR_MOUNT]), partial.name)  # fmt: skip
             lab_git(partial, "remote", "set-url", "origin", MIRROR_MOUNT)
             partial.chmod(0o700)  # git clone follows the umask
+            if checkout:
+                lab_git(partial, "checkout", "--quiet", *checkout)
             partial.rename(work / "clone")
         (work / "home").mkdir(mode=0o700, exist_ok=True)
         record = ResumeRecord(
@@ -1327,6 +1348,16 @@ class Sessions:
                 else record
             )
 
+    def mark_submitted(self, agent_id: str) -> None:
+        """Make a stopped checker final: ``stop_reason`` ``submitted``, for one that wrote its record while it was stopped for a limit (spec Sec. 5.5.1, item 4).
+
+        Does nothing for a session that is not ``stopped``. Takes the agent's lock, so it waits for a :meth:`stop` of the agent that is under way.
+        """
+        with self._lock(agent_id):
+            record = self.read_record(agent_id)
+            if record.state == "stopped" and record.stop_reason != "submitted":
+                self._write(agent_id, record, stop_reason="submitted")
+
     def wind_down_file(self, agent_id: str) -> Path:
         """Return ``state/agents/<id>/wind_down``: its deadline while a wind-down of the agent is under way (it survives a crash of the lab manager)."""
         return self.state / "agents" / agent_id / "wind_down"
@@ -1464,18 +1495,70 @@ class Sessions:
         """
         pending = self.pending_wind_downs()
 
-        def should_run(record: ResumeRecord) -> bool:
+        def should_run(agent_id: str, record: ResumeRecord) -> bool:
             return record.state == "running" or (
                 record.state == "stopped"
                 and record.stop_reason in ("created", "start_failed")
+                and role_of(agent_id)
+                not in CHECKER_ROLES  # a waiting checker starts through the queue
             )
 
-        wanted = [a for a, r in records.items() if should_run(r)]
+        wanted = [
+            a for a, r in records.items() if should_run(a, r)
+        ] + self.checker_queue(records, retry_failed=True)
         for agent_id in records.keys() - set(wanted) - set(pending):
             with self._lock(agent_id):
-                if not should_run(self.read_record(agent_id)):
+                if not should_run(agent_id, self.read_record(agent_id)):
                     self.end(agent_id)
         return self.start_in_order(wanted)
+
+    def checker_slots(
+        self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False
+    ) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """Return ``(held, waiting)``, each per checker role, of the checkers that hold a slot and those that wait (spec Sec. 5.5.1, item 2).
+
+        A checker *waits* while it is ``stopped`` as ``created`` (never started), or as ``start_failed`` (``retry_failed``: the cold start tries
+        it again, a running lab does not), or as ``budget_review`` once its ``budget_needed`` file is gone because ``Checkers.step`` found an
+        approval of more review budget (item 3). One stopped as ``submitted`` or ``limit_reached`` is over, and one waiting for more review budget
+        holds no slot. Every other checker (``running``, ``paused``, or stopped by the owner) *holds a slot*. The waiting ones are oldest first by the
+        ``created_at`` of their ``assignment.json`` (an unreadable one counts as oldest), then by id.
+        """
+        held: dict[str, list[str]] = {role: [] for role in CHECKER_ROLES}
+        waiting: dict[str, list[tuple[str, str]]] = {role: [] for role in CHECKER_ROLES}
+        for agent_id, record in records.items():
+            if (role := role_of(agent_id)) not in CHECKER_ROLES:
+                continue
+            folder = self.state / "agents" / agent_id
+            reason = record.stop_reason if record.state == "stopped" else None
+            if reason in CHECKER_DONE or (
+                reason == "budget_review" and (folder / BUDGET_NEEDED).exists()
+            ):
+                continue
+            if reason in CHECKER_WAITING and (retry_failed or reason != "start_failed"):
+                try:
+                    created = read_state_json(
+                        folder / "assignment.json", Assignment
+                    ).created_at
+                except (OSError, ValueError):
+                    created = ""
+                waiting[role].append((created, agent_id))
+            elif reason != "start_failed":
+                held[role].append(agent_id)
+        return held, {r: [a for _, a in sorted(w)] for r, w in waiting.items()}
+
+    def checker_queue(
+        self, records: Mapping[str, ResumeRecord], *, retry_failed: bool = False
+    ) -> list[str]:
+        """Return the checkers to start now: per role, the oldest waiting ones that fit beside the sessions that hold a slot, at most :data:`CHECKERS_PER_ROLE` in all (:meth:`checker_slots`).
+
+        Called by :meth:`resume_all` and :meth:`~autoresearch.control.Control.start_checkers`; starting is the caller's.
+        """
+        held, waiting = self.checker_slots(records, retry_failed=retry_failed)
+        return [
+            a
+            for role in CHECKER_ROLES
+            for a in waiting[role][: max(CHECKERS_PER_ROLE - len(held[role]), 0)]
+        ]
 
     # ---------------------------------------------------------------------------- tools
 

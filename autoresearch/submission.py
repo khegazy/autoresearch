@@ -56,7 +56,7 @@ from datetime import time as day_time
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx
 import yaml
@@ -82,9 +82,11 @@ from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
 from autoresearch.proxy import Agent
 from autoresearch.records import (
+    BUDGET_NEEDED,
     Alert,
     Approach,
     ApprovalRequest,
+    Assignment,
     PoolExtension,
     Problem,
     Record,
@@ -118,6 +120,9 @@ from autoresearch.trial import (
     utc_now,
     write_durable,
 )
+
+if TYPE_CHECKING:  # ``library`` imports ``trial_tools``, which imports this module
+    from autoresearch.library import Library
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +260,9 @@ class ProjectKeys(Keys):
     working_evaluator: WorkingEvaluator
 
     protected_files: list[str] = []
+    test_paths: list[
+        str
+    ] = []  # Phase 2: globs of the project's test files; a reviewer's ``lab_state`` lists those at the head of its range (spec Sec. 2.3, 5.5.1)
     main_branch: str = "main"
     case_set: str  # PROPOSED: the spec's run record has a case set and no key names it
     private_evaluator: str = "evaluator/full_eval.py"  # PROPOSED: the hidden kinds' evaluator file, below the private repository (spec Sec. 1.2 puts the code in ``evaluator/``)
@@ -267,6 +275,21 @@ class Limits(Keys):
     total_max: int | None = Field(
         4, ge=1
     )  # spec Sec. 2.3: 4 during the build; null lifts it only when written
+
+
+class CheckerLimits(Keys):
+    """``checkers.<role>``: what one assignment of a skeptic, reviewer or investigator may use (spec Sec. 2.3, 5.5.1)."""
+
+    max_tool_calls: int = Field(ge=1)
+    max_minutes: float = Field(gt=0, allow_inf_nan=False)
+
+
+class CheckersConfig(Keys):
+    """``checkers`` (Phase 2): the limits of each checker role. PROVISIONAL guesses, to be set from package Z's rehearsal."""
+
+    skeptic: CheckerLimits = CheckerLimits(max_tool_calls=150, max_minutes=60)
+    reviewer: CheckerLimits = CheckerLimits(max_tool_calls=200, max_minutes=90)
+    investigator: CheckerLimits = CheckerLimits(max_tool_calls=200, max_minutes=120)
 
 
 class Communication(Keys):
@@ -375,6 +398,14 @@ class Wandb(Keys):
         return f"{WANDB_APP}/{self.entity}/{self.project}/runs/{run_id}"
 
 
+class LibraryKeys(Keys):
+    """``library`` of ``lab.yaml`` (Proposed, package B): ``contact`` is a contact address of the owner for Crossref's polite pool; ``null`` (the default) sends the generic client name alone."""
+
+    contact: str | None = Field(
+        None, pattern=r"^[^\s<>\"']+@[^\s<>\"']+$", max_length=200
+    )
+
+
 class Settings(Keys):
     """The keys of ``lab.yaml`` that submission and the lab tools read (Sec. 2.3); node-hours become integer milli-node-hours."""
 
@@ -385,12 +416,14 @@ class Settings(Keys):
     jobs: Limits = Limits()
     project: ProjectKeys
     communication: Communication = Communication()
+    checkers: CheckersConfig = CheckersConfig()
     acceptance: Acceptance
     ranking: Ranking = Ranking()
     packing: Packing = Packing()
     evaluation: Evaluation = Evaluation()
     digest: DigestConfig = DigestConfig()
     wandb: Wandb | None = None
+    library: LibraryKeys = LibraryKeys()
 
     def wandb_run(self, trial: str) -> str:
         """Return the W&B run id of a trial: ``<lab instance>--<trial id>`` (D-072, Q-UI-19).
@@ -521,6 +554,10 @@ POOLED = {
     "baseline",
     "boundary_test",
 }  # pay from the problem pool
+REVIEW_KINDS = {
+    "review_test",
+    "skeptic_rerun",
+}  # pay from ``budget.review`` of the problem, never from a pool or an allocation
 FILE_CAP = 4096  # bytes of a started or exit file
 # PROVISIONAL, needs site check S3 (docs/notes/research/2026-12-15_adversarial_check.md, Sec. 5): how close
 # to the end of a job that Slurm ended for its walltime (``TIMEOUT``) or a dying node (``NODE_FAIL``) a
@@ -586,6 +623,18 @@ class SubmitTrial(Strict):
     approach: ident("A")
 
 
+class SubmitCheckerTrial(Strict):
+    """Arguments of ``submit_checker_trial`` (spec Sec. 5.2): a skeptic gives only ``rerun``; a reviewer ``template`` and ``seeds`` (and ``overrides``).
+
+    :meth:`Submission.submit_checker_trial` refuses the other shape.
+    """
+
+    rerun: ident("T") | None = Field(None, description="Skeptic only: one trial of your audit's target to run again, with its template, overrides, seed, steps and commit.")  # fmt: skip
+    template: str | None = Field(None, description="Reviewer only: the trial template to run at the head of your range.")  # fmt: skip
+    overrides: list[str] = Field(default_factory=list, description="Reviewer only: Hydra key=value overrides.")  # fmt: skip
+    seeds: list[int] | None = Field(None, description="Reviewer only: distinct seeds, one run each.")  # fmt: skip
+
+
 class CancelTrial(Strict):
     """Arguments of ``cancel_trial`` (spec Sec. 5.2)."""
 
@@ -629,6 +678,9 @@ class Submission:
         (:meth:`prepare_submit`). ``None`` (tests) gives ``fetch`` no bundle.
     clock : callable
         ``clock() -> datetime`` (UTC); every wait and expiry of this class reads it, so a test sets the time.
+    library : Library, optional
+        From phase 2, the fetched range's ``# Ref:`` comments are checked against it (:meth:`submit_trial`); also the citation
+        check of ``FlowTools`` (one library, owned here).
     """
 
     def __init__(
@@ -636,7 +688,7 @@ class Submission:
         events: JsonlLog, decisions: JsonlLog, clients: dict[str, httpx.Client],
         agent_state: Callable[[str], str], fetch: Callable[[Agent, Approach, Path | None], str], provenance: dict[str, Any],
         bundle: Callable[[Agent, Approach], Path] | None = None, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        folder_over: Callable[[str], str | None] = lambda agent: None,
+        folder_over: Callable[[str], str | None] = lambda agent: None, library: Library | None = None,
     ) -> None:  # fmt: skip
         if site.site not in lab.budget.project:
             raise ValueError(f"budget.project has no entry for the site {site.site!r}")
@@ -648,7 +700,12 @@ class Submission:
         self.state_dir, self.root = private / "state", root
         self.events, self.decisions, self.clients = events, decisions, clients
         self.agent_state, self.fetch, self.provenance = agent_state, fetch, provenance
-        self.bundle, self.clock, self.folder_over = bundle, clock, folder_over
+        self.bundle, self.clock, self.folder_over, self.library = (
+            bundle,
+            clock,
+            folder_over,
+            library,
+        )
         self.runs: dict[str, RunRecord] = {}
         self.last: dict[
             str, dict[str, Any]
@@ -967,6 +1024,14 @@ class Submission:
             if d.kind == "budget_allocation" and d.value["problem"] == problem
         }
 
+    def review_budget(self, problem: Problem) -> int:
+        """Return ``budget.review`` of a problem in milli-node-hours: the lab's setting plus every approved ``review_node_hours`` extension (spec Sec. 5.5.1)."""
+        return self.lab.budget.review + sum(
+            PoolExtension.model_validate(d.value).review_node_hours_milli
+            for d in read_decisions(self.decisions.path)
+            if d.kind == "pool_extension" and d.target == problem.id
+        )
+
     def check_budgets(
         self,
         kind: str,
@@ -983,7 +1048,8 @@ class Submission:
         Raises
         ------
         Refusal
-            ``budget_problem``, ``budget_student``, ``budget_site`` or ``budget_review``.
+            ``budget_problem``, ``budget_student``, ``budget_site`` or ``budget_review`` (a checker's
+            ``review_test`` or ``skeptic_rerun``; the review budget is tested after the site's).
         """
         pool = self.pool(problem)
         if kind in POOLED:
@@ -1008,7 +1074,10 @@ class Submission:
             raise Refusal(
                 "budget_site", f"the project's budget at {self.site.site} is used up"
             )
-        # EXTENSION (Phase 2): kind review_test and skeptic_rerun check budget.review per problem.
+        if kind in REVIEW_KINDS:
+            used, _ = self.spent(kinds=REVIEW_KINDS, problem=problem.id)
+            if used + need_milli > (granted := self.review_budget(problem)):
+                raise Refusal("budget_review", f"the review budget of {problem.id} has {max(granted - used, 0) / 1000:g} node-hours left; this call needs {need_milli / 1000:g}. If you cannot finish without this run, do the checks that need none and stop: the lab keeps your assignment open and resumes you once more is approved")  # fmt: skip
 
     # ----------------------------------------------------------------------------- tools
 
@@ -1016,7 +1085,7 @@ class Submission:
         """Return this package's tools for :func:`autoresearch.lab_tools.make_handler`.
 
         A skeptic or reviewer gets neither the tool in its list nor a call through (``role``,
-        spec Sec. 5.3 gate 1) until Phase 2 builds their kinds.
+        spec Sec. 5.3 gate 1); from phase 2 their trial tool is :meth:`autoresearch.checkers.Checkers.tools`'s ``submit_checker_trial``.
         """
         students = frozenset({"student"})
         return [
@@ -1051,8 +1120,7 @@ class Submission:
         """
         if reason := self.folder_over(agent.lab_id):
             raise Refusal("folder_over", reason)
-        # Gate 1. EXTENSION (Phase 2): a skeptic's `skeptic_rerun` and a reviewer's `review_test`
-        # (budget.review, no fetch for the skeptic) are added here, and to :meth:`tools`.
+        # Gate 1.
         approach, _ = self.find(Approach, arguments.approach)
         if approach.student != agent.lab_id:
             raise Refusal(
@@ -1075,7 +1143,23 @@ class Submission:
                 "invalid",
                 f"{approach.trial_steps} steps are more than the template's {template.max_steps}",
             )
-        seeds, cap = arguments.seeds, 4 * self.site.gpus_per_node
+        return (
+            approach,
+            template,
+            self.check_inputs(template, arguments.seeds, arguments.overrides),
+        )
+
+    def check_inputs(
+        self, template: Template, seeds: list[int], texts: list[str]
+    ) -> dict[str, Any]:
+        """Gate 1's seed check and gate 2 (Sec. 5.3), for a student and for a reviewer: return the parsed overrides.
+
+        Raises
+        ------
+        Refusal
+            ``invalid``: not 1 to ``4 * gpus_per_node`` distinct non-negative seeds, an override twice, or one the gates refuse.
+        """
+        cap = 4 * self.site.gpus_per_node
         if (
             not 1 <= len(seeds) <= cap
             or len(set(seeds)) != len(seeds)
@@ -1084,9 +1168,8 @@ class Submission:
             raise Refusal(
                 "invalid", f"seeds are 1 to {cap} distinct integers of at least 0"
             )
-        # Gate 2: overrides.
-        try:
-            parsed = [parse_override(text) for text in arguments.overrides]
+        try:  # Gate 2: overrides.
+            parsed = [parse_override(text) for text in texts]
             overrides = dict(parsed)
             if len(overrides) != len(parsed):
                 raise ValueError("an override key is given twice")
@@ -1095,7 +1178,7 @@ class Submission:
             )
         except ValueError as error:
             raise Refusal("invalid", str(error)) from error
-        return approach, template, overrides
+        return overrides
 
     def gate3[**Args, Result](
         self, step: Callable[Args, Result], *arguments: Args.args
@@ -1143,6 +1226,13 @@ class Submission:
             commit = self.gate3(
                 self.fetch, agent, approach, bundle
             )  # gate 3 (the lab derives the ref; the caller names none)
+            if (
+                self.library is not None and self.lab.lab.phase >= 2
+            ):  # gate 3.6, phase2 Sec. 2.10: flags, never refuses; the range is what the approach's previous commit lacks
+                before = next((r.commit for r in reversed(self.runs.values()) if r.kind == "agent" and r.approach == approach.id), f"refs/heads/{self.lab.project.main_branch}")  # fmt: skip
+                self.library.flag_citations(
+                    self.root / "project", before, commit, agent.lab_id
+                )
         finally:
             if bundle is not None:
                 bundle.unlink(
@@ -1175,6 +1265,76 @@ class Submission:
         if large:
             self.request_approval(agent.lab_id, approach.id, trials)
         # Gate 10: the job slot and the holds are evaluated now, so the answer shows what waits.
+        self.promote()
+        return {
+            "trials": [{"id": t, "state": self.state(t), "waiting_for": self.last[t]["waiting_for"]} for t in trials],
+            "reserved_node_hours": total / 1000,
+        }  # fmt: skip
+
+    def submit_checker_trial(
+        self, agent: Agent, arguments: SubmitCheckerTrial, assignment: Assignment
+    ) -> dict[str, Any]:
+        """Run a checker's ``submit_checker_trial`` (spec Sec. 5.3, gate 1; Sec. 5.5.1, item 5): gates 1, 2, 4, 7 and 10, with no fetch and no approval.
+
+        * **Skeptic:** ``rerun`` names one trial of its assignment's inputs; the lab copies that trial's template, overrides, seed, steps
+          and commit, as kind ``skeptic_rerun``, once per assignment (a call refused for its budget does not use it, and a run that a lab
+          fault ended and the lab retried does not count).
+        * **Reviewer:** ``template``, ``seeds`` and ``overrides`` as a student's, run at the head of its range as kind ``review_test``
+          on branch ``review/<RV id>``, with the template's ``max_steps``. Running at a commit of that branch that changes only test
+          files is package C's.
+
+        Both are charged to ``budget.review`` of the assignment's problem (gate 7). A call refused with ``budget_review`` leaves
+        ``state/agents/<id>/budget_needed``, which :class:`~autoresearch.checkers.Checkers` reads at the checker's limit (item 3). Gate 9
+        (large compute) is a student's: a checker's runs are bounded by ``budget.review``. The caller is
+        :meth:`autoresearch.checkers.Checkers.submit_trial`, which has found ``assignment`` and refused a checker whose record is written.
+
+        Raises
+        ------
+        Refusal
+            ``folder_over``, ``paused``, ``invalid`` (arguments of the wrong role, a trial that is not the assignment's, a second
+            rerun) or ``budget_review``.
+        """
+        if reason := self.folder_over(agent.lab_id):
+            raise Refusal("folder_over", reason)
+        if self.agent_state(agent.lab_id) == "paused":
+            raise Refusal("paused", "you are paused; wait for the lab to resume you")
+        problem, _ = self.find(Problem, assignment.problem)
+        own = [(t, r) for t, r in self.runs.items() if r.student == agent.lab_id]
+        if agent.role == "skeptic":
+            if arguments.rerun is None or arguments.template or arguments.seeds or arguments.overrides:  # fmt: skip
+                raise Refusal("invalid", "a skeptic's submit_checker_trial gives only rerun: one trial of your audit's target")  # fmt: skip
+            source = self.runs.get(arguments.rerun)
+            if source is None or source.kind != "agent" or arguments.rerun not in assignment.inputs or source.template not in self.lab.templates:  # fmt: skip
+                raise Refusal("invalid", f"{arguments.rerun} is not a trial of {assignment.target} that you can run again")  # fmt: skip
+            retried = {r.retry_of for r in self.runs.values() if r.retry_of}
+            if any(r.kind == "skeptic_rerun" and t not in retried for t, r in own):
+                raise Refusal("invalid", "you have made your one rerun")
+            kind, name, seeds, steps, commit, branch, approach = "skeptic_rerun", source.template, [source.seed], source.steps, source.commit, source.branch, source.approach  # fmt: skip
+            overrides = dict(parse_override(text) for text in source.overrides)
+        else:
+            if arguments.rerun or arguments.template is None or arguments.seeds is None:
+                raise Refusal("invalid", "a reviewer's submit_checker_trial gives template, seeds and overrides, and no rerun")  # fmt: skip
+            if (template := self.lab.templates.get(arguments.template)) is None:
+                raise Refusal("invalid", f"no template {arguments.template!r}")
+            overrides = self.check_inputs(
+                template, arguments.seeds, arguments.overrides
+            )
+            kind, name, seeds, steps, approach = "review_test", arguments.template, arguments.seeds, template.max_steps, None  # fmt: skip
+            commit, branch = (
+                assignment.target.split("..")[1],
+                "review/" + agent.lab_id.removeprefix("reviewer-"),
+            )
+        template = self.lab.templates[name]
+        _, total = self.quote(
+            template, steps, seeds, observed_s=self.observed_s(commit, name, steps)
+        )
+        try:
+            self.check_budgets(kind, problem, None, total, len(seeds))
+        except Refusal as refusal:
+            if refusal.code == "budget_review":
+                write_durable(self.state_dir / "agents" / agent.lab_id / BUDGET_NEEDED, json.dumps({"problem": problem.id, "need_milli": total, "after": len(read_decisions(self.decisions.path))}))  # fmt: skip
+            raise
+        trials = self.add_batch(kind, template=name, overrides=overrides, seeds=seeds, steps=steps, commit=commit, branch=branch, problem=problem.id, approach=approach, student=agent.lab_id)  # fmt: skip
         self.promote()
         return {
             "trials": [{"id": t, "state": self.state(t), "waiting_for": self.last[t]["waiting_for"]} for t in trials],
@@ -2400,7 +2560,7 @@ class Submission:
         at a later pass if the budget allows. The approval of gate 9 is not asked again: the call was
         approved with the original. The failed trial is left out of its student's counter
         (:data:`LAB_FAULTS`) and the retry is charged like any trial of the student, so the student pays
-        once for one result; both are charged to the pool and the site. Each trial is retried once:
+        once for one result; both are charged to the pool and the site (a checker's run, kind ``review_test`` or ``skeptic_rerun``, has no allocation and is charged to ``budget.review``). Each trial is retried once:
         a retry that fails again is not retried and the student resubmits (my reading of "retries", which
         the spec does not bound). A ``lab_io`` failure of a read (no ``exit`` was seen, so ``finished_at`` is unset) is
         retried only once its batch's job has ended: the trial may still run in it (its files could not be
@@ -2423,7 +2583,7 @@ class Submission:
             )
             need = sum(self.job_milli(self.job_walltime(self.lab.templates[template], steps, len(trials[i : i + size]), observed), len(trials[i : i + size])) for i in range(0, len(trials), size))  # fmt: skip
             try:
-                self.check_budgets(kind, self.find(Problem, problem)[0], student, need, len(trials))  # fmt: skip
+                self.check_budgets(kind, self.find(Problem, problem)[0], None if kind in REVIEW_KINDS else student, need, len(trials))  # fmt: skip
             except Refusal as refusal:
                 if trials[0] not in self.retry_refused:
                     self.retry_refused.add(trials[0])

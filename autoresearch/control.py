@@ -66,6 +66,9 @@ from autoresearch.pings import emit
 from autoresearch.proxy import Agent, serve_unix
 from autoresearch.records import RunRecord, Time, read_record
 from autoresearch.sessions import (
+    CHECKER_DONE,
+    CHECKER_ROLES,
+    CHECKER_WAITING,
     FUTURE_SKEW_S,
     AdmissionDelayed,
     Sessions,
@@ -114,6 +117,18 @@ WIND_DOWN_TEXT = (
     "of where you are. When you are done, call the lab tool wound_down. "
     "You have {minutes:g} minutes; after that your session is ended and resumed later."
 )
+LIMIT_TEXTS = {
+    "limit_reached": (
+        "[lab] You have reached a limit of your assignment (tool calls or minutes). Please finish your current step now: if you can "
+        "submit your record, do. When you are done, call the lab tool wound_down. You have {minutes:g} minutes; after that your session "
+        "is ended and the lab writes the record."
+    ),
+    "budget_review": (
+        "[lab] The review budget has no room for the run you asked for, and you have reached a limit. Please finish your current step now. "
+        "If your record is complete, submit it now; otherwise stop. The lab resumes you after the extra review budget is approved. "
+        "When you are done, call the lab tool wound_down. You have {minutes:g} minutes; after that your session is ended."
+    ),
+}  # a checker at its limit (spec Sec. 5.5.1, item 3); keyed by the ``stop_reason``
 REPLACE_TEXT = (
     "[lab] Your approach has ended and a fresh student takes over your slot. Please finish your current step now. "
     "When you are done, call the lab tool wound_down. "
@@ -553,6 +568,8 @@ class Control:
         Whether a student's trial or a candidate is in flight (:meth:`~autoresearch.lab_view.LabView.in_flight`), :meth:`idle`.
     held : Callable[[str], str]
         The id of a request in which the postdoc holds a student, or ``""`` (:meth:`~autoresearch.lab_view.LabView.held`), :meth:`idle`.
+    over_limit : Callable[[str], str | None]
+        Why a checker must stop, ``limit_reached`` or ``budget_review``, or ``None`` (:meth:`~autoresearch.checkers.Checkers.over_limit`), :meth:`end_checkers`.
 
     Attributes
     ----------
@@ -576,7 +593,10 @@ class Control:
         in_flight: Callable[[], bool] = bool,
         held: Callable[[str], str] = lambda student: "",
         evaluating: Callable[[str], bool] = lambda student: False,
+        over_limit: Callable[[str], str | None] = lambda agent: None,
     ) -> None:
+        self.over_limit = over_limit
+        self._ending: set[str] = set()  # checkers :meth:`end_checkers` is stopping now
         self.sessions, self.events, self.usage, self.finished, self.abandon = (
             sessions,
             events,
@@ -838,7 +858,7 @@ class Control:
             record = self.sessions.read_record(
                 agent_id
             )  # written before the call: ``replaced`` says what follows
-            text = (REPLACE_TEXT if record.state == "replaced" else WIND_DOWN_TEXT).format(minutes=seconds / 60)  # fmt: skip
+            text = (REPLACE_TEXT if record.state == "replaced" else LIMIT_TEXTS.get(record.stop_reason, WIND_DOWN_TEXT)).format(minutes=seconds / 60)  # fmt: skip
             reply = self.sessions.api.post(
                 "/api/v1/messages", json={"to": f"agent:{record.lab_api_agent_id}", "text": text},
                 headers={"X-Agent-Id": self.sessions.lab_manager_api_id()},
@@ -878,7 +898,7 @@ class Control:
         Raises
         ------
         ValueError
-            If the agent is unknown, ``replaced``, running, or a replace successor never started (run ``replace`` again).
+            If the agent is unknown, ``replaced``, running, a checker whose assignment is over (``submitted`` or ``limit_reached``), or a replace successor never started (run ``replace`` again).
         """
         records, _ = self.sessions.load()
         # Replace successors that never started (the socket was refused): successor -> the agent it replaces.
@@ -891,15 +911,33 @@ class Control:
                 raise ValueError(f"{agent} was replaced and cannot be resumed")
             if records[agent].state == "running":
                 raise ValueError(f"{agent} is running")
+            if (
+                role_of(agent) in CHECKER_ROLES
+                and records[agent].state == "stopped"
+                and records[agent].stop_reason in CHECKER_DONE
+            ):
+                raise ValueError(
+                    f"{agent} is a checker whose assignment is over ({records[agent].stop_reason}); it cannot be resumed"
+                )
             if agent in unstarted:
                 raise ValueError(f"{agent} is the successor of {unstarted[agent]} and was never started (its proxy socket was refused); run replace {unstarted[agent]} again")  # fmt: skip
+        # A checker waiting for a slot, or done, starts only through ``start_checkers`` (one session per role, spec Sec. 5.5.1).
+        queued = {
+            a
+            for a, r in records.items()
+            if role_of(a) in CHECKER_ROLES
+            and r.state == "stopped"
+            and r.stop_reason in (*CHECKER_WAITING, *CHECKER_DONE)
+        }
         wanted = (
             [agent]
             if agent
             else [
                 a
                 for a, r in records.items()
-                if r.state in ("paused", "stopped") and a not in unstarted
+                if r.state in ("paused", "stopped")
+                and a not in unstarted
+                and a not in queued
             ]
         )  # drain decides which of them may start (a HELD pause only for the owner's resume <agent>)
         with self._lock:
@@ -1317,6 +1355,50 @@ class Control:
             begun.append(future)
         return begun
 
+    def start_checkers(self) -> None:
+        """Start the checkers the queue admits (spec Sec. 5.5.1, item 2): per role the oldest waiting one when the role's slot is free.
+
+        Not while the lab is paused. Each gets its proxy socket and goes through :meth:`drain`, which asks for memory and reports a start that
+        fails. A checker that failed to start is not tried again until the next cold start (``Sessions.checker_queue``).
+        """
+        if read_pause(self.state) is not None:
+            return
+        with self._lock:
+            queued = {q for _, q in self.queue} | self._starting
+        for agent_id in self.sessions.checker_queue(self.sessions.load()[0]):
+            if agent_id not in queued:
+                self.add_agent(self.sessions.proxy_agent(agent_id))
+                with self._lock:
+                    self.queue.append((self.clock(), agent_id))
+
+    def end_checkers(self) -> None:
+        """Stop each running checker that is over its limit, in a worker thread (a wind-down waits for the agent: not in the cycle's), and tell the owner (spec Sec. 5.5.1, item 3).
+
+        The session is stopped with the reason ``over_limit`` gave (``limit_reached``, or ``budget_review``, which writes no record and keeps the assignment
+        open). Then ``checker.limit_reached`` goes to the owner, and, for ``budget_review``, as news to the postdoc (``data.agent``). ``Checkers.step``
+        writes the lab's record once the wind-down has ended.
+        """
+        for agent_id, record in self.sessions.load()[0].items():
+            if (
+                record.state != "running"
+                or role_of(agent_id) not in CHECKER_ROLES
+                or agent_id in self._ending
+                or not (reason := self.over_limit(agent_id))
+            ):
+                continue
+            self._ending.add(agent_id)
+
+            def end(agent_id: str = agent_id, reason: str = reason) -> None:
+                try:
+                    self.sessions.stop(
+                        agent_id, reason=reason, wind_down=self.wind_down
+                    )
+                    emit(self.events, "checker.limit_reached", agent_id, f"{agent_id} reached a limit of its assignment ({reason})", data={"checker": agent_id, "reason": reason, **({"agent": "postdoc"} if reason == "budget_review" else {})})  # fmt: skip
+                finally:
+                    self._ending.discard(agent_id)
+
+            self._retire_pool.submit(self._try, end)
+
     def finish_wind_downs(self) -> list[str]:
         """Cold start, after ``resume_all``: finish the wind-downs that a crash of the lab manager interrupted; return the agents.
 
@@ -1637,9 +1719,11 @@ class Control:
         parts = (
             self.usage_cycle,
             self._watchdog_when_due,
+            self.start_checkers,
             self.drain,
             self.wake,
             self.retire,
+            self.end_checkers,
             self.idle,
         )
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):

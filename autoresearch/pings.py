@@ -111,7 +111,12 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.replaced": ("journal", False, "research"),  # the postdoc is told that a student was replaced, that its open requests were closed, and that the successor needs a share (D-081) (``FlowTools.close_replaced``; ``lab_view.ADDRESSED``)
     "request.replied": ("journal", False, "research"),  # a reply in a request's thread: the postdoc's wakes the idle student that asked, a student's wakes the idle postdoc; also the postdoc's agreement or objection (``FlowTools.reply_request``, ``agree_approach``; D-078)
     "request.opened": ("journal", False, "research"),  # a student's request, report or approach note reached the postdoc: wakes an idle postdoc (``FlowTools.open_request``; ``lab_view.ADDRESSED``; D-078)
+    "citation.flagged": ("journal", False, "research"),  # a fetched commit cites a key the library lacks or has not verified in a ``# Ref:`` comment: news for its author and, as a second event, the postdoc (``Library.flag_citations``; ``lab_view.ADDRESSED``)
     "relay.sent": ("journal", False, "research"),
+    "checker.limit_reached": ("owner", False, "operations"),  # a checker reached ``max_tool_calls`` or ``max_minutes`` and the lab wrote its record; with ``data.reason: budget_review`` it wrote none and keeps the assignment open, and ``data.agent: postdoc`` makes it news for the postdoc (``Control.end_checkers``; spec Sec. 5.5.1)
+    "audit.submitted": ("journal", False, "research"),  # a checker's record (or the lab's, at a limit) reached its addressee ``data.agent`` (``Checkers.store``; ``lab_view.ADDRESSED``)
+    "review.submitted": ("journal", False, "research"),
+    "investigation.submitted": ("journal", False, "research"),
     "intent.notice": ("journal", False, "research"),  # the pre-flight answer of a peer's intent names the receiver's approach (same approach) or problem (addresses, informs): news for the receiver (``data.agent``; ``FlowTools.answer_preflight``; ``lab_view.ADDRESSED``; phase 2)
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip

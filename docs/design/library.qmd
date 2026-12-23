@@ -1,0 +1,148 @@
+---
+title: "The reference library and the citation check"
+subtitle: "How the lab verifies a reference, and how a fabricated citation is stopped"
+---
+
+Agents have no network, so a reference an agent cites is only as good as the agent's memory. Package B of the Phase 2 build
+gives the lab a library of references that the lab itself checks against arXiv and Crossref, and two places where it uses
+that check: a report that cites a key that is not verified is refused, and a commit that cites such a key in a code comment is
+flagged. The code is one module, `autoresearch/library.py`. The section numbers refer to the interface specification,
+revision 6 (`docs/notes/plans/interface_spec.md`) and the Phase 2 plan (`docs/notes/plans/phase2.md`), Sections 2.9 and 2.10.
+Everything here is offered from `lab.phase` 2 on; at phase 1 no library tool exists and no existing behaviour changes.
+
+## 1. What is stored
+
+The library is a git repository like the notebook (`paths.library`; `serve` is its only writer; agents mount it read-only).
+
+| File | Holds |
+| --- | --- |
+| `references.bib` | One BibTeX entry per paper. The lab writes the identifier fields (`eprint` and `archiveprefix` for an arXiv id, `doi`, or `url`) and, once verified, `lab_verified = {<who> <time>}`. |
+| `lookups.json` | What arXiv or Crossref answered for each identifier (title, authors, year, time), so an identifier is looked up once. |
+| `evidence/<key>/<n>.md` | Evidence cards: a verified key, the place in the paper, and the claim, written as a quoted block (R-SHOW). |
+
+A key is 3 to 64 letters, digits and underscores starting with a letter (a key the lab makes from a source's record gets the
+prefix `ref` if it would start otherwise, and a letter suffix `a` to `z` if it is taken; after that the call is refused). It has no hyphen, so a key is never mistaken for a lab
+id (`T-000123`, `C-P-001-01`). An agent's BibTeX is reduced to the fields `title`, `author`, `year`, `journal`, `booktitle`,
+`volume`, `number`, `pages` and `publisher`; the identifier fields and `lab_verified` are the lab's, so an agent cannot write
+"verified" into its own entry (tested). The library writes every value as `{value}`, so the one brace rule (`check_braces`,
+in the writer and on an agent's BibTeX) is that braces must nest, and a DOI or URL with a brace, backslash, quote or space is
+refused. Agent text stored in the library (identifier, BibTeX values, evidence text) may not name a hidden run id, checked on
+the parsed values, so `"H-" # "000123"` is caught.
+
+## 2. The four tools
+
+| Tool | What it does |
+| --- | --- |
+| `library_add(identifier, bibtex?)` | Adds an entry, unverified. The identifier is an arXiv id (also `arXiv:`, an `arxiv.org/abs` or `pdf` URL, with or without a version), a DOI (also a `doi.org` URL) or a plain `http(s)` URL. The same identifier twice is one entry: a verified entry is never changed, an unverified one takes the new fields. A key that names another reference is refused. Without `bibtex` the lab writes the entry from the source's own record (so it is still `verified: false` until `library_verify` runs, which then finds the answer in the cache). A plain URL needs `bibtex`. |
+| `library_verify(key)` | Compares the entry with the source's record; see Section 3. Returns `verified`, `state` and `mismatch`. |
+| `add_evidence_card(key, place, claim)` | Needs a verified key (`unverified_reference` otherwise). |
+| `library_search(query)` | Entries whose key, title, authors or year contain every word of the query (at most 20). |
+
+`library_verify` returns `state` as one of `verified`, `mismatch` (the source answered and the entry differs from it, or the
+source has no such record), `could_not_verify` (the source could not be asked or its answer could not be read; nothing is known,
+nothing is cached, and the same call may be tried again later) or `needs_professor` (a plain URL). A network failure is never a pass.
+
+## 3. The lookup and the rule
+
+The rule is the one SP-lookup measured (`docs/notes/research/2026-12-22_phase2_spikes.md`; 20 real references passed, 5 altered
+ones were refused):
+
+1. **Fetch.** By arXiv id from `https://export.arxiv.org/api/query?id_list=<id>`, by DOI from `https://api.crossref.org/works/<doi>`.
+2. **Title.** The normalised titles' `difflib.SequenceMatcher` ratio must be at least 0.9. Normalising drops markup, accents and
+   punctuation and case-folds; letters of any script are kept. A title with nothing comparable after that (no letter or digit)
+   never matches, because two empty strings would score 1.0.
+3. **First author.** The entry's first author's surname must end the source's first author's name, on whole words. A trailing
+   `Jr`, `Sr`, `II`, `III` or `IV` is ignored on both sides (`Martin Luther King Jr.` and `King, Jr., Martin Luther` agree).
+4. **Other authors.** Every other author the entry names must end the name of some author of the source (`others` is skipped).
+   This goes one step beyond the spike, which matched the first author only; the spec says "author surnames". It catches an
+   invented co-author. It is one of the limits listed in Section 8.
+
+Where the lookup runs and what it sends:
+
+- It runs in `serve`'s process, in the tool's `prepare` step (`lab_tools.Tool.prepare`), so the lab's lock is not held while a
+  request is in flight; the result is stored under the lock afterwards. Never in an agent's container.
+- It sends only the identifier the agent gave, in the URL, with the client name `lab-reference-check/1.0`. No owner name, e-mail
+  or project name is sent. If `library.contact` of `lab.yaml` holds an address, it is added to the client name for Crossref only
+  (Crossref's "polite" pool; arXiv is not sent it).
+- arXiv requests are at least 3 s apart across all callers (arXiv's user manual); Crossref requests are not delayed.
+- Redirects are not followed, the environment's proxy settings are ignored (`trust_env=False`), an answer over 1 MB is refused,
+  one lookup ends after 60 s in all, and the request the client made must be the one asked for (a DOI with a `.` or `..`
+  path segment is refused at the door, and the answer's path is checked to be `/works/<doi>`).
+- An arXiv answer is a record only if its entry's id starts with `arxiv.org/abs/`; an error is an entry whose id is
+  `/api/errors#...` and is `not_found`.
+- arXiv's Atom reply is parsed with `defusedxml` and `forbid_dtd=True`; a reply with a DTD or an entity is `could_not_verify`.
+- A plain URL is never opened. Only the professor verifies it (Section 5).
+
+## 4. The citation check
+
+`Library.unverified(keys)` says which keys are not in the library or not verified; it reads the library only and never uses the
+network. Three callers use it:
+
+1. **`submit_report`** (`unverified_reference`). After the number check, every key in `references` must be verified; the refusal
+   names each key and why. Phase 1 does not check `references`.
+2. **`post_idea_note`.** From phase 2 an entry of `prompted_by` that looks like a key (no hyphen) is a library key and must be
+   verified (`unverified_reference`); lab ids are checked as before. At phase 1 a key is `not_found` as before.
+3. **The `# Ref:` scan at a fetch** (event `citation.flagged`, Section 6).
+
+## 5. The console form
+
+On the dashboard, from phase 2, a section "References to check" lists each entry whose identifier is a plain URL and that is not
+verified: key, title, authors, year and the URL, all as plain text (never a live link, R-SHOW). Its button calls
+`Library.verify_url(key, who, shown)`; the form carries a hash of the entry as listed, and the call is refused if the entry has
+changed since, so a verification covers only what the owner saw. It writes `lab_verified = {professor <time>}` (`stand_in` on the stand-in's console). The form
+carries only the key, so no text of the owner reaches an agent through it. The owner is told to open the link and verify only
+if the title and authors are those of the page.
+
+## 6. The `# Ref:` scan
+
+`Submission.submit_trial` calls `Library.flag_citations` right after gate 3 returns the commit (phase 2 only). The range is
+`git diff` from the approach's previous agent-run commit (the main branch for the first) to the fetched commit; the scan reads the added lines
+that match `# Ref: <key>, <place>`. A key that is not in the library or not verified raises two journal events, never a ping:
+one for the commit's author and one for the postdoc (`data.agent`), listed in `lab_view.ADDRESSED` so each reads it as news.
+The summary names only tokens of the key form; any other token is counted, not named, so no free agent text reaches a news line.
+The scan never refuses the fetch, and a diff git cannot make is logged and skipped. A key is flagged once per commit while `serve` runs. Package C reads the
+journal events of a reviewed range for the reviewer's input; this package writes them.
+
+## 7. Choices
+
+**BibTeX parser: `pybtex` 0.26.1.** It parses an entry into fields and into authors with their last names (`Person.last_names`, the
+form "Last, First" and "First Last", von parts and braces), and its `Text.from_latex` turns `M{\"u}ller` into `Müller` before
+matching. `bibtexparser` 2.1.0 is also available; it was not run here. It splits names only through a middleware that a caller assembles, and `pybtex` does the names and the LaTeX decoding in one package, so `pybtex` was the choice that needed less code of ours. `pybtex` runs under the test suite's `filterwarnings = error`.
+One finding: `pybtex`'s writer LaTeX-encodes every value on output (`_` becomes `\_`) and its parser keeps the escape, so a file
+rewritten from parsed data doubles the escapes on every write. The lab therefore writes the file itself (`bibtex_text`: one line per
+field, values as read) and uses `pybtex` to read; a test writes `Q_learning & {PDE}s: 100% of $x_1$` twice and finds it unchanged.
+A value from the source's own record has braces and backslashes removed before it is written; an agent's BibTeX with unbalanced
+braces is refused.
+
+**XML: `defusedxml` 0.7.1**, as SP-lookup advised, instead of the standard library's parser.
+
+**Dependencies added** to `pyproject.toml`: `pybtex>=0.24` and `defusedxml>=0.7`.
+
+**One more `lab.yaml` key, `library.contact`** (optional; the spec names no key for the contact address). Proposed, in spec Section 2.3.
+
+**`lab_git` decodes with `errors="replace"`.** An agent's file may hold bytes that are not UTF-8; without this a diff of it would
+raise, and the `# Ref:` scan would be skipped for exactly that file. The scan also passes `--text`, so a file git takes for binary
+(a NUL byte) is scanned too.
+
+## 8. Limits
+
+- A fabricated citation in a form other than the lab's two (a report's `references`, a `# Ref:` comment) is not found: a key in
+  free text of a report is the skeptic's to catch.
+- The match is on titles and surnames, not on years or venues. A real paper cited with the right title and authors but a wrong
+  claim about it passes: what a paper says is the skeptic's to check.
+- Names are compared as the letters of any script left after dropping accents and case; there is no transliteration, so a
+  name the source prints in one script and the entry in another is refused, never passed.
+- The flag's dedup set is in memory: after a restart of `serve` a commit that is fetched again may be flagged again (D-129).
+- The verified state is one field in the entry. If the owner edits `references.bib` by hand, the lab trusts the edit.
+
+## 9. Tests
+
+`tests/test_library.py` answers arXiv and Crossref from `httpx.MockTransport`, with some of SP-lookup's references (their real titles
+and authors) as fixtures; no test but the one marked `site` needs the internet. It covers: five real references pass (arXiv, DOI,
+`arXiv:` form, URL forms, a Crossref title with a scanning error); a wrong title, a wrong first author, an invented co-author, a
+swapped id, an id that does not exist and a DOI that does not exist are refused; a network failure, an error status and an entity
+attack are `could_not_verify` and are not cached; the cache serves a second request, also after a restart; arXiv requests are
+3 s apart; a lookup sends only the identifier and a generic name; a duplicate is merged; BibTeX cannot carry the lab's fields; a
+plain URL is never opened and only the console verifies it; `submit_report` and `post_idea_note` refuse unverified keys; the scan
+flags a commit and still fetches it; the console form; and that phase 1 offers no library tool. The `site` test asks the real
+servers for seven references (five real, two altered).

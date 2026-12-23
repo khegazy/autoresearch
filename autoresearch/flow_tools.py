@@ -39,6 +39,7 @@ from autoresearch.durable import read_jsonl
 from autoresearch.git_fetch import lab_git, tree_entries
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.lab_view import LabView, has_work
+from autoresearch.library import KEY
 from autoresearch.pings import _HIDDEN_ID, emit
 from autoresearch.proxy import Agent, check_humans
 from autoresearch.proxy import Refusal as ProxyRefusal
@@ -48,6 +49,7 @@ from autoresearch.records import (
     Alert,
     Amendment,
     Approach,
+    Audit,
     Checkpoint,
     Comment,
     Digest,
@@ -57,6 +59,7 @@ from autoresearch.records import (
     IdeaCard,
     IdeaNote,
     Intent,
+    Investigation,
     Objection,
     PreflightAnswer,
     Problem,
@@ -65,6 +68,7 @@ from autoresearch.records import (
     Question,
     Report,
     Request,
+    Review,
     Scope,
     Strict,
     Subject,
@@ -304,6 +308,7 @@ class ExtendPool(Strict):
     trials: int = Field(ge=0)
     days: int = Field(ge=0)
     reason: str
+    review_node_hours: float | None = Field(None, ge=0, description="Phase 2: node-hours to add to the problem's review budget (checkers' trials). Always asks the professor; the pool values above stay as they are if you give the current ones.")  # fmt: skip
 
 
 class WriteProblemStatement(tool_input(Problem, "A")):  # type: ignore[misc]
@@ -664,10 +669,23 @@ class FlowTools:
         Refusal
             ``not_found`` for an id that names nothing an author may cite (a hidden run included), ``invalid`` for a
             text over the caps (``records.IdeaNote``), a leading lab voice, more than 8 ``prompted_by`` entries, or an
-            originator the record's ``Originator`` type refuses. Library keys in ``prompted_by`` (spec Sec. 3.3) are
-            refused until the library tools exist: only lab ids are checked.
+            originator the record's ``Originator`` type refuses. From phase 2 a ``prompted_by`` entry that is not a lab id
+            may be a library key (spec Sec. 3.3), which must be verified (``unverified_reference``); at phase 1 it is
+            ``not_found`` like any other text.
         """
-        for cited in [*prompted_by, *([] if belongs_to == "outside" else [belongs_to])]:
+        keys = [
+            c
+            for c in prompted_by
+            if self.sub.library is not None
+            and self.sub.lab.lab.phase >= 2
+            and KEY.match(c)
+        ]  # a lab id has a hyphen, a key none
+        if keys:
+            self.sub.library.require(keys, "the idea note")
+        for cited in [
+            *(c for c in prompted_by if c not in keys),
+            *([] if belongs_to == "outside" else [belongs_to]),
+        ]:
             if not LAB_ID.fullmatch(cited) or not self.names(cited):  # an id, never a path or a glob pattern: ``names`` globs the notebook with it  # fmt: skip
                 raise Refusal("not_found", f"no {cited}")
         record = self.make(IdeaNote, id=next_id(self.sub.notebook, IdeaNote), originator=originator, created_at=utc_now(), idea=idea, prompted_by=prompted_by, belongs_to=belongs_to, professor_words=professor_words)  # fmt: skip
@@ -1050,6 +1068,9 @@ class FlowTools:
         | IdeaNote
         | Intent
         | Direction
+        | Audit
+        | Review
+        | Investigation
     ](cls: type[R], **fields: object) -> R:
         """Build a record, or refuse with ``invalid`` and the first thing wrong (the checks of the record's own model, such as the five lines of a summary)."""
         try:
@@ -1518,6 +1539,10 @@ class FlowTools:
                 "invalid",
                 "a table cell is a placeholder such as {{T-000123:rel_l2}} or the id of an existing record, with no other digit",
             )
+        if (
+            sub.library is not None and sub.lab.lab.phase >= 2
+        ):  # the citation check (Plan L550; spec Sec. 5.5.2 item 4.2)
+            sub.library.require(a.references, "the report")
         decisions = read_decisions(sub.decisions.path)
         returned = ("returned_by_postdoc", "sent_back_by_professor")
         own = [
@@ -1748,14 +1773,25 @@ class FlowTools:
         )
 
     def extend_pool(self, agent: Agent, a: ExtendPool) -> dict[str, Any]:
-        """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request."""
+        """Set a problem's pool to larger values: a decision within ``budget.problem.ceiling``, else a ``beyond_ceiling`` approval request.
+
+        ``review_node_hours`` (phase 2) adds to the problem's ``budget.review``, which pays for checkers' trials; it always files the
+        request (spec Sec. 5.5.1, item 3), and a checker held for review budget resumes once it is approved (``Checkers.step``).
+        """
         sub = self.sub
         problem, body = sub.find(Problem, a.problem)
+        if a.review_node_hours is not None and sub.lab.lab.phase < 2:
+            raise Refusal("not_offered", "review_node_hours is offered from phase 2")
         try:
             change = {
                 "node_hours_milli": milli(a.node_hours),
                 "trials": a.trials,
                 "days": a.days,
+                **(
+                    {}
+                    if a.review_node_hours is None
+                    else {"review_node_hours_milli": milli(a.review_node_hours)}
+                ),
             }
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
@@ -1770,6 +1806,7 @@ class FlowTools:
             change["node_hours_milli"] <= ceiling.node_hours
             and a.trials <= ceiling.trials
             and a.days <= ceiling.days
+            and a.review_node_hours is None
         ):
             append_decision(
                 sub.decisions,
@@ -1881,6 +1918,9 @@ class FlowTools:
     def apply_approved(self) -> None:
         """Apply each approved allocation and pool extension once (a decision with ``approval: AR-id``).
 
+        An extension writes the larger of the requested and the current pool values, so an approval that arrives after another extension
+        cannot lower the pool.
+
         The request is applied only if the professor's decision names the request as it is, the problem is as
         it was, and an allocation still fits the pool (:meth:`check_shares`: another share may have been made
         since it was filed). Otherwise the lab writes a ``stale`` approval entry with the reason, so the
@@ -1908,7 +1948,13 @@ class FlowTools:
             if reason:
                 append_decision(sub.decisions, kind="approval", by="lab_manager", target=request.id, value="stale", reason=reason, request_sha256=request.sha256)  # fmt: skip
                 continue
-            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**subject.change, "approval": request.id})  # fmt: skip
+            change = subject.change
+            if (
+                kind == "pool_extension"
+            ):  # the pool only grows: a later extension may have raised it past what this one asked
+                now = sub.pool(problem)
+                change = {**change, "node_hours_milli": max(change["node_hours_milli"], now.node_hours), "trials": max(change["trials"], now.trials), "days": max(change["days"], now.days)}  # fmt: skip
+            append_decision(sub.decisions, kind=kind, by="lab_manager", target=subject.target, value={**change, "approval": request.id})  # fmt: skip
             if kind == "budget_allocation" and has_work(subject.change):
                 emit(sub.events, "budget.allocated", problem.id, f"the approved share of {problem.id} for {subject.target} is applied", data={"agent": subject.target})  # fmt: skip
 
