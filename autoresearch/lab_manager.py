@@ -661,9 +661,16 @@ async def serve(
     )  # refuses a scripted command with a real token, and the reverse
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
-    copied = [materials, *(Path(p) for t in (raw.get("templates") or {}).values() for p in t.get("data", []))]  # what a copy or a trial's mount shows a container: the stand-in's materials and every template's data  # fmt: skip
+    wandb_key = (raw.get("wandb") or {}).get(
+        "key_file"
+    )  # relative to the private repository; the owner's rule: it never enters a container
+    also_refused = [materials, *(Path(p) for t in (raw.get("templates") or {}).values() for p in t.get("data", []))]  # what a copy or a trial's mount shows a container  # fmt: skip
+    if wandb_key:  # its folder, unless the file lies in the private repository itself (which as a whole is allowed)
+        also_refused.append(
+            (private / wandb_key).parent if "/" in wandb_key else private / wandb_key
+        )
     for slot, script in lab.lab_manager.scripted.items():
-        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state, copied))  # a bad role file stops serve before it holds the lock  # fmt: skip
+        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state, also_refused))  # a bad role file stops serve before it holds the lock  # fmt: skip
         logger.warning("TEST LAB (owner only, never in an event): lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
@@ -790,7 +797,7 @@ async def serve(
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, copied=copied, api=api,
+            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, also_refused=also_refused, api=api,
             standin_password=draw_standin_password(private / "secrets") if standin else None,  # drawn at every start, before the stand-in can start
         )  # fmt: skip
         records, found = sessions.load()

@@ -228,18 +228,19 @@ def agent_reachable_paths(
     mounts: Mapping[str, Path],
     claude_token: Path,
     state: Path,
-    copied: Sequence[Path] = (),
+    also_refused: Sequence[Path] = (),
 ) -> list[Path]:
     """Return the host folders a scripted role file may not lie in: what some agent's container mounts, and the lab's secrets.
 
     The mounts are those of :meth:`Sessions.start`: ``mounts`` (notebook, library, hooks, mirror, site hook), the agents' clones and
     homes and the stand-in's folder, the sockets folder and the managed settings. The secrets are the folder of the Claude token
-    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. ``copied`` are the
-    other places whose contents reach a container: the stand-in's materials (copied into its home) and each template's ``data``
-    (mounted into the trials), named by ``serve``, the one place that knows them. The private repository as a whole is not
+    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. ``also_refused`` are the
+    other places whose contents reach a container or that hold a lab secret: the stand-in's materials (copied into its home), each
+    template's ``data`` (mounted into the trials) and the folder of the W&B key (never in a container), named by ``serve``, the
+    one place that knows them. The private repository as a whole is not
     refused: mounting one file of it shows nothing else.
     """
-    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets", *copied]  # fmt: skip
+    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets", *also_refused]  # fmt: skip
 
 
 class LabManagerConfig(BaseModel):
@@ -612,9 +613,9 @@ class Sessions:
     role_dir: Path
     mounts: Mapping[str, Path]
     api: httpx.Client
-    copied: Sequence[
+    also_refused: Sequence[
         Path
-    ] = ()  # host paths whose contents reach a container by a copy or a trial's mount (``agent_reachable_paths``)
+    ] = ()  # further host paths a scripted role file may not lie in (``agent_reachable_paths``)
     standin_password: Path | None = None
     stopping: threading.Event = field(default_factory=threading.Event)
     folder_over: dict[str, str] = field(default_factory=dict)
@@ -998,7 +999,7 @@ class Sessions:
             role_file, refused = self.role_dir / f"{role_of(agent_id)}.md", None
             if script:
                 try:
-                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state, self.copied))  # fmt: skip
+                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state, self.also_refused))  # fmt: skip
                 except (
                     OSError,
                     ValueError,

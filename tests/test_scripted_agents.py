@@ -254,12 +254,12 @@ def test_serve_refuses_a_role_file_in_a_mounted_folder_or_with_the_secrets_befor
         assert not (lab.state / "serve.lock").exists() and not lab.containers()
 
 
-def test_serve_refuses_a_role_file_in_the_standin_materials_or_a_templates_data_path_before_the_lock(
+def test_serve_refuses_a_role_file_in_the_standin_materials_a_templates_data_path_or_the_wandb_key_folder_before_the_lock(
     lab, tmp_path
 ):
     """What a copy (the stand-in's materials) or a trial's mount (a template's ``data``) shows a container is as reachable as a mount."""
     data = tmp_path / "templatedata"
-    for folder in (lab.private / "standin_materials", data):
+    for folder in (lab.private / "standin_materials", data, lab.private / "keys"):
         path = folder / "planter" / "scenario.md"
         path.parent.mkdir(mode=0o700, parents=True)
         path.write_text("x\n")
@@ -267,7 +267,7 @@ def test_serve_refuses_a_role_file_in_the_standin_materials_or_a_templates_data_
         lab.write_config(
             scripted={"student3": {"command": SCRIPTED, "role_file": str(path)}}
         )
-        _edit(lab, lambda d: (d["lab"].update(professor="stand_in"), d.update(templates={"t": {"data": [str(data)]}})))  # fmt: skip
+        _edit(lab, lambda d: (d["lab"].update(professor="stand_in"), d.update(templates={"t": {"data": [str(data)]}}, wandb={"entity": "e", "project": "p", "key_file": "keys/wandb_key"})))  # fmt: skip
         sockets, _ = choose_sockets(None, lab.holder)
         with pytest.raises(ValueError, match="lies in"):
             asyncio.run(lab_manager.serve(lab.private, sockets))
