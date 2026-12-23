@@ -238,18 +238,21 @@ def build_image(scratch: Path, the_lab_pin: Path, tag: str = "dev") -> str:
     return image
 
 
-def check_private(path: Path, folder: bool = False) -> Path:
+def check_private(path: Path, folder: bool = False, root: Path | None = None) -> Path:
     """Return ``path`` if it is a regular file (or, with ``folder``, a folder) of yours that only you can open.
 
     Checked with ``lstat``, so a link is refused rather than followed. Used for every secret
     file the lab reads or writes (the Claude token, the admin login, env files) and the
-    folder an env file is made in.
+    folder an env file is made in. With ``root`` (a lab's private repository, ``<pa>/private/<lab>``, or ``<pa>/private`` for the Claude token),
+    every folder from ``root`` down to ``path`` must be a real folder too: a ``secrets`` folder that is a link
+    to a folder anyone can list would otherwise pass. The parents above ``root`` may be links (the home path of a site goes through one).
 
     Raises
     ------
     ValueError
         If the path is a link or of another kind, belongs to another user, or has any group
-        or other permission bit (mode 600 for a file, 700 for a folder).
+        or other permission bit (mode 600 for a file, 700 for a folder); or, with ``root``, if it is not
+        under ``root`` or a folder between ``root`` and it (``root`` included) is a link or not a folder.
     FileNotFoundError
         If it does not exist.
     """
@@ -259,6 +262,12 @@ def check_private(path: Path, folder: bool = False) -> Path:
         raise ValueError(
             f"{path} must be a {'folder' if folder else 'regular file'} of yours with mode {mode}"
         )
+    if root is not None:
+        if root not in path.parents:
+            raise ValueError(f"{path} is not inside the private repository {root}")
+        for parent in (p for p in path.parents if root in (p, *p.parents)):
+            if not stat.S_ISDIR(parent.lstat().st_mode):
+                raise ValueError(f"{parent} must be a real folder, not a link")
     return path
 
 
@@ -299,7 +308,9 @@ def read_claude_token(
         If the file is not private (:func:`check_private`), holds the placeholder and ``real_claude`` is true, or
         holds anything else and ``real_claude`` is false (unless ``slot_scripted``) or ``probe_command`` is set.
     """
-    token = check_private(path).read_text().strip()
+    token = (
+        check_private(path, root=path.parent.parent).read_text().strip()
+    )  # the token is <private repository>/secrets/claude_token (lab_manager.serve)
     if real_claude and token == REHEARSAL_TOKEN:
         raise ValueError(
             f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (lab_manager.scripted for one slot, usage.probe_command for the usage reading) or put a real token there"

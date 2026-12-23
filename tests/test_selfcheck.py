@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from autoresearch.agent import check_private
 from autoresearch.backup import MANIFEST, backup, backup_roots
 from autoresearch.lab_manager import main
 from autoresearch.selfcheck import self_check
@@ -294,11 +295,12 @@ def test_an_absent_methods_file_is_a_note_that_does_not_fail_but_an_empty_one_fa
     assert lines(capsys)["the planted methods load on the case set"] == "FAIL"
 
 
-def test_a_planted_method_on_a_case_that_is_not_in_the_set_fails_and_names_the_case(phase2, capsys):  # fmt: skip
+def test_a_planted_method_on_a_case_that_is_not_in_the_set_fails_and_names_no_case(phase2, capsys):  # fmt: skip
     phase2.methods.write_text(yaml.safe_dump({"m1": {"case": "c9", "overrides": {"method": "m1"}, "expected": {"min": 0.5}}}))  # fmt: skip
     assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
     out = capsys.readouterr().out
-    assert "FAIL    the planted methods load on the case set: ValueError: method m1: case c9 is not in the case set" in out  # fmt: skip
+    assert "FAIL    the planted methods load on the case set: HiddenInputError in methods/planted.yaml (a method names a case that is not in the case set)" in out  # fmt: skip
+    assert "c9" not in out and "m1" not in out
 
 
 @pytest.mark.parametrize(
@@ -363,3 +365,79 @@ def test_the_github_token_files_must_exist_and_be_private(github, capsys):
     (github.private / "secrets" / "github_merge_token").chmod(0o644)
     assert not self_check(github.private, github.attack_tests, max_backup_age_hours=1e9)
     assert lines(capsys)["the GitHub token files are private"] == "FAIL"
+
+
+MARK = "SECRET-MARK"  # a made-up word put into each kind of bad file; the report must never print it
+
+
+@pytest.mark.parametrize(
+    ("file", "content", "shown"),
+    [
+        ("methods", "{SECRET-MARK: [valid", "line"),  # not YAML: only the line number
+        (
+            "methods",
+            "m1: {case: c1, overrides: {method: SECRET-MARK}, expected: {min: 2, max: 1}}\n",
+            "value_error",
+        ),  # a pydantic error, which echoes its input
+        (
+            "methods",
+            "m1: {case: c1, overrides: {method: m1}, expected: {min: 1}, SECRET-MARK: 1}\n",
+            "extra_forbidden",
+        ),  # a key no method has
+        (
+            "methods",
+            "SECRET-MARK: {case: c9, overrides: {method: x}, expected: {min: 1}}\n",
+            "names a case that is not in the case set",
+        ),
+        (
+            "methods",
+            "SECRET-MARK: {case: c1, overrides: {problem.case: x}, expected: {min: 1}}\n",
+            "are keys of its case",
+        ),
+        (
+            "cases",
+            "c1: {problem.case: SECRET-MARK x}\nc2: {problem.case: c2}\n",
+            "is not complete",
+        ),  # a value Hydra cannot take
+        ("cases", "{SECRET-MARK: [valid", "is not complete"),
+        ("lab", "lab: {instance: SECRET-MARK\n", "line"),
+    ],
+)
+def test_no_failing_line_prints_a_word_of_the_file_that_failed(phase2, capsys, file, content, shown):  # fmt: skip
+    path = {"methods": phase2.methods, "cases": phase2.cases / "cases.yaml", "lab": phase2.private / "lab.yaml"}[file]  # fmt: skip
+    path.write_text(content)
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "FAIL" in out and MARK not in out and shown in out
+
+
+def test_settings_that_do_not_validate_print_where_and_what_not_the_value(
+    phase2, capsys
+):
+    config = yaml.safe_load((phase2.private / "lab.yaml").read_text())
+    config["evaluation"]["noise_run"] = (
+        MARK  # a model is expected: the error holds this input
+    )
+    (phase2.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(phase2.private, phase2.attack_tests, max_backup_age_hours=1e9)
+    out = capsys.readouterr().out
+    assert "FAIL    the settings of phase 2 validate: ValidationError in lab.yaml (evaluation.noise_run " in out and MARK not in out  # fmt: skip
+
+
+def test_a_private_root_reached_through_a_linked_home_still_passes(
+    github, capsys, tmp_path
+):
+    """The home path of a site goes through a link: only the folders from the private repository down must be real."""
+    home = tmp_path / "linked_home"
+    home.symlink_to(github.private.parent.parent)
+    through_link = home / github.private.relative_to(github.private.parent.parent)
+    assert self_check(through_link, github.attack_tests, max_backup_age_hours=1e9)
+    report = lines(capsys)
+    assert (
+        report["secret files are private"] == "PASS"
+        and report["the GitHub token files are private"] == "PASS"
+    )
+    with pytest.raises(ValueError, match="not inside"):
+        check_private(
+            github.private / "secrets" / "github_token", root=tmp_path / "elsewhere"
+        )
