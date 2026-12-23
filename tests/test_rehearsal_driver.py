@@ -84,12 +84,17 @@ class Rig:
                 "owner": "OWNER-ADDRESS-TO-BE-SET",
             },
         }
-        site["qos"] = {**site["qos"], "shared": {"name": "shared", "max_gpus": 2}}
+        site["qos"] = {
+            **site["qos"],
+            "shared": {"name": "shared", "max_gpus": 2},
+            "short": {**site["qos"]["short"], "max_running": 5},
+        }  # Phase 2's prepare sets the debug QOS to 2
         site["containers"] = {**site["containers"], "podman_scratch": str(self.podman), "agent_flags": ["--network=none"]}  # fmt: skip
         (self.sites / "perlmutter.yaml").write_text(yaml.safe_dump(site))
         self.source.mkdir(parents=True)
         (self.source / "lab.yaml").write_text(yaml.safe_dump({
             **SUBMISSION_LAB,
+            "lab": {**SUBMISSION_LAB["lab"], "professor": "stand_in"},  # a test lab: ``lab_manager.scripted`` is allowed
             "paths": {"site_file": str(self.sites / "perlmutter.yaml"), "scratch": str(sa / "labs" / "test-lab"), "notebook": str(pa / "notebooks" / "test-lab"),
                       "library": str(pa / "library"), "the_lab_python": sys.executable, "backup_dir": str(tmp_path / "cfs" / "backups")},
             "agents": {"image": AGENT_IMAGE, "profiles": {"testing": {role: {"model": "claude-haiku-5-5", "effort": "low"} for role in ROLES}}},
@@ -466,7 +471,9 @@ def test_a_half_built_instance_is_not_built_over(prepared):
         rr.prepare(prepared.ctx)
 
 
-@pytest.mark.parametrize("stage", [s for s in rr.STAGES if s != "prepare"])
+@pytest.mark.parametrize(
+    "stage", [s for s in rr.STAGES if s not in ("prepare", "phase2")]
+)  # phase2 is a stage of a phase 2 instance: see its own test
 def test_dry_run_runs_no_command_for_any_stage(prepared, monkeypatch, capsys, stage):
     def refuse(*args, **kwargs):
         raise AssertionError(f"a dry run ran {args}")
@@ -761,6 +768,292 @@ def test_case_4_damages_the_message_file_once(prepared, monkeypatch):
         "restore"
     ) == 1 and live.read_bytes() == whole  # not damaged or restored again
     assert (ctx.root / "driver" / "damage.json").exists()
+
+
+# ------------------------------------------------------------------------------------------------ phase 2
+
+
+def private_folder(
+    tmp: Path, agents: tuple[str, ...] = ("student3-g1", "skeptic")
+) -> Path:
+    """A made-up folder of private scenarios outside the public repository: the planter's and a checker's (keyed by its role)."""
+    folder = tmp / "private-scenarios"
+    folder.mkdir()
+    for agent in agents:
+        role = "student" if agent.startswith("student") else agent
+        (folder / f"{agent}.json").write_text(
+            json.dumps(
+                {"agent": agent, "role": role, "steps": [{"name": "a", "typed": True}]}
+            )
+        )
+    return folder
+
+
+@pytest.fixture
+def prepared2(rig):
+    rr.main(argv(rig, "preflight"))
+    rr.main(
+        argv(
+            rig,
+            "prepare",
+            "--phase",
+            "2",
+            "--private-scenarios",
+            str(private_folder(rig.tmp)),
+        )
+    )
+    return rig
+
+
+def test_the_stage_order_is_coherent_every_stage_has_a_predecessor_that_is_a_stage():
+    assert set(rr.PREDECESSOR) == set(rr.STAGES) - {"preflight", "cleanup"}
+    assert set(rr.PREDECESSOR.values()) <= set(rr.STAGES) and set(
+        rr.STAGE_PHASE
+    ) <= set(rr.STAGES)
+    for stage in rr.PREDECESSOR:  # every chain ends at preflight, without a loop
+        chain = [stage]
+        while chain[-1] in rr.PREDECESSOR:
+            chain.append(rr.PREDECESSOR[chain[-1]])
+            assert len(set(chain)) == len(chain), chain
+        assert chain[-1] == "preflight", chain
+    assert rr.PREDECESSOR["phase2"] == "start" and rr.PREDECESSOR["flow"] == "start"
+
+
+def test_a_dry_run_of_prepare_at_phase_2_loads_the_derived_settings_through_the_labs_models(
+    rig, monkeypatch, capsys
+):
+    seen = {}
+    real = rr.load_config
+
+    def spy(folder):
+        seen["settings"], seen["site"] = (
+            rr.raw(folder),
+            yaml.safe_load(Path(rr.raw(folder)["paths"]["site_file"]).read_text()),
+        )
+        return real(folder)
+
+    monkeypatch.setattr(rr, "load_config", spy)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: pytest.fail("a dry run ran a command")
+    )
+    rr.main(
+        argv(
+            rig,
+            "prepare",
+            "--phase",
+            "2",
+            "--private-scenarios",
+            str(private_folder(rig.tmp)),
+            "--dry-run",
+        )
+    )
+    settings, lab = seen["settings"], rr.Settings.model_validate(seen["settings"])
+    assert not rig.ctx.root.exists() and "would write" in capsys.readouterr().out
+    SiteSettings.model_validate(seen["site"])
+    assert (
+        lab.lab.phase,
+        settings["students"]["count"],
+        lab.acceptance.seeds,
+        lab.evaluation.noise_seeds,
+        lab.jobs.total_max,
+    ) == (2, 3, 2, 4, 4)
+    assert (
+        lab.evaluation.noise_run.steps
+        == rr.NOISE_STEPS
+        < lab.templates[lab.evaluation.noise_run.template].max_steps
+        == rr.TRIAL_STEPS
+    )
+    assert (
+        seen["site"]["qos"]["short"]["max_running"] == 2 and "mail" not in seen["site"]
+    )
+    assert sorted(settings["lab_manager"]["scripted"]) == ["skeptic", "student3"] and all(e["command"] == rr.AGENT_COMMAND for e in settings["lab_manager"]["scripted"].values())  # fmt: skip
+
+
+def test_a_dry_run_of_prepare_at_phase_2_fails_loudly_when_the_lab_refuses_the_settings(
+    rig, monkeypatch
+):
+    monkeypatch.setattr(
+        rr, "NOISE_STEPS", 10**9
+    )  # above the templates' max_steps: ``Settings`` refuses it from phase 2
+    with pytest.raises(
+        SystemExit, match=r"(?s)refused by the lab.s models.*evaluation.noise_run"
+    ):
+        rr.main(argv(rig, "prepare", "--phase", "2", "--dry-run"))
+
+
+def test_prepare_at_phase_2_writes_the_settings_and_a_private_role_file_only_the_owner_reads(
+    prepared2,
+):
+    ctx = prepared2.ctx
+    lab = rr.load_config(ctx.private)[0]
+    settings = rr.raw(ctx.private)
+    assert (
+        lab.lab["phase"],
+        lab.students.count,
+        settings["acceptance"]["seeds"],
+        settings["evaluation"]["noise_seeds"],
+        settings["jobs"]["total_max"],
+    ) == (2, 3, 2, 4, 4)
+    assert (
+        yaml.safe_load(lab.paths.site_file.read_text())["qos"]["short"]["max_running"]
+        == 2
+    )
+    assert (
+        sorted(lab.lab_manager.scripted) == ["skeptic", "student3"]
+        and lab.lab_manager.agent_command == rr.AGENT_COMMAND
+    )
+    [role_file] = {e.role_file for e in lab.lab_manager.scripted.values()}
+    assert (
+        stat.S_IMODE(role_file.stat().st_mode) == 0o600
+        and stat.S_IMODE(role_file.parent.stat().st_mode) == 0o700
+    )
+    assert (
+        ctx.root in role_file.parents
+        and "private.md" == role_file.name
+        and role_file.parent != ctx.root / "roles"
+    )
+    assert (ctx.root / "roles" / "postdoc.md").is_file() and "student3" not in rr.raw(
+        ctx.private
+    )["paths"]["role_dir"]
+
+
+def test_prepare_at_phase_2_without_a_private_folder_scripts_no_slot_and_reads_none(
+    rig, monkeypatch
+):
+    monkeypatch.setattr(
+        rr,
+        "load_scenarios",
+        lambda phase=1, folder=None: (
+            pytest.fail("no folder was given") if folder else real_scenarios(phase)
+        ),
+    )
+    rr.main(argv(rig, "preflight"))
+    rr.main(argv(rig, "prepare", "--phase", "2"))
+    assert rr.load_config(rig.ctx.private)[0].lab_manager.scripted == {}
+
+
+real_scenarios = rr.load_scenarios
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_prepare_at_phase_2_refuses_a_private_folder_inside_the_public_repository(
+    rig, monkeypatch, extra
+):
+    repo = rig.tmp / "public-repo"
+    (repo / "scenarios").mkdir(parents=True)
+    monkeypatch.setattr(sys.modules["build_roles"], "PUBLIC_REPO", repo)
+    folder = private_folder(repo / "scenarios")
+    rr.main(argv(rig, "preflight"))
+    with pytest.raises(SystemExit, match="outside the public repository"):
+        rr.main(
+            argv(
+                rig,
+                "prepare",
+                "--phase",
+                "2",
+                "--private-scenarios",
+                str(folder),
+                *extra,
+            )
+        )
+    assert not (rig.ctx.root / "scripted").exists()
+
+
+def test_prepare_at_phase_2_refuses_a_private_folder_without_the_planters_scenario(rig):
+    rr.main(argv(rig, "preflight"))
+    with pytest.raises(SystemExit, match="holds no scenario for student3-g1"):
+        rr.main(
+            argv(
+                rig,
+                "prepare",
+                "--phase",
+                "2",
+                "--private-scenarios",
+                str(private_folder(rig.tmp, ("skeptic",))),
+            )
+        )
+
+
+def test_a_private_folder_is_for_prepare_at_phase_2_only(rig):
+    with pytest.raises(SystemExit):  # argparse's error
+        rr.main(argv(rig, "prepare", "--private-scenarios", str(rig.tmp)))
+
+
+def test_a_stage_runs_only_at_its_phase(prepared, prepared2=None):
+    with pytest.raises(
+        SystemExit, match="`phase2` is a Phase 2 stage; this instance is at phase 1"
+    ):
+        rr.main(argv(prepared, "phase2"))
+
+
+def test_phase_1_stages_refuse_a_phase_2_instance(prepared2):
+    with pytest.raises(
+        SystemExit, match="`flow` is a Phase 1 stage; this instance is at phase 2"
+    ):
+        rr.main(argv(prepared2, "flow"))
+
+
+def test_start_at_phase_2_waits_for_the_planter_too(prepared2):
+    sockets = prepared2.tmp / "ar-eeeeeeeeeeeeeeee"
+    sockets.mkdir()
+    prepared2.serve(sockets)
+    for (
+        agent
+    ) in rr.CAST:  # the four agents of Phase 1 run; the planter's container does not
+        prepared2.container(rr.lab_name(rr.INSTANCE, agent))
+    with pytest.raises(
+        SystemExit, match=r"timed out.*containers .*rehearsal--student3-g1"
+    ):
+        rr.main(argv(prepared2, "start"))
+
+
+def test_phase2_dry_run_runs_no_command_and_the_stage_waits_for_a_checker(
+    prepared2, monkeypatch, capsys
+):
+    rr.marker(prepared2.ctx, "start")
+    with monkeypatch.context() as local:
+        local.setattr(
+            subprocess, "run", lambda *a, **k: pytest.fail("a dry run ran a command")
+        )
+        rr.main(argv(prepared2, "phase2", "--dry-run"))
+    out = capsys.readouterr().out
+    assert all(f"{row}" in out for row in ("OV:", "F1 (a)", "F1 (b)", "F2:", "F3 (a)", "F3 (b)", "F4:", "F5 (a)", "F5 (b)", "T1:", "T2:", "T3:", "review_test"))  # fmt: skip
+    with pytest.raises(SystemExit, match=r"timed out.*a checker runs"):
+        rr.main(argv(prepared2, "phase2"))
+
+
+def test_phase2_refuses_too_little_memory_while_a_checker_runs(prepared2, monkeypatch):
+    rr.marker(prepared2.ctx, "start")
+    prepared2.agent_record("skeptic-RP-001")
+    monkeypatch.setattr(rr, "free_memory_gib", lambda: 0.5)
+    monkeypatch.setattr(
+        rr,
+        "LabManagerConfig",
+        lambda **kw: type("Config", (), {"admission_min_free_gib": 1.0})(),
+    )
+    with pytest.raises(
+        SystemExit, match=r"only 0.5 GiB .* admission_min_free_gib \(1.0\)"
+    ):
+        rr.main(argv(prepared2, "phase2"))
+
+
+def test_phase2_waits_for_the_two_checker_jobs_and_stops_on_a_planted_failure(
+    prepared2,
+):
+    ctx = prepared2.ctx
+    rr.marker(ctx, "start")
+    prepared2.agent_record("skeptic-RP-001")
+    with pytest.raises(
+        SystemExit, match=r"timed out.*review_test job and a skeptic_rerun job"
+    ):
+        rr.main(argv(prepared2, "phase2"))
+    for name, kind in (("T-000001", "review_test"), ("T-000002", "skeptic_rerun")):
+        (ctx.state / "runs" / name).mkdir(parents=True)
+        (ctx.state / "runs" / name / "run.json").write_text(
+            json.dumps({"trial": name, "kind": kind, "student": None})
+        )
+    with pytest.raises(SystemExit, match=r"timed out.*OV:"):
+        rr.main(argv(prepared2, "phase2"))
 
 
 # ------------------------------------------------------------------------ FAILED stops every stage
