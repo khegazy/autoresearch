@@ -150,7 +150,7 @@ specification; the choices are D-140, D-141 and D-142.
 
 How to test it: `uv run pytest tests/test_investigator.py tests/scorer/test_investigator_scoring.py -m "not site"`.
 
-## 8. Where this page departs from the specification, or fills a gap
+## Where this page departs from the specification, or fills a gap
 
 1. `assignment.json` has two keys beyond the spec's four (`problem`, `detail`), because the spec has no other place for them.
 2. `Investigation.fault` is new and required (the fault request id). The existing sample of `tests/test_records.py` gained it.
