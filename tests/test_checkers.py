@@ -112,6 +112,16 @@ def make_rig(lab):
             records()[agent].state if agent in records() else "running"
         )  # the student has no session here
         now = [1000.0]
+        p.write_report("RP-001")
+        trial = p.sub.submit_trial(
+            p.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
+        )[
+            "trials"
+        ][
+            0
+        ][
+            "id"
+        ]  # before the checkers exist: no early review is started for the rig's own trial
         checkers = Checkers(p.sub, p.tools, sessions, clock=lambda: now[0])
         view = LabView(p.sub, p.tools, sessions, checkers)
         tools = [
@@ -139,10 +149,6 @@ def make_rig(lab):
             assert status == 200, body
             return body
 
-        p.write_report("RP-001")
-        trial = p.sub.submit_trial(
-            p.agent, SubmitTrial(template="poisson", seeds=[0], approach="A-001")
-        )["trials"][0]["id"]
         return SimpleNamespace(
             p=p,
             sub=p.sub,
@@ -247,13 +253,15 @@ def pending(rig):
     return sorted(p.parent.name for p in agents.glob("reviewer-*/assignment.json") if rig.checkers.written(p.parent.name) is None)  # fmt: skip
 
 
-def play_review(rig, verdict="pass", agent_id=None):
-    """Play the one pending reviewer (or ``agent_id``) through its own tools to ``verdict``: a ``review_test`` run that ends as the lab would end it, then ``submit_review``. Return the review id."""
+def play_review(rig, verdict="pass", agent_id=None, vouched=(), **fields):
+    """Play the one pending reviewer (or ``agent_id``) through its own tools to ``verdict``: a ``review_test`` run at each commit it vouches for (the head
+    aside) and one at the head, each ended as the lab would end it, then ``submit_review`` (``fields`` replace the defaults). Return the review id."""
     (agent_id,) = [agent_id] if agent_id else pending(rig)
-    reviewer = rig.agent(agent_id)
-    rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
-    finish_test_run(rig, agent_id, 0 if verdict == "pass" else 1)
-    fields = review_fields(verdict=verdict, **({"findings": [], "tests_added": []} if verdict == "pass" else {}))  # fmt: skip
+    reviewer, head = rig.agent(agent_id), rig.checkers.assignment(agent_id).target.split("..")[1]  # fmt: skip
+    for commit in [*(c for c in vouched if c != head), None]:
+        rig.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0], **({"commit": commit} if commit else {}))  # fmt: skip
+        finish_test_run(rig, agent_id, 0 if verdict == "pass" else 1)
+    fields = review_fields(verdict=verdict, vouched=list(vouched), **({"findings": [], "tests_added": []} if verdict == "pass" else {}), **fields)  # fmt: skip
     assert rig.call(reviewer, "submit_review", **fields)["ok"]
     return agent_id.removeprefix("reviewer-")
 
@@ -741,8 +749,9 @@ def test_gate_1_gives_each_role_its_own_arguments(rig):
             "approach": True,
             "commit": False,
             "comparison": False,
+            "minor": False,
         }
-    )  # the student's schema (package L's optional phase-2 commit and comparison); no checker argument in it
+    )  # the student's schema (package L's optional phase-2 commit and comparison, and the minor flag); no checker argument in it
     made = rig.call(skeptic, "submit_checker_trial", rerun=rig.trial)
     run = rig.sub.runs[made["trials"][0]["id"]]
     source = rig.sub.runs[rig.trial]

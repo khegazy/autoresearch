@@ -549,9 +549,9 @@ class Audit(Record):
 
 
 class ReviewFinding(Strict):
-    """One finding of a code review."""
+    """One finding of a code review: a ``blocker`` or ``major`` one is a reason to fail the review, a ``minor`` one goes to the author as news (Q-REVIEW-1)."""
 
-    severity: str
+    severity: Literal["blocker", "major", "minor"]
     location: str
     description: str
     test: str
@@ -564,6 +564,9 @@ class Review(Record):
     verdict: Literal["pass", "fail"] = own("A")
     findings: list[ReviewFinding] = own("A", [])
     tests_added: list[str] = own("A", [])
+    vouched: list[Commit] = own(
+        "A", []
+    )  # a pass: the commits of the assignment's ``commits`` (those the trigger needs) that lie in the range and that the reviewer vouches for, besides its head (Q-REVIEW-1)
     tests_run: dict[Literal["passed", "failed"], int] = own(
         "L", {}
     )  # counted by the lab from the reviewer's own ``review_test`` runs (Sec. 5.5.3, item 4)

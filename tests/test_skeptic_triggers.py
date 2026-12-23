@@ -62,6 +62,10 @@ def trial(
     rig, overrides=(), seed=0, outputs="same", cases=None, config=True, reported="read"
 ):
     """Submit one trial of A-001 with ``overrides`` and give it what the lab keeps of a finished trial: a score record, the hash of one declared output file in ``result.json`` (``outputs``; None: no output) and, with ``config``, a ``config_reported.yaml`` that shows what the lab recorded."""
+    if (
+        rig.sub.lab.lab.phase >= 2
+    ):  # the lab's early review holds a batch on code no review covers (Q-REVIEW-1)
+        cover(rig, rig.head)
     made = rig.sub.submit_trial(rig.p.agent, SubmitTrial(template="poisson", seeds=[seed], approach="A-001", overrides=list(overrides)))  # fmt: skip
     ident = made["trials"][0]["id"]
     folder = rig.sub.state_dir / "runs" / ident / "scores"

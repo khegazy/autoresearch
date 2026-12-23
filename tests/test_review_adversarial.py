@@ -10,7 +10,6 @@ import re
 
 from autoresearch import checkers as checkers_module
 from autoresearch.records import Approach, write_record
-from autoresearch.submission import SubmitTrial
 from autoresearch.trial import utc_now
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
@@ -117,7 +116,7 @@ def test_a_commit_that_failed_review_in_one_approach_does_not_count_in_another(r
     )
     git(rv.project, "push", "-q", rv.mirror, f"{rv.head}:refs/heads/idea/2")
     rv.sub.fetch = lambda agent, approach, bundle: rv.head
-    rv.sub.submit_trial(rv.student, SubmitTrial(template="poisson", seeds=[1], approach="A-002"))  # fmt: skip
+    rv.submit("A-002", seeds=[1])
     got = rv.call(rv.student, "nominate_candidate", approach="A-002", commit=rv.head)
     assert got.get("code") == "review_failed" and "RV-001" in got.get("reason", ""), got
     assert rv.pending() == []

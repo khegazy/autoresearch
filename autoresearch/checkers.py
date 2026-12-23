@@ -20,9 +20,11 @@ text goes through :func:`~autoresearch.show.show`, and no hidden run, case, refe
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -139,7 +141,7 @@ class Coverage(NamedTuple):
 
     covered: dict[
         str, str | None
-    ]  # commit -> the first passed review (of any approach of the problem) that covers it (None: the problem's baseline commit)
+    ]  # commit -> the first passed review (of any approach of the problem) that covers it (None: the problem's baseline commit, and a commit that is an exempt change of it)
     failed: dict[
         str, str
     ]  # commit -> the failed review (of any approach of the problem) whose failed range holds it
@@ -174,6 +176,65 @@ def rev_range(repo: Path, target: str) -> dict[str, str]:
     """
     lines = lab_git(repo, "log", "--format=%H %T", target)
     return dict(line.split() for line in lines.splitlines())
+
+
+@lru_cache(maxsize=4096)
+def rev_parents(repo: Path, commit: str) -> tuple[str, ...]:
+    """Return the parents of ``commit`` in the lab's clone (cached: commits are content-addressed)."""
+    return tuple(lab_git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:])
+
+
+@lru_cache(maxsize=4096)
+def numstat(repo: Path, base: str, head: str) -> dict[str, int | None]:
+    """Return ``{path: added + deleted lines}`` of ``git diff --numstat -z --no-renames base head``, ``None`` for a binary file (cached)."""
+    changes = (r.split("\t", 2) for r in lab_git(repo, "diff", "--numstat", "-z", "--no-renames", base, head).split("\0") if r)  # fmt: skip
+    return {path: None if added == "-" else int(added) + int(deleted) for added, deleted, path in changes}  # fmt: skip
+
+
+def is_config(path: str, config: Iterable[str]) -> bool:
+    """Say whether ``path`` matches a glob of ``checkers.reviewer.config_paths``."""
+    return any(fnmatch.fnmatch(path, glob) for glob in config)
+
+
+@lru_cache(maxsize=4096)
+def exempt(repo: Path, parent: str, commit: str, config: tuple[str, ...]) -> bool:
+    """Say whether the change from ``parent`` to ``commit`` needs no review (Q-REVIEW-1, spec Sec. 5.5.3, item 2).
+
+    Every changed file must be a configuration file (:func:`is_config`) or a cosmetic change the lab proves: a modified ``.py`` file whose
+    syntax tree, with docstrings removed, is the same before and after (comments and layout are not in the tree), or a modified Markdown or
+    reStructuredText file. An added, deleted or binary file is not cosmetic, and neither is a ``.py`` file that does not parse (fail closed).
+    """
+
+    def tree(text: str) -> str:
+        module = ast.parse(text)
+        for node in ast.walk(
+            module
+        ):  # a docstring is the first statement of a module, class or function
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body and isinstance(first := node.body[0], ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):  # fmt: skip
+                node.body = node.body[1:]
+        return ast.dump(module)
+
+    for path in numstat(repo, parent, commit):
+        if is_config(path, config):
+            continue
+        if not path.endswith((".py", ".md", ".rst")):
+            return False
+        try:
+            before, after = (
+                lab_git(repo, "show", f"{rev}:{path}") for rev in (parent, commit)
+            )
+            if path.endswith(".py") and (
+                "\ufffd" in before + after or tree(before) != tree(after)
+            ):  # undecodable bytes: not provable
+                return False
+        except (
+            RuntimeError,
+            SyntaxError,
+            ValueError,
+            RecursionError,
+        ):  # a file that is added or deleted, or code that does not parse
+            return False
+    return True
 
 
 class AuditRefusedError(ValueError):
@@ -335,14 +396,7 @@ class Checkers:
                 ("-b", f"review/{agent_id.removeprefix('reviewer-')}", head),
                 sub.root / "project",
             )
-            numstat = (
-                line.split("\t", 2)
-                for line in lab_git(project, "diff", "--numstat", target).splitlines()
-            )
-            detail["diff_lines"] = sum(
-                BINARY_LINES if added == "-" else int(added) + int(deleted)
-                for added, deleted, _ in numstat
-            )
+            detail["diff_lines"] = sum(BINARY_LINES if n is None else n for n in numstat(project, *commits).values())  # fmt: skip
             detail["requested_at"] = (
                 sub.events.seq
             )  # the journal position: coverage counts only what passed before it
@@ -403,19 +457,22 @@ class Checkers:
         except RuntimeError:
             return None
 
-    def coverage(self, approach: Approach) -> Coverage:
+    def coverage(self, approach: Approach, commits: Iterable[str] = ()) -> Coverage:
         """Return which commits the reviews of an approach's problem cover, fail or still hold (spec Sec. 5.5.3, item 2; C-31).
 
         Reviews are those of every approach of the problem (their assignments name the approach, ``detail["approach"]``), taken in the order they
         were written (the journal position of their ``review.submitted`` event, read once and kept in ``order``; never ``created_at``, which has
         one-second resolution; a review with no such event, after a crash, sorts as the earliest if it failed and covers nothing if it passed).
-        A passed review covers the commit it passed, its head, and any commit of its range with the same tree (the reviewer saw that state as
-        a whole; no other commit of the range was seen as one, so none counts: Q-TRUST-7). A failed review's *failed range* is the commits of
+        A passed review covers its head, any commit of its range with the head's tree (the reviewer saw that state as a whole), and each commit it
+        vouched for (``Review.vouched``: one verdict for each commit the trigger needs, which the lab named in the assignment's ``commits``; Q-REVIEW-1).
+        No other commit of the range counts (Q-TRUST-7). A commit with exactly one parent, whose parent is covered (the baseline commit is), and whose
+        change from it is exempt (:func:`exempt`: configuration files, or cosmetic change the lab proves) is covered without a review; ``commits``
+        are the commits the caller asks about, which are tested for that exemption besides those of the reviews' ranges. A failed review's *failed range* is the commits of
         its range that no earlier pass covered when it was requested (``detail["requested_at"]``, a journal position; a commit judged with a
         covered head that lies in the range is not failed either), so a failed review never takes away coverage of change judged before it
         was requested, except a commit that it itself failed. A commit of the failed range, or a commit with the tree of one (unless that
         tree is the tree of a commit covered at the request: reverting to approved content is harmless), fails under every approach of the
-        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, or a commit of its range with the head's tree); and (2) no failed commit or failed tree (outside the C3 exception: a tree approved before the request, or the baseline commit's tree) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does; a pass builds on every kept valid pass that covers its base); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes). The failure wins when two reviews disagree on a change (C2). A
+        problem (D-135). A commit ``c`` is covered if and only if (1) some sound pass has c in its cover (its head, a commit of its range with the head's tree, a commit it vouched for, or an exempt change, one parent on, of a commit in its cover), or c is an exempt change of the baseline commit (one parent on, repeatedly); and (2) no failed commit or failed tree (outside the C3 exception: a tree approved before the request, or the baseline commit's tree) is c or an ancestor of c above the baseline commit, unless that failure is settled in the chain of that pass (the pass rechecks it, or a pass or recheck it builds on does; a pass builds on every kept valid pass that covers its base); where (3) a pass is valid if it is sound and its own head passes test (2), and a commit judged before a failed review was requested was judged by a valid pass; a pass is sound if its base is the baseline commit, a covered commit, or the failed head of a failure that it rechecks and that is itself sound (the greatest fixed point: start with every pass kept, and drop a pass that is not sound or not valid given the passes still kept, where a commit is covered if any kept valid pass covers it, until nothing changes). The failure wins when two reviews disagree on a change (C2). A
         review the lab wrote at a checker's limit (originator ``lab_manager``, one finding "not finished") has no failed range and uses no
         recheck. ``covered`` (passed and in no failed range; the problem's baseline commit is covered as the owner's own code), ``failed``,
         ``failed_trees``, ``heads`` and ``overlap`` are the problem's, so a review never judges again what any approach has covered (C1);
@@ -443,13 +500,31 @@ class Checkers:
         asked = {r.id: a.detail.get("requested_at", -1) if r.id in order else -1 for r, a in rows}  # fail closed: no request or no journal position of the review, nothing was covered at the request  # fmt: skip
         span = {rid: rev_range(repo, r.commit_range) for rid, r in by.items()}
         head = {rid: r.commit_range.split("..")[1] for rid, r in by.items()}
-        cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} for rid in by}  # fmt: skip
+        cover = {rid: {c for c, tree in span[rid].items() if tree == span[rid].get(head[rid])} | (set(by[rid].vouched) & span[rid].keys()) for rid in by}  # fmt: skip
+        # exempt changes: a commit with one parent and an exempt change from it is covered with its parent (``kids``: parent -> such children), among
+        # the commits of the ranges and those asked about; a cover grows by them, and so does the baseline commit's (a pseudo-pass, ``None``)
+        config, kids, todo, seen = tuple(sub.lab.checkers.reviewer.config_paths), {}, [*commits, *(c for s in span.values() for c in s)], set()  # fmt: skip
+        while todo:
+            c = todo.pop()
+            if c not in seen and len(parents := rev_parents(repo, c)) == 1 and exempt(repo, parents[0], c, config):  # fmt: skip
+                kids.setdefault(parents[0], []).append(c), todo.append(parents[0])
+            seen.add(c)
+
+        def grow(seed: set[str]) -> set[str]:
+            out, queue = set(seed), list(seed)
+            while queue:
+                queue += (new := [k for k in kids.get(queue.pop(), ()) if k not in out])
+                out.update(new)
+            return out
+
+        cover = {rid: grow(c) for rid, c in cover.items()} | ({None: grow({baseline}) - {baseline}} if baseline else {})  # fmt: skip
         passes = [rid for rid, r in by.items() if r.verdict == "pass" and rid in order and head[rid] in span[rid]]  # fmt: skip  # a pass with no position, or of an empty range, covers nothing
         fails = [rid for rid, r in by.items() if r.verdict != "pass" and not (r.originator == "lab_manager" and r.findings and r.findings[0].description.startswith(NOT_FINISHED))]  # fmt: skip
-        bases = {rid: (by[rid].commit_range.split("..")[0], [f for f in by[rid].recheck_of if f in fails and order.get(f, -1) < order.get(rid, -1)]) for rid in (*passes, *fails)}  # fmt: skip  # a review rechecks only failures written before it
+        bases = {rid: (by[rid].commit_range.split("..")[0], [f for f in by[rid].recheck_of if f in fails and order.get(f, -1) < order.get(rid, -1)]) for rid in (*passes, *fails)} | {None: (baseline, [])}  # fmt: skip  # a review rechecks only failures written before it; the baseline's pseudo-pass rechecks nothing
+        owners = (*passes, *([None] if baseline else []))
 
-        # The rule (D-135, eighth addendum). A commit c is covered iff some sound pass p has c in ``cover[p]`` (its head, or a commit of its
-        # range with the head's tree) and no failed commit or failed tree is c, or an ancestor of c above the baseline commit, unless that
+        # The rule (D-135, eighth addendum; Q-REVIEW-1). A commit c is covered iff some sound pass p has c in ``cover[p]`` (its head, a commit of its
+        # range with the head's tree, a commit it vouched for, or an exempt change of one of these) and no failed commit or failed tree is c, or an ancestor of c above the baseline commit, unless that
         # failure is settled in p's chain. "Sound": the base of p is the baseline commit, a covered commit, or the failed head of a failure
         # that p rechecks (itself sound). "Settled in p's chain": p rechecks it, or a pass or recheck that p builds on does; p builds on every
         # kept valid pass that covers its base. "Valid": sound, and its own head passes the test; only valid passes count as having judged
@@ -465,9 +540,9 @@ class Checkers:
             return {*(s for b in below if base != baseline and r not in seen for s in settled(b, (*seen, r))), *(rechecked if r in passes else ())}  # fmt: skip
 
         base_tree = lab_git(repo, "rev-parse", f"{baseline}^{{tree}}") if baseline else None  # fmt: skip
-        covered: dict[str, str] = {}
+        covered: dict[str, str | None] = {}
         for p in (
-            passes
+            owners
         ):  # in the order written: the first pass that covers a commit names it
             for c in cover[p]:
                 covered.setdefault(c, p)
@@ -475,7 +550,7 @@ class Checkers:
             passes
         )  # the passes that are sound and whose own head holds no failed content; only shrinks
 
-        def clean(c: str, p: str) -> bool:
+        def clean(c: str, p: str | None) -> bool:
             below = rev_range(
                 repo, f"{baseline}..{c}" if baseline else c
             )  # c and its ancestors above the baseline commit
@@ -490,7 +565,7 @@ class Checkers:
                 done = [
                     p for p in passes if order[p] <= asked[f] and p in valid
                 ]  # judged before f was requested, by a valid pass
-                judged = set().union(*(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
+                judged = set().union(cover.get(None, ()), *(set(span[p]) if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
                 approved = (
                     {span[p][head[p]] for p in done} | {base_tree}
                 )  # trees of the covered heads, and the baseline commit's: the owner's own starting point is never a failed tree
@@ -501,9 +576,9 @@ class Checkers:
             }  # the first failure names a commit
             failed_trees = {t: f for f in reversed(fails) for t in ftrees[f]}
             ok = {p for p in valid if sound(*bases[p]) and clean(head[p], p)}
-            found: dict[str, str] = {}
-            for p in passes:
-                for c in cover[p] if p in ok else ():
+            found: dict[str, str | None] = {}
+            for p in owners:
+                for c in cover[p] if p is None or p in ok else ():
                     if c in covered and clean(c, p):
                         found.setdefault(c, p)
             if ok == valid and found == covered:
@@ -526,7 +601,7 @@ class Checkers:
                 if sound(
                     a.target.split("..")[0], a.detail["recheck_of"]
                 ):  # a review whose base failed since can cover nothing
-                    for c in [rhead, *(c for c, tree in target.items() if tree == target.get(rhead))]:  # fmt: skip
+                    for c in [rhead, *(c for c, tree in target.items() if tree == target.get(rhead)), *(c for c in a.detail.get("commits", []) if c in target)]:  # fmt: skip
                         pending.setdefault(c, rid)
         return Coverage(
             {baseline: None, **covered} if baseline else covered,
@@ -546,7 +621,7 @@ class Checkers:
         commits: list[str],
         start: dict[str, Any] | None = None,
     ) -> tuple[str, str | None, str]:
-        """Return ``(commit, review id, status)`` for the first of ``commits`` that is not covered, or for the last one if all are (spec Sec. 5.5.3, item 1).
+        """Return ``(commit, review id, status)`` for the first of ``commits`` that is not covered, or for the first one if all are (spec Sec. 5.5.3, item 1).
 
         The status is ``covered`` (the review is the first passed one that covers the commit; ``None`` at the baseline), ``failed`` (the review's
         failed range, of any approach of the problem, holds it or a commit with its tree), ``pending`` (a review not yet submitted can cover it) or,
@@ -564,14 +639,16 @@ class Checkers:
         approach : Approach
             The approach whose reviews count.
         commits : list of str
-            Full commit ids; at least one.
+            Full commit ids; at least one. A review that starts is of the range up to the first one that is not covered, and its assignment
+            names the uncovered ones that lie in the range (``detail["commits"]``): the reviewer gives a verdict for each (``Review.vouched``,
+            Q-REVIEW-1), so put the newest first when the others are its ancestors.
         start : dict, optional
             ``kind`` (what started it: ``report``, ``nomination``, ``pull_request``, ``request``), ``requested_by`` (an agent id or
             ``lab_manager``), ``purpose`` and optionally ``base`` and ``recheck_of``. The range is ``base..commit``; without ``base`` it
             starts at the covered head of the problem (any approach) or the baseline commit that is an ancestor of the commit and leaves the
             smallest range, the earliest on a tie (D-135, seventh addendum): a review never judges again what was covered when it was requested.
         """
-        repo, cov = self.sub.root / "project", self.coverage(approach)
+        repo, cov = self.sub.root / "project", self.coverage(approach, commits)
         for head in commits:
             tree = lab_git(repo, "rev-parse", f"{head}^{{tree}}")
             if head in cov.covered:
@@ -587,6 +664,8 @@ class Checkers:
                 review, status = (blocking[-1], "failed") if blocking else (None, status)  # fmt: skip
             if status != "covered":
                 break
+        else:  # all covered: the first one speaks for the list
+            head, review = commits[0], cov.covered[commits[0]]
         if status != "uncovered" or start is None:
             return head, review, status
         baseline = self.sub.find(Problem, approach.problem)[0].baseline_commit
@@ -646,7 +725,7 @@ class Checkers:
             )  # a pass of this commit would not count: failed content lies below it that nothing rechecks
         agent_id = self.assign(
             "reviewer", target=f"{base}..{head}", kind=start["kind"], inputs=[], problem=approach.problem,
-            detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked},
+            detail={"author": approach.student, "approach": approach.id, "purpose": start["purpose"], "requested_by": start["requested_by"], "recheck_of": rechecked, "commits": [c for c in dict.fromkeys(commits) if c not in cov.covered and c in rev_range(repo, f"{base}..{head}")]},
         )  # fmt: skip
         return head, agent_id.removeprefix("reviewer-"), "started"
 
@@ -669,17 +748,74 @@ class Checkers:
         which = {"started": f"the lab started review {review} of it", "pending": f"review {review} of it has not been submitted yet"}.get(status, "no review of it has passed")  # fmt: skip
         raise Refusal("unreviewed", f"commit {head[:12]} is not covered by a passed review: {which}. Try again after the review is submitted (you are told with review.submitted)")  # fmt: skip
 
-    def report_review(self, approach: Approach, report: str) -> str:
+    def hold(self, approach: Approach, commit: str, minor: bool = False) -> None:
+        """Gate of ``submit_trial`` from phase 2: the early review of new code and the hold on it (Q-REVIEW-1, spec Sec. 5.5.3, item 1.2).
+
+        1. **Covered:** the batch runs.
+        2. **Failed:** the batch is refused with ``review_failed`` (:meth:`require`), ``minor`` or not.
+        3. **Minor:** a batch flagged ``minor`` runs without a review if the lines changed (added plus deleted, configuration files not counted, a
+           binary file failing the cap) between the nearest covered ancestor of the commit and the commit are at most ``checkers.reviewer.minor_max_lines``;
+           counting from the covered ancestor, not from the last flagged commit, stops a large change from being split into small flagged commits. The commit
+           stays uncovered, and the flag goes to the journal (``trial.minor``) for the postdoc and the reviewer. Otherwise the batch is refused (``unreviewed``).
+        4. **First batch on new code:** the batch runs and starts the commit's review (kind ``first_batch``), if the approach has no other early review open.
+        5. **Anything else is held** until the review passes: the commit's review is pending (``unreviewed``), or another early review of the approach is open.
+        """
+        sub, repo = self.sub, self.sub.root / "project"
+        config, status = (
+            tuple(sub.lab.checkers.reviewer.config_paths),
+            self.review_of(approach, [commit])[2],
+        )
+        if status == "covered":
+            return
+        if minor and status != "failed":
+            covered, sizes = self.coverage(approach, [commit]).covered, {}
+            for h in (
+                h for h in rev_range(repo, commit) if h in covered
+            ):  # the covered ancestors, and the lines a minor batch would add to each
+                n = [
+                    v
+                    for path, v in numstat(repo, h, commit).items()
+                    if not is_config(path, config)
+                ]
+                sizes[h] = math.inf if None in n else sum(n)
+            cap, nearest = (
+                sub.lab.checkers.reviewer.minor_max_lines,
+                min(sizes, key=sizes.get, default=None),
+            )  # type: ignore[arg-type]
+            if nearest is None or sizes[nearest] > cap:
+                what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the nearest reviewed commit, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
+                raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the batch without minor: the first batch at new code starts its review")  # fmt: skip
+            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} was flagged minor: {sizes[nearest]} lines from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": sizes[nearest], "student": approach.student})  # fmt: skip
+            return
+        agents = sub.state_dir / "agents"
+        open_ = [p.parent.name for p in sorted(agents.glob("reviewer-*/assignment.json")) if (a := self.assignment(p.parent.name)) and a.kind == "first_batch" and a.detail.get("approach") == approach.id and self.written(p.parent.name) is None]  # fmt: skip
+        if status == "uncovered" and open_:
+            raise Refusal("unreviewed", f"commit {commit[:12]} is new code, and {open_[0].removeprefix('reviewer-')}, the early review of {approach.id}, is still open: a batch at another new commit waits for it. Try again after it is submitted (you are told with review.submitted)")  # fmt: skip
+        if status == "uncovered":
+            status = self.review_of(approach, [commit], {"kind": "first_batch", "requested_by": "lab_manager", "purpose": f"The first batch of {approach.id} at {commit[:12]}, code the lab has not reviewed yet."})[2]  # fmt: skip
+            if status == "started":
+                return
+        self.require(
+            approach, [commit]
+        )  # failed or pending: the refusal names the review
+
+    def report_review(
+        self, approach: Approach, report: str, commits: Iterable[str]
+    ) -> str:
         """Return the review id for a report about to be written: the whole change since the problem's start, started if the approach's published head is not covered (spec Sec. 5.5.3, item 1.1).
 
-        A head in a failed range is not refused: the report's review is the failed review. ``"placeholder"`` if no trial has published the branch
-        or the head is the baseline commit itself (nothing to review).
+        ``commits`` are the commits the report's trials ran at: the one review gives a verdict for each of them that lies in its range (``Review.vouched``),
+        so the report needs at most one session. A head in a failed range is not refused: the report's review is the failed review. ``"placeholder"`` if
+        no trial has published the branch or the head is the baseline commit itself (nothing to review).
         """
         problem, _ = self.sub.find(Problem, approach.problem)
         if (tip := self.tip(approach)) is None:
             return "placeholder"
         start = {"kind": "report", "requested_by": "lab_manager", "base": problem.baseline_commit, "purpose": f"The whole change since the problem's start, for the {approach.id} report {report}."}  # fmt: skip
-        return self.review_of(approach, [tip], start)[1] or "placeholder"
+        return (
+            self.review_of(approach, [tip, *dict.fromkeys(commits)], start)[1]
+            or "placeholder"
+        )
 
     def request_review(self, agent: Agent, a: RequestReview) -> dict[str, Any]:
         """Start a review of ``base..head`` for the author of the code, or name the one that covers or holds it (spec Sec. 5.2; Sec. 5.5.3, items 1 and 5).
@@ -769,7 +905,10 @@ class Checkers:
                 waiting.setdefault(run.approach, []).append(t)
         for approach_id, trials in waiting.items():
             try:
-                covered = self.coverage(sub.find(Approach, approach_id)[0]).covered
+                covered = self.coverage(
+                    sub.find(Approach, approach_id)[0],
+                    {sub.runs[t].commit for t in trials},
+                ).covered
                 for t in (t for t in trials if sub.runs[t].commit in covered):
                     if sub.state(t) == "scored":
                         sub.move([t], "reviewed", review=covered[sub.runs[t].commit])
@@ -1086,9 +1225,17 @@ class Checkers:
                 *([detail.get("requested_by")] if record.KIND == "review" else []),
             ]
         )
-        seqs = []
+        seqs, minor = (
+            [],
+            sum(f.severity == "minor" for f in getattr(record, "findings", [])),
+        )
+        note = (
+            f"; {minor} minor finding{'s' * (minor != 1)} for you to read in {record.id}"
+            if minor
+            else ""
+        )  # a pass may carry minor findings: they reach the author as news
         for agent in dict.fromkeys(w for w in who if w and w != "lab_manager"):
-            seqs.append(emit(self.sub.events, f"{record.KIND}.submitted", record.id, f"{record.KIND} {record.id} of {assignment.target} was submitted ({record.verdict})", data={"agent": agent, "target": assignment.target}))  # fmt: skip
+            seqs.append(emit(self.sub.events, f"{record.KIND}.submitted", record.id, f"{record.KIND} {record.id} of {assignment.target} was submitted ({record.verdict}{note})", data={"agent": agent, "target": assignment.target}))  # fmt: skip
         if record.KIND == "review" and seqs and self.order is not None:
             self.order.setdefault(
                 record.id, seqs[0]
@@ -1167,7 +1314,9 @@ class Checkers:
         self.finish(agent)
         return {"audit": record.id}
 
-    def own_test_runs(self, agent_id: str) -> tuple[dict[str, int], str | None]:
+    def own_test_runs(
+        self, agent_id: str, commit: str | None = None
+    ) -> tuple[dict[str, int], str | None]:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
         A run is judged by its state, not by whether an exit code exists: *in flight* (:data:`~autoresearch.submission.IN_FLIGHT`); a
@@ -1176,10 +1325,10 @@ class Checkers:
         ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
         newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
         highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
-        has not passed.
+        has not passed. With ``commit`` only the runs at that commit count.
         """
         sub = self.sub
-        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test"}  # fmt: skip
+        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test" and commit in (None, r.commit)}  # fmt: skip
 
         def outcome(t: str) -> str:
             x, state = sub.results.get(t), sub.state(t)
@@ -1227,9 +1376,32 @@ class Checkers:
         )
 
     def submit_review(self, agent: Agent, a: SubmitReview) -> dict[str, Any]:
-        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch to have passed (:meth:`own_test_runs`). Ends the session."""
+        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch to have passed (:meth:`own_test_runs`). Ends the session.
+
+        A ``fail`` carries at least one ``blocker`` or ``major`` finding and a ``pass`` none (``minor`` findings go to the author as news). Only a
+        ``pass`` vouches: each commit in ``vouched`` lies in the range and in the assignment's ``commits``, and unless it is the head a ``review_test``
+        of the reviewer at that commit has passed (Q-REVIEW-1).
+        """
         assignment = self.open_assignment(agent)
         tests, why = self.own_test_runs(agent.lab_id)
+        serious = [f for f in a.findings if f.severity != "minor"]
+        if a.verdict == "fail" and not serious:
+            raise Refusal("invalid", "a fail needs at least one finding of severity blocker or major: minor findings alone do not fail a review (they reach the author with a pass)")  # fmt: skip
+        if a.verdict == "pass" and serious:
+            raise Refusal("invalid", f"a pass cannot carry a {serious[0].severity} finding: fail the review, or give the finding severity minor")  # fmt: skip
+        head, span = assignment.target.split("..")[1], rev_range(self.sub.root / "project", assignment.target)  # fmt: skip
+        if a.vouched and a.verdict == "fail":
+            raise Refusal("invalid", "only a pass vouches for commits")
+        if outside := [
+            c
+            for c in a.vouched
+            if c not in span or c not in assignment.detail.get("commits", [])
+        ]:
+            raise Refusal("invalid", f"{outside[0][:12]} is not a commit of your range that the lab asked you to vouch for (lab_state lists them)")  # fmt: skip
+        for c in a.vouched:
+            ran, unfinished = self.own_test_runs(agent.lab_id, c)
+            if c != head and (not ran["passed"] or unfinished):
+                raise Refusal("invalid", f"vouching for {c[:12]} needs a finished passing review_test of yours at it: run submit_checker_trial with that commit")  # fmt: skip
         if not any(tests.values()):
             raise Refusal(
                 "invalid",
@@ -1334,7 +1506,8 @@ class Checkers:
 
         The target and its inputs (ids and notebook paths), what may still run (the rerun left, ``budget.review`` left), and the tool calls and
         minutes left. A skeptic whose target is a candidate sees only its released verdict and rounded score (R-VIEW). A reviewer also gets the range,
-        the purpose, the existing tests at the head (``project.test_paths``), the ``citation.flagged`` events of commits in the range and, for a recheck, the
+        the purpose, the commits it is asked to vouch for (``commits_to_vouch``), the existing tests at the head (``project.test_paths``), the ``citation.flagged`` events and the
+        ``trial.minor`` batches (flagged minor, so run without an early review) of commits in the range and, for a recheck, the
         earlier review; an investigator the fault request, the proposal and its parameters and the discussion's thread id. Agent text passes R-SHOW.
         """
         me, sub = agent.lab_id, self.sub
@@ -1390,6 +1563,8 @@ class Checkers:
                 "existing_tests": [p for p in tests if any(fnmatch.fnmatch(p, g) for g in sub.lab.project.test_paths)],
                 "citations_flagged": [{"commit": e["data"]["commit"], "keys": [show(str(k), "text") for k in e["data"].get("keys", [])]} for e in read_jsonl(sub.events.path) if e["event"] == "citation.flagged" and e["data"].get("commit") in commits],
                 "test_runs": self.own_test_runs(me)[0],
+                "commits_to_vouch": detail.get("commits", []),
+                "minor_batches": [{"commit": e["data"]["commit"], "lines": e["data"]["lines"]} for e in read_jsonl(sub.events.path) if e["event"] == "trial.minor" and e["data"]["commit"] in commits],
             }  # fmt: skip
             out["review"]["recheck_of"] = [{"review": e.id, "path": self.where(e.id), "verdict": e.verdict, "findings": [{k: show(v, "text") for k, v in f.model_dump().items()} for f in e.findings]} for e in (find_record(sub.notebook, Review, rid)[0] for rid in detail["recheck_of"])]  # fmt: skip
         else:

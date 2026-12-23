@@ -6,7 +6,6 @@ Each test is a sequence of student actions on the rig of ``test_review.rv`` (rea
 from __future__ import annotations
 
 from autoresearch.records import Approach, write_record
-from autoresearch.submission import SubmitTrial
 
 from test_checkers import git, make_rig  # noqa: F401  (``make_rig`` is a fixture)
 from test_review import rv  # noqa: F401  (``rv`` is a fixture)
@@ -27,7 +26,7 @@ def second_approach(rig, parent: str, name: str) -> str:
 def nominate_second(rig, sha: str) -> dict:
     """Nominate ``sha`` under A-002 after a trial there (the nomination starts A-002's review)."""
     rig.sub.fetch = lambda agent, approach, bundle: sha
-    rig.sub.submit_trial(rig.student, SubmitTrial(template="poisson", seeds=[1], approach="A-002"))  # fmt: skip
+    rig.submit("A-002", seeds=[1])
     return rig.call(rig.student, "nominate_candidate", approach="A-002", commit=sha)
 
 

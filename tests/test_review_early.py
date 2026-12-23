@@ -1,0 +1,453 @@
+"""Early review, per-commit vouching, exemptions and the minor flag (Q-REVIEW-1, D-134 addendum; interface spec Sec. 5.5.3). Research-grade.
+
+The rig is that of ``test_review`` (real git repositories, the real ``Sessions`` over fakes, a reviewer played through its own tools). ``batch`` is a
+student's ``submit_trial`` with the lab's early review and hold switched on (the other tests of package C leave them off).
+"""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import pytest
+from autoresearch.lab_tools import Refusal
+from autoresearch.records import Approach, Review, list_records
+from autoresearch.submission import CheckersConfig, ReviewerLimits
+
+from helpers import make_agent
+from test_checkers import (  # noqa: F401  (``make_rig`` is a fixture)
+    audited,
+    cover,
+    finish_test_run,
+    git,
+    make_rig,
+    review_fields,
+)
+from test_review import REPORT, rv  # noqa: F401  (``rv`` is a fixture)
+
+
+def approach(rv):
+    return rv.sub.find(Approach, "A-001")[0]
+
+
+def batch(rv, sha, **fields):
+    """A student's batch at ``sha`` with the early review and the hold on."""
+    rv.sub.fetch = lambda agent, approach, bundle: sha
+    return rv.submit(early=True, **fields)
+
+
+def refused(rv, sha, **fields):
+    with pytest.raises(Refusal) as error:
+        batch(rv, sha, **fields)
+    return error.value
+
+
+def configure(rv, **reviewer):
+    """Change ``checkers.reviewer`` of the running lab."""
+    rv.sub.lab = rv.sub.lab.model_copy(update={"checkers": CheckersConfig(reviewer=ReviewerLimits(max_tool_calls=200, max_minutes=90, **reviewer))})  # fmt: skip
+
+
+def lines(n, tag="x"):
+    return "".join(f"{tag} {i}\n" for i in range(n))
+
+
+# ------------------------------------------------------------------------------- the early review and its hold
+
+
+def test_the_first_batch_on_new_code_runs_and_starts_its_review_and_further_batches_wait_until_it_passes(
+    rv,
+):
+    sha = rv.commit("a.py", "a = 1\n")
+    first = batch(rv, sha)
+    assert first["trials"][0]["id"] and rv.pending() == [
+        "reviewer-RV-001"
+    ]  # it ran, and the review started
+    a = rv.assignment("reviewer-RV-001")
+    assert (a.kind, a.detail["requested_by"], a.detail["approach"], a.detail["commits"]) == ("first_batch", "lab_manager", "A-001", [sha])  # fmt: skip
+    again = refused(rv, sha, seeds=[1])
+    assert (
+        again.code == "unreviewed"
+        and "RV-001" in again.reason
+        and "not been submitted" in again.reason
+    ), again
+    assert (
+        rv.pending() == ["reviewer-RV-001"] and len(rv.sub.runs) == 2
+    )  # nothing new started: the rig's own trial and the first batch
+    rv.review("pass")
+    assert batch(rv, sha, seeds=[1])["trials"]  # released
+    assert rv.pending() == []
+
+
+def test_a_failed_early_review_refuses_the_commit_with_review_failed(rv):
+    sha = rv.commit("a.py", "a = 1\n")
+    batch(rv, sha)
+    rv.review("fail")
+    error = refused(rv, sha, seeds=[1])
+    assert error.code == "review_failed" and "RV-001" in error.reason
+
+
+def test_one_early_review_is_open_for_an_approach_and_a_batch_on_another_new_commit_waits_for_it(
+    rv,
+):
+    first, second = rv.commit("a.py", "a = 1\n"), rv.commit("b.py", "b = 1\n")
+    batch(rv, first)
+    held = refused(rv, second)
+    assert (
+        held.code == "unreviewed"
+        and "RV-001" in held.reason
+        and "early review" in held.reason
+    ), held
+    assert rv.pending() == ["reviewer-RV-001"]
+    rv.review("pass")  # covers the first commit only
+    assert batch(rv, second)["trials"] and rv.pending() == [
+        "reviewer-RV-002"
+    ]  # a second early review, of the change since the first
+    assert rv.assignment("reviewer-RV-002").target == f"{first}..{second}"
+
+
+def test_a_covered_commit_needs_no_early_review(rv):
+    cover(rv, rv.head)
+    assert batch(rv, rv.head)["trials"] and rv.pending() == []
+    assert (
+        batch(rv, rv.base)["trials"] and rv.pending() == []
+    )  # the problem's baseline commit is covered
+
+
+# ------------------------------------------------------------------------------------------- per-commit verdicts
+
+
+def three_commit_report(rv):
+    """Three commits on the approach's branch, a scored trial at each, and a report of all three: one review starts."""
+    c1, c2, c3 = (
+        rv.commit("a.py", "a = 1\n"),
+        rv.commit("b.py", "b = 1\n"),
+        rv.commit("c.py", "c = 1\n"),
+    )
+    trials = [rv.scored(c) for c in (c1, c2, c3)]
+    made = rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": trials})
+    assert made["ok"], made
+    return (c1, c2, c3), trials, made["report"]
+
+
+def test_one_session_vouches_for_the_three_commits_of_a_report(rv):
+    (c1, c2, c3), trials, report = three_commit_report(rv)
+    assert rv.pending() == ["reviewer-RV-001"] and rv.assignment("reviewer-RV-001").detail["commits"] == [c3, c1, c2]  # fmt: skip
+    review = rv.review("pass", vouched=[c1, c2, c3])
+    assert (
+        len(list_records(rv.p.notebook, Review)) == 1 and rv.pending() == []
+    )  # one session in all
+    assert {c1, c2, c3} <= set(rv.checkers.coverage(approach(rv)).covered)
+    assert all(rv.sub.state(t) == "counted" for t in trials)
+    audited(rv, report)
+    assert rv.call(make_agent("postdoc", "postdoc"), "record_verdict", report=report, accept=True, verdict="good")["ok"]  # fmt: skip
+    assert review == "RV-001"
+
+
+def test_a_commit_the_pass_does_not_vouch_for_stays_uncovered(rv):
+    (c1, c2, c3), trials, _ = three_commit_report(rv)
+    rv.review("pass", vouched=[c1, c3])  # c2 is left out: say, a fix came later
+    covered = rv.checkers.coverage(approach(rv)).covered
+    assert c1 in covered and c3 in covered and c2 not in covered
+    assert [rv.sub.state(t) for t in trials] == ["counted", "scored", "counted"]
+
+
+def test_vouching_is_checked_at_submit_review(rv):
+    (c1, c2, _), _, _ = three_commit_report(rv)
+    reviewer = rv.agent("reviewer-RV-001")
+    outside = "0" * 40
+    got = rv.call(
+        reviewer, "submit_checker_trial", template="poisson", seeds=[0], commit=outside
+    )
+    assert (
+        got["code"] == "invalid" and "vouch" in got["reason"]
+    )  # a run at a commit the lab did not ask about is refused
+    rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0], commit=c1)
+    assert rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0], commit=c1, branch_tip=True)["code"] == "invalid"  # fmt: skip
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    base = {"findings": [], "tests_added": []}
+    assert "range" in rv.call(reviewer, "submit_review", **review_fields(verdict="pass", vouched=[outside], **base))["reason"]  # fmt: skip
+    untested = rv.call(
+        reviewer, "submit_review", **review_fields(verdict="pass", vouched=[c2], **base)
+    )
+    assert (
+        untested["code"] == "invalid" and "review_test" in untested["reason"]
+    )  # c2 has no run of its own
+    assert rv.call(reviewer, "submit_review", **review_fields(verdict="fail", vouched=[c1]))["code"] == "invalid"  # only a pass vouches  # fmt: skip
+    rv.call(
+        reviewer, "submit_checker_trial", template="poisson", seeds=[0]
+    )  # a run at the head, the newest batch
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    assert rv.call(reviewer, "submit_review", **review_fields(verdict="pass", vouched=[c1], **base))["ok"]  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------------------ severity
+
+
+def test_a_fail_needs_a_blocker_or_major_finding_and_a_pass_may_carry_minor_ones(rv):
+    sha = rv.commit("a.py", "a = 1\n")
+    rv.scored(sha)
+    rv.checkers.review_of(
+        approach(rv),
+        [sha],
+        {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
+    )
+    reviewer = rv.agent("reviewer-RV-001")
+    rv.call(reviewer, "submit_checker_trial", template="poisson", seeds=[0])
+    finish_test_run(rv, "reviewer-RV-001", 0)
+    minor = {
+        "severity": "minor",
+        "location": "a.py",
+        "description": "a nit",
+        "test": "",
+    }
+    major = {**minor, "severity": "major"}
+    only_minor = rv.call(
+        reviewer, "submit_review", **review_fields(verdict="fail", findings=[minor])
+    )
+    assert (
+        only_minor["code"] == "invalid" and "blocker or major" in only_minor["reason"]
+    )
+    assert rv.call(reviewer, "submit_review", **review_fields(verdict="fail", findings=[]))["code"] == "invalid"  # fmt: skip
+    pass_major = rv.call(
+        reviewer, "submit_review", **review_fields(verdict="pass", findings=[major])
+    )
+    assert pass_major["code"] == "invalid" and "major" in pass_major["reason"]
+    assert rv.call(reviewer, "submit_review", **review_fields(verdict="pass", findings=[minor, {**minor, "description": "another"}]))["ok"]  # fmt: skip
+    news = [e for e in rv.events("review.submitted") if e["subject"] == "RV-001"]
+    assert news and all("2 minor findings" in e["summary"] and "pass" in e["summary"] for e in news)  # the author is told; the text itself is in the notebook  # fmt: skip
+    assert sha in rv.checkers.coverage(approach(rv)).covered
+
+
+def test_a_finding_has_one_of_three_severities(rv):
+    sha = rv.commit("a.py", "a = 1\n")
+    rv.scored(sha)
+    rv.checkers.review_of(
+        approach(rv),
+        [sha],
+        {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
+    )
+    bad = {"severity": "high", "location": "a.py", "description": "d", "test": ""}
+    got = rv.call(
+        rv.agent("reviewer-RV-001"),
+        "submit_review",
+        **review_fields(verdict="fail", findings=[bad]),
+    )
+    assert got["ok"] is False
+
+
+# ------------------------------------------------------------------------------------------------ exemptions
+
+
+def reviewed(rv, name, text):
+    """A commit that passed review (the base of the exempt changes below)."""
+    sha = rv.commit(name, text)
+    cover(rv, sha)
+    return sha
+
+
+def covered(rv, sha):
+    return rv.checkers.review_of(approach(rv), [sha])[2] == "covered"
+
+
+def test_a_configuration_only_commit_is_covered_without_a_review(rv):
+    configure(rv, config_paths=["conf/*.yaml", "*.cfg"])
+    reviewed(rv, "m.py", "x = 1\n")
+    (rv.project / "conf").mkdir()
+    (rv.project / "conf" / "run.yaml").write_text("lr: 0.1\n")
+    cfg = rv.commit(
+        "run.cfg", "a=b\n"
+    )  # a configuration file next to the new folder's one
+    assert covered(rv, cfg) and rv.pending() == []
+    code = rv.commit("n.py", "y = 2\n")  # a code file is not configuration
+    assert not covered(rv, code)
+    assert not covered(
+        rv, rv.commit("run.cfg", "a=c\n")
+    )  # its parent is not covered, so neither is this
+
+
+def test_nothing_is_a_configuration_file_unless_the_lab_lists_it(rv):
+    reviewed(rv, "m.py", "x = 1\n")
+    assert not covered(rv, rv.commit("conf.yaml", "lr: 0.1\n"))
+
+
+def test_a_docstring_only_or_layout_only_change_of_code_is_covered_and_a_one_character_change_is_not(
+    rv,
+):
+    reviewed(rv, "m.py", 'def f(x):\n    """Old."""\n    return x + 1\n')
+    doc = rv.commit("m.py", 'def f(x):\n    """Better words."""\n    return x + 1\n')
+    assert covered(rv, doc)
+    layout = rv.commit(
+        "m.py",
+        'def f(x):\n    """Better words."""\n    # a comment\n    return  (x + 1)\n',
+    )  # comment, spaces, brackets: the same tree
+    assert covered(rv, layout)
+    assert not covered(
+        rv, rv.commit("m.py", 'def f(x):\n    """Better words."""\n    return x + 2\n')
+    )  # one character of code
+
+
+def test_a_string_that_is_not_a_docstring_and_code_that_does_not_parse_are_not_cosmetic(
+    rv,
+):
+    good = reviewed(rv, "m.py", 'def f():\n    """Doc."""\n    return "a"\n')
+    assert not covered(
+        rv, rv.commit("m.py", 'def f():\n    """Doc."""\n    return "b"\n')
+    )
+    git(rv.project, "reset", "-q", "--hard", good)  # back to the reviewed commit
+    broken = rv.commit("m.py", "def f(:\n")
+    assert not covered(rv, broken)
+    assert not covered(
+        rv, rv.commit("m.py", "def f(:\n  # comment\n")
+    )  # neither is a change of code that does not parse
+
+
+def test_markdown_and_rst_changes_are_covered_when_modified_and_not_when_added_or_deleted(
+    rv,
+):
+    reviewed(rv, "README.md", "one\n")
+    reviewed(rv, "notes.rst", "one\n")
+    assert covered(rv, rv.commit("README.md", "two\n")) and covered(
+        rv, rv.commit("notes.rst", "two\n")
+    )
+    assert not covered(rv, rv.commit("NEW.md", "added\n"))  # added
+    git(rv.project, "rm", "-q", "notes.rst"), git(rv.project, "commit", "-qm", "delete")
+    assert not covered(rv, git(rv.project, "rev-parse", "HEAD"))  # deleted
+
+
+def test_an_exempt_change_needs_every_changed_file_to_be_exempt_and_one_parent(rv):
+    configure(rv, config_paths=["*.yaml"])
+    reviewed(rv, "m.py", "x = 1\n")
+    (rv.project / "c.yaml").write_text("a: 1\n")
+    mixed = rv.commit(
+        "m.py", "x = 2\n"
+    )  # a config file changed in the same commit as one real change
+    assert not covered(rv, mixed)
+    git(rv.project, "reset", "-q", "--hard", git(rv.project, "rev-parse", "HEAD~1"))
+    side = rv.commit("c.yaml", "a: 2\n")
+    git(rv.project, "checkout", "-q", "--detach", rv.head)
+    rv.commit("d.yaml", "b: 1\n")
+    git(rv.project, "merge", "-q", "--no-ff", "-m", "merge", side)
+    assert not covered(
+        rv, git(rv.project, "rev-parse", "HEAD")
+    )  # a merge has two parents
+
+
+def test_an_exempt_commit_above_a_failed_commit_is_not_covered(rv):
+    configure(rv, config_paths=["*.yaml"])
+    bad = rv.commit("m.py", "x = 1\n")
+    rv.scored(bad)
+    rv.checkers.review_of(
+        approach(rv),
+        [bad],
+        {"kind": "request", "requested_by": "lab_manager", "purpose": "p"},
+    )
+    rv.review("fail")
+    cfg = rv.commit("c.yaml", "a: 1\n")  # config only, but on a failed commit
+    assert not covered(rv, cfg)
+
+
+# --------------------------------------------------------------------------------------------- the minor flag
+
+
+def minor_rig(rv, **reviewer):
+    """A reviewed commit with 3 lines of code, on which the flagged commits below are built."""
+    configure(rv, **reviewer)
+    return reviewed(rv, "m.py", lines(3))
+
+
+def test_a_minor_batch_within_the_cap_runs_without_a_review_or_a_hold_and_the_flag_is_journaled(
+    rv,
+):
+    minor_rig(rv)
+    sha = rv.commit("m.py", lines(3) + lines(5, "y"))  # 5 lines added
+    assert batch(rv, sha, minor=True)["trials"] and rv.pending() == []
+    assert batch(rv, sha, minor=True, seeds=[1])["trials"]  # no hold either
+    [event, _] = rv.events("trial.minor")
+    assert (
+        event["data"]["lines"] == 5
+        and event["data"]["commit"] == sha
+        and "minor" in event["summary"]
+    )
+    assert not covered(rv, sha)  # it stays uncovered
+    assert batch(rv, sha)["trials"] and rv.pending() == [
+        "reviewer-RV-002"
+    ]  # a batch without the flag starts the review
+
+
+def test_the_review_before_a_report_covers_a_flagged_commit_in_the_same_session(rv):
+    minor_rig(rv)
+    sha = rv.commit("m.py", lines(3) + lines(5, "y"))
+    batch(rv, sha, minor=True)
+    t = rv.scored(sha)
+    made = rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": [t]})
+    assert made["ok"] and rv.pending() == ["reviewer-RV-002"]
+    assert [e["data"]["commit"] for e in rv.events("trial.minor")] == [sha]
+    assert rv.assignment("reviewer-RV-002").detail["commits"] == [sha]
+    rv.review("pass")
+    assert covered(rv, sha) and rv.sub.state(t) == "counted"
+
+
+def test_a_failed_review_of_a_flagged_commit_loses_the_trials_on_it(rv):
+    minor_rig(rv)
+    sha = rv.commit("m.py", lines(3) + lines(5, "y"))
+    batch(rv, sha, minor=True)
+    t = rv.scored(sha)
+    rv.call(rv.student, "submit_report", **{**REPORT, "trial_ids": [t]})
+    rv.review("fail")
+    assert (
+        rv.sub.state(t) == "scored"
+        and refused(rv, sha, minor=True, seeds=[1]).code == "review_failed"
+    )  # the student's risk
+
+
+def test_a_minor_batch_over_the_cap_is_refused_with_the_reason(rv):
+    minor_rig(rv)
+    big = rv.commit("m.py", lines(3) + lines(21, "y"))
+    error = refused(rv, big, minor=True)
+    assert (
+        error.code == "unreviewed"
+        and "21" in error.reason
+        and "minor_max_lines" in error.reason
+    ), error
+    assert rv.pending() == [] and not rv.events("trial.minor")
+    assert batch(rv, big)["trials"] and rv.pending() == [
+        "reviewer-RV-002"
+    ]  # without the flag it is a first batch
+
+
+def test_flagged_commits_cannot_stack_past_the_cap(rv):
+    minor_rig(rv)
+    one = rv.commit("m.py", lines(3) + lines(12, "y"))
+    assert batch(rv, one, minor=True)["trials"]
+    two = rv.commit(
+        "m.py", lines(3) + lines(12, "y") + lines(12, "z")
+    )  # 12 more: 24 from the covered commit
+    error = refused(rv, two, minor=True)
+    assert "24" in error.reason and "minor_max_lines" in error.reason
+    assert rv.pending() == []
+
+
+def test_a_binary_file_fails_the_cap_and_configuration_files_do_not_count(rv):
+    minor_rig(rv, config_paths=["*.yaml"])
+    (rv.project / "w.yaml").write_text(
+        lines(200, "w")
+    )  # 200 configuration lines are not counted
+    ok = rv.commit("m.py", lines(3) + "y = 1\n")
+    assert batch(rv, ok, minor=True)["trials"]
+    (rv.project / "tiny.bin").write_bytes(b"\0\1")
+    git(rv.project, "add", "-A"), git(rv.project, "commit", "-qm", "bin")
+    error = refused(rv, git(rv.project, "rev-parse", "HEAD"), minor=True)
+    assert error.code == "unreviewed" and "binary" in error.reason
+
+
+def test_a_minor_cap_of_zero_allows_no_changed_line(rv):
+    minor_rig(rv, minor_max_lines=0)
+    assert (
+        refused(rv, rv.commit("m.py", lines(3) + "y = 1\n"), minor=True).code
+        == "unreviewed"
+    )
+
+
+def test_minor_belongs_to_phase_2(make_rig):
+    rig = make_rig(phase=1)
+    with pytest.raises(Refusal) as error:
+        rig.sub.submit_trial(rig.p.agent, __import__("autoresearch.submission", fromlist=["SubmitTrial"]).SubmitTrial(template="poisson", seeds=[1], approach="A-001", minor=True))  # fmt: skip
+    assert error.value.code == "not_offered"

@@ -2536,7 +2536,11 @@ class FlowTools:
         number = next_id(sub.notebook, Report)
         fields = {n: getattr(a, n) for n in SubmitReport.model_fields if n != "body"}
         review = (  # phase 2: the whole change since the problem's start is reviewed, or named if its head is covered, failed or under review (spec Sec. 5.5.3, item 1.1)
-            {"review": sub.checkers.report_review(approach, number)}
+            {
+                "review": sub.checkers.report_review(
+                    approach, number, [sub.runs[t].commit for t in a.trial_ids]
+                )
+            }
             if sub.checkers is not None and sub.lab.lab.phase >= 2
             else {}
         )

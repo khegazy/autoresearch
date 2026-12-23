@@ -1,4 +1,4 @@
-"""Model-based randomized test of package C's coverage rule (D-135, seventh addendum; interface spec Sec. 5.5.3, item 2). Research-grade.
+"""Model-based randomized test of package C's coverage rule (D-135, seventh and eighth addenda, D-134 addendum; interface spec Sec. 5.5.3, item 2). Research-grade.
 
 ``model`` is an independent, brute-force reading of the rule as the decision log states it in one paragraph; it works on an abstract commit
 graph (parents and a tree label per commit) and the reviews in the order they were written. ``play`` draws a random small scenario and drives
@@ -12,10 +12,17 @@ base is any covered commit, not only a covered head; a pass "builds on" every va
 and on the sound failures it rechecks whose head is its base. With that reading every step only grows with the sets it reads, so the greatest
 fixed point exists and the iteration from "everything valid" finds it. The generator bases every review where the tools can (the baseline
 commit, a passed head below the head, or a failed head for a recheck).
+
+Q-REVIEW-1 (D-134 addendum) adds two things the model reads from the abstract graph alone: the commits a pass vouched for join its cover, and
+a commit with one parent and the same code as that parent (equal text, or equal syntax tree: a comment or a bracket is no change) is covered
+with the parent, so a cover grows along such edges; the baseline commit's own cover grows the same way (it judges, as a pass that is always
+valid). The generator makes such cosmetic commits, asks reviewers to vouch for commits they were assigned, and has the lab ask about several
+commits at once.
 """
 
 from __future__ import annotations
 
+import ast
 import random
 import subprocess
 from dataclasses import dataclass, field
@@ -46,12 +53,21 @@ def ancestors(parents: dict[str, tuple[str, ...]], c: str) -> set[str]:
     return seen
 
 
-def model(parents: dict[str, tuple[str, ...]], tree: dict[str, str], baseline: str, reviews: list[dict]) -> tuple[set[str], dict[int, set[str]], dict[int, set[str]]]:  # fmt: skip
+def same_code(a: str, b: str) -> bool:
+    """Say whether two texts of ``m.py`` are the same code: equal, or with the same syntax tree (neither may fail to parse)."""
+    try:
+        return a == b or ast.dump(ast.parse(a)) == ast.dump(ast.parse(b))
+    except SyntaxError:
+        return False
+
+
+def model(parents: dict[str, tuple[str, ...]], tree: dict[str, str], content: dict[str, str], baseline: str, reviews: list[dict]) -> tuple[set[str], dict[int, set[str]], dict[int, set[str]]]:  # fmt: skip
     """Return ``(covered, failed commits, failed trees)``, the latter two per failure (its index in ``reviews``), by the rule of D-135,
     seventh addendum, read literally and by brute force.
 
-    ``reviews`` are the written reviews in the order written, each ``{base, head, verdict, asked, recheck_of}``: ``asked`` is how many
-    reviews were written before it was requested, ``recheck_of`` the indices (in ``reviews``) of the failures it rechecks.
+    ``reviews`` are the written reviews in the order written, each ``{base, head, verdict, asked, recheck_of, vouched}``: ``asked`` is how many
+    reviews were written before it was requested, ``recheck_of`` the indices (in ``reviews``) of the failures it rechecks, ``vouched`` the
+    commits a pass gave a verdict for. ``content`` is the text of ``m.py`` at each commit.
     """
     # "c or an ancestor of c above the baseline commit"; a review's range is git rev-list base..head
     above = {c: ancestors(parents, c) - ancestors(parents, baseline) for c in parents}
@@ -61,14 +77,31 @@ def model(parents: dict[str, tuple[str, ...]], tree: dict[str, str], baseline: s
     passes = [i for i in n if reviews[i]["verdict"] == "pass" and head[i] in span[i]]
     fails = [i for i in n if reviews[i]["verdict"] == "fail"]
     rechecks = [[f for f in reviews[i]["recheck_of"] if f in fails and f < i] for i in n]  # failures written before it  # fmt: skip
-    cover = {p: {c for c in span[p] if tree[c] == tree[head[p]]} for p in passes}  # its head, or a commit of its range with the head's tree  # fmt: skip
+    kids: dict[
+        str, set[str]
+    ] = {}  # parent -> its exempt children: one parent and the same code
+    for c, ps in parents.items():
+        if len(ps) == 1 and same_code(content[ps[0]], content[c]):
+            kids.setdefault(ps[0], set()).add(c)
+
+    def grow(seed: set[str]) -> set[str]:
+        out, todo = set(seed), list(seed)
+        while todo:
+            todo += (new := kids.get(todo.pop(), set()) - out)
+            out |= new
+        return out
+
+    cover = {p: grow({c for c in span[p] if tree[c] == tree[head[p]]} | (set(reviews[p]["vouched"]) & span[p])) for p in passes}  # its head, a commit of its range with the head's tree, or one it vouched for, and the exempt changes above them  # fmt: skip
+    cover[None] = grow({baseline}) - {
+        baseline
+    }  # the baseline commit's, which judges and is always valid
 
     def round_(valid: set[int], covered: set[str]) -> tuple[set[int], set[str], dict, dict]:  # fmt: skip
         """One round of the fixed point: the failed content judged by ``valid``, then the passes and commits that still hold."""
         fc, ft = {}, {}  # failure -> failed commits, failed trees
         for f in fails:
             done = [p for p in valid if p < reviews[f]["asked"]]  # judged before f was requested, by a valid pass  # fmt: skip
-            judged = set().union(*(span[p] if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
+            judged = set().union(cover[None], *(span[p] if head[p] in span[f] else cover[p] for p in done))  # fmt: skip
             fc[f] = span[f] - judged
             ft[f] = {tree[c] for c in fc[f]} - {tree[head[p]] for p in done} - {tree[baseline]}  # C3: reverting to approved content, or to the baseline's, is harmless  # fmt: skip
 
@@ -87,10 +120,10 @@ def model(parents: dict[str, tuple[str, ...]], tree: dict[str, str], baseline: s
 
         def clean(c: str, p: int) -> bool:
             trees = {tree[a] for a in above[c]}
-            return all(g in settled(p) or not (fc[g] & above[c] or ft[g] & trees) for g in fails)  # fmt: skip
+            return all(g in (settled(p) if p is not None else ()) or not (fc[g] & above[c] or ft[g] & trees) for g in fails)  # fmt: skip
 
         ok = {p for p in valid if sound(p) and clean(head[p], p)}
-        return ok, {c for c in covered if any(c in cover[p] and clean(c, p) for p in ok)}, fc, ft  # fmt: skip
+        return ok, {c for c in covered if any(c in cover[p] and clean(c, p) for p in (*ok, None))}, fc, ft  # fmt: skip
 
     valid, covered = set(passes), set().union(*cover.values())  # the greatest fixed point: start from everything  # fmt: skip
     while True:
@@ -108,8 +141,10 @@ class Scenario:
     """One problem of the rig: its commits, approaches and reviews, driven by actions that name commits and reviews by their index.
 
     The actions (``log``) are ``("commit", parent indices, content of m.py)``, ``("request", approach index, base, head, recheck_of review
-    indices)`` (the lab assigns a reviewer of that range: an explicit request), ``("lab", approach index, head)`` (``review_of`` with a
-    start: the lab chooses the base and the rechecks, or refuses) and ``("verdict", review index, "pass" | "fail")``. Commit 0 is the
+    indices, commits to vouch for)`` (the lab assigns a reviewer of that range: an explicit request; the last item is optional), ``("lab",
+    approach index, head, other commits asked about)`` (``review_of`` with a start: the lab chooses the base and the rechecks, or refuses; the
+    last item is optional) and ``("verdict", review index, "pass" | "fail", number of vouched commits)`` (the reviewer vouches for that many
+    of the commits it was assigned, the head aside; the last item is optional). Commit 0 is the
     baseline commit; reviews are indexed in the order requested. ``run`` replays a list of actions, so a failure is shrunk by hand.
     """
 
@@ -119,8 +154,9 @@ class Scenario:
     commits: list[str] = field(default_factory=list)
     parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
     tree: dict[str, str] = field(default_factory=dict)
+    content: dict[str, str] = field(default_factory=dict)  # commit -> text of m.py
     rids: list[str] = field(default_factory=list)  # RV ids in the order requested
-    reviews: dict[str, dict] = field(default_factory=dict)  # RV id -> {base, head, approach, recheck_of (RV ids), asked, verdict}  # fmt: skip
+    reviews: dict[str, dict] = field(default_factory=dict)  # RV id -> {base, head, approach, recheck_of (RV ids), asked, verdict, vouched}  # fmt: skip
     written: list[str] = field(default_factory=list)  # RV ids in the order written
     log: list[tuple] = field(default_factory=list)
     outcomes: list[tuple[str, str | None]] = field(default_factory=list)  # (status, review) of each "lab" action  # fmt: skip
@@ -143,25 +179,34 @@ class Scenario:
             sha = git(rig.project, "commit-tree", tree, *(a for p in parents for a in ("-p", p)), "-m", f"{self.problem} c{len(c)}")  # fmt: skip
             git(rig.project, "push", "-q", rig.mirror, f"{sha}:refs/heads/{self.problem}/c{len(c)}")  # fmt: skip
             c.append(sha)
-            self.parents[sha], self.tree[sha] = parents, tree
+            self.parents[sha], self.tree[sha], self.content[sha] = (
+                parents,
+                tree,
+                content,
+            )
             return
         if what == "verdict":
             rid = self.rids[args[0]]
-            rig.review(args[1], f"reviewer-{rid}")
-            self.reviews[rid]["verdict"] = args[1]
+            a = rig.checkers.assignment(f"reviewer-{rid}")
+            vouched = [x for x in a.detail.get("commits", []) if x != a.target.split("..")[1]][: args[2] if len(args) > 2 and args[1] == "pass" else 0]  # fmt: skip
+            rig.review(args[1], f"reviewer-{rid}", vouched=vouched)
+            self.reviews[rid].update(verdict=args[1], vouched=vouched)
             self.written.append(rid)
             return
         x = self.approaches[args[0]]
         if what == "request":
             base, head, recheck_of = c[args[1]], c[args[2]], [self.rids[i] for i in args[3]]  # fmt: skip
+            vouch = [c[i] for i in args[4]] if len(args) > 4 else []
             rid = rig.checkers.assign(
                 "reviewer", target=f"{base}..{head}", kind="request", inputs=[], problem=self.problem,
-                detail={"author": rig.student.lab_id, "approach": x, "purpose": "p", "requested_by": "lab_manager", "recheck_of": recheck_of},
+                detail={"author": rig.student.lab_id, "approach": x, "purpose": "p", "requested_by": "lab_manager", "recheck_of": recheck_of, "commits": vouch},
             ).removeprefix("reviewer-")  # fmt: skip
         else:
             try:
                 _, rid, status = rig.checkers.review_of(
-                    rig.sub.find(Approach, x)[0], [c[args[1]]], start=START
+                    rig.sub.find(Approach, x)[0],
+                    [c[i] for i in (args[1], *(args[2] if len(args) > 2 else ()))],
+                    start=START,
                 )
             except Refusal as refusal:
                 rid, status = None, refusal.code
@@ -171,7 +216,7 @@ class Scenario:
             a = rig.checkers.assignment(f"reviewer-{rid}")
             (base, head), recheck_of = a.target.split(".."), a.detail["recheck_of"]
         self.rids.append(rid)
-        self.reviews[rid] = {"base": base, "head": head, "approach": x, "recheck_of": list(recheck_of), "asked": len(self.written), "verdict": None}  # fmt: skip
+        self.reviews[rid] = {"base": base, "head": head, "approach": x, "recheck_of": list(recheck_of), "asked": len(self.written), "verdict": None, "vouched": []}  # fmt: skip
 
     def pending(self) -> list[int]:
         return [
@@ -185,7 +230,7 @@ class Scenario:
         for i, rid in enumerate(self.rids):
             r = self.reviews[rid]
             order = self.written.index(rid) if rid in self.written else None
-            lines.append(f"r{i} {rid} {r['approach']}: {name[r['base']]}..{name[r['head']]} recheck_of {[f'r{self.rids.index(f)}' for f in r['recheck_of']]} {r['verdict']}, requested after {r['asked']} written, written {order}")  # fmt: skip
+            lines.append(f"r{i} {rid} {r['approach']}: {name[r['base']]}..{name[r['head']]} recheck_of {[f'r{self.rids.index(f)}' for f in r['recheck_of']]} {r['verdict']} vouching {[name[v] for v in r['vouched']]}, requested after {r['asked']} written, written {order}")  # fmt: skip
         return "\n".join(
             [*lines, f"lab outcomes {self.outcomes}", f"actions {self.log}"]
         )
@@ -195,12 +240,16 @@ class Scenario:
         failed commits and trees per failed review id)."""
         idx = {rid: i for i, rid in enumerate(self.written)}
         reviews = [{**self.reviews[rid], "recheck_of": [idx[f] for f in self.reviews[rid]["recheck_of"] if f in idx]} for rid in self.written]  # fmt: skip
-        covered, fc, ft = model(self.parents, self.tree, self.commits[0], reviews)
+        covered, fc, ft = model(
+            self.parents, self.tree, self.content, self.commits[0], reviews
+        )
         want = (covered, set().union(*fc.values()), set().union(*ft.values()))
         name = {sha: f"c{i}" for i, sha in enumerate(self.commits)} | {self.tree[sha]: f"tree of c{i}" for i, sha in reversed(list(enumerate(self.commits)))}  # fmt: skip
         show = lambda s: sorted(name[c] for c in s)  # noqa: E731
         for x in self.approaches:
-            cov = self.rig.checkers.coverage(self.rig.sub.find(Approach, x)[0])
+            cov = self.rig.checkers.coverage(
+                self.rig.sub.find(Approach, x)[0], self.commits
+            )
             got = (set(cov.covered), set(cov.failed), set(cov.failed_trees))
             assert got == want, (
                 f"{self.problem} ({x}): covered code {show(got[0])} model {show(want[0])}; failed code {show(got[1])} model {show(want[1])}; "
@@ -237,15 +286,16 @@ def scenario(rig, k: int, approaches: int) -> Scenario:
 
 
 def play(rig, k: int, seed: int) -> Scenario:
-    """Draw and run scenario ``k`` from ``seed``: 1 to 3 approaches, 3 to 10 commits (merges, reverts, empty commits, cherry-picks), 1 to 6
-    reviews (explicit requests, rechecks among them, and requests the lab bases itself) with requests interleaved with verdicts in random
-    order, some left unwritten, and then a recheck of some written failures from a commit above its head, written at once."""
+    """Draw and run scenario ``k`` from ``seed``: 1 to 3 approaches, 3 to 10 commits (merges, reverts, empty commits, cherry-picks, cosmetic
+    changes), 1 to 6 reviews (explicit requests, rechecks among them, and requests the lab bases itself; some assigned several commits, of
+    which a passing reviewer vouches for some) with requests interleaved with verdicts in random order, some left unwritten, and then a
+    recheck of some written failures from a commit above its head, written at once."""
     rng = random.Random(seed)  # noqa: S311  (a reproducible sequence, not a secret)
     sc = scenario(rig, k, rng.randint(1, 3))
     graph: dict[int, tuple[int, ...]] = {0: ()}
     content = ["0"]
     for _ in range(rng.randint(3, 10)):
-        n, kind = len(content), rng.choice(["new", "new", "new", "empty", "merge", "pick"])  # fmt: skip
+        n, kind = len(content), rng.choice(["new", "new", "new", "empty", "merge", "pick", "cosmetic"])  # fmt: skip
         if kind == "merge" and n >= 2:
             parents = tuple(rng.sample(range(n), 2))
             text = rng.choice(
@@ -253,13 +303,16 @@ def play(rig, k: int, seed: int) -> Scenario:
             )
         else:
             parents = (rng.randrange(n),)
-            # empty: the parent's tree again; pick: the tree of another commit on another parent; new: one of four contents, so reverts
-            # to an earlier tree happen by themselves
-            text = {"empty": content[parents[0]], "pick": content[rng.randrange(n)]}.get(kind, str(rng.randrange(4)))  # fmt: skip
+            # empty: the parent's tree again; pick: the tree of another commit on another parent; cosmetic: the parent's code with a comment, a
+            # bracket or a newline; new: one of four contents, so reverts to an earlier tree happen by themselves
+            text = {"empty": content[parents[0]], "pick": content[rng.randrange(n)], "cosmetic": rng.choice(["{}  # note", "({})", "{}\n"]).format(content[parents[0]])}.get(kind, str(rng.randrange(4)))  # fmt: skip
         graph[n] = parents
         content.append(text)
         sc.do(("commit", parents, text))
     below = lambda a, h: a != h and a in ancestors(graph, h)  # noqa: E731  # a proper ancestor
+    # up to two commits of the range base..head, the head aside, for a reviewer to vouch for
+    asked_of = lambda base, head: rng.sample(span := sorted(ancestors(graph, head) - ancestors(graph, base) - {head}), min(len(span), rng.randint(0, 2)))  # noqa: E731  # fmt: skip
+    vouches = lambda: rng.choice([0, 0, 1, 2])  # noqa: E731
     asks = rng.randint(1, 6)
     while asks or sc.pending():
         if asks and (not sc.pending() or rng.random() < 0.5):
@@ -268,7 +321,14 @@ def play(rig, k: int, seed: int) -> Scenario:
             above = [c for c in range(1, len(content)) if any(below(h, c) for h in fheads)]  # where a recheck can be asked  # fmt: skip
             x, head = rng.randrange(len(sc.approaches)), rng.choice(above) if above and rng.random() < 0.5 else rng.randrange(1, len(content))  # fmt: skip
             if rng.random() < 0.3:
-                sc.do(("lab", x, head))
+                sc.do(
+                    (
+                        "lab",
+                        x,
+                        head,
+                        rng.sample(range(1, len(content)), rng.randint(0, 2)),
+                    )
+                )
                 continue
             at = {i: sc.reviews[rid] for i, rid in enumerate(sc.rids)}
             index = sc.commits.index
@@ -278,13 +338,22 @@ def play(rig, k: int, seed: int) -> Scenario:
             pick = rng.random()
             if pick < 0.7 and failed:  # a recheck: the base is a failed head; sometimes it names every failure below the head (S1)  # fmt: skip
                 f = rng.choice(failed)
-                sc.do(("request", x, index(at[f]["head"]), head, failed if rng.random() < 0.5 else [f]))  # fmt: skip
+                sc.do(("request", x, index(at[f]["head"]), head, failed if rng.random() < 0.5 else [f], asked_of(index(at[f]["head"]), head)))  # fmt: skip
             elif pick < 0.85 and heads:
-                sc.do(("request", x, rng.choice(heads), head, []))
+                sc.do(
+                    (
+                        "request",
+                        x,
+                        base := rng.choice(heads),
+                        head,
+                        [],
+                        asked_of(base, head),
+                    )
+                )
             else:
-                sc.do(("request", x, 0, head, []))
+                sc.do(("request", x, 0, head, [], asked_of(0, head)))
         elif rng.random() < 0.9 or asks:
-            sc.do(("verdict", rng.choice(sc.pending()), rng.choice(["pass", "pass", "fail"])))  # fmt: skip
+            sc.do(("verdict", rng.choice(sc.pending()), rng.choice(["pass", "pass", "fail"]), vouches()))  # fmt: skip
         else:  # leave the rest unwritten
             break
     # then a recheck of some written failures, each written at once
@@ -295,12 +364,14 @@ def play(rig, k: int, seed: int) -> Scenario:
         x, head, n = rng.randrange(len(sc.approaches)), rng.choice(tops), len(sc.rids)
         taken = {f for r in sc.reviews.values() if r["approach"] == sc.approaches[x] for f in r["recheck_of"]}  # fmt: skip
         if rng.random() < 0.5:
-            sc.do(("lab", x, head))
+            sc.do(
+                ("lab", x, head, rng.sample(range(1, len(content)), rng.randint(0, 2)))
+            )
         elif rid not in taken:
             owed = [i for i, f in enumerate(sc.rids) if f in sc.written and sc.reviews[f]["verdict"] == "fail" and f not in taken and below(sc.commits.index(sc.reviews[f]["head"]), head)]  # fmt: skip
-            sc.do(("request", x, sc.commits.index(sc.reviews[rid]["head"]), head, owed if rng.random() < 0.5 else [sc.rids.index(rid)]))  # fmt: skip
+            sc.do(("request", x, sc.commits.index(sc.reviews[rid]["head"]), head, owed if rng.random() < 0.5 else [sc.rids.index(rid)], asked_of(sc.commits.index(sc.reviews[rid]["head"]), head)))  # fmt: skip
         if len(sc.rids) > n:
-            sc.do(("verdict", n, rng.choice(["pass", "pass", "fail"])))
+            sc.do(("verdict", n, rng.choice(["pass", "pass", "fail"]), vouches()))
     return sc
 
 
@@ -410,4 +481,24 @@ def test_a_pass_built_on_a_head_whose_first_covering_pass_falls_is_valid_through
         sc.commits[3]
         in rv.checkers.coverage(rv.sub.find(Approach, sc.approaches[0])[0]).covered
     )
+    sc.check()
+
+
+def test_a_pass_covers_the_commits_it_vouched_for_and_no_others_of_its_range(rv):  # noqa: F811
+    """Q-REVIEW-1 (D-134 addendum): RV-001 passes c0..c3 and vouches for c1; c1 is covered although its tree is not the head's, c2 is not."""
+    sc = scenario(rv, 0, 1).run([("commit", (0,), "1"), ("commit", (1,), "2"), ("commit", (2,), "3"), ("request", 0, 0, 3, [], [1, 2]), ("verdict", 0, "pass", 1)])  # fmt: skip
+    covered = rv.checkers.coverage(rv.sub.find(Approach, sc.approaches[0])[0]).covered
+    assert sc.reviews[sc.rids[0]]["vouched"] == [sc.commits[1]]
+    assert {sc.commits[1], sc.commits[3]} <= set(covered) and sc.commits[2] not in covered  # fmt: skip
+    sc.check()
+
+
+def test_an_exempt_change_is_covered_with_its_parent_and_a_change_of_code_is_not(rv):  # noqa: F811
+    """Q-REVIEW-1: c2 (a comment), c3 (brackets) and c4 (an empty commit) are covered with c1, which RV-001 passed, one parent at a time; c5
+    changes the code. The baseline's own cover grows the same way: c6, a comment on c0, is covered with no review. A merge is never exempt."""
+    sc = scenario(rv, 0, 1).run([("commit", (0,), "1"), ("commit", (1,), "1  # note"), ("commit", (2,), "(1)"), ("commit", (3,), "(1)"), ("commit", (4,), "2"), ("commit", (0,), "0  # note"), ("commit", (1, 6), "1"), ("request", 0, 0, 1, []), ("verdict", 0, "pass")])  # fmt: skip
+    covered = rv.checkers.coverage(
+        rv.sub.find(Approach, sc.approaches[0])[0], sc.commits
+    ).covered
+    assert [c in covered for c in sc.commits] == [True, True, True, True, True, False, True, False]  # fmt: skip
     sc.check()

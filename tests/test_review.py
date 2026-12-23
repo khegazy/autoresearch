@@ -57,12 +57,23 @@ def rv(make_rig, monkeypatch):  # noqa: F811
         (rig.project / name).write_text(f"{name}\n" if text is None else text)
         git(rig.project, "add", "-A"), git(rig.project, "commit", "-qm", name)
         sha = git(rig.project, "rev-parse", "HEAD")
-        git(rig.project, "push", "-q", rig.mirror, f"{sha}:refs/heads/idea/1")
+        git(rig.project, "push", "-qf", rig.mirror, f"{sha}:refs/heads/idea/1")
         return sha
 
-    def trial(sha, state="scored"):
+    def submit(approach="A-001", seeds=(0,), early=False, **fields):
+        """``submit_trial`` as the student; the lab's early review and hold (``Checkers.hold``) apply only with ``early``: most of these tests are about the other triggers."""
+        checkers, rig.sub.checkers = (
+            rig.sub.checkers,
+            rig.sub.checkers if early else None,
+        )
+        try:
+            return rig.sub.submit_trial(rig.student, SubmitTrial(template="poisson", seeds=list(seeds), approach=approach, **fields))  # fmt: skip
+        finally:
+            rig.sub.checkers = checkers
+
+    def trial(sha, state="scored", early=False, **fields):
         rig.sub.fetch = lambda agent, approach, bundle: sha
-        made = rig.sub.submit_trial(rig.student, SubmitTrial(template="poisson", seeds=[0], approach="A-001"))["trials"][0]["id"]  # fmt: skip
+        made = submit(early=early, **fields)["trials"][0]["id"]
         result = RunResult(server="visible", started_at="2026-12-22T10:00:00Z", finished_at="2026-12-22T10:00:00Z", exit_code=0)  # fmt: skip
         rig.sub.results[made] = result
         write_state_json(
@@ -73,11 +84,12 @@ def rv(make_rig, monkeypatch):  # noqa: F811
             rig.sub.move([made], step)
         return made
 
+    rig.submit = submit
     rig.commit, rig.scored, rig.pending, rig.review = (
         commit,
         trial,
         lambda: pending(rig),
-        lambda verdict="pass", agent_id=None: play_review(rig, verdict, agent_id),
+        lambda *args, **fields: play_review(rig, *args, **fields),
     )
 
     def nominate(
@@ -651,7 +663,7 @@ def second_approach(rv, commit):
     write_record(rv.p.notebook, first.model_copy(update={"id": "A-002", "branch": "idea/2"}))  # fmt: skip
     git(rv.project, "push", "-q", rv.mirror, f"+{commit}:refs/heads/idea/2")
     rv.sub.fetch = lambda agent, approach, bundle: commit
-    rv.sub.submit_trial(rv.student, SubmitTrial(template="poisson", seeds=[1], approach="A-002"))  # fmt: skip
+    rv.submit("A-002", seeds=[1])
     return lambda: rv.call(rv.student, "nominate_candidate", approach="A-002", commit=commit)  # fmt: skip
 
 

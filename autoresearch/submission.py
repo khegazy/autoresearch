@@ -300,11 +300,18 @@ class CheckerLimits(Keys):
     max_minutes: float = Field(gt=0, allow_inf_nan=False)
 
 
+class ReviewerLimits(CheckerLimits):
+    """``checkers.reviewer``: the limits, and the two settings of the review rules (Q-REVIEW-1)."""
+
+    config_paths: list[str] = Field(default_factory=list, description="Glob patterns of configuration files: a commit that changes only these (and cosmetic changes) is covered without a review. Empty: nothing is exempt.")  # fmt: skip
+    minor_max_lines: int = Field(20, ge=0, description="The most lines (added plus deleted, configuration files not counted) that a batch flagged ``minor`` may add to the nearest covered commit.")  # fmt: skip
+
+
 class CheckersConfig(Keys):
     """``checkers`` (Phase 2): the limits of each checker role. PROVISIONAL guesses, to be set from package Z's rehearsal."""
 
     skeptic: CheckerLimits = CheckerLimits(max_tool_calls=150, max_minutes=60)
-    reviewer: CheckerLimits = CheckerLimits(max_tool_calls=200, max_minutes=90)
+    reviewer: ReviewerLimits = ReviewerLimits(max_tool_calls=200, max_minutes=90)
     investigator: CheckerLimits = CheckerLimits(max_tool_calls=200, max_minutes=120)
 
 
@@ -723,6 +730,7 @@ class SubmitTrial(Strict):
         None  # from Phase 2: an earlier commit of the approach branch (spec Sec. 5.2)
     )
     comparison: bool = False  # from Phase 2: the batch is a refinement round's comparison; the lab adds the reference arm (spec Sec. 5.5.4)
+    minor: bool = Field(False, description="From phase 2: the change since the nearest reviewed commit is small (at most checkers.reviewer.minor_max_lines lines): run without starting a review or waiting for one. The commit stays unreviewed: the review before a report still covers it, and if that review fails it the trials are lost.")  # fmt: skip
 
 
 class SubmitCheckerTrial(Strict):
@@ -735,6 +743,7 @@ class SubmitCheckerTrial(Strict):
     template: str | None = Field(None, description="Reviewer only: the trial template to run at the head of your range.")  # fmt: skip
     overrides: list[str] = Field(default_factory=list, description="Reviewer only: Hydra key=value overrides.")  # fmt: skip
     seeds: list[int] | None = Field(None, description="Reviewer only: distinct seeds, one run each.")  # fmt: skip
+    commit: Commit | None = Field(None, description="Reviewer only: run at this commit of your range that the lab asked you to vouch for (lab_state lists them) instead of the head.")  # fmt: skip
     branch_tip: bool = Field(False, description="Reviewer only: run at the tip of your review branch instead of the head of your range. The lab fetches the branch; the tip must descend from the head and differ from it only in test files.")  # fmt: skip
 
 
@@ -1315,8 +1324,10 @@ class Submission:
             )
         seeds = arguments.seeds
         overrides = self.check_inputs(template, seeds, arguments.overrides)
-        if (arguments.commit or arguments.comparison) and self.lab.lab.phase < 2:
-            raise Refusal("not_offered", "commit and comparison belong to phase 2")
+        if (arguments.commit or arguments.comparison or arguments.minor) and self.lab.lab.phase < 2:  # fmt: skip
+            raise Refusal(
+                "not_offered", "commit, comparison and minor belong to phase 2"
+            )
         if arguments.comparison and approach.refines is None:
             raise Refusal(
                 "invalid",
@@ -1490,6 +1501,10 @@ class Submission:
                 "duplicate_open",
                 f"{approach.id} already has an open approval request for a large batch",
             )
+        if self.checkers is not None and self.lab.lab.phase >= 2:
+            self.checkers.hold(
+                approach, commit, arguments.minor
+            )  # the early review and its hold (spec Sec. 5.5.3, item 1.2); last, so a refused batch has started no review
         if comparing:
             self.reference(
                 problem, publish=True
@@ -1525,8 +1540,8 @@ class Submission:
             raise Refusal("paused", "you are paused; wait for the lab to resume you")
         if agent.role == "skeptic":
             return {}
-        if arguments.rerun or arguments.template is None or arguments.seeds is None:
-            raise Refusal("invalid", "a reviewer's submit_checker_trial gives template, seeds and overrides, and no rerun")  # fmt: skip
+        if arguments.rerun or arguments.template is None or arguments.seeds is None or (arguments.commit and arguments.branch_tip):  # fmt: skip
+            raise Refusal("invalid", "a reviewer's submit_checker_trial gives template, seeds and overrides (and at most one of commit and branch_tip), and no rerun")  # fmt: skip
         if (template := self.lab.templates.get(arguments.template)) is None:
             raise Refusal("invalid", f"no template {arguments.template!r}")
         return self.check_inputs(template, arguments.seeds, arguments.overrides)
@@ -1543,7 +1558,8 @@ class Submission:
         * **Skeptic:** ``rerun`` names one trial of its assignment's inputs; the lab copies that trial's template, overrides, seed, steps
           and commit, as kind ``skeptic_rerun``, once per assignment (a call refused for its budget does not use it, and a run that a lab
           fault ended and the lab retried does not count).
-        * **Reviewer:** ``template``, ``seeds`` and ``overrides`` as a student's, run at the head of its range as kind ``review_test``
+        * **Reviewer:** ``template``, ``seeds`` and ``overrides`` as a student's, run at the head of its range (or at ``commit``, one of the commits the
+          lab asked it to vouch for, ``detail["commits"]``) as kind ``review_test``
           on branch ``review/<RV id>``, with the template's ``max_steps``. With ``branch_tip`` it runs at the tip of that branch instead: the lab
           fetches the branch (gate 3, ``bundle`` is what :meth:`autoresearch.checkers.Checkers.prepare_trial` made) and refuses a tip that does
           not descend from the head or that differs from it in a file outside ``project.test_paths`` (spec Sec. 5.5.3, item 4).
@@ -1563,7 +1579,7 @@ class Submission:
         problem, _ = self.find(Problem, assignment.problem)
         own = [(t, r) for t, r in self.runs.items() if r.student == agent.lab_id]
         if agent.role == "skeptic":
-            if arguments.rerun is None or arguments.template or arguments.seeds or arguments.overrides or arguments.branch_tip:  # fmt: skip
+            if arguments.rerun is None or arguments.template or arguments.seeds or arguments.overrides or arguments.branch_tip or arguments.commit:  # fmt: skip
                 raise Refusal("invalid", "a skeptic's submit_checker_trial gives only rerun: one trial of your audit's target")  # fmt: skip
             source = self.runs.get(arguments.rerun)
             if source is None or source.kind != "agent" or arguments.rerun not in assignment.inputs or source.template not in self.lab.templates:  # fmt: skip
@@ -1580,7 +1596,11 @@ class Submission:
                 assignment.target.split("..")[1],
                 "review/" + agent.lab_id.removeprefix("reviewer-"),
             )
-            commit = head
+            commit = arguments.commit or head
+            if arguments.commit and arguments.commit not in assignment.detail.get(
+                "commits", []
+            ):
+                raise Refusal("invalid", f"{arguments.commit[:12]} is none of the commits the lab asked you to vouch for (lab_state lists them)")  # fmt: skip
             if arguments.branch_tip:
                 try:
                     commit = self.gate3(
