@@ -37,16 +37,17 @@ import time
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import httpx
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from autoresearch.agent import (
     AGENT_UID,
     CONTAINER_LIMITS,
     LAB_NAME,
+    AbsPath,
     check_private,
     lab_name,
     podman_env,
@@ -94,6 +95,7 @@ from autoresearch.sessions import (
     AgentsConfig,
     LabManagerConfig,
     Sessions,
+    agent_reachable_paths,
     pane_dead,
     role_of,
     run_tmux,
@@ -132,17 +134,6 @@ START_TMUX_TRIES = (
 CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
 RELOAD_WAIT_S = 120.0  # a reload waits this long for the lab's lock
-
-
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError(
-            f"{path}: paths in configuration are absolute (spec Section 0)"
-        )
-    return path
-
-
-AbsPath = Annotated[Path, AfterValidator(_absolute)]
 
 
 class _Keys(BaseModel):
@@ -194,6 +185,22 @@ class LabYaml(_Keys):
     pings: PingConfig | None = None
     # None: no ``students`` section, so ``serve`` creates no postdoc, students or stand-in.
     students: StudentsConfig | None = None
+
+    @model_validator(mode="after")
+    def _scripted_slots_are_for_a_test_lab(self) -> LabYaml:
+        """``lab_manager.scripted`` runs a command in an agent's container: a test lab's setting, never in the public repository."""
+        if (
+            self.lab_manager.scripted
+            and self.lab.get("professor", "professor") != "stand_in"
+        ):
+            raise ValueError(
+                "lab_manager.scripted is allowed only in a test lab (lab.professor: stand_in)"
+            )
+        if public := [s.role_file for s in self.lab_manager.scripted.values() if s.role_file.resolve().is_relative_to(PUBLIC_REPO)]:  # fmt: skip
+            raise ValueError(
+                f"lab_manager.scripted role files must lie outside the public repository, not {public}"
+            )
+        return self
 
 
 class Containers(_Keys):
@@ -618,7 +625,9 @@ async def serve(
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
     (step 2), after the Claude token file has been checked against ``lab_manager.agent_command`` (the placeholder
-    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``), so a bad
+    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``; a test lab's
+    ``lab_manager.scripted`` slots instead run with a real token in the file, their role files are checked here too, and the
+    slots are named in the serve log only: no event, which the stand-in and the agents could read, says that any agent is scripted), so a bad
     token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
     what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
@@ -635,9 +644,16 @@ async def serve(
     cold start ends and resumes them.
     """
     lab, site = load_config(private)
+    raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip  # read before the lock, for the check of the scripted role files; the baseline of a reload
     state, root = private / "state", lab.paths.scratch
     standin = lab.lab.get("professor", "professor") == "stand_in"
+    materials = (
+        private / "standin_materials"
+    )  # copied into the stand-in's home at the first start (step 8)
     claude_token = private.parent / "secrets" / "claude_token"
+    mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
+    if site.site_hook:
+        mounts[str(site.site_hook)] = site.site_hook
     read_claude_token(
         claude_token,
         real_claude=lab.lab_manager.agent_command is None,
@@ -645,6 +661,17 @@ async def serve(
     )  # refuses a scripted command with a real token, and the reverse
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
+    wandb_key = (raw.get("wandb") or {}).get(
+        "key_file"
+    )  # relative to the private repository; the owner's rule: it never enters a container
+    also_refused = [materials, *(Path(p) for t in (raw.get("templates") or {}).values() for p in t.get("data", []))]  # what a copy or a trial's mount shows a container  # fmt: skip
+    if wandb_key:  # its folder, unless the file lies in the private repository itself (which as a whole is allowed)
+        also_refused.append(
+            (private / wandb_key).parent if "/" in wandb_key else private / wandb_key
+        )
+    for slot, script in lab.lab_manager.scripted.items():
+        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state, also_refused))  # a bad role file stops serve before it holds the lock  # fmt: skip
+        logger.warning("TEST LAB (owner only, never in an event): lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
@@ -713,7 +740,6 @@ async def serve(
         lab_git(lab.paths.notebook, "config", "core.fsync", "all")
         after_step(4)
         # A lab.yaml without `templates` runs no trials (the configuration package will make them required).
-        raw, site_raw = yaml.safe_load((private / "lab.yaml").read_text()), yaml.safe_load(lab.paths.site_file.read_text())  # fmt: skip
         make_lab_folders(private, lab, raw)
         admin = read_admin(private)
         if "templates" not in raw:
@@ -768,13 +794,10 @@ async def serve(
             submission.configure_servers()
         after_step(7)
         after_step(8)
-        mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
-        if site.site_hook:
-            mounts[str(site.site_hook)] = site.site_hook
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,
-            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, api=api,
+            claude_token=claude_token, role_dir=lab.paths.role_dir, mounts=mounts, also_refused=also_refused, api=api,
             standin_password=draw_standin_password(private / "secrets") if standin else None,  # drawn at every start, before the stand-in can start
         )  # fmt: skip
         records, found = sessions.load()
@@ -794,11 +817,11 @@ async def serve(
             # The stand-in's reading, copied once into its home (never a mount, never overwritten: its reports live there).
             # The copy is made beside and moved in item by item; ``materials`` sorts last and is the mark of a finished copy.
             home = sessions.work_dir("standin") / "home"
-            if standin and home.is_dir() and (private / "standin_materials").is_dir() and not (home / "materials").exists():  # fmt: skip
+            if standin and home.is_dir() and materials.is_dir() and not (home / "materials").exists():  # fmt: skip
                 shutil.rmtree(
                     staged := home.parent / "materials.partial", ignore_errors=True
                 )
-                shutil.copytree(private / "standin_materials", staged)
+                shutil.copytree(materials, staged)
                 for item in sorted(staged.iterdir()):
                     if not (home / item.name).exists():
                         item.rename(home / item.name)
@@ -996,7 +1019,7 @@ def reload_config(
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
     the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
-    existing agent without a model, and a change of ``lab_manager.agent_command`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
+    existing agent without a model, and a change of ``lab_manager.agent_command``, ``lab_manager.scripted`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
     new file. Nothing is applied unless every check passes, the first of which is that both
@@ -1026,6 +1049,7 @@ def reload_config(
             sessions.config.agent_command,
             new.lab_manager.agent_command,
         ),
+        ("lab_manager.scripted", sessions.config.scripted, new.lab_manager.scripted),
         ("usage.probe_command", control.usage.probe_command, new.usage.probe_command),
     ):  # the token file was checked against both at the start
         if was != now:

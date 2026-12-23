@@ -322,6 +322,32 @@ probe_command=...)` accepts it only with the placeholder, so a real token is nev
 settings in its one call and refuses to start with a real token and either one; the reading calls it with `real_claude` false when
 `probe_command` is set; `reload` refuses a change of either setting.
 
+**One scripted slot in a test lab: `lab_manager.scripted`.** A test lab (`lab.professor: stand_in`) may script single agent
+slots while every other agent runs the real `claude` with the real token: `lab_manager.scripted: {<slot>: {command: [...],
+role_file: <absolute path>}}` (`LabManagerConfig.scripted`, `ScriptedAgent`). The key is a student slot (`student1` to `student8`;
+its successors `student3-g2`, ... stay scripted, because the key names the slot and no generation) or a role (`postdoc`,
+`skeptic`, ...); a slot key wins over a role key, and `agent_command` is what an agent with no entry gets. `Sessions.start` picks the
+entry, passes `slot_scripted=True` to the same `read_claude_token` (no second placeholder constant, no second launch path), which then
+returns the placeholder whatever the token file holds, so the env file of a scripted agent never holds the file's real token; the
+other agents' launches are checked as before (a real `claude` with the placeholder is refused). The role file is mounted at
+`/opt/lab/role.md` of that slot's containers alone: it may hold what no other agent may read (the planter's scenario). It must lie
+outside the public repository, be mode 600 in a mode-700 folder of yours and not a link, hold no colon, comma or space (the mount
+check of `agent_run_command`, applied at load), and lie in none of the places `agent_reachable_paths` lists: every folder some agent's
+container mounts (the notebook, library, hooks and mirror, the agents' clones and homes, the stand-in's folder, the sockets folder, the
+managed settings) and the folders of the Claude token and of the private repository's `secrets/` (the GitHub tokens). Every container
+runs as the owner's user id, so the mounts alone decide what an agent can read, not the file modes. The private repository as a
+whole is allowed: mounting one file of it shows nothing else (`ScriptedAgent.check_role_file`, checked by `serve` before it takes
+the lock and by every start). A start that this check refuses fails as a container that did not come up does: the same `SessionStartError` text
+(`start_failure`, one helper for both, "attempt 1 of 3 failed: 'the container did not appear in time'"), the record written the same way
+(`stopped`, `stop_reason: start_failed`), so the `agent.died` event reads like another agent's; the reason, with the path, goes to the lab
+manager's log only. The places the check refuses also include what `serve` names as `also_refused`: the stand-in's materials folder (copied into
+its home), each template's `data` paths (mounted into trials) and the folder of the W&B key (`wandb.key_file`, which never enters a container). `LabYaml` refuses the key unless `lab.professor` is `stand_in`. A `reload`
+that changes it is refused, as for `agent_command`. Which slot is scripted is for the owner alone: `serve` names the slots in its own log
+and in no event (an event reaches the stand-in's inbox and the agents' catch-up), and no page, digest or tool shows the setting. One thing the lab cannot hide: the event "died and was started again" carries the last text of the agent's tmux pane, so the
+scripted command must print nothing that marks it as scripted (no word such as "scripted", "scenario" or "planter"; package Z4's script
+included). A lab that sets `usage.probe_command` still needs the placeholder in its token file, so it cannot also run a
+real `claude` for another slot. *Tested* in `tests/test_scripted_agents.py`.
+
 ## 3. The lock record and the sockets folder
 
 `state/serve.lock` holds `host`, `pid`, `process_start`, `started_at` and `sockets`
