@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from autoresearch.trial import podman_env
 
 pytestmark = [
     pytest.mark.site,
@@ -105,7 +106,7 @@ def host(tmp_path_factory):
         threading.Thread(target=serve, daemon=True).start()
     # podman-hpc keeps its default image store under $SCRATCH/storage; pointing SCRATCH
     # at the lab's folder keeps it there.
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(scratch), "SCRATCH": str(scratch)}
+    env = podman_env(scratch)
     subprocess.run(
         ["podman-hpc", "pull", IMAGE], env=env, check=True, capture_output=True
     )

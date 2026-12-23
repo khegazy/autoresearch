@@ -136,7 +136,7 @@ def box():
     """A lab folder on scratch (job and trial folders must be visible to compute nodes)."""
     images = subprocess.run(
         [shutil.which("podman-hpc"), "images", "--format", "{{.Repository}}:{{.Tag}} {{.Repository}}@{{.Digest}}"],  # an image is named by tag or by digest (docs/sites/perlmutter.qmd section 13)
-        env={"PATH": "/usr/bin:/bin", "HOME": str(PODMAN_SCRATCH), "SCRATCH": str(PODMAN_SCRATCH)},
+        env=trial.podman_env(PODMAN_SCRATCH),
         capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
     if IMAGE not in images.split():
@@ -188,7 +188,7 @@ def npy(array) -> bytes:
 def containers() -> list[str]:
     done = subprocess.run(
         [shutil.which("podman-hpc"), "ps", "-a", "--format", "{{.Names}}"],
-        env={"PATH": "/usr/bin:/bin", "HOME": str(PODMAN_SCRATCH), "SCRATCH": str(PODMAN_SCRATCH)},
+        env=trial.podman_env(PODMAN_SCRATCH),
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     return [n for n in done.stdout.split() if "--scorer-" in n]
