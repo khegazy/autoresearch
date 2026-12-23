@@ -238,11 +238,10 @@ def raw_changes(
     return changes
 
 
-@lru_cache(maxsize=4096)
 def config_only(repo: Path, base: str, head: str, config: tuple[str, ...]) -> bool:
     """Say whether every file that changed from ``base`` to ``head`` is a configuration file (:func:`is_config`) that is a regular file of unchanged mode in both versions.
 
-    Any failure means not configuration-only (fail closed).
+    Any failure means not configuration-only (fail closed). Not cached, so a passing failure of git is not remembered; :func:`raw_changes` is.
     """
     try:
         return all(old == new in ("100644", "100755") and is_config(path, config) for old, new, _, path in raw_changes(repo, base, head))  # fmt: skip
@@ -259,7 +258,8 @@ def exempt(repo: Path, parent: str, commit: str) -> bool:
     file of at most :data:`MAX_EXEMPT_BYTES` whose syntax tree, with docstrings removed, is the same before and after (comments and layout
     are not in the tree), or a modified Markdown or reStructuredText file. A ``.py`` file is read as raw bytes and compared only if both
     versions are UTF-8 (a coding cookie, such as latin-1 or utf-7, would make the interpreter read other text than the lab compared); one that
-    does not parse is not cosmetic. Any failure, of git, of the parser or of memory, means not exempt (fail closed).
+    does not parse is not cosmetic. Any failure, of git, of the parser or of memory, raises: the caller (:meth:`Checkers.coverage`) treats it
+    as not exempt (fail closed), and the cache does not keep it, so a passing failure is not remembered.
     """
 
     def tree(source: bytes) -> str:
@@ -271,18 +271,15 @@ def exempt(repo: Path, parent: str, commit: str) -> bool:
                 node.body = node.body[1:]
         return ast.dump(module)
 
-    try:
-        for old, new, status, path in raw_changes(repo, parent, commit):
-            if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
+    for old, new, status, path in raw_changes(repo, parent, commit):
+        if {old, new} - {"000000", "100644", "100755"} or ("000000" not in (old, new) and old != new):  # fmt: skip
+            return False
+        if status != "M" or not path.endswith((".py", ".md", ".rst")):
+            return False
+        if path.endswith(".py"):
+            before, after = (read_blob(repo, rev, path) for rev in (parent, commit))
+            if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
                 return False
-            if status != "M" or not path.endswith((".py", ".md", ".rst")):
-                return False
-            if path.endswith(".py"):
-                before, after = (read_blob(repo, rev, path) for rev in (parent, commit))
-                if any(tokenize.detect_encoding(io.BytesIO(b).readline)[0] not in ("utf-8", "utf-8-sig") for b in (before, after)) or tree(before) != tree(after):  # fmt: skip
-                    return False
-    except Exception:
-        return False
     return True
 
 
@@ -563,8 +560,13 @@ class Checkers:
         kids, todo, seen = {}, [*(c for h in commits for c in rev_range(repo, f"{baseline}..{h}" if baseline else h)), *(c for s in span.values() for c in s)], set()  # fmt: skip
         while todo:
             c = todo.pop()
-            if c not in seen and len(parents := rev_parents(repo, c)) == 1 and exempt(repo, parents[0], c):  # fmt: skip
-                kids.setdefault(parents[0], []).append(c), todo.append(parents[0])
+            if c not in seen and len(parents := rev_parents(repo, c)) == 1:
+                try:
+                    cosmetic = exempt(repo, parents[0], c)
+                except Exception:  # fail closed; the failure is not cached, so the next call tries again
+                    cosmetic = False
+                if cosmetic:
+                    kids.setdefault(parents[0], []).append(c), todo.append(parents[0])
             seen.add(c)
 
         def grow(seed: set[str]) -> set[str]:
@@ -876,7 +878,10 @@ class Checkers:
             if not only and (nearest is None or sizes[nearest] > cap):
                 what = "has no reviewed ancestor to count from" if nearest is None else f"adds a binary file, a line of more than {MAX_LINE_CHARS} characters or more than {cap} lines" if sizes[nearest] == math.inf else f"adds {sizes[nearest]} lines to the reviewed commit with the smallest change, more than the {cap} that checkers.reviewer.minor_max_lines allows"  # fmt: skip
                 raise Refusal("unreviewed", f"commit {commit[:12]} is not a minor change: it {what}. Send the batch without minor: the first batch at new code starts its review")  # fmt: skip
-            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} ran without an early review ({'configuration files only' if only else 'flagged minor'}): {sizes[nearest]} lines from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": sizes[nearest], "config_only": bool(only), "student": approach.student})  # fmt: skip
+            lines = (
+                None if sizes[nearest] == math.inf else sizes[nearest]
+            )  # a binary file: no line count, and JSON has no Infinity
+            emit(sub.events, "trial.minor", approach.id, f"a batch of {approach.id} at {commit[:12]} ran without an early review ({'configuration files only' if only else 'flagged minor'}): {'a binary file' if lines is None else f'{lines} lines'} from the reviewed commit {nearest[:12]}", data={"commit": commit, "from": nearest, "lines": lines, "config_only": bool(only), "student": approach.student})  # fmt: skip
             return
         if found[2] == "pending":
             raise not_covered(*found)
@@ -898,7 +903,12 @@ class Checkers:
         ``--literal-pathspecs`` makes ``path`` a name, never a glob or a pathspec magic such as ``:(exclude)``.
         """
         diff = lab_git(repo, "--literal-pathspecs", "diff", "-U0", "--no-color", "--no-renames", base, head, "--", path, raw=True)  # fmt: skip
-        return not diff.strip() or any(len(line) - 1 > MAX_LINE_CHARS for line in diff.split(b"\n") if line[:1] in (b"+", b"-"))  # fmt: skip
+        hunks = diff.partition(
+            b"\n@@"
+        )[
+            2
+        ]  # the changed lines; the header before the first hunk holds ``--- a/<path>`` and ``+++ b/<path>``
+        return not diff.strip() or any(len(line) - 1 > MAX_LINE_CHARS for line in hunks.split(b"\n") if line[:1] in (b"+", b"-"))  # fmt: skip
 
     def report_review(
         self, approach: Approach, report: str, commits: Iterable[str]

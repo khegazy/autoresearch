@@ -52,8 +52,11 @@ the reason is in `docs/notes/decisions/`.
 - `uv run pytest` runs the tests; `uv run pre-commit run --all-files` runs ruff and the
   hygiene hooks (they also run at every commit and in CI). Tests that need a real site are
   marked `site` and skipped in CI.
-- Work on a branch, commit with a descriptive message, and open a pull request. Only the
-  owner merges. Start the next branch from the most recent one instead of waiting.
+- Work on a branch, commit with a descriptive message, and open a pull request. The lead
+  agent merges it, with a merge commit, once it has had its adversarial review, its
+  high-severity security findings are fixed and CI passes (the owner's decision of
+  23 Dec 2026); the owner may also merge. Start the next branch from the most recent one
+  instead of waiting.
 - After writing a capability, an adversarial agent with a fresh context reviews it and
   writes tests meant to fail; keep the tests that make sense.
 

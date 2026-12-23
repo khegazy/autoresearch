@@ -205,4 +205,8 @@ def test_a_trial_scored_end_to_end_through_the_container_command(lab, tmp_path):
     assert record["status"] == "ok" and record["cases"]["problem"][
         "rel_l2"
     ] == pytest.approx(0.1, rel=1e-12)
-    assert record["checks"] == {} and record["evaluator_version"] == "deadbeef"
+    # The prediction is 1.1 u: its error 0.1 u has second differences 0.1 of those of u, and u is 0 at both ends.
+    assert record["checks"] == pytest.approx(
+        {"residual_rel_l2": 0.1, "boundary_error": 0.0}, rel=1e-12, abs=1e-12
+    )
+    assert record["evaluator_version"] == "deadbeef"
