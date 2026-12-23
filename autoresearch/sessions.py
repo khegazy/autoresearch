@@ -58,7 +58,9 @@ from autoresearch.agent import (
     STANDIN_DESK,
     STANDIN_STOP_HOOK,
     STANDIN_STOPPED,
+    UNMOUNTABLE,
     WORK_DIR,
+    AbsPath,
     agent_run_command,
     check_private,
     lab_name,
@@ -177,21 +179,54 @@ class ScriptedAgent(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     command: list[str] = Field(min_length=1)
-    role_file: Path
+    role_file: AbsPath
 
     @field_validator("role_file")
     @classmethod
-    def _absolute(cls, path: Path) -> Path:
-        if not path.is_absolute():
+    def _mountable(cls, path: Path) -> Path:
+        if UNMOUNTABLE.search(str(path)):
             raise ValueError(
-                f"{path}: paths in configuration are absolute (spec Section 0)"
+                f"{path}: a colon, comma or space cannot be in a path that podman-hpc mounts"
             )
         return path
 
-    def check_role_file(self) -> Path:
-        """Return the role file if it is a mode-600 file in a mode-700 folder, both yours and not links (:func:`check_private`)."""
+    def check_role_file(self, refused: Sequence[Path]) -> Path:
+        """Return the role file if only this slot's container can read it.
+
+        Every container runs as the owner's user id, so file modes keep no agent out of a file another agent's mount
+        shows it: the mounts alone decide. The file must be mode 600 in a mode-700 folder of yours, neither a link
+        (:func:`check_private`), and must not lie in any of ``refused`` (:func:`agent_reachable_paths`).
+
+        Raises
+        ------
+        ValueError
+            If it fails any of these. The text names the file: it is for the owner, never for an event.
+        """
         check_private(self.role_file.parent, folder=True)
-        return check_private(self.role_file)
+        check_private(self.role_file)
+        real = self.role_file.resolve()
+        if hit := next((r for r in refused if real.is_relative_to(r.resolve())), None):
+            raise ValueError(
+                f"{self.role_file} lies in {hit}, which an agent's container mounts or which holds a lab secret"
+            )
+        return self.role_file
+
+
+def agent_reachable_paths(
+    root: Path,
+    sockets: Path,
+    mounts: Mapping[str, Path],
+    claude_token: Path,
+    state: Path,
+) -> list[Path]:
+    """Return the host folders a scripted role file may not lie in: what some agent's container mounts, and the lab's secrets.
+
+    The mounts are those of :meth:`Sessions.start`: ``mounts`` (notebook, library, hooks, mirror, site hook), the agents' clones and
+    homes and the stand-in's folder, the sockets folder and the managed settings. The secrets are the folder of the Claude token
+    and ``secrets/`` of the private repository (``state`` is its ``state/``), which holds the GitHub token files. The private
+    repository as a whole is not refused: mounting one file of it shows nothing else.
+    """
+    return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets"]  # fmt: skip
 
 
 class LabManagerConfig(BaseModel):
@@ -944,11 +979,18 @@ class Sessions:
                 agent_id.split("-")[0]
             ) or self.config.scripted.get(role_of(agent_id))  # the slot, else the role
             command = script.command if script else self.config.agent_command
-            role_file = (
-                script.check_role_file()
-                if script
-                else self.role_dir / f"{role_of(agent_id)}.md"
-            )
+            role_file = self.role_dir / f"{role_of(agent_id)}.md"
+            if script:
+                try:
+                    role_file = script.check_role_file(agent_reachable_paths(self.root, self.sockets, self.mounts, self.claude_token, self.state))  # fmt: skip
+                except (
+                    OSError,
+                    ValueError,
+                ) as error:  # the owner's log has the reason; an event must not say that this slot is scripted
+                    logger.error(
+                        "%s: its scripted role file is refused: %s", agent_id, error
+                    )
+                    raise ValueError(f"{self.session_name(agent_id)}: attempt {START_ATTEMPTS} of {START_ATTEMPTS} failed: the container did not start") from error  # fmt: skip
             token = read_claude_token(
                 self.claude_token,
                 real_claude=command is None,

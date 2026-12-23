@@ -37,16 +37,17 @@ import time
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import httpx
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from autoresearch.agent import (
     AGENT_UID,
     CONTAINER_LIMITS,
     LAB_NAME,
+    AbsPath,
     check_private,
     lab_name,
     podman_env,
@@ -94,6 +95,7 @@ from autoresearch.sessions import (
     AgentsConfig,
     LabManagerConfig,
     Sessions,
+    agent_reachable_paths,
     pane_dead,
     role_of,
     run_tmux,
@@ -132,17 +134,6 @@ START_TMUX_TRIES = (
 CLAIM_WAIT_S = 10.0
 SERVER_TIMEOUT_S = 60.0  # and a the_lab.api server this long to listen
 RELOAD_WAIT_S = 120.0  # a reload waits this long for the lab's lock
-
-
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError(
-            f"{path}: paths in configuration are absolute (spec Section 0)"
-        )
-    return path
-
-
-AbsPath = Annotated[Path, AfterValidator(_absolute)]
 
 
 class _Keys(BaseModel):
@@ -656,6 +647,9 @@ async def serve(
     state, root = private / "state", lab.paths.scratch
     standin = lab.lab.get("professor", "professor") == "stand_in"
     claude_token = private.parent / "secrets" / "claude_token"
+    mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
+    if site.site_hook:
+        mounts[str(site.site_hook)] = site.site_hook
     read_claude_token(
         claude_token,
         real_claude=lab.lab_manager.agent_command is None,
@@ -664,7 +658,7 @@ async def serve(
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
     for slot, script in lab.lab_manager.scripted.items():
-        script.check_role_file()  # a bad role file stops serve before it holds the lock
+        script.check_role_file(agent_reachable_paths(root, sockets, mounts, claude_token, state))  # a bad role file stops serve before it holds the lock  # fmt: skip
         logger.warning("TEST LAB (owner only, never in an event): lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
@@ -789,9 +783,6 @@ async def serve(
             submission.configure_servers()
         after_step(7)
         after_step(8)
-        mounts = {"/opt/lab/hooks": lab.paths.hooks_dir, "/lab/notebook": lab.paths.notebook, "/lab/library": lab.paths.library, MIRROR_MOUNT: root / "mirror.git"}  # fmt: skip
-        if site.site_hook:
-            mounts[str(site.site_hook)] = site.site_hook
         sessions = Sessions(
             lab=private.name, state=state, root=root, sockets=sockets, podman_scratch=site.containers.podman_scratch,
             agents=lab.agents, config=lab.lab_manager, agent_flags=site.containers.agent_flags,

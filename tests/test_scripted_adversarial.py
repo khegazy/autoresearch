@@ -31,11 +31,6 @@ def private_file(folder, name="scenario.md", text="the planter's scenario\n"):
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a failed restart of the scripted slot puts check_private's message, which names the role file, into an "
-    "agent.died event that the stand-in's inbox and the agents' catch-up read",
-)
 def test_a_failed_restart_of_the_scripted_slot_names_no_role_file_in_an_event(
     lab,
     role_file,  # noqa: F811
@@ -56,33 +51,10 @@ def test_a_failed_restart_of_the_scripted_slot_names_no_role_file_in_an_event(
 
 @pytest.mark.parametrize(
     "where",
-    [
-        pytest.param(
-            "token",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="the Claude token file passes check_role_file and is mounted at /opt/lab/role.md of the scripted container",
-            ),
-        ),
-        pytest.param(
-            "notebook",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="a role file under the notebook, which every agent mounts, is accepted: the other agents can read it",
-            ),
-        ),
-        pytest.param(
-            "other agent's home",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="a role file in another agent's read-write home is accepted: that agent can read it, or swap it for a "
-                "link between the check and the mount",
-            ),
-        ),
-    ],
+    ["token", "notebook", "other agent's home"],
 )
 def test_a_role_file_another_container_can_reach_or_a_secret_is_refused(lab, where):
-    """Only the public repository is refused (``LabYaml``); every other place an agent's mount shows, and every lab secret, passes."""
+    """A role file in a place another agent's mount shows, or a lab secret, is refused by every start (and by ``serve`` before its lock)."""
     if where == "token":
         path = lab.token_file
     elif where == "notebook":
@@ -101,11 +73,6 @@ def test_a_role_file_another_container_can_reach_or_a_secret_is_refused(lab, whe
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="load_config (and serve's check before the lock) accepts a role file path that agent_run_command refuses as a "
-    "mount, so every start of the slot fails later, with an event that names the path",
-)
 def test_a_role_file_path_that_cannot_be_mounted_is_refused_by_load_config(
     lab, tmp_path
 ):
@@ -153,7 +120,7 @@ def test_a_linked_role_file_or_folder_starts_nothing_and_writes_no_env_file(
         sessions = scripted_sessions(lab, path)
         if not (lab.state / "agents" / STUDENT3).exists():
             sessions.create(STUDENT3)
-        with pytest.raises(ValueError, match="of yours with mode"):
+        with pytest.raises(ValueError, match="the container did not start"):
             sessions.start(STUDENT3)
     assert not list((lab.sockets / "env").glob("*")) and lab.tmux_sessions() == []
 

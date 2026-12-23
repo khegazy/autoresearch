@@ -137,14 +137,17 @@ def test_the_old_lab_wide_rules_hold(lab, role_file):
     )
 
 
-def test_a_role_file_others_can_read_starts_nothing(lab, role_file):
+def test_a_role_file_others_can_read_starts_nothing(lab, role_file, caplog):
     sessions = scripted_sessions(lab, role_file)
     sessions.create(STUDENT3)
     for path, mode in ((role_file, 0o644), (role_file.parent, 0o755)):
         old = path.stat().st_mode & 0o777
         path.chmod(mode)
-        with pytest.raises(ValueError, match=r"must be a .* of yours with mode"):
+        with pytest.raises(ValueError, match="the container did not start") as raised:
             sessions.start(STUDENT3)
+        assert (
+            str(role_file) not in str(raised.value) and str(role_file) in caplog.text
+        )  # the reason is in the log, not in what an event carries
         path.chmod(old)
     assert (
         run_calls(lab) == 0
@@ -225,6 +228,27 @@ def test_serve_refuses_a_role_file_others_can_read_before_it_takes_the_lock(
         and not lab.tmux_sessions()
         and not lab.containers()
     )
+
+
+def test_serve_refuses_a_role_file_in_a_mounted_folder_or_with_the_secrets_before_it_takes_the_lock(
+    lab, tmp_path
+):
+    for folder in (
+        lab.root / "notebook" / "planter",
+        lab.token_file.parent / "planter",
+    ):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / "scenario.md"
+        path.write_text("x\n")
+        path.chmod(0o600)
+        lab.write_config(
+            scripted={"student3": {"command": SCRIPTED, "role_file": str(path)}}
+        )
+        _edit(lab, lambda d: d["lab"].update(professor="stand_in"))
+        sockets, _ = choose_sockets(None, lab.holder)
+        with pytest.raises(ValueError, match="lies in"):
+            asyncio.run(lab_manager.serve(lab.private, sockets))
+        assert not (lab.state / "serve.lock").exists() and not lab.containers()
 
 
 def test_serve_runs_a_stand_in_lab_with_one_scripted_student_and_no_agent_or_page_can_tell(

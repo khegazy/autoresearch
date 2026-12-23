@@ -21,6 +21,9 @@ import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import AfterValidator
 
 from autoresearch.trial import WEAKENING_FLAG
 
@@ -117,6 +120,22 @@ REHEARSAL_TOKEN = "REHEARSAL-NO-TOKEN"  # noqa: S105 - the content of the token 
 HANDOFF_PROMPT = "Read the handoff note /lab/notebook/{note}, then call mcp__lab__lab_state and continue."  # a fresh student at an approach end (D-050)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --help, SP-cli
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+UNMOUNTABLE = re.compile(
+    r"[:,\s]"
+)  # in a ``-v host:target:mode`` path of podman-hpc run: ``agent_run_command`` refuses it, and so does a scripted role file at load
+
+
+def _absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError(
+            f"{path}: paths in configuration are absolute (spec Section 0)"
+        )
+    return path
+
+
+AbsPath = Annotated[
+    Path, AfterValidator(_absolute)
+]  # the type of every path in ``lab.yaml`` and the site file
 # ``lab.instance`` (spec Section 2.3): words of lower-case letters and digits joined by single
 # hyphens, so ``--`` never occurs in a lab name and ``<lab>--<suffix>`` names are unique.
 LAB_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -594,7 +613,7 @@ def agent_run_command(
     ]
     volume_flags = []
     for host, target, mode in mounts:
-        if re.search(r"[:,\s]", f"{host}{target}") or not Path(host).exists():
+        if UNMOUNTABLE.search(f"{host}{target}") or not Path(host).exists():
             raise ValueError(f"bad or missing mount {host} -> {target}")
         volume_flags += ["-v", f"{host}:{target}:{mode}"]
 

@@ -74,7 +74,7 @@ from pydantic import (
 )
 
 from autoresearch import rread, scoring
-from autoresearch.agent import check_private, podman_env
+from autoresearch.agent import AbsPath, check_private, podman_env
 from autoresearch.backup import _zone
 from autoresearch.control import queue_held
 from autoresearch.durable import JsonlLog, read_jsonl
@@ -160,17 +160,6 @@ def milli(node_hours: float | str) -> int:
 
 
 Milli = Annotated[int, BeforeValidator(milli)]
-
-
-def _absolute(path: Path) -> Path:
-    if not path.is_absolute():
-        raise ValueError(
-            f"{path}: paths in configuration are absolute (spec Section 0)"
-        )
-    return path
-
-
-AbsPath = Annotated[Path, AfterValidator(_absolute)]
 
 
 class Keys(BaseModel):
