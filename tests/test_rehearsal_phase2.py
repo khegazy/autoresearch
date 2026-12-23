@@ -630,6 +630,9 @@ def test_every_row_of_the_plan_holds_in_one_run_of_the_chain(chain):
         ),
         rounds=1000,
     )
+    assert {"review_test", "skeptic_rerun"} <= {
+        r.kind for r in chain.lab.sub.runs.values()
+    }  # the driver's `phase2` waits for both
     failed = {}
     for name, check in ROWS.items():
         try:
