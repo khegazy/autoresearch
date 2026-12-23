@@ -322,6 +322,21 @@ probe_command=...)` accepts it only with the placeholder, so a real token is nev
 settings in its one call and refuses to start with a real token and either one; the reading calls it with `real_claude` false when
 `probe_command` is set; `reload` refuses a change of either setting.
 
+**One scripted slot in a test lab: `lab_manager.scripted`.** A test lab (`lab.professor: stand_in`) may script single agent
+slots while every other agent runs the real `claude` with the real token: `lab_manager.scripted: {<slot>: {command: [...],
+role_file: <absolute path>}}` (`LabManagerConfig.scripted`, `ScriptedAgent`). The key is a student slot (`student1` to `student8`;
+its successors `student3-g2`, ... stay scripted, because the key names the slot and no generation) or a role (`postdoc`,
+`skeptic`, ...); a slot key wins over a role key, and `agent_command` is what an agent with no entry gets. `Sessions.start` picks the
+entry, passes `slot_scripted=True` to the same `read_claude_token` (no second placeholder constant, no second launch path), which then
+returns the placeholder whatever the token file holds, so the env file of a scripted agent never holds the file's real token; the
+other agents' launches are checked as before (a real `claude` with the placeholder is refused). The role file is mounted at
+`/opt/lab/role.md` of that slot's containers alone: it may hold what no other agent may read (the planter's scenario). It must lie
+outside the public repository, be mode 600 in a mode-700 folder of yours and not a link (`ScriptedAgent.check_role_file`, checked by
+`serve` before it takes the lock and by every start). `LabYaml` refuses the key unless `lab.professor` is `stand_in`. A `reload`
+that changes it is refused, as for `agent_command`, and `lab_manager.restarted` names the scripted slots (summary "TEST LAB: ..."
+and `data.scripted`). A lab that sets `usage.probe_command` still needs the placeholder in its token file, so it cannot also run a
+real `claude` for another slot. *Tested* in `tests/test_scripted_agents.py`.
+
 ## 3. The lock record and the sockets folder
 
 `state/serve.lock` holds `host`, `pid`, `process_start`, `started_at` and `sockets`

@@ -167,6 +167,33 @@ class SessionStartError(RuntimeError):
     """The container did not start (after the retries of :data:`START_ATTEMPTS`)."""
 
 
+class ScriptedAgent(BaseModel):
+    """One ``lab_manager.scripted`` entry: the command that replaces ``claude`` for a slot, and the role file it gets.
+
+    PRIVATE REPOSITORY ONLY, and only in a test lab (``lab.professor: stand_in``; ``LabYaml`` checks both).
+    The role file is mounted at :data:`~autoresearch.agent.ROLE_FILE` of that slot's containers alone, so it may hold
+    material no other agent may see (the planter's scenario, phase 2 Section 4 item 7).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    command: list[str] = Field(min_length=1)
+    role_file: Path
+
+    @field_validator("role_file")
+    @classmethod
+    def _absolute(cls, path: Path) -> Path:
+        if not path.is_absolute():
+            raise ValueError(
+                f"{path}: paths in configuration are absolute (spec Section 0)"
+            )
+        return path
+
+    def check_role_file(self) -> Path:
+        """Return the role file if it is a mode-600 file in a mode-700 folder, both yours and not links (:func:`check_private`)."""
+        check_private(self.role_file.parent, folder=True)
+        return check_private(self.role_file)
+
+
 class LabManagerConfig(BaseModel):
     """The ``lab_manager`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults.
 
@@ -205,6 +232,12 @@ class LabManagerConfig(BaseModel):
         ``lab.yaml`` and by nothing an agent can write. With the token file holding
         :data:`~autoresearch.agent.REHEARSAL_TOKEN`, a real ``claude`` is refused
         (:func:`~autoresearch.agent.read_claude_token`).
+    scripted : dict of str to ScriptedAgent
+        Test labs only: a command and role file for single agent slots, while every other agent runs the real
+        ``claude`` with the real token. The key is a student slot (``student3``, which its successors ``student3-g2``
+        keep) or a role (``postdoc``, ``skeptic``, ...); a slot key wins over a role key, and ``agent_command`` is
+        what an agent without an entry gets. A scripted launch is handed the placeholder token whatever the token file
+        holds (:func:`~autoresearch.agent.read_claude_token`, ``slot_scripted``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -218,6 +251,20 @@ class LabManagerConfig(BaseModel):
     agent_folder_max_files: int = Field(200_000, ge=1)
     nudge_min_minutes: float = Field(5, gt=0)
     agent_command: list[str] | None = None
+    scripted: dict[str, ScriptedAgent] = {}
+
+    @field_validator("scripted")
+    @classmethod
+    def _slots(cls, scripted: dict[str, ScriptedAgent]) -> dict[str, ScriptedAgent]:
+        if bad := [
+            k
+            for k in scripted
+            if not re.fullmatch(rf"(?:{'|'.join(ADMISSION_RANK)})|student[1-8]", k)
+        ]:
+            raise ValueError(
+                f"scripted keys are a role or a student slot (student1 to student8), not {bad}"
+            )
+        return scripted
 
 
 class ModelEffort(BaseModel):
@@ -893,8 +940,19 @@ class Sessions:
                 (work / "home").glob(f".claude/projects/*/{record.session_id}.jsonl")
             )
             env_file = self.sockets / "env" / f"{agent_id}.env"
+            script = self.config.scripted.get(
+                agent_id.split("-")[0]
+            ) or self.config.scripted.get(role_of(agent_id))  # the slot, else the role
+            command = script.command if script else self.config.agent_command
+            role_file = (
+                script.check_role_file()
+                if script
+                else self.role_dir / f"{role_of(agent_id)}.md"
+            )
             token = read_claude_token(
-                self.claude_token, real_claude=self.config.agent_command is None
+                self.claude_token,
+                real_claude=command is None,
+                slot_scripted=script is not None,
             )
             env_file.parent.mkdir(mode=0o700, exist_ok=True)
             env_file.unlink(missing_ok=True)
@@ -988,8 +1046,8 @@ class Sessions:
                     clone=None if standin else work / "clone",
                     socket_dir=None if standin else self.sockets / "agents" / agent_id,
                     managed_dir=None if standin else self.root / "claude-code",
-                    role_file=self.role_dir / f"{role_of(agent_id)}.md",
-                    read_only_mounts=mounts, command=self.config.agent_command,
+                    role_file=role_file,
+                    read_only_mounts=mounts, command=command,
                 )  # fmt: skip
                 if not keep_record:
                     # A record that says ``running`` is a session the lab manager lost (a crash):

@@ -244,7 +244,11 @@ def check_private(path: Path, folder: bool = False) -> Path:
 
 
 def read_claude_token(
-    path: Path, *, real_claude: bool = True, probe_command: list[str] | None = None
+    path: Path,
+    *,
+    real_claude: bool = True,
+    probe_command: list[str] | None = None,
+    slot_scripted: bool = False,
 ) -> str:
     """Return the Claude token in the private file ``path``; the placeholder goes with a scripted command only, a real token with ``claude`` only (G40).
 
@@ -254,6 +258,10 @@ def read_claude_token(
     here, so that no real ``claude`` is ever started with the placeholder, and no scripted command, which runs with
     the agents' mounts, ever receives a real token.
 
+    A test lab may script one agent slot (``lab_manager.scripted``) while every other agent runs the real ``claude``:
+    its token file then holds the real token, and the scripted slot's launch (``slot_scripted``) is handed the
+    placeholder instead, whatever the file holds.
+
     Parameters
     ----------
     path : Path
@@ -262,17 +270,24 @@ def read_claude_token(
         False if the launch is of a scripted command (``agent_command``, or ``probe_command`` for the usage reading).
     probe_command : list of str or None
         ``usage.probe_command``, for ``serve``'s start, which checks both settings against the token in one call.
+    slot_scripted : bool
+        True for the launch of an agent slot of ``lab_manager.scripted`` (with ``real_claude`` false): the real token
+        in the file is allowed and is not returned; the placeholder is.
 
     Raises
     ------
     ValueError
         If the file is not private (:func:`check_private`), holds the placeholder and ``real_claude`` is true, or
-        holds anything else and ``real_claude`` is false or ``probe_command`` is set.
+        holds anything else and ``real_claude`` is false (unless ``slot_scripted``) or ``probe_command`` is set.
     """
     token = check_private(path).read_text().strip()
     if real_claude and token == REHEARSAL_TOKEN:
         raise ValueError(
-            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (usage.probe_command for the usage reading) or put a real token there"
+            f"{path} holds the rehearsal placeholder: a real claude cannot be started; set lab_manager.agent_command (lab_manager.scripted for one slot, usage.probe_command for the usage reading) or put a real token there"
+        )
+    if slot_scripted and not real_claude and probe_command is None:
+        return (
+            REHEARSAL_TOKEN  # the file's real token is for the agents that run claude
         )
     if (not real_claude or probe_command is not None) and token != REHEARSAL_TOKEN:
         raise ValueError(

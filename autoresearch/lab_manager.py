@@ -41,7 +41,7 @@ from typing import Annotated, Any, NamedTuple
 
 import httpx
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from autoresearch.agent import (
     AGENT_UID,
@@ -194,6 +194,22 @@ class LabYaml(_Keys):
     pings: PingConfig | None = None
     # None: no ``students`` section, so ``serve`` creates no postdoc, students or stand-in.
     students: StudentsConfig | None = None
+
+    @model_validator(mode="after")
+    def _scripted_slots_are_for_a_test_lab(self) -> LabYaml:
+        """``lab_manager.scripted`` runs a command in an agent's container: a test lab's setting, never in the public repository."""
+        if (
+            self.lab_manager.scripted
+            and self.lab.get("professor", "professor") != "stand_in"
+        ):
+            raise ValueError(
+                "lab_manager.scripted is allowed only in a test lab (lab.professor: stand_in)"
+            )
+        if public := [s.role_file for s in self.lab_manager.scripted.values() if s.role_file.resolve().is_relative_to(PUBLIC_REPO)]:  # fmt: skip
+            raise ValueError(
+                f"lab_manager.scripted role files must lie outside the public repository, not {public}"
+            )
+        return self
 
 
 class Containers(_Keys):
@@ -618,7 +634,8 @@ async def serve(
     -----
     Steps 1 and the folder of step 2 are :func:`start`'s; the lock record is claimed here
     (step 2), after the Claude token file has been checked against ``lab_manager.agent_command`` (the placeholder
-    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``), so a bad
+    goes with a scripted command only; ``serve`` logs a warning and says so in ``lab_manager.restarted``; a test lab's
+    ``lab_manager.scripted`` slots instead run with a real token in the file, and their role files are checked here too), so a bad
     token stops ``serve`` before it holds the lock; a takeover of another host's record is a decision-log entry and the
     event ``lab_manager.takeover``, both written once step 3 has passed. Step 3 is :func:`check_config_repos`. Step 5 first makes
     what a first start lacks (:func:`make_lab_folders`). After step 8 the cast of ``lab.yaml``
@@ -645,6 +662,9 @@ async def serve(
     )  # refuses a scripted command with a real token, and the reverse
     if lab.lab_manager.agent_command is not None:
         logger.warning("REHEARSAL: lab_manager.agent_command %s replaces claude in every agent container; no real agent runs", lab.lab_manager.agent_command)  # fmt: skip
+    for slot, script in lab.lab_manager.scripted.items():
+        script.check_role_file()  # a bad role file stops serve before it holds the lock
+        logger.warning("TEST LAB: lab_manager.scripted[%s] %s replaces claude for that slot and its successors", slot, script.command)  # fmt: skip
     if lab.usage.probe_command is not None:
         logger.warning("REHEARSAL: usage.probe_command %s replaces claude in the usage probe session", lab.usage.probe_command)  # fmt: skip
     if os.path.lexists(private / "secrets" / "thelab_admin"):
@@ -890,7 +910,10 @@ async def serve(
         rehearsal = (
             lab.lab_manager.agent_command is not None
         )  # the owner is told in the one event of every start
-        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else ""), data={"rehearsal": True} if rehearsal else None)  # fmt: skip
+        scripted = sorted(
+            lab.lab_manager.scripted
+        )  # slots (or roles) that run a scripted command, not claude
+        emit(events, "lab_manager.restarted", private.name, f"the lab manager restarted; {len(problems)} of {len(records)} agents were not resumed" + ("; REHEARSAL: lab_manager.agent_command replaces claude, no real agent runs" if rehearsal else "") + (f"; TEST LAB: {', '.join(scripted)} run a scripted command, not claude" if scripted else ""), data={**({"rehearsal": True} if rehearsal else {}), **({"scripted": scripted} if scripted else {})} or None)  # fmt: skip
         after_step(13)
         # The usage rule and the watchdog start only now: during step 12 the watchdog would take
         # an agent that resume_all is about to start for a dead one and start it twice.
@@ -996,7 +1019,7 @@ def reload_config(
     in the decision log), so that no candidate is nominated under one rule and judged under another
     (owner question Q-TEST-3, recommendation (a); the build does (a)). A change of any other key, or of
     the site file, is refused (a restart picks it up), as is an ``agents`` section that leaves an
-    existing agent without a model, and a change of ``lab_manager.agent_command`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
+    existing agent without a model, and a change of ``lab_manager.agent_command``, ``lab_manager.scripted`` or ``usage.probe_command`` (the start checked the token file against both). The files are compared as ``serve`` read them (``raw``,
     ``site_raw``), not through :class:`LabYaml`, which ignores the keys other parts of ``serve``
     read (``budget``, ``templates``, the site's ``account``, ...); after a reload ``raw`` holds the
     new file. Nothing is applied unless every check passes, the first of which is that both
@@ -1026,6 +1049,7 @@ def reload_config(
             sessions.config.agent_command,
             new.lab_manager.agent_command,
         ),
+        ("lab_manager.scripted", sessions.config.scripted, new.lab_manager.scripted),
         ("usage.probe_command", control.usage.probe_command, new.usage.probe_command),
     ):  # the token file was checked against both at the start
         if was != now:
