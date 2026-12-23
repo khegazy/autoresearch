@@ -35,6 +35,7 @@ import httpx
 from pydantic import Field
 
 from autoresearch.agent import check_private
+from autoresearch.checkers import rev_range
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.library import Unreachable, read_capped
@@ -45,6 +46,7 @@ from autoresearch.records import (
     Approach,
     Finding,
     Problem,
+    PullIntent,
     PullRequest,
     Review,
     Strict,
@@ -82,9 +84,6 @@ FIXED = {
 PENDING_BRANCH = "pending"
 MEMO_MAX = 20_000  # answers of git remembered (``Pulls.memo``) before it is cleared
 LAB_BRANCH = re.compile(r"^lab/(A-[0-9]+)$")  # the branches the lab pushes
-ANNOUNCED = re.compile(
-    r"^Shared bug fix: yes, announced in (F-[0-9]+)\.$", re.M
-)  # a line of the body the lab wrote
 WORKFLOW_DIR = ".github"  # GitHub runs the workflows under it, with the repository's secrets: no commit pushed there may touch it
 HTTPS = (
     "-c",
@@ -95,7 +94,14 @@ HTTPS = (
 
 
 class GitHubError(RuntimeError):
-    """GitHub could not be reached, refused a call, or answered something the lab cannot read; the text never holds a token."""
+    """GitHub could not be reached, refused a call, or answered something the lab cannot read; the text never holds a token.
+
+    ``status`` is GitHub's HTTP status when it answered with one of 300 or more (``None`` for a transport or decoding failure, where nothing is known).
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 ODD = (
@@ -191,7 +197,7 @@ class Pulls:
         )  # (PR, problem, reference commit) whose conflict the postdoc was told of
         self.memo: dict[
             tuple, bool
-        ] = {}  # answers of git: ("has", commit), (head, commit, same_tree)
+        ] = {}  # answers of git: ("has", commit), (head, commit, main)
         self.rejected: tuple[tuple[int, int] | None, set[str]] = (
             None,
             set(),
@@ -248,7 +254,7 @@ class Pulls:
             raise GitHubError(f"{method} {path}: {type(error).__name__}").with_traceback(None) from None  # fmt: skip
         if answer.status_code >= 300:
             message = decoded.get("message", "") if isinstance(decoded, dict) else ""
-            raise GitHubError(f"{method} {path}: GitHub answered {answer.status_code}: {str(message).replace(token, '***')[:200]}")  # fmt: skip
+            raise GitHubError(f"{method} {path}: GitHub answered {answer.status_code}: {str(message).replace(token, '***')[:200]}", answer.status_code)  # fmt: skip
         if not isinstance(decoded, expect):
             raise GitHubError(f"{method} {path}: GitHub answered a {type(decoded).__name__}, not a {expect.__name__}")  # fmt: skip
         return decoded
@@ -335,9 +341,13 @@ class Pulls:
         return self.rejected[1]
 
     def holding(
-        self, heads: Iterable[str], commits: Iterable[str], same_tree: bool = False
+        self, heads: Iterable[str], commits: Iterable[str], main: str | None = None
     ) -> set[str]:
-        """Return the ``commits`` that hold any of ``heads``: that are one or descend from one (``git merge-base --is-ancestor``), or, with ``same_tree``, have the tree of one.
+        """Return the ``commits`` that hold any of ``heads``: that are one or descend from one (``git merge-base --is-ancestor``).
+
+        With ``main`` (a commit id) a commit also holds a head whose tree is the tree of any commit that it adds to ``main`` (``main..commit``), unless that
+        tree is already on ``main``: the same files recommitted, or buried under later commits, are the same change (the rule of
+        :meth:`~autoresearch.checkers.Checkers.coverage` for a failed tree, which reads the trees with :func:`~autoresearch.checkers.rev_range`).
 
         A head or a commit that the lab's clone does not hold is skipped (git keeps every ancestor of a commit it holds, so a missing head is in no
         commit of the clone), and that is not remembered, because a commit may arrive later. Other answers are remembered in ``memo`` (ancestry and
@@ -352,19 +362,19 @@ class Pulls:
                 memo[("has", c)] = True
         for c in (c for c in commits if memo.get(("has", c))):
             for h in (h for h in heads if memo.get(("has", h))):
-                if (h, c, same_tree) not in memo:
-                    memo[(h, c, same_tree)] = checkers.ancestor(h, c) or (same_tree and lab_git(self.project, "rev-parse", "--verify", f"{h}^{{tree}}") == lab_git(self.project, "rev-parse", "--verify", f"{c}^{{tree}}"))  # fmt: skip
-                if memo[(h, c, same_tree)]:
+                if (h, c, main) not in memo:
+                    memo[(h, c, main)] = checkers.ancestor(h, c) or bool(main and lab_git(self.project, "rev-parse", "--verify", f"{h}^{{tree}}") in set(rev_range(self.project, f"{main}..{c}").values()) - set(rev_range(self.project, main).values()))  # fmt: skip
+                if memo[(h, c, main)]:
                     found.add(c)
                     break
         return found
 
     def blocked(self, commits: Iterable[str]) -> set[str]:
-        """Return the ``commits`` that hold any head a rejected pull request ever had, have the tree of one, or are named in a run's ``pending_capabilities`` as a rejected pull request, and are not on ``main`` (spec Sec. 5.5.6, item 4).
+        """Return the ``commits`` that hold any head a rejected pull request ever had, add a commit with the tree of one to ``main`` (:meth:`holding`), or are named in a run's ``pending_capabilities`` as a rejected pull request, and are not on ``main`` (spec Sec. 5.5.6, item 4).
 
         A trial at such a commit carries the blocking tag: it cannot count (:meth:`~autoresearch.checkers.Checkers.count`), and a counted one moves
         back to ``reviewed`` (:meth:`step`). Closing a pull request and opening it again under a new number is no way round it: its head holds the old
-        one. A recommit with exactly the same files is caught by its tree; a cherry-pick onto another base is not (it is a new commit with its own
+        one. A recommit with exactly the same files, even with commits on top of it, is caught by its tree; a cherry-pick onto another base is not (it is a new commit with its own
         review, which sees the change; D-143 (19)).
         """
         rejected = self.rejections()
@@ -374,7 +384,7 @@ class Pulls:
         heads = [h for pr in self.records() if pr.id in rejected for h in pr.heads]
         named = {r.commit for r in self.sub.runs.values() if rejected & set(r.pending_capabilities)} & commits  # fmt: skip
         main = lab_git(self.project, "rev-parse", "--verify", self.main)
-        return {c for c in self.holding(heads, commits, same_tree=True) | named if not self.holding([c], [main])}  # fmt: skip
+        return {c for c in self.holding(heads, commits, main) | named if not self.holding([c], [main])}  # fmt: skip
 
     def usable(self, pr: PullRequest) -> bool:
         """Say whether ``pr``'s head may enter the pending branch, a reference or a merge now: it holds no rejected head and a passed review covers it at this moment."""
@@ -452,17 +462,19 @@ class Pulls:
             record = next((p for p in self.records() if there and p.id == f"PR-{numbered(there)}"), None)  # fmt: skip
             if there and record and record.head == head and (there["head"]["sha"], there["title"], there["body"]) == (head, title, body):  # fmt: skip
                 return {"pull_request": record.id, "status": "unchanged"}
+            # What is meant is written down before anything is pushed: the intent (head, bug fix, finding) for a pull request the lab has no record of yet, and the new head in the record of one it has
+            write_state_json(self.dir / f"intent-{approach.id}.json", PullIntent(approach=approach.id, author=agent.lab_id, head=head, review=review_id, bug_fix=a.bug_fix, finding=a.finding), overwrite=True)  # fmt: skip
+            if record:
+                pr = record.model_copy(update={"heads": record.heads if record.head == head else [*record.heads, head], "review": review_id, "bug_fix": a.bug_fix, "finding": a.finding, "conflict": record.conflict and record.head == head})  # fmt: skip
+                self.save(pr)
             if not there or there["head"]["sha"] != head:
                 self.git("push", "--quiet", self.remote, f"+{head}:refs/heads/{branch}")  # fmt: skip
                 pushed = True
             if not there:
-                there = self.call("POST", "/pulls", {"title": title, "head": branch, "base": sub.lab.project.main_branch, "body": body, "maintainer_can_modify": False})  # fmt: skip
-                there = {**there, "title": title, "body": body}
-            first = record or PullRequest(id=f"PR-{numbered(there)}", created_at=utc_now(), approach=approach.id, problem=approach.problem, author=agent.lab_id, heads=[head], review=review_id, bug_fix=a.bug_fix, finding=a.finding)  # fmt: skip
-            pr = first.model_copy(update={"heads": first.heads if first.head == head else [*first.heads, head], "review": review_id, "bug_fix": a.bug_fix, "finding": a.finding, "conflict": first.conflict and first.head == head})  # fmt: skip
-            self.save(
-                pr
-            )  # the pushed head is on record before GitHub is asked to change anything else
+                there = {**self.call("POST", "/pulls", {"title": title, "head": branch, "base": sub.lab.project.main_branch, "body": body, "maintainer_can_modify": False}), "title": title, "body": body}  # fmt: skip
+            if record is None:
+                pr = PullRequest(id=f"PR-{numbered(there)}", created_at=utc_now(), approach=approach.id, problem=approach.problem, author=agent.lab_id, heads=[head], review=review_id, bug_fix=a.bug_fix, finding=a.finding)  # fmt: skip
+                self.save(pr)
             if (there["title"], there["body"]) != (title, body):
                 self.call("PATCH", f"/pulls/{numbered(there)}", {"title": title, "body": body})  # fmt: skip
         except ODD as error:
@@ -492,20 +504,39 @@ class Pulls:
         if now >= self.next_poll:
             self.next_poll, failed = now + timedelta(minutes=gh.poll_minutes), None
             try:
-                for item in self.call("GET", "/pulls?state=all&sort=updated&direction=desc&per_page=100", expect=list):  # fmt: skip
+                listed = self.call("GET", "/pulls?state=all&sort=updated&direction=desc&per_page=100", expect=list)  # fmt: skip
+            except ODD as error:
+                listed, failed = [], error
+            for item in listed:  # a pull request of a lab branch with no record (a crash lost it): taken up from the lab's own intent, never from GitHub's text
+                try:
                     number, head = numbered(item), item["head"]
                     if (m := LAB_BRANCH.match(head["ref"])) and (head.get("repo") or {}).get("full_name") == gh.repo and not (self.dir / f"PR-{number}.json").exists() and checkers.has(head["sha"]):  # fmt: skip
-                        try:
-                            approach = sub.find(Approach, m[1])[0]
-                        except Refusal:
-                            continue  # a branch of some other lab's approach
-                        said = ANNOUNCED.search(item.get("body") or "")
-                        self.save(PullRequest(id=f"PR-{number}", created_at=utc_now(), approach=approach.id, problem=approach.problem, author=approach.student, heads=[head["sha"]], review=checkers.review_of(approach, [head["sha"]])[1], bug_fix=bool(said), finding=said[1] if said else None))  # fmt: skip
-            except ODD as error:
-                failed = error
+                        approach = sub.find(Approach, m[1])[0]
+                        path, fix = self.dir / f"intent-{approach.id}.json", None
+                        intent = (
+                            read_state_json(path, PullIntent) if path.exists() else None
+                        )
+                        if (
+                            intent and intent.head == head["sha"] and intent.finding
+                        ):  # the finding must still be the student's own and unretracted
+                            try:
+                                found = sub.find(Finding, intent.finding)[0]
+                            except Refusal:
+                                found = None  # the finding is gone: not a bug fix
+                            fix = found.id if found and found.originator == approach.student and found.status != "retracted" else None  # fmt: skip
+                        self.save(PullRequest(id=f"PR-{number}", created_at=utc_now(), approach=approach.id, problem=approach.problem, author=approach.student, heads=[head["sha"]], review=checkers.review_of(approach, [head["sha"]])[1], bug_fix=fix is not None, finding=fix))  # fmt: skip
+                except Refusal:
+                    continue  # a branch of some other lab's approach, or a finding the lab does not have
+                except ODD as error:
+                    failed = error
             for pr in (p for p in self.records() if p.state == "open"):
                 try:
                     seen = self.call("GET", f"/pulls/{pr.id[3:]}")
+                    if (
+                        seen["head"]["sha"] not in pr.heads
+                        and checkers.has(seen["head"]["sha"])
+                    ):  # a head the record lacks (a push the lab did not finish writing down) is covered by a rejection, so it is added first
+                        self.save(pr := pr.model_copy(update={"heads": [*pr.heads, seen["head"]["sha"]]}))  # fmt: skip
                     if seen.get("merged") is True:
                         self.fetch_main()
                         self.save(pr.model_copy(update={"state": "merged"}))
@@ -696,6 +727,9 @@ class Pulls:
         try:
             self.call("PATCH", f"/pulls/{number}", {"state": "closed"})
         except GitHubError as error:
-            self.save(pr)  # not closed: nobody closed it
+            if error.status and 400 <= error.status < 500:
+                self.save(
+                    pr.model_copy(update={"closed_by": None})
+                )  # GitHub refused: nobody closed it. After any other failure it may have, and the poll will see; the actor stays on the record
             raise Refusal("github_unavailable", f"GitHub refused the close: {str(error)[:150]}") from None  # fmt: skip
         self.reject(named, by)

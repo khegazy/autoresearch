@@ -1647,6 +1647,21 @@ class PullRequest(Strict):
         return self.heads[-1]
 
 
+class PullIntent(Strict):
+    """``state/pulls/intent-<A-id>.json``: what the lab means to push for an approach's pull request, written *before* the push (spec Sec. 5.5.6; D-143).
+
+    A crash after the push and before the record leaves a pull request on GitHub that the lab did not write down: the poll takes it up from this file
+    (when ``head`` is the pull request's head), so its head, its ``bug_fix`` and its ``finding`` come from the lab and never from the text on GitHub.
+    """
+
+    approach: ident("A")
+    author: Agent
+    head: Commit
+    review: ident("RV") | None
+    bug_fix: bool
+    finding: ident("F") | None
+
+
 class WhatIfJob(Strict):
     """``state/what_if/<id>/job.json``: a patched or re-scored scoring job of spec Sec. 5.5.7, one of the lab's, never read by an agent.
 

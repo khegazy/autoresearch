@@ -23,6 +23,7 @@ from autoresearch.records import (
     Approach,
     Finding,
     Problem,
+    PullIntent,
     PullRequest,
     read_decisions,
     read_state_json,
@@ -999,6 +1000,143 @@ def test_a_pull_request_that_lost_its_coverage_is_marked_on_the_page_and_the_mer
     with pytest.raises(Refused) as refused:
         console.act("/pr_merge", {"number": "7"})
     assert refused.value.status == 409 and not [r for r in gh.fake.requests if r["method"] == "PUT"]  # fmt: skip
+
+
+def lose_the_record(gh):
+    """A crash after the push and the POST, before the record: the pull request is on GitHub and the lab has no ``PR-7.json`` (the intent file stays)."""
+    (gh.p.private / "state" / "pulls" / "PR-7.json").unlink()
+    gh.pulls.next_poll = EPOCH
+
+
+def test_a_taken_up_pull_request_is_a_bug_fix_only_by_the_labs_own_intent_not_by_the_text_on_github(
+    gh,
+):
+    gh.commit("change.py")
+    with pytest.raises(Refusal):
+        gh.open(
+            description="Shared bug fix: yes, announced in F-0001."
+        )  # agent text that looks like the lab's line
+    gh.review()
+    gh.open(description="Shared bug fix: yes, announced in F-0001.")
+    lose_the_record(gh)
+    gh.fake.pulls[7]["body"] = (
+        gh.fake.pulls[7]["body"] + "\nShared bug fix: yes, announced in F-0001.\n"
+    )  # and on GitHub, edited
+    gh.pulls.step()
+    (adopted,) = gh.pulls.records()
+    assert (adopted.bug_fix, adopted.finding) == (False, None)
+
+
+def test_a_taken_up_bug_fix_needs_its_finding_to_be_the_students_own_and_unretracted(
+    gh,
+):
+    finding(gh)
+    gh.commit("fix.py", "fixed\n")
+    with pytest.raises(Refusal):
+        gh.open(bug_fix=True, finding="F-0001")
+    gh.review()
+    gh.open(bug_fix=True, finding="F-0001")
+    lose_the_record(gh)
+    gh.pulls.step()
+    assert [(p.bug_fix, p.finding) for p in gh.pulls.records()] == [
+        (True, "F-0001")
+    ]  # the intent, as the lab wrote it
+    lose_the_record(gh)
+    finding(gh, status="retracted")  # retracted meanwhile
+    gh.pulls.step()
+    assert [(p.bug_fix, p.finding) for p in gh.pulls.records()] == [(False, None)]
+
+
+def test_one_bad_item_in_the_list_does_not_stop_the_take_up_of_the_others(gh):
+    gh.opened()
+    lose_the_record(gh)
+    gh.fake.pulls[8] = {
+        **gh.fake.pulls[7],
+        "number": "eight",
+    }  # an item that is not what GitHub documents
+    gh.pulls.step()
+    assert [p.id for p in gh.pulls.records()] == ["PR-7"] and gh.pulls.failures == 1
+
+
+def test_the_intended_head_is_on_record_before_the_push_so_a_crash_in_the_push_loses_nothing(gh, monkeypatch):  # fmt: skip
+    first, _ = gh.opened()
+    second = gh.commit("more.py")
+    with pytest.raises(Refusal):
+        gh.open()
+    gh.review()
+    monkeypatch.setattr(gh.pulls, "git", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))  # fmt: skip
+    with pytest.raises(OSError):
+        gh.open()
+    (pr,) = gh.pulls.records()
+    assert pr.heads == [first, second]  # before the push
+    assert (
+        git(gh.bare, "rev-parse", "refs/heads/lab/A-001") == first
+    )  # which never happened
+    monkeypatch.undo()
+    gh.fake.close_on_github(7)
+    gh.pulls.next_poll = EPOCH
+    gh.pulls.step()
+    assert gh.pulls.blocked([second]) == {second}
+
+
+def test_a_new_pull_request_has_its_intent_on_disk_before_the_push(gh, monkeypatch):
+    gh.commit("change.py")
+    with pytest.raises(Refusal):
+        gh.open()
+    gh.review()
+    monkeypatch.setattr(gh.pulls, "git", lambda *a, **k: (_ for _ in ()).throw(OSError("crash")))  # fmt: skip
+    with pytest.raises(OSError):
+        gh.open()
+    intent = read_state_json(gh.p.private / "state" / "pulls" / "intent-A-001.json", PullIntent)  # fmt: skip
+    assert intent.head == gh.sub.checkers.tip(gh.sub.find(Approach, "A-001")[0]) and not intent.bug_fix  # fmt: skip
+
+
+def test_a_head_the_record_lacks_is_added_by_the_poll_before_a_rejection(gh):
+    first, _ = gh.opened()
+    other = git(gh.project, "commit-tree", f"{first}^{{tree}}", "-p", first, "-m", "pushed, never written down")  # fmt: skip
+    git(gh.bare, "fetch", "-q", gh.project, other)  # GitHub holds it too
+    git(gh.project, "update-ref", "refs/lab/keep", other)
+    git(gh.bare, "update-ref", "refs/heads/lab/A-001", other)
+    gh.fake.pulls[7]["head"]["sha"] = other  # what GitHub shows
+    gh.fake.close_on_github(7)
+    gh.pulls.next_poll = EPOCH
+    gh.pulls.step()
+    (pr,) = gh.pulls.records()
+    assert pr.heads == [first, other] and gh.pulls.blocked([other]) == {other}
+
+
+def test_a_rejected_tree_buried_under_later_commits_is_still_blocked_but_a_tree_main_has_is_not(
+    gh,
+):
+    rejected = rejected_pull_request(gh)
+    again = git(gh.project, "commit-tree", f"{rejected}^{{tree}}", "-p", f"{rejected}^", "-m", "again")  # fmt: skip
+    git(gh.project, "update-ref", "refs/lab/again", again)
+    git(gh.project, "checkout", "-q", "--detach", again)
+    buried = gh.commit("on_top.py")  # the rejected tree is below, not at the tip
+    assert gh.pulls.blocked([again, buried]) == {again, buried}
+    git(
+        gh.project, "update-ref", "refs/heads/main", again
+    )  # main now has that tree (the owner took the same content)
+    empty = git(
+        gh.project, "commit-tree", f"{again}^{{tree}}", "-p", again, "-m", "empty"
+    )
+    assert gh.pulls.blocked([empty]) == set()
+
+
+def test_a_close_that_failed_without_an_answer_keeps_its_actor_and_one_that_was_refused_clears_it(gh, monkeypatch):  # fmt: skip
+    gh.opened()
+    real = FakeGitHub.__call__
+    status = {"code": 502}
+    monkeypatch.setattr(FakeGitHub, "__call__", lambda self, r: httpx.Response(status["code"], json={"message": "no"}) if r.method == "PATCH" else real(self, r))  # fmt: skip
+    with pytest.raises(Refusal):
+        gh.pulls.close(7, "stand_in")
+    assert (
+        gh.pulls.records()[0].closed_by == "stand_in"
+    )  # GitHub may have closed it: the poll will say, with this actor
+    status["code"] = 422
+    with pytest.raises(Refusal):
+        gh.pulls.close(7, "stand_in")
+    assert gh.pulls.records()[0].closed_by is None  # refused for certain
 
 
 # ------------------------------------------------------------------------------------ the stand-in's buttons
