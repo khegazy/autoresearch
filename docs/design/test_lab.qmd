@@ -283,7 +283,7 @@ project:
   test_paths: ["examples/poisson1d/tests/test_*.py"]   # where reviewers put their tests; lab_state lists them
 templates:
   poisson_tests:
-    entry: ["/usr/local/bin/python", "-m", "poisson1d.run_tests"]
+    entry: ["/usr/local/bin/python", "-P", "poisson1d/run_tests.py"]
     image: <trial image>@sha256:<digest>          # the training template's image: it has no test framework
     workdir: examples
     overridable: ["tests.path", "tests.pattern", "tests.name"]
@@ -299,9 +299,10 @@ templates:
   least one test ran in every round (a skipped test or an expected failure is not a test that ran) and none failed. The tests run in a
   child process that writes a completion record with a nonce the parent made (given on standard input); the parent exits 0 only if the
   record exists, carries the nonce and says success, so an import-time `sys.exit(0)` or `os._exit(0)` in the code under review does not pass.
-  Both processes drop the working folder from their import path before they import anything else (the child puts it back just before it
-  loads the tests), so a `numpy.py` or `json.py` of the tree under review never replaces a module the runner uses, and the lab protects `poisson1d/__init__.py`, the one file of the tree the parent runs.
-  This does not stop in-process forgery: any code the tests import can patch `unittest` and forge a pass, so the reviewer reads the tests for that. The trial image holds no `pytest` (it installs the `examples` extra and no
+  Both processes start with `python -P`, so Python never puts the working folder or the script's folder on the import path (without
+  it, a `types.py` of the tree under review runs before the first line of the runner, as `runpy` imports it in the trial image); the
+  child adds the folder just before it loads the tests, and the runner refuses to start without `-P`. The parent imports no file of
+  the tree; the lab protects the runner and its config. This does not stop in-process forgery: any code the tests import can patch `unittest` and forge a pass, so the reviewer reads the tests for that. The trial image holds no `pytest` (it installs the `examples` extra and no
   development group), so the tests are plain `unittest` tests; a `unittest.TestCase` also runs under `pytest` in a development
   environment. The lab judges the run by its exit code (`Checkers.own_test_runs`), so `tests_run` counts a finished run with exit 0 as passed and any
   other exit as failed.

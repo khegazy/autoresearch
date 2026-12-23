@@ -1,6 +1,5 @@
 """The test lab's review-test entry (``examples/poisson1d/run_tests.py``, interface spec Sec. 5.5.3, item 4): exit 0 only if tests ran and passed."""
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,12 +12,11 @@ pytest.importorskip("hydra")
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
 
-def run(tmp_path, *overrides, cwd=EXAMPLES):
-    """Run ``python -m poisson1d.run_tests`` in ``cwd`` as a trial would (Hydra's folder under ``tmp_path``); return the finished process."""
-    env = {**os.environ, "PYTHONPATH": str(EXAMPLES)}
+def run(tmp_path, *overrides, cwd=EXAMPLES, safe=True):
+    """Run ``python -P poisson1d/run_tests.py`` in ``cwd`` as a trial would (Hydra's folder under ``tmp_path``); return the finished process."""
     return subprocess.run(
-        [sys.executable, "-m", "poisson1d.run_tests", f"hydra.run.dir={tmp_path / 'out'}", *overrides],
-        cwd=cwd, env=env, capture_output=True, text=True, timeout=300, check=False,
+        [sys.executable, *(["-P"] if safe else []), str(EXAMPLES / "poisson1d" / "run_tests.py"), f"hydra.run.dir={tmp_path / 'out'}", *overrides],
+        cwd=cwd, capture_output=True, text=True, timeout=300, check=False,
     )  # fmt: skip
 
 
@@ -124,3 +122,8 @@ def test_a_json_module_in_the_working_folder_cannot_rewrite_the_childs_record(tm
         "import unittest\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(1, 2)\n"
     )
     assert run(tmp_path, "tests.path=mine", cwd=tmp_path).returncode == 1
+
+
+def test_the_runner_refuses_to_start_without_safe_path(tmp_path):
+    done = run(tmp_path, safe=False)
+    assert done.returncode == 1 and "python -P" in done.stderr

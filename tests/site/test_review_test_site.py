@@ -37,10 +37,10 @@ pytestmark = [
 def run_in_image(
     out: Path, *overrides: str, work: Path = EXAMPLES
 ) -> subprocess.CompletedProcess:
-    """Run ``python -m poisson1d.run_tests`` in the trial image with ``work`` at ``/work`` (read-only) and ``out`` at ``/out``."""
+    """Run ``python -P poisson1d/run_tests.py`` in the trial image with ``work`` at ``/work`` (read-only) and ``out`` at ``/out``."""
     command = [
         "podman-hpc", "run", "--rm", "--network=none", *TRIAL_LIMITS, "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
-        "--workdir", "/work", "-v", f"{work}:/work:ro", "-v", f"{out}:/out", IMAGE, "/usr/local/bin/python", "-m", "poisson1d.run_tests",
+        "--workdir", "/work", "-v", f"{work}:/work:ro", "-v", f"{out}:/out", IMAGE, "/usr/local/bin/python", "-P", "poisson1d/run_tests.py",
         "hydra.run.dir=/out", *overrides,
     ]  # fmt: skip
     return subprocess.run(

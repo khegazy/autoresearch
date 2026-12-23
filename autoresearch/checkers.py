@@ -1426,7 +1426,10 @@ class Checkers:
         return {"audit": record.id}
 
     def own_test_runs(
-        self, agent_id: str, commit: str | None = None
+        self,
+        agent_id: str,
+        commit: str | None = None,
+        exclude: frozenset[str] = frozenset(),
     ) -> tuple[dict[str, int], str | None]:
         """Return ``(tests_run, why a pass is refused)`` from the checker's own ``review_test`` runs (spec Sec. 5.5.3, item 4).
 
@@ -1436,10 +1439,10 @@ class Checkers:
         ``tests_run`` counts passed and failed runs. A pass is allowed (the reason is ``None``) when no run is in flight and every seed of the
         newest batch has passed. A retry stands for the run it retries (``root = retry_of or trial``), the newest batch is the batch of the
         highest root trial id, so a late retry of an old batch does not make that batch the newest, and a lab fault that has no retry yet
-        has not passed. With ``commit`` only the runs at that commit count.
+        has not passed. With ``commit`` only the runs at that commit count; runs at a commit of ``exclude`` never count.
         """
         sub = self.sub
-        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test" and commit in (None, r.commit)}  # fmt: skip
+        own = {t: r for t, r in sub.runs.items() if r.student == agent_id and r.kind == "review_test" and commit in (None, r.commit) and r.commit not in exclude}  # fmt: skip
 
         def outcome(t: str) -> str:
             x, state = sub.results.get(t), sub.state(t)
@@ -1487,14 +1490,16 @@ class Checkers:
         )
 
     def submit_review(self, agent: Agent, a: SubmitReview) -> dict[str, Any]:
-        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch to have passed (:meth:`own_test_runs`). Ends the session.
+        """Store the reviewer's review (spec Sec. 5.5.3): it needs a finished ``review_test`` of its own, and a ``pass`` needs none in flight and the newest batch at the head of its range (or its branch tip) to have passed (:meth:`own_test_runs`). Ends the session.
 
         A ``fail`` carries at least one ``blocker`` or ``major`` finding and a ``pass`` none (``minor`` findings go to the author as news). Only a
         ``pass`` vouches: each commit in ``vouched`` lies in the range and in the assignment's ``commits``, and unless it is the head a ``review_test``
         of the reviewer at that commit has passed (Q-REVIEW-1).
         """
         assignment = self.open_assignment(agent)
-        tests, why = self.own_test_runs(agent.lab_id)
+        tests = self.own_test_runs(agent.lab_id)[
+            0
+        ]  # every run of the review counts in tests_run
         serious = [f for f in a.findings if f.severity != "minor"]
         if a.verdict == "fail" and not serious:
             raise Refusal("invalid", "a fail needs at least one finding of severity blocker or major: minor findings alone do not fail a review (they reach the author with a pass)")  # fmt: skip
@@ -1518,8 +1523,13 @@ class Checkers:
                 "invalid",
                 "a review needs one finished review_test run of yours: run the tests with submit_checker_trial first",
             )
-        if a.verdict == "pass" and why:
-            raise Refusal("invalid", f"the review cannot pass: {why}")
+        # A pass rests on the runs at the head or at the tip of the review branch: a run at another commit to vouch for tests other code.
+        at_head, why = self.own_test_runs(
+            agent.lab_id,
+            exclude=frozenset(assignment.detail.get("commits", [])) - {head},
+        )
+        if a.verdict == "pass" and (why or not at_head["passed"]):
+            raise Refusal("invalid", f"the review cannot pass: {why or 'no review_test of yours at the head of your range (or your branch tip) has passed'}")  # fmt: skip
         detail = assignment.detail
         fields = {n: getattr(a, n) for n in SubmitReview.model_fields if n != "body"}
         record = self.make(
