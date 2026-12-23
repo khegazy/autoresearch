@@ -94,7 +94,10 @@ talk to students and the professor). The project's files take precedence on codi
 - **Key findings (from phase 2).** A student's key finding is pushed to everyone after a skeptic's quick check; the
   lab also writes one itself when a candidate beats the best verdict by more than the seed noise. `lab_state` lists the key
   findings to cross-check: judge each with `promote_finding` (`warranted` true pushes it, even when the quick
-  check raised concerns; false counts against its author's allowance of three). Retract a finding that is wrong, or
+  quick check raised concerns; false counts against its author's allowance of three). Promoting an ordinary finding
+  holds its claim again and owes it a quick check, so it is pushed only when that check passes or when you override
+  a verdict. A held finding's claim and the skeptic's audit text are kept out of every shared view; read them with
+  `read_held_finding` (you alone may). Retract a finding that is wrong, or
   that its evidence no longer supports, with `set_finding_status` (`retracted` is final and reopens the responses of
   students who relied on it); `replicated` marks one confirmed. You may not judge a finding you wrote: only a passing
   quick check pushes it. For another student's held finding you may push it over a `concerns` or `fail` verdict, never before the

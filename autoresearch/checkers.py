@@ -33,7 +33,13 @@ from typing import Any
 from pydantic import Field
 
 from autoresearch.durable import read_jsonl
-from autoresearch.flow_tools import BODY_MAX_CHARS, FlowTools, finding_view, unaudited
+from autoresearch.flow_tools import (
+    BODY_MAX_CHARS,
+    FlowTools,
+    finding_view,
+    hold_audit,
+    unaudited,
+)
 from autoresearch.git_fetch import lab_git
 from autoresearch.lab_tools import Refusal, Tool
 from autoresearch.pings import emit
@@ -301,7 +307,7 @@ class Checkers:
         """Start the skeptic's audit of a report, a key finding or a gap-flagged candidate and return its agent id (spec Sec. 5.5.2, item 1).
 
         The one call of the three triggers: a report (:meth:`start_audits`, for each audit owed: :func:`~autoresearch.flow_tools.unaudited`), a candidate (:meth:`start_audits`,
-        for each released ``gap_flag``) and a key finding (package E calls it where the finding is made). It collects what :meth:`assign`
+        for each released ``gap_flag``) and a key finding (:meth:`start_audits`, through :func:`~autoresearch.flow_tools.unaudited`). It collects what :meth:`assign`
         wants from the target's own record, so no trigger chooses a skeptic's inputs. The skeptic's clone is at the report's approach-branch
         head (read now: a start that is repeated after a failure gets the head of that time) or, only if git says the branch does not exist and the
         report names no trials, the problem's baseline commit (``detail["clone_from"]`` says so), the candidate's commit, or the newest commit of the finding's evidence trials.
@@ -558,6 +564,10 @@ class Checkers:
         A failed audit of a candidate that a report names, which the postdoc accepted already (or the professor approved), emits
         ``report.accepted_by_postdoc`` again with ``audit_failed``, so the professor is pinged as for a report accepted after a failed audit.
         """
+        if (
+            record.KIND == "audit"
+        ):  # while the claim it checks is held, the notebook gets the verdict and the ids only (round 2, R1)
+            record, body = hold_audit(self.sub, record, body)
         write_record(self.sub.notebook, record, body)
         if (
             record.KIND == "audit" and record.verdict == "fail"

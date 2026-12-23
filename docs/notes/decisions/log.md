@@ -2838,11 +2838,12 @@ first message says only that it exists. The skeptic reads the claim in `lab_stat
 a view of the notebook that the lab filters, so the record may hold the claim.
 (2) *`key` and `route` are two things.* `key` is the author's request, `route` is what the lab did: `none`, `author`, `postdoc` or `automatic`. A key finding at
 zero allowance is posted as ordinary (`route` none, claim released) with `key` kept, so the postdoc's cross-check list (`LabView.cross_check`: key, `warranted`
-unset, not retracted) shows it; `promote_finding` with `warranted` true opens its thread and pushes it.
+unset, not retracted) shows it. Revised in round 2 (review R2, spec 5.5.8 item 2): `promote_finding` with `warranted` true on such a finding no longer pushes it. It holds the claim
+again (`route` postdoc), owes a quick check, and releases it only when the check passes or by the postdoc's override after a verdict, never of the postdoc's own finding.
 (3) *The skeptic starts from the record.* `flow_tools.unaudited` owes a quick check to a key finding of route `author` or `postdoc` whose claim is held;
 `Checkers.start_audits` calls `Checkers.audit(finding)`. The spec said package E calls `audit` itself; D-136's rule (records, not calls) makes a crash between the
 write and the call harmless, so the spec line was changed. A `pass` pushes the claim; `concerns` and `fail` keep it held and tell the postdoc, who may push it.
-(4) *The allowance* (C-17) is `allowances.unwarranted_key_findings` (3) minus the author's key findings the postdoc judged unwarranted, least over the problems
+(4) *The allowance* (C-17) is `allowances.unwarranted_key_findings` (3) minus the author's key findings the postdoc judged unwarranted (and, from round 2, those not yet judged; see (7c)), least over the problems
 named. The brief said "the third unwarranted key finding is posted as ordinary"; I read it as the one after three were judged unwarranted. *Reverse if:*
 the owner means the third one posted, not the third one judged: then count all key findings with `warranted` not true.
 (5) *The automatic route* flags a candidate at the release time (`Candidate.key_finding`, set in `TrialTools.step` from released rounded scores only, so no hidden value is
@@ -2861,8 +2862,17 @@ has no table for them): `claim` is `records.Line` (one line, at most 240, never 
 a claim over it is `too_long`); `not_yet_done` at most 400 characters; `affects.components`, `affects.method_families` and `references` at most 8 entries of at most 80
 characters; every non-empty text goes through `records.prose`. (e) An open question lifts gate 5 only while the finding is not retracted and its sealed deadline has not
 passed, so an author that never answers, or was replaced, holds the gate no longer than the response window; `ask_finding_author` refuses a retracted finding.
-(7) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); a number check on a finding's claim (a claim is
-text of at most 240 characters; the plan names a check only for report text); the lab's own retraction when its evidence is retracted (no such event exists).
+(7) *Round 2 (adversarial review).* (a) R1, *mine*: the skeptic's audit of a held finding quotes the claim and goes to the notebook, which every agent reads. While the claim is held,
+`hold_audit` (called by `Checkers.store`, and by `step_findings` for an audit written by any other path) writes only the verdict and the ids to the notebook; the text fields and
+body wait in `state/held_findings/<F-id>.audit.json` (0600) and are written back at the release. A finding never released keeps them held. The postdoc alone can pull the claim
+and the audit text with one new tool, `read_held_finding` (*mine*; every string through R-SHOW; refused once the claim is released); it is in no push, no `lab_state`, no news and no hook.
+*Reverse if:* the owner prefers a view the lab filters to a second tool. (b) R3: the D-127 number rule (`typed_digits`, as `submit_report`) applies to `claim` and `not_yet_done`; a finding's
+numbers come from the scorer-filled evidence only (Plan L341, L386). This replaces the earlier "not built" number check. (c) R4, *mine*: key findings still awaiting the postdoc's judgement count
+against the allowance, so allowance = 3 - unwarranted - unjudged; a finding judged warranted gives its unit back. This revises (4). *Reverse if:* the owner prefers the spec's literal
+reading (only findings judged unwarranted count). (d) R5: when a `fail` audit lands on a gap-flagged candidate, the lab retracts its own automatic key finding on that candidate (responses reopen,
+retraction news goes out), and `Finding.evaluator_version` is set at post time from the lab's working evaluator. The general rule "retracted when its evidence is retracted" stays unbuilt until
+something retracts trials.
+(8) *Not built:* `idea_card.nearest_prior_work`'s `Library.require` (no tool writes an idea card until Phase 3); the lab's own retraction when its evidence is retracted, apart from the failed audit of (7d).
 
 **D-139. Key findings: the sealed code, gate 5, questions, the Stop rule and delivery (package E, 22 Dec 2026).**
 (1) *`autoresearch/sealed.py` is written once.* `Sealed`/`Entry` with `read_sealed`, `write_sealed`, `seal_entry` and `unseal` over `state/sealed/<id>.json`. Every function reads and

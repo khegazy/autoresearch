@@ -1431,6 +1431,7 @@ call to it is refused with `not_offered`.
 | `post_checkpoint` (S) | `approach`, `tried`, `best_trial_ids`, `dead_ends`, `next_step`, `why` | `{checkpoint: CP-id, scores, budget_used, current_best}` (the snapshots) | The approach is the caller's and `agreed` or `student_choice_stands`; the trial ids are its own `agent` trials; every placeholder resolves (an `unresolved_placeholder` for a peer's, a hidden or an unscored trial); the caps and the lab-tag rule of Section 3.3; digits allowed. Nothing is written if a check refuses. Posting ends an owed summary (gate 6) | 1 |
 | `post_finding` (S, P) | The A fields of `finding` | `F-id`, `route`, `allowance_left` | Claim length; references verified. `key: true` at zero allowance: posted as ordinary and queued for the postdoc's cross-check (C-17). Key findings open a lab-managed thread and start the skeptic's quick check | 2 |
 | `promote_finding` (P) | `finding`, `warranted: bool` | ok | Postdoc's cross-check (Plan L377, L391) | 2 |
+| `read_held_finding` (P) | `finding` | the held claim and the audit text, every string through R-SHOW (*mine*, D-138) | Pull-only view of a held finding, 5.5.8 item 1 | 2 |
 | `set_finding_status` (P) | `finding`, `status`, `reason` | ok | `retracted` reopens every response that relied on it (Plan L384) | 2 |
 | `respond_key_finding` (S) | `finding`, `response`, `reason` | ok (sealed until all in or deadline) | One per student per finding; `stop` takes effect only when replicated or postdoc-agreed (Plan L383) | 2 |
 | `ask_finding_author` (S, P) | `finding`, `question` | `msg_id`; the open question satisfies the gate until answered (Plan L370) | Shows existing Q&A first; ≤ `questions_per_finding` | 2 |
@@ -2195,26 +2196,35 @@ container (Section 1.3) for one assignment, which ends when its record is submit
      outside the notebook mount) and moves into the record, then the file is deleted, at the release. Before it the
      events carry the category and the scorer-filled evidence only (`key_finding.posted`), the thread's first message says
      only that the thread exists, and the skeptic reads the claim in `lab_state` (`assignment.finding`) alone. The claim travels in `data.text`
-     of `key_finding.released`, never in an event summary, which pings carry.
+     of `key_finding.released`, never in an event summary, which pings carry. *Mine* (review R1): the skeptic's audit of a held finding quotes the claim, and the
+     notebook is read-only to every agent, so while the claim is held `Checkers.store` (and `step_findings`, for an audit written by any other path) keeps only the verdict
+     and the ids in the notebook audit; its text fields and body wait in `state/held_findings/<F-id>.audit.json` (mode 0600) and are written back into the notebook audit at the release.
+     A finding never released keeps them held. The postdoc alone has one pull-only way to read the held claim and audit text, `read_held_finding`; no event, news line,
+     hook text or `lab_state` carries them, and students and other checkers never see them.
   2. *Routes.* `Finding.key` is what the author asked for and `route` what the lab did: `none` (an ordinary finding, or a key one at zero
      allowance, posted as ordinary with its claim released and queued in the postdoc's cross-check), `author` or `postdoc` (held until the
      quick check passes), `automatic`. The quick check starts from the record, not from a call in `post_finding`: `flow_tools.unaudited` owes an audit to a key finding of
      route `author` or `postdoc` whose claim is held, and `Checkers.start_audits` calls `Checkers.audit(finding)` (D-136's rule: records, not calls). A verdict
      `concerns` or `fail` keeps the claim held, sets `skeptic_check` and tells the postdoc (`key_finding.held`); `promote_finding` with `warranted` true releases it.
+     Promoting an ordinary finding (route `none`) to route `postdoc` holds its claim again and owes it a quick check, as for a posted key finding; it is released only by a passing check or
+     by the postdoc's override after a verdict, never of the postdoc's own finding (review R2, spec item 2).
   3. *Allowance.* The allowance of a student on a problem is `allowances.unwarranted_key_findings` minus its key findings the postdoc judged unwarranted
-     (`warranted` false); the least over the problems named. At zero the finding is posted as ordinary.
+     (`warranted` false); the least over the problems named. At zero the finding is posted as ordinary. *Mine* (review R4): a key finding still awaiting the postdoc's
+     judgement (`warranted` unset, not retracted) counts too, so allowance = `allowances.unwarranted_key_findings` - unwarranted - unjudged, and a finding judged warranted gives
+     its unit back. A finding's `claim` and `not_yet_done` carry no typed number (the D-127 rule, `typed_digits`); its numbers come from the scorer-filled evidence only.
   4. *Automatic route.* At the release of a verdict (`TrialTools.step`) an accepted candidate gets `Candidate.key_finding`: true when its rounded score
      beats the best accepted released one before it by more than max(`delta`, `acceptance.key_finding_se_multiple` x the baseline's seed-noise sd x sqrt(2/k)),
      k = `acceptance.seeds` (C-48); the first accepted candidate has nothing to beat and is never flagged. `FlowTools.step_findings` then writes the lab's key
      finding (originator `lab_manager`, route `automatic`, claim released at once, no thread, no skeptic) and its student is not asked to respond; questions
-     on it are refused (`invalid`: ask the postdoc).
+     on it are refused (`invalid`: ask the postdoc). A finding's `evaluator_version` is set at post time from the lab's working evaluator. When a `fail` audit lands on the candidate
+     of the lab's own finding, the lab retracts it (`set_finding_status`: responses reopen, retraction news is sent) (review R5, *mine*).
   5. *Sealed entries.* The sealed file's entry is `{text, at, value}`: `value` (a finding's response kind) is added to the table in Section 3.4 for findings;
      meetings leave it null. Expected: the students that exist and are not replaced at the release, but not the author. A retraction rewrites the file with `round` one higher
      and a new deadline, expecting the students whose `use`, `test` or `stop` response relied on the finding. A response after the unsealing is written to the finding directly.
   6. *Questions.* `FindingQuestion` keeps `question`, `answer` and a `msg_id` that is the lab's own counter (`Q1`, `Q2`), not a the_lab.api id; the text is posted in
      the finding's thread by the asker and the answerer, and the other side is told by `finding.asked` and `finding.answered`.
   7. *Not built.* `idea_card.nearest_prior_work` and its `Library.require` (no tool writes idea cards before Phase 3's `write_idea_card`); a number check on a finding's claim; "the lab also
-     sets `retracted` when its evidence is retracted" (no such event exists yet); a mechanical effect of a `stop` response beyond the note it returns.
+     sets `retracted` when its evidence is retracted" in general (nothing retracts trials yet; only the failed-audit case of item 4 is built); a mechanical effect of a `stop` response beyond the note it returns.
 - **Library** (phase2 Sec. 2.9, *mine*). A new module `autoresearch/library.py` holds the four
   library tools, the arXiv and Crossref lookups, their cache and the citation check; BibTeX is
   parsed with an established library chosen by package B and recorded in its design page; the

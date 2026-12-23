@@ -594,7 +594,7 @@ def test_the_third_unwarranted_key_finding_is_posted_as_ordinary_and_queued_for_
     lab = lab2(tmp_path)
     trial = scored(lab)
     for n in range(3):
-        got = post(lab, trials=[trial], claim=f"claim number {n}")
+        got = post(lab, trials=[trial], claim=f"claim {'abc'[n]}")
         assert got["route"] == "author" and got["allowance_left"] == 3 - n
         quick_check(
             lab, got["finding"], "concerns"
@@ -622,6 +622,10 @@ def test_the_third_unwarranted_key_finding_is_posted_as_ordinary_and_queued_for_
         ]
         == "postdoc"
     )
+    assert (
+        "the fourth claim" not in news(lab, READER)["text"]
+    )  # held again: it owes the quick check (round 2, R2)
+    quick_check(lab, last["finding"])
     assert "the fourth claim" in news(lab, READER)["text"]
     # another student's allowance is its own
     assert (
@@ -1230,3 +1234,162 @@ def test_e4_an_open_question_lifts_gate_five_only_before_the_deadline_and_while_
         "Answer the open question"
         not in other.route(AUTHOR, "GET", "/lab/v1/hooks/stop")[1]["reason"]
     )  # the author is not held for it either
+
+
+# --------------------------------------------------------------------------- round 2 (the review's R1 to R5)
+
+
+def test_r1_the_audit_of_a_held_finding_keeps_its_text_with_the_claim_and_the_postdoc_alone_reads_it_on_request(
+    tmp_path,
+):
+    from autoresearch.records import Audit
+
+    lab = lab2(tmp_path)
+    fid = post(lab)["finding"]
+    write_record(lab.notebook, Audit(id="AU-0001", originator=f"skeptic-{fid}", created_at=NOW, method_vs_code=f"AUDIT-TEXT {CLAIM}", config_check="c", break_attempts=["BREAK-TRY"], verdict="concerns", target=fid, skeptic=f"skeptic-{fid}"), "AUDIT-BODY")  # fmt: skip
+    lab.flow.step()
+    seen = everything_an_agent_can_read(lab)
+    assert not any(
+        w in seen for w in ("ZETA-NINE", "AUDIT-TEXT", "BREAK-TRY", "AUDIT-BODY")
+    )
+    [audit] = [
+        a
+        for a in __import__(
+            "autoresearch.records", fromlist=["list_records"]
+        ).list_records(lab.notebook, Audit)
+    ]
+    assert (audit.verdict, audit.target) == (
+        "concerns",
+        fid,
+    )  # the verdict and the ids stay in the notebook
+    # the postdoc pulls the claim and the audit text; nobody else has the tool, and no push carries them
+    got = lab.call(POSTDOC, "read_held_finding", finding=fid)
+    assert (
+        CLAIM in got["finding"]["claim"]
+        and "AUDIT-TEXT" in json.dumps(got["audit"])
+        and got["audit"]["body"] == "AUDIT-BODY"
+    )
+    for agent in (AUTHOR, READER):
+        assert "read_held_finding" not in {t["name"] for t in lab.list(agent)}
+    assert "ZETA-NINE" not in everything_an_agent_can_read(lab)
+    # released: the text goes to the notebook with the claim, and the held files are gone
+    lab.call(POSTDOC, "promote_finding", finding=fid, warranted=True)
+    seen = everything_an_agent_can_read(lab)
+    assert "AUDIT-TEXT" in seen and "BREAK-TRY" in seen and "AUDIT-BODY" in seen
+    refused(lab, POSTDOC, "read_held_finding", "not_found", finding=fid)
+    assert not list((lab.sub.state_dir / "held_findings").glob("*"))
+
+
+def test_r1_checkers_store_writes_only_the_verdict_and_the_ids_of_a_held_findings_audit(
+    tmp_path,
+):
+    from autoresearch.checkers import Checkers
+    from autoresearch.flow_tools import hold_audit
+    from autoresearch.records import Audit
+
+    lab = lab2(tmp_path)
+    fid = post(lab)["finding"]
+    audit = Audit(id="AU-0001", originator=f"skeptic-{fid}", created_at=NOW, method_vs_code=f"X {CLAIM}", config_check="c", verdict="pass", target=fid, skeptic=f"skeptic-{fid}")  # fmt: skip
+    held, body = hold_audit(lab.sub, audit, "BODY")
+    assert (body, held.verdict, held.target) == (
+        "",
+        "pass",
+        fid,
+    ) and CLAIM not in held.model_dump_json()
+    assert (
+        json.loads(
+            (lab.sub.state_dir / "held_findings" / f"{fid}.audit.json").read_text()
+        )["body"]
+        == "BODY"
+    )
+    assert hold_audit(lab.sub, held, "")[0] is held  # idempotent
+    assert Checkers.store.__doc__ is not None
+
+
+def test_r2_promoting_an_ordinary_finding_holds_it_and_only_a_passing_check_or_an_override_after_a_verdict_pushes_it(
+    tmp_path,
+):
+    lab = lab2(tmp_path)
+    fid = post(lab, key=False)["finding"]
+    assert CLAIM in everything_an_agent_can_read(lab)  # ordinary: on the board
+    got = lab.call(POSTDOC, "promote_finding", finding=fid, warranted=True)
+    assert (got["route"], got["claim_released"]) == ("postdoc", False)
+    assert "ZETA-NINE" not in everything_an_agent_can_read(
+        lab
+    )  # held again, in the record too
+    refused(
+        lab, POSTDOC, "promote_finding", "invalid", finding=fid, warranted=True
+    )  # no verdict yet
+    quick_check(lab, fid, "concerns")
+    assert lab.call(POSTDOC, "promote_finding", finding=fid, warranted=True)[
+        "claim_released"
+    ]  # an override after the verdict
+
+
+def test_r3_a_findings_claim_and_not_yet_done_carry_no_typed_number(tmp_path):
+    lab = lab2(tmp_path)
+    ok = {"problems": ["P-001"], "category": "other", "evidence_trial_ids": []}
+    refused(lab, AUTHOR, "post_finding", "invalid", claim="a gain of 12 percent", **ok)
+    refused(
+        lab,
+        AUTHOR,
+        "post_finding",
+        "invalid",
+        claim="c",
+        not_yet_done="needs 3 more seeds",
+        **ok,
+    )
+    assert lab.call(AUTHOR, "post_finding", claim="the bigger network L2 works", **ok)[
+        "ok"
+    ]  # a name with a digit is not a number
+
+
+def test_r4_key_findings_awaiting_the_postdoc_count_against_the_allowance_and_a_warranted_one_gives_its_unit_back(
+    tmp_path,
+):
+    lab = lab2(tmp_path)
+    trial = scored(lab)
+    got = [post(lab, trials=[trial], claim=f"claim {c}") for c in "abc"]
+    assert [g["allowance_left"] for g in got] == [3, 2, 1] and post(
+        lab, trials=[trial], claim="claim d"
+    )["route"] == "none"  # three unjudged use it up
+    quick_check(lab, got[0]["finding"])
+    lab.call(
+        POSTDOC, "promote_finding", finding=got[0]["finding"], warranted=True
+    )  # judged warranted: the unit comes back
+    assert (
+        post(lab, trials=[trial], claim="claim e")["route"] == "none"
+    )  # still the ordinary "claim d" and two unjudged
+    quick_check(lab, got[1]["finding"], "fail")
+    lab.call(POSTDOC, "promote_finding", finding=got[1]["finding"], warranted=True)
+    assert (
+        post(lab, trials=[trial], claim="claim f")["allowance_left"] == 0
+    )  # one unit is free again and this one takes it
+
+
+def test_r5_a_failed_audit_of_a_candidate_retracts_the_labs_own_finding_and_findings_carry_the_evaluator_version(
+    tmp_path,
+):
+    from autoresearch.records import Audit
+
+    lab = lab2(tmp_path)
+    plant_run(lab, "full_eval", 0, approach="A-001", batch="HB-000001", cases={"case1": {"rel_l2": HIDDEN_SCORE}}, log=None)  # fmt: skip
+    c = candidate(lab, -2.0, 1, True)
+    append_decision(lab.decisions, kind="acceptance", by="lab_manager", target=c.id, value={"verdict": "accepted", "rounded_full_score": -2.0})  # fmt: skip
+    lab.flow.step()
+    [path] = list(lab.notebook.glob("findings/*.md"))
+    f, _ = find_record(lab.notebook, Finding, path.stem)
+    assert (
+        f.evaluator_version == lab.sub.lab.project.working_evaluator.commit
+        and f.status == "tentative"
+    )
+    lab.call(READER, "respond_key_finding", finding=f.id, response="use", reason="r")
+    write_record(lab.notebook, Audit(id="AU-0001", originator="skeptic-C-P-001-01", created_at=NOW, method_vs_code="m", config_check="c", verdict="fail", target=c.id, skeptic="skeptic-C-P-001-01"), "body")  # fmt: skip
+    lab.flow.step()
+    assert find_record(lab.notebook, Finding, f.id)[0].status == "retracted"
+    assert "the skeptic's audit AU-0001 of candidate" in news(lab, READER)["text"]
+    assert (
+        read_sealed(lab.sub.state_dir, f.id).round == 2
+    )  # the response that relied on it is open again
+    own = find_record(lab.notebook, Finding, post(lab, key=False)["finding"])[0]
+    assert own.evaluator_version == lab.sub.lab.project.working_evaluator.commit

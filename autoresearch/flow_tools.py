@@ -152,6 +152,13 @@ FINDING_LIST_MAX, FINDING_ITEM_CHARS, NOT_YET_DONE_CHARS = (
     80,
     400,
 )  # a finding's ``affects`` lists and ``references``: entries, characters each; ``not_yet_done``: characters
+AUDIT_TEXT = (
+    "rederived",
+    "method_vs_code",
+    "references_checked",
+    "config_check",
+    "break_attempts",
+)  # the text fields of an audit of a held finding, held with the claim (R1)
 HELD_FIELDS = ("claim", "not_yet_done", "affects", "references")
 RELIED = frozenset(
     {"use", "test", "stop"}
@@ -270,6 +277,12 @@ class RespondKeyFinding(Strict):
     finding: ident("F")
     response: Literal["use", "test", "stop", "no_effect", "disagree"]
     reason: Annotated[Prose, Field(min_length=1, max_length=400)]
+
+
+class ReadHeldFinding(Strict):
+    """The postdoc's pull-only reading of a finding whose claim the lab holds back: the claim and the skeptic's audit text."""
+
+    finding: ident("F")
 
 
 class AskFindingAuthor(Strict):
@@ -630,6 +643,29 @@ def finding_view(sub: Submission, f: Finding) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def hold_audit(sub: Submission, audit: Audit, body: str) -> tuple[Audit, str]:
+    """Return ``audit`` and ``body`` as the notebook may hold them while the claim they check is held (round 2, R1, *mine*).
+
+    A skeptic checking a held claim quotes it. Its text fields (:data:`AUDIT_TEXT`) and its body go to ``state/held_findings/<F-id>.audit.json`` (mode 0600),
+    next to the claim, and the notebook keeps the verdict and the ids only. :meth:`FlowTools.release_finding` writes them back with the claim; a finding never
+    released keeps them held, and only :meth:`FlowTools.read_held_finding` (the postdoc) shows them. Idempotent, and nothing for an audit of anything but a held finding.
+    """
+    if (
+        not audit.target.startswith("F-")
+        or audit.method_vs_code == HELD
+        or sub.find(Finding, audit.target)[0].claim_released
+    ):
+        return audit, body
+    held = {**{n: audit.model_dump(mode="json")[n] for n in AUDIT_TEXT}, "body": body}
+    (sub.state_dir / "held_findings").mkdir(exist_ok=True)
+    write_durable(
+        sub.state_dir / "held_findings" / f"{audit.target}.audit.json",
+        json.dumps(held),
+        0o600,
+    )
+    return audit.model_copy(update={"method_vs_code": HELD, "config_check": HELD, "rederived": [], "references_checked": [], "break_attempts": []}), ""  # fmt: skip
+
+
 class FlowTools:
     """The Phase 1 tools that write records and move requests, reports and budgets.
 
@@ -686,6 +722,7 @@ class FlowTools:
             Tool("similar_idea_notes", s | p, 2, SimilarIdeaNotes, self.similar_idea_notes),
             Tool("post_finding", s | p, 2, PostFinding, self.post_finding),
             Tool("promote_finding", p, 2, PromoteFinding, self.promote_finding),
+            Tool("read_held_finding", p, 2, ReadHeldFinding, self.read_held_finding),
             Tool("set_finding_status", p, 2, SetFindingStatus, self.set_finding_status),
             Tool("respond_key_finding", s, 2, RespondKeyFinding, self.respond_key_finding),
             Tool("ask_finding_author", s | p, 2, AskFindingAuthor, self.ask_finding_author),
@@ -1714,6 +1751,10 @@ class FlowTools:
             for v in lists.values()
         ):
             raise Refusal("too_long", f"not_yet_done is at most {NOT_YET_DONE_CHARS} characters; {', '.join(lists)} each hold at most {FINDING_LIST_MAX} entries of at most {FINDING_ITEM_CHARS} characters")  # fmt: skip
+        if (
+            digits := self.typed_digits(a.claim) or self.typed_digits(a.not_yet_done)
+        ):  # the number rule of D-127: a finding's numbers are the scorer-filled evidence (Plan L341, L386)
+            raise Refusal("invalid", f"a finding's numbers come from its evidence, which the lab fills in: write no number in the claim or in not_yet_done; {digits[0]!r} is a digit")  # fmt: skip
         try:  # the lab-voice check of every agent text field (``records.prose``)
             for text in [
                 a.not_yet_done,
@@ -1734,13 +1775,13 @@ class FlowTools:
                 "invalid",
                 "a key finding cites at least one scored trial: the lab fills its evidence from the scorer's records",
             )
-        judged = Counter(
+        used = Counter(
             p
             for f in findings
-            if f.originator == me and f.key and f.warranted is False
+            if f.originator == me and f.key and (f.warranted is False or (f.warranted is None and f.status != "retracted"))
             for p in f.problems
-        )  # the allowance is per problem
-        left = None if agent.role != "student" else min(sub.lab.allowances.unwarranted_key_findings - judged[p] for p in a.problems)  # fmt: skip
+        )  # the allowance is per problem; a key finding awaiting the postdoc counts as unwarranted, and a warranted one gives its unit back (R4, *mine*)  # fmt: skip
+        left = None if agent.role != "student" else min(sub.lab.allowances.unwarranted_key_findings - used[p] for p in a.problems)  # fmt: skip
         route = (
             "none"
             if not a.key
@@ -1758,41 +1799,67 @@ class FlowTools:
             "affects": a.affects.model_dump(),
             "references": a.references,
         }
-        if held:  # before the record: a crash between them leaves a file the next post of this id overwrites
-            (sub.state_dir / "held_findings").mkdir(exist_ok=True)
-            write_durable(
-                sub.state_dir / "held_findings" / f"{fid}.json", json.dumps(text), 0o600
-            )
-        thread = self.open_thread(agent, fid, me) if held else None
-        shown = (
-            {
-                **text,
-                "claim": HELD,
-                "not_yet_done": "",
-                "affects": Tags(),
-                "references": [],
-            }
-            if held
-            else {**text, "affects": a.affects}
-        )
         record = self.make(
             Finding, id=fid, originator=me, created_at=utc_now(), problems=a.problems, category=a.category, key=a.key,
-            evidence_trial_ids=a.evidence_trial_ids, route=route, evidence=evidence, thread_id=thread and str(thread),
-            claim_released=not held, **shown,
+            evidence_trial_ids=a.evidence_trial_ids, route=route, evidence=evidence, claim_released=not held,
+            evaluator_version=sub.lab.project.working_evaluator.commit, **text | {"affects": a.affects},
         )  # fmt: skip
-        write_record(
-            sub.notebook,
-            record,
-            show(a.claim, "notebook", heading="Claim") if not held else "",
-        )
         if held:
-            scores = ", ".join(f"{v:.4g}" for v in evidence["working_scores"].values())
-            emit(sub.events, "key_finding.posted", fid, f"{me} posted key finding {fid} on {', '.join(a.problems)} ({a.category}; {evidence['n_seeds']} seeds, {evidence['n_cases']} cases, working scores {scores}); its claim is held until the lab's quick check passes", data={"skip": me})  # fmt: skip
+            self.hold_finding(agent, record, text)
+        else:
+            write_record(
+                sub.notebook, record, show(a.claim, "notebook", heading="Claim")
+            )
         return {
             "finding": fid,
             "route": route,
             "allowance_left": left if left is None else max(left, 0),
         }
+
+    def hold_finding(self, sender: Agent, f: Finding, text: dict[str, Any]) -> Finding:
+        """Hold the author's ``text`` of ``f`` back (a posted key finding, or one the postdoc promoted) and tell everyone only that it exists.
+
+        In this order, so that a crash repeats what is left: the held file (``state/held_findings/<F-id>.json``, mode 0600, outside the notebook mount), the finding's
+        thread (``sender`` opens it if there is none), the record with a placeholder for the claim and empty ``not_yet_done``, ``affects`` and ``references``, and the event
+        ``key_finding.posted``: the category and the scorer-filled evidence, never the claim. The quick check then starts from the record (:func:`unaudited`).
+        """
+        sub = self.sub
+        (sub.state_dir / "held_findings").mkdir(exist_ok=True)
+        write_durable(
+            sub.state_dir / "held_findings" / f"{f.id}.json", json.dumps(text), 0o600
+        )
+        thread = f.thread_id or str(self.open_thread(sender, f.id, f.originator))
+        held = self.make(Finding, **{**f.model_dump(), "claim": HELD, "not_yet_done": "", "affects": Tags(), "references": [], "claim_released": False, "thread_id": thread})  # fmt: skip
+        write_record(sub.notebook, held, "")
+        scores = ", ".join(
+            f"{v:.4g}" for v in f.evidence.get("working_scores", {}).values()
+        )
+        emit(sub.events, "key_finding.posted", f.id, f"key finding {f.id} of {f.originator} on {', '.join(f.problems)} ({f.category}; {f.evidence.get('n_seeds')} seeds, {f.evidence.get('n_cases')} cases, working scores {scores}); its claim is held until the lab's quick check passes", data={"skip": f.originator})  # fmt: skip
+        return held
+
+    def read_held_finding(self, agent: Agent, a: ReadHeldFinding) -> dict[str, Any]:
+        """Return a held finding's claim and the skeptic's audit text to the postdoc, which needs them to cross-check it (round 2, R1, *mine*).
+
+        Pull only: no news line, hook text, ``lab_state`` or digest carries it, and no student or checker has this tool. Every string passes R-SHOW.
+
+        Raises
+        ------
+        Refusal
+            ``not_found`` for a finding that holds nothing back (its claim is in the notebook, or it was retracted).
+        """
+        sub = self.sub
+        f, _ = sub.find(Finding, a.finding)
+        if (
+            f.claim_released
+            or not (sub.state_dir / "held_findings" / f"{f.id}.json").exists()
+        ):
+            raise Refusal("not_found", f"{f.id} holds nothing back")
+        audit_file = sub.state_dir / "held_findings" / f"{f.id}.audit.json"
+
+        def shown(x: object) -> object:
+            return show(x, "text") if isinstance(x, str) else [shown(i) for i in x] if isinstance(x, list) else {k: shown(v) for k, v in x.items()} if isinstance(x, dict) else x  # fmt: skip
+
+        return {"finding": finding_view(sub, f), "audit": shown(json.loads(audit_file.read_text())) if audit_file.exists() else None, "skeptic_check": f.skeptic_check}  # fmt: skip
 
     def open_thread(self, sender: Agent, finding: str, author: str) -> int:
         """Open the lab-managed thread of ``finding`` (written by ``author``) as ``sender`` with the lab, the postdoc and every student as members, and keep the proxy from letting agents write in it.
@@ -1854,6 +1921,15 @@ class FlowTools:
         write_record(
             sub.notebook, released, show(text["claim"], "notebook", heading="Claim")
         )
+        if (
+            audit_file := sub.state_dir / "held_findings" / f"{f.id}.audit.json"
+        ).exists():  # the skeptic's text goes to the notebook with the claim (R1)
+            held = json.loads(audit_file.read_text())
+            for audit in (
+                x for x in list_records(sub.notebook, Audit) if x.target == f.id
+            ):
+                write_record(sub.notebook, Audit.model_validate({**audit.model_dump(), **{n: held[n] for n in AUDIT_TEXT}}), held["body"])  # fmt: skip
+            audit_file.unlink()
         (sub.state_dir / "held_findings" / f"{f.id}.json").unlink(missing_ok=True)
         return released
 
@@ -1892,7 +1968,7 @@ class FlowTools:
             emit(sub.events, "key_finding.finalized", f.id, f"the responses to key finding {f.id} are unsealed: {tally}; {len(sealed.expected) - len(sealed.entries)} of {len(sealed.expected)} did not answer")  # fmt: skip
 
     def promote_finding(self, agent: Agent, a: PromoteFinding) -> dict[str, Any]:
-        """Cross-check a finding as the postdoc (Plan L377, L391). ``warranted`` true makes the finding a pushed key finding (an ordinary one gets route ``postdoc`` and a thread; a held one is released although its quick check did not pass); false only records it, and counts against its author's allowance.
+        """Cross-check a finding as the postdoc (Plan L377, L391). ``warranted`` true makes the finding a key finding that is pushed: an ordinary one gets route ``postdoc``, is held and owes the skeptic's quick check like a posted key finding (spec Sec. 5.5.8, item 2); a held one whose quick check did not pass is released over the verdict; false only records it, and counts against its author's allowance.
 
         Raises
         ------
@@ -1917,9 +1993,10 @@ class FlowTools:
                 f"{f.id} has no quick-check verdict yet: wait for the skeptic",
             )
         f = self.make(Finding, **{**f.model_dump(), "warranted": a.warranted})
-        if a.warranted and f.route == "none":
-            f = self.make(Finding, **{**f.model_dump(), "key": True, "thread_id": f.thread_id or str(self.open_thread(agent, f.id, f.originator))})  # fmt: skip
-            f = self.release_finding(f, "postdoc")
+        if (
+            a.warranted and f.route == "none"
+        ):  # route ``postdoc``: held and checked like a posted key finding; the skeptic's pass or the postdoc's override after the verdict pushes it (R2)
+            f = self.hold_finding(agent, self.make(Finding, **{**f.model_dump(), "key": True, "route": "postdoc"}), finding_text(self.sub, f))  # fmt: skip
         elif a.warranted and not f.claim_released:
             f = self.release_finding(f)
         else:
@@ -1931,8 +2008,10 @@ class FlowTools:
             "claim_released": f.claim_released,
         }
 
-    def set_finding_status(self, agent: Agent, a: SetFindingStatus) -> dict[str, Any]:
-        """Set a finding's status as the postdoc. ``retracted`` is final: it opens the responses that relied on the finding again and tells everyone (``finding.retracted``).
+    def set_finding_status(
+        self, agent: Agent | None, a: SetFindingStatus
+    ) -> dict[str, Any]:
+        """Set a finding's status as the postdoc (``agent`` is unused; the lab passes ``None`` to retract its own finding when the skeptic's audit of its candidate fails, R5). ``retracted`` is final: it opens the responses that relied on the finding again and tells everyone (``finding.retracted``).
 
         A response relied on the finding if it is ``use``, ``test`` or ``stop`` (not ``no_effect`` or ``disagree``). Each such response is removed (from the
         record, or from the sealed file if it is still sealed) and its student owes a new one: the sealed file is opened again with ``round`` one higher and a
@@ -2165,10 +2244,19 @@ class FlowTools:
                     Finding, id=next_id(sub.notebook, Finding), originator="lab_manager", created_at=utc_now(), problems=[c.problem], claim=claim,
                     category="method_works", key=True, evidence_trial_ids=c.trials, evidence={**self.evidence_of(c.trials), "full_rounded": c.rounded_full_score, "candidate": c.id},
                     affects=Tags(problems=[c.problem], components=[approach.component_changed], method_families=[approach.method_family]),
-                    route="automatic", claim_released=True,
+                    route="automatic", claim_released=True, evaluator_version=sub.lab.project.working_evaluator.commit,
                 )  # fmt: skip
                 self.release_finding(found, exclude=approach.student)
         audits = {a.target: a for a in list_records(sub.notebook, Audit)}
+        for audit in (
+            x for x in audits.values() if x.target.startswith("F-")
+        ):  # an audit written by any other path is held too (R1)
+            held, body = hold_audit(sub, *sub.find(Audit, audit.id))
+            if held.method_vs_code != audit.method_vs_code:
+                write_record(sub.notebook, held, body)
+        for f in list_records(sub.notebook, Finding):
+            if f.route == "automatic" and f.status != "retracted" and (audit := audits.get(f.evidence["candidate"])) and audit.verdict == "fail":  # R5: the quick check of its candidate failed  # fmt: skip
+                self.set_finding_status(None, SetFindingStatus(finding=f.id, status="retracted", reason=f"the skeptic's audit {audit.id} of candidate {audit.target} failed"))  # fmt: skip
         for f in list_records(sub.notebook, Finding):
             if (
                 awaiting_quick_check(f)
