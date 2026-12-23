@@ -6,9 +6,10 @@ including a selection that runs no test (a review needs tests that run: skipped 
 image holds the standard library and no test framework. The test output goes to standard output, which the lab keeps (its tail) in the
 trial's logs. The trial writes no ``prediction.npy``, so the scorer ends it ``invalid``: only the exit code counts.
 
-Run from ``examples/`` (or with it on ``PYTHONPATH``)::
+Run from ``examples/`` with ``-P``, so that Python never puts the working folder or this file's folder on the import path (the
+folder holds the code under review, and a ``types.py`` there would replace the real one before this file runs)::
 
-    python -m poisson1d.run_tests tests.name=forcing seed=3
+    python -P poisson1d/run_tests.py tests.name=forcing seed=3
 """
 
 import json
@@ -25,6 +26,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
+CWD = Path.cwd()  # the tree under review: on the import path of the child only, just before it loads the tests
 ROUNDS_MAX = (
     100  # a review's trial is bounded by its walltime; this only catches a typo
 )
@@ -34,6 +36,8 @@ def child() -> None:
     """Run the tests of the job on standard input in this process; write the completion record last (see :func:`run_tests`)."""
     job = json.load(sys.stdin)
     t, ran, ok = job["tests"], 0, True
+    # The tests import the code under review: every module this program needs is loaded by now.
+    sys.path.insert(0, str(CWD))
     loader = unittest.TestLoader()
     if t["name"]:
         loader.testNamePatterns = [f"*{t['name']}*"]
@@ -55,8 +59,9 @@ def run_tests(cfg: DictConfig) -> bool:
     ``os._exit(0)`` ends the child before it writes its completion record. The parent generates a nonce, gives it to the child on standard
     input (not on its command line or environment), and passes only if the record exists, carries the nonce and says ``ok``. A round passes
     only if at least one test ran that was not skipped or an expected failure. This does not stop in-process forgery: the verdict is
-    computed in the process that runs the code under test, so a test module that patches ``unittest`` (the runner, the result or the
-    nonce's reader) can forge a pass. Reading the tests for that is the reviewer's job.
+    computed in the process that runs the code under test, so any code the tests import can patch ``unittest`` (the runner, the
+    result or the nonce's reader) and forge a pass. Reading the tests for that is the reviewer's job. Both processes run
+    with ``-P``, and the child puts the working folder on the import path only once every module of this program is loaded.
 
     Parameters
     ----------
@@ -84,7 +89,7 @@ def run_tests(cfg: DictConfig) -> bool:
     with tempfile.TemporaryDirectory() as folder:
         job = {"seed": cfg.seed, "tests": OmegaConf.to_container(t), "nonce": nonce, "record": str(Path(folder) / "record.json")}  # fmt: skip
         done = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", __spec__.name, "--child"],
+            [sys.executable, "-P", __file__, "--child"],
             input=json.dumps(job), text=True, check=False,
         )  # fmt: skip
         try:
@@ -101,4 +106,6 @@ def main(cfg: DictConfig) -> None:
 
 
 if __name__ == "__main__":
+    if not sys.flags.safe_path:  # a check of the entry only: without -P a module of the tree has already run by now
+        sys.exit("run_tests: start it with python -P (see the docstring)")
     child() if sys.argv[1:] == ["--child"] else main()

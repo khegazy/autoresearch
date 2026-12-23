@@ -601,6 +601,36 @@ def test_a_module_beside_a_protected_package_is_refused_and_an_unprotected_packa
     assert fx.fetch() == git(fx.clone, "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "evaluate.cpython-312-x86_64-linux-gnu.so",
+        "evaluate.pyc",
+        "evaluate/__init__.abi3.so",
+        "__pycache__/evaluate.cpython-312.pyc",
+        "src/__pycache__/x.pyc",
+    ],
+)
+def test_a_compiled_file_that_python_would_import_first_is_refused(fx, path):  # noqa: F811
+    """Python finds a compiled module before its source, and runs an unchecked-hash ``.pyc`` in ``__pycache__`` without
+    reading the source (PEP 552): either would replace the protected ``evaluate.py``."""
+    commit_files(fx, **{path: "not really compiled\n"})
+    with pytest.raises(FetchRefused, match=r"would shadow|no branch may have"):
+        fx.fetch()
+
+
+def test_a_link_that_main_does_not_have_is_refused(fx):  # noqa: F811
+    """Security scan: a link ``evaluate`` to a folder with an ``__init__.py`` is a package Python imports before the protected
+    ``evaluate.py``, and a link has no suffix for the shadow check to see."""
+    (fx.clone / "other").mkdir()
+    (fx.clone / "other" / "__init__.py").write_text("x = 1\n")
+    (fx.clone / "evaluate").symlink_to("other")
+    git(fx.clone, "add", "-A")
+    git(fx.clone, "commit", "-qm", "work")
+    with pytest.raises(FetchRefused, match="symbolic link"):
+        fx.fetch()
+
+
 # ------------------------------------------------------------------------------------ 9: the fake scorer child
 
 
