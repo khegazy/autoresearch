@@ -113,6 +113,10 @@ talk to students and the professor). The project's files take precedence on codi
 - Ask the professor with `ask_professor` when something needs a human decision (an approval the lab did not file,
   a change of direction, a doubt about the acceptance rule). Use the `question` argument to follow up on one
   question instead of opening a new one. The answer arrives in the same thread.
+- A student's shared bug fix (a pull request with `bug_fix` and the student's `finding`) is merged by the lab into each open
+  problem's reference and rerun there at the problem's pool, once its head is on the pending branch. If it does not merge into a
+  problem's reference you are told with `pr.conflict`: ask the author to resolve it. A pull request closed by the owner is a
+  `capability.rejected`: trials that ran on it no longer count, and a bug fix that was rejected leaves the reference it replaced.
 - Use `raise_alert` when something affects every agent (for example a bug in shared code), and `clear_alert`
   when it is fixed, each with a `reason`.
 - Write `write_digest_commentary` for a digest when the lab asks for it.

@@ -178,7 +178,7 @@ STANDIN_HIDDEN_PROPOSALS = (
     *EVALUATION_CHANGES,
     "hidden_patch_run",
 )  # subject types whose proposal may name the ranking or the evaluation, and the patch that reads hidden cases
-PAGES = ("/", "/needs", "/experiments", "/meetings", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings")  # fmt: skip
+PAGES = ("/", "/needs", "/experiments", "/meetings", "/timeline", "/agents", "/leaderboard", "/digest", "/message", "/settings", "/pulls")  # fmt: skip
 # The pages with an id in the path, and what the id must look like (``records.WIDTH``). The id is checked here, before any
 # record or file is looked for, so no path is ever built from an unchecked string.
 DETAIL = {
@@ -192,9 +192,9 @@ FILTERS = {"problem": rf"P-[0-9]{{{WIDTH['P']},}}", "student": DETAIL["/students
 ACTION_PAGE = {  # POST path -> the page shown after it
     "/approval": "/needs", "/mark": "/needs", "/answer": "/needs", "/close": "/needs", "/clear": "/needs", "/raise": "/needs",
     "/agent": "/agents", "/digest_read": "/digest", "/disown": "/digest", "/message": "/message",
-    "/settings": "/settings", "/direction": "/", "/idea": "/", "/verify_url": "/",
+    "/settings": "/settings", "/pr_merge": "/pulls", "/pr_close": "/pulls", "/direction": "/", "/idea": "/", "/verify_url": "/",
 }  # fmt: skip
-NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
+NAMES = {"/": "Dashboard", "/needs": "Needs you", "/experiments": "Experiments", "/meetings": "Meetings and discussions", "/timeline": "Timeline", "/agents": "Agents", "/leaderboard": "Leaderboard", "/digest": "Digest", "/message": "Message to the postdoc", "/settings": "Test settings", "/pulls": "Pull requests", "/students": "Student", "/trials": "Trial", "/hidden": "Hidden detail"}  # fmt: skip
 # The events the stand-in's timeline lists (console plan R7): a list of what may be shown, so that an event added later
 # stays off the stand-in's page until someone decides. ``trial.state`` is shown only where the state changed.
 STANDIN_EVENTS = frozenset({
@@ -624,6 +624,14 @@ class Console:
         fields = "".join(f'<input type="hidden" name="{k}" value="{self.t(v)}">' for k, v in {"csrf": csrf, **(hidden or {})}.items())  # fmt: skip
         return f'<form method="post" action="{action}">{fields}{inputs}' + "".join(f'<button name="button" value="{b}">{b}</button>' for b in buttons) + "</form>"  # fmt: skip
 
+    def offers(self, page: str) -> bool:
+        """Say whether this console has ``page``: the settings form and the pull-request buttons are the stand-in's alone, and the latter only in a lab with ``github`` settings."""
+        return (
+            self.standin and (page != "/pulls" or self.sub.pulls is not None)
+            if page in ("/settings", "/pulls")
+            else True
+        )
+
     def sign(self, value: str) -> str:
         """Return ``value.<HMAC-SHA256 hex>``."""
         return f"{value}.{hmac.new(self.key, value.encode(), 'sha256').hexdigest()}"
@@ -743,7 +751,7 @@ class Console:
             else None
         )
         page, ident = (route[1], route[2]) if route and route[1] in DETAIL else (path if method == "GET" else ACTION_PAGE.get(path), None)  # fmt: skip
-        if not ((page in PAGES and ident is None) or (page in DETAIL and ident and re.fullmatch(DETAIL[page], ident))) or (page == "/settings" and not self.standin):  # fmt: skip
+        if not ((page in PAGES and ident is None) or (page in DETAIL and ident and re.fullmatch(DETAIL[page], ident))) or not self.offers(page):  # fmt: skip
             raise Refused(404, "no such page")
         query = {k: v for k, v in request.query_params.items() if k in FILTERS}
         if bad := [k for k, v in query.items() if not re.fullmatch(FILTERS[k], v)]:
@@ -758,11 +766,7 @@ class Console:
         wanted = await run_locked(self.lock, self.wanted, page, ident) if method == "GET" and (ident or page == "/timeline") else {}  # fmt: skip
         reads = await asyncio.to_thread(self.read, wanted) if wanted else {}
         body = await run_locked(self.lock, self.render, page, ident, csrf, query, reads)
-        nav = "".join(
-            f'<a href="{p}">{NAMES[p]}</a>'
-            for p in PAGES
-            if p != "/settings" or self.standin
-        )
+        nav = "".join(f'<a href="{p}">{NAMES[p]}</a>' for p in PAGES if self.offers(p))
         logout = "" if page == "/hidden" else f'<form method="post" action="/logout"><input type="hidden" name="csrf" value="{csrf}"><button>Log out</button></form>'  # fmt: skip  # the hidden-detail page holds no form
         notice = f'<p class="ok">{self.t(banner)}</p>' if banner else ""
         title = self.t(f"{NAMES[page]} {ident}" if ident else NAMES[page])
@@ -924,6 +928,17 @@ class Console:
         elif page == "/message":
             box = '<p><textarea name="text" rows="4" cols="60"></textarea></p>'
             out.append(f"<p>Sent as the lab manager in the thread with the postdoc. The postdoc answers by asking a question that links it.</p>{form('/message', None, box, ('send',))}")  # fmt: skip
+        elif (
+            page == "/pulls"
+        ):  # the stand-in's only (spec Sec. 7, "Phase 2 additions" (2))
+            merge = self.sub.lab.github.merge_token_file is not None
+            rows = "".join(
+                f"<tr><td>{t(pr.id)}</td><td>{self.link(pr.approach)}</td><td>{t(pr.author)}</td><td>{t(pr.review or 'none needed')}</td><td>{'bug fix' if pr.bug_fix else ''}</td><td>{'conflicts with the pending branch' if pr.conflict else ''}{'' if self.sub.pulls.usable(pr) else 'NOT covered by a passed review now, or holds rejected code: merge is refused'}</td>"
+                f"<td>{form('/pr_merge', {'number': pr.id[3:]}, '', ('merge',)) if merge else ''}{form('/pr_close', {'number': pr.id[3:]}, '', ('close',))}</td></tr>"
+                for pr in self.sub.pulls.records()
+                if pr.state == "open"
+            )
+            out.append(f"<p>Each click is one call to GitHub by the lab; the result shows after the next poll. A close is recorded at once as a rejection.</p><table><tr><th>pull request</th><th>approach</th><th>author</th><th>review</th><th></th><th></th><th></th></tr>{rows}</table>")  # fmt: skip
         else:  # /settings, the stand-in's only
             raw = yaml.safe_load((self.private / "lab.yaml").read_text())
             shown = {
@@ -1934,6 +1949,22 @@ class Console:
             if sub.library is None or sub.lab.lab.phase < 2:
                 raise Refused(404, "no such page")
             return f"{sub.library.verify_url(need('key'), who, need('shown'))} verified by you"
+        if path in (
+            "/pr_merge",
+            "/pr_close",
+        ):  # the one writer is Pulls (merge token, or the ordinary one for a close)
+            if not self.offers("/pulls"):
+                raise Refused(404, "no such page")
+            number = need("number")
+            if not number.isdigit():
+                raise Refused(400, "number is a pull request number")
+            try:
+                self.sub.pulls.merge(
+                    int(number)
+                ) if path == "/pr_merge" else self.sub.pulls.close(int(number), who)
+            except Refusal as refusal:
+                raise Refused(409, refusal.reason) from None
+            return f"PR-{number}: {'merge' if path == '/pr_merge' else 'close'} sent to GitHub"
         if path == "/agent":
             if button not in ("pause", "stop", "resume", "replace"):
                 raise Refusal(
