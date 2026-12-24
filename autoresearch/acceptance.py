@@ -36,6 +36,10 @@ from scipy import stats
 SEED_SPREAD_RTOL = 1e-9
 
 
+class NoSeedVariationError(ValueError):
+    """Neither arm of a comparison varies from seed to seed (see :data:`SEED_SPREAD_RTOL`); :func:`boundary_rate` skips such a pair."""
+
+
 def candidate_level(alpha: float, candidate: int) -> float:
     """Return the false-acceptance level spent on candidate number ``candidate``.
 
@@ -192,7 +196,7 @@ def acceptance_test(
         np.ptp(arm) < SEED_SPREAD_RTOL * max(abs(arm.mean()), 1.0)
         for arm in (new_seeds, best_seeds)
     ):
-        raise ValueError(
+        raise NoSeedVariationError(
             "no seed-to-seed variation in either arm: check that the seed reaches the "
             "trial; a truly deterministic method needs a rule without seed noise"
         )
@@ -290,7 +294,9 @@ def boundary_rate(
     ``seeds`` columns gives one comparison, ``acceptance_test(B * exp(-shift), A, delta, alpha, candidate)``, so each arm's scores come
     from different runs and a seed's noise never sits in both arms. With few columns every ordered pair is used; otherwise
     ``max_pairs`` pairs are drawn from a generator with a fixed seed (the guide's "about 400 comparisons" pins a 5% rate to
-    about one point), so the answer is the same each time it is asked.
+    about one point), so the answer is the same each time it is asked. A pair in which neither arm varies from seed to seed
+    (for example tied scores with 2 seeds) cannot be tested: it is skipped and left out of the count, and only if every pair is
+    skipped does the call raise.
 
     Parameters
     ----------
@@ -315,7 +321,10 @@ def boundary_rate(
     Raises
     ------
     ValueError
-        If ``grid`` has fewer than ``2 * seeds`` runs, or :func:`acceptance_test` refuses a comparison (no seed variation).
+        If ``grid`` has fewer than ``2 * seeds`` runs, :func:`acceptance_test` refuses a setting, or every pair is skipped (below).
+        A pair whose two arms both lack seed-to-seed variation (:class:`NoSeedVariationError`) is skipped and not counted, so the rate
+        is the share accepted of the comparisons the rule can judge (the second number returned counts those only). Whether a
+        pair is skipped depends on the noise runs alone, not on ``delta``, ``alpha`` or ``shift``.
     """
     grid = _check_grid(grid, "grid")
     runs = grid.shape[1]
@@ -341,8 +350,18 @@ def boundary_rate(
     shift = delta if shift is None else shift
     accepted = made = 0
     for a, b in pairs:
-        accepted += acceptance_test(
-            grid[:, list(b)] * np.exp(-shift), grid[:, list(a)], delta, alpha, candidate
-        ).accepted
-        made += 1
+        try:
+            accepted += acceptance_test(
+                grid[:, list(b)] * np.exp(-shift),
+                grid[:, list(a)],
+                delta,
+                alpha,
+                candidate,
+            ).accepted
+        except NoSeedVariationError as error:
+            untestable = error
+        else:
+            made += 1
+    if not made:
+        raise untestable
     return accepted / made, made
