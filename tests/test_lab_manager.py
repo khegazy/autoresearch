@@ -1531,14 +1531,28 @@ def test_start_refuses_a_backup_folder_that_others_can_open(lab):
         start(lab.private)
 
 
-def test_start_refuses_a_backup_folder_whose_parent_is_a_link(lab):
+def test_start_refuses_a_backup_folder_whose_parent_others_can_write(lab):
     make_lab(lab, "postdoc")
-    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    (lab.private / "backups").mkdir(mode=0o700)
+    lab.private.chmod(0o770)
+    try:
+        with pytest.raises(ValueError, match="chmod go-w"):
+            start(lab.private)
+    finally:
+        lab.private.chmod(0o700)
+
+
+def test_backup_dir_is_resolved_when_lab_yaml_is_loaded(lab):
+    """A path through a link (``$HOME`` is one on some sites) is followed once, at load."""
+    make_lab(lab, "postdoc")
     (lab.private.parent / "linked").symlink_to(lab.private)
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
     config["paths"]["backup_dir"] = str(lab.private.parent / "linked" / "backups")
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
-    with pytest.raises(ValueError, match="real folder"):
-        start(lab.private)
+    assert (
+        load_config(lab.private)[0].paths.backup_dir
+        == (lab.private / "backups").resolve()
+    )
 
 
 def test_lab_yaml_without_a_backup_dir_is_refused(lab):

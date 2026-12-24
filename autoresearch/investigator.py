@@ -380,7 +380,8 @@ class Investigator:
             out["proposed_rate_at_current_delta"] = boundary_rate(noise, proposed["delta"], proposed["alpha"], proposed["seeds"], shift=current["delta"])[0]  # fmt: skip
         except ValueError as error:
             raise Refusal("invalid", str(error)) from None
-        out["boundary_rate"] = {name: dict(zip(("rate", "comparisons", "untestable_pairs"), r, strict=True)) | ({} if r[1] else {"not_computed": "no rate: no pair of noise runs varies from seed to seed in either arm"}) for name, r in rates.items()}  # fmt: skip
+        # ``not_computed`` only when pairs were skipped and none tested: ``boundary_rate(..., max_pairs=0)`` is (None, 0, 0), a call this one never makes
+        out["boundary_rate"] = {name: dict(zip(("rate", "comparisons", "untestable_pairs"), r, strict=True)) | ({"not_computed": "no rate: no pair of noise runs varies from seed to seed in either arm"} if r[2] and not r[1] else {}) for name, r in rates.items()}  # fmt: skip
         for t in a.trials:
             if not self.flow.names(t):
                 raise Refusal("not_found", f"no trial {t}")

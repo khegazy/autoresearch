@@ -299,7 +299,7 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     BackupError
         If a root is not a folder.
     ValueError
-        If ``backups`` or its parent folder is a link, is not yours, or has a group or other permission bit.
+        If ``backups`` is a link, is not yours, or has a group or other permission bit, or its parent folder is not yours or others can write in it.
     OSError
         If a write fails (a full disk or an exceeded quota); the partial folder is removed.
     """
@@ -310,8 +310,8 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     final, partial = backups / date, backups / f"{date}.partial"
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     check_private(
-        backups, folder=True, root=backups.parent
-    )  # backups hold credentials; the folder is the owner's alone; the folder is expected on CFS, outside the private repository, so its parent is the root
+        backups, folder=True, private_parent=True
+    )  # backups hold credentials; the folder is the owner's alone and so is its parent (nobody else may rename it); it is expected on CFS, outside the private repository
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
     for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:
@@ -462,8 +462,8 @@ def restore(
     BackupError
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
     ValueError
-        If ``backups`` or its parent folder is a link, is not yours, or others can open it: anyone who could write
-        there could plant files that the restore copies into the lab.
+        If ``backups`` is a link, is not yours, or others can open it, or its parent folder is not yours or others can write in it:
+        anyone who could write there could plant files that the restore copies into the lab. A copied file whose SHA-256 differs from the manifest's is refused too (:class:`BackupError`).
     """
     if (
         dt.date.fromisoformat(date).isoformat() != date
@@ -475,8 +475,8 @@ def restore(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
     check_private(
-        backups, folder=True, root=backups.parent
-    )  # the folder is expected on CFS, outside the private repository, so its parent is the root
+        backups, folder=True, private_parent=True
+    )  # as in ``backup``: the folder and its parent are the owner's alone
     manifest = read_backup(folder)
     for name in only:
         _relative(name)
@@ -590,6 +590,11 @@ def restore(
         temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
         temporary.unlink(missing_ok=True)
         _copy(folder / name, temporary, wanted[name].mode)
+        if (
+            sha256_file(temporary) != wanted[name].sha256
+        ):  # the backup changed after step 1 read it
+            temporary.unlink()
+            raise BackupError(f"{name} in {folder} differs from the manifest: nothing was put in its place; the backup is not whole")  # fmt: skip
         temporary.replace(target)
         _fsync_folder(target.parent)
     record["completed"] = True

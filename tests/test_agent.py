@@ -406,6 +406,39 @@ def test_the_tool_servers_start_limit_is_shorter_than_the_idle_wait():
     assert MCP_TIMEOUT_MS / 1000 < IDLE_SECONDS
 
 
+def test_check_private_with_private_parent_refuses_a_parent_of_another_user_or_one_others_can_write(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "parent" / "backups"
+    folder.parent.mkdir(mode=0o700)
+    folder.mkdir(mode=0o700)
+    assert check_private(folder, folder=True, private_parent=True) == folder
+    (tmp_path / "parent").chmod(0o755)  # read and search are allowed
+    assert check_private(folder, folder=True, private_parent=True) == folder
+    (tmp_path / "parent").chmod(0o720)
+    with pytest.raises(ValueError, match="chmod go-w"):
+        check_private(folder, folder=True, private_parent=True)
+    (tmp_path / "parent").chmod(0o700)
+    real = Path.stat
+
+    def other_owner(self, **kwargs):  # the parent, seen as another user's
+        info = real(self, **kwargs)
+        return os.stat_result(
+            (
+                info.st_mode,
+                info.st_ino,
+                info.st_dev,
+                info.st_nlink,
+                info.st_uid + 1,
+                *tuple(info)[5:],
+            )
+        )
+
+    monkeypatch.setattr(Path, "stat", other_owner)
+    with pytest.raises(ValueError, match="folder of yours"):
+        check_private(folder, folder=True, private_parent=True)
+
+
 def test_check_private_with_a_root_refuses_a_file_outside_it_and_a_link_between(
     tmp_path,
 ):

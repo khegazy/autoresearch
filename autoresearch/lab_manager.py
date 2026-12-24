@@ -41,7 +41,7 @@ from typing import Any, NamedTuple
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoresearch.agent import (
     AGENT_UID,
@@ -161,6 +161,12 @@ class LabPaths(_Keys):
     backup_dir: AbsPath
     hooks_dir: AbsPath = PUBLIC_REPO / "hooks"
     role_dir: AbsPath = PUBLIC_REPO / "roles"
+
+    @field_validator("backup_dir")
+    @classmethod
+    def _resolved(cls, path: Path) -> Path:
+        """Follow every link above the backup folder once, here: ``$HOME`` is a link on some sites, and the parent checks of :func:`~autoresearch.agent.check_private` need the real parent."""
+        return path.resolve()
 
 
 class StudentsConfig(_Keys):
@@ -1390,7 +1396,7 @@ def start(
     autoresearch.backup.BackupError
         If the parent folder of ``paths.backup_dir`` does not exist, or the newest restore was interrupted (the message names the command that finishes it).
     ValueError
-        If ``paths.backup_dir`` or its parent folder is a link, is not yours, or has a group or other permission bit.
+        If ``paths.backup_dir`` is not yours or has a group or other permission bit, or its parent folder is not yours or others can write in it.
     """
     # Refuse a lab that serve could not read, before anything starts.
     lab, _ = load_config(private)
@@ -1402,8 +1408,8 @@ def start(
     except FileNotFoundError as error:
         raise BackupError(f"{lab.paths.backup_dir.parent} does not exist: make the parent folder of paths.backup_dir (mode 700) first; `start` makes only the last folder") from error  # fmt: skip
     check_private(
-        lab.paths.backup_dir, folder=True, root=lab.paths.backup_dir.parent
-    )  # the root is the parent folder named in the error above: the backup folder is expected in the group's CFS project folder, outside the private repository
+        lab.paths.backup_dir, folder=True, private_parent=True
+    )  # the folder is expected in the group's CFS project folder, outside the private repository: its parent must be the owner's alone to write
     if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (
             "".join(f" --only {name}" for name in lost["scope"])

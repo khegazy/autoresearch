@@ -209,8 +209,11 @@ The lab copies its state every night to a folder that only you can open, because
    mkdir -m 700 -p <cfs-project-folder>/<your user name>
    ```
 3. The folder you will name in `lab.yaml` as `paths.backup_dir` is
-   `<cfs-project-folder>/<your user name>/<lab>-backups`. At start the lab makes it with mode 700 and refuses a
-   folder that is a link, that is not yours, or that others can open.
+   `<cfs-project-folder>/<your user name>/<lab>-backups`. The lab follows any link in that path once, when it reads
+   `lab.yaml`. At start it makes the folder with mode 700 and refuses a folder that is a link, that is not yours, or
+   that others can open. It also refuses a parent folder (`<your user name>` above) that is not yours or that group or
+   others can write in, because whoever can write there could rename your backup folder and put their own in its place.
+   Reading is allowed. If it is refused, run `chmod go-w <cfs-project-folder>/<your user name>`.
 4. If you have no CFS folder yet, a folder on scratch works for a trial lab. Move it to CFS before you rely on the
    lab, because scratch is purged.
 

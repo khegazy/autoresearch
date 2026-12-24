@@ -324,6 +324,9 @@ class Lab:
             "lab_manager": {"stop_grace_minutes": 0.02, "admission_min_free_gib": 0, **lab_manager},
             **({"backup": backup} if backup else {}),
         }))  # fmt: skip
+        self.private.chmod(
+            0o700
+        )  # a real private repository is the owner's alone; the backup folder's parent must not be group-writable (this login node's umask is 007)
         secrets = self.private / "secrets"
         secrets.mkdir(mode=0o700, exist_ok=True)
         (secrets / "thelab_admin").write_text(f"{ADMIN[0]}:{ADMIN[1]}\n")

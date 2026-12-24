@@ -202,18 +202,46 @@ def test_a_restore_refuses_a_backup_folder_that_others_can_change(roots, backups
         restore(roots, backups, "2026-12-13")
 
 
-def test_a_backup_and_a_restore_refuse_a_backup_folder_whose_parent_is_a_link(
+def test_a_backup_and_a_restore_refuse_a_parent_folder_that_group_or_others_can_write(
     roots, backups, tmp_path
 ):
-    """``root`` is the parent of the backup folder: it must be a real folder, not a link to one."""
+    """Whoever can write the parent can rename the owner's 700 backup folder and put their own in its place."""
     backup(roots, backups, "2026-12-13", keep=3)
-    (tmp_path / "linked").symlink_to(tmp_path)
-    for run in (
-        lambda: backup(roots, tmp_path / "linked" / "backups", "2026-12-14", keep=3),
-        lambda: restore(roots, tmp_path / "linked" / "backups", "2026-12-13"),
-    ):
-        with pytest.raises(ValueError, match="real folder"):
-            run()
+    try:
+        for mode in (0o720, 0o702):
+            tmp_path.chmod(mode)
+            for run in (
+                lambda: backup(roots, backups, "2026-12-14", keep=3),
+                lambda: restore(roots, backups, "2026-12-13"),
+            ):
+                with pytest.raises(ValueError, match="chmod go-w"):
+                    run()
+        tmp_path.chmod(0o755)  # read and search are allowed
+        restore(roots, backups, "2026-12-13")
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_a_restore_refuses_a_copy_that_differs_from_the_manifest(
+    roots, backups, monkeypatch
+):
+    """The backup changed after the restore read it: the copy is checked against the manifest's SHA-256 before it replaces anything."""
+    backup(roots, backups, "2026-12-13", keep=3)
+    target = roots["visible"] / "messages.json"
+    target.write_text("changed after the backup\n")
+    copy = backup_module._copy
+
+    def corrupt(source, target, mode):
+        copy(source, target, mode)
+        with target.open("ab") as handle:
+            handle.write(b"x")
+
+    monkeypatch.setattr(backup_module, "_copy", corrupt)
+    with pytest.raises(backup_module.BackupError, match="differs from the manifest"):
+        restore(roots, backups, "2026-12-13")
+    assert not target.exists() and not list(
+        target.parent.glob("*.tmp.*")
+    )  # nothing put in its place
 
 
 # ---------------------------------------------------------------- what is left out of a copy
@@ -803,6 +831,9 @@ def test_the_date_in_a_backups_name_is_the_date_in_the_configured_zone(
     monkeypatch.setattr(
         backup_module, "dt", types.SimpleNamespace(**{**vars(dt), "datetime": Clock})
     )  # this module's clock only
+    backups.mkdir(
+        mode=0o700
+    )  # the parent of each zone's folder: it must not be group-writable (this login node's umask is 007)
 
     async def once(zone):
         stop = asyncio.Event()
