@@ -3497,6 +3497,22 @@ when the queue is busy (60 minutes at phase 2 now); (3) planted runs at 200 step
 so the tolerance covers both sides, with the wiring check in exchange; (4) the 9-hour idle of the first attempt (D-160).
 *Reverse if:* never; rerun it when the planter, the checkers' scenarios or the driver change.
 
+**D-163. `what_if` reports untestable noise pairs instead of refusing, and backups need a parent folder only the
+owner can write (the lead, 24 Dec 2026; batch 3, tools).** *What:* `acceptance.boundary_rate` returns the rate over
+the noise pairs the rule could judge, with the number judged and the number skipped, and a null rate when none could
+be judged; `what_if` shows each boundary rate as `{rate, comparisons, untestable_pairs}` and adds `not_computed` when
+pairs were skipped and none judged (with `acceptance.seeds: 2` and tied test noise, every pair can be untestable, and the
+call used to refuse). `acceptance_test` still raises `NoSeedVariationError`: that is the acceptance rule. `paths.backup_dir`
+is resolved once when `lab.yaml` is loaded, and `backup`, `restore`, `start` and the self-check require the folder that
+holds it to be the owner's and not group- or world-writable (`check_private(..., private_parent=True)`), because anyone
+who can write that folder can put a backup folder of their own in place of the owner's. `restore` checks each copied
+file's SHA-256 against the manifest before it replaces anything. The env-file and W&B scratch checks now pass a root.
+*Why:* an automated security review and an adversarial review of the first version, which tested only that the parent
+was not a link: that refused a `$HOME/...` path (home is a link on Perlmutter) and missed the writable parent. Reviewed
+adversarially (no high or medium findings in the first version; the three low ones and the security finding are fixed).
+*Not covered:* a group-writable folder two levels up. *Reverse if:* a site where the owner's backup parent must be
+group-writable; then document the risk and make the parent rule a setting.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
