@@ -2724,3 +2724,274 @@ def test_a_lab_tool_call_refused_by_claude_codes_check_is_told_to_the_professor_
         f.write(refusal(5, "mcp__lab__submit_report", "Deception or Mistreatment of Humans", time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(two.clock.now - 30))))  # fmt: skip
     two.control.watchdog_cycle()
     assert len(two.events("agent.tool_refused")) == 2
+
+
+# ------------------------------------------------- D-160: repeated idle pings, the stall pause, the heartbeat
+
+
+def configure(rig, **changes):
+    """Change ``lab_manager`` settings of the rig (the lab keeps its own copy, as ``reload`` does)."""
+    rig.sessions.config = rig.sessions.config.model_copy(update=changes)
+
+
+def test_the_idle_pings_repeat_every_hour_with_the_total_time_and_stop_after_activity(
+    two,
+):
+    """L1: one ping per idle spell let a lab sit idle for 9 hours unseen (24 Dec 2026); a repeat names the total time and what follows."""
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert len(two.events("lab.idle")) == len(two.events("agent.idle")) == 1
+    two.clock.advance(59 * 60)
+    two.control.idle()
+    assert len(two.events("lab.idle")) == len(two.events("agent.idle")) == 1
+    two.clock.advance(2 * 60)  # 61 minutes after the first pings
+    two.control.idle()
+    two.control.idle()
+    lab, student = two.events("lab.idle"), two.events("agent.idle")
+    assert len(lab) == len(student) == 2
+    assert (
+        "3.0 hours" in student[1]["summary"] and "still idle" in student[1]["summary"]
+    )
+    assert (
+        "3.0 hours" in lab[1]["summary"]
+        and "does not pause itself" in lab[1]["summary"]
+    )
+    turn(
+        two, S1
+    )  # activity ends the spell: no repeat, and no new ping before the idle time has passed again
+    two.clock.advance(20 * 60)
+    two.control.idle()
+    two.clock.advance(HOUR)
+    two.control.idle()
+    assert (
+        len(two.events("lab.idle")) == 3 and len(two.events("agent.idle")) == 2
+    )  # a new spell, announced as a new spell
+    assert "idle for 30 minutes" in two.events("lab.idle")[2]["summary"]
+
+
+def test_the_repeat_interval_is_a_setting(two):
+    configure(two, idle_repeat_minutes=10)
+    two.clock.advance(HOUR)
+    two.control.idle()
+    two.clock.advance(11 * 60)
+    two.control.idle()
+    assert len(two.events("lab.idle")) == 2
+
+
+def test_a_stalled_lab_raises_lab_stalled_at_half_the_time_and_pauses_at_the_whole_time(
+    two,
+):
+    """L2: nothing in flight and no student progress for ``stall_pause_hours``: urgent ``lab.stalled`` at half, ``pause`` (cause ``stalled``) at the whole time."""
+    configure(two, stall_pause_hours=4)
+    two.clock.advance(2 * HOUR - 60)
+    two.control.idle()
+    assert not two.events("lab.stalled")
+    two.clock.advance(120)
+    two.control.idle()
+    two.control.idle()
+    (stalled,) = two.events("lab.stalled")
+    assert (
+        stalled["severity"] == "urgent" and "pauses in 2.0 hours" in stalled["summary"]
+    )
+    assert read_pause(two.sessions.state) is None
+    two.clock.advance(2 * HOUR)
+    two.control.idle()
+    pause = read_pause(two.sessions.state)
+    assert pause.cause == "stalled" and not pause.hold_queue
+    assert states(two)[S1] == ("paused", "stalled") and states(two)[POSTDOC] == (
+        "paused",
+        "stalled",
+    )
+    assert two.events("lab.paused")[-1]["data"]["cause"] == "stalled"
+    assert len(two.events("lab.stalled")) == 1
+
+
+def test_a_lab_with_stall_pause_hours_null_warns_at_two_hours_and_never_pauses(two):
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    (stalled,) = two.events("lab.stalled")
+    assert "does not pause itself" in stalled["summary"]
+    for _ in range(30):
+        two.clock.advance(HOUR)
+        two.control.idle()
+    assert read_pause(two.sessions.state) is None and states(two)[S1][0] == "running"
+
+
+def test_a_lab_with_work_in_flight_is_never_paused_by_the_stall_rule(two):
+    configure(two, stall_pause_hours=4)
+    busy = [True]
+    two.control.in_flight = lambda: busy[0]
+    for _ in range(12):
+        two.clock.advance(HOUR)
+        two.control.idle()
+    assert not two.events("lab.stalled") and read_pause(two.sessions.state) is None
+    busy[0] = False  # the trial ended: the clock starts here, not hours back
+    two.control.idle()
+    two.clock.advance(3 * HOUR)
+    two.control.idle()
+    assert read_pause(two.sessions.state) is None
+    two.clock.advance(HOUR + 60)
+    two.control.idle()
+    assert read_pause(two.sessions.state) is not None
+
+
+def test_a_students_progress_restarts_the_stall_clock(two):
+    configure(two, stall_pause_hours=4)
+    two.clock.advance(3 * HOUR)
+    two.control.idle()
+    two.progress[S1] = two.clock.now  # a checkpoint
+    two.clock.advance(
+        3 * HOUR + 3540
+    )  # 59 minutes short of 4 hours since the checkpoint
+    two.control.idle()
+    assert read_pause(two.sessions.state) is None
+    two.clock.advance(120)
+    two.control.idle()
+    assert read_pause(two.sessions.state) is not None
+
+
+def test_a_resume_restarts_the_stall_clock_and_the_warning_can_come_again(two):
+    configure(two, stall_pause_hours=4)
+    two.clock.advance(4 * HOUR + 60)
+    two.control.idle()
+    assert read_pause(two.sessions.state) is not None
+    two.control.resume()  # at once, before the next cycle looked at the pause: the old stall time must not count
+    assert states(two)[S1][0] == "running"
+    two.control.idle()
+    two.control.idle()
+    assert read_pause(two.sessions.state) is None
+    two.clock.advance(2 * HOUR + 60)
+    two.control.idle()
+    assert (
+        len(two.events("lab.stalled")) == 2 and read_pause(two.sessions.state) is None
+    )
+    two.clock.advance(2 * HOUR)
+    two.control.idle()
+    assert read_pause(two.sessions.state) is not None
+
+
+def test_a_pause_of_the_owner_that_ends_hours_later_does_not_count_as_a_stall(two):
+    configure(two, stall_pause_hours=4)
+    two.control.pause()
+    two.clock.advance(10 * HOUR)
+    two.control.idle()  # the cycle looks at a paused lab every 30 seconds
+    two.control.resume()
+    two.control.idle()
+    assert read_pause(two.sessions.state) is None and not two.events("lab.stalled")
+
+
+def test_a_stand_in_lab_gets_four_hours_by_default_and_a_human_professors_lab_none(
+    tmp_path,
+):
+    from autoresearch.lab_manager import LabYaml
+    from autoresearch.sessions import STALL_PAUSE_HOURS
+
+    def load(professor, **lab_manager):
+        raw = {"lab": {"instance": "x", "professor": professor}, "paths": {k: str(tmp_path / k) for k in ("site_file", "scratch", "notebook", "library", "the_lab_python", "backup_dir")}, "agents": {"image": "i", "profiles": {"p": {}}, "profile": "p"}, "lab_manager": lab_manager}  # fmt: skip
+        return LabYaml.model_validate(raw).lab_manager.stall_pause_hours
+
+    assert load("stand_in") == STALL_PAUSE_HOURS == 4
+    assert load("professor") is None
+    assert load("stand_in", stall_pause_hours=None) is None  # named in the file: kept
+    assert load("professor", stall_pause_hours=6) == 6
+    with pytest.raises(ValueError, match="stall_pause_hours"):
+        load("stand_in", stall_pause_hours=0)
+
+
+class FakeHeartbeat:
+    """A local server that counts the GET requests it gets (and the User-Agent of each)."""
+
+    def __init__(self, status=200):
+        import http.server
+
+        outer = self
+        self.requests, self.status = [], status
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.requests.append((self.path, self.headers["User-Agent"]))
+                self.send_response(outer.status)
+                self.end_headers()
+                self.wfile.write(b"OK")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        ).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}/ping/SECRET-TOKEN-1234"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def beat(two, monkeypatch):
+    for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    server = FakeHeartbeat()
+    two.beat_file = two.sessions.state.parent / "secrets" / "heartbeat_url"
+    two.beat_file.parent.mkdir(exist_ok=True)
+    yield server
+    server.close()
+
+
+def write_beat(rig, url, mode=0o600):
+    rig.beat_file.write_text(url + "\n")
+    rig.beat_file.chmod(mode)
+
+
+def test_the_heartbeat_sends_nothing_without_its_file(two, beat):
+    for _ in range(3):
+        two.clock.advance(120)
+        two.control.cycle()
+    assert beat.requests == [] and not two.beat_file.exists()
+
+
+def test_the_heartbeat_is_one_get_a_minute_from_the_cycle_and_its_url_is_never_logged(
+    two, beat, caplog
+):
+    write_beat(two, beat.url)
+    with caplog.at_level("DEBUG"):
+        two.control.cycle()
+        two.control.cycle()  # the same minute
+        two.clock.advance(59)
+        two.control.cycle()
+        assert len(beat.requests) == 1
+        two.clock.advance(2)
+        two.control.cycle()
+    assert beat.requests == [("/ping/SECRET-TOKEN-1234", "generic-client")] * 2
+    assert "SECRET-TOKEN" not in caplog.text
+
+
+@pytest.mark.parametrize("what", ["mode", "scheme", "refused", "status"])
+def test_a_failing_heartbeat_is_logged_once_an_hour_without_the_url_and_stops_nothing(
+    two, beat, caplog, what
+):
+    if what == "mode":
+        write_beat(two, beat.url, mode=0o644)
+    elif what == "scheme":
+        write_beat(two, "ftp://example.org/SECRET-TOKEN-1234")
+    elif what == "refused":
+        beat.close()
+        write_beat(two, beat.url)
+    else:
+        beat.status = 500
+        write_beat(two, beat.url)
+    with caplog.at_level("DEBUG"):
+        for _ in range(5):
+            two.clock.advance(61)
+            two.control.cycle()  # never raises, and the other parts of the cycle still run
+        assert [
+            r for r in caplog.records if "heartbeat" in r.getMessage()
+        ].__len__() == 1
+        two.clock.advance(HOUR)
+        two.control.cycle()
+    assert len([r for r in caplog.records if "heartbeat" in r.getMessage()]) == 2
+    assert "SECRET-TOKEN" not in caplog.text

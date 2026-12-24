@@ -593,7 +593,7 @@ class Chain:
             Channels(normal=[], urgent=[]),
             Channels(normal=["inbox"], urgent=["inbox"]),
         )
-        self.pinger = Pinger(PingConfig(slack=False, audiences={"professor": professor, "owner": owner}), "test-lab", lab.events, standin=True, inbox=inbox, clock=lambda: self.clock[0])  # fmt: skip
+        self.pinger = Pinger(PingConfig(slack=False, audiences={"professor": professor, "owner": owner}), "test-lab", lab.events, standin=True, inbox=inbox, clock=lambda: self.clock[0], agent_command=["x"])  # fmt: skip
         hook_loader = importlib.machinery.SourceFileLoader(
             "lab_hook", str(Path(__file__).parent.parent / "hooks" / "lab_hook")
         )

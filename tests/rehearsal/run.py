@@ -14,6 +14,12 @@ damage, a job to cancel) first leaves ``<root>/driver/<action>.json``, and a rer
 stage whose preconditions are unmet stops with a message. ``--dry-run`` prints every external command the stage would
 run, runs none, and skips the waits and checks.
 
+A stage that fails after ``start`` (an error, Ctrl-C or SIGTERM) pauses the lab with ``pause --hold-queue``, writes
+``<root>/driver/<stage>.failed.json`` and, with ``--alert-private``, posts one Slack message (:func:`abort`); a rerun of
+that stage first calls ``resume``. ``start`` also launches a lease (:func:`lease`): a detached process that runs ``cleanup`` (the
+lab is stopped, its files kept) at the time in ``<root>/driver/deadline.json``, :data:`LEASE_HOURS` after the newest stage began,
+so that a lab nobody looks at cannot run on for hours (the 9-hour idle of 24 Dec 2026, D-160).
+
 Every external command goes through :func:`run`, which refuses anything not matched by :data:`ALLOWED`: destructive
 commands name one exact id or name (``scancel <id>`` of a job whose name starts with :data:`JOBS`, ``podman-hpc rm`` and
 ``tmux kill-session`` of a name starting with ``rehearsal--``, ``kill`` of a pid found by its exact command line).
@@ -30,6 +36,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,6 +48,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
@@ -53,7 +61,7 @@ from autoresearch.lab_manager import (
     load_config,
     lock_status,
 )
-from autoresearch.pings import PingConfig
+from autoresearch.pings import _HIDDEN_ID, SECRET_URL, PingConfig
 from autoresearch.records import (
     Approach,
     Audit,
@@ -72,6 +80,7 @@ from autoresearch.sessions import (
     free_memory_gib,
     role_of,
 )
+from autoresearch.show import show, slack_payload
 from autoresearch.submission import DigestConfig, Settings, SiteSettings, Submission
 from autoresearch.trial import podman_env, utc_now, write_durable
 from build_roles import (
@@ -103,6 +112,10 @@ SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
 NOISE_STEPS = 200  # Phase 2: steps of a problem's noise and planted runs (``evaluation.noise_run``), well under TRIAL_STEPS
 POLL_S = 5.0  # seconds between two looks at the lab's records
 MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
+LEASE_HOURS = (
+    3  # the lab is cleaned up this long after the newest stage began (``lease``; D-160)
+)
+LEASE_POLL_S = 60.0  # the lease looks at its deadline and at the lab this often
 MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
 MAX_JOBS = {
     1: 9,
@@ -134,7 +147,7 @@ ALLOWED = [  # the whole list of what the driver may run, as regular expressions
     r"kill -(KILL|TERM) [1-9]\d*",
     r"busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses",
     r"\S+ -c import the_lab",
-    r"\S+ -m autoresearch.lab_manager (start|stop|resume|status) \S+",
+    r"\S+ -m autoresearch.lab_manager ((start|stop|resume|status) \S+|pause \S+ --hold-queue)",
     r"\S+ -m autoresearch.lab_manager restore \S+ \d{4}-\d\d-\d\d --only visible/messages.json",
 ]  # fmt: skip
 
@@ -158,6 +171,9 @@ class Ctx:
     phase: int = 1  # ``lab.phase`` of the instance: from ``--phase`` for ``prepare``, read from the instance's ``lab.yaml`` by the other stages
     private_scenarios: Path | None = (
         None  # prepare, phase 2: a folder outside the repository with the scenarios of ``lab_manager.scripted`` slots
+    )
+    alert_private: Path | None = (
+        None  # the test lab's private repository whose ``secrets/slack_webhook`` gets one message per failed stage (``abort``); None: never post
     )
 
     @property
@@ -850,6 +866,8 @@ def validate_instance(ctx: Ctx) -> None:
 def start(ctx: Ctx) -> dict:
     """Step 1: ``autoresearch start``, then the lock, the four containers, the restart event and the stand-in's materials."""
     validate_instance(ctx)
+    if not ctx.dry_run and not lease_pid(ctx):  # the dead-man's switch first: a failed start must not leave a lab with no end
+        launch_lease(ctx)
     if not serve_record(ctx, required=False):
         lab_cli(ctx, "start")
     record = expect(ctx, "serve holds the lock", lambda: serve_record(ctx, required=False), 2)
@@ -1230,8 +1248,112 @@ def cleanup(ctx: Ctx) -> None:
             raise StageError(f"{ctx.root} has no {ctx.root / 'driver' / 'preflight.json'}: it is not a root this rehearsal made; remove it by hand after checking")  # fmt: skip
         shutil.rmtree(ctx.root)
         print(f"removed {ctx.root} (it held a copy of the hidden case set)")
+    if (pid := lease_pid(ctx)) and pid != os.getpid():  # the lease's own cleanup is the end of the lease
+        run(ctx, ["kill", "-TERM", str(pid)])
+    if not ctx.dry_run:
+        (ctx.root / "driver" / "lease.pid").unlink(missing_ok=True)
     print("cleanup done")
 # fmt: on
+
+
+def lease_pid(ctx: Ctx) -> int | None:
+    """The pid in ``driver/lease.pid`` if that process is a lease of this root (checked against ``/proc/<pid>/cmdline``), else None."""
+    try:
+        pid = int((ctx.root / "driver" / "lease.pid").read_text())
+        words = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    return pid if {b"lease", str(ctx.root).encode()} <= set(words) else None
+
+
+def launch_lease(ctx: Ctx) -> None:
+    """Start :func:`lease` as a detached process (``setsid``: its own session and process group, so that nothing that ends this driver ends it) and write its pid to ``driver/lease.pid``."""
+    with (ctx.root / "driver" / "lease.log").open("a") as log:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "lease", "--root", str(ctx.root), "--source", str(ctx.source)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)  # fmt: skip
+    (ctx.root / "driver" / "lease.pid").write_text(f"{child.pid}\n")
+
+
+def lease(ctx: Ctx) -> None:
+    """The harness's dead-man's switch (D-160): sleep until the time in ``driver/deadline.json``, then run :func:`cleanup` (without ``--remove-root``).
+
+    ``start`` launches it, detached, and writes its pid to ``driver/lease.pid``; every stage that begins moves the deadline forward to
+    :data:`LEASE_HOURS` after its own start (:func:`main`). It reads the deadline again at every look, so a move is seen at once, and
+    it stops, doing nothing, when ``lease.pid`` no longer names it (``cleanup`` ended it) or the lab's folder is gone.
+    Ref: the same idea as a job's time limit, e.g. SchedMD, ``sbatch --time``, https://slurm.schedmd.com/sbatch.html.
+    """
+    pid, deadline = (
+        ctx.root / "driver" / "lease.pid",
+        ctx.root / "driver" / "deadline.json",
+    )
+    while True:
+        if not (ctx.state.is_dir() and deadline.exists()):
+            return print("lease: the lab is gone; stopping", flush=True)
+        left = json.loads(deadline.read_text())["deadline"] - time.time()
+        if left <= 0:
+            break
+        time.sleep(min(left, LEASE_POLL_S))
+        if not pid.exists() or pid.read_text().strip() != str(os.getpid()):
+            return print("lease: ended by cleanup; stopping", flush=True)
+    print("lease: the deadline passed; running cleanup", flush=True)
+    cleanup(ctx)
+
+
+def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
+    """A stage failed after ``start``: pause the lab with its own ``pause --hold-queue``, write ``driver/<stage>.failed.json``, and post one Slack message if ``--alert-private`` is given.
+
+    The pause ends every session and holds the job queue but keeps every record for the diagnosis, and a rerun of the stage
+    first calls ``resume`` (:func:`main`), so a pause, unlike a teardown, keeps "rerun goes on from where it stopped". A pause
+    that fails (``serve`` is gone) is reported, not raised: the lease still ends the lab. The Slack message is the one place
+    that could carry hidden material, so it holds the stage name, the first line of the error after ``show`` (a line that names a
+    hidden run is replaced by a pointer to the marker) and the lease's deadline, nothing else. A failed post is
+    printed, never raised, and never shows the webhook.
+    """
+    text = str(error) or type(error).__name__
+    paused = True
+    try:
+        lab_cli(ctx, "pause", "--hold-queue")
+    except (StageError, RuntimeError, OSError) as problem:
+        paused = False
+        print(f"the lab could not be paused: {problem}", file=sys.stderr)
+    marker(ctx, f"{stage}.failed", error=text[:2000], paused=paused)
+    if not ctx.alert_private:
+        return
+    first = text.splitlines()[0][:150] if text.strip() else type(error).__name__
+    first = (
+        f"see {ctx.root / 'driver' / (stage + '.failed.json')}"
+        if _HIDDEN_ID.search(text)
+        else show(first, "slack")
+    )
+    when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(json.loads((ctx.root / "driver" / "deadline.json").read_text())["deadline"]))  # fmt: skip
+    message = f"[rehearsal] {stage} FAILED: {first}; the lab is {'paused' if paused else 'NOT paused (the pause failed)'}; it is cleaned up at {when} UTC unless a stage is run again."  # fmt: skip
+    try:  # the one place a rehearsal may ping, and only when the owner names the test lab's folder
+        hook = (
+            check_private(
+                ctx.alert_private / "secrets" / "slack_webhook", root=ctx.alert_private
+            )
+            .read_text()
+            .strip()
+        )
+        if not SECRET_URL.match(hook):
+            raise ValueError("not an https URL")
+        reply = httpx.post(
+            hook,
+            json=slack_payload(message),
+            headers={"User-Agent": "generic-client"},
+            timeout=10,
+        )
+        if reply.status_code != 200 or reply.text.strip() != "ok":
+            raise RuntimeError(f"Slack answered {reply.status_code}")
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        httpx.HTTPError,
+        httpx.InvalidURL,
+    ) as problem:  # never the webhook: only the kind of error
+        print(
+            f"the Slack alert was not sent ({type(problem).__name__})", file=sys.stderr
+        )
 
 
 STAGES = {
@@ -1246,12 +1368,23 @@ STAGES = {
     "phase2": phase2,
     "cleanup": cleanup,
 }
+NO_LEASE_STAGES = (
+    "preflight",
+    "prepare",
+    "cleanup",
+    "lease",
+)  # these neither move the lease deadline, nor pause the lab on failure, nor resume it on a rerun (``start``, which launches the lease, does not pause either)
+
+
+def terminate(signum: int, frame: object) -> None:
+    """SIGTERM handler of :func:`main`: end the stage like Ctrl-C, so that :func:`abort` runs."""
+    raise KeyboardInterrupt("SIGTERM")
 
 
 def main(argv: list[str] | None = None) -> None:
     """Run one stage: skip it if finished, stop if the stage before it has not finished, mark it when it ends."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("stage", choices=STAGES)
+    parser.add_argument("stage", choices=[*STAGES, "lease"])
     parser.add_argument(
         "--root",
         type=Path,
@@ -1299,6 +1432,11 @@ def main(argv: list[str] | None = None) -> None:
         help="print the external commands, run none, skip waits and checks",
     )
     parser.add_argument(
+        "--alert-private",
+        type=Path,
+        help="the test lab's private repository: a failed stage posts one message to its secrets/slack_webhook (never given by tests or CI)",
+    )
+    parser.add_argument(
         "--remove-root",
         action="store_true",
         help="cleanup: also remove --root (after the findings are written)",
@@ -1306,7 +1444,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.private_scenarios and (args.stage, args.phase) != ("prepare", 2):
         parser.error("--private-scenarios belongs to `prepare --phase 2`")
-    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, phase=args.phase, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
+    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, alert_private=args.alert_private and args.alert_private.resolve(), phase=args.phase, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
     stage, before = args.stage, PREDECESSOR.get(args.stage)
     try:
         if (ctx.private / "lab.yaml").exists() and stage not in ("prepare", "cleanup"):
@@ -1324,17 +1462,43 @@ def main(argv: list[str] | None = None) -> None:
             raise StageError(
                 f"run `{before}` first (no {ctx.root / 'driver' / (before + '.json')})"
             )
-        if stage not in ("preflight", "prepare", "cleanup"):
-            check_failed(ctx)  # before the stage acts, not only at its first wait
-        info = STAGES[stage](ctx) or {}
-        if stage != "cleanup":
-            marker(ctx, stage, **info)
+        if stage not in NO_LEASE_STAGES and not ctx.dry_run:
+            (ctx.root / "driver" / "deadline.json").write_text(
+                json.dumps(
+                    {
+                        "deadline": (due := time.time() + LEASE_HOURS * 3600),
+                        "utc": time.strftime("%Y-%m-%d %H:%M", time.gmtime(due)),
+                    }
+                )
+            )  # the lease's deadline moves to 3 hours from now
+            if (
+                failed := ctx.root / "driver" / f"{stage}.failed.json"
+            ).exists():  # a rerun after a failure: ``abort`` paused the lab
+                lab_cli(ctx, "resume")
+                failed.unlink()
     except (
         StageError,
         LockHeld,
         FileNotFoundError,
     ) as error:  # a missing file means an earlier stage has not run
         sys.exit(f"rehearsal {stage}: {error}")
+    previous = signal.signal(
+        signal.SIGTERM, signal.SIG_DFL if stage == "lease" else terminate
+    )  # a driver killed by its caller pauses the lab like any failure; ending the lease is its end
+    try:
+        if stage not in NO_LEASE_STAGES:
+            check_failed(ctx)  # before the stage acts, not only at its first wait
+        info = {**STAGES, "lease": lease}[stage](ctx) or {}
+        if stage not in ("cleanup", "lease"):
+            marker(ctx, stage, **info)
+    except BaseException as error:  # a StageError, any other error, Ctrl-C or SIGTERM
+        if stage not in (*NO_LEASE_STAGES, "start") and not ctx.dry_run:
+            abort(ctx, stage, error)
+        if isinstance(error, (StageError, LockHeld, FileNotFoundError)):
+            sys.exit(f"rehearsal {stage}: {error}")
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":

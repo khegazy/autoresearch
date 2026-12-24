@@ -21,7 +21,7 @@ The lab as a whole is paused or stopped when ``state/pause.json`` exists (:class
 the submission package reads :func:`queue_held` to keep pending trials back. Everything else
 is in the agents' resume records: a paused or stopped agent is ``paused`` or ``stopped`` with
 a ``stop_reason`` that says who did it (``owner_pause``, ``owner_stop``, ``usage``,
-``usage_dispute``, ``security``, ``crash_loop``, ``disk``), so a restart of ``serve`` loses only the
+``usage_dispute``, ``security``, ``crash_loop``, ``disk``, ``stalled``), so a restart of ``serve`` loses only the
 queue of staggered resumes, which the next cycle rebuilds. The design, the departures from the
 specification and what is unverified are in ``docs/design/control.qmd``.
 """
@@ -46,6 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -57,12 +58,13 @@ from autoresearch.agent import (
     FIRST_PROMPT,
     HANDOFF_PROMPT,
     STANDIN_PROMPT,
+    check_private,
     lab_name,
     read_claude_token,
     write_first_run_state,
 )
 from autoresearch.durable import JsonlLog, read_jsonl
-from autoresearch.pings import emit
+from autoresearch.pings import SECRET_URL, emit
 from autoresearch.proxy import Agent, serve_unix
 from autoresearch.records import RunRecord, Time, read_record
 from autoresearch.sessions import (
@@ -70,6 +72,7 @@ from autoresearch.sessions import (
     CHECKER_ROLES,
     CHECKER_WAITING,
     FUTURE_SKEW_S,
+    STALL_PAUSE_HOURS,
     AdmissionDelayed,
     Sessions,
     admission_order,
@@ -94,6 +97,8 @@ WINDOWS = (
     "five_hour",
     "seven_day",
 )  # the two limits of a reading (usage_reading.md Section 1)
+HEARTBEAT_S = 60.0  # ``Control.heartbeat``: at most one request this often
+HEARTBEAT_TIMEOUT_S = 5.0
 PROBE_MESSAGE = "ok"  # the one word typed into it
 USAGE_FILE_BYTES = 4096  # a usage file is a few hundred bytes
 CRASH_LOOP = (
@@ -204,7 +209,7 @@ class PauseRecord(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    cause: Literal["usage", "command"]
+    cause: Literal["usage", "command", "stalled"]
     since: Time
     hold_queue: bool
     trigger: dict[str, Any] | None = None
@@ -622,6 +627,15 @@ class Control:
         # lab and of each student. Kept in memory: a restart of ``serve`` resumes every agent with a turn, which starts a new spell.
         self._busy_at, self._lab_idle_reported = self.clock(), -1.0
         self._idle_reported: dict[str, float] = {}
+        self._idle_sent: dict[
+            str, float
+        ] = {}  # when each idle ping (a student's, or ``lab``'s) last went out, to repeat it (L1)
+        self._heartbeat_at = self._heartbeat_logged = (
+            0.0  # the last request, and the last failure logged (``heartbeat``)
+        )
+        self._stall_reported = (
+            -1.0
+        )  # the start of the last stall spell that raised ``lab.stalled`` (L2)
         self._lock = threading.RLock()  # pause.json and the queue
         self._replace_lock = threading.RLock()  # one ``replace`` at a time
         self._retire_pool = ThreadPoolExecutor(
@@ -740,6 +754,9 @@ class Control:
             if agent not in records:
                 raise ValueError(f"no agent {agent!r}")
         wanted = [agent] if agent else list(records)
+        cause = (
+            reason if reason in ("usage", "stalled") else "command"
+        )  # the pause record's and ``lab.paused``'s cause
         # Running agents, and paused ones whose pause this one replaces (an owner's pause over a usage
         # pause changes the reason; a stop ends the pause). A usage pause never replaces another
         # pause, and a HELD pause is replaced only by the owner's pause or stop of that one agent
@@ -763,12 +780,12 @@ class Control:
                     end_probe(
                         self.sessions
                     )  # the pause it replaces, if a usage pause, ends here
-                write_durable(self.state / "pause.json", PauseRecord(cause="usage" if reason == "usage" else "command", since=utc_now(), hold_queue=hold_queue, trigger=trigger).model_dump_json(indent=2) + "\n")  # fmt: skip
+                write_durable(self.state / "pause.json", PauseRecord(cause=cause, since=utc_now(), hold_queue=hold_queue, trigger=trigger).model_dump_json(indent=2) + "\n")  # fmt: skip
         with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
             done = list(pool.map(lambda a: self._try(self.sessions.stop, a, reason=reason, state=state, wind_down=self.wind_down if wind_down else None), todo))  # fmt: skip
         failed = [f"{a}: {e}" for a, e in zip(todo, done, strict=True) if e]
         if agent is None:
-            emit(self.events, "lab.paused", "lab", f"the lab was {'paused' if state == 'paused' else 'stopped'}: {reason}", data={"cause": "usage" if reason == "usage" else "command", **(trigger or {})})  # fmt: skip
+            emit(self.events, "lab.paused", "lab", f"the lab was {'paused' if state == 'paused' else 'stopped'}: {reason}", data={"cause": cause, **(trigger or {})})  # fmt: skip
         text = f"{len(todo) - len(failed)} of {len(todo)} agents {state}" + (
             "; the queue is held" if hold_queue else ""
         )
@@ -1456,10 +1473,23 @@ class Control:
         Both go to the professor, and in a stand-in lab to the owner as well (``pings.ALSO_TO_OWNER``). Nothing is checked
         while the lab is paused, which is already reported (``lab.paused``). A student waiting on a long trial is kept active
         by its role: it checks the trial every 20 minutes.
+
+        **A repeat (L1, D-160).** While a spell lasts, each ping is sent again every ``idle_repeat_minutes``, with the total idle
+        time and what happens next. A ping that goes out once can be missed: a lab sat idle for 9 hours on 24 Dec 2026 after one.
+
+        3. **A stall** is the time since anything was in flight or a running student made progress (:func:`progress_times`: a
+           trial, checkpoint, finding, report or request; a turn is not progress). At half of ``stall_pause_hours`` (2 hours
+           where it is ``null``) the lab raises ``lab.stalled`` (urgent, to the professor and the owner). At the whole time it calls
+           :meth:`pause` (cause ``stalled``), which spends nothing until the owner's ``resume``; ``null`` never pauses. A pause or
+           an unpause starts the clock again, so a resumed lab has the whole time to do something. Work in flight keeps the clock
+           at zero, so a lab is never paused with a trial running.
         """
-        if read_pause(self.state) is not None:
-            return
         now, config = self.clock(), self.sessions.config
+        if read_pause(self.state) is not None:
+            self._busy_at = (
+                now  # the stall clock starts again when the pause ends, whoever ends it
+            )
+            return
         records = self.sessions.load()[0]
         active = {
             agent: max(
@@ -1470,10 +1500,13 @@ class Control:
             for agent, record in records.items()
             if role_of(agent) == "student" and record.state == "running"
         }
+        repeat = config.idle_repeat_minutes * 60
         for agent, at in active.items():
-            if (
-                now - at < config.student_idle_hours * 3600
-                or at <= self._idle_reported.get(agent, -1.0)
+            new = at > self._idle_reported.get(
+                agent, -1.0
+            )  # a new spell, or the one reported before
+            if now - at < config.student_idle_hours * 3600 or (
+                not new and now - self._idle_sent.get(agent, 0.0) < repeat
             ):
                 continue
             # A student resting (its Stop hook let it stop) while its candidate is under evaluation waits for the verdict's
@@ -1488,23 +1521,48 @@ class Control:
             # The student's last message, as with ``agent.no_progress``: the postdoc took a student idle on a refused
             # tool call for one whose work had ended (live run, 20 Dec 2026; D-107).
             said = self.sessions.last_words(agent, records[agent].session_id)
-            self._idle_reported[agent] = at
+            self._idle_reported[agent], self._idle_sent[agent] = at, now
             held = self.held(agent)
             ask = f"the postdoc has not released its hold in {held}; the professor is asked to settle it" if held else "the postdoc is asked to check on it"  # fmt: skip
-            emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {config.student_idle_hours:g} hours; {ask}", data={"agent": agent, "text": said})  # fmt: skip
+            idle_for = f"{config.student_idle_hours:g} hours" if new else f"{(now - at) / 3600:.1f} hours (still idle; reminded every {config.idle_repeat_minutes:g} minutes)"  # fmt: skip
+            emit(self.events, "agent.idle", agent, f"{agent} has had no turn for {idle_for}; {ask}", data={"agent": agent, "text": said})  # fmt: skip
         if (
             self.in_flight()
         ):  # after the students: a failure here must not silence ``agent.idle``
             self._busy_at = now
         # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
+        # The stall clock (L2): read the progress of the running students only once the lab has been quiet for the idle time,
+        # which is rare; ``progress_times`` reads every record of the notebook.
+        stall_since = None
+        if active and now - self._busy_at >= config.lab_idle_minutes * 60:
+            progress = self.progress()
+            stall_since = max([self._busy_at, *(progress.get(a, 0.0) for a in active)])
+        pause_hours = config.stall_pause_hours
+        ends = (
+            f"the lab pauses in {max(pause_hours * 3600 - (now - stall_since), 0) / 3600:.1f} hours unless work starts"
+            if pause_hours and stall_since
+            else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"
+        )
+        new = since > self._lab_idle_reported
         if (
             active
             and now - since >= config.lab_idle_minutes * 60
-            and since > self._lab_idle_reported
+            and (new or now - self._idle_sent.get("lab", 0.0) >= repeat)
         ):
-            self._lab_idle_reported = since
-            emit(self.events, "lab.idle", "lab", f"the lab has been idle for {config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn", data={})  # fmt: skip
+            self._lab_idle_reported, self._idle_sent["lab"] = since, now
+            idle_for = f"{config.lab_idle_minutes:g} minutes: no trial or evaluation is in flight and no student has had a turn" if new else f"{(now - since) / 3600:.1f} hours (reminded every {config.idle_repeat_minutes:g} minutes); {ends}"  # fmt: skip
+            emit(self.events, "lab.idle", "lab", f"the lab has been idle for {idle_for}", data={})  # fmt: skip
+        if stall_since is not None:
+            half = (pause_hours or STALL_PAUSE_HOURS) * 1800
+            if now - stall_since >= half and stall_since > self._stall_reported:
+                self._stall_reported = stall_since
+                emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - stall_since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
+            if pause_hours and now - stall_since >= pause_hours * 3600:
+                self._busy_at = (
+                    now  # the clock starts again even if a session could not be ended
+                )
+                self.pause(reason="stalled")
 
     def watchdog_cycle(self) -> None:
         """Run the watchdog once (spec Sections 1.1 and 2.3, ``lab_manager.watchdog_minutes``).
@@ -1569,7 +1627,7 @@ class Control:
                 if loop:  # the count starts again once the owner resumes it
                     del self._deaths[agent]
                     self.sessions.stop(agent, reason="crash_loop", state="stopped")
-                emit(self.events, "agent.died", agent, f"{agent} died and was " + ("stopped after repeated deaths" if loop else "started again") + f": {text[-120:]}", data={"agent": agent})  # fmt: skip
+                emit(self.events, "agent.died", agent, f"{agent} died and was " + ("stopped after repeated deaths" if loop else "started again") + f": {text[-120:]}", data={"agent": agent, **({"cause": "crash_loop"} if loop else {})})  # fmt: skip
             # A lab tool call refused by Claude Code's own check never reaches the lab: the professor is told, once per refusal
             # (Q-PERM-1, owner, 20 Dec 2026). The newest time told is kept beside the nudge count, so a restart tells nothing twice.
             told = self.state / "agents" / agent / "refused"
@@ -1725,12 +1783,48 @@ class Control:
             self.retire,
             self.end_checkers,
             self.idle,
+            self.heartbeat,  # last: a pass that hangs earlier sends none, which is what the outside check is for
         )
         for part in parts if self._next_watchdog else (parts[1], parts[0], *parts[2:]):
             try:
                 part()
             except Exception:
                 logger.exception("control: %s failed", part.__name__)
+
+    def heartbeat(self) -> None:
+        """Send one HTTPS GET to the URL in ``secrets/heartbeat_url``, at most once a minute; send nothing if the file is absent (L5, D-160).
+
+        A dead-man's switch: an outside service that alerts when the expected "I am alive" request stops coming
+        (Healthchecks.io, Documentation, https://healthchecks.io/docs/: "It raises an alert as soon as a ping does not arrive on time").
+        It catches what no check inside ``serve`` can: ``serve`` dead, hung or its login node down. The request is made from the
+        loop that does the work (:meth:`cycle`), so a hung loop stops it as well. The file is private (mode 600, ``check_private``)
+        and the URL is a secret token: it is never logged, and a failure logs only the kind of error, at most once an hour. A failure is
+        never fatal.
+        """
+        now = self.clock()
+        if now - self._heartbeat_at < HEARTBEAT_S:
+            return
+        self._heartbeat_at = now
+        private = self.state.parent
+        try:
+            url = (
+                check_private(private / "secrets" / "heartbeat_url", root=private)
+                .read_text()
+                .strip()
+            )
+            if not SECRET_URL.match(url):
+                raise ValueError("not an https URL")
+            httpx.get(
+                url,
+                headers={"User-Agent": "generic-client"},
+                timeout=HEARTBEAT_TIMEOUT_S,
+            ).raise_for_status()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, httpx.HTTPError, httpx.InvalidURL) as error:
+            if now - self._heartbeat_logged >= 3600:
+                self._heartbeat_logged = now
+                logger.error("the heartbeat request failed (%s); check secrets/heartbeat_url: mode 600, one https URL", type(error).__name__)  # fmt: skip
 
     def _watchdog_when_due(self) -> None:
         """Run the watchdog when due; in between, measure the marked agents again so that a mark ends soon after the cleanup."""

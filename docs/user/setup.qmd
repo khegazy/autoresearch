@@ -414,6 +414,10 @@ alert. Without a `pings` section nothing is sent, and the console still shows wh
 How it works: [records and pings](../design/records.qmd).
 :::
 
+::: {.callout-note collapse="true" title="Also optional: an outside alert when the lab stops (heartbeat)"}
+The steps are in [heartbeat setup](heartbeat_setup.md).
+:::
+
 ### 14. Optional: Weights & Biases uploads {#wandb}
 
 The lab can upload the numbers of each finished trial to a private W&B project: training curves, scores, the charge,

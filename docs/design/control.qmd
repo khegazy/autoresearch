@@ -233,8 +233,19 @@ Every `watchdog_minutes` the loop inside `serve` does four checks. The loop (usa
   transcript (`Sessions.last_turn`, the same reading as the nudge's), its last start or its last nudge (D-115). A running student with none for `student_idle_hours` (2)
   raises `agent.idle`, which wakes the postdoc to check on it. With nothing in flight (a student's trial queued or running, or a
   candidate under evaluation; hidden runs are not counted) and no running student's turn for `lab_idle_minutes` (30), the lab
-  raises `lab.idle`. Both are urgent, go to the professor and, in a stand-in lab, to the owner as well, and come once per idle
-  spell. A student waiting on a long trial stays active: its role checks the trial every 20 minutes.
+  raises `lab.idle`. Both are urgent and go to the professor and, in a stand-in lab, to the owner as well. A student waiting on a long trial stays active: its role checks the trial every 20 minutes.
+  **Repeats (D-160).** A ping that goes out once can be missed: on 24 Dec 2026 a rehearsal lab sat idle for 9 hours after one. While a spell lasts, each ping is sent again every
+  `idle_repeat_minutes` (60), and a repeat names the total idle time and what happens next (the lab's pause time, or that it does not pause). Activity ends the
+  spell; the next spell starts with a first ping again.
+- **Stall** (`Control.idle`; D-160). One clock: the time since anything was in flight or any running student made progress (`progress_times`: a trial,
+  checkpoint, finding, report or request; a turn is not progress, so a student that takes turns without result does not reset it). The notebook is read only once
+  the lab has been quiet for `lab_idle_minutes`. At half of `lab_manager.stall_pause_hours` the lab raises `lab.stalled` (urgent; professor and owner). At the whole time it calls
+  `Control.pause` for every agent with the cause `stalled` (`PauseRecord.cause`, the agents' `stop_reason`); nothing then spends tokens until the owner's `resume`.
+  The setting is `null` with a human professor (the warning comes at 2 hours and the lab never pauses) and 4 in a stand-in or test lab (`LabYaml` sets it unless the file names a value). A lab with work in flight is never paused by this rule. A pause or an
+  unpause starts the clock again (the paused branch of `idle` sets it every cycle, and the stall pause sets it at once), so a resumed lab has the whole time to do something.
+  Not solved by this clock: a student waiting on a queue of reviews is reported after the same time, in general terms.
+- **Heartbeat** (`Control.heartbeat`, last part of `cycle`; D-160). Off unless `secrets/heartbeat_url` exists (mode 600, checked with `check_private`). Then one HTTPS GET goes to that address at most once a minute, from the same loop that does the work, so a hung loop stops it too. An outside service
+  (Healthchecks.io, https://healthchecks.io/docs/) alerts when the requests stop for the grace time. That covers `serve` dead, hung or its login node down, which no check inside `serve` can. A failure is logged once an hour as the kind of error only (the address is a secret and is never logged) and never stops the cycle.
 - **Folders** (Q-ENV-5 (a), Q-CTRL-8). Each running agent's clone and home are measured *together*
   in a child process (`rread.Child`, operation `usage`, killed after `rread.READ_TIMEOUT_S`; the
   walk is `trial.tree_usage`, which counts links and does not follow them, and stops just past

@@ -243,6 +243,11 @@ def agent_reachable_paths(
     return [*mounts.values(), root / "agents", root / "standin", sockets, root / "claude-code", claude_token.parent, state.parent / "secrets", *also_refused]  # fmt: skip
 
 
+# The stall pause of a stand-in or test lab, and half of it the ``lab.stalled`` time where the setting is ``null`` (D-160, the 9-hour idle of
+# 24 Dec 2026: PROVISIONAL, my reasoning: a student's longest honest gap between a trial, checkpoint or report has not been measured).
+STALL_PAUSE_HOURS = 4.0
+
+
 class LabManagerConfig(BaseModel):
     """The ``lab_manager`` keys of ``lab.yaml`` (spec Section 2.3), with the spec's defaults.
 
@@ -258,6 +263,13 @@ class LabManagerConfig(BaseModel):
     lab_idle_minutes : float
         Minutes with no trial in flight and no running student's turn before ``lab.idle`` (urgent) (``Control.idle``).
         The owner's rule (Q-FLOW-3, 19 Dec 2026): 30 minutes.
+    idle_repeat_minutes : float
+        Minutes between the repeats of ``lab.idle`` and ``agent.idle`` while an idle spell lasts (``Control.idle``; D-160).
+    stall_pause_hours : float or None
+        Hours with nothing in flight and no running student's progress before the lab pauses itself (``Control.idle``; D-160).
+        ``lab.stalled`` (urgent) is raised at half of it. ``None`` never pauses and raises ``lab.stalled`` at half of
+        :data:`STALL_PAUSE_HOURS`. ``lab.yaml`` leaves it ``None`` in a lab with a human professor and gives a stand-in lab
+        (``lab.professor: stand_in``) :data:`STALL_PAUSE_HOURS` unless it names a value (``LabYaml``).
     stop_grace_minutes : float
         Minutes an agent gets to wind down before its session is ended.
     admission_min_free_gib : float
@@ -294,6 +306,8 @@ class LabManagerConfig(BaseModel):
     no_progress_hours: int = 6
     student_idle_hours: float = Field(2, gt=0)
     lab_idle_minutes: float = Field(30, gt=0)
+    idle_repeat_minutes: float = Field(60, gt=0)
+    stall_pause_hours: float | None = Field(None, gt=0)
     stop_grace_minutes: float = Field(10, gt=0)
     admission_min_free_gib: float = Field(4, ge=0)
     agent_folder_max_gib: float = Field(10, gt=0)

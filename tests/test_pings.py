@@ -178,7 +178,7 @@ SPEC_EVENTS = {
     "lab_manager.takeover", "lab_manager.restarted", "scorer.failed", "lab.io_stalled", "claude_token.expiring",
     "usage.reading_missing", "usage.reading_disputed", "budget.site_ceiling", "budget.lab_checks", "evaluation.cases_exhausted",
     "planted.failed", "problem.opening_waits", "pings.channel_failed", "key_finding.posted", "key_finding.finalized", "method.disagreement",
-    "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
+    "budget.80_percent", "agent.no_progress", "agent.tool_refused", "agent.idle", "lab.idle", "lab.stalled", "digest.ready", "agent.permission_prompt_restart", "agent.stop_gate_exhausted",
     "pr.opened", "pr.conflict",
     "github.failed", "pr.rejection_lifted", "pr.merged", "pr.closed", "capability.rejected",  # pull requests and their polling (package F, D-143; spec Section 8)
     "agent.died", "lab.memory_pressure",  # the watchdog's two events (WP9c; spec Section 8 gains them with this package)
@@ -350,9 +350,9 @@ def test_a_closing_report_is_urgent_and_other_reports_are_not(env):
         (
             "scorer.failed",
             "T-000001",
-            "professor",
-            ["inbox"],
-        ),  # owner event of class operations goes to the stand-in
+            "owner",
+            ["slack", "email"],
+        ),  # D-160: the stand-in cannot fix a failed scorer
         ("lab_manager.restarted", "lab", "professor", ["inbox"]),
         ("lab.paused", "lab", "owner", ["slack", "email"]),  # usage
         ("security.refused", "student1-g1", "owner", ["slack", "email"]),
@@ -400,14 +400,16 @@ def test_hidden_events_in_a_stand_in_lab_leave_nothing_in_the_inbox(env):
     p = env.pinger(env.standin_config(), standin=True)
     env.ev("planted.failed", "L-000001", "wrong answer")
     env.ev("scorer.failed", "H-000002", "crashed")
-    env.ev("scorer.failed", "T-000003", "crashed")  # operations: the stand-in's inbox
+    env.ev(
+        "lab_manager.restarted", "lab", "restarted"
+    )  # operations: the stand-in's inbox
     env.ev("approval.needed", "AR-0001", "please decide")
     p.step()
     assert [f["event"] for f in env.inbox_files()] == [
-        "scorer.failed",
+        "lab_manager.restarted",
         "approval.needed",
     ]
-    assert env.inbox_files()[0]["subject"] == "T-000003"
+    assert env.inbox_files()[0]["subject"] == "lab"
     assert "L-000001" not in json.dumps(
         env.inbox_files()
     ) and "H-000002" not in json.dumps(env.inbox_files())
@@ -1388,3 +1390,104 @@ def test_a_restart_with_channels_at_different_cursors_loses_no_grouped_event(env
     second.step()
     assert any("three" in t for t in env.texts())  # Slack must get the new one too
     assert env.cursor()["owner/slack"] == 3
+
+
+# ---- D-160: what the stand-in cannot fix reaches the owner, and an unreachable owner is refused --------------
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        mk("scorer.failed", "T-000001"),
+        mk("lab.io_stalled", "lab"),
+        mk(
+            "agent.died",
+            "student1-g1",
+            data={"agent": "student1-g1", "cause": "crash_loop"},
+        ),
+        mk(
+            "pings.channel_failed",
+            "owner/slack",
+            data={"audience": "owner", "channel": "slack"},
+        ),
+    ],
+)
+def test_what_the_stand_in_cannot_fix_goes_to_the_owner_in_a_stand_in_lab(env, event):
+    routing = env.pinger(env.standin_config(), standin=True).route(event)
+    assert (
+        routing.audience == "owner"
+        and "inbox" not in routing.channels
+        and routing.channels
+    )
+
+
+def test_a_restarted_agent_and_other_operations_events_still_go_to_the_stand_in(env):
+    p = env.pinger(env.standin_config(), standin=True)
+    for event in (
+        mk("agent.died", "s", data={"agent": "s"}),
+        mk("lab.memory_pressure", "lab"),
+        mk("backup.failed", "lab"),
+    ):
+        assert p.route(event).audience == "professor" and p.route(event).channels == [
+            "inbox"
+        ]
+
+
+def test_an_agent_without_progress_for_hours_reaches_the_stand_in_and_the_owner(env):
+    env.ev(
+        "agent.no_progress",
+        "student1-g1",
+        "no progress for 6 hours",
+        data={"agent": "student1-g1"},
+    )
+    env.pinger(env.standin_config(), standin=True).step()
+    assert [f["event"] for f in env.inbox_files()] == ["agent.no_progress"]
+    assert len(env.texts()) == 1 and len(env.mails()) == 1
+
+
+def test_a_stalled_lab_is_urgent_for_the_stand_in_and_the_owner(env):
+    env.ev("lab.stalled", "lab", "nothing in flight for 2.0 hours")
+    env.pinger(env.standin_config(), standin=True).step()
+    assert [f["event"] for f in env.inbox_files()] == ["lab.stalled"]
+    assert len(env.texts()) == 1 and len(env.mails()) == 1
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        ("scorer.failed", "H-000001", {}),
+        ("lab.io_stalled", "lab", {"hidden": True}),
+        ("agent.no_progress", "H-000002", {}),
+        ("lab.stalled", "lab", {"hidden": True}),
+        ("agent.died", "L-000003", {"cause": "crash_loop"}),
+        (
+            "pings.channel_failed",
+            "H-000004",
+            {"audience": "professor", "channel": "inbox"},
+        ),
+        ("lab.idle", "lab", {"run": "HB-000005"}),
+    ],
+)
+def test_no_hidden_event_reaches_the_stand_in_through_the_owner_routes_of_d160(
+    env, event
+):
+    """The wall (spec Section 8): ``data.hidden`` or a hidden id means the owner only, whatever else routes an event to the owner."""
+    name, subject, data = event
+    env.ev(name, subject, "something", data=data)
+    env.pinger(env.standin_config(), standin=True).step()
+    assert env.inbox_files() == []
+
+
+def test_an_owner_with_no_urgent_channel_is_refused_unless_a_rehearsal_plays_the_owner(
+    env,
+):
+    silent = Channels(normal=[], urgent=[])
+    inbox = Channels(normal=["inbox"], urgent=["inbox"])
+    config = env.config(slack=False, audiences={"professor": inbox, "owner": silent})
+    with pytest.raises(ValueError, match=r"owner\.urgent is empty"):
+        env.pinger(config, standin=True)
+    env.pinger(
+        config,
+        standin=True,
+        agent_command=["/usr/bin/python3", "-I", "/opt/lab/role.md"],
+    )  # a rehearsal: the driver is the owner

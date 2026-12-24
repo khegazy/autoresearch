@@ -54,6 +54,9 @@ from autoresearch.show import email_message, show, slack_payload
 from autoresearch.trial import utc_now, write_durable
 
 logger = logging.getLogger(__name__)
+# httpx logs "HTTP Request: GET <url>" at INFO for every request, and the Slack webhook and the heartbeat address (``Control.heartbeat``,
+# which imports this module) are secrets: a lab manager that logs at INFO would write them to its log (found by the D-160 test).
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Event table of Section 8: name -> (default audience, urgent, class).
 # Class "hidden" events always go to the owner. ``pings.channel_failed`` has no entry of its
@@ -104,7 +107,8 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "agent.no_progress": ("professor", False, "research"),
     "agent.tool_refused": ("professor", False, "research"),  # Claude Code's auto-mode check refused an agent's lab tool call; the student also asks the postdoc (``Control.watchdog_cycle``; Q-PERM-1, D-108)
     "agent.idle": ("professor", True, "research"),  # a running student had no turn for ``student_idle_hours``: news for the postdoc, which checks on it (``Control.idle``; Q-FLOW-3)
-    "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3)
+    "lab.idle": ("professor", True, "research"),  # nothing in flight and no student's turn for ``lab_idle_minutes`` (``Control.idle``; Q-FLOW-3); repeated every ``idle_repeat_minutes`` (D-160)
+    "lab.stalled": ("professor", True, "research"),  # nothing in flight and no running student's progress for half of ``stall_pause_hours``; the lab pauses itself at the whole time (``Control.idle``; D-160)
     "digest.ready": ("professor", False, "research"),
     "agent.permission_prompt_restart": ("professor", False, "research"),
     "agent.stop_gate_exhausted": ("journal", False, "research"),  # news for the agent let go, which wakes it; the professor hears of a stuck agent from ``agent.no_progress`` (D-095)
@@ -136,8 +140,15 @@ EVENTS: dict[str, tuple[str, bool, str]] = {
     "checkpoint.posted": ("journal", False, "research"),  # a student's summary (``FlowTools.post_checkpoint``): its journal position ends ``Submission.summary_due``
 }  # fmt: skip
 # Sent to the owner as well in a stand-in lab, where the professor audience is the stand-in: the owner wants to know of an idle
-# lab or student (Q-FLOW-3, 19 Dec 2026). In a lab without a stand-in the owner is the professor.
-ALSO_TO_OWNER = frozenset({"agent.idle", "lab.idle"})
+# lab or student (Q-FLOW-3, 19 Dec 2026), of a stalled lab, and of a student with no progress for 6 hours, which the stand-in cannot
+# fix (D-160). In a lab without a stand-in the owner is the professor.
+ALSO_TO_OWNER = frozenset(
+    {"agent.idle", "lab.idle", "lab.stalled", "agent.no_progress"}
+)
+# Owner events that stay with the owner in a stand-in lab although their class is not in OWNER_CLASSES: the stand-in cannot fix them
+# (D-160). An ``agent.died`` that stopped the agent after repeated deaths says ``data.cause: crash_loop``. ``pings.channel_failed`` needs no entry:
+# ``route`` sends it to the audience whose channel failed.
+OWNER_ONLY = frozenset({"lab.io_stalled", "scorer.failed"})
 OWNER_CLASSES = {
     "usage",
     "allocation",
@@ -148,6 +159,9 @@ OWNER_CLASSES = {
 # the gate-3 refusals of a `.the_lab` tree entry or of the bundle under R-READ; the other
 # `fetch_refused` refusals are policy (spec gap: both have one rule name in Section 6).
 ATTACK_RULES = frozenset({"auth", "framing", "fetch_attack"})
+SECRET_URL = re.compile(
+    r"https://|http://(?:127\.0\.0\.1|localhost)[:/]"
+)  # a URL that is a secret (the Slack webhook, the heartbeat address): https, or loopback http for a test's local server
 GROUP_SECONDS = 600  # one grouped event per key per 10 minutes (Section 8, Limits 2)
 GROUP_SECONDS_BY_EVENT = {"lab.paused": 3600}  # "at most once an hour per cause"
 BACKLOG_SECONDS = 24 * 3600  # Section 8, Delivery 3
@@ -448,12 +462,14 @@ class Pinger:
         The link in backlog summaries and emails (Section 7: the ``ssh -L`` forward).
     clock : callable
         Seconds since the epoch; a fake in tests.
+    agent_command : list of str, optional
+        ``lab_manager.agent_command``, set in a rehearsal, where the driver takes the owner's part and no owner channel exists.
 
     Raises
     ------
     ValueError
-        If a listed channel is not set up, the lab name is malformed, or a stand-in lab's
-        professor audience is not ``[inbox]``.
+        If a listed channel is not set up, the lab name is malformed, a stand-in lab's
+        professor audience is not ``[inbox]``, or the owner has no urgent channel and ``agent_command`` is not set (D-160).
     """
 
     def __init__(
@@ -469,6 +485,7 @@ class Pinger:
         inbox: Path | None = None,
         console_url: str = "http://localhost:8765/",
         clock: Callable[[], float] = time.time,
+        agent_command: list[str] | None = None,
     ) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}", lab):
             raise ValueError(f"malformed lab name {lab!r}")
@@ -488,9 +505,7 @@ class Pinger:
             email_message(
                 mail_owner, mail_owner, "check", ""
             )  # refuses a malformed address now
-        if slack_webhook and not re.match(
-            r"https://|http://(?:127\.0\.0\.1|localhost)[:/]", slack_webhook
-        ):
+        if slack_webhook and not SECRET_URL.match(slack_webhook):
             raise ValueError(
                 "the Slack webhook must be an https URL (or loopback http in tests)"
             )
@@ -499,6 +514,10 @@ class Pinger:
         if "inbox" in owner.normal + owner.urgent:
             raise ValueError(
                 "the owner audience never uses the stand-in's inbox: hidden events go there"
+            )
+        if not owner.urgent and not agent_command:
+            raise ValueError(
+                "pings.audiences.owner.urgent is empty: nobody would hear of an urgent event (a rehearsal, whose lab_manager.agent_command is set, is the exception)"
             )
         if standin and (professor.normal != ["inbox"] or professor.urgent != ["inbox"]):
             raise ValueError(
@@ -563,7 +582,13 @@ class Pinger:
         if klass == "hidden":
             audience = "owner"
         owner_event = audience == "owner"
-        if self._standin and owner_event and klass not in OWNER_CLASSES:
+        if (
+            self._standin
+            and owner_event
+            and klass not in OWNER_CLASSES
+            and event.event not in OWNER_ONLY
+            and event.data.get("cause") != "crash_loop"
+        ):
             audience = (
                 "professor"  # the stand-in's inbox gets the owner's operations events
             )

@@ -10,6 +10,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -40,7 +43,7 @@ spec = importlib.util.spec_from_file_location(
 rr = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = rr  # a dataclass looks its module up here
 spec.loader.exec_module(rr)
-REAL_LAB_CLI, REAL_CTX = rr.lab_cli, rr.Ctx
+REAL_LAB_CLI, REAL_CTX, REAL_LAUNCH = rr.lab_cli, rr.Ctx, rr.launch_lease
 
 AGENT_IMAGE = "localhost/autoresearch-agent@sha256:" + "a" * 64
 
@@ -76,6 +79,9 @@ class Rig:
         monkeypatch.setenv("PATH", f"{self.bin}:{os.environ['PATH']}")
         monkeypatch.setenv("PYTHONPATH", str(tmp_path / "the_lab"))
         monkeypatch.setattr(rr, "POLL_S", 0.01)
+        monkeypatch.setattr(
+            rr, "launch_lease", lambda ctx: None
+        )  # no test starts a real lease (a detached process that sleeps for 3 hours); the ones about it put the real one back
         monkeypatch.setattr(rr, "MINUTE", 0.02)
         self.sites.mkdir(parents=True)
         site = {
@@ -1171,7 +1177,10 @@ def test_every_stage_stops_before_it_acts_when_a_program_wrote_its_failed_file(
     prepared.calls.clear()
     with pytest.raises(SystemExit, match="step 03-relay: the console refused"):
         rr.main(argv(prepared, stage))
-    assert prepared.calls == [] and prepared.lab_commands == []
+    assert prepared.calls == []
+    assert prepared.lab_commands == (
+        [] if stage == "start" else [("pause", "--hold-queue")]
+    )  # D-160: a lab that runs is paused
 
 
 def test_cleanup_goes_on_when_a_program_has_failed(prepared, capsys):
@@ -1416,3 +1425,401 @@ def test_joined_the_driver_and_the_scripted_agent_agree_on_names_files_and_forma
     with pytest.raises(Parked):
         scripted.main(student2(), wait)  # parked after the scenario's end
     assert any(e["step"] == "16-wait-go" and e["state"] == "done" for e in rr.journal(ctx, "student2-g1"))  # fmt: skip
+
+
+# ----------------------------------------------- D-160: a failed stage pauses the lab; the lease ends a forgotten one
+
+
+def stage_that(monkeypatch, name, action):
+    """Replace stage ``name`` by ``action`` (called with the context)."""
+    monkeypatch.setitem(rr.STAGES, name, action)
+
+
+def boom(ctx):
+    raise rr.StageError("step 7: nothing happened\nsecond line")
+
+
+@pytest.fixture
+def started(prepared):
+    rr.marker(prepared.ctx, "start")
+    return prepared
+
+
+def test_a_failed_stage_pauses_the_lab_with_its_queue_held_and_leaves_a_marker(
+    started, monkeypatch
+):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit, match="rehearsal flow: step 7"):
+        rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue")]
+    failed = rr.marked(started.ctx, "flow.failed")
+    assert (
+        "step 7" in failed["error"]
+        and failed["paused"] is True
+        and not rr.marked(started.ctx, "flow")
+    )
+
+
+@pytest.mark.parametrize("error", [ValueError("a bug"), KeyboardInterrupt(), "sigterm"])
+def test_any_other_failure_pauses_the_lab_too_and_still_ends_the_driver_with_the_error(
+    started, monkeypatch, error
+):
+    def fail(ctx):
+        if error == "sigterm":
+            os.kill(os.getpid(), signal.SIGTERM)  # the driver's caller ends it
+            time.sleep(5)
+        raise error
+
+    stage_that(monkeypatch, "flow", fail)
+    with pytest.raises((ValueError, KeyboardInterrupt)):
+        rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue")] and rr.marked(
+        started.ctx, "flow.failed"
+    )
+    assert (
+        signal.getsignal(signal.SIGTERM) is not rr.terminate
+    )  # the handler is put back
+
+
+def test_a_stage_that_fails_before_it_acts_on_the_lab_does_not_pause_it(
+    started, monkeypatch
+):
+    with pytest.raises(
+        SystemExit, match="run `site` first"
+    ):  # the predecessor has not finished
+        rr.main(argv(started, "digest"))
+    stage_that(monkeypatch, "start", boom)
+    (started.ctx.root / "driver" / "start.json").unlink()
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "start"))  # no lab runs yet at `start`
+    assert started.lab_commands == []
+
+
+def test_a_failing_scripted_agent_pauses_the_lab(started):
+    folder = started.ctx.lab / "agents" / "student1-g1" / "home" / rr.FOLDER
+    folder.mkdir(parents=True)
+    (folder / FAILED).write_text("step 3 did not match")
+    with pytest.raises(SystemExit, match="stopped itself"):
+        rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue")]
+
+
+def test_a_rerun_of_a_failed_stage_resumes_the_lab_first(started, monkeypatch):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    stage_that(monkeypatch, "flow", lambda ctx: {"ok": 1})
+    rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue"), ("resume",)]
+    assert rr.marked(started.ctx, "flow")["ok"] == 1 and not rr.marked(
+        started.ctx, "flow.failed"
+    )
+
+
+def test_a_pause_that_fails_is_reported_and_the_stage_error_still_ends_the_driver(
+    started, monkeypatch, capsys
+):
+    stage_that(monkeypatch, "flow", boom)
+    monkeypatch.setattr(
+        rr,
+        "lab_cli",
+        lambda ctx, *a, **k: (_ for _ in ()).throw(
+            rr.StageError("no lab manager runs")
+        ),
+    )
+    with pytest.raises(SystemExit, match="step 7"):
+        rr.main(argv(started, "flow"))
+    assert (
+        "could not be paused" in capsys.readouterr().err
+        and rr.marked(started.ctx, "flow.failed")["paused"] is False
+    )
+
+
+def test_the_driver_may_run_the_lab_s_pause_with_hold_queue_and_nothing_else_of_pause():
+    allowed = lambda line: any(re.fullmatch(p, line, re.DOTALL) for p in rr.ALLOWED)  # noqa: E731
+    base = "python -m autoresearch.lab_manager"
+    assert allowed(f"{base} pause /x/private/rehearsal --hold-queue") and allowed(
+        f"{base} resume /x/private/rehearsal"
+    )
+    assert not allowed(f"{base} pause /x/private/rehearsal") and not allowed(
+        f"{base} pause /x --hold-queue --foo"
+    )
+
+
+def test_every_stage_that_begins_moves_the_deadline_to_three_hours_from_its_start(
+    started, monkeypatch
+):
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    file = started.ctx.root / "driver" / "deadline.json"
+    file.write_text(json.dumps({"deadline": 1.0}))
+    before = time.time()
+    rr.main(argv(started, "flow"))
+    due = json.loads(file.read_text())["deadline"]
+    assert before + 3 * 3600 <= due <= time.time() + 3 * 3600
+    file.write_text(json.dumps({"deadline": 1.0}))
+    rr.main(argv(started, "flow"))  # already done: it did not begin
+    assert json.loads(file.read_text())["deadline"] == 1.0
+    rr.main(argv(started, "flow", "--dry-run"))  # a dry run touches nothing
+    assert json.loads(file.read_text())["deadline"] == 1.0
+
+
+def test_start_launches_one_detached_lease_and_a_second_start_does_not_launch_another(
+    prepared, monkeypatch
+):
+    rig = prepared
+    lease = rig.process("lease", "--root", str(rig.ctx.root))
+    launched = []
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            launched.append((command, kwargs))
+            self.pid = lease
+
+    monkeypatch.setattr(rr, "launch_lease", REAL_LAUNCH)
+    monkeypatch.setattr(rr, "validate_instance", lambda ctx: None)
+    monkeypatch.setattr(
+        rr, "serve_record", lambda ctx, required=True: {"pid": 1, "sockets": "x"}
+    )
+    monkeypatch.setattr(rr, "expect", lambda *a, **k: None)
+    with (
+        monkeypatch.context() as local
+    ):  # subprocess.run itself uses Popen: only ``start`` sees the fake
+        local.setattr(rr.subprocess, "Popen", FakePopen)
+        rr.start(rig.ctx)
+        rr.start(rig.ctx)
+    ((command, kwargs),) = launched
+    assert (
+        command[1].endswith("run.py")
+        and command[2:4] == ["lease", "--root"]
+        and kwargs["start_new_session"] is True
+    )
+    assert (rig.ctx.root / "driver" / "lease.pid").read_text().strip() == str(lease)
+    assert rr.lease_pid(rig.ctx) == lease
+
+
+def test_the_lease_runs_cleanup_without_removing_the_root_when_the_deadline_passes(
+    started, monkeypatch
+):
+    ctx, called = started.ctx, []
+    ctx.state.mkdir(parents=True, exist_ok=True)
+    (ctx.root / "driver" / "lease.pid").write_text(f"{os.getpid()}\n")
+    (ctx.root / "driver" / "deadline.json").write_text(
+        json.dumps({"deadline": time.time() + 0.3})
+    )
+    monkeypatch.setattr(rr, "LEASE_POLL_S", 0.05)
+    monkeypatch.setattr(
+        rr, "cleanup", lambda c: called.append((c.remove_root, time.time()))
+    )
+    rr.lease(ctx)
+    assert called and called[0][0] is False
+
+
+def test_the_lease_reads_the_deadline_again_when_it_wakes(started, monkeypatch):
+    ctx, called = started.ctx, []
+    ctx.state.mkdir(parents=True, exist_ok=True)
+    folder = ctx.root / "driver"
+    (folder / "lease.pid").write_text(f"{os.getpid()}\n")
+    first = time.time() + 0.3
+    later = first + 0.6
+    (folder / "deadline.json").write_text(json.dumps({"deadline": first}))
+    monkeypatch.setattr(rr, "LEASE_POLL_S", 0.05)
+    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(time.time()))
+    threading.Timer(
+        0.1,
+        lambda: (folder / "deadline.json").write_text(json.dumps({"deadline": later})),
+    ).start()  # a stage began
+    rr.lease(ctx)
+    assert called and called[0] >= later - 0.01
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "pid file removed",
+        "pid file names another process",
+        "lab folder gone",
+        "deadline file gone",
+    ],
+)
+def test_the_lease_stops_without_cleaning_up_when_it_was_ended_or_the_lab_is_gone(
+    started, monkeypatch, how, capsys
+):
+    ctx, called = started.ctx, []
+    ctx.state.mkdir(parents=True, exist_ok=True)
+    folder = ctx.root / "driver"
+    (folder / "deadline.json").write_text(json.dumps({"deadline": time.time() + 3600}))
+    (folder / "lease.pid").write_text(f"{os.getpid()}\n")
+    monkeypatch.setattr(rr, "LEASE_POLL_S", 0.05)
+    monkeypatch.setattr(rr, "cleanup", lambda c: called.append(1))
+    if how == "pid file removed":
+        threading.Timer(0.1, lambda: (folder / "lease.pid").unlink()).start()
+    elif how == "pid file names another process":
+        threading.Timer(0.1, lambda: (folder / "lease.pid").write_text("1\n")).start()
+    elif how == "lab folder gone":
+        shutil.rmtree(ctx.state)
+    else:
+        (folder / "deadline.json").unlink()
+    rr.lease(ctx)
+    assert called == [] and "stopping" in capsys.readouterr().out
+
+
+def test_cleanup_ends_the_lease_process_and_removes_its_pid_file(prepared):
+    rig = prepared
+    pid = rig.process("lease", "--root", str(rig.ctx.root))
+    other = rig.process("something", "else")
+    (rig.ctx.root / "driver" / "lease.pid").write_text(f"{pid}\n")
+    rr.cleanup(rig.ctx)
+    assert (
+        rig.keep[-2].wait(10) == -15 and rig.keep[-1].poll() is None
+    )  # the lease got SIGTERM, nothing else
+    assert not (rig.ctx.root / "driver" / "lease.pid").exists()
+    (rig.ctx.root / "driver" / "lease.pid").write_text(
+        f"{other}\n"
+    )  # a pid file that names no lease: nothing is killed
+    rr.cleanup(rig.ctx)
+    assert rig.keep[-1].poll() is None
+
+
+def test_the_lease_s_own_cleanup_does_not_kill_the_lease(prepared, monkeypatch):
+    rig = prepared
+    (rig.ctx.root / "driver" / "lease.pid").write_text(f"{os.getpid()}\n")
+    monkeypatch.setattr(rr, "lease_pid", lambda ctx: os.getpid())
+    rr.cleanup(rig.ctx)
+    assert rig.run_count("kill") == 0
+
+
+# ---- the one Slack message of a failed stage (opt-in: --alert-private)
+
+
+class FakeWebhook:
+    """A local server that takes the POSTs of a Slack webhook."""
+
+    def __init__(self, status=200, reply="ok"):
+        import http.server
+
+        outer = self
+        self.posts, self.status, self.reply = [], status, reply
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.posts.append((body, self.headers["User-Agent"]))
+                self.send_response(outer.status)
+                self.end_headers()
+                self.wfile.write(outer.reply.encode())
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        ).start()
+        self.url = (
+            f"http://127.0.0.1:{self.server.server_port}/services/SECRET-HOOK-TOKEN"
+        )
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def hook(tmp_path, monkeypatch):
+    for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    server = FakeWebhook()
+    private = tmp_path / "alert-lab"
+    (private / "secrets").mkdir(parents=True)
+    (private / "secrets" / "slack_webhook").write_text(server.url + "\n")
+    (private / "secrets" / "slack_webhook").chmod(0o600)
+    server.private = private
+    yield server
+    server.close()
+
+
+def test_a_failed_stage_posts_one_message_with_the_stage_the_first_line_and_the_deadline(
+    started, hook, monkeypatch
+):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
+    ((body, agent),) = hook.posts
+    due = time.strftime("%Y-%m-%d %H:%M", time.gmtime(json.loads((started.ctx.root / "driver" / "deadline.json").read_text())["deadline"]))  # fmt: skip
+    assert body["text"] == f"[rehearsal] flow FAILED: step 7: nothing happened; the lab is paused; it is cleaned up at {due} UTC unless a stage is run again."  # fmt: skip
+    assert agent == "generic-client" and "parse" in body  # slack_payload
+
+
+def test_the_message_never_carries_a_hidden_run_or_the_rest_of_the_error(
+    started, hook, monkeypatch
+):
+    def hidden(ctx):
+        raise rr.StageError(
+            "planted run H-000123 failed <@U1> https://x.example\nthe planted step is secret"
+        )
+
+    stage_that(monkeypatch, "flow", hidden)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
+    text = hook.posts[0][0]["text"]
+    assert (
+        "H-000123" not in text and "secret" not in text and "flow.failed.json" in text
+    )
+
+
+def test_the_error_text_passes_show_before_it_reaches_slack(started, hook, monkeypatch):
+    stage_that(
+        monkeypatch,
+        "flow",
+        lambda ctx: (_ for _ in ()).throw(rr.StageError("odd \u202e text \x1b[31m")),
+    )
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
+    text = hook.posts[0][0]["text"]
+    assert "\u202e" not in text and "\x1b" not in text and "&lt;U+202E&gt;" in text
+
+
+def test_nothing_is_posted_unless_the_flag_names_a_test_lab(started, hook, monkeypatch):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    assert hook.posts == []
+
+
+@pytest.mark.parametrize("fault", ["server error", "no file", "bad mode", "not https"])
+def test_a_failed_post_is_logged_without_the_webhook_and_never_hides_the_stage_failure(
+    started, hook, monkeypatch, capsys, fault
+):
+    file = hook.private / "secrets" / "slack_webhook"
+    if fault == "server error":
+        hook.status = 500
+    elif fault == "no file":
+        file.unlink()
+    elif fault == "bad mode":
+        file.chmod(0o644)
+    else:
+        file.write_text("ftp://example.org/SECRET-HOOK-TOKEN\n")
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit, match="step 7"):
+        rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
+    err = capsys.readouterr().err
+    assert (
+        "was not sent" in err
+        and "SECRET-HOOK-TOKEN" not in err
+        and rr.marked(started.ctx, "flow.failed")
+    )
+
+
+def test_the_message_says_so_when_the_pause_failed(started, hook, monkeypatch):
+    stage_that(monkeypatch, "flow", boom)
+    monkeypatch.setattr(
+        rr,
+        "lab_cli",
+        lambda ctx, *a, **k: (_ for _ in ()).throw(rr.StageError("no lab")),
+    )
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow", "--alert-private", str(hook.private)))
+    assert "NOT paused" in hook.posts[0][0]["text"]

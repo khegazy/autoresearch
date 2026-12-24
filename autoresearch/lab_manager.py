@@ -93,6 +93,7 @@ from autoresearch.sessions import (
     CHECKER_DONE,
     CHECKER_ROLES,
     MIRROR_MOUNT,
+    STALL_PAUSE_HOURS,
     AgentsConfig,
     LabManagerConfig,
     Sessions,
@@ -186,6 +187,18 @@ class LabYaml(_Keys):
     pings: PingConfig | None = None
     # None: no ``students`` section, so ``serve`` creates no postdoc, students or stand-in.
     students: StudentsConfig | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _stand_in_lab_pauses_when_stalled(cls, raw: object) -> object:
+        """In a stand-in (test) lab ``lab_manager.stall_pause_hours`` is :data:`STALL_PAUSE_HOURS` unless the file names it (even ``null``); a human professor's lab never pauses by default (D-160)."""
+        if (
+            isinstance(raw, dict)
+            and isinstance(raw.get("lab"), dict)
+            and raw["lab"].get("professor") == "stand_in"
+        ):
+            return {**raw, "lab_manager": {"stall_pause_hours": STALL_PAUSE_HOURS, **(raw.get("lab_manager") or {})}}  # fmt: skip
+        return raw
 
     @model_validator(mode="after")
     def _scripted_slots_are_for_a_test_lab(self) -> LabYaml:
@@ -740,7 +753,7 @@ async def serve(
             pinger = Pinger(
                 lab.pings, private.name, events, standin=standin, slack_webhook=webhook,
                 sendmail=str(site.mail.sendmail) if site.mail else None, mail_owner=site.mail.owner if site.mail else None,
-                inbox=root / "standin" / "inbox" if standin else None,
+                inbox=root / "standin" / "inbox" if standin else None, agent_command=lab.lab_manager.agent_command,
             )  # fmt: skip
         after_step(3)
         # Step 4: repair the notebook (a stale .git/index.lock, temporary files, records written but
