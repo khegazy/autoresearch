@@ -12,7 +12,7 @@ from pathlib import Path
 from autoresearch.lab_manager import PUBLIC_REPO
 
 HERE = Path(__file__).parent
-APPROVAL_PER_BATCH = 0.12  # node-hours, ``budget.approval.per_batch`` at phase 2: above one 2000-step trial (0.087), below the planter's F3 batch of 8 seeds (two jobs, 0.174)
+APPROVAL_PER_BATCH = 0.12  # node-hours, ``budget.approval.per_batch`` at phase 2: above one 2000-step trial (0.087), below the planter's F3 batch of 8 seeds (two jobs, 0.176)
 PREFIX = "phase2_"  # the Phase 2 scenarios in ``scenarios/``; Phase 1's have no prefix
 
 

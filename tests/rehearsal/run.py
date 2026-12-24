@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import os
 import re
 import shlex
@@ -44,7 +45,7 @@ import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
 from autoresearch.control import Reading
-from autoresearch.durable import read_jsonl
+from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.lab_manager import (
     PUBLIC_REPO,
     LockHeld,
@@ -71,7 +72,7 @@ from autoresearch.sessions import (
     free_memory_gib,
     role_of,
 )
-from autoresearch.submission import DigestConfig, Settings, SiteSettings
+from autoresearch.submission import DigestConfig, Settings, SiteSettings, Submission
 from autoresearch.trial import podman_env, utc_now, write_durable
 from build_roles import (
     APPROVAL_PER_BATCH,
@@ -106,11 +107,11 @@ MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wa
 MAX_JOBS = {
     1: 9,
     2: 24,
-}  # by phase: Slurm jobs of the whole rehearsal at most (plan Section 6.3; phase 2 adds the noise and planted runs and the checkers' tests, about 1.5 to 2.5 node-hours, test_lab.qmd Section 9a): every wait stops past it
+}  # by phase: Slurm jobs of the whole rehearsal at most; every wait stops past it. Phase 1: the 9 of plan Section 6.3. Phase 2: not derived from a job list; twice the 12 jobs of the one healthy run measured (23 Dec 2026: noise, planted, the agents' and the planter's trials, the reviewers' tests, one skeptic rerun), as room for reruns. The lab's own budget gate is the hard stop.
 MAX_NODE_HOURS = {
     1: 1.0,
     2: 2.5,
-}  # by phase: budget.project of the instance: gate 7 refuses a job past the plan's bound of 9 x 0.108 (Section 6.3)
+}  # by phase: budget.project of the instance (gate 7 refuses a job past it). Phase 1: the plan's 9 x 0.108 (Section 6.3). Phase 2: the 1.5 to 2.5 node-hours that test_lab.qmd Section 9a estimates
 PREDECESSOR = {  # the stage that must have finished before a stage runs; ``preflight`` and ``cleanup`` have none
     "prepare": "preflight", "start": "prepare", "flow": "start", "recover": "flow", "site": "recover", "digest": "site",
     "restore": "digest", "phase2": "start",
@@ -692,6 +693,8 @@ def prepare(ctx: Ctx) -> None:
                 load_config(folder)
                 Settings.model_validate(settings)
                 SiteSettings.model_validate(site)
+                if ctx.phase == 2:
+                    check_approval_split(settings, site)
             except ValueError as error:
                 raise StageError(
                     f"the derived settings are refused by the lab's models: {error}"
@@ -755,7 +758,32 @@ def prepare(ctx: Ctx) -> None:
     (ctx.private / "lab.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
     git(ctx, ctx.private, "add", "lab.yaml")
     git(ctx, ctx.private, "commit", "-q", "-m", "settings of the dress rehearsal")
+    if ctx.phase == 2:
+        check_approval_split(settings, site)
     validate_instance(ctx)
+
+
+def check_approval_split(settings: dict, site: dict) -> None:
+    """Phase 2: the derived ``budget.approval.per_batch`` must hold the planter's F3 batch and let a single trial of ``TRIAL_STEPS`` through.
+
+    Both sizes come from the lab's own ``Submission.quote`` on the derived templates, so a change of ``seconds_per_step`` or of the planter's
+    seeds fails here and not at the site run (the F3 (a) row needs the batch held for an approval).
+
+    Raises
+    ------
+    StageError
+        If one trial reserves ``per_batch`` or more, or the F3 batch reserves ``per_batch`` or less (both in milli-node-hours).
+    """
+    lab, seeds = Settings.model_validate(settings), next(s for s in load_scenarios(2)[PLANTER]["steps"] if s["name"] == "F3-submit")["args"]["seeds"]  # fmt: skip
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        quote = Submission(lab=lab, site=SiteSettings.model_validate(site), private=folder, root=folder, notebook=folder, events=JsonlLog(folder / "events.jsonl"), decisions=JsonlLog(folder / "decisions.jsonl"), clients={}, agent_state=lambda agent: "", fetch=lambda *a: "", provenance={}).quote  # fmt: skip
+        template = next(iter(lab.templates.values()))
+        single, batch = (
+            quote(template, template.max_steps, s)[1] for s in ([0], seeds)
+        )
+    if not single < lab.budget.approval.per_batch < batch:
+        raise StageError(f"budget.approval.per_batch of {lab.budget.approval.per_batch / 1000:g} node-hours must lie between one trial of {template.max_steps} steps ({single / 1000:g}) and the F3 batch of {len(seeds)} seeds ({batch / 1000:g}): change APPROVAL_PER_BATCH")  # fmt: skip
 
 
 def validate_instance(ctx: Ctx) -> None:
@@ -1023,6 +1051,34 @@ def restore(ctx: Ctx) -> None:
 # fmt: on
 
 
+def planted_failures(ctx: Ctx) -> list[str]:
+    """Name the rule that each ``planted.failed`` event of the journal breaks; an empty list if every event is tolerated.
+
+    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score cannot
+    be held to its method's bounds (they can only be checked at the acceptance run, with the lab's own steps). What the rehearsal does test is the
+    wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated only if the reason is
+    ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and, if the event carries the
+    bounds, the score is on the worse side of them (lower is better: above ``max``, which an undertrained run gives). Nothing of the
+    event's data (method, score, bounds) is returned: only the rule.
+    """
+    steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
+    rules = []
+    for event in events(ctx, "planted.failed"):
+        data = event["data"]
+        score, bounds = data.get("score"), data.get("expected")
+        rule = (
+            "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
+            else "no method matched the run" if data.get("method") is None
+            else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
+            else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)
+            else "the score is not on the worse side of the bounds" if bounds is not None and not score > bounds.get("max", math.inf)
+            else None
+        )  # fmt: skip
+        if rule:
+            rules.append(rule)
+    return rules
+
+
 # fmt: off
 def planter_items(ctx: Ctx) -> list[str]:
     """The planter's items in the order they are released (``prepare`` wrote them from the scenario in use, the public or the private one)."""
@@ -1123,10 +1179,8 @@ def phase2(ctx: Ctx) -> None:
             expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN)
     if ctx.dry_run:
         return
-    # ``wrong_answer`` is expected here (not measured, my reading): a planted method's bounds belong to the test lab's own
-    # ``evaluation.noise_run`` steps, and this instance runs it for NOISE_STEPS, so the score lies outside them. Every other reason (``bad_methods``, an unreadable score) still stops.
-    if failed := [e for e in events(ctx, "planted.failed") if e["data"].get("reason") != "wrong_answer"]:
-        raise StageError(f"planted.failed in the journal (hidden; no row expects one): {[(e['subject'], e['data'].get('reason')) for e in failed]}")
+    if broken := planted_failures(ctx):
+        raise StageError(f"planted.failed in the journal (hidden), not a tolerated one; rules broken: {broken}")
     print(f"X1, not gating: the investigations on record say {[i.verdict for i in records(Investigation)]}; that the report reached the stand-in's approval page byte for byte is read by hand")
 # fmt: on
 
