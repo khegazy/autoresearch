@@ -156,9 +156,9 @@ def test_a_rerun_of_recover_after_the_pause_ended_does_not_wait_for_the_pause_ag
     with pytest.raises(rr.StageError, match="pause is gone"):
         rr.recover(ctx)  # the owner's `resume` is slow: the stage times out
     assert rig.lab_commands == [("resume",)]
-    (
-        ctx.state / "pause.json"
-    ).unlink()  # the resume has happened by the time the lead runs the stage again
+    (ctx.state / "pause.json").unlink(
+        missing_ok=True
+    )  # the resume has happened by the time the lead runs the stage again (the rig's own resume removes it)
     for agent in rr.CAST:
         rig.agent_record(agent)
     monkeypatch.setattr(rr, "expect", real_expect)

@@ -166,9 +166,24 @@ how results are judged until you decide.
 3. Read the daily digest on `/digest` (written at `digest.time`, by default 07:00 America/Los_Angeles) and mark it
    read.
 4. If you set up pings, they arrive in batches (by default every 15 minutes). Urgent ones concern usage, the
-   allocation and security.
+   allocation and security. A lab without a `pings` section pings nobody, however long it is idle: `serve` writes one warning
+   to its log at the start, and the events file is the only record.
 5. If the agents' Claude usage reaches `usage.pause_at` (95 percent), the lab pauses every agent and resumes them on
    its own when the usage falls. You can also run `resume` yourself.
+6. If the lab has nothing in flight and no student takes a turn for 30 minutes, you get `lab.idle`. While that lasts,
+   the same message comes again every hour (`lab_manager.idle_repeat_minutes`) with the total idle time and what happens
+   next. A student with no turn for 2 hours gets `agent.idle`, and that message is repeated every hour in the same way.
+7. If, in addition, nothing is in flight (a reviewer, skeptic or investigator at work counts as in flight until its own time
+   limit) and no running student has produced a trial, checkpoint, finding, report or request for half of
+   `lab_manager.stall_pause_hours`, you get `lab.stalled` (urgent), and again every hour while it lasts. A student that was
+   just started, resumed or replaced counts as having begun at that moment. In a lab with a human professor the setting is
+   `null`: the warning comes at 2 hours and the lab never pauses itself. In a stand-in (test) lab the setting is 4 hours:
+   at 4 hours the lab pauses every agent (`lab.paused`, cause `stalled`), so that a forgotten lab spends nothing, but never
+   before the warning has been out for 2 hours. Run `resume` to continue; the clock starts again from the resume.
+   A lab with a trial in flight is never paused this way.
+8. In a stand-in lab you also get `agent.no_progress`, `scorer.failed`, `lab.io_stalled` and an `agent.died` that stopped an
+   agent for repeated deaths, because the stand-in cannot fix them.
+9. Optional: [an outside alert when the lab manager itself stops](heartbeat_setup.md).
 
 ::: {.callout-warning}
 Never repeat a number from a `/hidden/<candidate>` page to the postdoc, even in other words. It would teach the agents

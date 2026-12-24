@@ -342,7 +342,7 @@ def test_a_lab_without_a_pings_section_warns_that_nothing_counts_refusals(
     lab = make_submission(tmp_path)
     with caplog.at_level(logging.WARNING):
         assert _refusal_monitor(None, lab.sub.events, None) is None
-    assert "no pings section" in caplog.text
+    assert "no pings section" in caplog.text and "nobody will be pinged" in caplog.text
 
 
 @pytest.mark.parametrize("standin", [False, True])

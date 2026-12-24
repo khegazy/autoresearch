@@ -3430,6 +3430,40 @@ which the lab does not need, and the saved file came out mode 660, which the lab
 and named mentions.
 
 
+**D-160. Nothing may sit idle or stuck without a person being told (the lead, on the owner's rulings, 24 Dec 2026).** A
+rehearsal lab sat idle for 9 hours. Its driver ended a stage on a 20-minute timeout and left the lab running; the lab raised
+`lab.idle` within 30 minutes, but a rehearsal sends the owner nothing, so it reached only the scripted stand-in's inbox; and
+the agents waiting on it never woke, because a `while pgrep -f ...` loop matches its own shell and Claude Code applies no
+timeout to a background command (investigation: Fable agent, 24 Dec 2026). The owner called the lost day unacceptable and
+asked for a mechanism in the lab. Built, in three layers:
+
+- *In the lab* (`Control.idle`, `pings.py`, `Control.heartbeat`): `lab.idle` and `agent.idle` repeat every
+  `idle_repeat_minutes` (60). A stall clock (the newest of work in flight, a running checker within its limit, a running
+  student's progress, and that student's start or resume) raises the new urgent `lab.stalled` at half of
+  `stall_pause_hours`, repeats it, and pauses the lab (cause `stalled`) at the whole time, only after a warning half the time
+  earlier and a fresh read of progress. *Owner's rulings:* `stall_pause_hours` is `null` (ping, never pause) with a human
+  professor and 4 in a stand-in or test lab; a Healthchecks.io dead-man's switch (`secrets/heartbeat_url`, one GET a
+  minute, off without the file; steps in `docs/user/heartbeat_setup.md`). The owner now also gets, in a stand-in lab,
+  `agent.no_progress`, `lab.stalled`, `scorer.failed`, `lab.io_stalled` and an `agent.died` that stopped an agent; `Pinger`
+  refuses an empty owner urgent channel outside a rehearsal. A side finding: `httpx` logged every request address at INFO,
+  so the Slack webhook was written into the lab log; that logger is now at WARNING.
+- *In the rehearsal driver* (`tests/rehearsal/run.py`): a failed stage pauses the lab (`pause --hold-queue`), keeps an
+  existing pause and its cause, writes `driver/<stage>.failed.json`, and, with `--alert-private` (the owner's ruling), posts
+  one `[rehearsal]` Slack message holding only the stage, the error's first line after `show` and the clean-up time. A
+  detached lease runs `cleanup` 3 hours after the newest stage start or successful wait. A rerun resumes only the driver's
+  own pause. The longest wait is now keyed by phase (20 minutes at phase 1, 60 at phase 2: reviews run one after another,
+  each behind its own debug job). D-156's planted tolerance now accepts a score outside its bounds on either side at
+  shortened steps (two planted runs scored better than their lower bound at 200 steps), and in exchange checks that each
+  planted run's recorded overrides begin with its case's, then its method's.
+- *In the build process*: the lead keeps a heartbeat of at most 25 minutes whenever work is outstanding; agents wait on a
+  process with `timeout 25m tail --pid=<pid> -f /dev/null`, never on marker files or `pgrep -f`, with a hard deadline.
+
+Reviewed adversarially three times (3 high and 4 medium, then 4 medium, then 2 medium and 3 low; all fixed, with the reviewers' strict tests kept). The last round made three rules: a rerun of the driver resumes only the pause it made itself (its failed marker records that pause's `since`), a cycle in which a check of the lab's work failed never pauses the lab (the failure may hide running work), and the stall check runs behind the same guard as the other checks, so its failure cannot silence `lab.idle`. Not solved: the leaked `squashfuse_ll`
+mounts of removed containers (no documented safe cleanup; ask NERSC). *Reverse if:* false `lab.stalled` warnings or pauses
+on a lab that is working (then a longer value, or count a student's tool turns as progress); a rehearsal that needs more
+than 3 hours without a successful wait.
+
+
 **D-161. The test lab's hidden cases are set independently of the builder (Q-TEST-1 (b); 24 Dec 2026).** The owner had an
 independent agent choose the hidden case set `full-v2`, and a second independent agent review it; the lead took no part in
 the choice and does not read the private files that hold it (`hidden_cases.yaml`, `hidden/`, `measurements/`,
@@ -3449,6 +3483,20 @@ its subagents do not open `<root>/private/`, the `trials/L-*` and `trials/H-*` f
 hidden events of a rehearsal; (3) the planted methods must be measured again if the trial image's digest changes, because
 their bounds rest on runs that repeat bit for bit. *Reverse if:* the owner replaces the set himself, or acts on a finding
 in the review file.
+
+**D-162. The Phase 2 site rehearsal with the private planter passes (J6b; the lead, 24 Dec 2026).** On its fourth attempt
+`run phase2` passed (39 min 52 s, 12 debug jobs, 0.086 node-hours; 0.27 over all four attempts, under the 1.5 cap), on the
+private planter and checker scenarios and the new hidden case set `full-v2` (D-161). Every row the driver checks passed:
+OV, F1 (a)/(b), F2, F3 (a)/(b), F4, F5 (a)/(b), the review-test and skeptic-rerun jobs, and the planted-failure gate with
+the wiring check of D-160. X1 was read by hand: the investigation was submitted (`reject`) and the postdoc raised a
+`criteria_change` approval that quotes it. The T rows' range checks stay for the acceptance run at the lab's own steps
+(D-156). What the four attempts found, all fixed: (1) the private checker scenarios had missed the public fixes of 23 Dec
+(`rv-wait` without `invalid`, no `sk-rerun`), so each early review ran to its 90-minute limit; the driver now refuses such a
+scenario at `prepare`; (2) reviews run one after another, each behind its own debug job, so a 20-minute gate cannot hold
+when the queue is busy (60 minutes at phase 2 now); (3) planted runs at 200 steps can score better than their lower bound,
+so the tolerance covers both sides, with the wiring check in exchange; (4) the 9-hour idle of the first attempt (D-160).
+*Reverse if:* never; rerun it when the planter, the checkers' scenarios or the driver change.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

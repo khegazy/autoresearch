@@ -293,7 +293,7 @@ def readable(rig, tmp_path) -> dict[str, str]:
     )  # a copy of the lab's journal: the pinger keeps its place beside it
     shutil.copy(rig.p.events.path, journal.path)
     owner, now = pings.Channels(normal=[], urgent=[]), [time.time()]
-    pinger = pings.Pinger(pings.PingConfig(slack=False, audiences={"professor": pings.Channels(normal=["inbox"], urgent=["inbox"]), "owner": owner}), "sweep", journal, standin=True, inbox=tmp_path / "standin" / "inbox", clock=lambda: now[0])  # fmt: skip
+    pinger = pings.Pinger(pings.PingConfig(slack=False, audiences={"professor": pings.Channels(normal=["inbox"], urgent=["inbox"]), "owner": owner}), "sweep", journal, standin=True, inbox=tmp_path / "standin" / "inbox", clock=lambda: now[0], agent_command=["x"])  # fmt: skip
     for _ in range(2):  # the second, an hour on, sends what the first held for batching
         pinger.step()
         now[0] += 3600

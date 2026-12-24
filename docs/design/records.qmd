@@ -111,7 +111,7 @@ pages, so the header is defined once.
 `emit` appends one line to `state/events.jsonl`. This journal is the queue; `Pinger.step()`
 reads it and sends. The code keeps no queue of its own, so a crash cannot lose one.
 
-1. **Route.** `EVENTS` is the table of Section 8 (33 events): audience, urgent or not, class.
+1. **Route.** `EVENTS` is the table of Section 8 (`lab.stalled` was added by D-160): audience, urgent or not, class.
    `PingConfig.routes` overrides audience or urgency. `event_class` decides the class
    `hidden` in one place: an event is hidden if its `data.hidden` is true, and, as a second
    check that fails closed, if a hidden or lab-only id (`H-...`, `L-...`) appears in its
@@ -119,6 +119,11 @@ reads it and sends. The code keeps no queue of its own, so a crash cannot lose o
    capital letter before it, as in `AL-000123`, excludes it), because `\b` let an id after
    a line break, an underscore or a letter through (review WP10). Hidden events always go to the owner and to no
    agent-facing channel (R3-18). The digest never includes them.
+   In a stand-in lab the owner events of the classes `operations` and `research` go to the stand-in's inbox, except
+   those it cannot fix (D-160): `scorer.failed`, `lab.io_stalled`, an `agent.died` that stopped the agent after repeated
+   deaths (`data.cause: crash_loop`) and `pings.channel_failed`, which stay with the owner; and `lab.idle`, `agent.idle`,
+   `lab.stalled` and `agent.no_progress` (`ALSO_TO_OWNER`) go to both. `Pinger` refuses an empty `audiences.owner.urgent`, except
+   where `lab_manager.agent_command` is set (a rehearsal, whose driver plays the owner).
 2. **Group.** Events for the owner are grouped by (event, agent, rule or cause, audience).
    The first goes at once. Later ones are held and sent as one event with a count, at most
    one per 10 minutes (one per hour for `lab.paused`). The audience is in the key because two

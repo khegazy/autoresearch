@@ -883,15 +883,19 @@ def test_five_attack_refusals_at_the_proxy_pause_the_agent_through_serves_monito
     """Revision 5, R5-1: ``serve`` passes the refusal monitor to the proxy, so refusals are counted and an attacker is paused."""
     make_lab(lab, "postdoc")
     config = yaml.safe_load((lab.private / "lab.yaml").read_text())
-    quiet = {
+    quiet = {"normal": [], "urgent": []}
+    reached = {
         "normal": [],
-        "urgent": [],
-    }  # no channel is set up in this lab; the journal still holds the events
+        "urgent": ["slack"],
+    }  # D-160: the owner must be reachable; the webhook is a closed loopback port, so every send fails quietly and the journal still holds the events
     config["pings"] = {
-        "slack": False,
-        "audiences": {"professor": quiet, "owner": quiet},
+        "slack": True,
+        "audiences": {"professor": quiet, "owner": reached},
         "attack_refusals_pause": 5,
     }
+    (lab.private / "secrets").mkdir(exist_ok=True)
+    (lab.private / "secrets" / "slack_webhook").write_text("http://127.0.0.1:9/hook\n")
+    (lab.private / "secrets" / "slack_webhook").chmod(0o600)
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
     commit_config(lab)
     lab.sockets = start(lab.private, base=lab.holder)

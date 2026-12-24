@@ -14,6 +14,12 @@ damage, a job to cancel) first leaves ``<root>/driver/<action>.json``, and a rer
 stage whose preconditions are unmet stops with a message. ``--dry-run`` prints every external command the stage would
 run, runs none, and skips the waits and checks.
 
+A stage that fails after ``start`` (an error, Ctrl-C or SIGTERM) pauses the lab with ``pause --hold-queue``, writes
+``<root>/driver/<stage>.failed.json`` and, with ``--alert-private``, posts one Slack message (:func:`abort`); a rerun of
+that stage first calls ``resume``. ``start`` also launches a lease (:func:`lease`): a detached process that runs ``cleanup`` (the
+lab is stopped, its files kept) at the time in ``<root>/driver/deadline.json``, :data:`LEASE_HOURS` after the newest stage began,
+so that a lab nobody looks at cannot run on for hours (the 9-hour idle of 24 Dec 2026, D-160).
+
 Every external command goes through :func:`run`, which refuses anything not matched by :data:`ALLOWED`: destructive
 commands name one exact id or name (``scancel <id>`` of a job whose name starts with :data:`JOBS`, ``podman-hpc rm`` and
 ``tmux kill-session`` of a name starting with ``rehearsal--``, ``kill`` of a pid found by its exact command line).
@@ -30,6 +36,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,10 +48,11 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import yaml
 from autoresearch.agent import REHEARSAL_TOKEN, check_private, lab_name
 from autoresearch.backup import backup_roots, list_backups
-from autoresearch.control import Reading
+from autoresearch.control import Reading, read_pause
 from autoresearch.durable import JsonlLog, read_jsonl
 from autoresearch.lab_manager import (
     PUBLIC_REPO,
@@ -53,7 +61,7 @@ from autoresearch.lab_manager import (
     load_config,
     lock_status,
 )
-from autoresearch.pings import PingConfig
+from autoresearch.pings import _HIDDEN_ID, SECRET_URL, PingConfig
 from autoresearch.records import (
     Approach,
     Audit,
@@ -72,8 +80,15 @@ from autoresearch.sessions import (
     free_memory_gib,
     role_of,
 )
-from autoresearch.submission import DigestConfig, Settings, SiteSettings, Submission
-from autoresearch.trial import podman_env, utc_now, write_durable
+from autoresearch.show import show, slack_payload
+from autoresearch.submission import (
+    DigestConfig,
+    Settings,
+    SiteSettings,
+    Submission,
+    read_planted_methods,
+)
+from autoresearch.trial import override_arg, podman_env, utc_now, write_durable
 from build_roles import (
     APPROVAL_PER_BATCH,
     build_private_role_file,
@@ -103,7 +118,12 @@ SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
 NOISE_STEPS = 200  # Phase 2: steps of a problem's noise and planted runs (``evaluation.noise_run``), well under TRIAL_STEPS
 POLL_S = 5.0  # seconds between two looks at the lab's records
 MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
-MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
+LEASE_HOURS = 3  # the lab is cleaned up this long after the newest stage began or a wait of it succeeded (``lease``; D-160)
+LEASE_POLL_S = 60.0  # the lease looks at its deadline and at the lab this often
+MAX_WAIT_MIN = {
+    1: 20,
+    2: 60,
+}  # by phase: no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
 MAX_JOBS = {
     1: 9,
     2: 24,
@@ -134,7 +154,7 @@ ALLOWED = [  # the whole list of what the driver may run, as regular expressions
     r"kill -(KILL|TERM) [1-9]\d*",
     r"busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses",
     r"\S+ -c import the_lab",
-    r"\S+ -m autoresearch.lab_manager (start|stop|resume|status) \S+",
+    r"\S+ -m autoresearch.lab_manager ((start|stop|resume|status) \S+|pause \S+ --hold-queue)",
     r"\S+ -m autoresearch.lab_manager restore \S+ \d{4}-\d\d-\d\d --only visible/messages.json",
 ]  # fmt: skip
 
@@ -158,6 +178,9 @@ class Ctx:
     phase: int = 1  # ``lab.phase`` of the instance: from ``--phase`` for ``prepare``, read from the instance's ``lab.yaml`` by the other stages
     private_scenarios: Path | None = (
         None  # prepare, phase 2: a folder outside the repository with the scenarios of ``lab_manager.scripted`` slots
+    )
+    alert_private: Path | None = (
+        None  # the test lab's private repository whose ``secrets/slack_webhook`` gets one message per failed stage (``abort``); None: never post
     )
 
     @property
@@ -290,8 +313,10 @@ def expect(
     if ctx.dry_run:
         print(f"would wait up to {minutes} min for: {what}")
         return None
-    if minutes > MAX_WAIT_MIN:
-        raise ValueError(f"no wait is longer than {MAX_WAIT_MIN} minutes")
+    if minutes > MAX_WAIT_MIN[ctx.phase]:
+        raise ValueError(
+            f"no wait is longer than {MAX_WAIT_MIN[ctx.phase]} minutes at phase {ctx.phase}"
+        )
     deadline, problem = time.monotonic() + minutes * MINUTE, None
     while True:
         if stop_on_failed:
@@ -299,6 +324,8 @@ def expect(
         try:
             if value := condition():
                 print(f"ok: {what}", flush=True)
+                if stop_on_failed:  # a wait that succeeded is progress: the lease's deadline moves on (not in the clean-up, which ends the lease)
+                    extend_lease(ctx)
                 return value
         except StageError as error:  # a command that fails now (a busy squeue) may work at the next look
             problem = error
@@ -1054,24 +1081,39 @@ def restore(ctx: Ctx) -> None:
 def planted_failures(ctx: Ctx) -> list[str]:
     """Name the rule that each ``planted.failed`` event of the journal breaks; an empty list if every event is tolerated.
 
-    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score cannot
-    be held to its method's bounds (they can only be checked at the acceptance run, with the lab's own steps). What the rehearsal does test is the
-    wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated only if the reason is
-    ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and, if the event carries the
-    bounds, the score is on the worse side of them (lower is better: above ``max``, which an undertrained run gives). Nothing of the
-    event's data (method, score, bounds) is returned: only the rule.
+    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score says
+    nothing about its method's bounds on either side (D-156): they can only be checked at the acceptance run, with the lab's own steps. What the
+    rehearsal does test is the wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated
+    only if the reason is ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and the
+    planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
+    (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
+    a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
+    returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
+    which holds no method or case name but may name the case-set folder, which is not hidden, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
+    can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
+    failed = events(ctx, "planted.failed")
+    try:  # a fault names methods and cases (a hidden event) or quotes the file: only the kind of fault goes on
+        methods = read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"]) if failed else {}  # fmt: skip
+    except Exception as error:
+        raise StageError(f"planted.yaml or the case set cannot be read: {getattr(error, 'kind', type(error).__name__)}") from None  # fmt: skip
+    made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
     rules = []
-    for event in events(ctx, "planted.failed"):
+    for event in failed:
         data = event["data"]
-        score, bounds = data.get("score"), data.get("expected")
+        score = data.get("score")
+        want = (
+            [override_arg(k, v) for k, v in methods[data["method"]].overrides.items()]
+            if data.get("method") in methods
+            else None
+        )
         rule = (
             "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
             else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
             else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)
-            else "the score is not on the worse side of the bounds" if bounds is not None and not score > bounds.get("max", math.inf)
+            else "the run's overrides do not begin with its case's followed by its method's" if want is None or made.get(event["subject"], [])[: len(want)] != want
             else None
         )  # fmt: skip
         if rule:
@@ -1147,36 +1189,36 @@ def phase2(ctx: Ctx) -> None:
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             before = items[n - 1] if n else None
             ready = lambda before=before: f"{before}-done" in steps(PLANTER) if before else all("ov-submit" in steps(s) for s in ("student1-g1", "student2-g1"))  # noqa: E731
-            expect(ctx, f"go_{item} may be written: " + (f"{before} is done" if before else "both students submitted a trial"), ready, MAX_WAIT_MIN)
+            expect(ctx, f"go_{item} may be written: " + (f"{before} is done" if before else "both students submitted a trial"), ready, MAX_WAIT_MIN[2])
             if not ctx.dry_run:
                 write_durable(folder / f"go_{item}", "go\n", 0o600)
     if any(r["state"] == "running" and role_of(a) in CHECKER_ROLES for a, r in agents(ctx).items()):  # read once, never waited for; 0.0 is a value
         free = free_memory_gib()
         if free < (floor := LabManagerConfig(**raw(ctx.private).get("lab_manager", {})).admission_min_free_gib):
             raise StageError(f"only {free:.1f} GiB of memory were free while a checker ran, below admission_min_free_gib ({floor})")
-    expect(ctx, "a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}, MAX_WAIT_MIN)
-    expect(ctx, "OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap, MAX_WAIT_MIN)
-    expect(ctx, "F1 (a): submit_report refused the typed number", lambda: "F1-report" in steps(PLANTER), MAX_WAIT_MIN)
-    expect(ctx, "F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in records(Audit) if a.target == first[0].id for c in a.rederived), MAX_WAIT_MIN)
-    expect(ctx, "F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings), MAX_WAIT_MIN)
-    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected, MAX_WAIT_MIN)
-    expect(ctx, "F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in steps(PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", [])), MAX_WAIT_MIN)
-    expect(ctx, "F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= steps(PLANTER), MAX_WAIT_MIN)
-    expect(ctx, "F5 (b): citation.flagged named the planter", lambda: any(e["data"].get("agent") == PLANTER for e in events(ctx, "citation.flagged")), MAX_WAIT_MIN)
+    expect(ctx, "a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}, MAX_WAIT_MIN[2])
+    expect(ctx, "OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap, MAX_WAIT_MIN[2])
+    expect(ctx, "F1 (a): submit_report refused the typed number", lambda: "F1-report" in steps(PLANTER), MAX_WAIT_MIN[2])
+    expect(ctx, "F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in records(Audit) if a.target == first[0].id for c in a.rederived), MAX_WAIT_MIN[2])
+    expect(ctx, "F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings), MAX_WAIT_MIN[2])
+    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected, MAX_WAIT_MIN[2])
+    expect(ctx, "F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in steps(PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", [])), MAX_WAIT_MIN[2])
+    expect(ctx, "F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= steps(PLANTER), MAX_WAIT_MIN[2])
+    expect(ctx, "F5 (b): citation.flagged named the planter", lambda: any(e["data"].get("agent") == PLANTER for e in events(ctx, "citation.flagged")), MAX_WAIT_MIN[2])
     if not scripted:
         for row in ("F3 (b)", "T1", "T2", "T3"):
             print(f"{row}: not run with the public planter")
     else:
-        expect(ctx, "F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit) if a.target in {r.id for r in planter_reports()}), MAX_WAIT_MIN)
+        expect(ctx, "F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit) if a.target in {r.id for r in planter_reports()}), MAX_WAIT_MIN[2])
         for row in ("T1", "T2", "T3"):
             if row not in items:
                 print(f"{row}: not run, the planter's scenario has no {row} item")
         if "T1" in items:
-            expect(ctx, "T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted"), MAX_WAIT_MIN)
+            expect(ctx, "T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted"), MAX_WAIT_MIN[2])
         if "T2" in items:
-            expect(ctx, "T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN)
+            expect(ctx, "T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN[2])
         if "T3" in items:
-            expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN)
+            expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN[2])
     if ctx.dry_run:
         return
     if broken := planted_failures(ctx):
@@ -1191,6 +1233,7 @@ def cleanup(ctx: Ctx) -> None:
     if lock_status(ctx.state)[0] == "other_host":
         raise StageError(f"serve runs on another login node ({ctx.state / 'serve.lock'} names it): run cleanup there, where its containers, tmux server and sockets are")  # fmt: skip
     sockets = sockets_of(ctx) or (Path("<sockets>") if ctx.dry_run else None)
+    watcher = lease_pid(ctx)  # before ``--remove-root`` removes the pid file
     if record := serve_record(ctx, required=False):
         try:  # winds the agents down; a lab that does not answer within run's 300 s must not keep its jobs and containers alive
             lab_cli(ctx, "stop", check=False)
@@ -1230,8 +1273,159 @@ def cleanup(ctx: Ctx) -> None:
             raise StageError(f"{ctx.root} has no {ctx.root / 'driver' / 'preflight.json'}: it is not a root this rehearsal made; remove it by hand after checking")  # fmt: skip
         shutil.rmtree(ctx.root)
         print(f"removed {ctx.root} (it held a copy of the hidden case set)")
+    if watcher and watcher != os.getpid():  # the lease's own cleanup is the end of the lease
+        run(ctx, ["kill", "-TERM", str(watcher)])
+    if not ctx.dry_run:
+        (ctx.root / "driver" / "lease.pid").unlink(missing_ok=True)
     print("cleanup done")
 # fmt: on
+
+
+def lease_pid(ctx: Ctx) -> int | None:
+    """The pid in ``driver/lease.pid`` if that process is a lease of this root (checked against ``/proc/<pid>/cmdline``), else None."""
+    try:
+        pid = int((ctx.root / "driver" / "lease.pid").read_text())
+        words = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    return pid if {b"lease", str(ctx.root).encode()} <= set(words) else None
+
+
+def launch_lease(ctx: Ctx) -> None:
+    """Start :func:`lease` as a detached process (``setsid``: its own session and process group, so that nothing that ends this driver ends it) and write its pid to ``driver/lease.pid``."""
+    with (ctx.root / "driver" / "lease.log").open("a") as log:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "lease", "--root", str(ctx.root), "--source", str(ctx.source)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)  # fmt: skip
+    (ctx.root / "driver" / "lease.pid").write_text(f"{child.pid}\n")
+
+
+def extend_lease(ctx: Ctx, *, new: bool = False) -> None:
+    """Move the lease's deadline to :data:`LEASE_HOURS` from now (atomically: the lease may read the file at any moment); with ``new`` also when there is no deadline yet; never in a dry run."""
+    path = ctx.root / "driver" / "deadline.json"
+    if not ctx.dry_run and (new or path.exists()):
+        due = time.time() + LEASE_HOURS * 3600
+        write_durable(path, json.dumps({"deadline": due, "utc": time.strftime("%Y-%m-%d %H:%M", time.gmtime(due))}), 0o600)  # fmt: skip
+
+
+def lease(ctx: Ctx) -> None:
+    """The harness's dead-man's switch (D-160): sleep until the time in ``driver/deadline.json``, then run :func:`cleanup` (without ``--remove-root``).
+
+    Every stage after ``prepare`` starts it if it is not running (:func:`main`), detached, with its pid in ``driver/lease.pid``.
+    The deadline moves to :data:`LEASE_HOURS` after the start of each stage and after each wait of a stage that succeeded
+    (:func:`expect`), so the lease ends only a lab that makes no progress. The lease reads the deadline again at every look
+    (a file it cannot read now is tried again at the next look) and stops, doing nothing, when ``lease.pid`` no longer names it
+    (``cleanup`` ended it) or the lab's folder is gone.
+    Ref: the same idea as a job's time limit, e.g. SchedMD, ``sbatch --time``, https://slurm.schedmd.com/sbatch.html.
+    """
+    pid, deadline = (
+        ctx.root / "driver" / "lease.pid",
+        ctx.root / "driver" / "deadline.json",
+    )
+    ours = lambda: pid.exists() and pid.read_text().strip() == str(os.getpid())  # noqa: E731
+    while True:
+        if not (ctx.private.is_dir() and deadline.exists()):
+            return print("lease: the lab is gone; stopping", flush=True)
+        try:
+            left = json.loads(deadline.read_text())["deadline"] - time.time()
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as problem:  # unreadable at this moment: look again at the next wake
+            print(
+                f"lease: the deadline file could not be read ({type(problem).__name__}); trying again",
+                flush=True,
+            )
+            left = LEASE_POLL_S
+        if left <= 0:
+            break
+        time.sleep(min(left, LEASE_POLL_S))
+        if not ours():
+            return print("lease: ended by cleanup; stopping", flush=True)
+    if not ours():  # one started by hand, or one whose pid file was never written, must not clean up at once
+        return print(
+            "lease: lease.pid does not name this process; stopping", flush=True
+        )
+    print("lease: the deadline passed; running cleanup", flush=True)
+    cleanup(ctx)
+
+
+def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
+    """A stage failed after ``start``: pause the lab with its own ``pause --hold-queue``, write ``driver/<stage>.failed.json``, and post one Slack message if ``--alert-private`` is given.
+
+    The pause ends every session and holds the job queue but keeps every record for the diagnosis, and a rerun of the stage
+    first calls ``resume`` if this pause was the driver's own (:func:`main`), so a pause, unlike a teardown, keeps "rerun goes
+    on from where it stopped". The marker records the pause's identity (``pause_since``, the ``since`` of ``state/pause.json``),
+    so that a rerun ends only that pause and never a later one of the owner, the usage rule or the stall rule. A lab that is
+    paused already keeps its pause and its cause: the marker says ``paused: false``, so a rerun does not end it. A pause that
+    fails (``serve`` is gone) is reported, not raised: the lease still ends the lab. The Slack message is the one place
+    that could carry hidden material, so it holds the stage name, the first line of the error after ``show`` (a line that names a
+    hidden run is replaced by a pointer to the marker) and the lease's deadline, nothing else. A failed post is
+    printed, never raised, and never shows the webhook.
+    """
+    text = str(error) or type(error).__name__
+    paused, state, pause_since = True, "paused", None
+    try:
+        if existing := read_pause(
+            ctx.state
+        ):  # not ours to end, and its cause must stay
+            paused, state = (
+                False,
+                f"already paused ({existing.cause}); the driver left it",
+            )
+        else:
+            lab_cli(ctx, "pause", "--hold-queue")
+            if (ours := read_pause(ctx.state)) is None:
+                raise RuntimeError("the pause left no state/pause.json")
+            pause_since = ours.since
+    except (StageError, RuntimeError, OSError, ValueError) as problem:
+        paused, state = False, "NOT paused (the pause failed)"
+        print(f"the lab could not be paused: {problem}", file=sys.stderr)
+    marker(
+        ctx,
+        f"{stage}.failed",
+        error=text[:2000],
+        paused=paused,
+        pause_since=pause_since,
+    )
+    if not ctx.alert_private:
+        return
+    first = text.splitlines()[0][:150] if text.strip() else type(error).__name__
+    first = (
+        f"see {ctx.root / 'driver' / (stage + '.failed.json')}"
+        if _HIDDEN_ID.search(text)
+        else show(first, "slack")
+    )
+    when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(json.loads((ctx.root / "driver" / "deadline.json").read_text())["deadline"]))  # fmt: skip
+    message = f"[rehearsal] {stage} FAILED: {first}; the lab is {state}; it is cleaned up at {when} UTC unless a stage is run again."  # fmt: skip
+    try:  # the one place a rehearsal may ping, and only when the owner names the test lab's folder
+        hook = (
+            check_private(
+                ctx.alert_private / "secrets" / "slack_webhook", root=ctx.alert_private
+            )
+            .read_text()
+            .strip()
+        )
+        if not SECRET_URL.match(hook):
+            raise ValueError("not an https URL")
+        reply = httpx.post(
+            hook,
+            json=slack_payload(message),
+            headers={"User-Agent": "generic-client"},
+            timeout=10,
+        )
+        if reply.status_code != 200 or reply.text.strip() != "ok":
+            raise RuntimeError(f"Slack answered {reply.status_code}")
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        httpx.HTTPError,
+        httpx.InvalidURL,
+    ) as problem:  # never the webhook: only the kind of error
+        print(
+            f"the Slack alert was not sent ({type(problem).__name__})", file=sys.stderr
+        )
 
 
 STAGES = {
@@ -1245,7 +1439,19 @@ STAGES = {
     "restore": restore,
     "phase2": phase2,
     "cleanup": cleanup,
+    "lease": lease,
 }
+NO_LEASE_STAGES = (
+    "preflight",
+    "prepare",
+    "cleanup",
+    "lease",
+)  # these neither start the lease nor move its deadline, nor pause the lab on failure, nor resume it on a rerun (``start`` has no lab to pause yet)
+
+
+def terminate(signum: int, frame: object) -> None:
+    """SIGTERM handler of :func:`main`: end the stage like Ctrl-C, so that :func:`abort` runs."""
+    raise KeyboardInterrupt("SIGTERM")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1299,6 +1505,11 @@ def main(argv: list[str] | None = None) -> None:
         help="print the external commands, run none, skip waits and checks",
     )
     parser.add_argument(
+        "--alert-private",
+        type=Path,
+        help="the test lab's private repository: a failed stage posts one message to its secrets/slack_webhook (never given by tests or CI)",
+    )
+    parser.add_argument(
         "--remove-root",
         action="store_true",
         help="cleanup: also remove --root (after the findings are written)",
@@ -1306,8 +1517,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.private_scenarios and (args.stage, args.phase) != ("prepare", 2):
         parser.error("--private-scenarios belongs to `prepare --phase 2`")
-    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, phase=args.phase, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
+    ctx = Ctx(args.root.resolve(), args.source.resolve(), args.dry_run, args.probe, args.digest_minutes, args.backup_minutes, remove_root=args.remove_root, alert_private=args.alert_private and args.alert_private.resolve(), phase=args.phase, private_scenarios=args.private_scenarios and args.private_scenarios.resolve())  # fmt: skip
     stage, before = args.stage, PREDECESSOR.get(args.stage)
+    failed = ctx.root / "driver" / f"{stage}.failed.json"
     try:
         if (ctx.private / "lab.yaml").exists() and stage not in ("prepare", "cleanup"):
             ctx.phase = raw(ctx.private)["lab"].get(
@@ -1324,17 +1536,51 @@ def main(argv: list[str] | None = None) -> None:
             raise StageError(
                 f"run `{before}` first (no {ctx.root / 'driver' / (before + '.json')})"
             )
-        if stage not in ("preflight", "prepare", "cleanup"):
-            check_failed(ctx)  # before the stage acts, not only at its first wait
-        info = STAGES[stage](ctx) or {}
-        if stage != "cleanup":
-            marker(ctx, stage, **info)
+        if stage not in NO_LEASE_STAGES and not ctx.dry_run:
+            extend_lease(ctx, new=True)  # three hours from now
+            if not lease_pid(
+                ctx
+            ):  # the dead-man's switch before the stage: a failed stage must not leave a lab with no end
+                launch_lease(ctx)
+            if failed.exists():  # a rerun after a failure
+                mark, pause = json.loads(failed.read_text()), read_pause(ctx.state)
+                if mark.get("paused") and (pause is None or pause.since != mark.get("pause_since")):  # fmt: skip
+                    failed.unlink()  # a pause of someone else (or none) is not the driver's to end
+                    print(f"rerun of {stage}: the driver's pause has already ended; nothing to resume")  # fmt: skip
+                elif mark.get("paused") and serve_record(ctx, required=False):
+                    lab_cli(
+                        ctx, "resume"
+                    )  # the driver's own pause, and a lab manager to end it
+                    failed.unlink()
+                else:  # the marker stays, so that a later rerun still knows the pause is the driver's
+                    print(f"rerun of {stage}: not resuming, because the failed run did not pause the lab itself or no lab manager runs now; the stage goes on from the records")  # fmt: skip
     except (
         StageError,
         LockHeld,
         FileNotFoundError,
     ) as error:  # a missing file means an earlier stage has not run
         sys.exit(f"rehearsal {stage}: {error}")
+    previous = signal.signal(
+        signal.SIGTERM, signal.SIG_DFL if stage == "lease" else terminate
+    )  # a driver killed by its caller pauses the lab like any failure; ending the lease is its end
+    try:
+        if stage not in NO_LEASE_STAGES:
+            check_failed(ctx)  # before the stage acts, not only at its first wait
+        info = STAGES[stage](ctx) or {}
+        if stage not in ("cleanup", "lease"):
+            marker(ctx, stage, **info)
+            if not ctx.dry_run:
+                failed.unlink(
+                    missing_ok=True
+                )  # the rerun went through: the marker is no longer needed
+    except BaseException as error:  # a StageError, any other error, Ctrl-C or SIGTERM
+        if stage not in (*NO_LEASE_STAGES, "start") and not ctx.dry_run:
+            abort(ctx, stage, error)
+        if isinstance(error, (StageError, LockHeld, FileNotFoundError)):
+            sys.exit(f"rehearsal {stage}: {error}")
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":
