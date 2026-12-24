@@ -165,8 +165,18 @@ class LabPaths(_Keys):
     @field_validator("backup_dir")
     @classmethod
     def _resolved(cls, path: Path) -> Path:
-        """Follow every link above the backup folder once, here: ``$HOME`` is a link on some sites, and the parent checks of :func:`~autoresearch.agent.check_private` need the real parent."""
-        return path.resolve()
+        """Follow every link above the backup folder once, here: ``$HOME`` is a link on some sites, and the parent checks of :func:`~autoresearch.agent.check_private` need the real parent. The last component is left alone, so a backup folder that is itself a link is still refused."""
+        if path.name == "..":
+            raise ValueError(f"{path} must name the backup folder, not end in '..'")
+        try:
+            return path.parent.resolve() / path.name
+        except (
+            RuntimeError,
+            OSError,
+        ) as error:  # a link loop is a RuntimeError in Python 3.12
+            raise ValueError(
+                f"{path} cannot be resolved ({error}): look for a link loop in the path"
+            ) from None
 
 
 class StudentsConfig(_Keys):

@@ -1542,17 +1542,37 @@ def test_start_refuses_a_backup_folder_whose_parent_others_can_write(lab):
         lab.private.chmod(0o700)
 
 
-def test_backup_dir_is_resolved_when_lab_yaml_is_loaded(lab):
-    """A path through a link (``$HOME`` is one on some sites) is followed once, at load."""
+def test_backup_dir_follows_a_link_above_it_but_not_one_at_its_end(lab):
+    """A path through a link (``$HOME`` is one on some sites) is followed once, at load; a backup folder that is itself a link is refused at start."""
     make_lab(lab, "postdoc")
     (lab.private.parent / "linked").symlink_to(lab.private)
+
+    def write(backup_dir):
+        config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+        config["paths"]["backup_dir"] = str(backup_dir)
+        (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+
+    write(lab.private.parent / "linked" / "backups")
+    assert load_config(lab.private)[0].paths.backup_dir == (lab.private / "backups").resolve()  # fmt: skip
+    (lab.private / "real_backups").mkdir(mode=0o700)
+    (lab.private / "backups").symlink_to(lab.private / "real_backups")
+    write(lab.private / "backups")
+    with pytest.raises(ValueError, match="folder of yours"):
+        start(lab.private)  # the link itself, not a folder
+    write(lab.private / "backups" / "..")
+    with pytest.raises(ValidationError, match="not end in"):
+        load_config(lab.private)
+
+
+def test_a_link_loop_in_backup_dir_is_a_plain_lab_yaml_error(lab):
+    make_lab(lab, "postdoc")
+    (lab.private / "a").symlink_to(lab.private / "b")
+    (lab.private / "b").symlink_to(lab.private / "a")
     config = yaml.safe_load((lab.private / "lab.yaml").read_text())
-    config["paths"]["backup_dir"] = str(lab.private.parent / "linked" / "backups")
+    config["paths"]["backup_dir"] = str(lab.private / "a" / "backups")
     (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
-    assert (
-        load_config(lab.private)[0].paths.backup_dir
-        == (lab.private / "backups").resolve()
-    )
+    with pytest.raises(ValidationError, match="cannot be resolved"):
+        load_config(lab.private)
 
 
 def test_lab_yaml_without_a_backup_dir_is_refused(lab):

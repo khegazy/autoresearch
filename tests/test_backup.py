@@ -225,23 +225,31 @@ def test_a_backup_and_a_restore_refuse_a_parent_folder_that_group_or_others_can_
 def test_a_restore_refuses_a_copy_that_differs_from_the_manifest(
     roots, backups, monkeypatch
 ):
-    """The backup changed after the restore read it: the copy is checked against the manifest's SHA-256 before it replaces anything."""
+    """The backup changed after the restore read it: every copy is checked against the manifest's SHA-256 before anything in the live lab is moved or replaced."""
     backup(roots, backups, "2026-12-13", keep=3)
-    target = roots["visible"] / "messages.json"
-    target.write_text("changed after the backup\n")
+    (roots["visible"] / "messages.json").write_text("changed after the backup\n")
+    (roots["visible"] / "new_since_backup.txt").write_text("new\n")
+    (
+        roots["state"] / "events.jsonl"
+    ).unlink()  # one file to put back, one changed, one new
+    live = {
+        p: p.read_bytes() for r in roots.values() for p in r.rglob("*") if p.is_file()
+    }
     copy = backup_module._copy
 
     def corrupt(source, target, mode):
         copy(source, target, mode)
-        with target.open("ab") as handle:
-            handle.write(b"x")
+        if target.name == "messages.json":
+            with target.open("ab") as handle:
+                handle.write(b"x")
 
     monkeypatch.setattr(backup_module, "_copy", corrupt)
     with pytest.raises(backup_module.BackupError, match="differs from the manifest"):
         restore(roots, backups, "2026-12-13")
-    assert not target.exists() and not list(
-        target.parent.glob("*.tmp.*")
-    )  # nothing put in its place
+    assert {
+        p: p.read_bytes() for r in roots.values() for p in r.rglob("*") if p.is_file()
+    } == live  # the live lab is untouched, no temporary file left
+    assert not (backups / "lost").exists() and not list(backups.glob("*.restoring"))
 
 
 # ---------------------------------------------------------------- what is left out of a copy
@@ -685,7 +693,9 @@ def test_an_interrupted_restore_says_so_and_running_it_again_finishes(
 
     def failing(source, target, file_mode):
         count.append(1)
-        if len(count) == 2:
+        if (
+            len(count) == 4
+        ):  # two copies into the staging folder, then the second put back into the lab
             raise OSError(5, "I/O error")
         real(source, target, file_mode)
 

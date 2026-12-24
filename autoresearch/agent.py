@@ -230,8 +230,9 @@ def check_private(
     folder an env file is made in. With ``root`` (a lab's private repository, ``<pa>/private/<lab>``, or ``<pa>/private`` for the Claude token),
     every folder from ``root`` down to ``path`` must be a real folder too: a ``secrets`` folder that is a link
     to a folder anyone can list would otherwise pass. The parents above ``root`` may be links (the home path of a site goes through one).
-    With ``private_parent`` the folder holding ``path`` (followed, so give a resolved path) must be yours and not writable by group or
-    others (read is allowed): whoever can write there can rename ``path`` and put a folder of their own in its place.
+    With ``private_parent`` the folder holding ``path`` (followed, so give a resolved parent) must be yours and not writable by group or
+    others (read is allowed), or have the sticky bit and belong to you or to root: whoever can write in it can otherwise rename ``path``
+    and put a folder of their own in its place.
 
     Raises
     ------
@@ -239,7 +240,8 @@ def check_private(
         If the path is a link or of another kind, belongs to another user, or has any group
         or other permission bit (mode 600 for a file, 700 for a folder); or, with ``root``, if it is not
         under ``root`` or a folder between ``root`` and it (``root`` included) is a link or not a folder; or, with
-        ``private_parent``, if the folder holding it belongs to another user or group or others can write in it.
+        ``private_parent``, if the folder holding it belongs to another user or group or others can write in it (unless it is sticky and
+        yours or root's).
     FileNotFoundError
         If it does not exist.
     """
@@ -257,12 +259,15 @@ def check_private(
                 raise ValueError(f"{parent} must be a real folder, not a link")
     if private_parent:
         info = path.parent.stat()
-        if info.st_uid != os.getuid():
-            raise ValueError(
-                f"{path.parent} must be a folder of yours: someone else could replace {path.name}"
-            )
-        if info.st_mode & 0o022:
-            raise ValueError(f"{path.parent} must not be writable by group or others, or they could replace {path.name} with their own folder: run `chmod go-w {path.parent}`")  # fmt: skip
+        if not (
+            info.st_mode & stat.S_ISVTX and info.st_uid in (0, os.getuid())
+        ):  # a sticky folder lets nobody else rename an entry of yours
+            if info.st_uid != os.getuid():
+                raise ValueError(
+                    f"{path.parent} must be a folder of yours: someone else could replace {path.name}"
+                )
+            if info.st_mode & 0o022:
+                raise ValueError(f"{path.parent} must not be writable by group or others, unless it has the sticky bit, or they could replace {path.name} with their own folder: run `chmod go-w {path.parent}`")  # fmt: skip
     return path
 
 

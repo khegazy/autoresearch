@@ -6,6 +6,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import uuid
 from pathlib import Path
 
@@ -436,6 +437,35 @@ def test_check_private_with_private_parent_refuses_a_parent_of_another_user_or_o
 
     monkeypatch.setattr(Path, "stat", other_owner)
     with pytest.raises(ValueError, match="folder of yours"):
+        check_private(folder, folder=True, private_parent=True)
+    monkeypatch.undo()
+
+    def seen_as(mode, uid):  # the parent, with another mode and owner
+        def fake(self, **kwargs):
+            info = real(self, **kwargs)
+            if self != folder.parent:
+                return info
+            return os.stat_result(
+                (mode, info.st_ino, info.st_dev, info.st_nlink, uid, *tuple(info)[5:])
+            )
+
+        return fake
+
+    for uid in (
+        os.getuid(),
+        0,
+    ):  # a sticky, world-writable folder of yours or of root's: nobody else can rename an entry of yours
+        monkeypatch.setattr(Path, "stat", seen_as(stat.S_IFDIR | 0o1777, uid))
+        assert check_private(folder, folder=True, private_parent=True) == folder
+    monkeypatch.setattr(
+        Path, "stat", seen_as(stat.S_IFDIR | 0o1777, os.getuid() + 1)
+    )  # sticky but of another user
+    with pytest.raises(ValueError, match="folder of yours"):
+        check_private(folder, folder=True, private_parent=True)
+    monkeypatch.setattr(
+        Path, "stat", seen_as(stat.S_IFDIR | 0o777, os.getuid())
+    )  # world-writable without the sticky bit
+    with pytest.raises(ValueError, match="sticky"):
         check_private(folder, folder=True, private_parent=True)
 
 

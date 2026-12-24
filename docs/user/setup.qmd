@@ -213,7 +213,8 @@ The lab copies its state every night to a folder that only you can open, because
    `lab.yaml`. At start it makes the folder with mode 700 and refuses a folder that is a link, that is not yours, or
    that others can open. It also refuses a parent folder (`<your user name>` above) that is not yours or that group or
    others can write in, because whoever can write there could rename your backup folder and put their own in its place.
-   Reading is allowed. If it is refused, run `chmod go-w <cfs-project-folder>/<your user name>`.
+   Reading is allowed, and so is a parent with the sticky bit set (as `/tmp` has) that belongs to you or to root. A backup
+   folder that is itself a link is refused even though links above it are followed. If it is refused, run `chmod go-w <cfs-project-folder>/<your user name>`.
 4. If you have no CFS folder yet, a folder on scratch works for a trial lab. Move it to CFS before you rely on the
    lab, because scratch is purged.
 

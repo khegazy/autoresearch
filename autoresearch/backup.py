@@ -422,7 +422,10 @@ def restore(
     Steps:
 
     1. The backup is read and every file checked against its manifest; a backup that is
-       missing, has no manifest or differs from it is refused before anything changes.
+       missing, has no manifest or differs from it is refused before anything changes. Every
+       file to put back is then copied to ``<backups>/<date>.restoring`` and its SHA-256
+       checked again (the backup could change after the first check); a mismatch is refused
+       with the live lab untouched.
     2. The live files are compared with the backup's. In the chosen scope, a file whose bytes
        differ, one that is not in the backup, and one that the backup has and the live tree
        lacks are listed, with sizes, times and, for ``events.jsonl``, the events written since.
@@ -463,7 +466,7 @@ def restore(
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
     ValueError
         If ``backups`` is a link, is not yours, or others can open it, or its parent folder is not yours or others can write in it:
-        anyone who could write there could plant files that the restore copies into the lab. A copied file whose SHA-256 differs from the manifest's is refused too (:class:`BackupError`).
+        anyone who could write there could plant files that the restore copies into the lab. A file whose copy differs from the manifest's SHA-256 is refused (:class:`BackupError`) before anything in the live lab changes.
     """
     if (
         dt.date.fromisoformat(date).isoformat() != date
@@ -551,6 +554,20 @@ def restore(
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         notebook_since = {"error": str(error)}
 
+    staging = (
+        backups / f"{date}.restoring"
+    )  # a private copy of every file to put back, checked before the live lab is touched
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(mode=0o700)
+    for item in [*lost["changed"], *lost["restored"]]:
+        name = item["path"]
+        (staging / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _copy(folder / name, staging / name, wanted[name].mode)
+        if (
+            sha256_file(staging / name) != wanted[name].sha256
+        ):  # the backup changed after step 1 read it
+            shutil.rmtree(staging, ignore_errors=True)
+            raise BackupError(f"{name} in {folder} differs from the manifest: nothing in the lab was changed; the backup is not whole")  # fmt: skip
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S_%fZ")
     lost_folder = backups / "lost" / stamp
     lost_folder.parent.mkdir(mode=0o700, exist_ok=True)
@@ -589,14 +606,10 @@ def restore(
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
         temporary.unlink(missing_ok=True)
-        _copy(folder / name, temporary, wanted[name].mode)
-        if (
-            sha256_file(temporary) != wanted[name].sha256
-        ):  # the backup changed after step 1 read it
-            temporary.unlink()
-            raise BackupError(f"{name} in {folder} differs from the manifest: nothing was put in its place; the backup is not whole")  # fmt: skip
+        _copy(staging / name, temporary, wanted[name].mode)
         temporary.replace(target)
         _fsync_folder(target.parent)
+    shutil.rmtree(staging)
     record["completed"] = True
     write_durable(
         lost_folder / "record.json", json.dumps(record, indent=1) + "\n", 0o600
