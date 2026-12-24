@@ -3429,6 +3429,26 @@ which the lab does not need, and the saved file came out mode 660, which the lab
 *Reverse if:* a Slack change makes links or mentions of agent text; then set `slack_code_spans: true`. Not tested: `@channel`
 and named mentions.
 
+
+**D-161. The test lab's hidden cases are set independently of the builder (Q-TEST-1 (b); 24 Dec 2026).** The owner had an
+independent agent choose the hidden case set `full-v2`, and a second independent agent review it; the lead took no part in
+the choice and does not read the private files that hold it (`hidden_cases.yaml`, `hidden/`, `measurements/`,
+`methods/planted.yaml`). *Why:* under option (a) the builder fixed the test it is judged by, which was acceptable for
+Phase 1 (a test of the machinery) and not for the graduation run. *How it was done:* the rule was committed before the
+draw and before any measurement; the draw is reproducible from the rule (`scripts/make_case_set.py`, and a test in the
+private repository reruns it); the planted case and the planted bounds follow a rule stated before the measurement, and a
+private test recomputes them; `lab.yaml` has `project.case_set: full-v2`. The review changed no case and no bound. It
+added input validation to the private draw code, made the draw script write owner-only files, made the private batch
+script refuse to write the runs of a private job list outside a private folder, and set the private repository's folders
+to mode 700 and its files to 600. The reviewer's notes for the owner alone are in `<pa>/private/owner_review/` (none
+blocks the build); Q-TEST-1 closes when the owner has read them. *What follows for the build:* (1) the private
+repository's head changed, so the evaluator version of hidden runs (`<working commit>-<private commit>`) changes at the
+next start, and hidden scores, noise runs and planted results of `full-v1` are not comparable with the new set;
+(2) `tests/rehearsal/run.py prepare` clones the whole private repository to the rehearsal root on scratch, so the lead and
+its subagents do not open `<root>/private/`, the `trials/L-*` and `trials/H-*` folders, `state/runs/L-*` and `H-*`, or
+hidden events of a rehearsal; (3) the planted methods must be measured again if the trial image's digest changes, because
+their bounds rest on runs that repeat bit for bit. *Reverse if:* the owner replaces the set himself, or acts on a finding
+in the review file.
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:
