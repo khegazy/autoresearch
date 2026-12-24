@@ -5,6 +5,7 @@ token file holds ``DUMMY_TOKEN``, a stand-in for a real token. What a real conta
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -274,12 +275,20 @@ def test_serve_refuses_a_role_file_in_the_standin_materials_a_templates_data_pat
         assert not (lab.state / "serve.lock").exists() and not lab.containers()
 
 
-def test_a_failed_start_of_the_scripted_slot_leaves_the_same_record_and_event_as_a_container_that_did_not_come_up(lab, role_file, monkeypatch):  # fmt: skip
+@contextlib.contextmanager
+def no_container_expected():
+    """Give a start 0.3 s to bring up a container, in a block where none may appear (the fake podman-hpc sleeps).
+
+    The module's own value holds elsewhere: a start that must succeed gets as long as a loaded machine needs, which can be more than 0.3 s.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sessions_module, "START_TIMEOUT_S", 0.3)
+        yield
+
+
+def test_a_failed_start_of_the_scripted_slot_leaves_the_same_record_and_event_as_a_container_that_did_not_come_up(lab, role_file):  # fmt: skip
     """The role check fails where a launch fails: same exception type and text (apart from the name), same record (state
     ``stopped``, ``stop_reason`` ``start_failed``), same ``agent.died`` event text and data keys; only the log has the reason."""
-    monkeypatch.setattr(
-        sessions_module, "START_TIMEOUT_S", 0.3
-    )  # the fake podman-hpc sleeps (a control file), so no container appears
     rig = make_control(lab, STUDENT3, S1, start=False, config=LabManagerConfig(stop_grace_minutes=0.02, admission_min_free_gib=0, scripted={"student3": {"command": SCRIPTED, "role_file": role_file}}))  # fmt: skip
     outcome = {}
     for agent in (
@@ -289,8 +298,10 @@ def test_a_failed_start_of_the_scripted_slot_leaves_the_same_record_and_event_as
         if agent == STUDENT3:
             role_file.chmod(0o644)
         else:
-            lab.control("delay", "30")
-        with pytest.raises(SessionStartError) as raised:
+            lab.control(
+                "delay", "30"
+            )  # the fake podman-hpc sleeps (a control file), so no container appears
+        with pytest.raises(SessionStartError) as raised, no_container_expected():
             rig.sessions.start(agent)
         record = rig.sessions.read_record(agent).model_dump()
         outcome[agent] = {k: v for k, v in record.items() if k not in ("session_id", "lab_api_agent_id", "started_at", "stopped_at")} | {"text": str(raised.value).replace(agent, "AGENT")}  # fmt: skip
@@ -308,7 +319,8 @@ def test_a_failed_start_of_the_scripted_slot_leaves_the_same_record_and_event_as
         os.kill(lab.container(f"test-lab--{agent}")["pid"], signal.SIGKILL)
         wait_for(lambda a=agent: not rig.sessions.is_running(a), "the container to die")
         role_file.chmod(0o644) if agent == STUDENT3 else lab.control("delay", "30")
-        rig.control.watchdog_cycle()
+        with no_container_expected():
+            rig.control.watchdog_cycle()
         event = rig.events("agent.died")[-1]
         died[agent] = {
             "summary": event["summary"].replace(agent, "AGENT"),
