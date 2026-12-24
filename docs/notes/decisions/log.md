@@ -3516,6 +3516,25 @@ automated security finding).
 *Not covered:* a group-writable folder two levels up. *Reverse if:* a site where the owner's backup parent must be
 group-writable; then document the risk and make the parent rule a setting.
 
+**D-164. Flaky tests fixed at their causes, a leftover-process check that sees every child, and a start that ends the
+old session before it chooses new or resumed (the lead, 24 Dec 2026; batch 3, tests).** *What:* `Sessions.start`
+chose `--resume` or `--session-id` from the transcript before it ended the old container, so restarting a session whose
+`claude` had not yet written its transcript failed with "Session ID already in use", in the lab as well as in the
+`running-running` transition test; it now ends the old session first (after the token check) and then decides, and a
+test reproduces the race with a late transcript and a slow `podman rm`. A start refused by `agent_run_command` (a tampered
+record) now leaves the old session ended; the watchdog revives it. The scripted-slot failed-start test used a 0.3 s start
+timeout for starts that had to succeed; it now applies only where no container may appear. The hidden-material sweep
+read `..4180e0f` in git's `index` lines as the number 0.4180; those header lines are left out of the history text (every
+line that carries a note's text is kept). Each test worker is now a child subreaper (`prctl`) and at the end of the
+session lists, kills and reports its own descendants, whatever their command line, and fails the run; it found a real
+leak (a `sleep 5` left by the hung-kill trial test). It never waits for adopted children: a first version reaped them in
+a thread and took the exit status of the worker's own `subprocess` children (a reviewer measured `false` returning 0 in
+198 of 200 runs under load), so the fakes, `Lab.containers()` and the scorer test treat a zombie as ended instead.
+*Why:* the three flakes failed CI on unrelated pull requests (#56, #59), and the old leftover check matched paths only.
+Reviewed adversarially (1 high, 2 medium and 2 low findings; all fixed). *Open:* `Submission.clean_after_crash` finds
+orphaned `rread` children only by parent pid 1, which a host whose orphans go to a subreaper (a systemd user session)
+would miss. *Reverse if:* a CI runner that refuses `prctl` or hides `/proc`; then run the check only where `prctl` succeeds.
+
 ### Parallel tests (pytest-xdist), 23 Dec 2026
 
 The full suite (`-m "not site"`, 4,823 passed, 33 skipped, 1 expected failure) ran for 96 minutes serially. It now runs in parallel with pytest-xdist, `-n 16 --dist loadfile` (each test file stays in one worker, because a file's tests share helpers such as fake servers and module state). Measured on 23 Dec 2026:

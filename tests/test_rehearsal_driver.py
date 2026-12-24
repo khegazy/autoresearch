@@ -36,7 +36,14 @@ from autoresearch.trial import utc_now
 from build_roles import APPROVAL_PER_BATCH
 
 from agent import FAILED, GO, STEPS, USAGE_REQUEST
-from helpers import GIT_IDENTITY, ROLES, SUBMISSION_LAB, SUBMISSION_SITE, fake_slurm
+from helpers import (
+    GIT_IDENTITY,
+    ROLES,
+    SUBMISSION_LAB,
+    SUBMISSION_SITE,
+    fake_slurm,
+    write_fake,
+)
 
 spec = importlib.util.spec_from_file_location(
     "rehearsal_run", Path(__file__).parent / "rehearsal" / "run.py"
@@ -67,9 +74,7 @@ class Rig:
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
         for name, fake in (("tmux", "tmux"), ("podman-hpc", "podman_hpc")):
-            program = self.bin / name
-            program.write_text(f"#!{sys.executable}\n" + (Path(__file__).parent / "fakes" / f"{fake}.py").read_text())  # fmt: skip
-            program.chmod(0o755)
+            write_fake(self.bin, name, fake)
         (self.bin / "busctl").write_text("#!/bin/sh\necho 'b false'\n")
         (self.bin / "busctl").chmod(0o755)
         self.slurm = fake_slurm().install(self.bin, tmp_path / "home")

@@ -621,6 +621,23 @@ def test_every_state_transition(lab, old, new):
         assert bool(lab.containers()) == (old == "running")
 
 
+def test_a_restart_of_a_session_whose_claude_writes_its_transcript_late_resumes_it(lab):
+    """``start`` ends the old container before it chooses ``--resume`` or ``--session-id``: an old ``claude`` that writes its
+    transcript after the choice but before it is ended would make the new one's ``--session-id`` fail ("already in use"; seen on
+    a loaded machine). Here the fake ``claude`` writes its transcript 0.5 s late and ``podman rm`` waits 1.5 s before it signals."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    home = sessions.work_dir(STUDENT) / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "transcript_delay").write_text("0.5")
+    lab.control("rm_delay", "1.5")
+    sessions.start(STUDENT)
+    after = sessions.start(STUDENT)
+    assert (
+        after.state == "running" and after.restarts == 1
+    )  # resumed: ``restarts`` counts the resumes
+
+
 def test_stop_refuses_a_state_that_is_not_a_stop(lab):
     sessions = lab.sessions()
     sessions.create(STUDENT)

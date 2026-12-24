@@ -19,13 +19,9 @@ import sys
 import time
 from pathlib import Path
 
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+from process_alive import (
+    alive,
+)  # written next to this program by ``conftest.write_fake``
 
 
 @contextlib.contextmanager

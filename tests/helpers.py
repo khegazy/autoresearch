@@ -8,6 +8,7 @@ the tree (this folder's and ``scorer/``'s), pytest imports both under the module
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import importlib.util
 import json
 import os
@@ -50,6 +51,17 @@ THE_LAB_PYTHON = (
 REAL_CHILD = list(
     rread.CHILD
 )  # the lab's own child; ``conftest.py`` replaces ``rread.CHILD`` for each test
+
+
+def write_fake(folder: Path, name: str, source: str) -> None:
+    """Write ``tests/fakes/<source>.py`` as the program ``folder/name``, with the test interpreter's shebang.
+
+    ``process_alive.py`` goes into ``folder`` too, where the program (whose own folder is first on ``sys.path``) imports it from.
+    """
+    shutil.copy(FAKES / "process_alive.py", folder)
+    program = folder / name
+    program.write_text(f"#!{sys.executable}\n" + (FAKES / f"{source}.py").read_text())
+    program.chmod(0o755)
 
 
 def wait_for(condition, what, timeout=30.0):
@@ -107,6 +119,62 @@ def processes_under(folder: Path) -> list[tuple[int, str]]:
             any(key in word for word in words) or (cwd + b"/").startswith(key)
         ):
             found.append((int(entry.name), b" ".join(words).decode(errors="replace")))
+    return found
+
+
+LINUX = (
+    sys.platform == "linux"
+)  # ``child_subreaper`` and ``descendants`` need Linux (``prctl``, ``/proc``)
+
+
+def child_subreaper(on: bool) -> None:
+    """Make this process a child subreaper or not (``prctl(PR_SET_CHILD_SUBREAPER)``, ``man 2 prctl``): an orphaned descendant is then adopted by it, not by process 1.
+
+    ``conftest.no_process_outlives_the_tests`` turns it on for the whole run; a test that needs an orphan to go to process 1 turns it off and back on.
+    """
+    if ctypes.CDLL(None, use_errno=True).prctl(
+        36, int(on), 0, 0, 0
+    ):  # 36: PR_SET_CHILD_SUBREAPER, linux/prctl.h
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER) failed")
+
+
+@contextlib.contextmanager
+def orphans_go_to_init():
+    """Within the block, an orphan of this process is adopted by process 1, not by this worker (``child_subreaper`` off): for a test of the lab's search for orphans whose parent is 1."""
+    child_subreaper(False)
+    try:
+        yield
+    finally:
+        child_subreaper(True)
+
+
+def descendants() -> dict[int, tuple[str, str]]:
+    """``{pid: (state, command line)}`` of every process that descends from this one, read from ``/proc/<pid>/stat`` (Linux).
+
+    Once this process is a child subreaper (``conftest.py``), an orphaned descendant, however far it was
+    started and whatever its command line names, is adopted by it and so is found here. ``state`` is the
+    letter of ``/proc/<pid>/stat`` (``Z``: a zombie, which has ended and has no command line).
+    """
+    children: dict[int, list[int]] = {}
+    seen: dict[int, tuple[str, str]] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:  # a process that has just ended, or another user's (its stat is readable, its command line may not be)
+            state, parent = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:2]
+            line = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\0", b" ")
+                .decode(errors="replace")
+            )
+        except OSError:
+            continue
+        children.setdefault(int(parent), []).append(int(entry.name))
+        seen[int(entry.name)] = (state, line.strip())
+    found, todo = {}, [os.getpid()]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            found[pid] = seen[pid]
+            todo.append(pid)
     return found
 
 
@@ -236,11 +304,11 @@ class Lab:
         folder = self.podman / "fake_podman" / "containers"
         names = []
         for file in sorted(folder.glob("*.json")) if folder.exists() else []:
-            try:
-                os.kill(json.loads(file.read_text())["pid"], 0)
-            except ProcessLookupError:
-                continue
-            names.append(file.stem)
+            with contextlib.suppress(
+                FileNotFoundError
+            ):  # a container that ended (``--rm``) since the listing
+                if not gone(json.loads(file.read_text())["pid"]):
+                    names.append(file.stem)
         return names
 
     def container(self, name: str) -> dict:
