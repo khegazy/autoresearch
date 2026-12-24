@@ -651,6 +651,7 @@ class Control:
         self._guard_logged: dict[
             str, float
         ] = {}  # when a failed check of ``idle`` (``in_flight``, a checker's limit) was last logged: once an hour each
+        self._guard_failed = False  # a check of this cycle of ``idle`` failed: ``_stall_check`` warns but does not pause
         self._pause_at: float | None = (
             None  # when the lab pauses itself if nothing changes (``_stall_check``), for the idle pings' text
         )
@@ -1509,7 +1510,8 @@ class Control:
            where it is ``null``) the lab raises ``lab.stalled`` (urgent, to the professor and the owner), and again every
            ``idle_repeat_minutes`` while the stall lasts. At the whole time it calls :meth:`pause` (cause ``stalled``), which spends
            nothing until the owner's ``resume``, but never before a ``lab.stalled`` of the same stall went out at least half the
-           time earlier and never on a stale reading of the notebook; ``null`` never pauses. A lab-wide pause starts every clock
+           time earlier, never on a stale reading of the notebook and never on a cycle in which a check failed (the failed check counts as no
+           work, as below, so the warnings go out, and ``lab.stalled`` says that the lab does not pause until the check works); ``null`` never pauses. A lab-wide pause starts every clock
            again when it ends, so a resumed lab has the whole time to do something.
         """
         now, config = self.clock(), self.sessions.config
@@ -1558,13 +1560,15 @@ class Control:
         # A checker that works inside its assignment is work too (three 90-minute reviews in a row on 24 Dec 2026 ran while the lab was
         # called idle); ``over_limit`` ends it at its own ``max_minutes``, so a hung checker cannot hold the clock off for ever (D-160).
         # After the students: a failure here must not silence ``agent.idle``.
-        # A check that fails counts as no work, so that the pings still go out; the failure is logged (once an hour for each).
+        # A check that fails counts as no work, so that the pings still go out, but the lab does not pause itself on that cycle
+        # (``_guard_failed``); the failure is logged (once an hour for each).
+        self._guard_failed = False
         if self._guarded(now, "in_flight", self.in_flight) or any(r.state == "running" and role_of(a) in CHECKER_ROLES and self._guarded(now, a, lambda a=a: self.checking(a) and not self.over_limit(a)) for a, r in records.items()):  # fmt: skip
             self._busy_at = now
         self._running_since = {a: self._running_since.get(a, now) for a in active}
-        self._stall_check(
-            now, list(active)
-        )  # first: its pause time is this cycle's, for the text below
+        self._guarded(
+            now, "stall", lambda: self._stall_check(now, list(active))
+        )  # first: its pause time is this cycle's, for the text below; a failure here must not silence the pings
         # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
         pause_hours = config.stall_pause_hours
@@ -1584,14 +1588,15 @@ class Control:
             emit(self.events, "lab.idle", "lab", f"the lab has been idle for {idle_for}", data={})  # fmt: skip
 
     def _guarded(self, now: float, key: str, check: Callable[[], object]) -> object:
-        """Return ``check()``, or ``None`` if it raises: the failure is logged with the class of the error (never its text), once an hour for each ``key``."""
+        """Return ``check()``, or ``None`` if it raises: the failure is logged with the class of the error (never its text), once an hour for each ``key``, and sets ``_guard_failed`` for this cycle."""
         try:
             return check()
         except Exception as error:
+            self._guard_failed = True
             if now - self._guard_logged.get(key, -3600.0) >= 3600:
                 self._guard_logged[key] = now
                 logger.error(
-                    "idle: the check of %s failed (%s); counted as no work",
+                    "idle: the check of %s failed (%s); counted as no work, and the lab does not pause itself this cycle",
                     key,
                     type(error).__name__,
                 )
@@ -1625,6 +1630,7 @@ class Control:
 
         The pause comes only once ``lab.stalled`` of the same spell went out at least half the time before, and only on a fresh reading of the
         progress: a lab already past the time (a student resumed after a long pause) is warned first, and never paused on stale news.
+        It never pauses on a cycle in which a check of :meth:`idle` failed (``_guard_failed``): that check counts as no work, which may be false.
         """
         config, pause_hours = (
             self.sessions.config,
@@ -1653,10 +1659,10 @@ class Control:
             max(since + pause_hours * 3600, first + half) if pause_hours else None
         )
         if due(since):
-            ends = f"the lab pauses in {max(self._pause_at - now, 0) / 3600:.1f} hours unless work starts" if pause_hours else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"  # fmt: skip
+            ends = "a check of the lab's work failed (see the log), so the lab does not pause until the check works" if self._guard_failed else f"the lab pauses in {max(self._pause_at - now, 0) / 3600:.1f} hours unless work starts" if pause_hours else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"  # fmt: skip
             self._stall = (since, first, now)
             emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
-        if self._pause_at and now >= self._pause_at and self._stall[0] == since and self._stall_since(now, running, fresh=True) == since:  # fmt: skip
+        if self._pause_at and not self._guard_failed and now >= self._pause_at and self._stall[0] == since and self._stall_since(now, running, fresh=True) == since:  # fmt: skip
             self._busy_at = (
                 now  # the clock starts again even if a session could not be ended
             )

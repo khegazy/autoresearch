@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from autoresearch.control import Reading, Window
+from autoresearch.control import PauseRecord, Reading, Window, read_pause
 from autoresearch.durable import JsonlLog
 from autoresearch.lab_manager import process_start
 from autoresearch.pings import emit
@@ -139,8 +139,20 @@ class Rig:
 
         monkeypatch.setattr(subprocess, "run", recorder)
         self.lab_commands: list[tuple[str, ...]] = []
-        monkeypatch.setattr(rr, "lab_cli", lambda ctx, *args, **kw: self.lab_commands.append(args) or "")  # fmt: skip
+        monkeypatch.setattr(rr, "lab_cli", self.lab_cli)
         self.keep: list[subprocess.Popen] = []
+
+    def lab_cli(self, ctx, command, *args, **kw) -> str:
+        """The fake lab command: records it, and ``pause`` and ``resume`` write and remove a real ``state/pause.json`` (each pause with its own ``since``)."""
+        self.lab_commands.append((command, *args))
+        pause = ctx.state / "pause.json"
+        if command == "pause":
+            pause.parent.mkdir(parents=True, exist_ok=True)
+            n = sum(c[0] == "pause" for c in self.lab_commands)
+            pause.write_text(PauseRecord(cause="command", since=f"2026-12-24T10:00:{n:02d}Z", hold_queue=True).model_dump_json())  # fmt: skip
+        elif command == "resume":
+            pause.unlink(missing_ok=True)
+        return ""
 
     def run_count(self, program: str, *first: str) -> int:
         """How many external commands began with ``program`` and these arguments."""
@@ -1621,11 +1633,41 @@ def test_a_rerun_with_serve_down_keeps_the_failed_marker_until_a_resume_or_a_suc
     )
 
 
+def test_a_rerun_ends_the_drivers_pause_when_it_is_still_in_place(started, monkeypatch):
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    assert rr.marked(started.ctx, "flow.failed")["pause_since"] == read_pause(started.ctx.state).since  # fmt: skip
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: {"pid": 1})
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    rr.main(argv(started, "flow"))
+    assert started.lab_commands == [("pause", "--hold-queue"), ("resume",)]
+    assert read_pause(started.ctx.state) is None and not rr.marked(started.ctx, "flow.failed")  # fmt: skip
+
+
+def test_a_rerun_never_ends_a_later_pause_of_someone_else(started, monkeypatch, capsys):
+    """D-160 review: the driver's pause was ended by hand, then the usage rule paused the lab; the marker must not make a rerun resume that."""
+    stage_that(monkeypatch, "flow", boom)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: None)
+    with pytest.raises(SystemExit):
+        rr.main(argv(started, "flow"))  # serve is down: the marker stays
+    assert rr.marked(started.ctx, "flow.failed")["paused"] is True
+    pause = (
+        started.ctx.state / "pause.json"
+    )  # the owner resumed by hand, and later the usage rule paused
+    pause.write_text(PauseRecord(cause="usage", since="2026-12-24T11:00:00Z", hold_queue=False).model_dump_json())  # fmt: skip
+    monkeypatch.setattr(rr, "serve_record", lambda ctx, required=True: {"pid": 1})
+    stage_that(monkeypatch, "flow", lambda ctx: None)
+    rr.main(argv(started, "flow"))
+    assert ("resume",) not in started.lab_commands and read_pause(started.ctx.state).cause == "usage"  # fmt: skip
+    assert "already ended" in capsys.readouterr().out and not rr.marked(started.ctx, "flow.failed")  # fmt: skip
+
+
 def test_a_failed_stage_leaves_a_pause_that_is_there_already_and_a_rerun_does_not_end_it(
     started, monkeypatch, capsys
 ):
-    from autoresearch.control import PauseRecord
-
     pause = started.ctx.state / "pause.json"
     pause.parent.mkdir(parents=True, exist_ok=True)
     pause.write_text(PauseRecord(cause="usage", since="2026-12-24T10:00:00Z", hold_queue=False, trigger=None).model_dump_json())  # fmt: skip

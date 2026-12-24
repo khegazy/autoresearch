@@ -3039,11 +3039,47 @@ def test_a_checker_with_no_open_assignment_is_no_work_and_a_failing_in_flight_is
     rig.control.in_flight = broken
     with caplog.at_level("ERROR"):
         cycles(rig, 3)
-    assert read_pause(rig.sessions.state) is not None  # not silenced, not held off
+    assert rig.events("lab.stalled")[-1]["summary"].count("check") and read_pause(rig.sessions.state) is None  # not silenced; the lab does not pause on a failed check  # fmt: skip
     logged = [r.getMessage() for r in caplog.records if "in_flight" in r.getMessage()]
     assert 1 <= len(logged) <= 3 and all(
         "OSError" in m and "SECRET" not in m for m in logged
     )
+
+
+def test_a_cycle_with_a_failed_check_warns_of_a_stall_but_never_pauses_the_lab(lab):
+    """D-160 review: a check that raises every cycle while trials really run must not pause the lab as stalled; the next cycle with a working check may."""
+    rig = make_control(lab, POSTDOC, S1)
+    configure(rig, stall_pause_hours=4)
+    broken = [True]
+
+    def in_flight():
+        if broken[0]:
+            raise OSError("unreadable")
+        return False
+
+    rig.control.in_flight = in_flight
+    rig.control.idle()
+    cycles(rig, 12)  # three times the pause time
+    stalled = rig.events("lab.stalled")
+    assert len(stalled) > 1 and all("a check of the lab's work failed" in e["summary"] and "does not pause until" in e["summary"] for e in stalled)  # fmt: skip
+    assert read_pause(rig.sessions.state) is None
+    broken[0] = False  # the check works again, and a warning went out long before
+    rig.control.idle()
+    pause = read_pause(rig.sessions.state)
+    assert pause is not None and pause.cause == "stalled"
+
+
+def test_a_failure_of_the_stall_check_does_not_stop_the_lab_idle_ping(lab):
+    rig = make_control(lab, POSTDOC, S1)
+
+    def broken(now, running):
+        raise RuntimeError("the pause failed")
+
+    rig.control._stall_check = broken
+    rig.control.idle()
+    rig.clock.advance(HOUR)
+    rig.control.idle()  # must not raise
+    assert rig.events("lab.idle")
 
 
 def test_the_lab_idle_text_gives_this_cycles_pause_time(lab):

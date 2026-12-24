@@ -1089,7 +1089,7 @@ def planted_failures(ctx: Ctx) -> list[str]:
     (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
     a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
     returned: only the rule. A file that cannot be read raises :class:`StageError` with the kind of the fault (the exception's ``kind``,
-    which holds no name, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
+    which holds no method or case name but may name the case-set folder, which is not hidden, or its class), never its text, which may quote a method, a case or a line of the file; no other read here
     can raise a text that holds hidden material (the events, the run records and ``lab.yaml`` raise only their key or position).
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
@@ -1355,15 +1355,16 @@ def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
 
     The pause ends every session and holds the job queue but keeps every record for the diagnosis, and a rerun of the stage
     first calls ``resume`` if this pause was the driver's own (:func:`main`), so a pause, unlike a teardown, keeps "rerun goes
-    on from where it stopped". A lab that is paused already (the owner's, the usage rule's or the stall rule's) keeps its pause
-    and its cause: the marker says ``paused: false``, so a rerun does not end it. A pause that fails (``serve`` is gone) is
-    reported, not raised: the lease still ends the lab. The Slack message is the one place
+    on from where it stopped". The marker records the pause's identity (``pause_since``, the ``since`` of ``state/pause.json``),
+    so that a rerun ends only that pause and never a later one of the owner, the usage rule or the stall rule. A lab that is
+    paused already keeps its pause and its cause: the marker says ``paused: false``, so a rerun does not end it. A pause that
+    fails (``serve`` is gone) is reported, not raised: the lease still ends the lab. The Slack message is the one place
     that could carry hidden material, so it holds the stage name, the first line of the error after ``show`` (a line that names a
     hidden run is replaced by a pointer to the marker) and the lease's deadline, nothing else. A failed post is
     printed, never raised, and never shows the webhook.
     """
     text = str(error) or type(error).__name__
-    paused, state = True, "paused"
+    paused, state, pause_since = True, "paused", None
     try:
         if existing := read_pause(
             ctx.state
@@ -1374,10 +1375,19 @@ def abort(ctx: Ctx, stage: str, error: BaseException) -> None:
             )
         else:
             lab_cli(ctx, "pause", "--hold-queue")
+            if (ours := read_pause(ctx.state)) is None:
+                raise RuntimeError("the pause left no state/pause.json")
+            pause_since = ours.since
     except (StageError, RuntimeError, OSError, ValueError) as problem:
         paused, state = False, "NOT paused (the pause failed)"
         print(f"the lab could not be paused: {problem}", file=sys.stderr)
-    marker(ctx, f"{stage}.failed", error=text[:2000], paused=paused)
+    marker(
+        ctx,
+        f"{stage}.failed",
+        error=text[:2000],
+        paused=paused,
+        pause_since=pause_since,
+    )
     if not ctx.alert_private:
         return
     first = text.splitlines()[0][:150] if text.strip() else type(error).__name__
@@ -1533,9 +1543,11 @@ def main(argv: list[str] | None = None) -> None:
             ):  # the dead-man's switch before the stage: a failed stage must not leave a lab with no end
                 launch_lease(ctx)
             if failed.exists():  # a rerun after a failure
-                if json.loads(failed.read_text()).get("paused") and serve_record(
-                    ctx, required=False
-                ):
+                mark, pause = json.loads(failed.read_text()), read_pause(ctx.state)
+                if mark.get("paused") and (pause is None or pause.since != mark.get("pause_since")):  # fmt: skip
+                    failed.unlink()  # a pause of someone else (or none) is not the driver's to end
+                    print(f"rerun of {stage}: the driver's pause has already ended; nothing to resume")  # fmt: skip
+                elif mark.get("paused") and serve_record(ctx, required=False):
                     lab_cli(
                         ctx, "resume"
                     )  # the driver's own pause, and a lab manager to end it
