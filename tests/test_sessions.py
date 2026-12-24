@@ -37,7 +37,7 @@ from autoresearch.sessions import (
     run_tmux,
 )
 
-from helpers import DUMMY_TOKEN
+from helpers import DUMMY_TOKEN, wait_for
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
@@ -552,13 +552,27 @@ def test_a_record_with_a_bad_session_id_is_not_resumed(lab):
 
 # ----------------------------------------------------------------- state transitions
 
+
+def claude_has_started(sessions):
+    """Wait until the fake ``claude`` of ``STUDENT`` has written its transcript, which is what a restart resumes.
+
+    ``start`` returns when the container is *running*, a moment before the fake ``claude`` inside it has
+    written its transcript. ``start`` decides ``--resume`` or ``--session-id`` from that transcript before it
+    ends the old container, and ending takes a few process starts; on a loaded machine the old ``claude``
+    wrote its transcript inside that gap and the new one, started with ``--session-id``, refused it ("Session ID
+    ... is already in use"), failing ``_launch``. Waiting here makes ``running`` mean a session that has been up.
+    """
+    home = sessions.work_dir(STUDENT) / "home"
+    wait_for(lambda: any(home.glob(".claude/projects/*/*.jsonl")), "the fake claude's transcript")  # fmt: skip
+
+
 REACH = {
     "stopped": lambda s: (s.start(STUDENT), s.stop(STUDENT, reason="test")),
     "paused": lambda s: (
         s.start(STUDENT),
         s.stop(STUDENT, reason="test", state="paused"),
     ),
-    "running": lambda s: s.start(STUDENT),
+    "running": lambda s: (s.start(STUDENT), claude_has_started(s)),
     "replaced": lambda s: (
         s.start(STUDENT),
         s.stop(STUDENT, reason="test", state="replaced"),
