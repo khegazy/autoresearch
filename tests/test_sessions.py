@@ -1517,12 +1517,14 @@ def test_run_tmux_uses_the_sockets_folder_and_checks(lab):
 def test_two_threads_starting_the_same_agent_do_not_race(lab):
     sessions = lab.sessions()
     sessions.create(STUDENT)
-    results = []
+    results = [
+        start(lab, sessions, STUDENT).state
+    ]  # alone and first: a start only resumes a session whose transcript exists (see ``start``)
     threads = [
         threading.Thread(
             target=lambda: results.append(start(lab, sessions, STUDENT).state)
         )
-        for _ in range(4)
+        for _ in range(3)
     ]
     for thread in threads:
         thread.start()
@@ -1531,7 +1533,7 @@ def test_two_threads_starting_the_same_agent_do_not_race(lab):
     assert results == ["running"] * 4 and lab.containers() == [f"test-lab--{STUDENT}"]
     assert (
         sessions.read_record(STUDENT).restarts == 3
-    )  # started once, resumed three times
+    )  # started once, resumed three times, none lost
 
 
 def test_advance_events_moves_the_cursor_forward_only_and_keeps_the_rest_of_the_record(

@@ -738,7 +738,7 @@ away: {max_students: 1, pause_order: newest_first}   # from phase 3
 | Quantity | Definition (**Proposed** unless cited) |
 | --- | --- |
 | Job charge | nodes × elapsed hours × f, where f = 1 for whole nodes and f = gpus / `gpus_per_node` in the shared QOS (Plan L882, L884). Read from the accounting the patched the_lab.api already fetches for each finished job (WP4 Patch 3, one shared `sacct`); the lab runs no Slurm command of its own (review H2), which replaces C-24's separate hourly `sacct`. Until a job's accounting arrives its trials stay charged at the reserved size. Compared with the site's own accounting record when the first jobs run (Plan L1376) |
-| Trial charge | Job charge / number of trials in the job, idle time included (Plan L884). A node fault's lost time is not charged to the student (Plan L886) |
+| Trial charge | Job charge / number of trials in the job, idle time included (Plan L884). A node fault's lost time is not charged to the student (Plan L886). The charge is final once the job's accounting arrives, or when the trial never started; until then it is the batch's reserved size and can fall (`Submission.charge_is_final`, D-157) |
 | Reserved size (for gates) | Requested walltime × nodes × f (C-25). Gates compare reserved sizes; budgets are debited the reserved size at submission and corrected to the actual charge when known |
 | Who pays | Student trials: the student's allocation within the problem pool. Re-runs of the current best and the hidden runs of a candidate (`full_eval`, `locked_test`): the problem pool (Plan L884; C-25); every counter an agent can see charges each hidden run at its reserved size, never its measured charge, which stays lab-side (Section 3.4). Planted and known-answer runs (`planted`): `budget.lab_checks`, which no agent sees. Review tests and skeptic re-runs: `budget.review`. Noise and baseline runs: the problem pool; from Phase 2 this includes the re-runs of each problem's reference with a shared bug fix (phase2 Sec. 2.5, item 5; Section 5.5.6), which charge no student's allocation, no `budget.review` and no `full_evals`. Both arms of a refinement's comparison batch are the student's own `agent` trials (Section 5.5.4). Automatic retries after a node fault or a lost submission: not charged to the student |
 | Where counters live | In memory in `serve`, computed from run records and results at start and updated as facts arrive. No counter file exists (review F19) |
@@ -2200,7 +2200,9 @@ container (Section 1.3) for one assignment, which ends when its record is submit
    current delta and applies the proposed rule: the rate at which the proposal accepts a change that
    improves by exactly the current threshold. It rises above the current boundary rate when the
    proposal lowers delta, and falls when it raises delta. It is the lab's own addition, not a test of
-   the acceptance-rule guide (D-155). None uses a candidate score or a hidden run. For candidates it returns only
+   the acceptance-rule guide (D-155). None uses a candidate score or a hidden run. A pair of noise groups in which
+   neither arm varies from seed to seed is skipped and not counted; `comparisons` counts the pairs the rule could
+   judge, and the call is refused only if none could be (D-157). For candidates it returns only
    `owner_only: n`, where n is the number of distinct existing candidate ids in the call's
    `candidates` (finding 4). n depends on that argument alone: not on the parameters, not on which
    candidates have hidden runs, and not on whether those runs have started or ended, so no number

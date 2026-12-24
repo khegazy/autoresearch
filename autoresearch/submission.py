@@ -1217,6 +1217,23 @@ class Submission:
 
     # ---------------------------------------------------------------------------- budgets
 
+    def charge_is_final(self, trial: str) -> bool:
+        """Return whether what ``trial`` costs can no longer change: its job's accounting arrived, or it never started.
+
+        The two cases of :meth:`charges` that are not the batch's reserved size. A trial that fails with ``nonzero_exit`` is
+        charged the reserved size until its job's end, and :meth:`settle_experiment` may then relabel it a lab fault
+        (:data:`LAB_FAULTS`, not charged to the student) or replace the reserved size by the smaller measured charge.
+        """
+        state, result = self.state(trial), self.results.get(trial)
+        started = result is not None and result.started_at is not None
+        no_job = self.last[trial].get("failure") in ("submit_error", "submit_lost")
+        return (
+            (result is not None and result.charge_source == "sacct")
+            or state == "rejected"
+            or no_job
+            or (state == "cancelled" and not started)
+        )
+
     def charges(self, trials: list[str]) -> dict[str, int]:
         """Return what each trial of one batch costs now, in milli-node-hours.
 
@@ -1226,21 +1243,16 @@ class Submission:
         batch's whole reserved size (:meth:`job_milli` of the trials :meth:`in_job`), rounded up: one batch is one
         job on one node, so a sibling cancelled after the job was asked for, before its start, moves its share to
         the trials still in the job instead of freeing it (spec Sec. 2.5, "Trial charge"); one cancelled before
-        the experiment was made is not in the job at all (Sec. 4).
+        the experiment was made is not in the job at all (Sec. 4). The first two are the trials whose charge is
+        final (:meth:`charge_is_final`).
         """
         cost, waiting = {}, []
         for trial in trials:
-            state, result = self.state(trial), self.results.get(trial)
-            started = result is not None and result.started_at is not None
-            no_job = self.last[trial].get("failure") in ("submit_error", "submit_lost")
-            if result is not None and result.charge_source == "sacct":
-                cost[trial] = round(result.charge_node_hours * 1000)
-            elif (
-                state == "rejected" or no_job or (state == "cancelled" and not started)
-            ):
-                cost[trial] = 0
-            else:
+            result = self.results.get(trial)
+            if not self.charge_is_final(trial):
                 waiting.append(trial)
+            else:
+                cost[trial] = round(result.charge_node_hours * 1000) if result is not None and result.charge_source == "sacct" else 0  # fmt: skip
         job = self.job_milli(self.walltime(trials), len(self.in_job(trials)))
         return cost | {t: -(-job // len(waiting)) for t in waiting}
 

@@ -22,7 +22,12 @@ from autoresearch.trial import utc_now
 from helpers import PROXY_AGENTS, make_control, make_phase1, wait_for
 from test_flow_tools import asked, refused
 from test_lab_view import news
-from test_sessions2 import S1, idle, quick, run_calls  # noqa: F401 - quick is a fixture
+from test_sessions2 import (  # noqa: F401 - quick is a fixture
+    S1,
+    idle_wake,
+    quick,
+    run_calls,
+)
 
 POSTDOC = PROXY_AGENTS["postdoc"]
 
@@ -119,9 +124,7 @@ def test_the_student_at_the_nudge_bound_is_woken_by_the_postdocs_answer(lab, qui
     )
 
     def cycle() -> int:
-        idle(rig, S1)
-        rig.control.wake()
-        return run_calls(lab) - before
+        return idle_wake(rig, lab, S1) - before
 
     assert [cycle() for _ in range(NUDGES_WITHOUT_PROGRESS + 1)] == [1, 2, 3, 3]
     assert len(rig.events("agent.no_progress")) == 1

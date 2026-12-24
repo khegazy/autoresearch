@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from autoresearch.durable import read_jsonl
+from autoresearch.flow_tools import FlowTools
 from autoresearch.records import Problem, read_decisions
 from autoresearch.submission import SubmitTrial
 
-from helpers import end_job, make_phase1
+from helpers import end_job, make_phase1, write_file
 
 STUDENT, PROBLEM = "student1-g1", "P-001"
 
@@ -77,3 +78,50 @@ def test_a_share_is_kept_while_the_replaced_student_is_winding_down(tmp_path):
         "node_hours_milli": 0,
         "trials": 0,
     }
+
+
+def test_a_settled_share_is_not_counted_again_at_each_step_and_is_found_again_after_a_restart(tmp_path, monkeypatch):  # fmt: skip
+    lab = replaced_with_a_trial_in_flight(tmp_path)
+    end_job(lab, "e1")
+    for _ in range(5):
+        lab.sub.step()
+    counted = []
+    real = lab.sub.spent
+    monkeypatch.setattr(lab.sub, "spent", lambda **where: counted.append(where) or real(**where))  # fmt: skip
+    lab.flow.step()  # lowers the share
+    lab.flow.step()  # finds the lowered share at what was spent
+    assert len(counted) == 2
+    for _ in range(3):
+        lab.flow.step()
+    assert len(counted) == 2, "a settled share is counted again"
+    restarted = FlowTools(lab.sub, lab.tools, lab.view, lab.flow.messenger)
+    restarted.step()  # memory is gone: counted once more, nothing changes
+    restarted.step()
+    assert len(counted) == 3
+    assert lab.sub.allocations(PROBLEM)[STUDENT] == {"problem": PROBLEM, "node_hours_milli": 17, "trials": 1}  # fmt: skip
+    assert len([d for d in read_decisions(lab.sub.decisions.path) if d.by == "lab_manager" and d.target == STUDENT]) == 1  # fmt: skip
+
+
+def test_a_share_lowered_to_a_reserved_charge_is_lowered_again_when_the_charge_settles_lower(
+    tmp_path,
+):
+    """A trial that fails with ``nonzero_exit`` is charged its reserved size until its job ends; the lab cannot cache that share."""
+    lab = replaced_with_a_trial_in_flight(tmp_path)
+    [trial] = [t for t, r in lab.sub.runs.items() if r.student == STUDENT]
+    write_file(lab, trial, "exit", exit_code=1)
+    lab.sub.step()  # the trial failed; its job is still reported running
+    assert lab.sub.state(trial) == "failed" and not lab.sub.charge_is_final(trial)
+    reserved = lab.sub.spent(student=STUDENT, problem=PROBLEM)
+    lab.flow.step()
+    assert lab.sub.allocations(PROBLEM)[STUDENT]["node_hours_milli"] == reserved[0]
+    lab.flow.step()  # the share is at what was spent, but the charge may still fall: not remembered
+    end_job(lab, "e1", elapsed_s=1)
+    for _ in range(5):
+        lab.sub.step()
+    assert lab.sub.charge_is_final(trial)
+    measured = lab.sub.spent(student=STUDENT, problem=PROBLEM)
+    assert measured[0] < reserved[0]
+    lab.flow.step()  # no restart
+    assert lab.sub.allocations(PROBLEM)[STUDENT]["node_hours_milli"] == measured[0]
+    news = [e for e in read_jsonl(lab.sub.events.path) if e["event"] == "budget.allocated" and e["data"].get("agent") == "postdoc"]  # fmt: skip
+    assert len(news) == 2

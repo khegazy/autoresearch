@@ -627,6 +627,20 @@ def test_the_stand_ins_settings_are_never_written_through_a_link_it_made(
     assert json.loads((home / ".claude" / "settings.json").read_text()) == {"theme": "auto", "permissions": {"additionalDirectories": ["/lab", "/home/agent"]}, "hooks": {"Stop": [{"hooks": [STANDIN_STOP_HOOK]}]}}  # fmt: skip
 
 
+def test_the_stand_in_refuses_a_password_file_outside_the_private_repository(
+    lab, monkeypatch, tmp_path
+):
+    sessions, launched = standin_sessions(lab, monkeypatch)
+    outside = tmp_path / "standin_console_password"
+    outside.write_text("pw\n")
+    outside.chmod(0o600)
+    sessions.create("standin")
+    sessions.standin_password = outside
+    with pytest.raises(ValueError, match="not inside"):
+        sessions.start("standin")
+    assert not launched
+
+
 def test_the_stand_in_cannot_start_without_its_password(lab, monkeypatch):
     sessions, launched = standin_sessions(lab, monkeypatch)
     sessions.create("standin")
