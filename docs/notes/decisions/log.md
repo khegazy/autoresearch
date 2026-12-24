@@ -3458,7 +3458,7 @@ asked for a mechanism in the lab. Built, in three layers:
 - *In the build process*: the lead keeps a heartbeat of at most 25 minutes whenever work is outstanding; agents wait on a
   process with `timeout 25m tail --pid=<pid> -f /dev/null`, never on marker files or `pgrep -f`, with a hard deadline.
 
-Reviewed adversarially three times (3 high and 4 medium, then 4 medium; all fixed, with the reviewers' strict tests kept). Not solved: the leaked `squashfuse_ll`
+Reviewed adversarially three times (3 high and 4 medium, then 4 medium, then 2 medium and 3 low; all fixed, with the reviewers' strict tests kept). The last round made three rules: a rerun of the driver resumes only the pause it made itself (its failed marker records that pause's `since`), a cycle in which a check of the lab's work failed never pauses the lab (the failure may hide running work), and the stall check runs behind the same guard as the other checks, so its failure cannot silence `lab.idle`. Not solved: the leaked `squashfuse_ll`
 mounts of removed containers (no documented safe cleanup; ask NERSC). *Reverse if:* false `lab.stalled` warnings or pauses
 on a lab that is working (then a longer value, or count a student's tool turns as progress); a rehearsal that needs more
 than 3 hours without a successful wait.

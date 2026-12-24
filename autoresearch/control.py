@@ -1571,12 +1571,7 @@ class Control:
         )  # first: its pause time is this cycle's, for the text below; a failure here must not silence the pings
         # A spell is new only when it starts later than the last one reported: a student that stops running must not start one
         since = max([self._busy_at, *active.values()])
-        pause_hours = config.stall_pause_hours
-        ends = (
-            f"the lab pauses in {max((self._pause_at or now + pause_hours * 3600) - now, 0) / 3600:.1f} hours unless work starts"
-            if pause_hours
-            else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"
-        )
+        ends = self._pause_note(now)
         new = since > self._lab_idle_reported
         if (
             active
@@ -1625,6 +1620,17 @@ class Control:
             ]
         )
 
+    def _pause_note(self, now: float) -> str:
+        """Return the end of a ``lab.idle`` or ``lab.stalled`` text: when the stall rule pauses the lab, or why it does not (D-160)."""
+        pause_hours = self.sessions.config.stall_pause_hours
+        if self._guard_failed:
+            return "a check of the lab's work failed (see the log), so the lab does not pause until the check works"
+        if not pause_hours:
+            return (
+                "the lab does not pause itself (lab_manager.stall_pause_hours is null)"
+            )
+        return f"the lab pauses in {max((self._pause_at or now + pause_hours * 3600) - now, 0) / 3600:.1f} hours unless work starts"
+
     def _stall_check(self, now: float, running: list[str]) -> None:
         """Apply the stall rule of :meth:`idle`, item 3: ``lab.stalled`` at half of ``stall_pause_hours``, repeated while it lasts, and the pause at the whole time.
 
@@ -1659,9 +1665,8 @@ class Control:
             max(since + pause_hours * 3600, first + half) if pause_hours else None
         )
         if due(since):
-            ends = "a check of the lab's work failed (see the log), so the lab does not pause until the check works" if self._guard_failed else f"the lab pauses in {max(self._pause_at - now, 0) / 3600:.1f} hours unless work starts" if pause_hours else "the lab does not pause itself (lab_manager.stall_pause_hours is null)"  # fmt: skip
             self._stall = (since, first, now)
-            emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - since) / 3600:.1f} hours; {ends}", data={})  # fmt: skip
+            emit(self.events, "lab.stalled", "lab", f"nothing in flight and no student progress for {(now - since) / 3600:.1f} hours; {self._pause_note(now)}", data={})  # fmt: skip
         if self._pause_at and not self._guard_failed and now >= self._pause_at and self._stall[0] == since and self._stall_since(now, running, fresh=True) == since:  # fmt: skip
             self._busy_at = (
                 now  # the clock starts again even if a session could not be ended
