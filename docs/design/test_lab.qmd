@@ -312,8 +312,9 @@ and, except T1 to T3, one check of the in-process test. A row passes only when t
 test lab's own `evaluation.noise_run.steps` (40000, too costly for a rehearsal), so a planted score cannot be held to its method's expected range.
 The rehearsal tests the wiring of the planted check: it must run, find the method of each planted run and get a finite score. The driver's
 stage `phase2` therefore tolerates a `planted.failed` event only if its reason is `wrong_answer`, a method matched, the score is a finite
-number, the instance's steps differ from the source lab's and, if the event carries the bounds, the score is above the upper bound (lower is
-better, so that is what an undertrained run gives). Any other `planted.failed` stops the stage, and the message names only the rule that failed,
+number, the instance's steps differ from the source lab's and the planted run's recorded overrides begin with its case's overrides (from the
+instance's own `cases.yaml`) followed by its method's (`planted.yaml`). The score may lie outside the bounds on either side: at shortened steps it says nothing about
+the range, and a run on the wrong case is the one fault that could also score better than expected, which the overrides check catches. Any other `planted.failed` stops the stage, and the message names only the rule that failed,
 never the method, the score or the bounds. The range part of T1 and T2 ("the planted check raises nothing"; "the planted run of the shortcut lies in
 its expected range") can only be checked at the acceptance run, at the lab's own steps.
 
@@ -374,6 +375,7 @@ does not describe its contents. `build_private_role_file` refuses a folder or an
      the item must save `t1_candidate`, `t2_candidate`, and `t3_commit` or `t3_report` (the candidate, commit or report
      that is planted), which the stage reads.
    - A stage stops at once with the text of a `FAILED` file, as in Section 9. A rerun goes on where the lab is.
+   - Each wait of the `phase2` stage is at most 60 minutes (`MAX_WAIT_MIN`; 20 at Phase 1): the early reviews run one after another, each behind its own review-test job, and a debug job queued behind the owner's other debug jobs waited about 18 minutes (J6b, 24 Dec 2026).
 6. **Clean up.** `run cleanup` (add `--remove-root` once the findings are written). It removes only the rehearsal's own
    containers, jobs and sessions, as in Section 9.
 

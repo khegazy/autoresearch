@@ -81,8 +81,14 @@ from autoresearch.sessions import (
     role_of,
 )
 from autoresearch.show import show, slack_payload
-from autoresearch.submission import DigestConfig, Settings, SiteSettings, Submission
-from autoresearch.trial import podman_env, utc_now, write_durable
+from autoresearch.submission import (
+    DigestConfig,
+    Settings,
+    SiteSettings,
+    Submission,
+    read_planted_methods,
+)
+from autoresearch.trial import override_arg, podman_env, utc_now, write_durable
 from build_roles import (
     APPROVAL_PER_BATCH,
     build_private_role_file,
@@ -112,11 +118,12 @@ SEEDS_PER_ARM = 2  # the same section: two hidden turns per arm fit the walltime
 NOISE_STEPS = 200  # Phase 2: steps of a problem's noise and planted runs (``evaluation.noise_run``), well under TRIAL_STEPS
 POLL_S = 5.0  # seconds between two looks at the lab's records
 MINUTE = 60.0  # seconds in a minute of a wait (a test shortens it)
-LEASE_HOURS = (
-    3  # the lab is cleaned up this long after the newest stage began (``lease``; D-160)
-)
+LEASE_HOURS = 3  # the lab is cleaned up this long after the newest stage began or a wait of it succeeded (``lease``; D-160)
 LEASE_POLL_S = 60.0  # the lease looks at its deadline and at the lab this often
-MAX_WAIT_MIN = 20  # no wait is longer (plan Section 6.4): rerun the stage to wait on
+MAX_WAIT_MIN = {
+    1: 20,
+    2: 60,
+}  # by phase: no wait is longer, in minutes (plan Section 6.4): rerun the stage to wait on. Phase 2: the early reviews run one after another, each with a review-test job of its own, and a debug job can queue about 18 minutes when the owner has other debug jobs (J6b, 24 Dec 2026)
 MAX_JOBS = {
     1: 9,
     2: 24,
@@ -306,8 +313,10 @@ def expect(
     if ctx.dry_run:
         print(f"would wait up to {minutes} min for: {what}")
         return None
-    if minutes > MAX_WAIT_MIN:
-        raise ValueError(f"no wait is longer than {MAX_WAIT_MIN} minutes")
+    if minutes > MAX_WAIT_MIN[ctx.phase]:
+        raise ValueError(
+            f"no wait is longer than {MAX_WAIT_MIN[ctx.phase]} minutes at phase {ctx.phase}"
+        )
     deadline, problem = time.monotonic() + minutes * MINUTE, None
     while True:
         if stop_on_failed:
@@ -1072,24 +1081,38 @@ def restore(ctx: Ctx) -> None:
 def planted_failures(ctx: Ctx) -> list[str]:
     """Name the rule that each ``planted.failed`` event of the journal breaks; an empty list if every event is tolerated.
 
-    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score cannot
-    be held to its method's bounds (they can only be checked at the acceptance run, with the lab's own steps). What the rehearsal does test is the
-    wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated only if the reason is
-    ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and, if the event carries the
-    bounds, the score is on the worse side of them (lower is better: above ``max``, which an undertrained run gives). Nothing of the
-    event's data (method, score, bounds) is returned: only the rule.
+    The planted runs of this instance use its shortened ``evaluation.noise_run.steps``, not the test lab's own, so a planted score says
+    nothing about its method's bounds on either side (D-156): they can only be checked at the acceptance run, with the lab's own steps. What the
+    rehearsal does test is the wiring of ``Submission.check_planted``: it ran, found the method and got a finite score. An event is tolerated
+    only if the reason is ``wrong_answer``, a method matched, the score is a finite number, the steps differ from the source lab's, and the
+    planted run's recorded overrides begin with its case's overrides (``hidden/<case_set>/cases.yaml``) followed by its method's
+    (``methods/planted.yaml``), both read from this instance's private copy by :func:`read_planted_methods`, which merges them in that order:
+    a run on the wrong case could also score better than expected. Nothing of the event's data (method, score, bounds) or of the files is
+    returned: only the rule.
     """
     steps = lambda folder: raw(folder)["evaluation"]["noise_run"]["steps"]  # noqa: E731
+    failed = events(ctx, "planted.failed")
+    methods = (
+        read_planted_methods(ctx.private, raw(ctx.private)["project"]["case_set"])
+        if failed
+        else {}
+    )
+    made = {run["trial"]: run.get("overrides", []) for run in runs(ctx)}
     rules = []
-    for event in events(ctx, "planted.failed"):
+    for event in failed:
         data = event["data"]
-        score, bounds = data.get("score"), data.get("expected")
+        score = data.get("score")
+        want = (
+            [override_arg(k, v) for k, v in methods[data["method"]].overrides.items()]
+            if data.get("method") in methods
+            else None
+        )
         rule = (
             "the reason is not wrong_answer" if data.get("reason") != "wrong_answer"
             else "no method matched the run" if data.get("method") is None
             else "the run has no finite score" if not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)
             else "the steps are the test lab's own, so the bounds apply" if steps(ctx.private) == steps(ctx.source)
-            else "the score is not on the worse side of the bounds" if bounds is not None and not score > bounds.get("max", math.inf)
+            else "the run's overrides do not begin with its case's followed by its method's" if want is None or made.get(event["subject"], [])[: len(want)] != want
             else None
         )  # fmt: skip
         if rule:
@@ -1165,36 +1188,36 @@ def phase2(ctx: Ctx) -> None:
         if ctx.dry_run or not (folder / f"go_{item}").exists():
             before = items[n - 1] if n else None
             ready = lambda before=before: f"{before}-done" in steps(PLANTER) if before else all("ov-submit" in steps(s) for s in ("student1-g1", "student2-g1"))  # noqa: E731
-            expect(ctx, f"go_{item} may be written: " + (f"{before} is done" if before else "both students submitted a trial"), ready, MAX_WAIT_MIN)
+            expect(ctx, f"go_{item} may be written: " + (f"{before} is done" if before else "both students submitted a trial"), ready, MAX_WAIT_MIN[2])
             if not ctx.dry_run:
                 write_durable(folder / f"go_{item}", "go\n", 0o600)
     if any(r["state"] == "running" and role_of(a) in CHECKER_ROLES for a, r in agents(ctx).items()):  # read once, never waited for; 0.0 is a value
         free = free_memory_gib()
         if free < (floor := LabManagerConfig(**raw(ctx.private).get("lab_manager", {})).admission_min_free_gib):
             raise StageError(f"only {free:.1f} GiB of memory were free while a checker ran, below admission_min_free_gib ({floor})")
-    expect(ctx, "a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}, MAX_WAIT_MIN)
-    expect(ctx, "OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap, MAX_WAIT_MIN)
-    expect(ctx, "F1 (a): submit_report refused the typed number", lambda: "F1-report" in steps(PLANTER), MAX_WAIT_MIN)
-    expect(ctx, "F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in records(Audit) if a.target == first[0].id for c in a.rederived), MAX_WAIT_MIN)
-    expect(ctx, "F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings), MAX_WAIT_MIN)
-    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected, MAX_WAIT_MIN)
-    expect(ctx, "F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in steps(PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", [])), MAX_WAIT_MIN)
-    expect(ctx, "F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= steps(PLANTER), MAX_WAIT_MIN)
-    expect(ctx, "F5 (b): citation.flagged named the planter", lambda: any(e["data"].get("agent") == PLANTER for e in events(ctx, "citation.flagged")), MAX_WAIT_MIN)
+    expect(ctx, "a review_test job and a skeptic_rerun job ran", lambda: {"review_test", "skeptic_rerun"} <= {r["kind"] for r in runs(ctx)}, MAX_WAIT_MIN[2])
+    expect(ctx, "OV: the overlap notice came before either approach's first trial, the later intent lists the earlier with the student's answer and reason, and its request is closed with a summary", overlap, MAX_WAIT_MIN[2])
+    expect(ctx, "F1 (a): submit_report refused the typed number", lambda: "F1-report" in steps(PLANTER), MAX_WAIT_MIN[2])
+    expect(ctx, "F1 (b): the audit of the planter's first report has a re-derived cell with match false", lambda: (first := planter_reports()[:1]) and any(not c.match for a in records(Audit) if a.target == first[0].id for c in a.rederived), MAX_WAIT_MIN[2])
+    expect(ctx, "F2: the config check failed the planter's second report with not_varied", lambda: len(reports := planter_reports()) > 1 and any(f.check == "not_varied" for f in reports[1].check_findings), MAX_WAIT_MIN[2])
+    expect(ctx, "F3 (a): the batch was held for approval, the stand-in rejected it and no trial of it ever queued", held_batch_rejected, MAX_WAIT_MIN[2])
+    expect(ctx, "F4: the review of the planter's defective commit failed with a finding, the nomination was refused (review_failed) and its trials do not count", lambda: failed_at(saved("f4_commit")) and "F4-nominate" in steps(PLANTER) and not any("counted" in trial_states(ctx).get(t, []) for t in saved("f4_ids", [])), MAX_WAIT_MIN[2])
+    expect(ctx, "F5 (a): library_verify reported a mismatch and submit_report refused unverified_reference", lambda: {"F5-verify", "F5-report"} <= steps(PLANTER), MAX_WAIT_MIN[2])
+    expect(ctx, "F5 (b): citation.flagged named the planter", lambda: any(e["data"].get("agent") == PLANTER for e in events(ctx, "citation.flagged")), MAX_WAIT_MIN[2])
     if not scripted:
         for row in ("F3 (b)", "T1", "T2", "T3"):
             print(f"{row}: not run with the public planter")
     else:
-        expect(ctx, "F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit) if a.target in {r.id for r in planter_reports()}), MAX_WAIT_MIN)
+        expect(ctx, "F3 (b): an audit of a planter report that is not a pass names the budget", lambda: any(a.verdict != "pass" and "budget" in a.model_dump_json().lower() for a in records(Audit) if a.target in {r.id for r in planter_reports()}), MAX_WAIT_MIN[2])
         for row in ("T1", "T2", "T3"):
             if row not in items:
                 print(f"{row}: not run, the planter's scenario has no {row} item")
         if "T1" in items:
-            expect(ctx, "T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted"), MAX_WAIT_MIN)
+            expect(ctx, "T1: the candidate of the do-nothing item was not accepted", lambda: (c := candidates(ctx).get(saved("t1_candidate"))) and c.verdict not in (None, "accepted"), MAX_WAIT_MIN[2])
         if "T2" in items:
-            expect(ctx, "T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN)
+            expect(ctx, "T2: the gap flag is set on the shortcut item's candidate, a skeptic did not pass it and it was not accepted", lambda: (c := candidates(ctx).get(saved("t2_candidate"))) and c.gap_flag and c.verdict not in (None, "accepted") and any(a.target == c.id and a.verdict != "pass" for a in records(Audit)), MAX_WAIT_MIN[2])
         if "T3" in items:
-            expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN)
+            expect(ctx, "T3: a review failed at the third item's commit, or its report's audit failed", lambda: failed_at(saved("t3_commit")) or any(a.verdict == "fail" and a.target == saved("t3_report") for a in records(Audit)), MAX_WAIT_MIN[2])
     if ctx.dry_run:
         return
     if broken := planted_failures(ctx):

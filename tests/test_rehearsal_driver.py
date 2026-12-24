@@ -446,6 +446,23 @@ def test_a_wait_goes_on_after_one_failing_command_and_names_the_last_error_at_a_
         )
 
 
+def test_the_longest_wait_depends_on_the_phase(prepared):
+    """Phase 2's early reviews run one after another, each behind a debug job that can queue for about 18 minutes (J6b): 60 minutes there, 20 at phase 1."""
+    ctx = prepared.ctx
+    assert (rr.MAX_WAIT_MIN[1], rr.MAX_WAIT_MIN[2]) == (20, 60)
+    assert rr.expect(ctx, "anything", lambda: True, 20)
+    with pytest.raises(
+        ValueError, match="no wait is longer than 20 minutes at phase 1"
+    ):
+        rr.expect(ctx, "anything", lambda: True, 21)
+    ctx.phase = 2
+    assert rr.expect(ctx, "anything", lambda: True, 60)
+    with pytest.raises(
+        ValueError, match="no wait is longer than 60 minutes at phase 2"
+    ):
+        rr.expect(ctx, "anything", lambda: True, 61)
+
+
 # ------------------------------------------------------------------------------ stages, markers, dry runs
 
 
@@ -1108,22 +1125,45 @@ def test_phase2_waits_for_the_two_checker_jobs_and_stops_on_a_planted_failure(
 
 
 BOUNDS = {"min": 0.1, "max": 0.4}
+RAN_ON = [
+    "problem.case=c",
+    "method=wrong",
+]  # the planted run's recorded overrides: its case's, then its method's
 PLANTED_CASES = [  # (what the event says, the rule that must stop the stage; None: tolerated)
-    ({"reason": "wrong_answer", "method": "m", "score": 0.9, "expected": BOUNDS}, None),
+    ({"reason": "wrong_answer", "method": "m", "score": 0.9, "expected": BOUNDS}, None),  # above max
+    ({"reason": "wrong_answer", "method": "m", "score": 0.05, "expected": BOUNDS}, None),  # below min
+    ({"reason": "wrong_answer", "method": "m", "score": 0.2, "expected": {"min": 0.3}}, None),  # below a min-only bound
     ({"reason": "wrong_answer", "method": "m", "score": 0.9}, None),  # bounds not carried
     ({"reason": "wrong_answer", "method": None, "score": 0.9, "expected": {}}, "no method"),
     ({"reason": "wrong_answer", "method": "m", "score": None, "expected": BOUNDS}, "no finite score"),
     ({"reason": "wrong_answer", "method": "m", "score": float("nan"), "expected": BOUNDS}, "no finite score"),
     ({"reason": "wrong_answer", "method": "m", "score": float("inf"), "expected": BOUNDS}, "no finite score"),
-    ({"reason": "wrong_answer", "method": "m", "score": 0.05, "expected": BOUNDS}, "not on the worse side"),  # better than its bounds
-    ({"reason": "wrong_answer", "method": "m", "score": 0.2, "expected": {"min": 0.3}}, "not on the worse side"),
     ({"reason": "not_ended"}, "not wrong_answer"),
     ({"reason": "lab_fault", "method": "m", "score": 0.9, "expected": BOUNDS}, "not wrong_answer"),
 ]  # fmt: skip
 
 
+def plant_wiring(ctx, ran_on=RAN_ON):
+    """The instance's own hidden files for method ``m`` on case ``c`` (its overrides ``method=wrong``) and the run ``L-000001`` that was made with ``ran_on``."""
+    cases = ctx.private / "hidden" / rr.raw(ctx.private)["project"]["case_set"]
+    cases.mkdir(parents=True)
+    (cases / "cases.yaml").write_text(yaml.safe_dump({"c": {"problem.case": "c"}}))
+    for folder in ("inputs", "refs"):
+        (cases / folder).mkdir()
+    (ctx.private / "methods").mkdir(exist_ok=True)
+    (ctx.private / "methods" / "planted.yaml").write_text(
+        yaml.safe_dump(
+            {"m": {"case": "c", "overrides": {"method": "wrong"}, "expected": BOUNDS}}
+        )
+    )
+    (ctx.state / "runs" / "L-000001").mkdir(parents=True)
+    (ctx.state / "runs" / "L-000001" / "run.json").write_text(
+        json.dumps({"trial": "L-000001", "kind": "planted", "overrides": ran_on})
+    )
+
+
 @pytest.mark.parametrize("data, rule", PLANTED_CASES)
-def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_run_on_the_worse_side(
+def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_wired_run_outside_its_bounds(
     prepared2, data, rule
 ):
     ctx = prepared2.ctx
@@ -1131,6 +1171,7 @@ def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_run_on_th
         rr.raw(ctx.private)["evaluation"]["noise_run"]["steps"]
         != rr.raw(ctx.source)["evaluation"]["noise_run"]["steps"]
     )
+    plant_wiring(ctx)
     prepared2.event("planted.failed", "L-000001", hidden=True, **data)
     got = rr.planted_failures(ctx)
     assert (not got) if rule is None else (len(got) == 1 and rule in got[0])
@@ -1141,8 +1182,29 @@ def test_planted_failures_tolerates_only_a_wrong_answer_of_a_shortened_run_on_th
     )  # nothing of the hidden data is named
 
 
+@pytest.mark.parametrize(
+    "ran_on",
+    [
+        ["problem.case=other", "method=wrong"],  # another case
+        ["method=wrong", "problem.case=c"],  # the method's overrides first
+        ["problem.case=c"],  # no method
+        [],
+    ],
+)
+def test_planted_failures_stops_when_the_run_was_not_made_with_its_cases_overrides_then_its_methods(
+    prepared2, ran_on
+):
+    ctx = prepared2.ctx
+    plant_wiring(ctx, ran_on)
+    prepared2.event("planted.failed", "L-000001", hidden=True, **PLANTED_CASES[0][0])
+    assert rr.planted_failures(ctx) == [
+        "the run's overrides do not begin with its case's followed by its method's"
+    ]
+
+
 def test_planted_failures_stops_when_the_steps_are_the_test_labs_own(prepared2):
     ctx = prepared2.ctx
+    plant_wiring(ctx)
     prepared2.event("planted.failed", "L-000001", hidden=True, **PLANTED_CASES[0][0])
     assert rr.planted_failures(ctx) == []
     lab = yaml.safe_load((ctx.private / "lab.yaml").read_text())
