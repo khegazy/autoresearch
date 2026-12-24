@@ -361,7 +361,9 @@ def test_an_agents_news_hook_does_not_wait_for_its_own_stop_so_its_answer_comes_
     assert two.control.command(command, {"agent": S1})["ok"] is True
     helper.join(30)
     assert answers == [(200, {"ok": True, "acknowledged": True})]
-    assert time.monotonic() - started < 3.0  # the grace is 6 s
+    # The grace is 6 s: with the bug, wound_down waits for the end of the stop, which comes only when the grace runs out.
+    # 3 s was too tight on a loaded CI runner (3.87 s on 24 Dec 2026).
+    assert time.monotonic() - started < 5.0
     assert state_of(two, S1).stopped_mid_turn is False
 
 
