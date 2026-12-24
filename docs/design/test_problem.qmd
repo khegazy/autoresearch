@@ -52,9 +52,11 @@ material, and the test is only meaningful if they cannot read the answer key.
 
 The entry point loads the model with `hydra.utils.instantiate(cfg.model)`, so any model plugs in
 through a `_target_` on `PYTHONPATH`; this is how the private Fourier-feature network is used.
-The entry point never computes a score against the true solution. The hidden ranges are not set
-yet: the stand-in professor sets them after the baseline is measured, and the private scorer
-reads them from a config file.
+The entry point never computes a score against the true solution. The hidden cases are
+set (question Q-TEST-1, option (b)): an independent agent chose the case set `full-v2` on 24 Dec 2026 at the owner's
+request, by a rule it committed to the private `hidden_cases.yaml` before the draw. The lead agent that built the lab
+did not choose them and does not read them, the stand-in professor and the lab's agents cannot reach them, and the
+private evaluator reads them from the case set's folder.
 
 ## 3. How to run it
 

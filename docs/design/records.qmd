@@ -234,7 +234,8 @@ test is too weak.
 - **Hidden marking.** An event that carries a hidden evaluation says so in `data.hidden`.
 - **Digest.** The specification gives no time for "approvals agreed", so the digest lists the
   approaches created in the period with their status, and the objections made in the period.
-- **`pings.slack_code_spans`** is a proposed configuration key (the Slack fallback).
+- **`pings.slack_code_spans`** is a proposed configuration key (the Slack fallback). It is `false`: the real
+  webhook test of 24 Dec 2026 (Section 7) showed it is not needed.
 - **`on_refusal` has no `count`.** Section 6 says the proxy calls
   `on_refusal(agent, rule, detail, count)` with `count` 1; the argument that is always 1 is
   dropped.
@@ -243,13 +244,16 @@ test is too weak.
 
 ## 7. Not verified
 
-- Whether a Slack incoming webhook honours `parse: none` and the unfurl switches. The
-  Slack documentation read for this work (13 Dec 2026) describes `parse` for the Web API and
-  does not list it for incoming webhooks, and it says that plain URLs stay clickable even when
-  parsing is off. A bare URL in agent text will probably become a link. The fallback is
-  `slack_code_spans`.
+- ~~Whether a Slack incoming webhook honours `parse: none` and the unfurl switches.~~ Checked
+  on 24 Dec 2026 with the test lab's real webhook (D-159): two messages built by `slack_payload`, one
+  with a bare `https://` address and one with `@here` passed through `show(..., "slack")`, were
+  accepted (HTTP 200, `ok`) and showed in the channel as plain text, with no link, no preview and
+  no mention. The documentation read on 13 Dec 2026 had suggested the address would become a
+  link; it did not. `slack_code_spans` is therefore `false`. Not tested: `@channel` and named
+  mentions, which `parse: none` covers in the same way.
 - `sendmail` on the login node, and how the site's mail system treats the headers.
-- The real HTTPS path to Slack. The tests use plain HTTP on the loopback address.
+- ~~The real HTTPS path to Slack.~~ Used by the test of 24 Dec 2026 above. The automated tests use plain HTTP
+  on the loopback address.
 
 ## Confidence
 

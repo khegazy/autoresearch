@@ -1124,6 +1124,8 @@ what is the old cap?")
   was tested.
 - **Your answer (14 Dec 2026, verbatim):** "Option a"
 - **Recorded as:** `pings.slack_code_spans` = `true` until a test with your real webhook shows `parse: none` is honoured.
+- **Outcome (24 Dec 2026):** the test passed with the owner's real webhook: a bare address and an `@here` stayed
+  plain text with no preview (D-159). The setting is now `false`, its default in code.
 
 ## Q-BACKUP-1. Should the nightly backups also be copied off Perlmutter?
 
@@ -1508,6 +1510,16 @@ what is the old cap?")
 - **Recommendation:** (a) for Phase 1, which tests the machinery; (b) before the graduation run.
 - **Meanwhile:** the build writes the ranges as in (a).
 - **Decided by the lead agent, 16 Dec 2026**, on your instruction of 16 Dec 2026 (verbatim): "Answer obvious ones, and launch subagents to research the correct answers for others. Questions that require me should be left for me." (a) for Phase 1, which tests the machinery, not the judgement; it is already built. Before the graduation run, setting the cases yourself (b) is listed as an owner action, since then the builder must not choose its own test.
+- **Outcome, 24 Dec 2026: option (b) is built; the owner's review is pending.** At the owner's request an independent
+  agent, not the lead, chose the hidden case set `full-v2`. It committed its rule to the private `hidden_cases.yaml`
+  before it drew the cases and before any measurement, then drew the set, measured the planted methods again and set their
+  bounds by a rule stated beforehand. A second independent agent, also asked for by the owner, reviewed the rule's commit
+  order, reran the draw (identical, byte for byte), checked the planted bounds against their rule, checked the walls, and
+  corrected the pages that still said the stand-in sets the hidden ranges, that they were not set, or that the owner must
+  still set them. The lead did not choose the set and does not read it; the stand-in and the lab's agents cannot reach it.
+  The earlier set `full-v1` (option (a)) stays in the private repository only because earlier score records name it. The
+  reviewer left items for the owner alone, in `<pa>/private/owner_review/Q-TEST-1_review.md`; Q-TEST-1 is closed once the
+  owner has read them (D-161).
 
 ## Q-WAKE-1. How are agents kept moving: a `/loop` interval, or the lab's own wake-up?
 

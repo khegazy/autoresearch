@@ -31,10 +31,12 @@ The folders and their contents follow `docs/notes/plans/interface_spec.md`, Sect
 | Backups | `paths.backup_dir` of `lab.yaml`: for the test lab `<sa>/backups/test-lab` (D-075); for a real lab a folder of the group's CFS project space | Written nightly by `serve`, read only by `restore` |
 | The stand-in's home | `<sa>/labs/test-lab/standin/home/` (inside its container, `/home/agent`) | Holds `materials/` and `experience_reports/` |
 
-What is private is fixed by a rule, not by this page. The hidden cases were fixed by the rule in the private
-repository's `README.md` before any result was seen (question Q-TEST-1, option (a), recommended in
-`phase1_completion.md`, Section 7). The stand-in never sees them. The owner should replace them with his own before
-the graduation run.
+What is private is fixed by a rule, not by this page. The hidden cases are the case set `full-v2`, chosen on
+24 Dec 2026 by an independent agent at the owner's request (question Q-TEST-1, option (b)). The lead agent that built
+the lab did not choose them and does not read them, and the stand-in and the lab's agents cannot reach them. The
+independent agent committed its rule to the private repository's `hidden_cases.yaml` before it drew the cases and before
+any measurement, and a second independent agent then reviewed the set. The earlier set `full-v1`, which the lead fixed by
+a rule for Phase 1 (option (a)), is kept only because earlier score records name it.
 
 ## 2. Before the start
 
