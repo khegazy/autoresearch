@@ -39,10 +39,6 @@ None: Pages publishes from Actions and `main` is protected (checked 15 Dec 2026)
   once; then set `paths.backup_dir` in `lab.yaml` to `<CFS project folder>/<your user name>/<lab>-backups` and restart
   the lab. `autoresearch start` creates the last folder with mode 700 and refuses a folder that others can open.
 
-- **Set the hidden cases yourself before the graduation run (Q-TEST-1).** The build set the test lab's hidden cases
-  by a rule for Phase 1, so that the lab is not judged by a test its builder chose. Replace them with your own
-  (about 10 minutes): the format is in `docs/user/setup.qmd`, step 9.
-
 - **Weights & Biases upload (Q-UI-4, D-072); optional, off until you set it.** The steps are in `docs/user/setup.qmd`,
   step 14. An optional check against a throwaway project: `AUTORESEARCH_WANDB_KEY_FILE=<key file>
   AUTORESEARCH_WANDB_ENTITY=<E> AUTORESEARCH_WANDB_PROJECT=<throwaway> uv run pytest -m site tests/site/test_wandb_site.py -s`

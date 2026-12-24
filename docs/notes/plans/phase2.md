@@ -617,7 +617,7 @@ The Claude site tests (K, C, D, G) need no job beyond these and run one at a tim
    `evaluation.overfit_gap` in its test-settings form before J3 runs and before any candidate, from the noise runs
    and the visible measurements already in its materials; it never sees unrounded hidden scores (Q-TEST-1). J3 and
    the lab's planted runs then only check whether the flag fires; they set nothing. If a gap cannot be chosen from
-   visible numbers alone, the owner sets it, as he sets the hidden cases.
+   visible numbers alone, the owner sets it (the hidden cases were set for him by an independent agent, Q-TEST-1 (b)).
 
 ### 6.2 The six faults
 
