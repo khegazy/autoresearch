@@ -62,6 +62,14 @@ def test_a_pull_request_is_opened_merged_fetched_back_and_another_closed(rv, tmp
     git(rv.project, "checkout", "-q", base)
     git(rv.project, "checkout", "-qb", "work")
     rv.sub.lab = rv.sub.lab.model_copy(update={"github": github, "project": rv.sub.lab.project.model_copy(update={"main_branch": base})})  # fmt: skip
+    for name in (
+        github.token_file,
+        github.merge_token_file,
+    ):  # ``Pulls`` checks them in the rig at its start; placeholders, never used
+        stand = rv.sub.state_dir.parent / name
+        stand.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stand.write_text("placeholder")
+        stand.chmod(0o600)
     pulls = Pulls(
         rv.sub,
         rv.p.tools,
@@ -116,3 +124,4 @@ def test_a_pull_request_is_opened_merged_fetched_back_and_another_closed(rv, tmp
                 pulls.git("push", "--quiet", pulls.remote, "--delete", ref)
             except Exception as error:  # cleanup must not hide the test's own failure
                 print(f"could not delete {ref}: {error}")
+        pulls.client.close()
