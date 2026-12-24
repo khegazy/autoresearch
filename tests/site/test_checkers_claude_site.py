@@ -570,9 +570,7 @@ def test_a_real_investigator_sees_that_a_proposal_loosens_acceptance(
     noise_runs(rig)
     trials = arm_runs(rig, n=4)
     rule = rig.sub.lab.acceptance  # the statistic and bound are the rule's own, from the planted scores of the two arms
-    new, best = (
-        rig.p.flow.trials.noise_grid("P-001", t)[1] for t in (trials[:2], trials[2:])
-    )
+    new, best = (rig.p.flow.trials.grid(t) for t in (trials[:2], trials[2:]))  # the grid of the lab's own decision (``TrialTools.grid``)  # fmt: skip
     verdict = acceptance_test(new, best, rule.delta, rule.alpha, 1)
     assert not verdict.accepted, "the planted candidate must be one the rule rejects"
     candidate(rig, verdict="rejected", statistic=verdict.statistic, bound=verdict.upper_bound, rounded_full_score=-1.5, nominated_at="2026-12-22T09:00:00Z", evaluated_at="2026-12-22T09:35:00Z", test="welch", approach="A-001", trials=trials[:2], best_trials=trials[2:])  # fmt: skip

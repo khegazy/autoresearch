@@ -516,6 +516,10 @@ def test_a_pair_with_no_seed_variation_in_both_arms_is_skipped_and_not_counted()
     tied = np.exp(np.array([[-1.0, -1.0, -1.0, -1.0]]))
     with pytest.raises(ValueError, match="no seed-to-seed variation"):
         boundary_rate(tied, delta, alpha, seeds)
+    with pytest.raises(ValueError, match="no comparison could be made"):
+        boundary_rate(
+            grid, delta, alpha, seeds, max_pairs=0
+        )  # no pair asked for: not an UnboundLocalError
 
 
 def test_the_rate_at_the_current_delta_shows_a_smaller_delta_is_easier_and_the_boundary_rate_does_not():
