@@ -2988,6 +2988,10 @@ class FlowTools:
         never raised, whatever the other part is; a share at or below what was spent is left alone, which makes the step repeat-safe.
         Counting what a student spent reads every run, so a share found at or below it is remembered in memory (with its two
         numbers, so a raised share is looked at again) and not counted again at each step; after a restart it is found once more.
+        It is remembered only if the charge of every run of the student on the problem is final
+        (:meth:`~autoresearch.submission.Submission.charge_is_final`): a trial that failed is charged its reserved size until its job ends,
+        and what the student spent may then fall (a measured charge, or a lab fault that is not charged to the student), so the share is
+        lowered again.
         The student's record says ``replaced`` as soon as its wind-down begins, so the step also waits for the wind-down's marker
         (``state/agents/<id>/wind_down``, :meth:`~autoresearch.sessions.Sessions.wind_down_file`) to go: the student may still finish a step.
         The ``budget.allocated`` event to the postdoc is emitted before the decision, so a crash between them repeats the news
@@ -3004,7 +3008,8 @@ class FlowTools:
                 change = {"problem": path.parent.name, "node_hours_milli": min(share["node_hours_milli"], used), "trials": min(share["trials"], count)}  # fmt: skip
                 freed, freed_trials = share["node_hours_milli"] - change["node_hours_milli"], share["trials"] - change["trials"]  # fmt: skip
                 if not (freed or freed_trials):
-                    self._settled.add(key)
+                    if all(sub.charge_is_final(t) for t, r in sub.runs.items() if (r.student, r.problem) == (student, change["problem"])):  # fmt: skip
+                        self._settled.add(key)
                     continue
                 emit(sub.events, "budget.allocated", change["problem"], f"{student} was replaced: the lab lowered its share of {change['problem']} to the {change['node_hours_milli'] / 1000:.3f} node-hours and {change['trials']} trials it spent, and {freed / 1000:.3f} node-hours and {freed_trials} trials can be given to its successor", data={"agent": "postdoc"})  # fmt: skip
                 append_decision(sub.decisions, kind="budget_allocation", by="lab_manager", target=student, value=change)  # fmt: skip
