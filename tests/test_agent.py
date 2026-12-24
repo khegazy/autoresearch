@@ -305,6 +305,19 @@ def test_write_env_file_refuses_a_folder_others_can_open(tmp_path):
         write_env_file(tmp_path / "link" / "e.env", {"THE_LAB_PASSWORD": "x"})
 
 
+def test_env_files_in_a_sockets_folder_that_is_a_link_are_refused(lab):
+    """``<sockets>/env`` is a real folder here, but ``<sockets>`` is a link: the file is refused when written and when launched (``root`` is the sockets folder)."""
+    (lab / "real" / "env").mkdir(parents=True, mode=0o700)
+    (lab / "sockets").symlink_to(lab / "real")
+    with pytest.raises(ValueError, match="real folder"):
+        write_env_file(lab / "sockets" / "env" / "e.env", {"THE_LAB_PASSWORD": "x"})
+    write_env_file(
+        lab / "real" / "env" / "e.env", {"THE_LAB_PASSWORD": "x"}
+    )  # the same file by its real path is fine
+    with pytest.raises(ValueError, match="real folder"):
+        command(lab, env_file=lab / "sockets" / "env" / "e.env")
+
+
 def test_managed_settings(tmp_path):
     folder = tmp_path / "claude-code"
     write_managed_settings(folder, site_hook=tmp_path / "guard.py")

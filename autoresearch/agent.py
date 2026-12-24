@@ -329,8 +329,8 @@ def write_env_file(path: Path, variables: Mapping[str, str]) -> None:
         If ``path`` exists.
     """
     check_private(
-        path.parent, folder=True
-    )  # no root: env files live in the sockets folder, which ``start`` makes under /tmp, outside the private repository
+        path.parent, folder=True, root=path.parent.parent
+    )  # env files live in ``<sockets>/env``: the root is the sockets folder, made by ``start`` under /tmp, outside the private repository
     lines = []
     for key, value in variables.items():
         if key not in SECRET_NAMES or not value or re.search(r"[\r\n\0]", value):
@@ -585,8 +585,8 @@ def agent_run_command(
         raise ValueError(f"agent_flags must set the agent network and nothing that "
                          f"weakens the wall: {agent_flags}")  # fmt: skip
     check_private(
-        env_file
-    )  # no root: the env file is in the sockets folder under /tmp, outside the private repository (see ``write_env_file``)
+        env_file, root=env_file.parent.parent
+    )  # the root is the sockets folder, as in ``write_env_file``
     standin = clone is None
     prompt = prompt or (STANDIN_PROMPT if standin else FIRST_PROMPT)
     if not prompt.strip() or "\0" in prompt:

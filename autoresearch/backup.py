@@ -299,7 +299,7 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     BackupError
         If a root is not a folder.
     ValueError
-        If ``backups`` is a link, is not yours, or has a group or other permission bit.
+        If ``backups`` or its parent folder is a link, is not yours, or has a group or other permission bit.
     OSError
         If a write fails (a full disk or an exceeded quota); the partial folder is removed.
     """
@@ -310,8 +310,8 @@ def backup(roots: Mapping[str, Path], backups: Path, date: str, keep: int) -> Pa
     final, partial = backups / date, backups / f"{date}.partial"
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     check_private(
-        backups, folder=True
-    )  # backups hold credentials; the folder is the owner's alone; no root: the folder is expected on CFS, outside the private repository (not checked)
+        backups, folder=True, root=backups.parent
+    )  # backups hold credentials; the folder is the owner's alone; the folder is expected on CFS, outside the private repository, so its parent is the root
     if final.exists():
         raise FileExistsError(f"{final} exists; one backup a day")
     for stale in [*backups.glob("*.partial"), *backups.glob("*.pruning")]:
@@ -462,7 +462,7 @@ def restore(
     BackupError
         If the backup is not whole, ``date`` has no backup, or a name in ``only`` matches nothing.
     ValueError
-        If ``backups`` is a link, is not yours, or others can open it: anyone who could write
+        If ``backups`` or its parent folder is a link, is not yours, or others can open it: anyone who could write
         there could plant files that the restore copies into the lab.
     """
     if (
@@ -475,8 +475,8 @@ def restore(
             f"no complete backup of {date} in {backups}; complete ones: {list_backups(backups) or 'none'}"
         )
     check_private(
-        backups, folder=True
-    )  # no root: the backup folder is expected on CFS, outside the private repository (not checked)
+        backups, folder=True, root=backups.parent
+    )  # the folder is expected on CFS, outside the private repository, so its parent is the root
     manifest = read_backup(folder)
     for name in only:
         _relative(name)

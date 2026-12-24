@@ -202,6 +202,20 @@ def test_a_restore_refuses_a_backup_folder_that_others_can_change(roots, backups
         restore(roots, backups, "2026-12-13")
 
 
+def test_a_backup_and_a_restore_refuse_a_backup_folder_whose_parent_is_a_link(
+    roots, backups, tmp_path
+):
+    """``root`` is the parent of the backup folder: it must be a real folder, not a link to one."""
+    backup(roots, backups, "2026-12-13", keep=3)
+    (tmp_path / "linked").symlink_to(tmp_path)
+    for run in (
+        lambda: backup(roots, tmp_path / "linked" / "backups", "2026-12-14", keep=3),
+        lambda: restore(roots, tmp_path / "linked" / "backups", "2026-12-13"),
+    ):
+        with pytest.raises(ValueError, match="real folder"):
+            run()
+
+
 # ---------------------------------------------------------------- what is left out of a copy
 
 

@@ -1390,7 +1390,7 @@ def start(
     autoresearch.backup.BackupError
         If the parent folder of ``paths.backup_dir`` does not exist, or the newest restore was interrupted (the message names the command that finishes it).
     ValueError
-        If ``paths.backup_dir`` is a link, is not yours, or has a group or other permission bit.
+        If ``paths.backup_dir`` or its parent folder is a link, is not yours, or has a group or other permission bit.
     """
     # Refuse a lab that serve could not read, before anything starts.
     lab, _ = load_config(private)
@@ -1402,8 +1402,8 @@ def start(
     except FileNotFoundError as error:
         raise BackupError(f"{lab.paths.backup_dir.parent} does not exist: make the parent folder of paths.backup_dir (mode 700) first; `start` makes only the last folder") from error  # fmt: skip
     check_private(
-        lab.paths.backup_dir, folder=True
-    )  # no root: the backup folder is expected in the group's CFS project folder, outside the private repository (not checked)
+        lab.paths.backup_dir, folder=True, root=lab.paths.backup_dir.parent
+    )  # the root is the parent folder named in the error above: the backup folder is expected in the group's CFS project folder, outside the private repository
     if (lost := interrupted_restore(lab.paths.backup_dir)) is not None:
         only = (
             "".join(f" --only {name}" for name in lost["scope"])

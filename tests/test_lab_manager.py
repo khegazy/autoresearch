@@ -1531,6 +1531,16 @@ def test_start_refuses_a_backup_folder_that_others_can_open(lab):
         start(lab.private)
 
 
+def test_start_refuses_a_backup_folder_whose_parent_is_a_link(lab):
+    make_lab(lab, "postdoc")
+    config = yaml.safe_load((lab.private / "lab.yaml").read_text())
+    (lab.private.parent / "linked").symlink_to(lab.private)
+    config["paths"]["backup_dir"] = str(lab.private.parent / "linked" / "backups")
+    (lab.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="real folder"):
+        start(lab.private)
+
+
 def test_lab_yaml_without_a_backup_dir_is_refused(lab):
     # No default: a lab must not silently put its backups on the small home folder.
     make_lab(lab, "postdoc")

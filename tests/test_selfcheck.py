@@ -173,6 +173,19 @@ def test_a_python_without_the_patched_the_lab_fails(ready, capsys):
     assert lines(capsys)["the_lab.api is the patched copy"] == "FAIL"
 
 
+def test_a_backup_folder_whose_parent_is_a_link_fails_the_backup_check(
+    ready, capsys, tmp_path
+):
+    (tmp_path / "linked").symlink_to(
+        ready.private
+    )  # ``linked/backups`` is the good backup folder, reached through a link
+    config = yaml.safe_load((ready.private / "lab.yaml").read_text())
+    config["paths"]["backup_dir"] = str(tmp_path / "linked" / "backups")
+    (ready.private / "lab.yaml").write_text(yaml.safe_dump(config))
+    assert not self_check(ready.private, ready.attack_tests)
+    assert lines(capsys)["the newest backup is recent and verifies"] == "FAIL"
+
+
 def test_no_backup_a_stale_backup_and_a_damaged_backup_each_fail(ready, capsys):
     folder = ready.private / "backups" / "2026-12-13"
     assert self_check(
