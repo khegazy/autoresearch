@@ -36,7 +36,7 @@ from scorer_helpers import (
     stored,
 )
 
-from helpers import run_record
+from helpers import gone, run_record
 
 # --- the container's argument list and what it sees ----------------------------------------
 
@@ -221,9 +221,7 @@ def test_a_hung_scorer_is_killed_by_name_after_the_timeout(lab):
     assert removals == [["rm", "--force", "--time=0", "testlab--scorer-T-000001"]] * 2
     pid = int((lab.log / "pid").read_text())
     for _ in range(50):  # the "container" outlived its client and rm --force ended it
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if gone(pid):
             break
         time.sleep(0.1)
     else:

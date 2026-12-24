@@ -85,6 +85,10 @@ if not (new or old) and "--settings" in args:
                 check=False,
             )
     sys.exit(0)
+if (
+    home / "transcript_delay"
+).exists():  # a test: the transcript is written late, as on a loaded machine
+    time.sleep(float((home / "transcript_delay").read_text()))
 (projects / "-work").mkdir(parents=True, exist_ok=True)
 with (projects / "-work" / f"{new or old}.jsonl").open("a") as session:
     session.write(json.dumps({"type": "start", "resumed": bool(old)}) + "\n")

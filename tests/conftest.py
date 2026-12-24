@@ -20,9 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
-import weakref
 from pathlib import Path
 
 import autoresearch.rread as rread
@@ -36,11 +34,12 @@ from helpers import (
     ADMIN,
     FAKES,
     GIT_IDENTITY,
-    SUBREAPER,
+    LINUX,
     THE_LAB_PYTHON,
     build_lab,
     child_subreaper,
     descendants,
+    write_fake,
 )
 
 INFRASTRUCTURE = re.compile(
@@ -81,7 +80,7 @@ def pytest_report_header():
     """Say at the top of the run when the leftover-process check cannot run (the run is not on Linux)."""
     return (
         None
-        if SUBREAPER
+        if LINUX
         else "no leftover-process check: it needs Linux (prctl PR_SET_CHILD_SUBREAPER and /proc)"
     )
 
@@ -96,43 +95,15 @@ def no_process_outlives_the_tests():
     ends its own fakes after each test, so what is left here is a test's helper that nothing ended. Python's own helper
     processes of this worker (``INFRASTRUCTURE``) are not a test's, and only a process found here is killed.
 
-    Adopted orphans that end stay zombies until their (now) parent waits, and a test that polls ``os.kill(pid, 0)`` or a
-    fake's ``alive`` would see them as alive: a thread of this fixture waits for them every 10 ms. A zombie that is a
-    ``subprocess.Popen`` child of this worker is left to its ``Popen``: its return code is the owner's to read, and a test
-    may keep it a zombie on purpose.
+    Adopted orphans that end stay zombies until the worker ends, which is harmless where "alive" means "not a zombie"
+    (``lab_manager.process_start``, ``helpers.gone``, ``tests/fakes/process_alive.py``); the worker never waits for them, so
+    no ``subprocess.Popen`` of a test can lose its exit status to it.
     """
-    if not SUBREAPER:
+    if not LINUX:
         yield
         return
     child_subreaper(True)
-    popens: weakref.WeakValueDictionary[int, subprocess.Popen] = (
-        weakref.WeakValueDictionary()
-    )
-    popen_init, stop = subprocess.Popen.__init__, threading.Event()
-
-    def tracked_init(self, *args, **kwargs):
-        popen_init(self, *args, **kwargs)
-        popens[self.pid] = self
-
-    def reap():
-        while not stop.wait(0.01):
-            with contextlib.suppress(ChildProcessError):  # no child at all
-                if zombie := os.waitid(
-                    os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT
-                ):
-                    popen = popens.get(zombie.si_pid)
-                    if (
-                        popen is None or popen.returncode is not None
-                    ):  # not a ``Popen`` child (or its pid is reused)
-                        os.waitpid(zombie.si_pid, os.WNOHANG)
-
-    reaper = threading.Thread(target=reap, daemon=True)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(subprocess.Popen, "__init__", tracked_init)
-        reaper.start()
-        yield
-    stop.set()
-    reaper.join()
+    yield
     left: dict[int, str] = {}
     for _ in range(3):  # a killed process's own children are adopted too: look again
         found = {pid: line for pid, (state, line) in descendants().items() if state != "Z" and not INFRASTRUCTURE.search(line)}  # fmt: skip
@@ -144,13 +115,6 @@ def no_process_outlives_the_tests():
                 os.kill(pid, signal.SIGKILL)
         time.sleep(0.1)
     assert not left, "tests left processes running (now killed):\n" + "\n".join(f"{pid}: {line[:120]}" for pid, line in left.items())  # fmt: skip
-
-
-def write_fake(folder: Path, name: str, source: str) -> None:
-    """Write ``tests/fakes/<source>.py`` as the program ``folder/name``, with the test interpreter's shebang."""
-    program = folder / name
-    program.write_text(f"#!{sys.executable}\n" + (FAKES / f"{source}.py").read_text())
-    program.chmod(0o755)
 
 
 @pytest.fixture(autouse=True)

@@ -53,6 +53,17 @@ REAL_CHILD = list(
 )  # the lab's own child; ``conftest.py`` replaces ``rread.CHILD`` for each test
 
 
+def write_fake(folder: Path, name: str, source: str) -> None:
+    """Write ``tests/fakes/<source>.py`` as the program ``folder/name``, with the test interpreter's shebang.
+
+    ``process_alive.py`` goes into ``folder`` too, where the program (whose own folder is first on ``sys.path``) imports it from.
+    """
+    shutil.copy(FAKES / "process_alive.py", folder)
+    program = folder / name
+    program.write_text(f"#!{sys.executable}\n" + (FAKES / f"{source}.py").read_text())
+    program.chmod(0o755)
+
+
 def wait_for(condition, what, timeout=30.0):
     """Poll ``condition()`` until it is truthy; fail with ``what`` (and the output of ``serve``) after ``timeout`` seconds."""
     deadline = time.monotonic() + timeout
@@ -111,7 +122,7 @@ def processes_under(folder: Path) -> list[tuple[int, str]]:
     return found
 
 
-SUBREAPER = (
+LINUX = (
     sys.platform == "linux"
 )  # ``child_subreaper`` and ``descendants`` need Linux (``prctl``, ``/proc``)
 
@@ -125,6 +136,16 @@ def child_subreaper(on: bool) -> None:
         36, int(on), 0, 0, 0
     ):  # 36: PR_SET_CHILD_SUBREAPER, linux/prctl.h
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER) failed")
+
+
+@contextlib.contextmanager
+def orphans_go_to_init():
+    """Within the block, an orphan of this process is adopted by process 1, not by this worker (``child_subreaper`` off): for a test of the lab's search for orphans whose parent is 1."""
+    child_subreaper(False)
+    try:
+        yield
+    finally:
+        child_subreaper(True)
 
 
 def descendants() -> dict[int, tuple[str, str]]:
@@ -283,11 +304,8 @@ class Lab:
         folder = self.podman / "fake_podman" / "containers"
         names = []
         for file in sorted(folder.glob("*.json")) if folder.exists() else []:
-            try:
-                os.kill(json.loads(file.read_text())["pid"], 0)
-            except ProcessLookupError:
-                continue
-            names.append(file.stem)
+            if not gone(json.loads(file.read_text())["pid"]):
+                names.append(file.stem)
         return names
 
     def container(self, name: str) -> dict:

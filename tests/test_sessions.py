@@ -37,7 +37,7 @@ from autoresearch.sessions import (
     run_tmux,
 )
 
-from helpers import DUMMY_TOKEN, wait_for
+from helpers import DUMMY_TOKEN
 
 STUDENT = "student1-g1"
 GOOD_IDS = [
@@ -552,27 +552,13 @@ def test_a_record_with_a_bad_session_id_is_not_resumed(lab):
 
 # ----------------------------------------------------------------- state transitions
 
-
-def claude_has_started(sessions):
-    """Wait until the fake ``claude`` of ``STUDENT`` has written its transcript, which is what a restart resumes.
-
-    ``start`` returns when the container is *running*, a moment before the fake ``claude`` inside it has
-    written its transcript. ``start`` decides ``--resume`` or ``--session-id`` from that transcript before it
-    ends the old container, and ending takes a few process starts; on a loaded machine the old ``claude``
-    wrote its transcript inside that gap and the new one, started with ``--session-id``, refused it ("Session ID
-    ... is already in use"), failing ``_launch``. Waiting here makes ``running`` mean a session that has been up.
-    """
-    home = sessions.work_dir(STUDENT) / "home"
-    wait_for(lambda: any(home.glob(".claude/projects/*/*.jsonl")), "the fake claude's transcript")  # fmt: skip
-
-
 REACH = {
     "stopped": lambda s: (s.start(STUDENT), s.stop(STUDENT, reason="test")),
     "paused": lambda s: (
         s.start(STUDENT),
         s.stop(STUDENT, reason="test", state="paused"),
     ),
-    "running": lambda s: (s.start(STUDENT), claude_has_started(s)),
+    "running": lambda s: s.start(STUDENT),
     "replaced": lambda s: (
         s.start(STUDENT),
         s.stop(STUDENT, reason="test", state="replaced"),
@@ -633,6 +619,23 @@ def test_every_state_transition(lab, old, new):
             attempt()
         assert sessions.read_record(STUDENT) == before
         assert bool(lab.containers()) == (old == "running")
+
+
+def test_a_restart_of_a_session_whose_claude_writes_its_transcript_late_resumes_it(lab):
+    """``start`` ends the old container before it chooses ``--resume`` or ``--session-id``: an old ``claude`` that writes its
+    transcript after the choice but before it is ended would make the new one's ``--session-id`` fail ("already in use"; seen on
+    a loaded machine). Here the fake ``claude`` writes its transcript 0.5 s late and ``podman rm`` waits 1.5 s before it signals."""
+    sessions = lab.sessions()
+    sessions.create(STUDENT)
+    home = sessions.work_dir(STUDENT) / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "transcript_delay").write_text("0.5")
+    lab.control("rm_delay", "1.5")
+    sessions.start(STUDENT)
+    after = sessions.start(STUDENT)
+    assert (
+        after.state == "running" and after.restarts == 1
+    )  # resumed: ``restarts`` counts the resumes
 
 
 def test_stop_refuses_a_state_that_is_not_a_stop(lab):

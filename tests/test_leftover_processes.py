@@ -1,50 +1,65 @@
-"""The leftover-process check of ``conftest.py``: the worker adopts orphans, finds them whatever their command line, and reaps what it adopts."""
+"""The leftover-process check of ``conftest.py``: the worker adopts orphans and finds them whatever their command line, and nothing in it takes a ``Popen`` child's exit status."""
 
+import importlib.util
 import os
 import signal
 import subprocess
-import sys
+import threading
 import time
 
 import pytest
 
-from helpers import SUBREAPER, descendants
+from helpers import FAKES, LINUX, descendants, gone
 
 pytestmark = pytest.mark.skipif(
-    not SUBREAPER, reason="needs Linux (child subreaper, /proc)"
+    not LINUX, reason="needs Linux (child subreaper, /proc)"
 )
 
 
+def orphan(seconds: int) -> int:
+    """Start ``sleep <seconds>`` whose shell ends at once, so the ``sleep`` is adopted by this worker; return its pid."""
+    done = subprocess.run(["sh", "-c", f"sleep {seconds} >/dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True)  # fmt: skip
+    return int(done.stdout)
+
+
 def test_an_orphan_that_names_no_test_folder_is_a_descendant_with_its_command_line():
-    """The shell ends at once and its background ``sleep`` (a command line with no path of the test) is adopted by this worker."""
-    pid = int(
-        subprocess.run(
-            ["sh", "-c", "sleep 61 >/dev/null 2>&1 & echo $!"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    )
+    pid = orphan(61)  # a command line with no path of the test
     try:
         assert descendants()[pid] == ("S", "sleep 61")
     finally:
         os.kill(pid, signal.SIGKILL)
 
 
-def test_an_adopted_zombie_is_waited_for_and_a_popen_child_keeps_its_return_code():
-    """A killed orphan does not stay a zombie (a poll of ``os.kill(pid, 0)`` would call it alive); a killed ``Popen`` child, left unwaited for a while, still reports -9, not 0."""
-    orphan = int(
-        subprocess.run(
-            ["sh", "-c", "sleep 62 >/dev/null 2>&1 & echo $!"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+def test_an_adopted_zombie_counts_as_ended_for_the_lab_the_helpers_and_the_fakes():
+    """The worker never waits for what it adopts, so a killed orphan stays a zombie: ``os.kill(pid, 0)`` would call it alive."""
+    spec = importlib.util.spec_from_file_location(
+        "process_alive", FAKES / "process_alive.py"
     )
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(62)"])
-    os.kill(orphan, signal.SIGKILL), child.kill()
+    fakes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fakes)
+    pid = orphan(62)
+    assert fakes.alive(pid) and not gone(pid)
+    os.kill(pid, signal.SIGKILL)
     deadline = time.monotonic() + 5
-    while orphan in descendants() and time.monotonic() < deadline:
+    while descendants()[pid][0] != "Z" and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert orphan not in descendants()
-    assert child.wait() == -signal.SIGKILL
+    assert descendants()[pid][0] == "Z" and gone(pid) and not fakes.alive(pid)
+
+
+def test_a_child_of_the_worker_keeps_its_exit_status_while_other_threads_are_busy():
+    """Nothing in the worker waits for a child but its owner (a thread that did, once, made ``false`` exit 0)."""
+    stop = threading.Event()
+
+    def busy():
+        while not stop.is_set():
+            sum(range(10000))
+
+    hogs = [threading.Thread(target=busy) for _ in range(3)]
+    for hog in hogs:
+        hog.start()
+    try:
+        assert {subprocess.run(["false"]).returncode for _ in range(100)} == {1}
+    finally:
+        stop.set()
+        for hog in hogs:
+            hog.join()
