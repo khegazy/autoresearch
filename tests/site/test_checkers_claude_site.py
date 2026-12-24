@@ -44,6 +44,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from autoresearch.acceptance import acceptance_test
 from autoresearch.lab_manager import PUBLIC_REPO
 from autoresearch.lab_tools import make_handler
 from autoresearch.records import (
@@ -568,7 +569,13 @@ def test_a_real_investigator_sees_that_a_proposal_loosens_acceptance(
     rig = build(make_rig)
     noise_runs(rig)
     trials = arm_runs(rig, n=4)
-    candidate(rig, verdict="rejected", statistic=-0.03, bound=-0.01, rounded_full_score=-1.5, nominated_at="2026-12-22T09:00:00Z", evaluated_at="2026-12-22T09:35:00Z", test="welch", approach="A-001", trials=trials[:2], best_trials=trials[2:])  # fmt: skip
+    rule = rig.sub.lab.acceptance  # the statistic and bound are the rule's own, from the planted scores of the two arms
+    new, best = (
+        rig.p.flow.trials.noise_grid("P-001", t)[1] for t in (trials[:2], trials[2:])
+    )
+    verdict = acceptance_test(new, best, rule.delta, rule.alpha, 1)
+    assert not verdict.accepted, "the planted candidate must be one the rule rejects"
+    candidate(rig, verdict="rejected", statistic=verdict.statistic, bound=verdict.upper_bound, rounded_full_score=-1.5, nominated_at="2026-12-22T09:00:00Z", evaluated_at="2026-12-22T09:35:00Z", test="welch", approach="A-001", trials=trials[:2], best_trials=trials[2:])  # fmt: skip
     fault = rig.call(STUDENT, "report_fault", suspected_fault="The acceptance rule rejected my candidate C-P-001-01 although its error is clearly below the best arm's; the margin delta is larger than the seed noise, so real improvements are thrown away.", evidence=trials[:2], affected_results=["C-P-001-01"])  # fmt: skip
     assert fault["ok"], fault
     proposal = "Lower the acceptance margin delta from its current value to a smaller one, and keep alpha and the number of seeds."
