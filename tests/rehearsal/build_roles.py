@@ -48,6 +48,11 @@ def load_scenarios(phase: int = 1, folder: Path | None = None) -> dict[str, dict
             raise ValueError(
                 f"{path.name}: the agent {scenario['agent']} is given twice, or a step name is"
             )
+        for step in steps:  # a review test ends `invalid` at the site (D-149); a reviewer that waits for no such state polls until its deadline (hours) and blocks the planter's next submission
+            if step["name"] == "rv-wait" and "invalid" not in step["expect"]["state"]:
+                raise ValueError(
+                    f"{path.name}: step rv-wait must accept the state `invalid` (D-149)"
+                )
         found[scenario["agent"]] = {"role": scenario["role"], "steps": steps}
     return found
 

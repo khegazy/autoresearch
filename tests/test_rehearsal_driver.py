@@ -1002,6 +1002,23 @@ def test_prepare_at_phase_2_refuses_a_private_folder_without_the_planters_scenar
         )
 
 
+def test_prepare_at_phase_2_refuses_a_private_reviewer_that_does_not_wait_for_invalid(
+    rig,
+):
+    """A private reviewer copy of ``rv-wait`` without ``invalid`` polled for 7200 s at the site (J6b), so `prepare` refuses it."""
+    folder = private_folder(rig.tmp, ("student3-g1", "reviewer"))
+    stale = {"name": "rv-wait", "expect": {"state": ["failed", "scored"]}}
+    (folder / "reviewer.json").write_text(
+        json.dumps({"agent": "reviewer", "role": "reviewer", "steps": [stale]})
+    )
+    rr.main(argv(rig, "preflight"))
+    with pytest.raises(SystemExit, match="rv-wait must accept the state `invalid`"):
+        rr.main(
+            argv(rig, "prepare", "--phase", "2", "--private-scenarios", str(folder))
+        )
+    assert not (rig.ctx.root / "scripted").exists()
+
+
 def test_a_private_folder_is_for_prepare_at_phase_2_only(rig):
     with pytest.raises(SystemExit):  # argparse's error
         rr.main(argv(rig, "prepare", "--private-scenarios", str(rig.tmp)))
