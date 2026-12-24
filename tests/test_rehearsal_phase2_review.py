@@ -288,7 +288,7 @@ def test_phase2_f3a_fails_when_one_trial_of_the_held_batch_reached_slurm(
 def test_phase2_passes_when_it_starts_after_the_checkers_have_ended(
     monkeypatch, tmp_path
 ):
-    """The memory headroom is read only while a checker runs, and the stage waits 20 minutes for one before any row. A stage started (or
+    """The memory headroom is read only while a checker runs, and the stage waits up to the phase-2 wait for one before any row. A stage started (or
     rerun, as the runbook says to do) after the last checker ended times out every time, though every row's record is there."""
     rr.phase2(
         world(monkeypatch, tmp_path, agents={"skeptic-RP-0001": {"state": "stopped"}})

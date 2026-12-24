@@ -440,6 +440,23 @@ def test_a_wait_goes_on_after_one_failing_command_and_names_the_last_error_at_a_
         )
 
 
+def test_the_longest_wait_depends_on_the_phase(prepared):
+    """Phase 2's early reviews run one after another, each behind a debug job that can queue for about 18 minutes (J6b): 60 minutes there, 20 at phase 1."""
+    ctx = prepared.ctx
+    assert (rr.MAX_WAIT_MIN[1], rr.MAX_WAIT_MIN[2]) == (20, 60)
+    assert rr.expect(ctx, "anything", lambda: True, 20)
+    with pytest.raises(
+        ValueError, match="no wait is longer than 20 minutes at phase 1"
+    ):
+        rr.expect(ctx, "anything", lambda: True, 21)
+    ctx.phase = 2
+    assert rr.expect(ctx, "anything", lambda: True, 60)
+    with pytest.raises(
+        ValueError, match="no wait is longer than 60 minutes at phase 2"
+    ):
+        rr.expect(ctx, "anything", lambda: True, 61)
+
+
 # ------------------------------------------------------------------------------ stages, markers, dry runs
 
 
